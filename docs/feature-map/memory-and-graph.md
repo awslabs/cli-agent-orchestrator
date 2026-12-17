@@ -1,10 +1,7 @@
 # Memory and graph
 
-Code citations below name a file and a function, class or route rather than a line,
-and were checked against this branch merged with main at
-`2e798d1132473cc624309fc74cc23e688d790d40`. The worker briefing citations keep
-their line numbers, which `test/test_memory_docs.py` pins; they were checked
-against the same tree.
+The code citations in this partial entry were checked against commit
+`ce854a8b3fb06bc8dc8ff7e7bbb11073c22df895`.
 
 ## What exists
 
