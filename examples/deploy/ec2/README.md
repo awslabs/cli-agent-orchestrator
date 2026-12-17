@@ -788,8 +788,11 @@ See also [herdr in CAO](../../../docs/herdr.md).
 The tests need no network, no AWS, no root and no real servers. They don't
 depend on the host either: each one runs with umask 022, and with a PATH that
 holds only basic tools and the test's own stubs, so a host `aws` or `gh`
-changes nothing. CI runs the sample tests but skips `test_cdk.py`: its CDK Python
-libraries are not in the CI environment.
+changes nothing. CI runs the sample tests, including `test_cdk_snapshot.py`: it
+checks the committed [CDK template snapshot](cdk/README.md#template-snapshot)
+without the CDK. `test_cdk.py` runs the same checks on a live synth and fails
+when the stack code and the snapshot differ; it needs the CDK Python libraries,
+so CI skips it.
 
 ```bash
 uv run pytest examples/deploy/ec2/tests -q --no-cov
@@ -836,4 +839,6 @@ They cover:
 - the session name from a mocked IMDSv2;
 - a backup and restore round trip with `integrity_check`;
 - the clean-layout step and the resource probe;
+- the CDK stack's template checks on the committed snapshot: IAM, KMS and S3
+  policies, no ingress, IMDSv2, encryption and retention;
 - a leak grep (no local paths, account numbers or `us.` model ids).

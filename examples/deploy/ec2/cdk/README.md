@@ -98,3 +98,13 @@ aws kms schedule-key-deletion --key-id <old-backup-key-arn> --pending-window-in-
 ```
 
 These are irreversible for the bucket; the key becomes unusable during its deletion window. Do not schedule key deletion while any backup encrypted with it is still needed. Delete the old retained data volume separately only after you have recovered any needed data.
+
+## Template snapshot
+
+[`snapshot/CaoBox.template.json`](snapshot/CaoBox.template.json) is the template this app synthesizes. CI checks it with `test_cdk_snapshot.py`, which needs no CDK: the IAM, KMS and S3 policies, no ingress, IMDSv2, encryption and retention. After any change to `cao_box_stack.py`, regenerate it from the repository root with the CDK venv and Node.js on `PATH`, and commit it with the change, so the review shows the template diff:
+
+```bash
+examples/deploy/ec2/cdk/.venv/bin/python examples/deploy/ec2/cdk/update_snapshot.py
+```
+
+The full CDK tests in `test_cdk.py` stay optional and run locally ([how](../README.md#testing-this-sample)); they fail when the stack code and the snapshot differ.
