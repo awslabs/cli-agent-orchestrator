@@ -29,10 +29,20 @@ ORDERS_PARAMS = {
 
 
 def _spec(*steps: Dict) -> WorkflowSpec:
+    # Each step points at the one below it, and the last at nothing (YAML format 2),
+    # which is the declaration order the engine walked before ``next`` existed. A step
+    # that writes its own ``next`` keeps it.
     return WorkflowSpec(
+        version=2,
         name="wf",
         steps=[
-            {"id": f"s{i}", "provider": "claude_code", "prompt": "go", **step}
+            {
+                "id": f"s{i}",
+                "provider": "claude_code",
+                "prompt": "go",
+                "next": f"s{i + 1}" if i < len(steps) else None,
+                **step,
+            }
             for i, step in enumerate(steps, 1)
         ],
     )
@@ -355,6 +365,25 @@ class TestSurfaces:
         assert result.status == "fail"
         assert result.reserved_notes == notes
         assert len(result.errors) == 2
+
+    def test_validate_keeps_the_format_version_and_the_removed_keys(self, profiles) -> None:
+        """A format 1 file with a param error is still reported as format 1, with the keys
+        its upgrade removes."""
+        profiles("orders-agent", ORDERS_PARAMS)
+        upgrade = ValidationResult(
+            status="upgrade_required",
+            errors=["this workflow uses YAML format 1"],
+            format_version=1,
+            removed_keys=["step 's1': when"],
+        )
+
+        result = step_params.with_step_param_errors(upgrade, _spec({"agent": "orders-agent"}))
+
+        assert result.status == "fail"
+        assert result.format_version == 1
+        assert result.removed_keys == ["step 's1': when"]
+        assert result.errors[0] == "this workflow uses YAML format 1"
+        assert len(result.errors) == 3
 
     def test_validate_leaves_a_fitting_result_as_it_was(self, profiles) -> None:
         profiles("orders-agent", ORDERS_PARAMS)

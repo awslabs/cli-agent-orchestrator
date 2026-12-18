@@ -10,9 +10,12 @@ the Obsidian application to be running.
 
 ## Configure a vault
 
-Add a `memory.vault` object to `settings.json`. Replace every path and
-identifier in this example with values for your own environment; the paths
-below are placeholders.
+Add a `memory.vault` object directly to `settings.json`. `cao config set` rejects
+both the object and its subkeys. After saving, run `cao memory vault status`
+to check the configuration.
+
+Replace every path and identifier in this example with values for your own
+environment. The paths below are placeholders.
 
 ```json
 {
@@ -73,7 +76,11 @@ Create the folder before enabling the configuration.
 `exclude` holds additional relative glob patterns. CAO also always excludes
 `.obsidian/`, `.trash/`, `.git/`, and `_cao-*` paths. Exclusions prevent files
 from becoming scan candidates; they do not grant CAO permission to write
-elsewhere.
+elsewhere. A pattern ending in a slash matches directories and their contents.
+For example, `Mapped/Private/` matches that directory under the vault root,
+and `**/Drafts*/` matches directories named Drafts or beginning with Drafts
+at any depth. A Markdown file with the same name prefix remains eligible if
+its parent directories do not match an exclusion.
 
 The validated bounds are:
 

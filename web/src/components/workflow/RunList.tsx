@@ -23,10 +23,15 @@ interface RunListProps {
   onSelect: (runId: string) => void
   /** Each run's step progress, when it has been read. */
   progress?: Record<string, StepProgress>
+  /** Show the Workflow column. Off on a workflow's own page, where every row is that workflow. */
+  showWorkflow?: boolean
+  /** The list's accessible name. */
+  label?: string
 }
 
 const LIVE_STATES = new Set(['running', 'pending'])
 const COLUMNS = 'grid-cols-[7.5rem_minmax(0,1fr)_7.5rem_9.5rem_6rem_4.5rem_1rem]'
+const COLUMNS_NO_WORKFLOW = 'grid-cols-[7.5rem_minmax(0,1fr)_minmax(0,1.2fr)_6rem_4.5rem_1rem]'
 
 function Duration({ run }: { run: RunSummaryRow }) {
   const seconds = runSeconds(run.started_at, run.finished_at)
@@ -36,7 +41,8 @@ function Duration({ run }: { run: RunSummaryRow }) {
   return <span className="text-gray-600">Unknown</span>
 }
 
-export function RunList({ runs, selectedRunId = null, loading, error, onSelect, progress = {} }: RunListProps) {
+export function RunList({ runs, selectedRunId = null, loading, error, onSelect, progress = {}, showWorkflow = true, label = 'Workflow runs' }: RunListProps) {
+  const columns = showWorkflow ? COLUMNS : COLUMNS_NO_WORKFLOW
   if (loading) {
     return (
       <div className="flex items-center gap-2 text-sm text-gray-500 py-8 justify-center" role="status">
@@ -66,17 +72,17 @@ export function RunList({ runs, selectedRunId = null, loading, error, onSelect, 
     <div>
       <div
         aria-hidden="true"
-        className={`grid ${COLUMNS} gap-3 border-b border-gray-800 px-4 py-2 text-[10.5px] font-semibold uppercase tracking-wider text-gray-500`}
+        className={`grid ${columns} gap-3 border-b border-gray-800 px-4 py-2 text-[10.5px] font-semibold uppercase tracking-wider text-gray-500`}
       >
         <span>State</span>
-        <span>Workflow</span>
+        {showWorkflow && <span>Workflow</span>}
         <span>Run</span>
         <span>Started</span>
         <span>Duration</span>
         <span>Steps</span>
         <span />
       </div>
-      <ul aria-label="Workflow runs" className="divide-y divide-gray-800/70">
+      <ul aria-label={label} className="divide-y divide-gray-800/70">
         {runs.map(run => {
           const cue = runCue(run.state)
           const active = run.run_id === selectedRunId
@@ -89,7 +95,7 @@ export function RunList({ runs, selectedRunId = null, loading, error, onSelect, 
                 aria-current={active ? 'true' : undefined}
                 title={`Open run ${run.run_id}`}
                 data-testid={`run-row-${run.run_id}`}
-                className={`grid w-full ${COLUMNS} items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-gray-800/40 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${
+                className={`grid w-full ${columns} items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-gray-800/40 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${
                   active ? 'bg-emerald-900/20' : ''
                 }`}
               >
@@ -97,10 +103,12 @@ export function RunList({ runs, selectedRunId = null, loading, error, onSelect, 
                   <cue.Icon size={14} aria-hidden="true" className={run.state === 'running' ? SPIN_CLASS : undefined} />
                   <span className="truncate">{cue.label}</span>
                 </span>
-                <span className="min-w-0">
-                  <span className="block truncate text-sm font-medium text-gray-100">{run.workflow_name}</span>
-                  <span className="block text-[11px] text-gray-500">{run.tier}</span>
-                </span>
+                {showWorkflow && (
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium text-gray-100">{run.workflow_name}</span>
+                    <span className="block text-[11px] text-gray-500">{run.tier}</span>
+                  </span>
+                )}
                 <span className="truncate font-mono text-xs text-gray-400">{shortRunId(run.run_id)}</span>
                 <span className="truncate text-xs tabular-nums text-gray-400">{formatRunStart(run.started_at) || 'Unknown'}</span>
                 <span className="truncate text-xs tabular-nums text-gray-400" data-testid="run-row-duration">

@@ -347,6 +347,21 @@ class TestMemoryProviderEdgeCases:
         )
 
     @pytest.mark.asyncio
+    async def test_dream_relationship_types_are_projected(self, svc, db_engine, monkeypatch):
+        for key in ("a", "b"):
+            path = _write_topic(svc, key)
+            _insert_row(db_engine, key, path, tags="t")
+        _write_index(svc, ["a", "b"])
+        _insert_relationship(db_engine, "a", "b", type_="derived_from", origin="dream")
+        _insert_relationship(db_engine, "b", "a", type_="part_of", origin="dream")
+        _disable_llm(monkeypatch)
+        _patch_lint_env(monkeypatch, db_engine, svc)
+
+        view = await MemoryGraphProvider(memory_service=svc).project(scope="global")
+
+        assert {edge.type for edge in view.edges} == {EdgeType.DERIVED_FROM, EdgeType.PART_OF}
+
+    @pytest.mark.asyncio
     async def test_relationship_read_is_bounded_to_the_node_set(
         self, populated_scope, db_engine, monkeypatch
     ):
@@ -458,7 +473,13 @@ class TestMemoryProviderEdgeCases:
         # holds none here — so only the store relates_to edge (a→b) remains.
         assert [e.type for e in view.edges] == [EdgeType.RELATES_TO]
         # EdgeType has no orphan/hub/stale/poison members.
-        assert {t.value for t in EdgeType} == {"relates_to", "contradiction", "supersedes"}
+        assert {t.value for t in EdgeType} == {
+            "relates_to",
+            "contradiction",
+            "supersedes",
+            "derived_from",
+            "part_of",
+        }
 
     @pytest.mark.asyncio
     async def test_project_completes_under_two_seconds(self, populated_scope, monkeypatch):

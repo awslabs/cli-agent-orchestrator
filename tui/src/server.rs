@@ -465,6 +465,7 @@ fn route(id: CommandId) -> Option<Route> {
         // compiler and lint repair in-process; `memory doctor` inspects local files).
         CommandId::MemoryCompact => None,
         CommandId::MemoryDoctor => None,
+        CommandId::MemoryDream => None,
         CommandId::MemoryHeal => None,
         // HANDOFF, all five — OQ-6. No route exists, and ADR-02 forbids the subprocess that
         // would be the only alternative, so they cannot run captured in-pane at all. The
@@ -609,7 +610,7 @@ fn route(id: CommandId) -> Option<Route> {
         // ── `cao plugin *` — HIDE, all four ───────────────────────────────────────────────
         // Routeless on purpose, not for want of endpoints: `/plugins` exists (and now carries a
         // read-scope gate). `catalog.rs` classifies all four as `Policy::Hidden`, which is what
-        // the surface requires until it graduates (#1244): a HANDOFF row is
+        // the surface requires until it graduates (#1393): a HANDOFF row is
         // offered in navigation and drives the terminal, so it would ship the surface just as
         // much as IN-APP, and only HIDE is "not offered at all" (FR-4.3).
         //
@@ -625,8 +626,13 @@ fn route(id: CommandId) -> Option<Route> {
         // Experimental Remote CAO is hidden and deliberately has no local API mapping.
         CommandId::RemoteAdd => None,
         CommandId::RemoteCheck => None,
+        CommandId::RemoteConnect => None,
         CommandId::RemoteList => None,
         CommandId::RemoteRemove => None,
+
+        // `cao setup *` — HIDE, reads guides packaged with the CLI.
+        CommandId::SetupList => None,
+        CommandId::SetupShow => None,
 
         // ── `cao skills *` — HANDOFF, all three (OQ-6) ───────────────────────────────────
         // The entire group is routeless. `GET/POST /settings/skill-dirs` is NOT this: it returns
@@ -780,6 +786,7 @@ fn route(id: CommandId) -> Option<Route> {
         // (#583 Bolt 3, authoring-cli-verbs)
         CommandId::WorkflowCreate => None,
         CommandId::WorkflowUpdate => None,
+        CommandId::WorkflowUpgrade => None,
         // HIDE (issue #640), so it is unreachable through `commands()` and needs no route — the
         // arm exists because this `match` is exhaustive, not because a route was withheld. A route
         // does exist (`POST /workflows/runs/{run_id}/steps/{step_id}:replay`); it is unrouted here

@@ -507,9 +507,9 @@ class KiroAttestation:
 
 # Strings that indicate the agent encountered an error. All but the first are
 # error texts of Kiro CLI 3.5.0: a rate limit, a usage limit, a model that is not
-# available, and an expired login. Each one ends the turn with no answer. The
-# match is a substring of the whole buffer, so an answer that quotes one of
-# these texts also reads as an error.
+# available, an expired login, and a response stream that failed. Each one ends
+# the turn with no answer. The match is a substring of the whole buffer, so an
+# answer that quotes one of these texts also reads as an error.
 ERROR_INDICATORS = [
     "Kiro is having trouble responding right now",
     "Too many requests have been sent recently, please wait and try again later",
@@ -520,6 +520,8 @@ ERROR_INDICATORS = [
     "The model you've selected is temporarily unavailable",
     "Authentication expired - please log in again",
     "Your login session has expired. Please log in again",
+    "An unexpected error occurred during the response stream",
+    "A network failure occurred during the response stream",
 ]
 
 

@@ -38,24 +38,46 @@ def relpath_within_folder(relpath: str, folder: str) -> bool:
     return path_components[: len(folder_components)] == folder_components
 
 
-def is_excluded_relpath(relpath: str, exclude: Sequence[str]) -> bool:
-    """Apply the scanner's case-insensitive POSIX glob semantics."""
+def is_excluded_relpath(relpath: str, exclude: Sequence[str], *, is_dir: bool = False) -> bool:
+    """Apply directory exclusions to a directory or a file's ancestors."""
     folded_path = normalize_relpath(relpath).casefold()
+    directory_path = folded_path if is_dir else folded_path.rpartition("/")[0]
     patterns = tuple(
         unicodedata.normalize("NFC", pattern.replace("\\", "/")).casefold()
         for pattern in (*ALWAYS_EXCLUDED_PATTERNS, *exclude)
     )
-    return any(_posix_glob_matches(folded_path, pattern) for pattern in patterns)
+    return any(_posix_glob_matches(folded_path, pattern, directory_path) for pattern in patterns)
 
 
-def _posix_glob_matches(path: str, pattern: str) -> bool:
+def _fnmatch_path(path: str, pattern: str) -> bool:
+    if fnmatch.fnmatchcase(path, pattern):
+        return True
+    stripped = pattern
+    while stripped.startswith("**/"):
+        stripped = stripped[3:]
+        if fnmatch.fnmatchcase(path, stripped):
+            return True
+    return False
+
+
+def _posix_glob_matches(path: str, pattern: str, directory_path: str) -> bool:
     if pattern.endswith("/"):
         directory = pattern.rstrip("/")
-        return any(component == directory for component in path.split("/"))
+        if not directory or not directory_path:
+            return False
+        if "/" not in directory:
+            return any(
+                component == directory or fnmatch.fnmatchcase(component, directory)
+                for component in directory_path.split("/")
+            )
+        return (
+            directory_path == directory
+            or directory_path.startswith(f"{directory}/")
+            or _fnmatch_path(directory_path, directory)
+            or _fnmatch_path(directory_path, f"{directory}/*")
+        )
     if "/" not in pattern and any(
         fnmatch.fnmatchcase(component, pattern) for component in path.split("/")
     ):
         return True
-    return fnmatch.fnmatchcase(path, pattern) or (
-        pattern.startswith("**/") and fnmatch.fnmatchcase(path, pattern[3:])
-    )
+    return _fnmatch_path(path, pattern)

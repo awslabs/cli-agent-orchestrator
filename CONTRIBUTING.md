@@ -7,6 +7,64 @@ Please read through this document before submitting any issues or pull requests 
 information to effectively respond to your bug report or contribution.
 
 
+## Quick start for new contributors
+
+Find a [good first issue](https://github.com/awslabs/cli-agent-orchestrator/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22).
+Ask questions in [Discussions](https://github.com/awslabs/cli-agent-orchestrator/discussions) or use the
+[issue chooser](https://github.com/awslabs/cli-agent-orchestrator/issues/new/choose) to report a bug or request a feature.
+
+1. [Fork the repository](https://github.com/awslabs/cli-agent-orchestrator/fork) on GitHub. Replace `<your-username>`
+   with your GitHub username and clone your fork so `origin` points to it.
+
+   ```bash
+   git clone 'https://github.com/<your-username>/cli-agent-orchestrator.git'
+   cd cli-agent-orchestrator
+   git remote add upstream https://github.com/awslabs/cli-agent-orchestrator.git
+   git fetch upstream
+   ```
+
+2. Start one branch per topic from the latest `upstream/main`. Use a prefix such
+   as `feat/`, `fix/`, `docs/`, or `test/`. An issue number is optional
+   (`fix/1234-short-name`).
+
+   ```bash
+   git checkout -b docs/quick-start upstream/main
+   ```
+
+3. Install the [development prerequisites](DEVELOPMENT.md#prerequisites), then
+   install dependencies and run the quick test.
+
+   ```bash
+   uv sync
+   uv run pytest test/providers/test_kiro_cli_unit.py -v -k "test_initialization"
+   ```
+
+4. Make your change and run the checks that apply to it. See
+   [What CI runs on your pull request](DEVELOPMENT.md#what-ci-runs-on-your-pull-request)
+   and [Run All Quality Checks](DEVELOPMENT.md#run-all-quality-checks).
+   Review your change against [REVIEW.md](REVIEW.md).
+5. Stage the files you changed and use a Conventional Commits subject.
+   Common types here include `feat`, `fix`, `docs`, `test`, `build`, and `chore`.
+
+   ```bash
+   git add CONTRIBUTING.md
+   git commit -m "docs: clarify contributor setup"
+   ```
+
+6. Update your branch and push it to your fork. Use your branch name in the
+   push command. Maintainers may prefer a rebase before review.
+
+   ```bash
+   git fetch upstream
+   git merge upstream/main
+   git push -u origin docs/quick-start
+   ```
+
+7. Open a pull request from your fork branch into `awslabs/cli-agent-orchestrator`
+   on `main`. For a notable change, add a [changelog fragment](#changelog-entries)
+   once you have the pull request number, then commit and push it to the same branch.
+
+
 ## Reporting Bugs/Feature Requests
 
 We welcome you to use the GitHub issue tracker to report bugs or suggest features.
@@ -29,7 +87,7 @@ Contributions via pull requests are much appreciated. Before sending us a pull r
 
 To send us a pull request, please:
 
-1. Fork the repository.
+1. Fork the repository and start a topic branch as shown in the [quick start](#quick-start-for-new-contributors).
 2. Modify the source; please focus on the specific change you are contributing. If you also reformat all the code, it will be hard for us to focus on your change.
 3. Ensure local tests pass.
 4. Check the change against [`REVIEW.md`](REVIEW.md). It holds the lessons from earlier reviews. Human reviewers and the AI review apply it.
@@ -63,6 +121,12 @@ could contain `- Collect pull-request changelog fragments at release time.`
 See [`changelog.d/README.md`](changelog.d/README.md) for the format. The release
 bump collects these fragments alongside any hand-written `[Unreleased]` notes;
 you do not need to edit `CHANGELOG.md` in your pull request.
+
+## Feature map
+
+[`docs/feature-map/`](docs/feature-map/README.md) describes each feature area for people and coding
+agents: what exists, how to reach it, how to run it, and what usually misleads. If your change alters
+how an area behaves, update that area's entry in the same PR.
 
 
 ## Type checking: the mypy ratchet
@@ -141,12 +205,19 @@ A gitleaks secret scan runs on every PR and weekly over full history (see
 to catch secrets before they enter a commit. The same file installs two CAO
 Dojo trace hooks: the trace leak rule at commit time and the offline trace
 replay at push time (see
-[`examples/ag-ui/cao-dojo`](examples/ag-ui/cao-dojo/README.md#recorded-trace-and-drift-checks)).
+[`examples/ui/ag-ui/cao-dojo`](examples/ui/ag-ui/cao-dojo/README.md#recorded-trace-and-drift-checks)).
 If a secret ever lands, follow the
 [Leak Response & Git-History Scrub Runbook](docs/security.md)
 — **rotate/revoke first**, rewrite history only if warranted by the runbook's
 severity triage table.
 
+
+## Writing documentation
+
+Write for a reader who is new to the page, not for someone who already knows
+the change. Use the plain-English and source checks in
+[check A10](REVIEW.md#a10-documentation-and-editorial-quality). For a procedure,
+state what the reader needs, what to do, and what success looks like.
 
 ## Writing a blog post
 
@@ -165,8 +236,9 @@ marketing.
 
 **Editorial review:** [@haofeif](https://github.com/haofeif) (Haofei Feng) owns
 editorial review for the blog — request their review on your PR. The build
-enforces structure, but whether a post is worth publishing, and whether it reads
-well, is their call. If you're unsure an idea fits, ask in a
+enforces structure, and [check A10](REVIEW.md#a10-documentation-and-editorial-quality)
+checks how a reader will use the post. Neither replaces the editor's decision.
+If you're unsure an idea fits, ask in a
 [discussion](https://github.com/awslabs/cli-agent-orchestrator/discussions)
 before you write; that's a cheaper conversation than a rejected draft.
 
@@ -200,7 +272,11 @@ To add a post:
    becomes the summary on the blog index, and it must stand on its own. The build
    **fails** without it. Use that MDX comment form, not the HTML `<!-- -->` one —
    this site processes `.md` as MDX, where HTML comments are a syntax error.
-6. Verify locally before pushing:
+6. End with a takeaway or next step, then a short **About the author** or
+   **About the authors** section. Introduce the credited authors and explain
+   their connection to the work. Use details they have confirmed or already
+   published. Keep the front-matter byline too.
+7. Verify locally before pushing:
 
    ```bash
    cd docusaurus
@@ -212,6 +288,16 @@ To add a post:
 Style notes, mostly borrowed from how other AWS open source projects run their
 blogs:
 
+* Use [Introducing conductor mode in Kiro Crew](https://kiro.dev/blog/conductor-mode/)
+  as a benchmark. It starts with a real coordination problem, explains how it
+  tested the design and what failed, and ends with limits and a next step.
+  Use the same standard of evidence, not the same article structure.
+* Start with a real task, incident, or decision. Show what happened and what it
+  taught you before giving background. For a tutorial, state what the reader
+  will be able to do and show the result they should expect.
+* Read the rendered post from the preview through the author introduction.
+  Remove repeated setup and keep details that explain a decision, establish a
+  claim, or help the reader act. Label mock data and illustrative media.
 * Write for a global audience — skip regional slang and idioms.
 * Avoid "easy" and "simple"; describe what a step actually involves instead.
 * Avoid absolute claims ("always", "never", "guarantees") and comparisons against

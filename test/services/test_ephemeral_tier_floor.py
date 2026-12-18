@@ -149,10 +149,10 @@ def test_MF6_unknown_keys_warn_once_by_name(floor_store, monkeypatch, caplog):
     caplog.clear()
     create(floor_store)
     assert not caplog.records
-    raw["ephemeral"]["workflow_tool_ceiling"] = ["fs_read"]
+    raw["ephemeral"]["workflow_tool_ceiling_typo"] = ["fs_read"]
     create(floor_store)
     (record,) = caplog.records
-    assert record.getMessage().endswith("ephemeral.workflow_tool_ceiling")
+    assert record.getMessage().endswith("ephemeral.workflow_tool_ceiling_typo")
 
 
 def test_MF6_known_block_is_silent(floor_store, monkeypatch, caplog):

@@ -214,11 +214,11 @@ an objective classifier. These exceptions make that limitation reviewable.
 
 ## Validation
 
-The manual transcripts below are historical. At the design's 69909e98 pin,
-BAND_NAMES matches all 94 included entries. Existing E1 tests cover count,
-case-insensitive uniqueness, reserved-name composition and collision retry.
-Full reserved composition already pins the band-segment regex. Committed built-in
-clash/document-parity checks remain E3 follow-ups; manual validation here is not CI coverage.
+The manual transcripts below are historical. The CI tests in
+`test/services/test_ephemeral_band_names.py` check that BAND_NAMES matches all
+94 included entries and does not clash with built-in profiles. Existing E1 tests
+cover count, case-insensitive uniqueness, reserved-name composition and
+collision retry. Full reserved composition already pins the band-segment regex.
 
 Commands run against the included table's normalized-name column (94 rows),
 from a scratch file under a single `mktemp -d` directory (removed after use).
