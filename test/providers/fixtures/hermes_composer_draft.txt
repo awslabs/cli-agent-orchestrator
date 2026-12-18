@@ -1,0 +1,37 @@
+Session: local-session
+Welcome to Hermes Agent! Type your message or /help for commands.
+❯ draft marker alpha bravo charlie
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ☤ claude-sonnet-4 │ local-session
