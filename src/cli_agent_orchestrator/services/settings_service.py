@@ -1689,6 +1689,13 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         # VaultConfig rules the read path trusts before anything is persisted.
         # Subkeys stay rejected below so the file never passes through a
         # half-configured state.
+        if isinstance(value, str) and value.lstrip().startswith("{"):
+            # The CLI passes malformed JSON through as the raw string; name
+            # the syntax error instead of a misleading type error.
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"vault value is not valid JSON: {exc}") from exc
         if not isinstance(value, dict):
             raise ValueError(f"vault must be an object, got {type(value).__name__}")
         from cli_agent_orchestrator.services.vault.config import VaultConfig
@@ -1696,8 +1703,9 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         coerced = VaultConfig.model_validate(value).model_dump(mode="json")
     elif key.startswith("vault."):
         raise ValueError(
-            f"Edit memory.vault in {SETTINGS_FILE}, then run 'cao memory vault status' "
-            "to check the configuration."
+            "memory.vault subkeys cannot be set individually. Set the whole object with "
+            "cao config set memory.vault '<json object>', or edit memory.vault in "
+            f"{SETTINGS_FILE}, then run 'cao memory vault status' to check the configuration."
         )
     else:
         raise ValueError(f"Unknown memory setting: {key}")

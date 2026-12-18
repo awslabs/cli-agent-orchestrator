@@ -17,6 +17,29 @@ as `memory.vault.enabled` are rejected so the configuration is validated as
 one unit. After saving, run `cao memory vault status` to check the
 configuration.
 
+The CLI argument is the inner vault object only — without the
+`{"memory": {"vault": ...}}` wrapper used in `settings.json`:
+
+```bash
+cao config set memory.vault '{
+  "enabled": true,
+  "vaults": [{
+    "id": "knowledge-vault",
+    "root": "/path/to/your-vault",
+    "managed_folder": "_cao",
+    "mappings": [{
+      "folder": "_cao",
+      "scope": "global",
+      "writable": true
+    }]
+  }]
+}'
+```
+
+The stored copy replaces any previous `memory.vault` object wholesale (it is
+not merged), with schema defaults filled in and each vault `root` resolved to
+its real path.
+
 Replace every path and identifier in this example with values for your own
 environment. The paths below are placeholders.
 

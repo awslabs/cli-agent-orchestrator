@@ -772,9 +772,27 @@ def test_vault_subkey_settings_point_to_manual_configuration(settings_file):
         settings_service.set_memory_setting("vault.enabled", True)
     message = str(exc.value)
     assert "memory.vault" in message
+    assert "cao config set memory.vault '<json object>'" in message
     assert str(settings_file) in message
     assert "cao memory vault status" in message
     assert not settings_file.exists()
+
+
+def test_vault_malformed_json_string_reports_parse_error(settings_file):
+    with pytest.raises(ValueError, match="vault value is not valid JSON"):
+        settings_service.set_memory_setting("vault", '{"enabled": true,}')
+    assert not settings_file.exists()
+
+
+def test_vault_set_log_redacts_object(settings_file, tmp_path, caplog):
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+
+    with caplog.at_level("INFO", logger="cli_agent_orchestrator.services.settings_service"):
+        settings_service.set_memory_setting("vault", _valid_vault_object(vault_root))
+
+    assert "vault=<redacted>" in caplog.text
+    assert str(vault_root) not in caplog.text
 
 
 def test_vault_whole_object_round_trips_canonicalized(settings_file, tmp_path):
