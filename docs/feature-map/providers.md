@@ -197,9 +197,11 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
 - **A `codexConfig` override on the CAO server entry drops its local-token bearer.**
   Codex passes an MCP server only the variables named in its `env_vars`. CAO names
   `CAO_AUTH_LOCAL_TOKEN` for the CAO server, in every launch shape
-  `launches_bundled_cao_server` accepts, unless a `codexConfig` key replaces that
-  entry. Then the server's API calls get 401 in local-token mode until the profile lists
-  the name itself (`providers/codex.py:2197-2205`;
+  `launches_bundled_cao_server` accepts, unless any `codexConfig` key sets
+  `mcp_servers`, `mcp_servers.<name>` or a key under that entry, a timeout such as
+  `mcp_servers.<name>.tool_timeout_sec` included. Then the server's API calls get 401
+  in local-token mode until the profile lists the name itself (the `overridden` check
+  in `CodexProvider._build_codex_command`;
   [codex-cli.md](../codex-cli.md#mcp-server-integration)).
 
 ## kiro_cli

@@ -106,6 +106,11 @@ Implementation:
   MCP server only `PATH` and a few platform variables, and it expands these
   placeholders from its own environment. Without them, `workflow_return`
   cannot find the step of a structured workflow step.
+- In local-token mode, forward `CAO_AUTH_LOCAL_TOKEN` the same way, as a
+  `${CAO_AUTH_LOCAL_TOKEN:-}` placeholder, so the server can authenticate its
+  API calls. The token value is never written into the JSON. It is added only
+  when CAO itself has a non-blank token, and only to an entry whose program is
+  the CAO server.
 - Pass the merged MCP payload inline as JSON
 
 A grant without `web_fetch` also adds `--disable-builtin-mcps` and
