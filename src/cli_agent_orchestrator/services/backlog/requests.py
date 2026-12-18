@@ -71,10 +71,13 @@ def receipt(connection: sqlite3.Connection, workplace: str, request_id: str) -> 
     return dict(row) if row is not None else None
 
 
+def request_id_for(workplace: str, key: str) -> str:
+    return _digest(canonical(["backlog-request-v1", workplace, key]))
+
+
 def identity(workplace: str, key: str, intent: Intent) -> tuple[str, str]:
     """The request ID and the body fingerprint, as every request derives them."""
-    request_id = _digest(canonical(["backlog-request-v1", workplace, key]))
-    return request_id, _digest(canonical(intent.model_dump(exclude_none=True)))
+    return request_id_for(workplace, key), _digest(canonical(intent.model_dump(exclude_none=True)))
 
 
 def recorded(

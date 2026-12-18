@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import logging
 import sqlite3
 import time
@@ -68,12 +69,22 @@ def hint() -> None:
     without waiting for the periodic timer, which stays the guarantee.
     """
     loop = active_loop()
-    if loop is None:
+    # Only task attempts need the hint. With attempts off or invalid, the backlog refreshes as
+    # slice 2a does: on its timer and on its own requests.
+    if loop is None or loop.coordinator.attempts is None:
         return
     try:
         loop.request_all()
     except Exception as exc:
         logger.debug("Backlog refresh hint dropped (%s)", type(exc).__name__)
+
+
+def _intent_kind(intent: str) -> object:
+    try:
+        data = json.loads(intent)
+    except ValueError:
+        return None
+    return data.get("kind") if isinstance(data, dict) else None
 
 
 def now_ms() -> int:
@@ -147,6 +158,7 @@ class RefreshCoordinator:
         self.pause_before_write: Callable[[str], None] | None = None
         self.pause_before_reserve: Callable[[str], None] | None = None
         self.pause_after_reserve: Callable[[str], None] | None = None
+        self.pause_before_guard_wait: Callable[[str], None] | None = None
 
     def register(
         self, slug: str, root: str, actor: Principal = LOCAL_OPERATOR
@@ -215,7 +227,7 @@ class RefreshCoordinator:
                     "SELECT intent FROM backlog_requests WHERE workplace=? AND request_id=?",
                     (slug, request_id),
                 ).fetchone()
-                if '"bind_conductor"' in intent:
+                if _intent_kind(intent) == "bind_conductor":
                     return receipt | {"unchanged": False}
             return receipt
 
@@ -368,6 +380,15 @@ class RefreshCoordinator:
         mirror = _mirror_enabled()
         with connect(self.database, "write") as connection:
             store.workplace(connection, slug)
+            request_id = requests.request_id_for(slug, key)
+            stored = connection.execute(
+                """SELECT intent, actor, trust, channel FROM backlog_requests
+                   WHERE workplace=? AND request_id=?""",
+                (slug, request_id),
+            ).fetchone()
+            if stored is not None:
+                # A replay answers from the recorded bind, never from a fresh resolution.
+                return 200, self._bind_replay(connection, slug, request_id, stored, body)
             if body.terminal_id is not None:
                 entry = conductor.resolve_terminal(connection, body.terminal_id)
                 if entry is None:
@@ -391,6 +412,47 @@ class RefreshCoordinator:
                 connection, slug, key, intent, LOCAL_OPERATOR, now_ms(), mirror=mirror
             )
         return 200, receipt | {"resolved": conductor.resolved(entry, session)}
+
+    @staticmethod
+    def _bind_replay(
+        connection: sqlite3.Connection,
+        slug: str,
+        request_id: str,
+        stored: sqlite3.Row,
+        body: ConductorBody,
+    ) -> dict:
+        try:
+            intent = BindConductor.model_validate(json.loads(stored["intent"]))
+        except ValueError:
+            raise requests.RequestConflict from None
+        principal = (LOCAL_OPERATOR.identity, LOCAL_OPERATOR.trust, LOCAL_OPERATOR.channel)
+        if (stored["actor"], stored["trust"], stored["channel"]) != principal:
+            raise requests.RequestConflict
+        launch = conductor.launch_row(connection, intent.launch_id)
+        terminal = connection.execute(
+            "SELECT * FROM terminals WHERE id=?", (intent.terminal_id,)
+        ).fetchone()
+        session = (
+            terminal["tmux_session"]
+            if terminal is not None
+            else launch["session_name"] if launch is not None else None
+        )
+        if body.terminal_id is not None:
+            same = intent.selector == "terminal_id" and intent.terminal_id == body.terminal_id
+        else:
+            names = {body.session, conductor.SESSION_PREFIX + str(body.session)}
+            same = intent.selector == "session" and session in names
+        if not same:
+            raise requests.RequestConflict
+        receipt = requests.receipt(connection, slug, request_id)
+        assert receipt is not None
+        entry = {
+            "terminal_id": intent.terminal_id,
+            "agent_profile": terminal["agent_profile"] if terminal is not None else None,
+            "working_directory": terminal["working_directory"] if terminal is not None else None,
+            "started_at": conductor.iso(launch["created_at"]) if launch is not None else None,
+        }
+        return receipt | {"resolved": conductor.resolved(entry, str(session))}
 
     def clear(self, slug: str, key: str) -> dict:
         return self.enqueue(slug, key, ClearConductor(), LOCAL_OPERATOR)
@@ -509,7 +571,10 @@ class RefreshCoordinator:
             check = tasks.derived_check(item.check)
             binding = conductor.binding_row(connection, slug)
             reason, extra = None, {}
-            if live is not None:
+            if binding is None or binding["launch_id"] != launch or binding["observed"] != "live":
+                # First: a conductor replaced by the pre-pass learns nothing about the item.
+                reason = "conductor_changed"
+            elif live is not None:
                 # The caller is the bound conductor: let a client whose response was lost recover.
                 reason, extra = "attempt_live", {"attempt": dict(live)}
             elif prior is None or (prior.state, prior.rule) != ("ready", "eligible"):
@@ -520,8 +585,6 @@ class RefreshCoordinator:
                 self.attempts.max_heavy
             ):
                 reason = "heavy_capacity"
-            elif binding is None or binding["launch_id"] != launch or binding["observed"] != "live":
-                reason = "conductor_changed"
             requests.record_request(connection, slug, request_id, intent, principal, now)
             connection.execute(
                 """INSERT INTO backlog_request_outcomes
@@ -746,6 +809,8 @@ class RefreshCoordinator:
             }
         with self._guards_lock:
             guard = self._guards.setdefault(request_id, Lock())
+        if self.pause_before_guard_wait is not None:
+            self.pause_before_guard_wait(request_id)
         if not guard.acquire(timeout=GUARD_WAIT_SECONDS):
             return 409, {"reason": "in_progress", "detail": "start in progress"}
         try:
