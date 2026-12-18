@@ -1,5 +1,6 @@
 """Project a fenced request batch and its authoritative facts in one transaction."""
 
+import json
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import replace
@@ -319,6 +320,34 @@ def _save_projection(
     )
 
 
+def _unchanged_check_event(
+    connection: sqlite3.Connection,
+    workplace: str,
+    prior: Projection | None,
+    result: Result,
+    check_hash: str,
+    counts: dict[str, int],
+) -> str | None:
+    """Return the prior check_evaluated event id when this evaluation repeats it exactly."""
+    if prior is None or prior.check_event_id is None or prior.check_result != result:
+        return None
+    row = connection.execute(
+        """SELECT payload FROM backlog_history
+           WHERE workplace=? AND event_id=? AND kind='backlog.check_evaluated'""",
+        (workplace, prior.check_event_id),
+    ).fetchone()
+    if row is None:
+        return None
+    payload = json.loads(row[0])
+    if (payload.get("result"), payload.get("check_hash"), payload.get("leaf_counts")) != (
+        result,
+        check_hash,
+        counts,
+    ):
+        return None
+    return prior.check_event_id
+
+
 def project(
     connection: sqlite3.Connection,
     original: Snapshot,
@@ -356,7 +385,14 @@ def project(
             observations[item_id],
             source_available=available,
         )
-        event_id = history.record(
+        event_id = _unchanged_check_event(
+            connection,
+            workplace,
+            snapshot.projections.get(item_id),
+            result,
+            item.check_hash,
+            counts,
+        ) or history.record(
             connection,
             workplace,
             now,
