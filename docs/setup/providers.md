@@ -398,13 +398,14 @@ are missing, the provider section's MCP check says where it broke.
 > ```bash
 > SUPERVISOR_ID=$(cao session status "$SESSION" --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["conductor"]["id"])')
 > curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/terminals/$SUPERVISOR_ID/inbox/messages?sender_id=$WORKER_ID&order=desc"
+> curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/terminals/$WORKER_ID/working-directory"
 > ```
 >
-> Expect an entry whose `"message"` contains `ASSIGN_OK`. Stop on a refusal, a prompt
-> or no verified callback within 300 seconds.
+> Expect an entry whose `"message"` contains `ASSIGN_OK`, and the worker's pane cwd in
+> `"working_directory"`. Stop on a refusal, a prompt or no verified callback within 300 seconds.
 > Before handoff, open a second shell and set `SESSION` to the same session name. Repeat
-> `cao session status "$SESSION" --workers` there while handoff is running and check the live worker's provider and pane
-> cwd.
+> `cao session status "$SESSION" --workers` there while handoff is running and check the live worker's provider. Set
+> `WORKER_ID` there to the handoff worker's ID and read its pane cwd with the `working-directory` command above.
 >
 > ```bash
 > cao session send "$SESSION" "Call handoff with agent_profile=code_supervisor, timeout=180. Ask the worker to reply HANDOFF_OK without editing files or delegating. Report the returned result." --timeout 300
