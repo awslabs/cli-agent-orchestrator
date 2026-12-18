@@ -539,10 +539,7 @@ class TestHermesComposerReader:
             "❯ draft marker alpha bravo charlie\n"
             " ☤ claude-sonnet-4 │ local-session\n"
         )
-        assert (
-            self._provider().extract_current_composer(pane)
-            == "draft marker alpha bravo charlie"
-        )
+        assert self._provider().extract_current_composer(pane) == "draft marker alpha bravo charlie"
 
     def test_transcript_only_empty_composer(self):
         pane = (
@@ -605,6 +602,24 @@ class TestHermesComposerReader:
     )
     def test_reader_safety_branches_return_none(self, pane):
         assert self._provider().extract_current_composer(pane) is None
+
+    def test_dialog_text_above_visible_draft_returns_none(self):
+        # Pins the _has_waiting_prompt guard itself: without it this pane
+        # reads as the draft "hello draft", because the prompt row and
+        # status bar are exactly the default composer shape.
+        pane = (
+            "Hermes needs your input\n"
+            "Other (type your answer)\n"
+            "❯ hello draft\n"
+            " ☤ claude-sonnet-4 │ local-session\n"
+        )
+        assert self._provider().extract_current_composer(pane) is None
+
+    def test_draft_continuation_with_status_words_is_kept(self):
+        # "ctx"/"YOLO" in a continuation row is user text, not chrome:
+        # only transcript rows (echo, header, separator) reject a draft.
+        pane = "❯ fix it\n" "ctx = load()  # YOLO\n" " ☤ claude-sonnet-4 │ local-session\n"
+        assert self._provider().extract_current_composer(pane) == "fix it\nctx = load()  # YOLO"
 
     def test_bare_empty_prompt(self):
         assert self._provider().extract_current_composer(HERMES_COMPLETED_OUTPUT) == ""

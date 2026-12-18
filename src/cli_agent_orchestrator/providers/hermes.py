@@ -52,8 +52,10 @@ MAX_STABLE_IDLE_TIMER_POLLS = int(os.environ.get("CAO_HERMES_MAX_STABLE_IDLE_POL
 # the prompt glyph. Only the default layout was captured on Hermes v0.23.5
 # (tmux capture-pane): "❯ <draft>" with continuation rows at column 0 and the
 # status bar below the composer. The themed shape ("<name> ❯" between
-# separator rails, status bar above the top rail) comes from the existing
-# inline fixtures in test_hermes_provider_unit.py, not a v0.23.5 capture.
+# separator rails, status bar above the top rail) is inferred: no capture
+# and no existing fixture shows a "<name> ❯" draft between rails (the
+# inline fixtures put other rows there), so that branch rests only on the
+# synthetic pane in test_themed_rails_draft.
 # A "?" or box-drawing prefix is a dialog row (e.g. the clarify "? ❯"), never
 # a profile name, so it cannot start the optional prefix.
 COMPOSER_PROMPT_PATTERN = r"^(?:[^\s│╭╰?][^\n│╭╰]*?\s)?[❯✦](?:\s(.*))?$"
@@ -92,6 +94,24 @@ def _is_chrome_line(line: str) -> bool:
         or re.match(SEPARATOR_PATTERN, stripped) is not None
         or re.match(STATUS_LINE_PATTERN, stripped) is not None
         or re.search(PROCESSING_PATTERN, stripped, re.IGNORECASE) is not None
+        or re.search(ASSISTANT_HEADER_PATTERN, stripped) is not None
+        or re.search(USER_PREFIX_PATTERN, stripped) is not None
+    )
+
+
+def _is_transcript_row(line: str) -> bool:
+    """Rows the transcript itself can place under a prompt-like row.
+
+    Narrower than _is_chrome_line on purpose: a draft continuation row is
+    user text, so words the status/processing patterns happen to match
+    ("ctx", "YOLO", "Initializing agent") must not disable recovery. Only
+    the user echo, assistant header, idle prompt and separator/rail rows
+    prove the prompt row above them was transcript, not the composer.
+    """
+    stripped = line.strip()
+    return (
+        _is_idle_line(stripped)
+        or re.match(SEPARATOR_PATTERN, stripped) is not None
         or re.search(ASSISTANT_HEADER_PATTERN, stripped) is not None
         or re.search(USER_PREFIX_PATTERN, stripped) is not None
     )
@@ -136,8 +156,6 @@ def _composer_draft(composer_rows: list[str]) -> Optional[str]:
         return None
     first = match.group(1) or ""
     if re.search(COMPOSER_PROCESSING_HINT_PATTERN, first):
-        return None
-    if any(re.match(COMPOSER_RAIL_PATTERN, row) for row in continuation):
         return None
     return "\n".join([first, *continuation]).rstrip()
 
@@ -398,11 +416,7 @@ class HermesProvider(BaseProvider):
         if re.match(COMPOSER_RAIL_PATTERN, rows[bottom]):
             # Themed pane: status, rail, composer rows, rail.
             top = next(
-                (
-                    i
-                    for i in range(bottom - 1, -1, -1)
-                    if re.match(COMPOSER_RAIL_PATTERN, rows[i])
-                ),
+                (i for i in range(bottom - 1, -1, -1) if re.match(COMPOSER_RAIL_PATTERN, rows[i])),
                 -1,
             )
             if top < 0 or top + 1 == bottom:
@@ -420,9 +434,7 @@ class HermesProvider(BaseProvider):
                     continuation = rows[i + 1 : bottom]
                     while continuation and not continuation[-1].strip():
                         continuation.pop()
-                    if any(
-                        row.strip() and _is_chrome_line(row.strip()) for row in continuation
-                    ):
+                    if any(row.strip() and _is_transcript_row(row.strip()) for row in continuation):
                         return None
                     return _composer_draft([rows[i], *continuation])
             return None

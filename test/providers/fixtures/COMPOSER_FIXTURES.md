@@ -102,10 +102,10 @@ reader has to cross it. `wrapped` is the exception: it is trimmed to 8 rows
   Unlike the excerpts above, this one is trimmed to 8 rows: the status bar
   is row 5, followed by 3 blank rows, and the rest of the 40-row pane's
   bottom padding was not kept. Where exactly the status bar sat in the
-  original 60x40 pane was not recorded, so this file does not show it
-  pinned to the last row; the reader strips trailing blank rows before
-  anchoring on the status bar, which is why the trimmed excerpt still
-  exercises the same shape.
+  original 60x40 pane was not recorded, so the 60-column layout around
+  the status bar is unknown: this excerpt tests only the soft wrap and
+  the status bar without `│`, not the gap between composer and status
+  bar in a full pane.
 
 `hermes_clarify_dialog.txt` and `hermes_approval_dialog.txt` hold the dialog
 panes already used inline in `test_hermes_provider_unit.py`

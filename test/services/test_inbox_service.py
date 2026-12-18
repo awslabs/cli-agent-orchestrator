@@ -2685,7 +2685,10 @@ class TestDialogGuardCoversSubmitRecovery:
         and the inbox path (``full_resend_requires_composer_evidence=True``)
         sends nothing at all. That is what keeps the unguarded bare Enter out of
         reach on these captures. The separate guard tests also cover a dialog
-        that leaves the composer visible.
+        that leaves the composer visible. Hermes is the exception in shape:
+        its dialog fixtures are inline excerpts, not captures, the clarify
+        pane still shows its ``? ❯`` row, and it returns None through
+        dialog-text detection (``_has_waiting_prompt``).
         """
         from cli_agent_orchestrator.providers.manager import ProviderManager
 
