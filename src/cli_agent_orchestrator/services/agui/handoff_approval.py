@@ -405,9 +405,11 @@ def _claude_approve_needs_yes_row(provider: str, reason: str, shown: str) -> boo
     Approve is a bare Enter unless this is true, and Enter selects the row under the cursor, so
     it is only safe on a row CAO has identified. The plan dialog (a walk to one row) and the
     workspace trust prompt (the trust row) have their own checks. A ``permission_request``
-    needs the cursor on a row that is exactly ``Yes``, with ONE exception: one whose footer
-    ``main`` already read as waiting (see ``footer_matches_legacy_pattern``) keeps the bare
-    Enter it always had. That is the known limit of this check, not a verified row.
+    needs the cursor on a row that is exactly ``Yes`` when its footer is one ``main`` does not
+    recognise. A dialog whose footer ``main`` recognises (see ``footer_matches_legacy_pattern``)
+    keeps the bare Enter ``main`` sends for that dialog, including on a screen where ``main``'s
+    narrower read missed it (on the raw path, a footer followed by blank rows). That is the
+    known limit of this check, not a verified row.
 
     ``unknown_prompt`` is left as ``main`` has it. No screen this change newly reads as
     waiting reaches that reason: every one of them is a plan dialog, a footer the waiting

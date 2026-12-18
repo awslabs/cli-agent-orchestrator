@@ -761,9 +761,11 @@ that decision's outcome, which names the delivered decision; nothing is typed fo
 the edit.
 
 Claude Code dialogs that Enter would answer wrongly have their own reasons, because Enter
-selects the row under the cursor. **The rule: for a Claude Code dialog that CAO reads as
-waiting, approve is offered and delivered only for a row CAO has identified. Everything else
-is deny only.** The rows that can be approved are:
+selects the row under the cursor. **The rule: an Enter on a Claude Code dialog whose footer
+`main` does not recognise is sent only on a verified row, and everything else on such a
+dialog is deny only. A dialog whose footer `main` recognises keeps the bare Enter `main`
+sends for that dialog, including on a screen where `main`'s narrower read missed it.** The
+rows that can be approved are:
 
 - the plan dialog's "Yes, manually approve edits", reached by moving the cursor to it;
 - the workspace trust prompt's "Yes, I trust this folder";
@@ -782,11 +784,15 @@ the pane, including CAO's own last key. What is left is a key pressed after CAO'
 or a redraw slower than the bounded wait, which fails closed (no Enter). The bypass and
 model-upgrade prompts never get an Enter from an answer.
 
-**Known limit: a dialog whose footer `main` already read as waiting keeps its bare Enter.**
-That is a footer with `↑/↓ to navigate` (AskUserQuestion), `Enter to confirm ·`, or the
-2.1.310 `Esc to cancel · Tab to amend`, all in that exact case. Approve there is an Enter on the row
-under the cursor, which on every recorded capture of a permission dialog is the single-use
-"Yes", and on AskUserQuestion is its first answer. `claude-code:unknown_prompt` is left as it
+**Known limit: a dialog whose footer `main` recognises keeps the bare Enter `main` sends for
+that dialog.** The footers `main` recognises are `↑/↓ to navigate` (AskUserQuestion),
+`Enter to confirm ·`, and the 2.1.310 `Esc to cancel · Tab to amend`, all in that exact case.
+Approve there is an Enter on the row under the cursor, which on every recorded capture of a
+permission dialog is the single-use "Yes", and on AskUserQuestion is its first answer. This
+also holds on a screen where `main`'s narrower read missed the dialog: on the raw path
+(`CAO_PYTE_STATUS=false`) `main` read the last six lines with blank lines kept, and CAO now
+reads the last six non-blank rows, so such a footer followed by blank lines is newly read as
+waiting and gets the same bare Enter `main` sends for it without the blank lines. `claude-code:unknown_prompt` is left as it
 was for the same reason: no screen that the status rule newly reads as waiting reaches it.
 
 - `claude-code:plan_approval` (the plan dialog, whose first row is "Yes, and use auto mode").
@@ -816,8 +822,8 @@ was for the same reason: no screen that the status rule newly reads as waiting r
   on a numbered row that is exactly "Yes"; when the operator answers, CAO takes the delivery
   lock and sends one Enter only if the cursor is on such a row in two reads 0.2 seconds apart
   (at most 0.2 seconds added). Otherwise the card offers deny only, or the answer is refused
-  with no key sent. A dialog whose footer `main` already read keeps a bare Enter (the known
-  limit above). `edit` is never offered.
+  with no key sent. A dialog whose footer `main` recognises keeps the bare Enter `main` sends
+  for that dialog (the known limit above). `edit` is never offered.
 - `claude-code:bypass_prompt` offers deny only. CAO answers this startup dialog itself, and
   Enter on it selects "No, exit". Deny sends Escape, the dialog's own "esc to cancel", which
   declines bypass mode; it was not checked on a live run whether Claude Code then exits.
