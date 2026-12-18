@@ -189,7 +189,7 @@ class TestInitializePassesResolvedInitTimeout:
         await provider.initialize()
 
         assert mock_handle.call_args.args == ()  # nothing positional
-        assert mock_handle.call_args.kwargs == {"outer_timeout": 180}
+        assert mock_handle.call_args.kwargs == {"outer_timeout": 180, "command": "claude"}
 
 
 class TestGetInitTimeoutEdgeCases:

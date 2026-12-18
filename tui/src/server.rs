@@ -610,7 +610,7 @@ fn route(id: CommandId) -> Option<Route> {
         // ── `cao plugin *` — HIDE, all four ───────────────────────────────────────────────
         // Routeless on purpose, not for want of endpoints: `/plugins` exists (and now carries a
         // read-scope gate). `catalog.rs` classifies all four as `Policy::Hidden`, which is what
-        // the surface requires until it graduates (#1244): a HANDOFF row is
+        // the surface requires until it graduates (#1393): a HANDOFF row is
         // offered in navigation and drives the terminal, so it would ship the surface just as
         // much as IN-APP, and only HIDE is "not offered at all" (FR-4.3).
         //
@@ -626,6 +626,7 @@ fn route(id: CommandId) -> Option<Route> {
         // Experimental Remote CAO is hidden and deliberately has no local API mapping.
         CommandId::RemoteAdd => None,
         CommandId::RemoteCheck => None,
+        CommandId::RemoteConnect => None,
         CommandId::RemoteList => None,
         CommandId::RemoteRemove => None,
 

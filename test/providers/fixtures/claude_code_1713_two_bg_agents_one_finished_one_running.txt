@@ -1,0 +1,50 @@
+
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code[0m [38;5;248mv2.1.348[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;248mHaiku 5.5 · Claude Max[39m
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;248m~/scratch[39m
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mLaunch two background Agent tasks now, both with run_in_background set to true, in parallel in a single message. Agent "A" must only run the Bash command [38;5;153msleep 30[38;5;231m and report done. [39m
+  [38;5;231mAgent "B" must only run the Bash command [38;5;153msleep 150[38;5;231m and report done. After launching them, end your turn immediately without waiting or checking on them. When a background agent [39m
+  [38;5;231mfinishes, just reply with one short line.[39m
+
+[38;5;75m[49m●[39m [1m2[0m background agents launched [38;5;248m(↓ to manage)[39m
+   [38;5;248m├[39m [1mRun sleep 30 in background[0m
+   [38;5;248m└[39m [1mRun sleep 150 in background[0m
+
+[38;5;231m●[39m Both background agents are launched: A runs [38;5;153msleep 30[39m and B runs [38;5;153msleep 150[39m. I'm not checking on them; each will report back when it finishes.
+
+[38;5;248m✻[39m [38;5;248mWaiting for [1m2[0m[38;5;248m background agents to finish[39m
+
+[38;5;248m›[39m [38;5;248mMessage from @general-purpose (ctrl+o to expand)[39m
+
+[38;5;231m●[39m Agent A finished its [38;5;153msleep 30[39m and reported done. Agent B is still running its [38;5;153msleep 150[39m.
+
+[38;5;75m●[39m Agent "Run sleep 30 in background" finished[38;5;248m · 32s[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[38;5;244m─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;220m⏵⏵ auto mode on[38;5;248m (shift+tab to cycle) · ← 4 agents · ↓ to manage[39m
+
+  [1m● main[0m
+  [38;5;248m◯ general-purpose[39m  [38;5;248mSleeping for 150 seconds[39m                                                                                                                   [38;5;248m1m 18s · ↓ 28.4k tokens[39m
