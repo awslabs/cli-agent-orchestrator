@@ -44,14 +44,39 @@ class TestExtractionFailureStatus:
             resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body())
         assert resp.status_code == 500
 
-    def test_detail_is_a_plain_string_without_kind(self, client):
-        # Contract: only step-execution outcomes carry the structured
-        # {"message", "kind", "terminal_id"} detail. This is not one of them.
-        with patch(_RUN_STEP, new=AsyncMock(side_effect=OutputExtractionError(_MARKER_MISSING))):
+    def test_detail_is_structured_with_the_worker_terminal_id(self, client):
+        # Issue #1261 (b): the step ran on a known worker, so the 500 names it as a
+        # field. The client never scrapes a terminal id out of 5xx text.
+        exc = OutputExtractionError(f"terminal abc12345: {_MARKER_MISSING}")
+        exc.terminal_id = "abc12345"
+        with patch(_RUN_STEP, new=AsyncMock(side_effect=exc)):
             resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body())
-        detail = resp.json()["detail"]
-        assert isinstance(detail, str)
-        assert _MARKER_MISSING in detail
+        assert resp.status_code == 500
+        assert resp.json()["detail"] == {
+            "message": f"terminal abc12345: {_MARKER_MISSING}",
+            "kind": "extraction_failed",
+            "terminal_id": "abc12345",
+        }
+
+    def test_detail_without_a_worker_has_null_terminal_id(self, client):
+        # A worker id that is not a plain string is never relayed.
+        exc = OutputExtractionError(f"terminal deadbeef: {_MARKER_MISSING}")
+        exc.terminal_id = {"id": "deadbeef"}
+        for error in (OutputExtractionError(_MARKER_MISSING), exc):
+            with patch(_RUN_STEP, new=AsyncMock(side_effect=error)):
+                resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body())
+            assert resp.status_code == 500
+            detail = resp.json()["detail"]
+            assert detail["kind"] == "extraction_failed"
+            assert detail["terminal_id"] is None
+            assert detail["message"] == str(error)
+
+    def test_catch_all_500_stays_a_plain_string_without_kind(self, client):
+        # The other 500 knows no worker: it keeps the documented plain-string shape.
+        with patch(_RUN_STEP, new=AsyncMock(side_effect=RuntimeError("terminal deadbeef boom"))):
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body())
+        assert resp.status_code == 500
+        assert resp.json()["detail"] == "Failed to run step: terminal deadbeef boom"
 
     def test_bad_terminal_reference_still_maps_to_404(self, client):
         # The other half of the contract, pinned so narrowing the arm above did

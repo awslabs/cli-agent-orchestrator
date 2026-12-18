@@ -320,9 +320,10 @@ class TestHandoffOutcomes:
         assert result.terminal_id == "a1b2c3d4"
 
     @patch("cli_agent_orchestrator.utils.orchestration._resolve_handoff_provider")
-    def test_legacy_string_detail_still_scrapes_terminal_id(self, mock_provider):
-        """Backward-compat: an older server returning a plain-string detail still
-        yields the terminal id via the regex fallback."""
+    def test_legacy_string_5xx_detail_is_not_scraped(self, mock_provider):
+        """Issue #1261 (b): a plain-string 5xx names no worker. The current server
+        sends terminal_id as a field on every 5xx that has one, so ``terminal <id>``
+        text in a plain 5xx (an old server, a proxy) is not trusted as the worker."""
         mock_provider.return_value = _ctx("kiro_cli")
 
         legacy_resp = MagicMock()
@@ -336,7 +337,8 @@ class TestHandoffOutcomes:
             result = asyncio.run(_handoff_impl("developer", "Do task", timeout=600))
 
         assert result.success is False
-        assert result.terminal_id == "a1b2c3d4"
+        assert result.terminal_id is None
+        assert "a1b2c3d4 was" not in result.message
 
     @patch("cli_agent_orchestrator.utils.orchestration._get_cleanup_nudge", return_value="")
     @patch("cli_agent_orchestrator.utils.orchestration._resolve_handoff_provider")
