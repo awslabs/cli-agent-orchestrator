@@ -541,8 +541,8 @@ class TestHermesComposerReader:
 
     def test_held_draft_with_processing_marker_still_reads_processing(self):
         pane = (
-            "\u276f draft marker alpha bravo charlie\n"
-            " \u2624 claude-sonnet-4 \u2502 msg=interrupt \u00b7 Ctrl+C cancel\n"
+            "❯ draft marker alpha bravo charlie\n"
+            " ☤ claude-sonnet-4 │ msg=interrupt · Ctrl+C cancel\n"
         )
         assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
 
