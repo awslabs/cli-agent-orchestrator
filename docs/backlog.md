@@ -291,8 +291,11 @@ Changing the conductor closes the old conductor's reserved attempts as
 `ended` or `missing`. A binding whose conductor has ended or gone is never
 rebound automatically: run `set` again after you relaunch it. The show form
 also lists `untagged_workers` (live terminals the conductor started that no
-attempt names, up to 50) and `orphan_tasks` (open tasks the conductor created
-with no live attempt).
+attempt names, up to 50) and `orphan_tasks`: the number of `draft` or `ready`
+tasks the bound conductor owns in the workplace root that no attempt references.
+They are left by a start that failed between creating the task and linking it,
+for example when approval failed; the backlog never writes a task after it
+creates one, so cancel them with `cao task cancel`.
 
 The binding is advisory. CAO identifies the conductor from the `caller_id` its
 terminal sends, which prevents an honest agent from acting for the wrong
@@ -318,28 +321,53 @@ CAO then:
 The reservation lasts `backlog.attempts.reservation_seconds` (default 900).
 Assigning the task to a worker before it ends makes the attempt `active`;
 otherwise it closes as `reservation_expired` and the item is ready again. A
-retry with the same key returns 200 with the same attempt. `start` refuses an
-item with a live attempt (`attempt_live`, with that attempt in the body), an
-item that isn't ready (`item_not_ready`), a full heavy cap (`heavy_capacity`;
-`backlog.max_heavy` live heavy attempts per workplace, default 2), and a
-caller that isn't the bound conductor (403). A task the task service refuses
-closes the attempt as `task_refused`.
+retry with the same key returns 200 with the same attempt. `start` refuses with
+409 and records the refusal, checking in this order:
+
+- `conductor_changed`: the binding moved, or its conductor is no longer live,
+  between the caller check and the reservation;
+- `attempt_live`: the item already has a live attempt, which is in the body;
+- `item_not_ready`;
+- `no_worker_check`: the item's check has only person leaves;
+- `heavy_capacity`: `backlog.max_heavy` live heavy attempts per workplace
+  (default 2) are already open.
+
+A caller that isn't the bound conductor's current launch gets 403, and no row
+is written. Two 409s are retryable and record nothing: `busy` (the workplace
+stayed busy through one retry) and `in_progress` (a same-key replay waited 10
+seconds for the first call to link its task). A task the task service refuses,
+at creation or approval, closes the attempt as `task_refused`.
 
 While the attempt is open, each refresh follows the task and its worker:
 
-- the worker's launch ending, or its terminal going, closes the attempt as
-  `launch_ended`; a launch CAO can't verify reads `unverified` with a
-  `launch_*` status reason until the worker is gone;
+- the worker proven gone closes the attempt as `launch_ended`. For a verified
+  launch that means the launch is over and its terminal row is gone; for an
+  unverified one, that the terminal row is gone. A launch that is over while
+  its terminal row is kept reads `unverified / launch_ended_row_kept`, and a
+  terminal row gone while the verified launch is still open reads
+  `unverified / launch_missing`. A launch CAO can't verify reads `unverified`
+  with a `launch_*` status reason until the worker is gone;
 - a task that is held or cancelled reads `unverified` until the worker is
   gone, then closes as `task_held` or `task_cancelled`;
 - a task released back to the queue closes as `task_released`;
-- a done task makes the attempt `delivered` (`task_done`). The item stays
-  `working` until you accept it with `cao backlog accept KEY`, or close the
-  attempt and recheck;
+- a done task makes the attempt `delivered` (`task_done`), and the item reads
+  `waiting / attempt_delivered`. If the item's check passes and has no person
+  leaf, the item latches `done` at the next refresh. If the check has a person
+  leaf, it waits for `cao backlog accept KEY`;
 - a final item closes the attempt as `item_final`.
 
-A second live attempt on the same item, for example from a late assignment,
-reads `attempt_conflict` until one of them is closed.
+An item never has two live attempts. When a closed attempt's task is assigned
+again later, the backlog adopts that assignment as a new attempt; if the item
+already has another live attempt, the item reads `attempt_conflict` until one
+of them is closed.
+
+Some reasons cover more than one case:
+
+| Reason | Covers |
+|---|---|
+| `launch_ended` (close) | a verified launch that is over with its terminal row gone, and an unverified launch whose terminal row is gone, ended or not |
+| `launch_missing` (status) | no launch record with that id, and a verified launch still open whose terminal row is gone |
+| `task_missing` (status) | no task row, and a task in a state the reconcile doesn't expect, such as `draft` or `waiting` |
 
 ### Turning attempts off, and rolling back
 
