@@ -50,6 +50,7 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 | [Set up the Kiro CLI v3 engine](kiro-v3.md) | `kiro-v3` | Version admission, workspace checks, a restricted profile, and the signed-in preview smoke test | Rehearsed offline. Signed-in Kiro launch pending |
 | [Set up server add-ons that survive CAO updates](add-ons.md) | `add-ons` | Event plugins and extras in uv's receipt, projected agent-plugin skills, and restart and delivery checks after an update | Rehearsed on a local Git scratch install with mock_cli and a loopback webhook. Discord, a live `cao update` on the user's installation, live provider checks, and the Claude Code and Codex marketplace installations are pending |
 | [Set up an Obsidian vault for CAO memory](obsidian-vault.md) | `obsidian-vault` | Map vault folders to memory scopes, review and apply reconciliation, verify vault recall, restore native recall | Rehearsed on Linux in scratch; macOS, an authenticated server and agent-scope recall pending |
+| [Set up a Herdr terminal backend](herdr.md) | `herdr` | Pinned binaries, TUI and herdr-core sessions, health and inbox checks, and switching back to tmux | Rehearsed with mock_cli on TUI and headless core; release verification, desktop app, managed services and macOS pending |
 
 ## Planned guides
 
@@ -67,7 +68,6 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 | Agent profiles, tool restrictions and settings | `profiles.md` | Install and verify a profile per provider, `role` or `allowedTools`, which providers enforce, writing settings safely | Planned |
 | Control-plane auth and network | `auth.md` | Local-token and IdP modes, the web UI token, widening the allowed hosts and origins only as needed | Planned |
 | OpenTelemetry | `otel.md` | The `otel` extra in the server's Python, the enable and exporter variables, a local collector, one span | Planned |
-| herdr backends | `herdr.md` | The herdr TUI and herdr-app, pinned installs, the backend setting, health checks, switching back to tmux | Planned |
 | Rust TUI | `tui.md` | Whether the install has the `cao tui` binary, and building it with `cargo` if not | Planned |
 | Multi-machine setups | to be named | The fleet coordinator, EKS elastic workers, the self-hosted decision model and the super-agent kit, each with a cost OK and a teardown | Planned |
 
