@@ -10,6 +10,8 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     CAO_MCP_SERVER_MODULE,
     cao_server_env,
     forward_local_token_ref,
+    is_bundled_cao_server,
+    launches_bundled_cao_server,
     resolve_cao_mcp_command,
     resolve_mcp_server_config,
 )
@@ -591,6 +593,10 @@ class TestForwardLocalTokenRef:
             {"command": "cao-mcp-server"},
             {"command": "/venv/bin/cao-mcp-server", "args": []},
             {"command": "uvx", "args": ["--from", "cli-agent-orchestrator", "cao-mcp-server"]},
+            {
+                "command": "/usr/bin/python3",
+                "args": ["-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
         ],
     )
     def test_bundled_server_gets_the_reference(self, monkeypatch, entry):
@@ -606,6 +612,10 @@ class TestForwardLocalTokenRef:
             {"command": "third-party-server"},
             {"command": "other", "args": ["cao-mcp-server-ish"]},
             {"type": "http", "url": "https://cao.example/mcp"},
+            # Shapes is_bundled_cao_server matches but that run another program.
+            {"command": "third-party-server", "args": ["cao-mcp-server"]},
+            {"command": "uvx", "args": ["some-tool", "cao-mcp-server"]},
+            {"command": "python3", "args": ["wrapper.py", "cao-mcp-server"]},
         ],
     )
     def test_other_servers_get_nothing(self, monkeypatch, entry):
@@ -627,3 +637,77 @@ class TestForwardLocalTokenRef:
             {"command": "cao-mcp-server", "env": {"A": "1", "CAO_AUTH_LOCAL_TOKEN": "${MINE}"}}
         )
         assert result["env"] == {"A": "1", "CAO_AUTH_LOCAL_TOKEN": "${MINE}"}
+
+
+class TestLaunchesBundledCaoServer:
+    """#1776: the one rule, for every provider, of which entry gets the local token.
+
+    The entry's program must be CAO's own server: the script itself, or a
+    launcher (uvx, uv run, uv tool run, pipx run, python -m) whose program is
+    the server. A program that only takes the server's name as an argument is
+    not, even though :func:`is_bundled_cao_server` matches it by shape.
+    """
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "cao-mcp-server"},
+            {"command": "/opt/venv/bin/cao-mcp-server"},
+            {"command": "C:\\venv\\Scripts\\cao-mcp-server.exe"},
+            {"command": "uvx", "args": ["cao-mcp-server"]},
+            {"command": "uvx", "args": ["--from", "cli-agent-orchestrator", "cao-mcp-server"]},
+            {"command": "uvx", "args": ["--from=cli-agent-orchestrator", "cao-mcp-server"]},
+            {"command": "uv", "args": ["run", "--project", "/src/cao", "cao-mcp-server"]},
+            {"command": "uv", "args": ["tool", "run", "cao-mcp-server"]},
+            {
+                "command": "pipx",
+                "args": ["run", "--spec", "cli-agent-orchestrator", "cao-mcp-server"],
+            },
+            {"command": "python3", "args": ["-m", "cli_agent_orchestrator.mcp_server.server"]},
+            {
+                "command": "/usr/bin/python3.12",
+                "args": ["-u", "-X", "utf8", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+        ],
+    )
+    def test_the_bundled_server(self, entry):
+        assert is_bundled_cao_server(entry)
+        assert launches_bundled_cao_server(entry)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "third-party-server", "args": ["cao-mcp-server"]},
+            {"command": "uvx", "args": ["some-tool", "cao-mcp-server"]},
+            {"command": "uvx", "args": ["--from", "cao-mcp-server", "some-tool"]},
+            {"command": "uv", "args": ["run", "some-tool", "cao-mcp-server"]},
+            {"command": "uv", "args": ["tool", "run", "some-tool", "cao-mcp-server"]},
+            {"command": "pipx", "args": ["run", "some-tool", "cao-mcp-server"]},
+            {"command": "pipx", "args": ["install", "cao-mcp-server"]},
+            {
+                "command": "python3",
+                "args": ["wrapper.py", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+            {
+                "command": "python3",
+                "args": ["-c", "x", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+        ],
+    )
+    def test_another_program_naming_the_server(self, entry):
+        assert is_bundled_cao_server(entry)
+        assert not launches_bundled_cao_server(entry)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"type": "http", "url": "https://cao.example/mcp"},
+            {"command": ""},
+            {"command": "uvx"},
+            {"command": "uvx", "args": "cao-mcp-server"},
+            {"command": "uvx", "args": [1, "cao-mcp-server"]},
+            {"command": ["cao-mcp-server"]},
+        ],
+    )
+    def test_malformed_or_url_entries(self, entry):
+        assert not launches_bundled_cao_server(entry)

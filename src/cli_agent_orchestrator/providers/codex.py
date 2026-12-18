@@ -31,10 +31,10 @@ from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
     CAO_AUTH_LOCAL_TOKEN_ENV,
     CAO_MCP_SERVER_COMMAND,
-    CAO_MCP_SERVER_MODULE,
     CAO_TERMINAL_ID_ENV,
     forward_terminal_identity,
     is_bundled_cao_server,
+    launches_bundled_cao_server,
     resolve_mcp_server_config,
 )
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
@@ -55,102 +55,6 @@ _CAO_WORKER_MCP_ENV_VARS = (
     # valued, so the token never appears in the launch command.
     CAO_AUTH_LOCAL_TOKEN_ENV,
 )
-
-# Options of the launchers below that take a value in the next argument, so
-# that argument is not the program they run (`uvx --from <pkg> cao-mcp-server`,
-# `pipx run --spec <pkg> cao-mcp-server`, `python -X <opt> -m <module>`).
-_LAUNCHER_VALUE_OPTIONS = frozenset(
-    {
-        "--from",
-        "--with",
-        "--with-editable",
-        "--with-requirements",
-        "-w",
-        "--python",
-        "-p",
-        "--index",
-        "--index-url",
-        "-i",
-        "--extra-index-url",
-        "--default-index",
-        "--find-links",
-        "-f",
-        "--spec",
-        "--pip-args",
-        "--directory",
-        "--project",
-        "--package",
-        "--env-file",
-        "--cache-dir",
-        "--config-file",
-        "-W",
-        "-X",
-    }
-)
-
-
-def _program_name(value: str) -> str:
-    name = os.path.basename(value).lower()
-    return name[: -len(".exe")] if name.endswith(".exe") else name
-
-
-def _positionals(args: list) -> list[str]:
-    """The arguments that are not options or option values, in order."""
-    out: list[str] = []
-    skip = False
-    for arg in args:
-        if skip:
-            skip = False
-        elif not isinstance(arg, str):
-            return out
-        elif arg.startswith("-"):
-            skip = arg in _LAUNCHER_VALUE_OPTIONS
-        else:
-            out.append(arg)
-    return out
-
-
-def _launches_bundled_server(cfg: dict) -> bool:
-    """Is the program this entry runs the bundled server itself?
-
-    Narrower than ``is_bundled_cao_server``: the command must be the server
-    script, or a launcher whose program is the server (``uvx [opts]
-    cao-mcp-server``, ``uv run [opts] cao-mcp-server``, ``uv tool run`` and
-    ``pipx run`` likewise, ``python [opts] -m <server module>``). Another
-    program that merely takes ``cao-mcp-server`` as an argument, also through a
-    launcher (``uvx some-tool cao-mcp-server``), stays a custom process.
-    """
-    command = cfg.get("command")
-    args = cfg.get("args") or []
-    if not isinstance(command, str) or not command or not isinstance(args, list):
-        return False
-    name = _program_name(command)
-    if name == CAO_MCP_SERVER_COMMAND:
-        return True
-    if name.startswith("python"):
-        # The first argument that is not an option must be -m <server module>.
-        skip = False
-        for i, arg in enumerate(args):
-            if skip:
-                skip = False
-            elif arg == "-m":
-                return i + 1 < len(args) and args[i + 1] == CAO_MCP_SERVER_MODULE
-            elif isinstance(arg, str) and arg.startswith("-") and arg not in ("-", "-c"):
-                skip = arg in _LAUNCHER_VALUE_OPTIONS
-            else:
-                return False
-        return False
-    positionals = _positionals(args)
-    if name == "uvx":
-        program = positionals[:1]
-    elif name in ("uv", "pipx") and positionals[:1] == ["run"]:
-        program = positionals[1:2]
-    elif name == "uv" and positionals[:2] == ["tool", "run"]:
-        program = positionals[2:3]
-    else:
-        return False
-    return bool(program) and _program_name(program[0]) == CAO_MCP_SERVER_COMMAND
-
 
 # Regex patterns for Codex output analysis
 ANSI_CODE_PATTERN = r"\x1b\[[0-9;]*m"
@@ -2292,11 +2196,12 @@ class CodexProvider(BaseProvider):
                     )
                     if uses_bundled_command and not overridden:
                         required_env_vars += _CAO_WORKER_MCP_ENV_VARS
-                    elif is_cao_server and not overridden and _launches_bundled_server(cfg):
+                    elif not overridden and launches_bundled_cao_server(cfg):
                         # The bundled server launched by absolute path, through
                         # uvx or with python -m still needs its bearer in
-                        # local-token mode (#1776). Only the token: the other
-                        # worker variables stay tied to the bare command.
+                        # local-token mode (#1776), by the same rule claude_code
+                        # and copilot_cli use. Only the token: the other worker
+                        # variables stay tied to the bare command.
                         required_env_vars += (CAO_AUTH_LOCAL_TOKEN_ENV,)
                     env_vars = list(cfg.get("env_vars", []))
                     env_vars.extend(key for key in required_env_vars if key not in env_vars)

@@ -277,6 +277,103 @@ def is_bundled_cao_server(config: dict) -> bool:
     return False
 
 
+# Options of the launchers below that take a value in the next argument, so
+# that argument is not the program they run (`uvx --from <pkg> cao-mcp-server`,
+# `pipx run --spec <pkg> cao-mcp-server`, `python -X <opt> -m <module>`).
+_LAUNCHER_VALUE_OPTIONS = frozenset(
+    {
+        "--from",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "-w",
+        "--python",
+        "-p",
+        "--index",
+        "--index-url",
+        "-i",
+        "--extra-index-url",
+        "--default-index",
+        "--find-links",
+        "-f",
+        "--spec",
+        "--pip-args",
+        "--directory",
+        "--project",
+        "--package",
+        "--env-file",
+        "--cache-dir",
+        "--config-file",
+        "-W",
+        "-X",
+    }
+)
+
+
+def _program_name(value: str) -> str:
+    name = _basename(value).lower()
+    return name[: -len(".exe")] if name.endswith(".exe") else name
+
+
+def _positionals(args: list) -> list[str]:
+    """The arguments that are not options or option values, in order."""
+    out: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif not isinstance(arg, str):
+            return out
+        elif arg.startswith("-"):
+            skip = arg in _LAUNCHER_VALUE_OPTIONS
+        else:
+            out.append(arg)
+    return out
+
+
+def launches_bundled_cao_server(cfg: dict) -> bool:
+    """Is the program this entry runs **CAO's own** MCP server itself?
+
+    The rule for who gets ``CAO_AUTH_LOCAL_TOKEN`` (#1776), the same for every
+    provider. Narrower than :func:`is_bundled_cao_server`: the command must be the server
+    script, or a launcher whose program is the server (``uvx [opts]
+    cao-mcp-server``, ``uv run [opts] cao-mcp-server``, ``uv tool run`` and
+    ``pipx run`` likewise, ``python [opts] -m <server module>``). Another
+    program that merely takes ``cao-mcp-server`` as an argument, also through a
+    launcher (``uvx some-tool cao-mcp-server``), stays a custom process.
+    """
+    command = cfg.get("command")
+    args = cfg.get("args") or []
+    if not isinstance(command, str) or not command or not isinstance(args, list):
+        return False
+    name = _program_name(command)
+    if name == CAO_MCP_SERVER_COMMAND:
+        return True
+    if name.startswith("python"):
+        # The first argument that is not an option must be -m <server module>.
+        skip = False
+        for i, arg in enumerate(args):
+            if skip:
+                skip = False
+            elif arg == "-m":
+                return i + 1 < len(args) and args[i + 1] == CAO_MCP_SERVER_MODULE
+            elif isinstance(arg, str) and arg.startswith("-") and arg not in ("-", "-c"):
+                skip = arg in _LAUNCHER_VALUE_OPTIONS
+            else:
+                return False
+        return False
+    positionals = _positionals(args)
+    if name == "uvx":
+        program = positionals[:1]
+    elif name in ("uv", "pipx") and positionals[:1] == ["run"]:
+        program = positionals[1:2]
+    elif name == "uv" and positionals[:2] == ["tool", "run"]:
+        program = positionals[2:3]
+    else:
+        return False
+    return bool(program) and _program_name(program[0]) == CAO_MCP_SERVER_COMMAND
+
+
 def forward_terminal_identity(
     config: dict, terminal_id: str, *, server_name: str = "", inherited: bool = False
 ) -> dict:
@@ -352,14 +449,17 @@ def forward_local_token_ref(config: dict) -> dict:
     unset variable to an empty value, which leaves the bearer off, rather than
     to the literal text.
 
-    Only the bundled server gets it (:func:`is_bundled_cao_server`, by shape, as
-    for the coordinates): the token is this node's credential and a third-party
+    Only the bundled server gets it (:func:`launches_bundled_cao_server`, the
+    rule Codex uses too): the token is this node's credential and a third-party
     server has no use for it. Only when this process has a non-blank token, so a
     CAO with auth off writes the same config as before. A value the profile
     declared for the key is kept. PURE, like :func:`forward_terminal_identity`.
     """
     entry = dict(config)
-    if not is_bundled_cao_server(entry) or not os.getenv(CAO_AUTH_LOCAL_TOKEN_ENV, "").strip():
+    if (
+        not launches_bundled_cao_server(entry)
+        or not os.getenv(CAO_AUTH_LOCAL_TOKEN_ENV, "").strip()
+    ):
         return entry
     entry[_ENV_FIELD] = {
         CAO_AUTH_LOCAL_TOKEN_ENV: f"${{{CAO_AUTH_LOCAL_TOKEN_ENV}:-}}",
