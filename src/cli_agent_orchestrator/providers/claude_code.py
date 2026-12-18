@@ -11,9 +11,10 @@ import shlex
 import stat
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
@@ -606,6 +607,68 @@ REDUCED_MOTION_SPINNER_PATTERN = re.compile(
     + _REDUCED_MOTION_AFTER_ELLIPSIS,
     re.MULTILINE,
 )
+
+# The plan dialog ("Would you like to proceed?") lists what to do with the plan. Recorded on
+# 2.1.351:
+#
+#   ❯ 1. Yes, and use auto mode
+#     2. Yes, manually approve edits
+#     3. Tell Claude what to change
+#
+# Enter selects the row under the cursor, and the cursor starts on row 1. Only the option below
+# approves the plan and leaves the permission mode as it is. It is found by its text, never by
+# its position: another version may order, number or word the rows differently, and then nothing
+# matches and no approving key may be sent.
+PLAN_APPROVE_KEEP_MODE_OPTION = re.compile(r"yes,[ \t]+manually[ \t]+approve[ \t]+edits", re.I)
+_PLAN_QUESTION_ROW = re.compile(r"^[ \t]*Would you like to proceed\?[ \t]*$")
+# Rows are right-stripped before they are matched, so the row text runs to the end of the row.
+_NUMBERED_CHOICE = re.compile(
+    r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]*)?(?P<number>\d+)\.[ \t]+(?P<text>\S.*)$"
+)
+
+
+@dataclass(frozen=True)
+class PlanDialog:
+    """A plan-approval dialog read from the rows of a screen.
+
+    ``options`` are the texts of the numbered rows, in order, with the number and cursor
+    removed. It is empty when the rows are not numbered 1..n, so nothing can be chosen from
+    them. ``cursor`` is the index in ``options`` of the row that carries the cursor, or None
+    unless exactly one row does. ``live`` is true when the dialog is the one on screen now: it
+    has the choice-dialog shape and no idle prompt box below it, which a dismissed dialog left
+    in the scrollback does not.
+    """
+
+    options: Tuple[str, ...]
+    cursor: Optional[int]
+    live: bool
+
+
+def find_plan_dialog(text: str) -> Optional[PlanDialog]:
+    """Read the last plan-approval dialog in ``text`` (screen rows), or None if there is none.
+
+    A plan dialog is a row that is exactly ``Would you like to proceed?`` followed by at least
+    one numbered row, with no idle prompt box below the question. The question has to be a row
+    of its own, so the same words inside a tool's output or a sentence do not match.
+    """
+    rows = [r.rstrip() for r in text.split("\n") if r.strip()]
+    questions = [i for i, r in enumerate(rows) if _PLAN_QUESTION_ROW.match(r)]
+    if not questions:
+        return None
+    below = rows[questions[-1] :]
+    if ClaudeCodeProvider._has_idle_prompt_box(below):
+        return None
+    choices = [m for m in (_NUMBERED_CHOICE.match(r) for r in below[1:]) if m]
+    if not choices:
+        return None
+    if [int(m.group("number")) for m in choices] != list(range(1, len(choices) + 1)):
+        return PlanDialog(options=(), cursor=None, live=False)
+    marked = [i for i, m in enumerate(choices) if m.group("cursor")]
+    return PlanDialog(
+        options=tuple(m.group("text") for m in choices),
+        cursor=marked[0] if len(marked) == 1 else None,
+        live=ClaudeCodeProvider._choice_dialog_shape(below) is not None,
+    )
 
 
 class ClaudeCodeProvider(BaseProvider):

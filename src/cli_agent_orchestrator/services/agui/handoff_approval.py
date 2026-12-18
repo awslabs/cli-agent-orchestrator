@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Callable, Dict, List, Optional, Protocol
 
 from cli_agent_orchestrator.services.agui.base import AguiConstruct, UiEmitter
 from cli_agent_orchestrator.utils.text import plain_screen_text
@@ -30,11 +30,21 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 from cli_agent_orchestrator.providers.claude_code import (
+    BYPASS_PROMPT_PATTERN as CLAUDE_BYPASS_PATTERN,
+)
+from cli_agent_orchestrator.providers.claude_code import (
+    MODEL_UPGRADE_PROMPT_PATTERN as CLAUDE_MODEL_UPGRADE_PATTERN,
+)
+from cli_agent_orchestrator.providers.claude_code import (
+    PLAN_APPROVE_KEEP_MODE_OPTION as CLAUDE_PLAN_KEEP_MODE_OPTION,
+)
+from cli_agent_orchestrator.providers.claude_code import (
     TRUST_PROMPT_PATTERN as CLAUDE_TRUST_PATTERN,
 )
 from cli_agent_orchestrator.providers.claude_code import (
     WAITING_USER_ANSWER_PATTERN as CLAUDE_WAITING_PATTERN,
 )
+from cli_agent_orchestrator.providers.claude_code import find_plan_dialog as find_claude_plan_dialog
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN as CODEX_TRUST_PATTERN
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN_V2 as CODEX_TRUST_PATTERN_V2
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN_V3 as CODEX_TRUST_PATTERN_V3
@@ -141,8 +151,21 @@ def _classify_local(provider: str, raw_prompt: str) -> str:
         # Trust prompt takes priority (it also matches WAITING pattern sometimes)
         if re.search(CLAUDE_TRUST_PATTERN, text):
             return "trust_prompt"
+        # The bypass-mode warning and the model-upgrade nudge are answered by CAO itself at
+        # startup, and Enter on them is the wrong answer: the cursor is on "No, exit" (Claude
+        # Code quits) or on "Yes" (the model settings change and Claude Code restarts). Their
+        # footer ("enter to confirm · esc to cancel") also matches the waiting pattern, so
+        # they are named before it and are never offered an approve.
+        if re.search(CLAUDE_BYPASS_PATTERN, text):
+            return "bypass_prompt"
+        if re.search(CLAUDE_MODEL_UPGRADE_PATTERN, text):
+            return "model_upgrade_prompt"
         if re.search(CLAUDE_WAITING_PATTERN, text):
             return "permission_request"
+        # The plan dialog has its own reason because Enter on it does not mean "approve":
+        # it selects the row under the cursor, and the first row turns on auto mode.
+        if find_claude_plan_dialog(text) is not None:
+            return "plan_approval"
         return "unknown_prompt"
 
     elif provider == "kiro_cli":
@@ -319,10 +342,62 @@ def _sanitize_edited_text(text: str) -> str:
     return stripped.replace("\r", "").split("\n", 1)[0]
 
 
+_CLAUDE_PLAN_REASON = "claude-code:plan_approval"
+
+
+_CLAUDE_TRUST_REASON = "claude-code:trust_prompt"
+
+
+def _enter_selects_another_row(shown: str, wanted: str) -> bool:
+    """True when ``shown`` has a cursor row (``❯``) and none of them is the row ``wanted`` matches.
+
+    Enter selects the row under the cursor. With no cursor row on screen (a bare prompt text)
+    there is nothing to say Enter is wrong, and the answer is False.
+    """
+    cursor_rows = [
+        r for r in plain_screen_text(shown).split("\n") if r.strip().startswith(("❯", ">"))
+    ]
+    return bool(cursor_rows) and not any(re.search(wanted, r) for r in cursor_rows)
+
+
+def _claude_plan_approve_keys(dialog_text: Optional[str]) -> List[str]:
+    """Keys that approve a Claude Code plan without changing the permission mode.
+
+    Enter selects the row under the cursor, so a bare Enter approves whatever row the cursor
+    is on (on 2.1.351 the first, "Yes, and use auto mode"). The row to approve is the one whose
+    text is "Yes, manually approve edits". It is found in the rows of ``dialog_text`` by that
+    text, and reached from the row the cursor is on now: Down or Up once per row, then Enter.
+
+    Raises ``ValueError`` and sends nothing when ``dialog_text`` is not a live plan dialog,
+    when its rows are not numbered 1..n, when the cursor is not on exactly one row, or when
+    not exactly one row has that text (another version, another wording).
+    """
+    dialog = find_claude_plan_dialog(plain_screen_text(dialog_text or ""))
+    if dialog is None or not dialog.live:
+        raise ValueError(
+            "Cannot approve this plan: the plan dialog is no longer on screen as it was shown."
+        )
+    if dialog.cursor is None:
+        raise ValueError("Cannot approve this plan: the selection cursor is not on one option.")
+    targets = [
+        i for i, text in enumerate(dialog.options) if CLAUDE_PLAN_KEEP_MODE_OPTION.fullmatch(text)
+    ]
+    if len(targets) != 1:
+        raise ValueError(
+            "Cannot approve this plan: the dialog has no 'Yes, manually approve edits' option, "
+            "so approving could change the permission mode. Answer it in the terminal."
+        )
+    steps = targets[0] - dialog.cursor
+    return ["Down" if steps > 0 else "Up"] * abs(steps) + ["Enter"]
+
+
 def _translate_decision(
     provider: str,
     decision: ApprovalDecision,
     edited_text: Optional[str] = None,
+    *,
+    reason: str = "",
+    dialog_text: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Translate a user decision into provider-specific terminal input.
 
@@ -331,6 +406,9 @@ def _translate_decision(
     - {"type": "key", "value": str} for one special key
     - {"type": "keys", "value": list[str]} for an ordered key sequence
     Existing providers retain their single-action behavior.
+
+    ``reason`` and ``dialog_text`` (the screen as it is now) matter only for the Claude Code
+    plan dialog, where approve is a walk to one option and not a bare Enter.
     """
     if decision == ApprovalDecision.EDIT:
         # Edit always sends the edited text, sanitized against terminal escape
@@ -345,6 +423,8 @@ def _translate_decision(
 
     if provider == "claude_code":
         if decision == ApprovalDecision.APPROVE:
+            if reason == _CLAUDE_PLAN_REASON:
+                return {"type": "keys", "value": _claude_plan_approve_keys(dialog_text)}
             return {"type": "key", "value": "Enter"}
         else:  # deny
             return {"type": "key", "value": "Escape"}
@@ -393,8 +473,17 @@ _DEFAULT_OPTIONS: Dict[str, List[str]] = {
 # dialog does not take as an amendment, so the operator's text never reaches
 # the agent. ``edit`` is therefore not offered here, and ``resume`` rejects it
 # (``decision not in interrupt.options``) before anything is typed.
+#
+# The plan dialog is a selector too. Its approve is offered only while the dialog on screen
+# has an option that approves without changing the permission mode (see
+# ``AgentHandoffWithApproval.on_provider_waiting``); deny is Escape and always works.
 _REASON_OPTIONS: Dict[str, List[str]] = {
     "claude-code:permission_request": ["approve", "deny"],
+    _CLAUDE_PLAN_REASON: ["approve", "deny"],
+    # Startup dialogs CAO answers itself. Deny is Escape, which declines them; approve would be
+    # an Enter on the row the cursor is on, and that row is "No, exit" or the upgrade.
+    "claude-code:bypass_prompt": ["deny"],
+    "claude-code:model_upgrade_prompt": ["deny"],
 }
 
 
@@ -452,9 +541,18 @@ class AgentHandoffWithApproval(AguiConstruct):
         self,
         emitter: UiEmitter,
         answer_delivery: Optional[AnswerDelivery] = None,
+        get_screen_fn: Optional[Callable[[str], Optional[str]]] = None,
     ) -> None:
+        """Create the construct.
+
+        ``get_screen_fn(terminal_id)`` returns the rendered screen text now. It is needed by
+        one answer only: approving a Claude Code plan walks the cursor to one option, which
+        needs the row the cursor is on at the moment of the answer. Without it that approve
+        is not offered and is refused.
+        """
         super().__init__(emitter)
         self._answer_delivery = answer_delivery
+        self._get_screen_fn = get_screen_fn
         self._interrupts: Dict[str, Interrupt] = {}
         # Map terminal_id -> interrupt_id for quick lookup of open interrupts
         self._terminal_to_interrupt: Dict[str, str] = {}
@@ -474,6 +572,10 @@ class AgentHandoffWithApproval(AguiConstruct):
         # contrary retry must continue the original terminal selection rather
         # than applying a new decision to the already-moved selector.
         self._delivery_decisions: Dict[str, ApprovalDecision] = {}
+        # The key sequence of a multi-key action, kept while part of it is delivered. A retry
+        # continues THIS sequence: working it out again from a screen the first keys already
+        # moved would count the walk from the wrong row.
+        self._delivery_actions: Dict[str, Dict[str, Any]] = {}
         # Per-terminal delivery locks. A delivery worker OUTLIVES its interrupt's
         # registry state (a status flap can expire interrupt A and open a new
         # interrupt B on the SAME terminal while A's worker is still pasting), and
@@ -519,6 +621,16 @@ class AgentHandoffWithApproval(AguiConstruct):
         message = ""
 
         options = _options_for_reason(reason)
+        if reason == _CLAUDE_PLAN_REASON and not self._can_approve_plan(raw_prompt):
+            # No option on this dialog approves it without changing the permission mode (or
+            # nothing can read the cursor), so approve is not offered. Same as ``edit`` on
+            # a permission dialog: the answer is refused (422 / RUN_ERROR) before a key is sent.
+            options = [o for o in options if o != ApprovalDecision.APPROVE.value]
+        if reason == _CLAUDE_TRUST_REASON and _enter_selects_another_row(
+            raw_prompt, CLAUDE_TRUST_PATTERN
+        ):
+            # 2.1.351 draws "❯ No, exit" above "Yes, I trust this folder": Enter would quit.
+            options = [o for o in options if o != ApprovalDecision.APPROVE.value]
 
         interrupt = Interrupt(
             reason=reason,
@@ -558,6 +670,26 @@ class AgentHandoffWithApproval(AguiConstruct):
             logger.debug("Failed to emit approval_card for interrupt %s", interrupt.id)
 
         return interrupt
+
+    def _live_screen(self, terminal_id: Optional[str]) -> Optional[str]:
+        """The screen text now, or None when there is no reader, no terminal or no screen."""
+        if self._get_screen_fn is None or not terminal_id:
+            return None
+        try:
+            return self._get_screen_fn(terminal_id)
+        except Exception:
+            logger.debug("Failed to read the screen of terminal %s", terminal_id)
+            return None
+
+    def _can_approve_plan(self, shown: str) -> bool:
+        """Whether approving the plan on this card can pick the option that keeps the mode."""
+        if self._get_screen_fn is None:
+            return False
+        try:
+            _claude_plan_approve_keys(shown)
+        except ValueError:
+            return False
+        return True
 
     async def resume(
         self,
@@ -624,7 +756,28 @@ class AgentHandoffWithApproval(AguiConstruct):
 
                 terminal_id = interrupt.metadata.get("terminal_id")
                 provider = interrupt.metadata.get("provider", "")
-                action = _translate_decision(provider, decision, edited_text)
+                # Part of a key sequence already on the terminal is finished, not rebuilt.
+                kept = (
+                    self._delivery_actions.get(interrupt_id)
+                    if self._delivery_progress.get(interrupt_id, 0) > 0
+                    else None
+                )
+                if kept is not None:
+                    action = kept
+                else:
+                    action = _translate_decision(
+                        provider,
+                        decision,
+                        edited_text,
+                        reason=interrupt.reason,
+                        dialog_text=(
+                            self._live_screen(terminal_id)
+                            if interrupt.reason == _CLAUDE_PLAN_REASON
+                            else None
+                        ),
+                    )
+                    if action["type"] == "keys":
+                        self._delivery_actions[interrupt_id] = action
 
                 task = asyncio.ensure_future(
                     self._deliver_and_commit(interrupt, decision, terminal_id, provider, action)
@@ -748,6 +901,7 @@ class AgentHandoffWithApproval(AguiConstruct):
                         if interrupt.resolved:
                             self._delivery_progress.pop(interrupt_id, None)
                             self._delivery_decisions.pop(interrupt_id, None)
+                            self._delivery_actions.pop(interrupt_id, None)
                             logger.info(
                                 "delivery failed but interrupt %s expired mid-flight;"
                                 " honoring expiry",
@@ -788,6 +942,7 @@ class AgentHandoffWithApproval(AguiConstruct):
         self._resolved_at[interrupt_id] = time.monotonic()
         self._delivery_progress.pop(interrupt_id, None)
         self._delivery_decisions.pop(interrupt_id, None)
+        self._delivery_actions.pop(interrupt_id, None)
         if terminal_id and self._terminal_to_interrupt.get(terminal_id) == interrupt_id:
             del self._terminal_to_interrupt[terminal_id]
 
@@ -831,6 +986,7 @@ class AgentHandoffWithApproval(AguiConstruct):
         self._resolved_at[interrupt_id] = time.monotonic()
         self._delivery_progress.pop(interrupt_id, None)
         self._delivery_decisions.pop(interrupt_id, None)
+        self._delivery_actions.pop(interrupt_id, None)
 
         # Remove from terminal map
         del self._terminal_to_interrupt[terminal_id]

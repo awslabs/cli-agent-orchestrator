@@ -760,6 +760,22 @@ same interrupt is already in flight, a later `edit` joins it instead and returns
 that decision's outcome, which names the delivered decision; nothing is typed for
 the edit.
 
+Claude Code dialogs that Enter would answer wrongly have their own reasons, because Enter
+selects the row under the cursor:
+
+- `claude-code:plan_approval` (the "Would you like to proceed?" plan dialog, whose first row
+  is "Yes, and use auto mode"). Approve is offered only while the dialog on screen has a row
+  with the text "Yes, manually approve edits", and the construct has a screen reader
+  (`get_screen_fn`, which the server sets). The approve is Down or Up once per row from where
+  the cursor is when the operator answers, then Enter, so it never turns on auto mode. If the
+  row is not there (another Claude Code version or wording), or the dialog has changed by the
+  time of the answer, there is no approve: the card offers deny only, and a late approve is
+  refused (422 on REST, `RUN_ERROR` on the run plane) before any key is sent. Deny is Escape.
+- `claude-code:bypass_prompt` and `claude-code:model_upgrade_prompt` offer deny only. CAO
+  answers these startup dialogs itself; Enter on them selects "No, exit" or the upgrade.
+- `claude-code:trust_prompt` offers deny only while the cursor is on "No, exit". With no cursor
+  row in the text it keeps approve and deny.
+
 ### Subclass extension points
 
 All constructs expose their state through `projection()` (JSON-serializable dict).

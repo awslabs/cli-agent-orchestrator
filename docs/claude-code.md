@@ -50,6 +50,16 @@ The Claude Code provider detects terminal states by analyzing output patterns:
 
 Status detection checks patterns in priority order: PROCESSING → WAITING_USER_ANSWER → COMPLETED → IDLE → ERROR.
 
+#### Answering a dialog from AG-UI
+
+Enter selects the row under the cursor, so the AG-UI approve is not always a bare Enter:
+
+- **Plan approval** (`claude-code:plan_approval`): approve walks the cursor to the row "Yes, manually approve edits" and presses Enter. The first row, "Yes, and use auto mode", is never chosen, so approving a plan does not switch the session to auto mode. If the dialog has no such row (another Claude Code version), the card offers deny only.
+- **Bypass-mode warning and model upgrade** (`claude-code:bypass_prompt`, `claude-code:model_upgrade_prompt`): deny only. CAO answers these at startup.
+- **Workspace trust**: deny only while the cursor is on "No, exit".
+
+See [AG-UI approval](agui.md#agenthandoffwithapproval) for the options of every reason.
+
 ### Message Extraction
 
 The provider extracts the last assistant response by finding the `⏺` response marker:
