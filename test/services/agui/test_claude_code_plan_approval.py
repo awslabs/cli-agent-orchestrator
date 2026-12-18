@@ -847,12 +847,13 @@ def test_the_walk_waits_for_the_redraw_before_it_checks_the_cursor():
 
 def test_a_redraw_that_never_comes_sends_no_enter_after_a_bounded_number_of_reads():
     construct, delivery, interrupt, terminal = _card(_screen(cursor=1), lag=10_000)
+    reads_at_card = terminal.reads  # raising the card reads the screen once to see it can
 
     with pytest.raises(ValueError, match="Cannot approve this plan"):
         _resume(construct, interrupt, ApprovalDecision.APPROVE)
 
     assert delivery.sent == ["Down"]
-    assert terminal.reads <= 1 + handoff_approval._PLAN_CURSOR_POLLS
+    assert terminal.reads - reads_at_card <= 1 + handoff_approval._PLAN_CURSOR_POLLS
     assert not construct.get_interrupt(interrupt.id).resolved
 
 
@@ -1259,8 +1260,9 @@ def test_trust_approve_takes_the_terminal_delivery_lock_before_it_reads():
     construct, delivery, first, terminal = _card(_ON_TRUST)
     second = construct.on_provider_waiting(TID, "claude_code", _ON_TRUST, "s")
     delivery.delay = 0.02
+    reads_at_cards = terminal.reads  # raising a card reads the screen once to see it can
     reads_at_send: List[int] = []
-    delivery.before_key = lambda key: reads_at_send.append(terminal.reads)
+    delivery.before_key = lambda key: reads_at_send.append(terminal.reads - reads_at_cards)
 
     async def both():
         return await asyncio.gather(
