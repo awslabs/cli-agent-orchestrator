@@ -107,8 +107,8 @@ DDL = (
 
 
 ATTEMPTS_COMPONENT = "attempts"
-# This binary's own component version. 2b moves it to 2 when it adds backlog_conductors.
-ATTEMPTS_VERSION = 1
+# This binary's own component version: 2a wrote 1, and 2b adds backlog_conductors at 2.
+ATTEMPTS_VERSION = 2
 ATTEMPTS_DDL = (
     """CREATE TABLE IF NOT EXISTS backlog_component_schema (
         component TEXT PRIMARY KEY, version INTEGER NOT NULL
@@ -143,6 +143,16 @@ ATTEMPTS_DDL = (
         ON backlog_attempts (workplace, source_key, external_ref) WHERE closed_at IS NULL""",
     """CREATE INDEX IF NOT EXISTS backlog_attempts_weight
         ON backlog_attempts (workplace, status, weight)""",
+    # One binding per workplace. launch_id carries no FK: launch rows are not backlog-owned.
+    # terminal_id is the id seen at binding, for display only.
+    """CREATE TABLE IF NOT EXISTS backlog_conductors (
+        workplace TEXT PRIMARY KEY REFERENCES backlog_workplaces(slug),
+        launch_id INTEGER NOT NULL, terminal_id TEXT NOT NULL, request_id TEXT NOT NULL,
+        bound_at INTEGER NOT NULL, bound_by TEXT NOT NULL, trust TEXT NOT NULL,
+        observed TEXT NOT NULL CHECK (observed IN ('live','ended','missing')),
+        observed_at INTEGER NOT NULL, version INTEGER NOT NULL,
+        FOREIGN KEY (workplace,request_id) REFERENCES backlog_requests(workplace,request_id)
+    )""",
 )
 
 

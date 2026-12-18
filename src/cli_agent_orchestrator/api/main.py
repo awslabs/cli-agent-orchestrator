@@ -1961,8 +1961,10 @@ async def lifespan(app: FastAPI):
     init_db()
     from cli_agent_orchestrator.security import auth as backlog_auth
 
-    backlog_mode, backlog_attempts_mode, backlog_ttl = settings_service.get_backlog_activation(
-        not backlog_auth.is_auth_enabled() or backlog_auth.is_local_token_mode()
+    backlog_mode, backlog_attempts_mode, backlog_numbers = (
+        settings_service.get_backlog_activation_settings(
+            not backlog_auth.is_auth_enabled() or backlog_auth.is_local_token_mode()
+        )
     )
     backlog_attempts = None
     if backlog_mode == "effective":
@@ -1973,7 +1975,12 @@ async def lifespan(app: FastAPI):
             RefreshCoordinator,
         )
 
-        backlog_attempts = AttemptSettings(backlog_attempts_mode, (backlog_ttl or 0) * 1000)
+        backlog_attempts = AttemptSettings(
+            backlog_attempts_mode,
+            (backlog_numbers["external_ttl_seconds"] or 0) * 1000,
+            (backlog_numbers["reservation_seconds"] or 0) * 1000,
+            backlog_numbers["max_heavy"] or 0,
+        )
         try:
             migrate(DATABASE_FILE)
             if backlog_attempts.active:

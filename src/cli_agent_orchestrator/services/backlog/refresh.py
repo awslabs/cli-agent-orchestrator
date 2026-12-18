@@ -51,6 +51,8 @@ class AttemptSettings:
 
     mode: str
     external_ttl_ms: int = 0
+    reservation_ms: int = 900_000
+    max_heavy: int = 2
 
     @property
     def active(self) -> bool:
