@@ -320,11 +320,37 @@ class HermesProvider(BaseProvider):
         if re.search(PROCESSING_PATTERN, bottom_output, re.IGNORECASE | re.MULTILINE):
             return TerminalStatus.PROCESSING
 
+        # A held draft in the default layout is an idle composer waiting for
+        # Enter, not work in progress: the draft row does not end in the
+        # prompt glyph and the status bar carries no idle timer, so without
+        # this the pane falls through to PROCESSING and swallowed-Enter
+        # recovery reads the delivery as picked up and never runs (#1494).
+        # Waiting, error and processing markers above still win, so a draft
+        # held during a turn or a dialog never reads idle here.
+        if self._has_held_default_composer_draft(clean_output):
+            if has_user and has_response:
+                return TerminalStatus.COMPLETED
+            return TerminalStatus.IDLE
+
         return TerminalStatus.PROCESSING
 
     def get_idle_pattern_for_log(self) -> str:
         """Return Hermes idle prompt pattern for log file monitoring."""
         return IDLE_PROMPT_PATTERN_LOG
+
+    def _has_held_default_composer_draft(self, clean_output: str) -> bool:
+        """True when the default-layout composer holds an unsubmitted draft.
+
+        Default layout only: the status bar is the last row. The themed
+        rails shape is inferred from a synthetic pane, so it does not move
+        status detection until a real capture backs it.
+        """
+        rows = [row.rstrip() for row in clean_output.splitlines()]
+        while rows and not rows[-1].strip():
+            rows.pop()
+        if not rows or not re.match(COMPOSER_STATUS_PATTERN, rows[-1]):
+            return False
+        return bool(self.extract_current_composer(clean_output))
 
     def _has_stable_idle_timer(self, tail_output: str) -> bool:
         """Detect settled Hermes output using the status bar idle timer."""
