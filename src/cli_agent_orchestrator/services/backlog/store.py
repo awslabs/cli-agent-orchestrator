@@ -4,6 +4,7 @@ import json
 import sqlite3
 from collections import Counter
 from dataclasses import asdict
+from typing import cast
 
 from . import requests
 from .models import (
@@ -363,7 +364,7 @@ def item_attempts(
     connection: sqlite3.Connection, slug: str, item_id: str, after: str | None, limit: int
 ) -> dict:
     _item_row(connection, slug, item_id)
-    clause, params = "", ()
+    clause, params = "", cast(tuple[object, ...], ())
     if after is not None:
         cursor = connection.execute(
             "SELECT opened_at FROM backlog_attempts WHERE workplace=? AND item_id=? AND attempt_id=?",

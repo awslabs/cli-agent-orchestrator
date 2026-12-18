@@ -7,7 +7,7 @@ import json
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator, TypeVar
+from typing import AsyncIterator, TypeVar, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -182,7 +182,9 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
 
     engine = loop.coordinator
     attempts = engine.attempts
-    states = ATTEMPT_STATE_ADAPTER if attempts is not None else STATE_ADAPTER
+    states: TypeAdapter[str] = cast(
+        TypeAdapter[str], ATTEMPT_STATE_ADAPTER if attempts is not None else STATE_ADAPTER
+    )
 
     @router.post("/workplaces", dependencies=[WRITE], status_code=201)
     async def register(request: Request):

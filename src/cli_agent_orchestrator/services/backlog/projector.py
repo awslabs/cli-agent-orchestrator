@@ -544,15 +544,15 @@ def project(
             holds, returned = _hold_blockers(holds_by_item[item_id], done, now)
             latest_result, checked_event, missing = evaluated.get(item_id, (None, None, False))
             degraded = missing or not _available(snapshot, item, now)
-            attempt = live.get(item_id)
+            current = live.get(item_id)
             state, rule = _open_rule(
-                item, item_id in evaluated, degraded, dependencies, holds, attempt
+                item, item_id in evaluated, degraded, dependencies, holds, current
             )
             ready_since, episode_id, suspended_at = _episode(
                 prior,
                 state,
                 rule,
-                bool(dependencies or holds or item.park_reason is not None or attempt),
+                bool(dependencies or holds or item.park_reason is not None or current),
                 now,
             )
             projection = Projection(
