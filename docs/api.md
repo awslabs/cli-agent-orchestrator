@@ -106,6 +106,20 @@ In this table, `WPATH` is `/backlog/workplaces/{workplace}`.
 | POST | `WPATH/items/{item_id}/accept` | Submit acceptance with `check_hash` and `Idempotency-Key` |
 | POST | `WPATH/refresh` | Run a server-side refresh and return its receipt |
 
+With `backlog.attempts.enabled` active (see [external attempts](backlog.md#external-attempts)),
+two read routes are added, and `POST WPATH/requests` also takes the operator-only
+`observe_attempt` and `close_attempt` kinds. Item lists then accept `state=working`.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `WPATH/items/{item_id}/attempts` | The item's attempts, newest first, with an `after` attempt ID cursor and `limit` |
+| GET | `WPATH/attempts/{attempt_id}` | One attempt: kind, status, reasons, times, reference and generation |
+
+With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
+`read_only`), and workplace status adds `live_attempts` and `heavy_live`. An
+out-of-range setting reports `"attempts": "invalid_settings"` and otherwise
+behaves as attempts off.
+
 The item routes use opaque item UUIDs. Resolve display keys with the exact
 `key` list filter. The `park` request takes `key` and a reason up to 160 characters.
 The `unpark` request takes `key`. New requests return 202 pending. A terminal replay returns

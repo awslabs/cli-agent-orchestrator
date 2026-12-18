@@ -183,5 +183,101 @@ event journal. The effective event setting is sampled for each transaction
 and the journal follows its own retention. Backlog events omit request
 prose, raw facts, artifact paths, and acceptance identities.
 
+## External attempts
+
+External attempts record work that CAO does not run itself, such as a worker
+that a feeder can see. They are off by default. Set
+`"attempts": {"enabled": true}` inside the `backlog` block and restart the
+server. Attempts need an effective backlog, which means both `backlog.enabled`
+and `tasks.enabled` must be true. `backlog.attempts.external_ttl_seconds`
+defaults to 900 and must be an integer from 60 to 86400. Any other value makes
+`GET /backlog/status` report `"attempts": "invalid_settings"`, and the server
+then behaves exactly as with attempts off.
+
+With attempts active, an item that has a live attempt reads `working /
+attempt_external`. If the attempt lapses, the item reads `unknown /
+attempt_stale`. It never reads `ready` while a live attempt exists. The attempt
+rule comes after source health and before dependencies, parking, holds and
+approval. Each of those still appears in the item's `blockers`, after the
+attempt rule. Checked completion and cancellation still come first. A final
+item closes its live attempt as `item_final`. A live attempt ends the ready
+episode. When the attempt closes without completing the item, the item starts
+a new episode.
+
+A feeder reports each worker with an `observe_attempt` request. The body
+carries `key`, `source_key`, `source_generation`, `external_ref` and
+`observation`, which is `open` or `closed`. `external_ref` is an opaque worker
+ID at the source, up to 128 characters. The request applies only when the
+source's current generation equals `source_generation` (otherwise
+`stale_generation`). That generation must also be healthy (otherwise
+`source_degraded`).
+
+- `open` renews the item's live attempt for the same source and reference.
+  Renewing sets `expires_at` to the time received plus the TTL. If the item has
+  any other live attempt, the request is rejected as `attempt_live`.
+  Otherwise it opens a new attempt.
+- `closed` closes the matching attempt as `external_closed`. With no matching
+  attempt, the request is rejected as `unknown_attempt`.
+
+An active attempt turns `stale` when its TTL passes or its source becomes
+unavailable. Only a renewal or a close changes it after that. Derive the
+`Idempotency-Key` from `["observe_attempt", source_key, external_ref,
+source_generation, observation]`, so a retry never appends twice. On each
+healthy generation, re-observe every worker that is still running, and send
+`closed` for each worker that has gone. A feeder that stops leaves its
+attempts stale, and their items read `unknown`.
+
+The operator's escape hatch is `close_attempt`, with `key` and `attempt_id`:
+
+```sh
+cao backlog attempts KEY --workplace SLUG
+cao backlog close-attempt KEY ATTEMPT_ID --workplace SLUG
+```
+
+It closes a stale, unverified or delivered attempt, and also an active
+external one. A wedged feeder may keep renewing, so stop or fix the feeder as
+well. If the worker is really still there, the feeder's next `open` starts a
+new attempt. It refuses a closed attempt (`attempt_closed`), an ID from
+another item (`unknown_attempt`), a final item (`item_final`), and an active
+task attempt (`attempt_active`).
+
+`observe_attempt` and `close_attempt` are for the local operator only. An IdP
+caller, or any request that carries `caller_id`, gets 403 and no row is
+written. In an IdP installation, attempts are `read_only`: reads work, and
+every attempt write returns 403. Close live attempts before you switch a home
+from local to IdP auth, either with `close-attempt` or by letting each feeder
+send `closed`. You can also run with attempts off. Otherwise those attempts
+age to `stale` and their items read `unknown`.
+
+Attempt events (`backlog.attempt_observed`, `backlog.attempt_stale` and
+`backlog.attempt_closed`) carry the attempt ID, a digest of the reference, the
+generation, the expiry and the close reason. They never carry the reference
+itself, the source key, terminal IDs or item keys.
+
+### Turning attempts off, and rolling back
+
+With attempts off, the server creates no attempt tables or routes, and the CLI
+shows neither `attempts` nor `close-attempt`. At startup, the server
+re-projects any `working` or `attempt_*` item with slice 1 rules before it
+serves anything. If that pass fails, startup fails with `backlog attempts
+re-projection failed`. Fix the cause, or turn attempts back on. Live attempt
+rows are kept. Pending attempt requests stay pending, and they apply in
+sequence when attempts are turned back on.
+
+To roll back to a binary without attempts:
+
+1. Set `backlog.attempts.enabled` to false and restart. The startup pass
+   re-projects every attempt state. This step is required, because an older
+   binary can't refresh a workplace that still holds a `working` projection.
+2. Optionally, install the older binary. It ignores the extra tables and the
+   `backlog_component_schema` row. It rejects each pending attempt request
+   once as `invalid_intent`, which is harmless because feeders re-observe.
+   If you want to keep them, wait until `GET WPATH/requests/{id}` shows none
+   pending before this step.
+
+The attempt schema has its own component version, so `backlog_schema.version`
+stays at 1. A binary that meets a newer component version checks only its own
+objects and leaves the version as it is.
+
 See the [route table](api.md#manual-backlog-opt-in) and
 [settings reference](configuration.md#backlog-backlog).

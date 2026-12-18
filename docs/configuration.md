@@ -598,6 +598,15 @@ The flag is read directly from the settings file. The default config output
 stays the same. `events.enabled` controls the optional journal mirror
 independently. See [manual backlog](backlog.md).
 
+`backlog.attempts.enabled` (default off) turns on
+[external attempts](backlog.md#external-attempts). Only the exact value `true`
+turns it on, and it takes effect only when the backlog is effective.
+`backlog.attempts.external_ttl_seconds` (default 900, an integer from 60 to
+86400) sets how long an observation keeps an attempt active. An out-of-range
+or non-integer value turns attempts off, and status reports
+`invalid_settings`. Neither setting appears in the config output. Restart the
+server after a change.
+
 ## Environment variable reference
 
 ### Wired through ConfigService
