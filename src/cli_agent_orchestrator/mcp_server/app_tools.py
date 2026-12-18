@@ -15,8 +15,8 @@ Tools implemented here:
 * ``submit_command``    — single mutation choke point **(Phase II skeleton)**
 
 **HTTP-only boundary.** Every read of Backplane state goes through
-the FastAPI surface over ``API_BASE_URL`` (``requests``) or through process-local
-read-only services (``event_log_service``, ``ui_state_service``). This module — and
+the FastAPI surface over ``API_BASE_URL`` (``requests``), using pure projection
+helpers (``ui_state_service``) to shape responses. This module — and
 all of ``mcp_server/`` — must never import ``clients.tmux`` or ``clients.database``;
 the guard test enforces it.
 
@@ -53,7 +53,6 @@ from cli_agent_orchestrator.security.auth import (
     local_auth_misconfig_error,
 )
 from cli_agent_orchestrator.services.config_service import ConfigService
-from cli_agent_orchestrator.services.event_log_service import get_event_log
 from cli_agent_orchestrator.services.event_primitives import normalize_kind
 from cli_agent_orchestrator.services.ui_state_service import (
     build_agent_detail_snapshot,
@@ -244,10 +243,29 @@ def _render_agent_view_impl(terminal_id: str) -> Dict[str, Any]:
     )
 
 
-def _cao_fetch_history_impl(limit: int = 500, kinds: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Replay the ring buffer, normalized to the six primitives, newest-last."""
+# Ring buffer capacity enforced by ``GET /events/history`` (``Query(ge=0, le=RING_CAPACITY)``).
+_HISTORY_RING_CAPACITY = 500
 
-    raw = get_event_log().history(limit=limit, kinds=kinds)
+
+def _cao_fetch_history_impl(limit: int = 500, kinds: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Replay recent server events via ``GET /events/history`` (HTTP-only).
+
+    Reads ``cao-server``'s ring buffer rather than this MCP process's memory so
+    a stdio ``cao-mcp-server`` sees the API server's events. Clamps ``limit``
+    to ``[0, _HISTORY_RING_CAPACITY]`` to match the endpoint's query bounds and
+    serializes ``kinds`` as a comma-separated string. Lets ``requests.HTTPError``
+    (e.g. 404 when MCP Apps is off on the server, 400 on an unknown kind,
+    401/403 on auth failure) and ``requests.RequestException`` propagate,
+    mirroring ``_render_dashboard_impl``, ``_render_agent_view_impl`` and
+    ``_render_graph_view_impl``.
+    """
+
+    clamped_limit = max(0, min(limit, _HISTORY_RING_CAPACITY))
+    params: Dict[str, Any] = {"limit": clamped_limit}
+    if kinds:
+        params["kinds"] = ",".join(kinds)
+    payload = _get_json("/events/history", **params)
+    raw = (payload.get("events") or []) if isinstance(payload, dict) else []
     events: List[Dict[str, Any]] = []
     for event in raw:
         detail = event.get("detail", {}) or {}
@@ -287,7 +305,7 @@ def _subscribe_events_impl() -> Dict[str, Any]:
         "sse_url": "/events",
         "base_url": _stream_base_url(),
         "history_tool": "cao_fetch_history",
-        "ring_capacity": 500,
+        "ring_capacity": _HISTORY_RING_CAPACITY,
     }
 
 
