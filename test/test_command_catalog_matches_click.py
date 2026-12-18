@@ -56,7 +56,9 @@ pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 @pytest.fixture(autouse=True)
 def enabled_task_catalog(tmp_path, monkeypatch):
     monkeypatch.setenv("CAO_HOME_DIR", str(tmp_path))
-    (tmp_path / "settings.json").write_text('{"tasks":{"enabled":true},"backlog":{"enabled":true}}')
+    (tmp_path / "settings.json").write_text(
+        '{"tasks":{"enabled":true},"backlog":{"enabled":true,"attempts":{"enabled":true}}}'
+    )
 
 
 def _click_leaves() -> set[str]:
