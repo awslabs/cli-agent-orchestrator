@@ -19,6 +19,8 @@ Task records track assigned work and require a completion check before marking i
 6. If the check is `person_accepted@1`, a same-user process may use `cao task accept TASK_ID` once the current worker has reported `reported_done`; accepting records the acceptance for that report and runs the check, so the task can reach `done`. If the worker reports `reported_done` again, accept again.
 7. Check `task_get` or `GET /tasks/TASK_ID` for `done`, reached only when evaluation passes on an assigned task.
 
+## States
+
 Tasks start as `draft` and carry a short title, expected output, owner, working
 directory and dependencies. HTTP creation requires an existing directory within
 the caller terminal's directory; it stores the normalised directory and uses the
@@ -39,6 +41,8 @@ frozen check. A dependency cycle, including indirect cycles, is refused.
 Requests to `/hold`, `/cancel`, or `/evaluate` with a `state` override are
 rejected rather than interpreted as a task transition.
 
+## Check kinds
+
 The closed core check kinds are `artifact_present@1` and `person_accepted@1`.
 Checks can combine leaves with `{"all": [...]}` or `{"any": [...]}`, to a
 maximum depth of 3 and 16 leaves. `artifact_present@1` takes a relative `path`
@@ -46,6 +50,9 @@ inside the working directory and optional `sha256` and `min_bytes`; symlink
 escapes are refused. It needs a regular file of at most 64 MiB
 (`MAX_ARTIFACT_BYTES`); a directory, non-regular file, unreadable file or larger
 file evaluates to `unknown`, while a missing file evaluates to `fail`.
+
+## Baselines
+
 At the first assignment the task records a baseline for each
 `artifact_present@1` leaf: its path, whether it exists and its SHA-256, read the
 same way evaluation reads it. A file that existed then and is unchanged
@@ -53,6 +60,9 @@ evaluates to `fail`, so a file from before the task never proves new work. A
 file that was missing passes once present under the size and hash rules, and
 a file the baseline could not hash (unreadable or too large) evaluates to
 `unknown`. Reassignment keeps the first baseline.
+
+## Acceptance
+
 `person_accepted@1` takes `who` and a short `ask`, and
 passes only after the CLI command `cao task accept TASK_ID` records that local
 account for the current assignment's latest report. Acceptance is possible only while the task
@@ -67,6 +77,9 @@ longer counts either. The owner or assignee can still call
 `POST /tasks/{task_id}/evaluate?caller_id=ID` to rerun the check; for example,
 after the worker changes the artifact, the owner can send
 `POST /tasks/TASK_ID/evaluate?caller_id=OWNER_TERMINAL_ID` to recheck it.
+
+## Trust limits
+
 With auth off this is explicitly `advisory`, not a secure human
 identity assertion. There is no HTTP route or MCP tool for acceptance, but any
 process of the same OS user, including an agent, can call the CLI; `who` comes
@@ -74,9 +87,13 @@ from the OS account. CLI `approve`, `hold` and `cancel` bypass the owner rule fo
 any same-user process with `CAO_TERMINAL_ID` unset, and history marks them
 `advisory`. CLI write commands refuse `CAO_TERMINAL_ID` as an honest-mistake guard,
 not a security boundary: a process can unset it. #774 will bind actor identity.
-`command_passes`,
-Git and GitHub checks, scheduled rechecks, workflow-step checks, the Web UI and
+
+## Deferred
+
+`command_passes`, Git and GitHub checks, scheduled rechecks, workflow-step checks, the Web UI and
 needs-you queue are deferred.
+
+## History and storage
 
 The task row is current truth. `task_events` is the task's own metadata-only
 history. The [event store](event-store.md) is on by default; set `events.enabled`
@@ -106,6 +123,8 @@ There is no retention or pruning of task records yet; `GET /tasks` and
 `cao task list` return an unbounded list without pagination.
 Worker-offered evidence references are stored as SHA-256 and size metadata,
 not as raw worker text.
+
+## Commands
 
 Commands: `cao task list`, `cao task show TASK_ID`, `cao task approve TASK_ID
 --check '{"kind":"artifact_present@1","path":"result.txt"}'`, `cao task accept
