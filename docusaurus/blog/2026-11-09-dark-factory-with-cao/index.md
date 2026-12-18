@@ -11,7 +11,7 @@ Well, I have to admit, it wasn't always like that. My agents running under CAO w
 
 {/* truncate */}
 
-:::tip TL;DR
+:::tip[TL;DR]
 I can follow three, maybe five (after some really good coffee), agent sessions at once. Instead of talking to multiple agents and trying to memorise what they are busy with (it got even harder when those agents used the handoff function to assign jobs to other agents), I choose to talk to one conductor agent and let CAO run a PR shepherd and short-lived workers behind it. A Kiro Crew bot reviews other people's pull requests on its own (and I ask it to take extra care and be humble with my own PRs). That makes it a lot easier. The rules that matter are small scripts instead of prompts, and the kit starts in observe mode. Seven reviews said NOT-READY before one said READY. The agents still run as one OS user, but publishing to GitHub now goes through a user of its own.
 
 :::
@@ -32,7 +32,7 @@ Everything else sits behind the conductor, and [CAO](https://github.com/awslabs/
 
 That's what I mean by a dark factory: a factory that runs with the lights off. I put it to the agent in one line: "This super agent is a piece of art, turn my daily coding work into a code dark-factory. Request/task in, quality code out."
 
-The whole setup is in the CAO repo as a sample, [`examples/super-agent`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/super-agent): the agent profiles, their playbooks, the scripts and the poll loop, with my names and paths taken out.
+The whole setup is in the CAO repo as a sample, [`examples/showcases/super-agent`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/showcases/super-agent): the agent profiles, their playbooks, the scripts and the poll loop, with my names and paths taken out.
 
 ## Remote Herdr with Telegram bot
 
@@ -212,7 +212,7 @@ You don't need the whole kit to feel the shift. Add one piece at a time:
 2. Add a pause switch that survives a restart.
 3. Only then add a shepherd, or a bot that reviews pull requests, and start it in observe mode.
 
-Each piece is in [`examples/super-agent`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/super-agent), with a quick start. Its standing OKs ship as placeholders, and the shepherd starts in observe mode.
+Each piece is in [`examples/showcases/super-agent`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/showcases/super-agent), with a quick start. Its standing OKs ship as placeholders, and the shepherd starts in observe mode.
 
 ## Links
 

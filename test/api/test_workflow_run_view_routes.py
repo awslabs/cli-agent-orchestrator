@@ -40,10 +40,17 @@ from cli_agent_orchestrator.services import workflow_journal, workflow_service, 
 from cli_agent_orchestrator.services.step_result import build_envelope, serialise_envelope
 
 _SPEC = WorkflowSpec(
+    version=2,
     name="nightly-check",
     steps=[
-        WorkflowStep(id="check-orders", provider="claude_code", agent="dev", prompt="go"),
-        WorkflowStep(id="deadbeef", provider="claude_code", agent="dev", prompt="go"),
+        WorkflowStep(
+            id="check-orders",
+            provider="claude_code",
+            agent="dev",
+            prompt="go",
+            next="deadbeef",
+        ),
+        WorkflowStep(id="deadbeef", provider="claude_code", agent="dev", prompt="go", next=None),
     ],
 )
 _RUN = "run-view-1"

@@ -192,7 +192,7 @@ ALLOWED: Dict[str, str] = {
     ),
     "providers/codex.py::_build_codex_command": (
         "forwards into the `env` table (the value Codex actually passes), and "
-        "additionally names the key in Codex's `env_vars` inheritance list, "
+        "references the key once to build Codex's `env_vars` inheritance list, "
         "which requests the REAL parent value and can hold no foreign one"
     ),
     "providers/kiro_launch_home.py::_cao_mcp_entry": (
@@ -214,10 +214,13 @@ ALLOWED: Dict[str, str] = {
     "backends/herdr_app_backend.py::_env": EXPORTS_REAL_ID,
     # -- reads of the caller's own identity --------------------------------
     "cli/commands/workflow.py::_attach_terminal_caller": READS_OWN_IDENTITY,
+    # Data Foundation P0: sent as lineage-only ``launched_from_terminal_id``,
+    # never as a caller identity or an MCP server entry.
+    # (``cao launch`` and ops ``launch_session`` read it through this helper.)
+    "utils/terminal.py::lineage_terminal_id_from_env": READS_OWN_IDENTITY,
     "mcp_server/server.py::_attach_workflow_caller": READS_OWN_IDENTITY,
     "mcp_server/server.py::_create_ephemeral_from_arguments": READS_OWN_IDENTITY,
     "mcp_server/server.py::_own_terminal_id_or_error": READS_OWN_IDENTITY,
-    "mcp_server/server.py::_send_terminal_input": READS_OWN_IDENTITY,
     "mcp_server/server.py::_send_user_prompt_answer": READS_OWN_IDENTITY,
     "mcp_server/server.py::_workflow_default_root": READS_OWN_IDENTITY,
     "mcp_server/server.py::assign_elastic": READS_OWN_IDENTITY,
@@ -247,20 +250,20 @@ ALLOWED_OCCURRENCES: Dict[str, int] = {
     "backends/herdr_app_backend.py::_env": 1,
     "backends/herdr_backend.py::_build_env_args": 1,
     "cli/commands/workflow.py::_attach_terminal_caller": 1,
+    "utils/terminal.py::lineage_terminal_id_from_env": 1,
     "clients/tmux.py::create_pane": 1,
     "clients/tmux.py::create_session": 1,
     "clients/tmux.py::create_window": 1,
     "mcp_server/server.py::_attach_workflow_caller": 1,
     "mcp_server/server.py::_create_ephemeral_from_arguments": 1,
     "mcp_server/server.py::_own_terminal_id_or_error": 1,
-    "mcp_server/server.py::_send_terminal_input": 1,
     "mcp_server/server.py::_send_user_prompt_answer": 1,
     "mcp_server/server.py::_workflow_default_root": 1,
     "mcp_server/server.py::assign_elastic": 1,
     "mcp_server/server.py::emit_ui": 1,
     "providers/antigravity_cli.py::_is_pinned_terminal_entry": 1,
     "providers/antigravity_cli.py::_register_mcp_servers": 2,
-    "providers/codex.py::_build_codex_command": 2,
+    "providers/codex.py::_build_codex_command": 1,
     "providers/kimi_cli.py::_build_kimi_code_command": 2,
     "providers/kiro_launch_home.py::_cao_mcp_entry": 1,
     "providers/minimax_code.py::_serialize_server": 0,

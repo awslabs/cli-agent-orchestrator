@@ -28,6 +28,7 @@ cao --version           # Show version
 |---------|-------------|
 | `cao launch` | Launch a session with an agent profile |
 | `cao session` | Manage CAO sessions (list, status, send) |
+| `cao setup` | Browse packaged setup guides (list, show) |
 | `cao shutdown` | Shutdown sessions |
 | `cao profile` | Manage agent profiles (list, show, find, validate, remove, templates, create) |
 | `cao schedule` | Manage scheduled flows (add, list, remove, disable, enable, run) |
@@ -107,7 +108,7 @@ cao launch "Research this codebase" --agents explorer --memory
 
 Manage active CAO sessions.
 
-:::note Session names include the `cao-` prefix
+:::note[Session names include the `cao-` prefix]
 `cao launch --session-name my-session` creates a session named `cao-my-session`.
 The subcommands below take the full prefixed name; `cao session list` shows the
 exact values.
@@ -137,7 +138,7 @@ cao session status SESSION_NAME [--terminal ID] [--workers] [--json]
 |--------|-------------|
 | `--terminal ID` | Show status of a specific terminal within the session |
 | `--workers` | Include worker status |
-| `--json` | Output in JSON format |
+| `--json` | Output JSON. With `--terminal`, the selected terminal uses the top-level `terminal` key. The default session status uses `conductor`. |
 
 ### cao session send
 
@@ -218,8 +219,12 @@ Manage agent profiles. Profiles define agent behavior, tools, and configuration.
 List all installed profiles.
 
 ```bash
-cao profile list
+cao profile list [--json]
 ```
+
+| Option | Description |
+|--------|-------------|
+| `--json` | Output in JSON format: a list of objects with `name`, `source`, and `description` fields, sorted by name. Prints `[]` when no profiles are installed. |
 
 ### cao profile show
 
@@ -455,15 +460,19 @@ cao update
 | Install source | What `cao update` does |
 |----------------|------------------------|
 | PyPI (`uv tool install cli-agent-orchestrator`) | Runs `uv tool upgrade cli-agent-orchestrator` |
-| PyPI with version pin (`==2.3.0`, `<3.0`) | Runs `uv tool install cli-agent-orchestrator@latest --upgrade` (unpins) |
-| Git (`uv tool install git+...`) | Runs `uv tool install <git-source> --upgrade --reinstall` |
+| PyPI with version pin (`==2.3.0`, `<3.0`) | Runs `uv tool install 'cli-agent-orchestrator[<extras>]@latest' --upgrade --with …` (unpins, and passes CAO's extras and each `--with` package back), or stops before uv runs when it cannot carry one |
+| Git (`uv tool install git+...`) | Runs `uv tool upgrade cli-agent-orchestrator --reinstall` |
 | Local directory / editable | Prints guidance (cannot auto-update a local install) |
 
 After updating, restart any running `cao-server` to pick up the new version.
 
-Packages you added to CAO's tool environment with `--with`, such as a decider, are kept only by
-the unpinned PyPI path (`uv tool upgrade`). The git and version-pinned paths run without
-`--with` and drop them. Check and reinstall them after an update; see
+Packages you added to CAO's tool environment with `--with`, such as a decider, are kept by the
+unpinned PyPI path and the git path, where uv reuses its install receipt. The version-pinned
+path writes a new receipt, so `cao update` passes CAO's extras and each recorded package back.
+It exits non-zero before uv runs, and prints the receipt path with a command to finish by hand,
+when it cannot do that: a git, URL, editable or marker entry, a wheel or directory that is gone,
+or index settings recorded while any package is carried. A local install prints guidance and
+carries nothing. Check your packages after an update; see
 [the setup runbook](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/ephemeral-agents-agent-setup.md#3-install-the-decider-into-the-servers-python).
 
 ### Examples
@@ -473,7 +482,7 @@ the unpinned PyPI path (`uv tool upgrade`). The git and version-pinned paths run
 cao update
 
 # If installed from git, it will fetch the latest commits:
-# $ uv tool install git+https://github.com/awslabs/cli-agent-orchestrator.git@main --upgrade --reinstall
+# $ uv tool upgrade cli-agent-orchestrator --reinstall
 ```
 
 ---
@@ -595,7 +604,7 @@ Without both, every subcommand exits with `No fleet configured.` — neither gro
 ever falls back to the `cao-server` on this machine. See
 [Environment Variables](environment-variables.md#remote-fleets-env-var-only).
 
-:::warning `cao shutdown` and `cao fleet shutdown` are different commands
+:::warning[`cao shutdown` and `cao fleet shutdown` are different commands]
 `cao shutdown` stops tmux sessions on **this machine**. `cao fleet shutdown`
 releases workers in a **remote cluster**, and the agent sessions inside them go
 with the workers.

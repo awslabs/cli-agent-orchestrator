@@ -36,6 +36,7 @@ from cli_agent_orchestrator.constants import (
     WORKFLOW_EVENTS_CONNECT_TIMEOUT,
     WORKFLOW_EVENTS_MAX_RECONNECTS,
     WORKFLOW_EVENTS_READ_TIMEOUT,
+    WORKFLOW_FORMAT_VERSION,
     WORKFLOW_NAME_RE,
     WORKFLOW_POLL_INTERVAL_SECONDS,
     WORKFLOW_RUN_REQUEST_TIMEOUT,
@@ -197,7 +198,8 @@ def _extract_detail(response: api_http.Response, fallback: str) -> str:
     issue #583 Bolt 3 (``authoring-sequence``). Two object shapes exist, and the set is CLOSED --
     check ``api/main.py`` before adding a third, because a third shape is a third body contract:
 
-    * ``{kind, plan_id, message}`` -- an approval refusal (403) or a failed freeze (503).
+    * ``{kind, plan_id, message}`` -- an approval refusal (403) or a failed freeze (503). An
+      upgrade route's 409 is the same shape without ``plan_id`` (``{message, kind}``).
     * ``{findings: [...]}`` -- a 422 lint failure on the run path.
 
     THE PREVIOUS VERSION RETURNED ``str(body["detail"])``, which for an object printed a Python dict
@@ -277,22 +279,53 @@ def _authoring_failure(
     ``already_exists`` and ``stale_hash`` respectively. Lint failures arrive as 400 invalid-request
     responses; there is no live authoring 422 branch.
     """
+    envelope = _authoring_envelope(response, fallback, operation, auth_headers)
+    if not as_json:
+        return click.ClickException(envelope["message"])
+    _emit_json_failure(envelope)
+    raise AssertionError("unreachable")
+
+
+def _authoring_envelope(
+    response: api_http.Response,
+    fallback: str,
+    operation: str,
+    auth_headers: dict[str, str] | None = None,
+) -> dict:
+    """The ``--json`` failure document for a refused authoring call (``_authoring_failure``)."""
     detail = _authentication_failure_detail(response, auth_headers) or _extract_detail(
         response, fallback
     )
-    if not as_json:
-        return click.ClickException(detail)
     error_class = _AUTHORING_ERROR_CLASSES.get(response.status_code, "error")
     if response.status_code == 409:
         error_class = "already_exists" if operation == "create" else "stale_hash"
-    envelope = {
+        if operation == "upgrade":
+            # The upgrade routes say which 409 it is; only stale_hash is fixed by retrying.
+            error_class = _detail_kind(response) or error_class
+    return {
         "ok": False,
         "class": error_class,
         "status": response.status_code,
         "message": detail,
     }
-    _emit_json_failure(envelope)
-    raise AssertionError("unreachable")
+
+
+def _detail_kind(response: api_http.Response) -> str | None:
+    """The ``kind`` of an object ``detail``, such as an upgrade 409's, or None."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    detail = body.get("detail") if isinstance(body, dict) else None
+    kind = detail.get("kind") if isinstance(detail, dict) else None
+    return kind if isinstance(kind, str) and kind else None
+
+
+def _usage_failure(message: str, as_json: bool) -> None:
+    """Refuse a bad combination of arguments before any request, honouring ``--json``."""
+    if as_json:
+        _emit_json_failure({"ok": False, "class": "invalid_request", "message": message})
+    raise click.ClickException(message)
 
 
 def _auth_not_configured(
@@ -469,7 +502,8 @@ def validate_cmd(file, as_json):
     \b
     Exit codes:
       0  spec is valid (pass or pass_reserved)
-      1  spec failed validation, or the request errored
+      1  spec failed validation, needs an upgrade to the current YAML format
+         (upgrade_required), or the request errored
     """
     auth_headers = api_http.auth_headers_for(API_BASE_URL) or None
     try:
@@ -501,23 +535,26 @@ def validate_cmd(file, as_json):
             click.echo("valid")
             for note in result.get("reserved_notes", []):
                 click.echo(f"  note: {note}")
+        elif status == "upgrade_required":
+            click.echo(
+                f"needs upgrade: this file uses YAML format {result.get('format_version')}. "
+                "Run `cao workflow upgrade <name>` to upgrade it.",
+                err=True,
+            )
+            for key in result.get("removed_keys", []):
+                click.echo(f"  the upgrade removes: {key}", err=True)
         else:
             click.echo("invalid", err=True)
             for err in result.get("errors", []):
                 click.echo(f"  error: {err}", err=True)
 
-    if result.get("status") == "fail":
+    # Only a valid spec exits 0: a file this CAO refuses to run must fail a CI gate.
+    if result.get("status") not in ("pass", "pass_reserved"):
         raise click.exceptions.Exit(1)
 
 
-@workflow.command(name="list")
-@click.option("--dir", "scan_dir", default=None, help="Directory to scan for spec files.")
-@click.option("--json", "as_json", is_flag=True, default=False, help="Emit the rows as JSON.")
-def list_cmd(scan_dir, as_json):
-    """List indexed workflows (rebuilt from the spec files on disk).
-
-    Requires a running cao-server.
-    """
+def _list_workflows(as_json, scan_dir=None):
+    """GET the workflow index rows, or raise a ClickException mapping the status."""
     params = {}
     if scan_dir is not None:
         params["dir"] = scan_dir
@@ -531,13 +568,22 @@ def list_cmd(scan_dir, as_json):
         raise _auth_not_configured(exc, as_json)
     except api_http.exceptions.RequestException as e:
         raise click.ClickException(f"could not reach cao-server: {e}")
-
     if response.status_code == 400:
         raise click.ClickException(_extract_detail(response, "invalid request"))
     if response.status_code != 200:
         raise click.ClickException(_extract_detail(response, f"status {response.status_code}"))
+    return response.json()
 
-    rows = response.json()
+
+@workflow.command(name="list")
+@click.option("--dir", "scan_dir", default=None, help="Directory to scan for spec files.")
+@click.option("--json", "as_json", is_flag=True, default=False, help="Emit the rows as JSON.")
+def list_cmd(scan_dir, as_json):
+    """List indexed workflows (rebuilt from the spec files on disk).
+
+    Requires a running cao-server.
+    """
+    rows = _list_workflows(as_json, scan_dir)
     if as_json:
         click.echo(_json.dumps(rows, indent=2))
         return
@@ -709,6 +755,186 @@ def delete_cmd(name, yes, as_json):
         click.echo(_json.dumps({"ok": True, "name": name}, indent=2))
         return
     click.echo(f"deleted '{name}'")
+
+
+class _UpgradeFailure(Exception):
+    """One target's upgrade call was refused or could not be made.
+
+    ``envelope`` is the ``--json`` failure document the authoring verbs emit
+    (``_authoring_envelope``), so ``upgrade --json`` reports errors in the same shape as
+    ``create``, ``update`` and ``validate``. ``--all`` records it and moves on.
+    """
+
+    def __init__(self, envelope: dict) -> None:
+        super().__init__(envelope["message"])
+        self.envelope = envelope
+
+
+def _upgrade_call(method, name, fallback, **kwargs):
+    """GET or POST ``/workflows/{name}/upgrade``; return the body or raise _UpgradeFailure."""
+    if not re.fullmatch(WORKFLOW_NAME_RE, name):
+        raise _UpgradeFailure(
+            {
+                "ok": False,
+                "class": "invalid_request",
+                "message": f"invalid workflow name '{name}': must match [A-Za-z0-9_-]{{1,64}}",
+            }
+        )
+    auth_headers = api_http.auth_headers_for(API_BASE_URL) or None
+    try:
+        response = method(
+            f"{API_BASE_URL}/workflows/{quote(name, safe='')}/upgrade",
+            timeout=MCP_REQUEST_TIMEOUT,
+            **kwargs,
+        )
+    except api_http.AuthNotConfiguredError as exc:
+        raise _UpgradeFailure({"ok": False, "class": "auth_not_configured", "message": str(exc)})
+    except api_http.exceptions.RequestException as exc:
+        raise _UpgradeFailure(
+            {
+                "ok": False,
+                "class": "unreachable",
+                "message": f"could not reach cao-server: {exc}",
+            }
+        )
+    if response.status_code != 200:
+        if response.status_code == 404:
+            fallback = f"unknown workflow '{name}'"
+        elif response.status_code not in (400, 409):
+            fallback = f"status {response.status_code}"
+        raise _UpgradeFailure(_authoring_envelope(response, fallback, "upgrade", auth_headers))
+    return response.json()
+
+
+def _preview_upgrade(name):
+    """GET the upgrade of one workflow, or raise _UpgradeFailure."""
+    return _upgrade_call(api_http.get, name, "cannot upgrade")
+
+
+def _apply_upgrade(name, expected_hash):
+    """POST the upgrade of one workflow, or raise _UpgradeFailure."""
+    return _upgrade_call(
+        api_http.post, name, "cannot upgrade", json={"expected_hash": expected_hash}
+    )
+
+
+def _upgrade_one(target, yes, as_json):
+    """Preview, show, confirm and write the upgrade of one workflow; return its result."""
+    preview = _preview_upgrade(target)
+    reported = {
+        "removed_keys": list(preview.get("removed_keys") or []),
+        "has_comments": bool(preview.get("has_comments")),
+    }
+    if not preview["needs_upgrade"]:
+        if not as_json:
+            click.echo(f"{target}: already uses the current format")
+        return {"name": target, "upgraded": False, "reason": "already current", **reported}
+    if not as_json:
+        click.echo(f"\n{target}: format {preview['from_version']} -> {preview['to_version']}")
+        if reported["removed_keys"]:
+            click.echo(f"  removes keys format 1 ignored: {', '.join(reported['removed_keys'])}")
+        if reported["has_comments"]:
+            click.echo("  note: comments cannot be kept when the file is rewritten")
+        click.echo(_unified_diff(preview["source"], preview["upgraded_source"], target))
+    # --json never prompts: upgrade_cmd refuses --json without --yes before any request.
+    if not yes and not click.confirm(f"Write the upgrade of '{target}'?"):
+        return {"name": target, "upgraded": False, "reason": "declined", **reported}
+    written = _apply_upgrade(target, preview["content_hash"])
+    if not as_json:
+        click.echo(f"upgraded '{target}'")
+    return {
+        "name": target,
+        "upgraded": True,
+        "content_hash": written["content_hash"],
+        **reported,
+    }
+
+
+@workflow.command(name="upgrade")
+@click.argument("name", required=False)
+@click.option("--all", "upgrade_all", is_flag=True, help="Upgrade every workflow that needs it.")
+@click.option("--yes", "-y", is_flag=True, help="Write without the confirmation prompt.")
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    default=False,
+    help="Emit the result as JSON. Needs --yes, because it cannot ask before writing.",
+)
+def upgrade_cmd(name, upgrade_all, yes, as_json):
+    """Upgrade a YAML workflow to the current spec format.
+
+    Give the NAME of a workflow stored in CAO's workflows folder, or use --all for every
+    workflow there that needs it. The diff is shown first, then CAO asks before writing,
+    unless --yes is given. --json does not ask, so it needs --yes. With --all, a workflow
+    that fails does not stop the others: every result is printed, and the command exits
+    1 if any failed. Requires a running cao-server.
+    """
+    if upgrade_all == bool(name):
+        _usage_failure("give a workflow name, or --all, but not both", as_json)
+    if as_json and not yes:
+        _usage_failure(
+            "--json cannot ask before writing, so add --yes to write the upgrade", as_json
+        )
+
+    if name is not None:
+        try:
+            result = _upgrade_one(name, yes, as_json)
+        except _UpgradeFailure as exc:
+            if as_json:
+                _emit_json_failure(exc.envelope)
+            raise click.ClickException(str(exc))
+        if as_json:
+            click.echo(_json.dumps({"upgraded": [result]}, indent=2))
+        return
+
+    targets = [
+        row["name"]
+        for row in _list_workflows(as_json)
+        if row.get("format_version") not in (None, WORKFLOW_FORMAT_VERSION)
+    ]
+    if not targets:
+        if as_json:
+            click.echo(_json.dumps({"upgraded": [], "message": "nothing to upgrade"}, indent=2))
+        else:
+            click.echo("Every workflow already uses the current format.")
+        return
+
+    results = []
+    failed = 0
+    for target in targets:
+        try:
+            results.append(_upgrade_one(target, yes, as_json))
+        except _UpgradeFailure as exc:
+            failed += 1
+            results.append({"name": target, "upgraded": False, "error": exc.envelope})
+            if not as_json:
+                click.echo(f"{target}: could not upgrade: {exc}", err=True)
+
+    if as_json:
+        document: dict = {"upgraded": results}
+        if failed:
+            document["ok"] = False
+        click.echo(_json.dumps(document, indent=2))
+        if failed:
+            raise click.exceptions.Exit(1)
+        return
+    if failed:
+        raise click.ClickException(f"{failed} of {len(targets)} workflows could not be upgraded")
+
+
+def _unified_diff(before, after, name):
+    """A unified diff of two spec texts, for the upgrade preview."""
+    import difflib
+
+    lines = difflib.unified_diff(
+        before.splitlines(),
+        after.splitlines(),
+        fromfile=f"{name} (now)",
+        tofile=f"{name} (upgraded)",
+        lineterm="",
+    )
+    return "\n".join(lines)
 
 
 def _parse_inputs(pairs):

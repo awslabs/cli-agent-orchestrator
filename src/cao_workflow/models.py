@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 
 @dataclass(frozen=True)
@@ -15,7 +15,9 @@ class StepHandle:
     """
 
     step_id: str
-    terminal_id: str
+    terminal_id: Optional[str]
+    """``None`` only on a replayed handle whose stored attempt failed before its
+    terminal existed."""
     output: Any
     status: str
     replayed: bool = False
@@ -24,8 +26,31 @@ class StepHandle:
 
     Load-bearing rather than cosmetic, and it qualifies ``terminal_id``: a
     replayed response carries the ORIGINAL id, which names a terminal that no
-    longer exists, so this flag is the only thing that stops a caller reading,
+    longer exists (or ``None`` if the stored attempt failed before its terminal
+    existed), so this flag is the only thing that stops a caller reading,
     writing to, or waiting on a dead id. Mirrors ``RunStepResponse.replayed``
     exactly, including the ``False`` default — so a hand-constructed
     ``StepHandle`` (an author's own test) keeps working unchanged (BR-10).
     """
+
+
+@dataclass(frozen=True)
+class EphemeralAgent:
+    purpose: str
+    brief: str
+    tools: tuple[str, ...] | None = None
+    model_tier: str | None = None
+    effort: str | None = None
+    description: str | None = None
+    provider: str | None = None
+
+    def as_spec(self) -> dict[str, Any]:
+        return {
+            "purpose": self.purpose,
+            "brief": self.brief,
+            "tools": None if self.tools is None else list(self.tools),
+            "model_tier": self.model_tier,
+            "effort": self.effort,
+            "description": self.description,
+            "provider": self.provider,
+        }

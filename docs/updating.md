@@ -20,13 +20,24 @@ different upgrade actions:
 |---|---|---|---|
 | `uv tool install git+…@main` (recommended) | `git = "…?rev=main"` | `uv tool upgrade cli-agent-orchestrator --reinstall` | uv reuses the receipt, including the Git ref and any `--with` requirements. `--reinstall` refreshes moving refs such as `@main`, while an explicit commit remains pinned. |
 | `uv tool install cli-agent-orchestrator` | `{ name = "…" }` | `uv tool upgrade cli-agent-orchestrator` | Re-resolves to the latest published release. |
-| `uv tool install 'cli-agent-orchestrator==X.Y.Z'` (or any constraint: `<`, `~=`, …) | `specifier = "…"` | `uv tool install 'cli-agent-orchestrator[<extras>]@latest' --upgrade --with …` | **Any version constraint** can hold the install below the latest release, making `uv tool upgrade` a no-op that still reports success; `@latest` unpins to the newest release. That command writes a new receipt from its own arguments, so CAO's extras and every other recorded requirement are passed back. If one can't be (a git, URL, editable or marker entry, or index settings under `[tool.options]` while anything else is carried, since a carried package and its dependencies would be resolved without them), `cao update` exits non-zero before uv runs and prints the receipt path with a command to finish by hand. |
+| `uv tool install 'cli-agent-orchestrator==X.Y.Z'` (or any constraint: `<`, `~=`, …) | `specifier = "…"` | `uv tool install 'cli-agent-orchestrator[<extras>]@latest' --upgrade --with …` | **Any version constraint** can hold the install below the latest release, making `uv tool upgrade` a no-op that still reports success; `@latest` unpins to the newest release. That command writes a new receipt from its own arguments, so CAO's extras and every other recorded requirement are passed back. If one can't be (a git, URL, editable or marker entry, a wheel or directory that no longer exists, or index settings under `[tool.options]` while anything else is carried, since a carried package and its dependencies would be resolved without them), `cao update` exits non-zero before uv runs and prints the receipt path with a command to finish by hand. For an editable or pinned git entry that command is already in the form uv needs (`--with-editable`, `git+<url>@<ref>`, with a branch such as `feature/x` written `feature%2Fx` as uv records it). An editable checkout that no longer exists is named and left as a placeholder. A wheel or directory goes back as `<name> @ <path>`, so uv refuses one that now holds a different project. |
 | `uv tool install .` (local clone) | `directory = "/path"` | *(nothing — prints guidance)* | A local source tree has no remote to advance. `cao update` tells you to update the source and reinstall. |
 | `uv tool install ./dist/x.whl` | `path = "/path/x.whl"` | *(nothing — prints guidance)* | A built wheel is a frozen artifact. `cao update` tells you to rebuild and reinstall. |
 | `uv tool install --editable .` | `editable = "/path"` | *(nothing — prints guidance)* | An editable clone has no remote to advance. `cao update` tells you to update the source and reinstall **with `--editable`** to preserve the editable install. |
 
-For local installs, `cao update` exits non-zero and prints the exact commands
-to run yourself, e.g. for a directory:
+For local installs, `cao update` exits non-zero and tells you to update the
+source (or rebuild a wheel) before reinstalling. The reinstall hint carries
+CAO's own recorded extras on the local source and other recorded requirements
+as `--with` arguments. If an extra requirement or index setting cannot be
+reconstructed safely, the refusal names the receipt and prints a command to
+finish by hand, sometimes with `<...>` placeholders. If CAO's own requirement
+contains an unsupported key (such as `marker`) or malformed extras, it names
+the key and receipt but prints no reinstall command. The same applies if the
+receipt disappears or becomes unreadable between source detection and the
+reinstall hint. In every refusal, the update/rebuild step and, for a local
+checkout, the `git pull` suggestion remain visible. A receipt unreadable at
+source detection instead falls back to the registry upgrade below. For a
+directory with no extras:
 
 ```text
 update the local source, then reinstall: uv tool install /path --reinstall

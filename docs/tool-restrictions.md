@@ -113,9 +113,9 @@ No `role` is needed — `allowedTools` is the full specification of what tools t
 | `fs_write` | Write/edit files | `Edit`, `Write` | `write` |
 | `fs_list` | Search/list files | `Glob`, `Grep` | `list`, `grep` |
 | `fs_*` | All filesystem ops | All of the above | All of the above |
-| `web_fetch` | Fetch URLs / search the web | `WebFetch`, `WebSearch` | (not mapped) |
+| `web_fetch` | Fetch URLs / search the web | `WebFetch`, `WebSearch` | `url`, or the `web_fetch` tool for a shell grant |
 | `@builtin` | Selector naming the provider's own built-in tool set; **grants nothing by itself** on any provider. Kept in the role defaults for readability; list `fs_*`/`execute_bash` explicitly for the access you want | (no-op) | (no-op) |
-| `@cao-mcp-server` | Every CAO MCP tool: `handoff`, `assign`, `send_message`, Hermes prompt answers via `answer_user_prompt`, memory (`memory_store`/`memory_recall`/`memory_related`/`memory_forget`), workflows, `delete_terminal`, and the rest of the `cao-mcp-server` surface | Same | Same |
+| `@cao-mcp-server` | Every CAO MCP tool: `handoff`, `assign`, `send_message`, Hermes prompt answers via `answer_user_prompt`, memory (`memory_store`/`memory_recall`/`memory_related`/`memory_forget`, plus `memory_restore` when `memory.supersede.auto` is on and `memory_map` when `memory.entities.enabled` is on at MCP server startup), workflows, `delete_terminal`, and the rest of the `cao-mcp-server` surface | Same | Same |
 | `@cao-ops-mcp-server` | Every operations control-plane tool: `launch_session`, `install_profile`, `shutdown_session`, `send_session_message`, the session/terminal readers, and the `decisions_*` controls. **Not implied by `@cao-mcp-server`** | Same | Same |
 | `discovery` | Sibling discovery/metadata (`list_siblings`, `update_metadata`) | Same | Same |
 | `*` | Everything (unrestricted) | All tools | All tools |
@@ -253,7 +253,7 @@ CAO defines a universal tool vocabulary (`execute_bash`, `fs_read`, `fs_write`, 
 | `fs_read` | `Read`, `LSP` | `read` | `Read`, `NotebookRead` | `read`, `knowledge` (+ alias `fs_read`) |
 | `fs_write` | `Edit`, `Write` | `write` | `Edit`, `Write`, `NotebookEdit` | `write`, `code` (+ alias `fs_write`) |
 | `fs_list` | `Glob`, `Grep` | `list`, `grep` | `Grep`, `Glob` | `glob`, `grep` |
-| `web_fetch` | `WebFetch`, `WebSearch` | (not mapped) | `WebFetch`, `WebSearch` + disabled web search | `web_fetch`, `web_search` |
+| `web_fetch` | `WebFetch`, `WebSearch` | `url` (the `web_fetch` tool for a shell grant) + built-in MCP servers off | `WebFetch`, `WebSearch` + disabled web search | `web_fetch`, `web_search` |
 | `@builtin` | (selector) | (selector) | (selector) | `goal`, `introspect`, `todo_list` only; a bare `@builtin` would mean every built-in, shell included |
 
 **Providers that accept CAO vocabulary directly** — Kimi CLI, MiniMax Code, and Codex use system prompt instructions to enforce restrictions, and CAO passes the `allowedTools` list directly without translation, so no `TOOL_MAPPING` entry exists for them. Kiro CLI *also* accepts the CAO vocabulary in `allowedTools`, but in Kiro that list only names the tools that run *without an approval prompt*; what the agent can use at all is `tools`, so CAO translates the resolved policy into `tools` at install time (see the table above and the Kiro entry below).
@@ -449,8 +449,25 @@ See [Kiro v3 (preview)](kiro-cli.md#kiro-v3-preview).
 
 **Copilot CLI** — Adds `--deny-tool` flags that override `--allow-all`:
 ```bash
-copilot --allow-all --deny-tool shell --deny-tool write
+copilot --allow-all --deny-tool shell --deny-tool url --deny-tool write \
+  --disable-builtin-mcps --disable-mcp-server computer-use
 ```
+
+A grant without `web_fetch` and without `execute_bash` adds `--deny-tool url`.
+That rule blocks URL access by Copilot's web-fetch tool. It also covers the shell
+commands that Copilot checks for URLs. So a grant with `execute_bash` gets
+`--excluded-tools web_fetch` instead, which hides only the fetch tool. The shell
+then keeps its URL access, as on the other providers. The `Blocked` line of the
+`cao launch` prompt names the rule that applies: `web_fetch` for a shell grant,
+and `url` for a grant without a shell.
+
+Neither rule reaches MCP tools. So a grant without `web_fetch` also turns off
+Copilot's built-in MCP servers, such as `github-mcp-server`. This applies also
+when the grant names a built-in server, such as `@github-mcp-server`; add
+`web_fetch` to keep them. `--disable-builtin-mcps` does not cover
+`computer-use`, so CAO turns that server off by name. `cao-mcp-server` stays on.
+The `Blocked` line of the `cao launch` prompt then ends with
+`built-in MCP servers`.
 
 **Grok Build CLI** — For a restricted profile, uses deny-by-default
 `--permission-mode dontAsk`, explicitly grants mapped native tools and known
@@ -525,7 +542,7 @@ The terminal that starts a workflow is recorded on the run's journal row, so a r
 
 Remote placement (`assign`/`handoff` with `target_host`): the target node has no record of the supervisor, so the supervisor's recorded ceiling travels in the request as `caller_ceiling` and the remote node bounds the worker by it. The caller first checks the target's `/health` for the `delegation_ceiling` feature and **refuses to place work on a node that lacks it**, because an older node would accept the request and launch the worker unbounded. On the receiving side, a create that carries the remote-assign callback environment (`CAO_CALLBACK_TERMINAL_ID`) **must** carry `caller_ceiling`; when that callback terminal has a row on the receiving node (single-node or loopback fleets) the asserted ceiling must also fit inside what that row records. Upgrade both nodes together, or omit `target_host`.
 
-**The `memory_manager` sidecar needs a covering primary.** `cao launch --memory` (`POST /sessions?memory_manager=true`) launches a `memory_manager` helper beside the primary, bounded by the primary's recorded ceiling. The sidecar's profile resolves to `@cao-mcp-server, fs_read, fs_list`, so the primary's ceiling must cover all three: the built-in `supervisor`, `reviewer` and `developer` roles do; `workflow_scout` (no `fs_list`) and a profile with an explicit `allowedTools` list that omits `@cao-mcp-server` (for example `examples/tool-restrictions/tool_restrictions_custom_restricted.md`) do not. Under such a primary the sidecar is refused, the primary still launches, the response carries `memory_manager: {"state": "refused", "detail": ...}` and `cao launch` prints the refusal as a warning. Add `delegateTools` covering the three tools to the primary's profile, or launch without `--memory`.
+**The `memory_manager` sidecar needs a covering primary.** `cao launch --memory` (`POST /sessions?memory_manager=true`) launches a `memory_manager` helper beside the primary, bounded by the primary's recorded ceiling. The sidecar's profile resolves to `@cao-mcp-server, fs_read, fs_list`, so the primary's ceiling must cover all three: the built-in `supervisor`, `reviewer` and `developer` roles do; `workflow_scout` (no `fs_list`) and a profile with an explicit `allowedTools` list that omits `@cao-mcp-server` (for example `examples/basics/tool-restrictions/tool_restrictions_custom_restricted.md`) do not. Under such a primary the sidecar is refused, the primary still launches, the response carries `memory_manager: {"state": "refused", "detail": ...}` and `cao launch` prints the refusal as a warning. Add `delegateTools` covering the three tools to the primary's profile, or launch without `--memory`.
 
 **What the server can and cannot know.** `caller_id` and `caller_ceiling` are assertions made by a client holding the shared bearer. The server refuses their *omission* on the paths agents use and bounds them by stored rows wherever a row exists, but it cannot tell a supervisor's MCP process from any other API client presenting the same bearer: a client that substitutes another terminal's id, or sends an operator-shaped `POST /sessions` (or `POST /sessions/{name}/terminals:operator`) with no callback environment, is treated as that terminal or as the operator. Binding caller identity to an authenticated terminal (per-terminal credentials) is the follow-up, tracked publicly in issue [#965](https://github.com/awslabs/cli-agent-orchestrator/issues/965); until then, treat API access as operator access. "Bounded" also means bounded at the level the provider enforces: on the soft-enforcement providers in the table above (Codex, Antigravity CLI and the other prompt-only providers) a child whose request fits the ceiling is still only restricted by prompt, so a Codex child can hold a shell its ceiling says it may not use. The ceiling bounds what is *granted*; the provider decides what is *enforced*.
 
@@ -566,7 +583,7 @@ Remote placement (`assign`/`handoff` with `target_host`): the target node has no
 
 For complete working examples with `role` and `allowedTools`, see the [examples directory](../examples/):
 
-- **[tool-restrictions/](../examples/tool-restrictions/)** — Supervisor/developer/reviewer role defaults plus an explicit `allowedTools` override, with a launch-by-launch breakdown of what's allowed and denied
-- **[assign/](../examples/assign/)** — Supervisor + worker agents with role-based restrictions
-- **[cross-provider/](../examples/cross-provider/)** — Mixed-provider workflows with per-agent tool restrictions
-- **[codex-basic/](../examples/codex-basic/)** — Codex agents with soft enforcement
+- **[tool-restrictions/](../examples/basics/tool-restrictions/)** — Supervisor/developer/reviewer role defaults plus an explicit `allowedTools` override, with a launch-by-launch breakdown of what's allowed and denied
+- **[assign/](../examples/basics/assign/)** — Supervisor + worker agents with role-based restrictions
+- **[cross-provider/](../examples/basics/cross-provider/)** — Mixed-provider workflows with per-agent tool restrictions
+- **[codex-basic/](../examples/basics/codex-basic/)** — Codex agents with soft enforcement

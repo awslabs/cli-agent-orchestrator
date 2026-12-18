@@ -133,6 +133,9 @@ class ClaudeCodeMemoryPlugin(CaoPlugin):
     async def on_post_create_terminal(self, event: PostCreateTerminalEvent) -> None:
         """Write the <cao-memory> block into <cwd>/.claude/CLAUDE.md."""
 
+        if event.frozen_memory_only:
+            return
+
         if event.provider != "claude_code":
             return
 
@@ -156,7 +159,14 @@ class ClaudeCodeMemoryPlugin(CaoPlugin):
             )
             return
 
-        if not memory_injection_write_project_files_enabled():
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+        )
+
+        if (
+            not memory_injection_write_project_files_enabled()
+            or get_memory_injection_v2_settings()["mode"] == "v2"
+        ):
             await self._remove_project_file_memory(working_directory)
             return
 

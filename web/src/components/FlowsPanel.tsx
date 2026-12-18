@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { api, Flow, AgentProfileInfo, ProviderInfo } from '../api'
 import { useStore } from '../store'
 import { ConfirmModal } from './ConfirmModal'
+import { useModalPresence } from './useModalPresence'
 import { Clock, Play, Trash2, Plus, ChevronDown, ChevronRight, Loader2, X } from 'lucide-react'
 import { CustomSelect } from './CustomSelect'
 
@@ -38,6 +39,7 @@ export function FlowsPanel() {
 
   // Create modal state
   const [showCreateModal, setShowCreateModal] = useState(false)
+  useModalPresence(showCreateModal)
   const [name, setName] = useState('')
   const [schedule, setSchedule] = useState('')
   const [scheduleMode, setScheduleMode] = useState<'preset' | 'custom'>('preset')

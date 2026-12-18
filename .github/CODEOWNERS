@@ -37,15 +37,54 @@
 /scripts/mypy_ratchet.py @awslabs/multiq
 /cao_mcp_apps/scripts/coverage-ratchet.mjs @awslabs/multiq
 /scripts/test-shipped-packages.mjs @awslabs/multiq
+# The recorder itself (and its interface) decides which npm packages count as shipped.
+/scripts/shipped-packages.mjs @awslabs/multiq
+/scripts/shipped-packages.d.mts @awslabs/multiq
 /scripts/assert_no_ffi.py @awslabs/multiq
 /test/_must_run.py @awslabs/multiq
 /test/test_codeowners_risk.py @awslabs/multiq
+# CAO Shelf page gates that the cao-shelf-apps CI job enforces: the coverage floors, the lint
+# safety rules, the type-check settings, the bundle and type guards, and the scripts that run them.
+/apps/cao-shelf/kiro-crew/ui/vitest.config.ts @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/eslint.config.js @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/package.json @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/tsconfig.json @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/scripts/ @awslabs/multiq
+# check_fixtures.py is the "Shelf-core fixtures" CI gate.
+/apps/cao-shelf/shelf-core/scripts/ @awslabs/multiq
+# The page's build config registers the recorder of what the bundle ships (the dependency gate).
+/apps/cao-shelf/kiro-crew/ui/vite.config.ts @awslabs/multiq
+# The rig gate's pytest settings (which files and functions count as tests); CI passes it with -c.
+/examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini @awslabs/multiq
+# CAO Shelf trust boundary: the proxy-signature check, the installer that writes Kiro Crew trust
+# grants, and the two entry points that decide which folder cao_shelf is loaded from.
+/apps/cao-shelf/shelf-core/cao_shelf/auth.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/http.py @awslabs/multiq
+# gateway.py swaps the App secret for a token and checks the origin proof and the loopback origin;
+# cao.py holds the loopback-only CAO URL check that install.sh uses.
+/apps/cao-shelf/shelf-core/cao_shelf/gateway.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/cao.py @awslabs/multiq
+# validation.py rejects unknown fields (so no stop request can target "all"); actions.py re-checks
+# a session before DELETE; relays.py enforces acknowledge_risk.
+/apps/cao-shelf/shelf-core/cao_shelf/validation.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/actions.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/relays.py @awslabs/multiq
+/apps/cao-shelf/kiro-crew/install.sh @awslabs/multiq
+/apps/cao-shelf/kiro-crew/backend/server.py @awslabs/multiq
+/apps/cao-shelf/hermes/dashboard/plugin_api.py @awslabs/multiq
+# The App's permissions (app.json) and the relay agent's tool grants and denials.
+/apps/cao-shelf/kiro-crew/app.json @awslabs/multiq
+/apps/cao-shelf/kiro-crew/agents/ @awslabs/multiq
+# ...and the tests that pin those entry-point and loader guards.
+/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_server_entry.py @awslabs/multiq
+/apps/cao-shelf/hermes/tests/test_hermes_backend_location.py @awslabs/multiq
 # Release scripts.
 /scripts/release_preflight.py @awslabs/multiq
 /scripts/bump_version.py @awslabs/multiq
 /scripts/assert_release_version.py @awslabs/multiq
 /scripts/release_commit.py @awslabs/multiq
 /scripts/assert_wheel_matrix.py @awslabs/multiq
+/scripts/assert_mcp_app_views.py @awslabs/multiq
 /scripts/build_tui.py @awslabs/multiq
 /scripts/build_agent_plugin.py @awslabs/multiq
 /scripts/hatch_build_tui_tag.py @awslabs/multiq
@@ -53,3 +92,6 @@
 /src/cli_agent_orchestrator/services/secret_gate.py @awslabs/multiq
 /src/cli_agent_orchestrator/services/vault/ @awslabs/multiq
 /src/cli_agent_orchestrator/decisions/ @awslabs/multiq
+# PR review: the policy, and the scripts that run with the review credentials.
+/REVIEW.md @awslabs/multiq
+/.github/pr-review/ @awslabs/multiq

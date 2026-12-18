@@ -134,6 +134,14 @@ def test_get_memory_settings_drops_unvalidated_vault_data(settings_file):
     assert "vault" not in settings_service.get_memory_settings()
 
 
+def test_get_memory_settings_respects_supersede_env_override(settings_file, monkeypatch):
+    settings_file.write_text(json.dumps({"memory": {"supersede": {"auto": False}}}))
+    monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "on")
+    assert settings_service.get_memory_settings()["supersede"]["auto"] is True
+    monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "false")
+    assert settings_service.get_memory_settings()["supersede"]["auto"] is False
+
+
 def test_memory_injection_project_file_writes_default_off_and_round_trip(settings_file):
     assert settings_service.get_memory_settings()["injection"]["write_project_files"] is False
 
@@ -736,6 +744,22 @@ class TestWorkflowJournalSettingsWritePath:
         rather than being silently persisted as an unread setting."""
         with pytest.raises(ValueError, match="Unknown memory setting"):
             settings_service.set_memory_setting("workflow_journal_retention_dayz", 30)
+
+
+@pytest.mark.parametrize("key, value", [("vault", {"enabled": True}), ("vault.enabled", True)])
+def test_vault_settings_point_to_manual_configuration(settings_file, key, value):
+    with pytest.raises(ValueError) as exc:
+        settings_service.set_memory_setting(key, value)
+    message = str(exc.value)
+    assert "memory.vault" in message
+    assert str(settings_file) in message
+    assert "cao memory vault status" in message
+    assert not settings_file.exists()
+
+
+def test_vault_prefix_alone_does_not_trigger_vault_guidance(settings_file):
+    with pytest.raises(ValueError, match="Unknown memory setting: vaulted"):
+        settings_service.set_memory_setting("vaulted", True)
 
 
 class TestSavePrivateAndSymlinkSafe:

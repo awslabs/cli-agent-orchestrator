@@ -88,8 +88,9 @@ _POLL_ATTEMPTS = 400
 _POLL_SLEEP = 0.02
 
 _YAML_SPEC = WorkflowSpec(
+    version=2,
     name="wf-int",
-    steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+    steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
 )
 
 # A LONG-RUNNING script whose step sleeps well beyond harness/interrupt latency, so the

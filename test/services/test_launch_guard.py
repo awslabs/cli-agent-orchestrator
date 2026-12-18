@@ -85,6 +85,33 @@ def test_check_rejects_profile_and_memory_drift(monkeypatch):
         launch_guard.check("run-1", "worker")
 
 
+def test_declared_claim_owned_by_different_run_is_refused(monkeypatch):
+    from cli_agent_orchestrator.clients import database
+
+    guard = {
+        "scheme": launch_guard.GUARD_SCHEME,
+        "profiles": {},
+        "memory_enabled": False,
+    }
+    monkeypatch.setattr(
+        launch_guard.settings_service,
+        "resolve_workflow_approval_posture",
+        lambda: _posture(True),
+    )
+    monkeypatch.setattr(
+        launch_guard.workflow_journal,
+        "get_run",
+        lambda run_id: _script_row(json.dumps({"launch_guard": guard})),
+    )
+    monkeypatch.setattr(
+        database,
+        "get_ephemeral_agent",
+        lambda name: {"owner_kind": "workflow_step", "owner_id": "run-a/s1"},
+    )
+    with pytest.raises(launch_guard.PlanInputsChangedError, match="owner"):
+        launch_guard.check("run-b", "declared-name", declared_ephemeral=True)
+
+
 def test_valid_drifted_guard_passes_after_approval_flips_off(monkeypatch):
     monkeypatch.setattr(
         launch_guard.settings_service,

@@ -188,9 +188,30 @@ describe('runView helpers', () => {
       'Step completed in 29 s',
       'Step started',
       'Step failed',
-      'Step skipped (upstream_halt)',
+      'Step skipped (an earlier step stopped the run)',
       'step.reprompted',
       'Run failed in 3 min 20 s',
+    ])
+  })
+
+  it('says in plain words why a step was skipped, and shows an unknown reason as it is', () => {
+    const skipped = (reason?: string) => ev(1, 'step.skipped', { step_id: 'report', ...(reason ? { reason } : {}) })
+    expect(
+      eventLabels([
+        skipped('condition_false'),
+        skipped('upstream_skipped'),
+        skipped('cancelled'),
+        skipped('upstream_halt'),
+        skipped('later_reason'),
+        skipped(),
+      ]),
+    ).toEqual([
+      'Step skipped (its condition was false)',
+      "Step skipped (it uses a skipped step's answer)",
+      'Step skipped (the run was cancelled)',
+      'Step skipped (an earlier step stopped the run)',
+      'Step skipped (later_reason)',
+      'Step skipped',
     ])
   })
 
@@ -584,7 +605,7 @@ function railStep(over: Partial<RailStep> = {}): RailStep {
   return {
     id: 'collect', number: 1, state: 'completed', activity: 'settled', inspection: null, spec: null,
     agent: null, provider: null, since: null, seconds: null, attempt: 1, attemptsTotal: null,
-    skipReason: null, previousId: null, ...over,
+    skipReason: null, previousId: null, comesFrom: null, ...over,
   }
 }
 

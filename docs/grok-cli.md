@@ -265,9 +265,9 @@ Install all profiles for this provider before running the full orchestration
 example:
 
 ```bash
-cao install examples/assign/data_analyst.md --provider grok_cli
-cao install examples/assign/report_generator.md --provider grok_cli
-cao install examples/assign/analysis_supervisor.md --provider grok_cli
+cao install examples/basics/assign/data_analyst.md --provider grok_cli
+cao install examples/basics/assign/report_generator.md --provider grok_cli
+cao install examples/basics/assign/analysis_supervisor.md --provider grok_cli
 cao launch --agents analysis_supervisor --provider grok_cli --auto-approve
 ```
 

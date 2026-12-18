@@ -35,6 +35,7 @@ const sidebars: SidebarsConfig = {
         'features/profiles',
         'features/scheduled-flows',
         'features/web-ui',
+        'features/herdr-app',
       ],
     },
     {
@@ -43,6 +44,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'guides/building-with-claude-code',
         'guides/building-with-kiro',
+        'guides/remote-cao',
       ],
     },
     {

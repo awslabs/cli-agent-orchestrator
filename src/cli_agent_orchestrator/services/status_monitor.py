@@ -10,7 +10,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Dict, List, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
 from cli_agent_orchestrator.constants import (
     CAO_PYTE_STATUS,
@@ -289,6 +289,10 @@ class StatusMonitor:
         # sticky pre-dispatch COMPLETED keeps its old stamp no matter how many
         # unrelated frames bump ``_output_generation`` afterwards.
         self._status_generation: Dict[str, int] = {}
+        # terminal_id -> (replay ceiling, pinned generation), set by replay_viewport
+        # while an input is pending across a viewport replay; see
+        # _earned_generation_locked.
+        self._replay_pin: Dict[str, Tuple[int, int]] = {}
         # Per-terminal marker: the current IDLE was reached from COMPLETED (the
         # completion box was evicted or scrolled while the latch was armed). The
         # return trip IDLE -> COMPLETED is then the same finished turn's box being
@@ -354,12 +358,97 @@ class StatusMonitor:
             try:
                 event = await queue.get()
                 terminal_id = terminal_id_from_topic(event["topic"])
-                await asyncio.to_thread(self._process_chunk, terminal_id, event["data"]["data"])
+                await asyncio.to_thread(self._handle_output, terminal_id, event["data"])
             except Exception as e:
                 logger.exception(f"Error in StatusMonitor: {e}")
 
-    def _process_chunk(self, terminal_id: str, chunk: str) -> None:
+    def _handle_output(self, terminal_id: str, payload: Dict[str, Any]) -> None:
+        """Route one ``terminal.*.output`` payload: live output or a viewport replay."""
+        if payload.get("replay"):
+            self.replay_viewport(terminal_id, payload["data"])
+        else:
+            self._process_chunk(terminal_id, payload["data"])
+
+    def replay_viewport(self, terminal_id: str, chunk: str) -> None:
+        """Detect from a re-attach's viewport snapshot without crediting a pending input (#663).
+
+        The snapshot is the screen as it is when the pipe is re-attached, not
+        output of the last input sent. It is detected like any chunk, so an
+        idle agent leaves UNKNOWN even when an input is still pending (one that
+        went to a dead or replaced window never shows work). But it must not
+        count as that input's work: a previous answer still on screen would
+        otherwise read as the new turn's COMPLETED. So when an input is pending
+        across the replay, its boundary moves past the replayed output, and
+        ``started_on_last_input`` keeps waiting for real output, the status
+        latched from the replay keeps a generation at or below that boundary
+        (so ``status_observation`` does not offer it as the input's result), and the
+        PROCESSING arm ``notify_input_sent`` set is restored (a ready status
+        latched from the replay would otherwise block that input's genuine
+        PROCESSING).
+
+        The pending check is taken under the lock when the replay is processed,
+        not when it was published, so an input dispatched in between (its
+        ``notify_input_sent`` landing before this chunk) is covered as well.
+        """
+        with self._lock:
+            dispatched = self._dispatch_generation.get(terminal_id)
+            credited = dispatched is not None and self._turn_credited_locked(terminal_id)
+        replay_generation = self._process_chunk(terminal_id, chunk)
+        with self._lock:
+            current = self._dispatch_generation.get(terminal_id)
+            if current is None:
+                return
+            if current == dispatched and credited:
+                return  # the turn had already shown work before the replay
+            boundary = self._dispatch_output_generation.get(terminal_id, 0)
+            if boundary >= replay_generation:
+                return  # the input was sent after the replay landed
+            # A status latched from the replay was stamped with the replay's
+            # generation, past the boundary the send sampled: status_observation
+            # would then offer it as this input's result (send --wait, inbox
+            # pickup). Pin it to the boundary so it reads as pre-input.
+            if self._status_generation.get(terminal_id, 0) > boundary:
+                self._status_generation[terminal_id] = boundary
+            self._dispatch_generation[terminal_id] = self._capture_generation.get(terminal_id, 0)
+            ceiling = self._output_generation.get(terminal_id, 0)
+            self._dispatch_output_generation[terminal_id] = ceiling
+            self._allow_processing_revert[terminal_id] = True
+            # Detection of the replay may still be pending (debounced while the
+            # terminal was bursting, or at quiescence): pin what it stamps too.
+            self._replay_pin[terminal_id] = (ceiling, boundary)
+
+    def _earned_generation_locked(self, terminal_id: str) -> int:
+        """Output generation a status stamped now is earned at. Caller holds ``self._lock``.
+
+        Normally the current output generation. While a viewport replay is
+        still the newest output and the input pending across it has shown
+        nothing since (see ``replay_viewport``), a status detected from it,
+        including by a later debounced or quiescence detection, is stamped with
+        the boundary that input's send sampled, so ``status_observation`` does
+        not offer the replayed screen as that input's result. New output or a
+        new input ends the pin.
+        """
+        pinned_to = self._replay_pinned_to_locked(terminal_id)
+        if pinned_to is not None:
+            return pinned_to
+        self._replay_pin.pop(terminal_id, None)
+        return self._output_generation.get(terminal_id, 0)
+
+    def _replay_pinned_to_locked(self, terminal_id: str) -> Optional[int]:
+        """The pinned generation while the replay pin holds, else None. Caller holds the lock."""
+        pin = self._replay_pin.get(terminal_id)
+        if pin is None:
+            return None
+        ceiling, pinned_to = pin
+        generation = self._output_generation.get(terminal_id, 0)
+        if generation <= ceiling and self._dispatch_output_generation.get(terminal_id) == ceiling:
+            return pinned_to
+        return None
+
+    def _process_chunk(self, terminal_id: str, chunk: str) -> int:
         """Append chunk to the rolling buffer and (re)detect status.
+
+        Returns the output generation this chunk was counted as.
 
         Two detection paths share one latch/publish backend (_apply_detection):
         - RAW (default, every provider): regex over the rolling state buffer
@@ -406,7 +495,8 @@ class StatusMonitor:
             self._buffer_changed_at[terminal_id] = time.monotonic()
             capture_generation = self._capture_generation.get(terminal_id, 0) + 1
             self._capture_generation[terminal_id] = capture_generation
-            self._output_generation[terminal_id] = self._output_generation.get(terminal_id, 0) + 1
+            output_generation = self._output_generation.get(terminal_id, 0) + 1
+            self._output_generation[terminal_id] = output_generation
             self._pending_stale_capture.pop(terminal_id, None)
             self._confirmed_stale_capture_commit.pop(terminal_id, None)
             capture_handle = self._stale_capture_handle.pop(terminal_id, None)
@@ -421,9 +511,10 @@ class StatusMonitor:
             # before re-detecting (catches IDLE/COMPLETED without running costly
             # regex on every single chunk during bursts).
             self._schedule_raw_detection(terminal_id, buffer, capture_generation)
-            return
+            return output_generation
 
         self._schedule_screen_detection(terminal_id, provider)
+        return output_generation
 
     def _apply_detection(
         self,
@@ -488,7 +579,7 @@ class StatusMonitor:
                 # re-detection -- a full-screen repaint composites the previous
                 # turn's completion box and re-parses as the same COMPLETED, and
                 # that is exactly the stale reading a stamp must not refresh.
-                self._status_generation[terminal_id] = self._output_generation.get(terminal_id, 0)
+                self._status_generation[terminal_id] = self._earned_generation_locked(terminal_id)
         if changed:
             # Publish outside the lock — subscribers must never be able to
             # re-enter StatusMonitor while the latch state is mid-update.
@@ -586,10 +677,16 @@ class StatusMonitor:
         else:
             self._idle_from_completed.pop(terminal_id, None)
             if not returning_to_completed:
-                self._status_generation[terminal_id] = self._output_generation.get(terminal_id, 0)
+                self._status_generation[terminal_id] = self._earned_generation_locked(terminal_id)
         if detected == TerminalStatus.PROCESSING:
             self._allow_processing_revert[terminal_id] = False
-        elif detected in _STICKY_READY_STATUSES and last not in _STICKY_READY_STATUSES:
+        elif (
+            detected in _STICKY_READY_STATUSES
+            and last not in _STICKY_READY_STATUSES
+            # A ready status read from a viewport replay is not the pending
+            # input's answer: keep its PROCESSING arm (see replay_viewport).
+            and self._replay_pinned_to_locked(terminal_id) is None
+        ):
             self._allow_processing_revert[terminal_id] = False
 
         return True
@@ -729,6 +826,27 @@ class StatusMonitor:
                     terminal_id,
                 )
                 return None, buffer
+
+    def get_screen_text(self, terminal_id: str, max_rows: int = 25) -> Optional[str]:
+        """Return the bottom of the terminal's rendered pyte screen as text.
+
+        This is the text a person sees (non-blank rows with trailing space
+        removed, last ``max_rows``). With the default ``max_rows`` it matches
+        the region Claude Code's screen WAITING rule reads (``rows[-25:]``).
+        Other providers may read a different region (Codex reads the whole
+        rendered screen), as may the capture-pane and ``seed_from_viewport``
+        recoveries. Returns ``None`` when the terminal has no screen (pyte
+        status is off, or the provider has no screen detection), when the
+        render failed, or when the screen is blank, so a caller can fall back
+        to the raw buffer.
+        """
+        lines, _buffer = self._screen_lines(terminal_id)
+        if not lines:
+            return None
+        rows = [ln.rstrip() for ln in lines if ln.strip()]
+        if not rows:
+            return None
+        return "\n".join(rows[-max_rows:])
 
     def _detect_screen(
         self, terminal_id: str, provider: Optional["BaseProvider"]
@@ -1208,16 +1326,20 @@ class StatusMonitor:
                     return True
                 active_at = self._native_activity_at.get(terminal_id)
                 return active_at is not None and active_at > sent_at
-            dispatched = self._dispatch_generation.get(terminal_id)
-            if dispatched is None:
-                return True
-            if self._processing_generation.get(terminal_id, dispatched) > dispatched:
-                return True
-            if self._waiting_generation.get(terminal_id, dispatched) > dispatched:
-                return True
-            completed = self._last_status.get(terminal_id) == TerminalStatus.COMPLETED
-            earned_at = self._status_generation.get(terminal_id, 0)
-            return completed and earned_at > self._dispatch_output_generation.get(terminal_id, 0)
+            return self._turn_credited_locked(terminal_id)
+
+    def _turn_credited_locked(self, terminal_id: str) -> bool:
+        """Pipe-pane half of ``started_on_last_input``. Caller holds ``self._lock``."""
+        dispatched = self._dispatch_generation.get(terminal_id)
+        if dispatched is None:
+            return True
+        if self._processing_generation.get(terminal_id, dispatched) > dispatched:
+            return True
+        if self._waiting_generation.get(terminal_id, dispatched) > dispatched:
+            return True
+        completed = self._last_status.get(terminal_id) == TerminalStatus.COMPLETED
+        earned_at = self._status_generation.get(terminal_id, 0)
+        return completed and earned_at > self._dispatch_output_generation.get(terminal_id, 0)
 
     def last_input_at(self, terminal_id: str) -> Optional[float]:
         """``time.monotonic()`` at the last ``notify_input_sent``, or None if none was seen.
@@ -1392,13 +1514,14 @@ class StatusMonitor:
             self._capture_generation.pop(terminal_id, None)
             self._output_generation.pop(terminal_id, None)
             self._status_generation.pop(terminal_id, None)
+            self._replay_pin.pop(terminal_id, None)
             self._idle_from_completed.pop(terminal_id, None)
             handle = self._quiesce_handle.pop(terminal_id, None)
             capture_handle = self._stale_capture_handle.pop(terminal_id, None)
         self._cancel_quiesce_handle(handle)
         self._cancel_quiesce_handle(capture_handle)
 
-    def reset_buffer(self, terminal_id: str) -> None:
+    def reset_buffer(self, terminal_id: str, *, keep_turn_tracking: bool = False) -> None:
         """Clear the rolling buffer + last-known status WITHOUT forgetting the
         terminal.
 
@@ -1406,18 +1529,27 @@ class StatusMonitor:
         ``terminal_id`` (e.g. Kiro's TUI -> ``--legacy-ui`` fallback). Without
         this, the retry re-derives status from a buffer still full of stale bytes
         from the failed first attempt and can spuriously time out.
+
+        ``keep_turn_tracking=True`` is for an on-demand re-attach of a terminal
+        whose agent keeps running (#663): only what describes the old screen is
+        dropped. The output, status and capture generations stay monotonic and
+        the markers of an in-flight input survive, so a waiter that sampled a
+        boundary before the re-attach (inbox submit confirmation,
+        ``started_on_last_input``, ``cao session send --wait``) keeps comparing
+        against the same counters instead of seeing them rewind to 0.
         """
         with self._lock:
             self._buffers[terminal_id] = ""
             self._last_status.pop(terminal_id, None)
-            self._processing_generation.pop(terminal_id, None)
-            self._waiting_generation.pop(terminal_id, None)
-            self._allow_processing_revert.pop(terminal_id, None)
             self._midburst_probe_at.pop(terminal_id, None)
-            self._dispatch_generation.pop(terminal_id, None)
-            self._dispatch_output_generation.pop(terminal_id, None)
-            self._input_sent_at.pop(terminal_id, None)
-            self._native_activity_at.pop(terminal_id, None)
+            if not keep_turn_tracking:
+                self._processing_generation.pop(terminal_id, None)
+                self._waiting_generation.pop(terminal_id, None)
+                self._allow_processing_revert.pop(terminal_id, None)
+                self._dispatch_generation.pop(terminal_id, None)
+                self._dispatch_output_generation.pop(terminal_id, None)
+                self._input_sent_at.pop(terminal_id, None)
+                self._native_activity_at.pop(terminal_id, None)
             # Drop the rendered screen too so the relaunched CLI mode is
             # detected against a fresh viewport, not the failed attempt's.
             self._screens.pop(terminal_id, None)
@@ -1427,9 +1559,11 @@ class StatusMonitor:
             self._buffer_changed_at.pop(terminal_id, None)
             self._pending_stale_capture.pop(terminal_id, None)
             self._confirmed_stale_capture_commit.pop(terminal_id, None)
-            self._capture_generation.pop(terminal_id, None)
-            self._output_generation.pop(terminal_id, None)
-            self._status_generation.pop(terminal_id, None)
+            if not keep_turn_tracking:
+                self._capture_generation.pop(terminal_id, None)
+                self._output_generation.pop(terminal_id, None)
+                self._status_generation.pop(terminal_id, None)
+                self._replay_pin.pop(terminal_id, None)
             self._idle_from_completed.pop(terminal_id, None)
             handle = self._quiesce_handle.pop(terminal_id, None)
             capture_handle = self._stale_capture_handle.pop(terminal_id, None)

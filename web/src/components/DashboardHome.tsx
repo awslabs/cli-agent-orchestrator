@@ -75,7 +75,14 @@ interface SessionWithTerminals {
   terminals: TerminalMeta[]
 }
 
-export function DashboardHome({ onNavigate }: { onNavigate: (tab: string) => void }) {
+interface DashboardHomeProps {
+  onNavigate: (tab: string) => void
+  /** Opens one agent's read-and-reply screen; its name and id become the target. */
+  onOpenAgent?: (terminalId: string) => void
+  suspended?: boolean
+}
+
+export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: DashboardHomeProps) {
   const { sessions, terminalStatuses, setTerminalStatus, clearTerminalStatuses, showSnackbar, deleteSession } = useStore()
   const [profileCount, setProfileCount] = useState(0)
   const [sessionData, setSessionData] = useState<SessionWithTerminals[]>([])
@@ -133,6 +140,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (tab: string) => voi
 
   // Fetch session details with terminals
   useEffect(() => {
+    if (suspended) return
     const fetchAll = async () => {
       try {
         const revision = sessionDescriptionRevision
@@ -163,10 +171,11 @@ export function DashboardHome({ onNavigate }: { onNavigate: (tab: string) => voi
     fetchAll()
     const interval = setInterval(fetchAll, 5000)
     return () => clearInterval(interval)
-  }, [sessions.map(s => s.id).join(',')])
+  }, [sessions.map(s => s.id).join(','), suspended])
 
   // Poll statuses
   useEffect(() => {
+    if (suspended) return
     const allIds = sessionData.flatMap(s => s.terminals.map(t => t.id))
     if (!allIds.length) return
     clearTerminalStatuses(allIds)
@@ -180,7 +189,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (tab: string) => voi
     fetch()
     const interval = setInterval(fetch, 3000)
     return () => clearInterval(interval)
-  }, [sessionData.flatMap(s => s.terminals.map(t => t.id)).join(',')])
+  }, [sessionData.flatMap(s => s.terminals.map(t => t.id)).join(','), suspended])
 
   useEffect(() => {
     api.listProfiles().then(p => setProfileCount(p.length)).catch(() => {})
@@ -231,11 +240,13 @@ export function DashboardHome({ onNavigate }: { onNavigate: (tab: string) => voi
     if (!message) return
     setSendingInput(terminalId)
     try {
-      await api.sendInput(terminalId, message)
+      await api.sendInput(terminalId, message, true)
       setSendInputValues(prev => ({ ...prev, [terminalId]: '' }))
       showSnackbar({ type: 'success', message: 'Message sent' })
-    } catch {
-      showSnackbar({ type: 'error', message: 'Failed to send message' })
+    } catch (error) {
+      const failure = error as { status?: number; kind?: string }
+      showSnackbar({ type: 'error', message: failure.status === 409 && failure.kind === 'terminal_waiting_for_answer'
+        ? 'The agent is waiting for an answer: open it to answer.' : 'Failed to send message' })
     }
     setSendingInput(null)
   }
@@ -295,7 +306,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (tab: string) => voi
       {/* Server and fleet */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <HealthCard />
-        <FleetStatusCard />
+        <FleetStatusCard suspended={suspended} />
       </div>
 
       {/* Quick Actions */}
@@ -451,11 +462,29 @@ export function DashboardHome({ onNavigate }: { onNavigate: (tab: string) => voi
                             const pendingInboxCount = t.pending_inbox_count ?? 0
                             return (
                               <div key={t.id} className="bg-gray-900/50 border border-gray-700/30 rounded-lg px-3 py-2 space-y-1.5">
-                                <div className="flex items-center justify-between">
+                                <div className="flex items-center justify-between max-lg:flex-wrap max-lg:gap-x-2 max-lg:gap-y-1">
                                   <div className="flex items-center gap-2 min-w-0">
                                     <TermIcon size={12} className="text-gray-500 shrink-0" />
-                                    <span className="text-xs font-medium text-gray-300 truncate">{t.agent_profile || 'default'}</span>
-                                    <span className="text-[10px] font-mono text-gray-600">{t.id.slice(0, 8)}</span>
+                                    {onOpenAgent ? (
+                                      // The same two labels as plain text, made one tap target that
+                                      // opens the agent. On touch-size screens it is 44 px tall.
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenAgent(t.id)}
+                                        aria-label={`Open ${t.agent_profile || 'default'} ${t.id}`}
+                                        className="flex items-center gap-2 min-w-0 text-left max-lg:min-h-11"
+                                      >
+                                        <span className="text-xs font-medium text-gray-300 truncate">{t.agent_profile || 'default'}</span>
+                                        {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
+                                        <span className="text-[10px] font-mono text-gray-600 shrink-0">{t.id.slice(0, 8)}</span>
+                                      </button>
+                                    ) : (
+                                      <>
+                                        <span className="text-xs font-medium text-gray-300 truncate">{t.agent_profile || 'default'}</span>
+                                        {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
+                                        <span className="text-[10px] font-mono text-gray-600">{t.id.slice(0, 8)}</span>
+                                      </>
+                                    )}
                                     <StatusBadge status={terminalStatuses[t.id] || null} />
                                     <span className="text-[10px] text-gray-600">{t.provider}</span>
                                   </div>
@@ -522,7 +551,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (tab: string) => voi
       )}
 
       {/* CAO cluster workers (read-only); collapsed, fetches only when opened. */}
-      <FleetWorkers />
+      <FleetWorkers suspended={suspended} />
 
       {/* Modals */}
       {inboxTerminalId && <InboxPanel terminalId={inboxTerminalId} onClose={() => setInboxTerminalId(null)} />}

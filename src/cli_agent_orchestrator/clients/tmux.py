@@ -13,7 +13,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Tuple, TypeVar, Un
 import libtmux
 import psutil
 from libtmux.constants import PaneDirection
-from libtmux.exc import LibTmuxException
+from libtmux.exc import LibTmuxException, TmuxObjectDoesNotExist
 from libtmux.pane import Pane
 from libtmux.session import Session
 from libtmux.window import Window
@@ -1478,25 +1478,43 @@ class TmuxClient:
                     x=220,
                     y=50,
                 )
-            except ValueError as e:
-                # new_session() lists the server to build its Session object,
-                # so it can fail to PARSE output for a session tmux has
-                # ALREADY created (see TmuxLookupError). tmux refusing a
-                # duplicate name raises LibTmuxException, not ValueError, so a
-                # ValueError here means "our session may exist but we cannot
-                # see it". Tear it down through the parse-free CLI: otherwise
+            except (ValueError, IndexError, TmuxObjectDoesNotExist) as e:
+                # new_session() builds its Session object from what tmux
+                # printed, so it can fail to READ BACK a session tmux has
+                # ALREADY created: a parse failure is a ValueError (see
+                # TmuxLookupError), an empty `new-session -P` output is an
+                # IndexError, and libtmux 0.51-0.53 list the sessions again
+                # and raise TmuxObjectDoesNotExist when the new id is missing
+                # (#1305). It is named explicitly because it is not a
+                # LibTmuxException on those versions. tmux refusing a
+                # duplicate name raises LibTmuxException (TmuxSessionExists,
+                # or new-session's stderr) and must never land here: that
+                # session belongs to someone else. So any of these three
+                # means "our session may exist but we cannot see it".
+                # Tear it down through the parse-free CLI: otherwise
                 # the caller's rollback never fires (it only knows the session
                 # was created once this method RETURNS) and the retry is
                 # blocked by "Session already exists" with a dead pane.
                 logger.error(
-                    f"tmux listing failed while creating session {session_name}: {e} — "
-                    "removing any session tmux created before re-raising"
+                    f"Could not read back new tmux session {session_name}: {e}. "
+                    "Removing any session tmux created before re-raising"
                 )
-                self._kill_via_cli(session_name)
+                # The kill also fails when there is nothing to kill, so ask
+                # tmux before telling the caller a retry is blocked.
+                removed = (
+                    self._kill_via_cli(session_name)
+                    or self._has_session_via_cli(session_name) is False
+                )
+                if not removed:
+                    raise TmuxLookupError(
+                        f"Could not read back new tmux session '{session_name}': {e}. "
+                        "It could not be removed, so a retry with the same name may be "
+                        f"refused; run `tmux kill-session -t '={session_name}'` first."
+                    ) from e
                 raise TmuxLookupError(
-                    f"Could not read tmux listing while creating session "
-                    f"'{session_name}': {e}. Any partially created session has "
-                    "been removed; the launch can be retried with the same name."
+                    f"Could not read back new tmux session '{session_name}': {e}. "
+                    "Any partially created session has been removed; the launch "
+                    "can be retried with the same name."
                 ) from e
 
             # Keep mouse-wheel input inside tmux. With mouse mode disabled,
@@ -1540,6 +1558,8 @@ class TmuxClient:
             # a failure here should not block getting a working session.
             try:
                 original_window_id = session.windows[0].window_id
+                if original_window_id is None:
+                    raise RuntimeError("new window has no window_id")
                 quoted_name = "'" + window_name.replace("'", "'\\''") + "'"
                 session.windows[0].cmd(
                     "set-hook",
@@ -1673,13 +1693,16 @@ class TmuxClient:
             # which automatic-rename/allow-rename don't gate. Install the
             # same anti-rename hook here.
             try:
+                new_window_id = window.window_id
+                if new_window_id is None:
+                    raise RuntimeError("new window has no window_id")
                 quoted_name = "'" + window.name.replace("'", "'\\''") + "'"
                 window.cmd(
                     "set-hook",
                     "-t",
-                    window.window_id,
+                    new_window_id,
                     "window-renamed",
-                    f"rename-window -t {window.window_id} {quoted_name}",
+                    f"rename-window -t {new_window_id} {quoted_name}",
                 )
             except Exception as rename_hook_error:
                 logger.warning(
@@ -2657,6 +2680,71 @@ class TmuxClient:
         return TerminalCleanupResult(
             TerminalCleanupOutcome.ABSENT,
             f"no tmux object carries terminal id {terminal_id}",
+        )
+
+    def adopt_terminal_window(self, terminal_id: str, session_name: str, window_name: str) -> None:
+        """Stamp ``terminal_id`` on the one window named ``window_name`` (#663).
+
+        Recovery for a window an operator recreated by hand (for example after
+        a reboot) for an existing terminal row: it runs the right agent but
+        carries no ``@cao_terminal_id``, so exact identity cannot prove it is
+        that terminal's and re-attach refuses it. The caller decides that it is
+        (an explicit operator request); this only refuses what is provably
+        wrong.
+
+        Only window-spawned terminals can be adopted: a ``spawn_mode=pane``
+        terminal's name is a pane mark, and that case is refused.
+
+        Raises:
+            ValueError: The session is gone, the name resolves to no window or
+                to several, the name is a pane-spawned terminal's mark, the
+                window or one of its panes already carries a different terminal
+                id, or some object already carries ``terminal_id``.
+            TmuxLookupError: A listing could not be read.
+        """
+        if not terminal_id:
+            raise ValueError("no terminal id to stamp")
+        session = self._find_session(session_name)
+        if session is None:
+            raise ValueError(f"Session '{session_name}' not found")
+        all_sessions = self._sessions_for_identity_scan(None) or []
+        carriers, _ = self._scan_terminal_identity(all_sessions, terminal_id, None)
+        if carriers:
+            raise ValueError(f"{len(carriers)} tmux object(s) already carry {terminal_id}")
+        windows = self._read_listing(
+            f"list-windows for adopting '{window_name}'",
+            lambda: [w for w in session.windows if w.name == window_name],
+        )
+        if not windows and self._find_marked_pane(session, session_name, window_name):
+            # spawn_mode=pane: the row's name is a pane mark, not a window
+            # name, and adopting a pane is not supported.
+            raise ValueError(
+                f"'{window_name}' in '{session_name}' is a pane-spawned terminal; "
+                "adopt supports window-spawned terminals only"
+            )
+        if len(windows) != 1:
+            raise ValueError(
+                f"expected exactly one window named '{window_name}' in '{session_name}', "
+                f"found {len(windows)}"
+            )
+        window = windows[0]
+        stamped = self._read_scoped_option(window, "-w")
+        if stamped is not None:
+            raise ValueError(f"window '{window_name}' already carries terminal id {stamped}")
+        panes = self._read_listing(
+            f"list-panes for adopting '{window_name}'", lambda: list(window.panes)
+        )
+        for pane in panes:
+            pane_id = self._read_scoped_option(pane, "-p")
+            if pane_id is not None:
+                raise ValueError(f"a pane of '{window_name}' already carries terminal id {pane_id}")
+        window.set_option(TERMINAL_ID_OPTION, terminal_id)
+        logger.info(
+            "Adopted window %s:%s for terminal %s (stamped %s)",
+            session_name,
+            window_name,
+            terminal_id,
+            TERMINAL_ID_OPTION,
         )
 
     def session_exists(self, session_name: str) -> bool:

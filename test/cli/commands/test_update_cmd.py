@@ -322,15 +322,19 @@ requirements = [
     ):
         # `uv tool install <pkg>@latest --upgrade` replaces the receipt's requirements,
         # so each extra package has to be passed back with --with.
+        wheel = tmp_path / "cao_decider_wheel-0.1.0-py3-none-any.whl"
+        wheel.write_bytes(b"")
+        directory = tmp_path / "decider"
+        directory.mkdir()
         receipt_path.return_value = _write(
             tmp_path,
-            """
+            f"""
 [tool]
 requirements = [
-    { name = "cli-agent-orchestrator", specifier = "==2.1.0" },
-    { name = "cao-decider-example", extras = ["fast"], specifier = ">=1.2" },
-    { name = "cao-decider-wheel", path = "/opt/wheels/cao_decider_wheel-0.1.0-py3-none-any.whl" },
-    { name = "cao-decider-local", directory = "/home/me/decider" },
+    {{ name = "cli-agent-orchestrator", specifier = "==2.1.0" }},
+    {{ name = "cao-decider-example", extras = ["fast"], specifier = ">=1.2" }},
+    {{ name = "cao-decider-wheel", path = "{wheel}" }},
+    {{ name = "cao-decider-local", directory = "{directory}" }},
 ]
 """,
         )
@@ -339,6 +343,8 @@ requirements = [
         result = CliRunner().invoke(update, [])
 
         assert result.exit_code == 0
+        # The name goes back with the location, so uv refuses a wheel or directory
+        # that now holds a different project.
         mock_run.assert_called_once_with(
             [
                 "uv",
@@ -349,9 +355,9 @@ requirements = [
                 "--with",
                 "cao-decider-example[fast]>=1.2",
                 "--with",
-                "/opt/wheels/cao_decider_wheel-0.1.0-py3-none-any.whl",
+                f"cao-decider-wheel @ {wheel}",
                 "--with",
-                "/home/me/decider",
+                f"cao-decider-local @ {directory}",
             ]
         )
 
@@ -385,7 +391,8 @@ requirements = [
         self, _which, receipt_path, mock_run, tmp_path
     ):
         # Running the printed command as written must not drop the packages and
-        # extras that could be rebuilt; only the git entry is left as a placeholder.
+        # extras that could be rebuilt, and the git entry is in the form uv honours:
+        # the receipt's "<url>?rev=<ref>" pasted back would lose the pin.
         receipt = _write(
             tmp_path,
             """
@@ -405,8 +412,153 @@ requirements = [
         assert str(receipt) in result.output
         assert (
             "uv tool install 'cli-agent-orchestrator[agui]@latest' --upgrade "
-            "--with fastdep --with '<cao-decider-jev source>'"
+            "--with fastdep --with 'cao-decider-jev @ git+https://example.com/decider.git@v1'"
         ) in result.output
+        assert "?rev=" not in result.output.split("Reinstall it", 1)[1]
+        assert "replacing each <...>" not in result.output
+        mock_run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "entry,printed",
+        [
+            (
+                '{ name = "d", editable = "/home/me/d" }',
+                "--with-editable /home/me/d",
+            ),
+            (
+                '{ name = "d", git = "https://example.com/d.git" }',
+                "--with 'd @ git+https://example.com/d.git'",
+            ),
+            (
+                '{ name = "d", git = "https://example.com/d.git?rev=release/1.2" }',
+                "--with 'd @ git+https://example.com/d.git@release/1.2'",
+            ),
+            (
+                '{ name = "d", git = "https://example.com/d.git?rev=feature%2Fx" }',
+                "--with 'd @ git+https://example.com/d.git@feature%2Fx'",
+            ),
+            (
+                '{ name = "d", git = "https://example.com/d.git?rev=release%2f1.2" }',
+                "--with 'd @ git+https://example.com/d.git@release%2f1.2'",
+            ),
+        ],
+        ids=["editable", "git", "git-rev", "git-branch-with-slash", "git-branch-lower-escape"],
+    )
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._receipt_path")
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_refusal_prints_the_form_uv_needs_for_editable_and_git(
+        self, _which, receipt_path, mock_run, tmp_path, entry, printed
+    ):
+        # `--with <path>` for an editable entry makes a static copy, and a recorded
+        # "<url>?rev=<ref>" passed back makes uv ignore the ref. The refusal still
+        # stops before uv runs; only the command it prints is different. uv records
+        # the "/" of a branch as "%2F" and takes it back in that form.
+        checkout = tmp_path / "d"
+        checkout.mkdir()
+        entry = entry.replace("/home/me/d", str(checkout))
+        printed = printed.replace("/home/me/d", str(checkout))
+        receipt_path.return_value = _write(
+            tmp_path,
+            f"""
+[tool]
+requirements = [
+    {{ name = "cli-agent-orchestrator", specifier = "==1.0.0" }},
+    {entry},
+]
+""",
+        )
+
+        result = CliRunner().invoke(update, [])
+
+        assert result.exit_code != 0
+        assert "the extra package 'd' is from a source it can't rebuild" in result.output
+        assert f"cli-agent-orchestrator@latest --upgrade {printed}\n" in result.output
+        assert "<d source>" not in result.output
+        mock_run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            '{ name = "d", git = "https://example.com/d.git?rev=v1&subdirectory=pkg" }',
+            '{ name = "d", git = "https://example.com/d.git?subdirectory=pkg" }',
+            '{ name = "d", git = "https://example.com/d.git?rev=" }',
+            '{ name = "d", git = "https://example.com/d.git?rev=v1 --index-url=x" }',
+            '{ name = "d", git = "https://example.com/d.git?rev=v1%20--index-url%3Dx" }',
+            '{ name = "d", git = "https://example.com/d.git?rev=%2Fetc%2Fpasswd" }',
+            '{ name = "d", git = "https://example.com/d.git?rev=v1%2" }',
+            '{ name = "d", git = "https://example.com/d.git", subdirectory = "pkg" }',
+            '{ name = "d", editable = "/home/me/d", marker = "sys_platform == \'linux\'" }',
+            '{ name = "d", url = "https://example.com/d-1.0-py3-none-any.whl" }',
+        ],
+    )
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._receipt_path")
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_refusal_leaves_a_placeholder_and_points_at_the_runbook_when_unsure(
+        self, _which, receipt_path, mock_run, tmp_path, entry
+    ):
+        checkout = tmp_path / "d"
+        checkout.mkdir()
+        entry = entry.replace("/home/me/d", str(checkout))
+        receipt_path.return_value = _write(
+            tmp_path,
+            f"""
+[tool]
+requirements = [
+    {{ name = "cli-agent-orchestrator", specifier = "==1.0.0" }},
+    {entry},
+]
+""",
+        )
+
+        result = CliRunner().invoke(update, [])
+
+        assert result.exit_code != 0
+        assert "--with '<d source>'" in result.output
+        assert "replacing each <...>" in result.output
+        # A URL: an install from PyPI has no docs/ directory to look in.
+        assert (
+            "https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/"
+            "ephemeral-agents-agent-setup.md#3-install-the-decider-into-the-servers-python"
+        ) in result.output
+        assert "what that file records" not in result.output
+        mock_run.assert_not_called()
+
+    @pytest.mark.parametrize("key", ["path", "directory", "editable"])
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._receipt_path")
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_refuses_a_carried_location_that_is_gone(
+        self, _which, receipt_path, mock_run, tmp_path, key
+    ):
+        # uv would fail on the missing path, and the hint CAO prints after a uv
+        # failure says to use another package manager. Name the entry instead. For
+        # an editable entry this also stops a ready-made `--with-editable <path>`
+        # from being printed for a checkout that has moved.
+        gone = tmp_path / "moved-away"
+        receipt = _write(
+            tmp_path,
+            f"""
+[tool]
+requirements = [
+    {{ name = "cli-agent-orchestrator", specifier = "==1.0.0" }},
+    {{ name = "cao-decider-demo", {key} = "{gone}" }},
+]
+""",
+        )
+        receipt_path.return_value = receipt
+
+        result = CliRunner().invoke(update, [])
+
+        assert result.exit_code != 0
+        assert (
+            f"the extra package 'cao-decider-demo' is recorded at {gone}, which is gone"
+            in result.output
+        )
+        assert str(receipt) in result.output
+        assert "--with '<cao-decider-demo source>'" in result.output
+        assert "--with-editable" not in result.output
         mock_run.assert_not_called()
 
     @patch(f"{_MOD}.subprocess.run")
@@ -504,39 +656,31 @@ requirements = [
         assert f"the install sets {option.split(' ', 1)[0]}," in result.output
         assert str(receipt) in result.output
         assert "--with 'cao-decider-demo>=1.0'" in result.output
+        assert "'<the [tool.options] settings as uv flags>'" in result.output
         mock_run.assert_not_called()
 
-    @pytest.mark.parametrize(
-        "entry,carried",
-        [
-            (
-                '{ name = "cao-decider-wheel", '
-                'path = "/opt/wheels/cao_decider_wheel-0.1.0-py3-none-any.whl" }',
-                "/opt/wheels/cao_decider_wheel-0.1.0-py3-none-any.whl",
-            ),
-            (
-                '{ name = "cao-decider-dir", directory = "/opt/src/cao-decider" }',
-                "/opt/src/cao-decider",
-            ),
-        ],
-        ids=["path", "directory"],
-    )
+    @pytest.mark.parametrize("key", ["path", "directory"])
     @patch(f"{_MOD}.subprocess.run")
     @patch(f"{_MOD}._receipt_path")
     @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
     def test_index_settings_block_a_local_extra_too(
-        self, _which, receipt_path, mock_run, tmp_path, entry, carried
+        self, _which, receipt_path, mock_run, tmp_path, key
     ):
         # A local wheel or directory is not looked up on an index, but uv resolves
         # its dependencies on the new command's indexes, and those may be what the
         # recorded index was there for.
+        location = tmp_path / "cao_decider-0.1.0-py3-none-any.whl"
+        if key == "path":
+            location.write_bytes(b"")
+        else:
+            location.mkdir()
         receipt = _write(
             tmp_path,
             f"""
 [tool]
 requirements = [
     {{ name = "cli-agent-orchestrator", specifier = "==1.0.0" }},
-    {entry},
+    {{ name = "cao-decider", {key} = "{location}" }},
 ]
 
 [tool.options]
@@ -551,7 +695,8 @@ find-links = ["file:///opt/wheels"]
         assert result.exit_code != 0
         assert "the install sets find-links, no-index," in result.output
         assert str(receipt) in result.output
-        assert f"--with {carried}" in result.output
+        assert f"--with 'cao-decider @ {location}'" in result.output
+        assert "'<the [tool.options] settings as uv flags>'" in result.output
         mock_run.assert_not_called()
 
     @patch(f"{_MOD}.subprocess.run")
@@ -600,6 +745,9 @@ index-url = "https://packages.example.com/simple"
     def test_constrained_registry_refuses_each_shape_it_cannot_rebuild(
         self, _which, receipt_path, mock_run, tmp_path, entry, shown
     ):
+        checkout = tmp_path / "d"
+        checkout.mkdir()
+        entry = entry.replace("/home/me/d", str(checkout))
         receipt_path.return_value = _write(
             tmp_path,
             f"""
@@ -622,7 +770,11 @@ requirements = [
     @patch(f"{_MOD}._classify_source", return_value=(_DIR, "/home/me/cli-agent-orchestrator"))
     @patch(f"{_MOD}._receipt_path")
     @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
-    def test_directory_informs_without_running_uv(self, _which, _rp, _cls, mock_run):
+    def test_directory_informs_without_running_uv(self, _which, _rp, _cls, mock_run, tmp_path):
+        _rp.return_value = _write(
+            tmp_path,
+            '[tool]\nrequirements = [{ name = "cli-agent-orchestrator", directory = "/home/me/cli-agent-orchestrator" }]\n',
+        )
         result = CliRunner().invoke(update, [])
         assert result.exit_code != 0
         assert "local directory" in result.output
@@ -636,7 +788,11 @@ requirements = [
     @patch(f"{_MOD}._classify_source", return_value=(_PATH, "/home/me/dist/cao.whl"))
     @patch(f"{_MOD}._receipt_path")
     @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
-    def test_path_informs_without_running_uv(self, _which, _rp, _cls, mock_run):
+    def test_path_informs_without_running_uv(self, _which, _rp, _cls, mock_run, tmp_path):
+        _rp.return_value = _write(
+            tmp_path,
+            '[tool]\nrequirements = [{ name = "cli-agent-orchestrator", path = "/home/me/dist/cao.whl" }]\n',
+        )
         result = CliRunner().invoke(update, [])
         assert result.exit_code != 0
         assert "local path" in result.output
@@ -649,7 +805,8 @@ requirements = [
     @patch(f"{_MOD}._classify_source", return_value=(_EDITABLE, "/home/me/cli-agent-orchestrator"))
     @patch(f"{_MOD}._receipt_path")
     @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
-    def test_editable_informs_without_running_uv(self, _which, _rp, _cls, mock_run):
+    def test_editable_informs_without_running_uv(self, _which, _rp, _cls, mock_run, tmp_path):
+        _rp.return_value = _write(tmp_path, _EDITABLE_RECEIPT)
         result = CliRunner().invoke(update, [])
         assert result.exit_code != 0
         assert "local editable" in result.output
@@ -658,6 +815,201 @@ requirements = [
             "uv tool install --editable /home/me/cli-agent-orchestrator --reinstall"
             in result.output
         )
+        mock_run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "kind,source,flag,prefix",
+        [
+            (_EDITABLE, "editable", "--editable ", "update the local source"),
+            (_DIR, "directory", "", "update the local source"),
+            (_PATH, "path", "", "rebuild the artifact"),
+        ],
+    )
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._receipt_path")
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_local_hint_keeps_extra(
+        self, _which, receipt_path, mock_run, tmp_path, kind, source, flag, prefix
+    ):
+        location = tmp_path / "CAO checkout"
+        receipt_path.return_value = _write(
+            tmp_path,
+            f"""[tool]
+requirements = [
+    {{ name = "cli-agent-orchestrator", {source} = "{location}" }},
+    {{ name = "cao-decider-demo", specifier = ">=1.2" }},
+]
+""",
+        )
+
+        result = CliRunner().invoke(update, [])
+
+        assert result.exit_code != 0
+        assert prefix in result.output
+        assert (
+            f"uv tool install {flag}'{location}' --reinstall --with 'cao-decider-demo>=1.2'"
+            in result.output
+        )
+        mock_run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "kind,source,flag",
+        [(_EDITABLE, "editable", "--editable "), (_DIR, "directory", ""), (_PATH, "path", "")],
+    )
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._receipt_path")
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_local_hint_keeps_caos_own_extras(
+        self, _which, receipt_path, mock_run, tmp_path, kind, source, flag
+    ):
+        location = tmp_path / ("checkout" if kind != _PATH else "cao.whl")
+        receipt_path.return_value = _write(
+            tmp_path,
+            f"""[tool]
+requirements = [{{ name = "cli-agent-orchestrator", {source} = "{location}", extras = ["otel"] }}]
+""",
+        )
+
+        result = CliRunner().invoke(update, [])
+
+        assert result.exit_code != 0
+        assert f"uv tool install {flag}'{location}[otel]' --reinstall" in result.output
+        mock_run.assert_not_called()
+
+    @pytest.mark.parametrize("key", ["marker", "future-source"])
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._receipt_path")
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_local_hint_refuses_unknown_cao_field(
+        self, _which, receipt_path, mock_run, tmp_path, key
+    ):
+        location = tmp_path / "checkout"
+        receipt_path.return_value = _write(
+            tmp_path,
+            f"""[tool]
+requirements = [{{ name = "cli-agent-orchestrator", directory = "{location}", {key} = "unknown" }}]
+""",
+        )
+
+        result = CliRunner().invoke(update, [])
+
+        assert result.exit_code != 0
+        assert key in result.output
+        assert str(receipt_path.return_value) in result.output
+        assert "local directory" in result.output
+        assert "update the local source" in result.output
+        assert "git -C" in result.output
+        assert "uv tool install" not in result.output
+        mock_run.assert_not_called()
+
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._receipt_path")
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_local_hint_refuses_index_with_extra(self, _which, receipt_path, mock_run, tmp_path):
+        location = tmp_path / "cao.whl"
+        receipt_path.return_value = _write(
+            tmp_path,
+            f"""[tool]
+requirements = [
+    {{ name = "cli-agent-orchestrator", path = "{location}" }},
+    {{ name = "sample-extra" }},
+]
+[tool.options]
+index-url = "https://example.com/simple"
+""",
+        )
+
+        result = CliRunner().invoke(update, [])
+
+        assert result.exit_code != 0
+        assert "local path" in result.output
+        assert "rebuild the artifact" in result.output
+        assert "can't build a complete local reinstall hint" in result.output
+        assert "index-url" in result.output
+        assert str(receipt_path.return_value) in result.output
+        mock_run.assert_not_called()
+
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._receipt_path")
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_local_hint_keeps_multiple_extras_including_git(
+        self, _which, receipt_path, mock_run, tmp_path
+    ):
+        location = tmp_path / "checkout"
+        receipt = _write(
+            tmp_path,
+            f"""[tool]
+requirements = [
+    {{ name = "cli-agent-orchestrator", editable = "{location}" }},
+    {{ name = "cao-decider-demo" }},
+    {{ name = "cao-decider-git", git = "https://example.com/d.git?rev=feature%2Fx" }},
+]
+""",
+        )
+        receipt_path.return_value = receipt
+
+        result = CliRunner().invoke(update, [])
+
+        assert result.exit_code != 0
+        assert (
+            f"uv tool install --editable {location} --reinstall --with cao-decider-demo "
+            "--with 'cao-decider-git @ git+https://example.com/d.git@feature%2Fx'"
+        ) in result.output
+        assert str(receipt) in result.output
+        assert "local editable" in result.output
+        assert "update the local source" in result.output
+        assert f"git -C {location} pull" in result.output
+        assert "can't build a complete local reinstall hint" in result.output
+        mock_run.assert_not_called()
+
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._receipt_path")
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_local_hint_without_extras_is_unchanged(self, _which, receipt_path, mock_run, tmp_path):
+        location = tmp_path / "checkout"
+        receipt_path.return_value = _write(
+            tmp_path,
+            f'[tool]\nrequirements = [{{ name = "cli-agent-orchestrator", directory = "{location}" }}]\n',
+        )
+
+        result = CliRunner().invoke(update, [])
+
+        assert (
+            f"update the local source, then reinstall: uv tool install {location} --reinstall "
+            f"(for a git checkout, first run: git -C {location} pull)"
+        ) in result.output
+        assert "--with" not in result.output
+        mock_run.assert_not_called()
+
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._classify_source")
+    @patch(f"{_MOD}._receipt_path")
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_local_hint_refuses_unreadable_receipt(
+        self, _which, receipt_path, classify, mock_run, tmp_path
+    ):
+        location = tmp_path / "checkout"
+        receipt_path.return_value = _write(
+            tmp_path,
+            f'[tool]\nrequirements = [{{ name = "cli-agent-orchestrator", editable = "{location}" }}]\n',
+        )
+
+        def classify_then_remove(receipt):
+            result = _classify_source(receipt)
+            receipt.unlink()
+            return result
+
+        classify.side_effect = classify_then_remove
+
+        result = CliRunner().invoke(update, [])
+
+        assert result.exit_code != 0
+        assert str(receipt_path.return_value) in result.output
+        assert "Can't read" in result.output
+        assert "local editable" in result.output
+        assert "update the local source" in result.output
+        assert f"git -C {location} pull" in result.output
+        assert "uv tool install" not in result.output
         mock_run.assert_not_called()
 
     @patch(f"{_MOD}.subprocess.run")
@@ -677,6 +1029,52 @@ requirements = [
         result = CliRunner().invoke(update, [])
         assert result.exit_code != 0
         assert "exited with code 2" in result.output
+
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._classify_source", return_value=(_REGISTRY, None))
+    @patch(f"{_MOD}._receipt_path", return_value=None)
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_nonzero_exit_hint_says_nothing_about_a_changed_source(
+        self, _which, _rp, _cls, mock_run
+    ):
+        mock_run.return_value = _completed(2)
+        result = CliRunner().invoke(update, [])
+        assert "update it with the package manager you used instead." in result.output
+        assert "source changed" not in result.output
+
+    @pytest.mark.parametrize("key", ["path", "directory"])
+    @patch(f"{_MOD}.subprocess.run")
+    @patch(f"{_MOD}._receipt_path")
+    @patch(f"{_MOD}.shutil.which", return_value="/usr/bin/uv")
+    def test_nonzero_exit_after_carrying_a_named_path_points_at_the_source(
+        self, _which, receipt_path, mock_run, tmp_path, key
+    ):
+        # uv checks `<name> @ <path>` against the project at that path and refuses
+        # a path that now holds another project. The "other package manager" hint
+        # alone would point away from that.
+        location = tmp_path / "decider"
+        location.mkdir()
+        receipt_path.return_value = _write(
+            tmp_path,
+            f"""
+[tool]
+requirements = [
+    {{ name = "cli-agent-orchestrator", specifier = "==1.0.0" }},
+    {{ name = "cao-decider-demo", {key} = "{location}" }},
+]
+""",
+        )
+        mock_run.return_value = _completed(1)
+
+        result = CliRunner().invoke(update, [])
+
+        assert result.exit_code != 0
+        assert mock_run.call_args.args[0][-2:] == ["--with", f"cao-decider-demo @ {location}"]
+        assert (
+            "uv exited with code 1. If CAO was not installed via `uv tool install`, update "
+            "it with the package manager you used instead, or a recorded package's source "
+            "changed (see uv's message above)."
+        ) in result.output
 
     @patch(f"{_MOD}.subprocess.run", side_effect=OSError("cannot exec"))
     @patch(f"{_MOD}._classify_source", return_value=(_REGISTRY, None))

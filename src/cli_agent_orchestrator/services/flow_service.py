@@ -689,6 +689,7 @@ async def execute_flow(name: str) -> bool:
             agent_profile=flow.agent_profile,
             new_session=True,
             engine=flow.engine,
+            spawn_primitive="scheduled_flow",
         )
 
         # Send rendered prompt to terminal. send_input is blocking tmux I/O

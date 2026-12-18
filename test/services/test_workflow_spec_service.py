@@ -25,6 +25,7 @@ from cli_agent_orchestrator.services import workflow_spec_service as svc
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 _GOOD_SPEC = """\
+version: 2
 name: {name}
 description: a {name} workflow
 mode: sequential
@@ -33,6 +34,7 @@ steps:
     provider: claude_code
     agent: developer
     prompt: do the thing
+    next:
 """
 
 
@@ -89,9 +91,11 @@ class TestLoadAndValidate:
     def test_invalid_spec_raises_valueerror(self, spec_dir):
         # Duplicate step id -> grammar fail -> ValueError (maps to 400).
         bad = (
-            "name: bad\nmode: sequential\nsteps:\n"
+            "version: 2\nname: bad\nmode: sequential\nsteps:\n"
             "  - id: dup\n    provider: claude_code\n    agent: developer\n    prompt: x\n"
+            "    next: dup\n"
             "  - id: dup\n    provider: claude_code\n    agent: developer\n    prompt: y\n"
+            "    next:\n"
         )
         path = _write_spec(spec_dir, "bad", bad)
         with pytest.raises(ValueError):
@@ -101,7 +105,7 @@ class TestLoadAndValidate:
         """A parseable spec with a non-string mapping key (``1: foo``) must
         surface as the narrow ``ValueError`` the API maps to 400 — NOT leak a
         ``TypeError`` from ``WorkflowSpec(**data)`` (PR #320 never-raise class)."""
-        path = _write_spec(spec_dir, "intkey", "1: foo\nname: intkey\nsteps: []\n")
+        path = _write_spec(spec_dir, "intkey", "version: 2\n1: foo\nname: intkey\nsteps: []\n")
         with pytest.raises(ValueError):
             svc.load_and_validate(str(path), base_dir=str(spec_dir))
 
@@ -216,7 +220,7 @@ class TestValidateOnly:
         assert any("reserved" in n for n in result.reserved_notes)
 
     def test_fail_does_not_raise(self, spec_dir):
-        path = _write_spec(spec_dir, "broken", "name: broken\nsteps: []\n")
+        path = _write_spec(spec_dir, "broken", "version: 2\nname: broken\nsteps: []\n")
         result = svc.validate_only(str(path), base_dir=str(spec_dir))
         assert result.status == "fail"
         assert result.errors
@@ -225,7 +229,7 @@ class TestValidateOnly:
         """A parseable spec with a non-string mapping key must come back as a
         clean ``fail`` ValidationResult — validate_only NEVER raises (FR-1.3),
         even when ``WorkflowSpec(**data)`` would raise ``TypeError`` (PR #320)."""
-        path = _write_spec(spec_dir, "intkey", "1: foo\nname: intkey\nsteps: []\n")
+        path = _write_spec(spec_dir, "intkey", "version: 2\n1: foo\nname: intkey\nsteps: []\n")
         result = svc.validate_only(str(path), base_dir=str(spec_dir))
         assert result.status == "fail"
         assert result.errors

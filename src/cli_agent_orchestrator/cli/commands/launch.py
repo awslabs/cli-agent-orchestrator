@@ -36,6 +36,7 @@ from cli_agent_orchestrator.utils.init_allowance import (
 )
 from cli_agent_orchestrator.utils.orchestration import _extract_error_detail
 from cli_agent_orchestrator.utils.terminal import (
+    lineage_terminal_id_from_env,
     poll_until_done,
     sync_backend_from_server,
     wait_for_initial_delivery,
@@ -267,6 +268,7 @@ def launch(
         from cli_agent_orchestrator.agent_plugins.mcp_delivery import grantable_server_names
         from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
         from cli_agent_orchestrator.utils.tool_mapping import (
+            copilot_tool_rules,
             format_tool_summary,
             get_disallowed_tools,
             resolve_allowed_tools,
@@ -358,9 +360,10 @@ def launch(
                         )
                     )
                 elif provider == "opencode_cli":
-                    # opencode's TUI has no runtime skip-permissions flag
-                    # (tracked upstream in sst/opencode#8463). Permissions are
-                    # install-time only, so --yolo cannot loosen them here.
+                    # OpenCode's `--auto` is not passed: v2's `opencode mini`
+                    # rejects it, on v1 CAO does not pass it, and on neither
+                    # does it override the install-time deny rules. So
+                    # permissions are install-time only (docs/opencode-cli.md).
                     click.echo(
                         click.style(
                             "  Note: --yolo has no runtime effect on opencode_cli.\n"
@@ -374,6 +377,13 @@ def launch(
                 # Normal launch: show tool summary and confirm
                 tool_summary = format_tool_summary(resolved_allowed_tools)
                 blocked = get_disallowed_tools(provider, resolved_allowed_tools)
+                if provider == "copilot_cli":
+                    # The names that the provider's flags block: a shell grant
+                    # keeps `url` and hides the web_fetch tool instead.
+                    denied, excluded, builtin_mcps_off = copilot_tool_rules(resolved_allowed_tools)
+                    blocked = sorted(denied + excluded)
+                    if builtin_mcps_off:
+                        blocked.append("built-in MCP servers")
                 blocked_summary = ", ".join(blocked) if blocked else "(none)"
                 level = enforcement_for(provider)
                 if is_install_time(provider):
@@ -520,6 +530,11 @@ def launch(
             # seam for memory. Other create callers default to the first-message
             # route because the request field itself defaults to false.
             body["inject_memory_at_start"] = True
+        # Data Foundation P0, lineage only: a launch from inside a CAO terminal
+        # records that terminal as its parent (never a caller identity).
+        shell_terminal_id = lineage_terminal_id_from_env()
+        if shell_terminal_id:
+            body["launched_from_terminal_id"] = shell_terminal_id
         if body:
             post_kwargs["json"] = body
 

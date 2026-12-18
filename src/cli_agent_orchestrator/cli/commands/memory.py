@@ -7,6 +7,8 @@ import logging
 import os
 import re
 import shutil
+import unicodedata
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -35,6 +37,15 @@ def _run_async(coro):
     return asyncio.run(coro)
 
 
+def _safe_report_name(name: str) -> str:
+    if any(
+        unicodedata.category(character).startswith("C") or character in "\u2028\u2029"
+        for character in name
+    ):
+        return repr(name)
+    return name
+
+
 _VALID_KEY_RE = re.compile(r"^[a-z0-9\-]+$")
 _MAX_KEY_LENGTH = 60  # mirrors MemoryService._sanitize_key
 
@@ -57,6 +68,81 @@ def _validate_key(key: str) -> str:
 @click.group()
 def memory():
     """Manage CAO memories."""
+
+
+@memory.command(
+    name="dream", short_help="Consolidate a memory snapshot without changing its source."
+)
+@click.option(
+    "--scope", type=click.Choice(["global", "project"]), default="global", show_default=True
+)
+@click.option(
+    "--dry-run", is_flag=True, required=True, help="Required; live application is not available."
+)
+@click.option("--staging-root", type=click.Path(path_type=Path), default=None)
+def dream_cmd(scope: str, dry_run: bool, staging_root: Path | None) -> None:
+    """Consolidate an isolated memory snapshot; never change the source store."""
+    from cli_agent_orchestrator.constants import CAO_HOME_DIR, DATABASE_FILE
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.memory_dream import run_dry_run
+
+    if not settings_service.is_memory_enabled():
+        raise click.ClickException("memory is disabled; cannot run dream dry run")
+    service = _get_memory_service()
+    context = _cwd_context()
+    scope_id = service.resolve_scope_id(scope, context) if scope == "project" else None
+    if scope == "project" and not scope_id:
+        raise click.ClickException("cannot resolve project scope")
+    settings = settings_service.get_memory_settings()
+    dream_settings = settings.get("dream")
+    days = dream_settings.get("retention_days", 7) if isinstance(dream_settings, dict) else 7
+    try:
+        days = settings_service.validate_dream_retention_days(days)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    ranking = settings.get("ranking")
+    from cli_agent_orchestrator.services.memory_scoring import validate_default_sort
+
+    sort_by = validate_default_sort(
+        ranking.get("default_sort", "recency") if isinstance(ranking, dict) else "recency"
+    )
+    try:
+        report = run_dry_run(
+            service,
+            scope,
+            scope_id,
+            staging_root or CAO_HOME_DIR / "memory-dream",
+            DATABASE_FILE,
+            context=context,
+            sort_by=sort_by,
+            retention_days=days,
+        )
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        f"DRY-RUN scope={scope} approved={len(report.gate.approved)} blocked={len(report.gate.blocked)}"
+    )
+    click.echo(
+        "counts=" + ", ".join(f"{kind}:{count}" for kind, count in sorted(report.counts.items()))
+    )
+    click.echo(
+        "deferred_counts="
+        + ", ".join(
+            f"{kind}:{count}"
+            for kind, count in sorted(Counter(item.kind for item in report.deferred).items())
+        )
+    )
+    click.echo(
+        f"ranking={sort_by} metrics_before={report.gate.before} metrics_after={report.gate.after}"
+    )
+    if report.gate.reason is not None:
+        click.echo(f"gate_reason={report.gate.reason}")
+    top = (report.gate.approved + report.gate.blocked)[:20]
+    for change in top + tuple(change for change in report.gate.blocked if change not in top):
+        state = "BLOCKED" if change in report.gate.blocked else "STAGED"
+        click.echo(f"{state} {change.kind} {change.key}: {change.evidence}")
+    for finding in report.deferred[:20]:
+        click.echo(f"DEFERRED {finding.kind} {finding.key}: {finding.evidence}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1315,7 +1401,7 @@ def export_cmd(fmt, scope, output, include_private, include_history, redact, pru
     "fmt",
     default=MEMORY_ARCHIVE_DEFAULT_FORMAT,
     show_default=True,
-    help="Archive format (registry-backed; 'okf' today).",
+    help="Archive format (registry-backed; 'okf' or 'claude_code_auto_memory').",
 )
 @click.option(
     "--scope",
@@ -1377,8 +1463,23 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
         f"bodies escaped: {report.bodies_escaped}  "
         f"timestamps clamped: {report.timestamps_clamped}"
     )
+    if fmt == "claude_code_auto_memory":
+        click.echo(
+            f"  parsed: {report.parsed}  duplicates: {report.duplicates}  "
+            f"skipped (file count limit exceeded): {report.skipped_limit}"
+        )
+        for rel, action in sorted(report.actions.items()):
+            origin = (
+                " (origin=provider_import)"
+                if action.startswith(("imported", "would_import"))
+                else ""
+            )
+            click.echo(f"  {_safe_report_name(rel)}: {action}{origin}")
     for rel, reason in sorted(report.errors.items()):
-        click.echo(f"  rejected '{rel}': {reason}")
+        click.echo(f"  rejected '{_safe_report_name(rel)}': {reason}")
+    if fmt == "okf":
+        for rel, warning in sorted(getattr(report, "warnings", {}).items()):
+            click.echo(f"  warning '{_safe_report_name(rel)}': {warning}")
 
 
 def _resolve_profile_path(agent_name: str) -> Path:

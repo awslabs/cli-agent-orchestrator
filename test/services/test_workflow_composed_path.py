@@ -157,11 +157,22 @@ def _ok(terminal_id: str = "t1") -> AgentStepResult:
 
 
 def _spec(*, step_ids: Tuple[str, ...] = ("s1",), name: str = "wf") -> WorkflowSpec:
+    # Each step points at the one below it, and the last at nothing (YAML format 2).
+    # That is the declaration order the engine walked before ``next`` existed, so the
+    # sequencing every test below asserts on is unchanged.
     return WorkflowSpec(
+        version=2,
         name=name,
         mode="sequential",
         steps=[
-            WorkflowStep(id=sid, provider="kiro_cli", agent="dev", prompt="go") for sid in step_ids
+            WorkflowStep(
+                id=sid,
+                provider="kiro_cli",
+                agent="dev",
+                prompt="go",
+                next=below,
+            )
+            for sid, below in zip(step_ids, (*step_ids[1:], None))
         ],
     )
 
