@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
-from . import facts, history, requests, store
+from . import conductor, facts, history, requests, store, tasks
 from .models import (
     EPISODE_GRACE_MS,
     ITEM_FINAL,
@@ -252,6 +252,7 @@ def _open_rule(
     dependencies: tuple[str, ...],
     holds: tuple[str, ...],
     attempt: Attempt | None = None,
+    conflict: bool = False,
 ) -> tuple[State, Rule]:
     if item.approved_at is not None and not valid:
         return "unknown", "invalid_check"
@@ -259,7 +260,7 @@ def _open_rule(
         return "unknown", "source_unavailable"
     # The attempt slot: after source health, before dependencies, park, holds and approval.
     if attempt is not None:
-        return store.attempt_rule(attempt)
+        return store.attempt_rule(attempt, conflict)
     if dependencies:
         return "queued", "dependency_pending"
     if item.park_reason is not None:
@@ -329,6 +330,9 @@ def _save_projection(
     )
 
 
+save_projection = _save_projection
+
+
 def _reconcile_external(snapshot: Snapshot, now: int) -> None:
     """External attempts go active -> stale. Only a renewal or a close brings them back."""
     attempts = snapshot.attempts or {}
@@ -365,6 +369,15 @@ _ATTEMPT_COLUMNS = (
     "weight",
     "actor",
     "trust",
+    "task_id",
+    "task_check_hash",
+    "assignment_id",
+    "assigned_at",
+    "worker_launch_id",
+    "verified_launch",
+    "conductor_launch_id",
+    "reserved_until",
+    "activated_at",
     "source_key",
     "external_ref",
     "source_generation",
@@ -378,8 +391,14 @@ _ATTEMPT_COLUMNS = (
     "episode_id_at_open",
     "version",
 )
+# task_id is written only by the start route's insert and link, never from a snapshot.
 _ATTEMPT_UPDATES = (
     "status",
+    "assignment_id",
+    "assigned_at",
+    "worker_launch_id",
+    "verified_launch",
+    "activated_at",
     "source_generation",
     "observed_at",
     "expires_at",
@@ -408,7 +427,7 @@ def _save_attempts(
     for attempt in changed:
         values = {
             "workplace": workplace,
-            "request_id": attempt.attempt_id,
+            "request_id": attempt.request_id or attempt.attempt_id,
             **{
                 column: getattr(attempt, column)
                 for column in _ATTEMPT_COLUMNS
@@ -449,6 +468,8 @@ def _save_attempts(
             )
         if attempt.status == "stale" and (old is None or old.status != "stale"):
             record("attempt_stale", status_reason=attempt.status_reason)
+        if attempt.kind == "task":
+            _record_task_change(record, old, attempt)
         if not attempt.live:
             record(
                 "attempt_closed",
@@ -456,6 +477,23 @@ def _save_attempts(
                 duration_ms=max(0, now - attempt.opened_at),
             )
     return bool(changed)
+
+
+def _record_task_change(record: Any, old: Attempt | None, attempt: Attempt) -> None:
+    if attempt.status == "active" and (old is None or old.status != "active"):
+        record(
+            "attempt_activated",
+            task_id=attempt.task_id,
+            assignment_id=attempt.assignment_id,
+            worker_launch_id=attempt.worker_launch_id,
+            opened_by=attempt.opened_by,
+        )
+    if attempt.status == "unverified" and (
+        old is None or (old.status, old.status_reason) != ("unverified", attempt.status_reason)
+    ):
+        record("attempt_unverified", status_reason=attempt.status_reason)
+    if attempt.status == "delivered" and (old is None or old.status != "delivered"):
+        record("attempt_delivered", task_id=attempt.task_id, assignment_id=attempt.assignment_id)
 
 
 def project(
@@ -517,18 +555,34 @@ def project(
             )
 
     attempts = snapshot.attempts
+    conflicts: dict[str, tuple[str, str, str]] = {}
     if attempts is not None:
         _reconcile_external(snapshot, now)
+        # Task, terminal, launch and binding rows are read here, after fence.check.
+        tasks.reconcile(connection, attempts, now)
+        replaced = conductor.reconcile(connection, workplace, plan.bindings, now, mirror=mirror)
+        if replaced is not None:
+            for attempt_id, attempt in attempts.items():
+                if (
+                    attempt.live
+                    and attempt.status == "reserved"
+                    and attempt.conductor_launch_id == replaced
+                ):
+                    attempts[attempt_id] = requests.close_attempt(attempt, "conductor_changed", now)
         # Completion comes first: a final latch closes the live attempt in the same commit.
         for attempt_id, attempt in attempts.items():
             if attempt.live and attempt.item_id in projections:
                 attempts[attempt_id] = requests.close_attempt(attempt, "item_final", now)
+        final = set(projections) | {
+            item_id for item_id, value in snapshot.projections.items() if value.state in ITEM_FINAL
+        }
+        conflicts = tasks.late_assignments(connection, snapshot, attempts, final, now)
     live = {a.item_id: a for a in (attempts or {}).values() if a.live}
     done = {item_id for item_id, value in projections.items() if value.state == "done"}
     holds_by_item: dict[str, list[Hold]] = defaultdict(list)
     for hold in sorted(snapshot.holds.values(), key=lambda hold: (hold.created_at, hold.hold_id)):
         holds_by_item[hold.item_id].append(hold)
-    material = bool(plan.outcomes)
+    material = bool(plan.outcomes or plan.bindings)
     for item_id, item in by_id.items():
         prior = snapshot.projections.get(item_id)
         if prior is not None and prior.state in ITEM_FINAL:
@@ -546,8 +600,27 @@ def project(
             degraded = missing or not _available(snapshot, item, now)
             current = live.get(item_id)
             state, rule = _open_rule(
-                item, item_id in evaluated, degraded, dependencies, holds, current
+                item,
+                item_id in evaluated,
+                degraded,
+                dependencies,
+                holds,
+                current,
+                item_id in conflicts,
             )
+            if rule == "attempt_conflict" and (prior is None or prior.rule != rule):
+                live_id, closed_id, assignment_id = conflicts[item_id]
+                history.record(
+                    connection,
+                    workplace,
+                    now,
+                    "attempt_conflict",
+                    mirror=mirror,
+                    item_id=item_id,
+                    attempt_id=live_id,
+                    conflicting_attempt_id=closed_id,
+                    assignment_id=assignment_id,
+                )
             ready_since, episode_id, suspended_at = _episode(
                 prior,
                 state,
