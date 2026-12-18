@@ -10,9 +10,12 @@ the Obsidian application to be running.
 
 ## Configure a vault
 
-Add a `memory.vault` object directly to `settings.json`. `cao config set` rejects
-both the object and its subkeys. After saving, run `cao memory vault status`
-to check the configuration.
+Set the complete `memory.vault` object with
+`cao config set memory.vault '<json object>'`, or add the object directly to
+`settings.json`. `cao config set` accepts only the whole object — subkeys such
+as `memory.vault.enabled` are rejected so the configuration is validated as
+one unit. After saving, run `cao memory vault status` to check the
+configuration.
 
 Replace every path and identifier in this example with values for your own
 environment. The paths below are placeholders.

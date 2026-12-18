@@ -1573,6 +1573,9 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             (U7; default 30, NFR-SEC-3).
         ``workflow_journal_retention_count`` (int ≥ 0) — most-recent run-count
             retention bound (U7; default 100, NFR-SEC-3).
+        ``vault`` (dict) — complete ``memory.vault`` object, validated by
+            ``VaultConfig`` and replaced wholesale; ``vault.*`` subkeys are
+            rejected so cross-field invariants are checked as one object.
     """
     # Validate BEFORE taking the file lock: a rejected value must not wait on,
     # let alone rewrite, settings.json.
@@ -1680,7 +1683,18 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         if value < min_value:
             raise ValueError(f"{key} must be >= {min_value}, got {value}")
         coerced = value
-    elif key == "vault" or key.startswith("vault."):
+    elif key == "vault":
+        # Whole-object authoring only (#722): vault fields have cross-field
+        # safety invariants, so validate the complete object with the same
+        # VaultConfig rules the read path trusts before anything is persisted.
+        # Subkeys stay rejected below so the file never passes through a
+        # half-configured state.
+        if not isinstance(value, dict):
+            raise ValueError(f"vault must be an object, got {type(value).__name__}")
+        from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+        coerced = VaultConfig.model_validate(value).model_dump(mode="json")
+    elif key.startswith("vault."):
         raise ValueError(
             f"Edit memory.vault in {SETTINGS_FILE}, then run 'cao memory vault status' "
             "to check the configuration."
@@ -1748,6 +1762,12 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         return True
 
     _mutate(update)
+    if key == "vault":
+        # The canonical object carries filesystem paths; keep it out of logs.
+        logger.info("Updated memory setting: vault=<redacted>")
+        # get_memory_settings() intentionally omits vault, so add the stored
+        # canonical object back for the caller's confirmation echo.
+        return {**get_memory_settings(), "vault": coerced}
     logger.info(f"Updated memory setting: {key}={coerced}")
     return get_memory_settings()
 

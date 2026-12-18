@@ -306,9 +306,11 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 
 #### Obsidian vault
 
-`memory.vault` is an optional, file-defined configuration for one managed
-Obsidian vault. It defines the vault root, mappings from vault-relative folders
-to memory scopes, and the CAO-owned managed folder. The environment variable
+`memory.vault` is an optional configuration for one managed Obsidian vault,
+set as one whole object with `cao config set memory.vault '<json object>'` or
+directly in `settings.json` (subkeys are not settable). It defines the vault
+root, mappings from vault-relative folders to memory scopes, and the
+CAO-owned managed folder. The environment variable
 `CAO_MEMORY_VAULT_ENABLED` can only disable that configuration; it cannot
 configure a root, folder mapping, or scope.
 
