@@ -100,6 +100,10 @@ time, like the profile's own. Vibe's stdio entry has a `cwd` key, so an
 agent-plugin server's working directory is passed as is.
 
 A server with a `url` (HTTP) stops the launch with an error in this version.
+When a profile declares MCP servers, `initialize()` waits for Vibe to write
+or touch their tool descriptors under `logs/vibe/mcp-descriptors/` before
+sending the first message, avoiding Vibe's 2.5-second cold-discovery timeout on
+the first turn.
 
 ## Tool restrictions and approvals
 
@@ -140,9 +144,10 @@ revision"), the turn continues and the status stays `PROCESSING`. CAO reports
 
 ## Output
 
-The answer comes from the session journal under
-`logs/vibe/<terminal-id>/unified/<session-id>/journal/`, not from the pane.
-Vibe draws in the alternate screen, so the pane history holds only the visible
+The answer comes from the session store under
+`logs/vibe/<terminal-id>/unified/<session-id>/`, using compacted
+`generations/*/manifest.json` snapshot chunks plus recovery `journal/*.jsonl`
+segments, not from the pane. Vibe draws in the alternate screen, so the pane history holds only the visible
 rows. `GET /terminals/<terminal-id>/output?mode=last` returns the last assistant
 message after the last user message.
 

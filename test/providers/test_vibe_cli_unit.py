@@ -65,16 +65,22 @@ def replay(provider: VibeCliProvider, stream: str, size: int) -> list:
     return statuses
 
 
-def launch(provider: VibeCliProvider, profile=None, which="/usr/bin/vibe") -> str:
+def launch(provider: VibeCliProvider, profile=None, which="/usr/bin/vibe", wait_mcp: bool = True) -> str:
     """Run ``initialize()`` against a fake pane; return the command typed into it."""
     backend = MagicMock()
     backend.get_pane_current_command.return_value = "zsh"
+    wait_mcp_patch = (
+        patch.object(provider, "_wait_for_mcp_servers", AsyncMock(return_value=True), create=True)
+        if wait_mcp
+        else patch(f"{MODULE}._MCP_WAIT_POLL_S", 0.01, create=True)
+    )
     with (
         patch(f"{MODULE}.get_backend", return_value=backend),
         patch(f"{MODULE}.wait_for_shell", AsyncMock(return_value=True)),
         patch(f"{MODULE}.wait_until_status", AsyncMock(return_value=True)),
         patch(f"{MODULE}.load_agent_profile", return_value=profile),
         patch(f"{MODULE}.shutil.which", return_value=which),
+        wait_mcp_patch,
     ):
         assert asyncio.run(provider.initialize()) is True
     return backend.send_keys.call_args.args[2]
@@ -443,6 +449,40 @@ def test_missing_journal_is_an_extraction_error(cao_home):
         make_provider().extract_last_message_from_script("pane text")
 
 
+def test_compacted_generation_projection_chunks_are_extracted(cao_home):
+    """Compacted ``CURRENT`` generation chunks supply history before recovery journal segments."""
+    session = cao_home / "logs" / "vibe" / "term-1" / "unified" / "74301e7c"
+    (session / "generations" / "0000000000000101").mkdir(parents=True)
+    (session / "chunks").mkdir()
+    (session / "journal").mkdir()
+    (session / "CURRENT").write_text(json.dumps({"generation": "0000000000000101"}), encoding="utf-8")
+    manifest = {
+        "projection_state": {"chunks": ["chunk-a"]},
+        "recovery_journal_segment": {"path": "/elsewhere/journal/0000000000000101.jsonl"},
+    }
+    (session / "generations" / "0000000000000101" / "manifest.json").write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+    chunk_entries = [
+        {"id": "u1", "type": "message", "role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {
+            "id": "a1",
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "compacted-answer"}],
+        },
+    ]
+    (session / "chunks" / "chunk-a.json").write_text(json.dumps(chunk_entries), encoding="utf-8")
+    # Pre-recovery segment must be ignored once the generation snapshot is loaded.
+    (session / "journal" / "0000000000000050.jsonl").write_text(
+        journal_record({"op": "remove_entry", "id": "a1"}), encoding="utf-8"
+    )
+    (session / "journal" / "0000000000000101.jsonl").write_text(
+        json.dumps({"type": "set_envelope", "payload": {}}) + "\n", encoding="utf-8"
+    )
+    assert make_provider().extract_last_message_from_script("pane text") == "compacted-answer"
+
+
 # -- Capabilities and lifecycle ----------------------------------------------
 
 
@@ -463,3 +503,69 @@ def test_cleanup_keeps_the_session_and_removes_the_rest(cao_home):
     provider.cleanup()
     assert not (cao_home / "tmp" / "vibe" / "term-1").exists()
     assert (cao_home / "logs" / "vibe" / "term-1").is_dir()
+
+
+def test_initialize_waits_for_mcp_server_registration(cao_home):
+    """``initialize()`` waits for declared MCP servers to publish or touch descriptors."""
+    profile = make_profile(mcpServers={"cao-mcp-server": {"command": "cao-mcp"}})
+    cache_dir = cao_home / "logs" / "vibe" / "mcp-descriptors" / "unified" / "v2"
+    cache_dir.mkdir(parents=True)
+    # A pre-existing untouched descriptor from another fingerprint must not count.
+    (cache_dir / "stale.json").write_text(
+        json.dumps(
+            {
+                "sourceName": "cao-mcp-server",
+                "lastUsedAt": "2026-12-18T00:00:00Z",
+                "descriptors": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    events: list[str] = []
+
+    async def run_success():
+        provider = make_provider(agent_profile="developer_vibe")
+        backend = MagicMock()
+        backend.get_pane_current_command.return_value = "zsh"
+
+        async def write_registration():
+            await asyncio.sleep(0.02)
+            payload = {
+                "sourceName": "cao-mcp-server",
+                "lastUsedAt": "2026-12-18T11:27:12.432732Z",
+                "descriptors": [{"remoteName": "assign"}],
+            }
+            # Atomic dotfile temp writes must be ignored until replaced into place.
+            (cache_dir / ".12bee.json.tmp").write_text(json.dumps(payload), encoding="utf-8")
+            await asyncio.sleep(0.02)
+            events.append("discovered")
+            (cache_dir / "12bee.json").write_text(json.dumps(payload), encoding="utf-8")
+
+        with (
+            patch(f"{MODULE}.get_backend", return_value=backend),
+            patch(f"{MODULE}.wait_for_shell", AsyncMock(return_value=True)),
+            patch(f"{MODULE}.wait_until_status", AsyncMock(return_value=True)),
+            patch(f"{MODULE}.load_agent_profile", return_value=profile),
+            patch(f"{MODULE}.shutil.which", return_value="/usr/bin/vibe"),
+            patch(f"{MODULE}._MCP_WAIT_POLL_S", 0.01),
+        ):
+            writer = asyncio.create_task(write_registration())
+            assert await provider.initialize() is True
+            events.append("initialized")
+            await writer
+
+    asyncio.run(run_success())
+    assert events == ["discovered", "initialized"]
+
+    timeout_provider = VibeCliProvider("term-2", "cao-session", "window-0", agent_profile="developer_vibe")
+    with pytest.raises(TimeoutError, match="MCP"):
+        with (
+            patch.object(timeout_provider, "get_init_timeout", return_value=0.05),
+            patch(f"{MODULE}.get_backend", return_value=MagicMock()),
+            patch(f"{MODULE}.wait_for_shell", AsyncMock(return_value=True)),
+            patch(f"{MODULE}.wait_until_status", AsyncMock(return_value=True)),
+            patch(f"{MODULE}.load_agent_profile", return_value=profile),
+            patch(f"{MODULE}.shutil.which", return_value="/usr/bin/vibe"),
+            patch(f"{MODULE}._MCP_WAIT_POLL_S", 0.01),
+        ):
+            asyncio.run(timeout_provider.initialize())

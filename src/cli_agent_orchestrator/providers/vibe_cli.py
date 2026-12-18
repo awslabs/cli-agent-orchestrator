@@ -13,13 +13,15 @@ only after the whole turn, also after a ``post_agent`` hook sent the turn back
 for a revision, so such a retry never reads as completion.
 """
 
+import asyncio
 import json
 import logging
 import re
 import shlex
 import shutil
 import time
-from typing import Dict, List, Optional
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
 import tomlkit
 
@@ -55,6 +57,33 @@ _STATE_STATUS = {
     "error": TerminalStatus.ERROR,
 }
 _MCP_STDIO_KEYS = ("command", "args", "env", "cwd")
+_MCP_WAIT_POLL_S = 0.1
+
+
+def _load_compacted_entries(session_dir: Path) -> Tuple[Dict[str, dict], Optional[str]]:
+    """Load compacted generation chunks and the first recovery journal segment name."""
+    manifest_path: Optional[Path] = None
+    current_path = session_dir / "CURRENT"
+    if current_path.is_file():
+        generation = json.loads(current_path.read_text(encoding="utf-8")).get("generation")
+        if generation:
+            candidate = session_dir / "generations" / generation / "manifest.json"
+            if candidate.is_file():
+                manifest_path = candidate
+    if manifest_path is None:
+        manifests = sorted((session_dir / "generations").glob("*/manifest.json"))
+        if manifests:
+            manifest_path = manifests[-1]
+    if manifest_path is None:
+        return {}, None
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entries: Dict[str, dict] = {}
+    for chunk_id in (manifest.get("projection_state") or {}).get("chunks") or ():
+        chunk_path = session_dir / "chunks" / f"{chunk_id}.json"
+        for entry in json.loads(chunk_path.read_text(encoding="utf-8")):
+            entries[entry["id"]] = entry
+    seg_path = (manifest.get("recovery_journal_segment") or {}).get("path")
+    return entries, Path(seg_path).name if seg_path else None
 
 
 def _apply_delta(entries: Dict[str, dict], op: dict) -> None:
@@ -121,6 +150,7 @@ class VibeCliProvider(BaseProvider):
         self._awaiting_turn_since: Optional[float] = None
         self._log_seeded = False
         self._osc_carry = ""
+        self._expected_mcp_servers: Tuple[str, ...] = ()
 
     @property
     def paste_enter_count(self) -> int:
@@ -133,20 +163,72 @@ class VibeCliProvider(BaseProvider):
         return True
 
     async def initialize(self) -> bool:
-        """Start Vibe in the terminal and wait for its first ``idle`` report.
+        """Start Vibe in the terminal and wait for its first ``idle`` report and MCP setup.
 
-        :raises TimeoutError: The shell or Vibe did not become ready in time.
+        :raises TimeoutError: The shell, Vibe, or declared MCP servers did not become ready in time.
         """
         timeout = self.get_init_timeout(self._load_profile())
+        deadline = time.monotonic() + timeout
         if not await wait_for_shell(self.terminal_id, timeout=timeout):
             raise TimeoutError(f"Shell initialization timed out after {timeout}s")
         backend = get_backend()
         self.shell_baseline = backend.get_pane_current_command(self.session_name, self.window_name)
-        backend.send_keys(self.session_name, self.window_name, self._build_command())
-        if not await wait_until_status(self.terminal_id, {TerminalStatus.IDLE}, timeout=timeout):
+        command = self._build_command()
+        mcp_baseline = self._read_mcp_descriptor_stamps() if self._expected_mcp_servers else {}
+        backend.send_keys(self.session_name, self.window_name, command)
+        remaining = max(1.0, deadline - time.monotonic())
+        if not await wait_until_status(self.terminal_id, {TerminalStatus.IDLE}, timeout=remaining):
             raise TimeoutError(f"Vibe initialization timed out after {timeout}s")
+        if self._expected_mcp_servers and not await self._wait_for_mcp_servers(
+            mcp_baseline, max(0.0, deadline - time.monotonic())
+        ):
+            missing = ", ".join(self._expected_mcp_servers)
+            raise TimeoutError(f"Vibe MCP servers failed to register after {timeout}s: {missing}")
         self._initialized = True
         return True
+
+    def _read_mcp_descriptor_stamps(self) -> Dict[Path, Tuple[str, str]]:
+        """Return ``{path: (sourceName, lastUsedAt)}`` for Vibe's persisted MCP descriptor records."""
+        cache_dir = self._sessions.parent / "mcp-descriptors"
+        if not cache_dir.is_dir():
+            return {}
+        stamps: Dict[Path, Tuple[str, str]] = {}
+        for path in cache_dir.rglob("*.json"):
+            if path.name.startswith("."):
+                continue
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            source = record.get("sourceName")
+            used_at = record.get("lastUsedAt")
+            if isinstance(source, str) and isinstance(used_at, str):
+                stamps[path] = (source, used_at)
+        return stamps
+
+    def _mcp_servers_registered(self, baseline: Dict[Path, Tuple[str, str]]) -> bool:
+        """Return True once every declared MCP server has a new or updated descriptor stamp."""
+        seen = {
+            source
+            for path, (source, used_at) in self._read_mcp_descriptor_stamps().items()
+            if baseline.get(path) != (source, used_at)
+        }
+        return set(self._expected_mcp_servers) <= seen
+
+    async def _wait_for_mcp_servers(
+        self, baseline: Dict[Path, Tuple[str, str]], timeout: float
+    ) -> bool:
+        """Poll Vibe's MCP descriptor store until declared servers are discovered or touched."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if self._mcp_servers_registered(baseline):
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            await asyncio.sleep(min(_MCP_WAIT_POLL_S, remaining))
 
     def _load_profile(self) -> Optional[AgentProfile]:
         """Return the agent profile with the installed plugins' MCP servers merged in."""
@@ -188,6 +270,7 @@ class VibeCliProvider(BaseProvider):
             args += ["--agent", name]
         line = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
         servers = self._mcp_servers(profile)
+        self._expected_mcp_servers = tuple(server["name"] for server in servers)
         if servers:
             path = self._root / "mcp.json"
             self._write_private(path, json.dumps(servers))
@@ -310,8 +393,10 @@ class VibeCliProvider(BaseProvider):
         )
         if not journals:
             raise OutputExtractionError(f"No Vibe session journal under {self._sessions}")
-        entries: Dict[str, dict] = {}
+        entries, min_segment = _load_compacted_entries(journals[-1].parent.parent)
         for path in sorted(journals[-1].parent.glob("*.jsonl")):
+            if min_segment and path.name < min_segment:
+                continue
             # The bytes after the last newline are a line that Vibe is still writing; split in
             # bytes so a partial multi-byte UTF-8 sequence at the tail never fails decoding.
             for raw_line in path.read_bytes().split(b"\n")[:-1]:
