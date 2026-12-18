@@ -1540,7 +1540,7 @@ def _terminal_id_from_detail(detail: str) -> Optional[str]:
     Fallback for an older server that returns a plain-string ``detail`` instead
     of the structured object. The current run-step endpoint returns terminal_id
     as a structured field (see ``_parse_run_step_error``); this regex is only
-    used when that field is absent.
+    used when that field is absent, and never for a 5xx (issue #1261).
     """
     match = re.search(r"terminal ([a-f0-9]{8})\b", detail)
     return match.group(1) if match else None
@@ -1559,7 +1559,11 @@ def _parse_run_step_error(
     (+ regex terminal-id scrape) when the structured shape is absent, so a
     newer client still works against an older server. Callers can disable the
     scrape for untrusted launch text without discarding structured worker ids.
+    A 5xx is never scraped: the server names a 5xx's worker as a field, so
+    ``terminal <id>`` text in a plain-string 5xx (the catch-all 500, a proxy)
+    does not name the step's worker (issue #1261).
     """
+    scrape_terminal_id = scrape_terminal_id and response.status_code < 500
     try:
         payload = response.json()
     except ValueError:

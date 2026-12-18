@@ -48,7 +48,13 @@ class OutputExtractionError(ValueError):
     This is the *retryable* half of the extraction contract: the response marker
     was not found, so a wider capture may still succeed. A refusal to publish
     content that was actually found is :class:`OutputExtractionRejected`.
+
+    ``terminal_id`` names the worker the step ran on. ``run_agent_step`` sets it
+    when it adds the ``terminal <id>:`` prefix, and the run-step route sends it as
+    a structured field, so no client reads the id out of the message (issue #1261).
     """
+
+    terminal_id: Optional[str] = None
 
 
 class ProviderExitedError(RuntimeError):
