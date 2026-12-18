@@ -1,12 +1,13 @@
 """Project a fenced request batch and its authoritative facts in one transaction."""
 
+import hashlib
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
-from . import facts, history, requests
+from . import facts, history, requests, store
 from .models import (
     EPISODE_GRACE_MS,
     ITEM_FINAL,
@@ -14,6 +15,7 @@ from .models import (
     Accept,
     Add,
     Approve,
+    Attempt,
     Hold,
     Item,
     ObserveSource,
@@ -244,12 +246,20 @@ def _hold_blockers(
 
 
 def _open_rule(
-    item: Item, valid: bool, degraded: bool, dependencies: tuple[str, ...], holds: tuple[str, ...]
+    item: Item,
+    valid: bool,
+    degraded: bool,
+    dependencies: tuple[str, ...],
+    holds: tuple[str, ...],
+    attempt: Attempt | None = None,
 ) -> tuple[State, Rule]:
     if item.approved_at is not None and not valid:
         return "unknown", "invalid_check"
     if degraded:
         return "unknown", "source_unavailable"
+    # The attempt slot: after source health, before dependencies, park, holds and approval.
+    if attempt is not None:
+        return store.attempt_rule(attempt)
     if dependencies:
         return "queued", "dependency_pending"
     if item.park_reason is not None:
@@ -319,6 +329,135 @@ def _save_projection(
     )
 
 
+def _reconcile_external(snapshot: Snapshot, now: int) -> None:
+    """External attempts go active -> stale. Only a renewal or a close brings them back."""
+    attempts = snapshot.attempts or {}
+    for attempt_id, attempt in attempts.items():
+        if not attempt.live or attempt.kind != "external" or attempt.status != "active":
+            continue
+        source = snapshot.sources.get(attempt.source_key or "")
+        if attempt.expires_at is None or now >= attempt.expires_at:
+            reason = "ttl_expired"
+        elif source is None or not source.available(now):
+            reason = "source_unavailable"
+        else:
+            continue
+        attempts[attempt_id] = replace(
+            attempt, status="stale", status_reason=reason, version=attempt.version + 1
+        )
+
+
+def _ref_digest(workplace: str, attempt: Attempt) -> str:
+    text = requests.canonical(
+        ["backlog-external-ref-v1", workplace, attempt.source_key, attempt.external_ref]
+    )
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+_ATTEMPT_COLUMNS = (
+    "workplace",
+    "attempt_id",
+    "item_id",
+    "request_id",
+    "kind",
+    "status",
+    "opened_by",
+    "weight",
+    "actor",
+    "trust",
+    "source_key",
+    "external_ref",
+    "source_generation",
+    "opened_at",
+    "observed_at",
+    "expires_at",
+    "closed_at",
+    "status_reason",
+    "close_reason",
+    "ready_since_at_open",
+    "episode_id_at_open",
+    "version",
+)
+_ATTEMPT_UPDATES = (
+    "status",
+    "source_generation",
+    "observed_at",
+    "expires_at",
+    "closed_at",
+    "status_reason",
+    "close_reason",
+    "version",
+)
+
+
+def _save_attempts(
+    connection: sqlite3.Connection,
+    original: Snapshot,
+    snapshot: Snapshot,
+    now: int,
+    *,
+    mirror: bool,
+) -> bool:
+    if snapshot.attempts is None:
+        return False
+    workplace = snapshot.workplace.slug
+    before = original.attempts or {}
+    changed = [a for key, a in snapshot.attempts.items() if before.get(key) != a]
+    # Closes first, so a close and a new open on one item fit the one-live-attempt index.
+    changed.sort(key=lambda a: (a.attempt_id not in before, a.attempt_id))
+    for attempt in changed:
+        values = {
+            "workplace": workplace,
+            "request_id": attempt.attempt_id,
+            **{
+                column: getattr(attempt, column)
+                for column in _ATTEMPT_COLUMNS
+                if column not in ("workplace", "request_id")
+            },
+        }
+        connection.execute(
+            f"""INSERT INTO backlog_attempts ({",".join(_ATTEMPT_COLUMNS)})
+                VALUES ({",".join("?" for _ in _ATTEMPT_COLUMNS)})
+                ON CONFLICT (workplace, attempt_id) DO UPDATE SET
+                {", ".join(f"{column}=excluded.{column}" for column in _ATTEMPT_UPDATES)}""",
+            tuple(values[column] for column in _ATTEMPT_COLUMNS),
+        )
+        old = before.get(attempt.attempt_id)
+
+        def record(suffix: str, **metadata: Any) -> None:
+            history.record(
+                connection,
+                workplace,
+                now,
+                suffix,
+                mirror=mirror,
+                item_id=attempt.item_id,
+                attempt_id=attempt.attempt_id,
+                **metadata,
+            )
+
+        if (
+            attempt.kind == "external"
+            and attempt.observed_at is not None
+            and (old is None or old.observed_at != attempt.observed_at)
+        ):
+            record(
+                "attempt_observed",
+                generation=attempt.source_generation,
+                expires_at=attempt.expires_at,
+                external_ref_digest=_ref_digest(workplace, attempt),
+            )
+        if attempt.status == "stale" and (old is None or old.status != "stale"):
+            record("attempt_stale", status_reason=attempt.status_reason)
+        if not attempt.live:
+            record(
+                "attempt_closed",
+                close_reason=attempt.close_reason,
+                duration_ms=max(0, now - attempt.opened_at),
+            )
+    return bool(changed)
+
+
 def project(
     connection: sqlite3.Connection,
     original: Snapshot,
@@ -377,6 +516,14 @@ def project(
                 check_event_id=event_id,
             )
 
+    attempts = snapshot.attempts
+    if attempts is not None:
+        _reconcile_external(snapshot, now)
+        # Completion comes first: a final latch closes the live attempt in the same commit.
+        for attempt_id, attempt in attempts.items():
+            if attempt.live and attempt.item_id in projections:
+                attempts[attempt_id] = requests.close_attempt(attempt, "item_final", now)
+    live = {a.item_id: a for a in (attempts or {}).values() if a.live}
     done = {item_id for item_id, value in projections.items() if value.state == "done"}
     holds_by_item: dict[str, list[Hold]] = defaultdict(list)
     for hold in sorted(snapshot.holds.values(), key=lambda hold: (hold.created_at, hold.hold_id)):
@@ -397,12 +544,15 @@ def project(
             holds, returned = _hold_blockers(holds_by_item[item_id], done, now)
             latest_result, checked_event, missing = evaluated.get(item_id, (None, None, False))
             degraded = missing or not _available(snapshot, item, now)
-            state, rule = _open_rule(item, item_id in evaluated, degraded, dependencies, holds)
+            attempt = live.get(item_id)
+            state, rule = _open_rule(
+                item, item_id in evaluated, degraded, dependencies, holds, attempt
+            )
             ready_since, episode_id, suspended_at = _episode(
                 prior,
                 state,
                 rule,
-                bool(dependencies or holds or item.park_reason is not None),
+                bool(dependencies or holds or item.park_reason is not None or attempt),
                 now,
             )
             projection = Projection(
@@ -450,4 +600,6 @@ def project(
                 check_hash=item.check_hash,
             )
         _save_projection(connection, workplace, item, projection, now)
+    if _save_attempts(connection, original, snapshot, now, mirror=mirror):
+        material = True
     return dict(Counter(value.state for value in projections.values())), material
