@@ -400,7 +400,7 @@ class HermesProvider(BaseProvider):
         unfamiliar theme keeps today's log-only recovery instead of
         guessing. Only the default status-bar shape is capture-backed:
         the themed-rails branch is inferred from a synthetic pane (see
-        the note above COMPOSER_RAIL_PATTERN) and the bare-prompt branch
+        the note above COMPOSER_PROMPT_PATTERN) and the bare-prompt branch
         follows the v0.15.1 inline pane, so neither is verified against
         a real Hermes capture yet.
         """
