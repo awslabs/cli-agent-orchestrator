@@ -201,16 +201,11 @@ class TestRealCapture:
                 wrong.append((cut, status.value, expected.value))
         assert wrong == []
 
-    def test_processing_to_the_end_of_the_turn_then_idle(self, mock_backend):
+    def test_processing_to_the_end_of_the_turn_then_completed(self, mock_backend):
         """Pins: from "Thinking..." to the answer it is PROCESSING, and the finished turn is
         COMPLETED. Both hold on main."""
         p = provider(mock_backend, pane_command="kiro-cli")
         answer_end = len(WHOLE_TURN) - len(CUTS["d"])
         for cut in range(FIRST_THINKING_END, answer_end + 1, 7):
             assert p.get_status(WHOLE_TURN[:cut]) == TerminalStatus.PROCESSING, cut
-        assert p.get_status(WHOLE_TURN) == TerminalStatus.COMPLETED
-
-    def test_the_whole_capture_ends_as_it_does_without_the_fix(self, mock_backend):
-        """Pins: the finished turn reads COMPLETED on main and still does."""
-        p = provider(mock_backend, pane_command="kiro-cli")
         assert p.get_status(WHOLE_TURN) == TerminalStatus.COMPLETED
