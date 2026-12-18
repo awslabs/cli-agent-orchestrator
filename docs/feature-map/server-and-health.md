@@ -34,6 +34,15 @@ first.
   inbox delivery records each attempt (`final=false` for a retry); removing
   a terminal row records `terminal.ended`. Disabling events also pauses
   retention until recording is re-enabled.
+- **`GET /needs-you`**: one read-only list of what is waiting for a person, oldest first
+  (issue #1669, first step). Two kinds of item, metadata only: a `worker_question` is a
+  terminal whose cached status (the status monitor's last reading; on Herdr and Herdr app, the
+  newest status row of its current launch) is `waiting_user_answer`, timed from
+  `launch_status_events`; a
+  `plan_approval` is a script plan that was refused and has no row in
+  `workflow_plan_approval`. The plan half rests on the `workflow_plan_request` table, written
+  beside each of the three approval-gate refusals (`services/approval_gate.py`,
+  `ensure_plan_approved_recorded`). It is not an approval and not a run. Nothing is deleted.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 
@@ -44,6 +53,7 @@ first.
 - `cao init`, `cao info`, `cao --version`.
 - `curl http://localhost:${CAO_API_PORT:-9889}/health`.
 - `curl "http://localhost:${CAO_API_PORT:-9889}/journal?limit=1"`.
+- `curl "http://localhost:${CAO_API_PORT:-9889}/needs-you"`.
 - The web UI's server card reads `version` from `/health`.
 
 ## How to drive it
@@ -112,7 +122,30 @@ cao: another server (PID <server-pid>, port 19889, started <timestamp>) already 
 ERROR:    Application startup failed. Exiting.
 ```
 
-Tests: `test/api/`, `test/utils/test_server_lock.py`, `test/api/test_server_lock_lifespan.py`.
+```bash
+curl -s "http://localhost:${CAO_API_PORT:-9889}/needs-you"
+```
+```json
+{"items":[]}
+```
+
+An empty list is the normal answer. To see a plan item, run a script workflow while approval is
+enforced (the default); the refusal records its plan, and `/needs-you` then lists it. Approving a
+plan is a decision about that exact script, so do not approve one just to clear the list:
+
+```json
+{"items":[{"kind":"plan_approval","id":"plan-v2:<digest>","waiting_since":"<first refusal>",
+  "workflow_name":"my-script","last_requested_at":"<latest refusal>"}]}
+```
+
+A `worker_question` item needs a terminal that is waiting on a prompt, such as a permission
+dialog; its `waiting_since` is roughly when that wait began. The empty list and a sample plan item
+above were checked in process against a scratch home (`TestClient`, no server started), not
+against a live `cao-server`.
+
+Tests: `test/api/`, `test/utils/test_server_lock.py`, `test/api/test_server_lock_lifespan.py`,
+`test/services/test_needs_you.py`, `test/services/test_plan_requests.py`,
+`test/api/test_needs_you_route.py`.
 The test suite points `CAO_API_PORT` at 1 and rejects loopback connections to
 port 9889 at the socket boundary;
 `test/test_default_port_isolation.py` drives this guard without contacting a live server.
@@ -148,3 +181,53 @@ port 9889 at the socket boundary;
   IPv6-only, and the address CAO passes to agents can't express an IPv6 host. Use
   `0.0.0.0`; agents are then pointed at `127.0.0.1` (`api/main.py:12776-12790`).
   Checked live on 2026-10-26.
+- **`/needs-you` is empty but a pane is waiting on a prompt (tmux).** The list reads the status
+  monitor's last applied (cached) reading and never re-detects
+  (`services/needs_you.py`, `terminal_service.live_status_of_row`, whose docstring says a stuck
+  `processing` "keeps its last reading until something calls `get_status`"). So a terminal whose
+  cached status is stale is missing: right after a server restart until the monitor reads its pane,
+  and, when the cache holds a stale `processing`, possibly for much longer. Waiting does not
+  necessarily fix it on a quiet pane. Open the terminal, which asks the monitor. Unverified on a
+  live server.
+- **A blocked Herdr pane is missing, or listed after it was answered.** On Herdr and Herdr app
+  the status is the newest `launch_status_events` row of the terminal's current launch
+  (`database.get_latest_status`), because nothing feeds the status monitor's cache there. A pane
+  Herdr cannot identify, a state CAO does not map, and a status event CAO did not hear (or whose
+  write failed) all leave the previous row in force. Wait for the pane's next status event. After
+  a `cao-server` restart Herdr rewrites each managed pane's status; Herdr app does not, so a pane
+  answered while the server was down stays listed until its next event. tmux does not read these
+  rows at all, on purpose. Every limit is in
+  [api.md](../api.md#events-and-ag-ui) under `GET /needs-you`. Not run against a live Herdr;
+  pinned by `test/services/test_needs_you_herdr.py`.
+- **`waiting_since` is `null`.** The newest recorded status is not `waiting_user_answer`, so the
+  current wait is not recorded yet; the terminal is still listed (`database.get_waiting_since`).
+  It fills in once the row is written. It is also `null` on tmux when the only waiting row was
+  lost with the launch window (see "later than the prompt appeared" below).
+- **`waiting_since` is earlier than the prompt appeared.** It is approximate: a lost status write,
+  an answer followed at once by a new question, or a reused terminal id whose launch record failed
+  to write can each make a new question inherit an older time. The wait is computed from that
+  time, so the computed wait is too long: read it as "at most this long". There is no fix.
+  Details in [api.md](../api.md#events-and-ag-ui). Pinned by
+  `test_a_lost_status_write_makes_the_time_too_early_and_this_is_known` and
+  `test_an_answer_followed_at_once_by_a_new_question_is_one_run`.
+- **`waiting_since` is later than the prompt appeared (or `null`).** Two causes. After a restart
+  the monitor starts with nothing cached and lets an initial `unknown` through
+  (`services/status_monitor.py`, `_apply_detection_locked`), which breaks the run of waiting rows,
+  so the time starts again at the later row. And when a terminal id was used before and that
+  earlier launch was never closed (only after a 32-bit id collision), a status row written while
+  the provider was still initializing is older than the new launch record and is dropped, so the
+  run starts at a later row, or no waiting row is left and the time is `null` on tmux; a Herdr
+  terminal with no row in the window is not listed at all. The computed wait is too short: read it
+  as "at least this long". Pinned by
+  `test_a_restart_that_first_writes_unknown_starts_the_wait_again` and
+  `test_known_limit_a_row_written_before_the_new_launch_record_is_dropped` (the Herdr outcome;
+  the tmux outcome follows from the same window and is not pinned).
+- **A plan item stays after you edited or deleted the script.** An edited plan has a new
+  `plan_id`, and the old request stays listed; so does the request of a deleted workflow. Nothing
+  prunes or dismisses a request yet. Ignore it. Dismissing a request is planned for a later
+  change. Approve a plan only if you mean that its exact script may run.
+- **The plan items vanished but the requests are still there.** Plan items are listed only while
+  workflow approval is required. With `workflow.require_approval` off, no plan item is listed;
+  the stored requests show again when it is turned back on (`services/needs_you.py`).
+- **A refused script start shows up in `/needs-you` but not in `GET /workflows/runs`.** A refused start still writes no run row. The item is a plan-level record,
+  not a run (`services/plan_requests.py`).

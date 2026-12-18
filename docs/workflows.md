@@ -1115,6 +1115,31 @@ Bolt 3 ships the conversational authoring sequence around this loop: create or u
 surface the refused run's `plan_id` for a human to approve before retrying. The discovery run remains
 necessary because the `plan_id` does not exist before run admission computes it.
 
+### A refused plan is remembered
+
+A refused start writes no run row, and an approval gets a row only once it is granted. So that a
+plan waiting for a person does not vanish, each refusal for a plan with no approval is also recorded
+in the `workflow_plan_request` table: one row per `plan_id`, with the workflow name and the first and
+last time it was refused. This applies to all three places the gate runs: `POST /workflows/runs`,
+`POST /workflows/runs:submit` and a resume. While approval is required, `GET /needs-you` lists a
+request until `workflow_plan_approval` has a row for the same `plan_id`
+([API](api.md#events-and-ag-ui)). Approval is a decision about one exact script, so do not approve
+a plan to clear a list item.
+
+- **It is not an approval.** The gate never reads this table; only the approval store decides.
+- **It is not a run.** A refused start still leaves no `workflow_run` row. A refused resume leaves
+  the run row and its generation as they were, and adds only this plan-level row.
+- **Only a plan that needs approval is recorded.** A refusal because CAO could not compute a plan
+  identifier (`503`), one because the approval store could not be read (`503`), a YAML run and a run
+  with approval turned off all write nothing.
+- **A failed write changes nothing for the caller.** It is logged, and the refusal is the same `403`.
+- **Nothing is deleted.** Approving closes the item and keeps the row. An edited plan has a new
+  `plan_id`, so the request for the old one stays listed, and so does the request of a workflow
+  that was deleted. There is no way to dismiss a request yet; that is planned for a later change.
+- **Turning approval off hides the items, it does not delete them.** While approval is not
+  required the plan runs without one, so nothing is waiting for a person and `GET /needs-you` lists
+  no plan item. The stored requests show again if approval is turned back on.
+
 ### What approval is, and is not
 
 - **Idempotent.** Approving twice changes nothing and reports the original approver and timestamp, so
