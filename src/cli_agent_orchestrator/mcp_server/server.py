@@ -75,7 +75,7 @@ from cli_agent_orchestrator.utils.orchestration import (
     _target_binding_denial,
     has_discovery_grant,
 )
-from cli_agent_orchestrator.utils.tool_mapping import CAO_CALLBACK_TOOLS
+from cli_agent_orchestrator.utils.tool_mapping import cao_callback_tools
 from cli_agent_orchestrator.utils.workflow_events import parse_sse_frames
 
 logger = logging.getLogger(__name__)
@@ -1909,7 +1909,12 @@ def _tool_denied_reason(tool_name: str) -> Optional[str]:
 #: Defined once in ``utils/tool_mapping`` as ``CAO_CALLBACK_TOOLS``, because a Kiro
 #: install must also write these into the agent's ``tools`` list: Kiro hides any
 #: tool that list leaves out, whatever this gate allows.
-CALLBACK_EXEMPT_TOOLS = CAO_CALLBACK_TOOLS
+#:
+#: With ``tasks.enabled`` true the set also holds ``task_report_status``, since a
+#: linked worker cannot finish its task without reporting ``reported_done``; the
+#: tool still refuses any caller that is not the task's assignee. With tasks off it
+#: is ``CAO_CALLBACK_TOOLS`` itself.
+CALLBACK_EXEMPT_TOOLS = cao_callback_tools(TASKS_ENABLED)
 
 
 def _install_allowlist_middleware(server: Any) -> None:
