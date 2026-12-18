@@ -396,9 +396,13 @@ class HermesProvider(BaseProvider):
 
         Anchored on the foot of the pane so transcript rows (including a
         ``● <same text>`` user echo) are never read as the draft. Returns
-        ``None`` on any layout that does not match a captured shape, so an
+        ``None`` on any layout that matches no recognised shape, so an
         unfamiliar theme keeps today's log-only recovery instead of
-        guessing.
+        guessing. Only the default status-bar shape is capture-backed:
+        the themed-rails branch is inferred from a synthetic pane (see
+        the note above COMPOSER_RAIL_PATTERN) and the bare-prompt branch
+        follows the v0.15.1 inline pane, so neither is verified against
+        a real Hermes capture yet.
         """
         rows = [row.rstrip() for row in _strip_ansi(rendered_pane).splitlines()]
         while rows and not rows[-1].strip():

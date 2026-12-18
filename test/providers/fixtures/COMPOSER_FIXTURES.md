@@ -88,9 +88,9 @@ Hermes Agent v0.23.5 and `tmux capture-pane -p` at 100x40 / 120x40. Drafts
 were typed / bracketed-pasted into the composer and Enter was never sent.
 Shell rows above the Hermes banner and the session id in the status bar were
 omitted/redacted; in the 100/120-column excerpts the blank viewport padding
-between the composer and the status bar (the last row) is kept, because the
-reader has to cross it. `wrapped` is the exception: it is trimmed to 8 rows
-(see its bullet below), so that sentence does not describe it.
+between the composer and the status bar is kept, because the reader has to
+cross it. The `wrapped` excerpt is trimmed to 8 rows and does not keep this
+padding; see its bullet below.
 
 - `empty` and `draft` show the fresh composer before and after typing.
 - `multiline` shows continuation rows at column 0 (no indent). Its second

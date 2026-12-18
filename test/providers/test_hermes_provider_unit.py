@@ -615,6 +615,22 @@ class TestHermesComposerReader:
         )
         assert self._provider().extract_current_composer(pane) is None
 
+    def test_prompt_row_above_scan_cap_returns_none(self):
+        # The only prompt row sits more than COMPOSER_SCAN_ROWS above the
+        # status bar: a transcript row in a tall pane, never the draft.
+        pane = "\n".join(
+            ["❯ earlier submitted text"]
+            + ["transcript filler"] * 62
+            + [" ☤ claude-sonnet-4 │ local-session"]
+        )
+        assert self._provider().extract_current_composer(pane) is None
+
+    def test_bare_prompt_with_draft_returns_none(self):
+        # A bare prompt as the last row only reads as an empty composer;
+        # with draft text and no status bar or rails it is not recognised.
+        pane = "some transcript text\ncustom-worker ❯ hello\n"
+        assert self._provider().extract_current_composer(pane) is None
+
     def test_draft_continuation_with_status_words_is_kept(self):
         # "ctx"/"YOLO" in a continuation row is user text, not chrome:
         # only transcript rows (echo, header, separator) reject a draft.
