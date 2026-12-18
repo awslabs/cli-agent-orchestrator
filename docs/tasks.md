@@ -80,7 +80,7 @@ after the worker changes the artifact, the owner can send
 
 ## Trust limits
 
-With auth off this is explicitly `advisory`, not a secure human
+With auth off, acceptance is explicitly `advisory`, not a secure human
 identity assertion. There is no HTTP route or MCP tool for acceptance, but any
 process of the same OS user, including an agent, can call the CLI; `who` comes
 from the OS account. CLI `approve`, `hold` and `cancel` bypass the owner rule for
