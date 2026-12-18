@@ -5283,7 +5283,6 @@ def reattach_surviving_terminals() -> int:
             if _reattach_skip_reason(tid, row) is not None:
                 continue
 
-            bind_stored_native_terminal_id(tid)
             exact = backend.cleanup_terminal_exact(tid, sess, win, close=False)
             if getattr(exact, "outcome", None) != TerminalCleanupOutcome.STILL_PRESENT:
                 continue

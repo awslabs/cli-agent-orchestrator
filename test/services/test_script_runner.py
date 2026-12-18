@@ -2854,6 +2854,61 @@ async def test_journal_fallback_herdr_leaves_runtime_when_exact_close_fails(
     assert memory_briefing.take_briefing_block("term-herdr") == "pending briefing"
 
 
+def test_close_journal_terminal_binds_stored_herdr_id_for_restart_proof(
+    monkeypatch: pytest.MonkeyPatch, isolated_memory_db
+):
+    """The journal sweep reloads backend_native_id so a fresh backend proves the pane live."""
+    from cli_agent_orchestrator.backends import registry
+    from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
+    from cli_agent_orchestrator.clients import database
+
+    terminal_id = "abcd1234"
+    herdr_id = "term_journal_live"
+    database.create_terminal(
+        terminal_id,
+        "cao-s",
+        "coder-3",
+        "claude_code",
+        backend_native_id=herdr_id,
+    )
+    monkeypatch.setattr(HerdrBackend, "_ensure_session_running", lambda self: None)
+    backend = HerdrBackend()
+    assert backend.native_terminal_id(terminal_id) is None
+    pane = {
+        "pane_id": "w1:p1",
+        "terminal_id": herdr_id,
+        "tab_id": "w1:t1",
+        "workspace_id": "w1",
+    }
+    snapshot = SimpleNamespace(
+        stdout=json.dumps({"result": {"snapshot": {"panes": [pane]}}}),
+        returncode=0,
+        stderr="",
+    )
+    monkeypatch.setattr(backend, "_run_herdr", lambda *args, **kwargs: snapshot)
+    observed = []
+    real_cleanup_exact = backend.cleanup_terminal_exact
+
+    def spy_cleanup_exact(*args, **kwargs):
+        result = real_cleanup_exact(*args, **kwargs)
+        observed.append(result.outcome)
+        return result
+
+    monkeypatch.setattr(backend, "cleanup_terminal_exact", spy_cleanup_exact)
+    monkeypatch.setattr(registry, "_backend", backend)
+    closed = []
+    monkeypatch.setattr(
+        script_runner,
+        "_close_proven_herdr_terminal",
+        lambda tid: closed.append(tid) or True,
+    )
+
+    assert script_runner._close_journal_terminal("run-herdr-rebind", terminal_id) is True
+    assert observed == [TerminalCleanupOutcome.STILL_PRESENT]
+    assert closed == [terminal_id]
+    assert backend.native_terminal_id(terminal_id) == herdr_id
+
+
 def test_close_proven_herdr_terminal_does_nothing_without_a_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ):
