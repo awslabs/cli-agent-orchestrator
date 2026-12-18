@@ -236,10 +236,11 @@ IDLE_PROMPT_PATTERN = r"[>❯][\s\xa0]"  # Handle both old ">" and new "❯" pro
 # they ride on the same anchor.
 #
 # The first four arms are the pattern as it was before the reworded footers: the footers
-# ``main`` already read as waiting (the fourth is the AskUserQuestion "Enter to select ·"
-# footer, #896). They are kept as ``LEGACY_WAITING_PATTERN`` so the AG-UI bridge can tell a
-# dialog ``main`` answered (its approve stays the bare Enter it was) from one only this rule
-# sees (its approve needs a checked row, see ``cursor_option_text``).
+# ``main`` recognises (the fourth is the AskUserQuestion "Enter to select ·" footer, #896). They
+# are kept as ``LEGACY_WAITING_PATTERN`` so the AG-UI bridge can tell a dialog whose footer
+# ``main`` recognises (its approve keeps the bare Enter ``main`` sends for that dialog, also on a
+# screen where ``main``'s narrower read missed it) from one whose footer ``main`` does not
+# recognise (its approve needs a checked row, see ``cursor_option_text``).
 LEGACY_WAITING_PATTERN = (
     r"↑/↓ to navigate"
     r"|Enter to confirm[ \t]*·"
@@ -817,15 +818,18 @@ def find_plan_dialog(text: str) -> Optional[PlanDialog]:
 
 
 def footer_matches_legacy_pattern(text: str) -> bool:
-    """Whether ``text`` ends in a footer that ``main`` already read as waiting.
+    """Whether ``text`` ends in a footer that ``main`` recognises.
 
     True when the LAST row that ``WAITING_USER_ANSWER_PATTERN`` matches (the footer the status
     rule reads, see ``_footer_waiting``) also matches ``LEGACY_WAITING_PATTERN``, the pattern
     before the reworded footers. False for a reworded footer, for a footer a narrow pane wrapped
     or cut (no row below the options matches), and when nothing matches. It decides only whether
-    an approve keeps the bare Enter ``main`` sent (True) or needs a checked row (False). Rows
-    above the dialog's last option row, such as an old footer left in the scrollback, do not
-    count.
+    an approve keeps the bare Enter ``main`` sends for that dialog (True) or needs a verified
+    row (False). The test is on the footer, not on whether ``main`` read this particular screen:
+    on the raw path ``main`` read a narrower window, so a recognised footer followed by blank
+    rows is a screen ``main`` missed, and it gets the same bare Enter ``main`` sends for that
+    dialog without the blank rows. Rows above the dialog's last option row, such as an old
+    footer left in the scrollback, do not count.
     """
     rows = [r for r in text.split("\n") if r.strip()][-25:]
     cursor_rows = [i for i, r in enumerate(rows) if _CHOICE_CURSOR_ROW.match(r)]

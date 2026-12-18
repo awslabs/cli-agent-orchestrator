@@ -8,9 +8,10 @@ dialog the status rule reads as waiting:
 * the workspace trust prompt is approved on its trust row;
 * any other ``permission_request`` is approved only while a numbered row that is exactly
   ``Yes`` carries the cursor, read from a live screen, twice, under the delivery lock;
-* the one exception is a dialog whose footer ``main`` already read as waiting (the old
+* the one exception is a dialog whose footer ``main`` recognises (the old
   ``↑/↓ to navigate``, ``Enter to confirm ·`` and ``Esc to cancel · Tab to amend``): it keeps
-  the bare Enter it always had, which is the stated known limit;
+  the bare Enter ``main`` sends for that dialog, also on a screen ``main``'s narrower read
+  missed, which is the stated known limit;
 * everything else is deny only, and with no screen to read the three checked approves are not
   offered.
 
