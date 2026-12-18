@@ -338,7 +338,7 @@ class TestHandoffOutcomes:
 
         assert result.success is False
         assert result.terminal_id is None
-        assert "a1b2c3d4 was" not in result.message
+        assert "Worker terminal" not in result.message
 
     @patch("cli_agent_orchestrator.utils.orchestration._get_cleanup_nudge", return_value="")
     @patch("cli_agent_orchestrator.utils.orchestration._resolve_handoff_provider")

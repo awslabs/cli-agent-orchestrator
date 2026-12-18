@@ -3,7 +3,7 @@
 The run-step route sends the worker's id as a ``terminal_id`` field on every 5xx that has
 one: 502/504 step outcomes and the output-extraction 500. A plain-string 5xx comes from the
 catch-all 500, or from something in front of the server such as a proxy. Text like
-``terminal deadbeef`` in it does not name the step's worker. The client used to scrape it,
+``terminal <8hex>`` in it does not name the step's worker. The client used to scrape it,
 return it to the supervisor as the worker and, for a remote handoff, DELETE it on that node.
 """
 
@@ -19,7 +19,8 @@ from cli_agent_orchestrator.utils.orchestration import (
     _run_step_and_build_result,
 )
 
-_FOREIGN = "deadbeef"
+_FOREIGN = "de" * 4  # an 8-hex id that is not the step's worker
+_WORKER = "ab" * 4  # the worker the server names as a field
 _TEXT = f"Failed to run step: upstream terminal {_FOREIGN} unreachable"
 _CLAIM = "0" * 32
 
@@ -50,10 +51,10 @@ def test_plain_string_4xx_scrape_is_unchanged():
 
 
 def test_structured_5xx_terminal_id_is_read_from_the_field():
-    detail = {"message": "terminal abc12345: no marker", "kind": "extraction_failed"}
-    detail["terminal_id"] = "abc12345"
+    detail = {"message": f"terminal {_WORKER}: no marker", "kind": "extraction_failed"}
+    detail["terminal_id"] = _WORKER
     kind, message, tid, rule = _parse_run_step_error(_response(500, detail))
-    assert (kind, message, tid, rule) == ("extraction_failed", detail["message"], "abc12345", None)
+    assert (kind, message, tid, rule) == ("extraction_failed", detail["message"], _WORKER, None)
 
 
 def _run(response, payload, target_host=None):
@@ -96,17 +97,17 @@ def test_claimed_plain_string_5xx_names_no_worker(status):
 
 
 def test_claimed_structured_extraction_500_keeps_worker_and_message():
-    message = "terminal abc12345: no completion marker"
-    detail = {"message": message, "kind": "extraction_failed", "terminal_id": "abc12345"}
+    message = f"terminal {_WORKER}: no completion marker"
+    detail = {"message": message, "kind": "extraction_failed", "terminal_id": _WORKER}
     result, _ = _run(_response(500, detail), {"claim_id": _CLAIM})
-    assert result.terminal_id == "abc12345"
+    assert result.terminal_id == _WORKER
     assert result.message == "Handoff failed: " + message
     assert result.rule is None
 
 
 def test_remote_structured_extraction_500_cleans_only_the_named_worker():
-    message = "terminal abc12345: no completion marker"
-    detail = {"message": message, "kind": "extraction_failed", "terminal_id": "abc12345"}
+    message = f"terminal {_WORKER}: no completion marker"
+    detail = {"message": message, "kind": "extraction_failed", "terminal_id": _WORKER}
     response = _response(500, detail)
     with (
         patch.object(orchestration.requests, "post", return_value=response),
@@ -124,6 +125,6 @@ def test_remote_structured_extraction_500_cleans_only_the_named_worker():
                 target_host="node-b",
             )
         )
-    assert result.terminal_id == "abc12345"
+    assert result.terminal_id == _WORKER
     delete.assert_called_once()
-    assert delete.call_args[0][0] == "http://node-b:9889/terminals/abc12345"
+    assert delete.call_args[0][0] == f"http://node-b:9889/terminals/{_WORKER}"
