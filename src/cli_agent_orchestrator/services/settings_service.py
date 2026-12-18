@@ -796,6 +796,81 @@ def get_keep_finished_settings() -> KeepFinishedSettings:
     return parse_keep_finished_block(block)
 
 
+# Close idle child agents (#89). Machine-wide and off by default: an assigned worker is
+# addressable and long-lived, so being idle between messages is its normal state, and a
+# minutes-scale window that deletes it could lose work its supervisor still means to ask
+# for. ``idle_minutes`` defaults to the keep-finished window, and has the same bounds.
+IDLE_TIMEOUT_SETTING = "terminal.idle_timeout"
+IDLE_TIMEOUT_DEFAULTS: Dict[str, Any] = {
+    "enabled": False,
+    "idle_minutes": 60,
+}
+IDLE_TIMEOUT_MINUTES_RANGE = KEEP_FINISHED_WINDOW_RANGE
+
+
+class IdleTimeoutSettingsError(ValueError):
+    """``terminal.idle_timeout`` in settings.json holds a value CAO refuses.
+
+    Same contract as :class:`KeepFinishedSettingsError`: raised at load time with a
+    message naming the dotted key, so ``cao config set`` refuses it and writes nothing.
+    """
+
+
+class IdleTimeoutSettings(NamedTuple):
+    """The validated ``terminal.idle_timeout`` block (#89)."""
+
+    enabled: bool
+    idle_minutes: int
+
+
+def parse_idle_timeout_block(block: Any) -> IdleTimeoutSettings:
+    """Validate a ``terminal.idle_timeout`` object; absent keys take their defaults.
+
+    Raises:
+        IdleTimeoutSettingsError: the block is not an object, names an unknown key,
+            or holds a value of the wrong type or outside its range.
+    """
+    if block is None:
+        block = {}
+    if not isinstance(block, dict):
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING} must be an object with the keys "
+            f"{', '.join(IDLE_TIMEOUT_DEFAULTS)} (got {type(block).__name__})"
+        )
+    unknown = sorted(set(block) - set(IDLE_TIMEOUT_DEFAULTS))
+    if unknown:
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING} has unknown key(s) {', '.join(unknown)}; "
+            f"the known keys are {', '.join(IDLE_TIMEOUT_DEFAULTS)}"
+        )
+    merged = {**IDLE_TIMEOUT_DEFAULTS, **block}
+    enabled = merged["enabled"]
+    if not isinstance(enabled, bool):
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING}.enabled must be true or false (got {enabled!r})"
+        )
+    minutes = merged["idle_minutes"]
+    low, high = IDLE_TIMEOUT_MINUTES_RANGE
+    # bool is an int subclass and 1.5 is not a whole number of minutes: both refused.
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not low <= minutes <= high:
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING}.idle_minutes must be a whole number from {low} to {high} "
+            f"(got {minutes!r})"
+        )
+    return IdleTimeoutSettings(enabled=enabled, idle_minutes=minutes)
+
+
+def get_idle_timeout_settings() -> IdleTimeoutSettings:
+    """Read ``terminal.idle_timeout`` from settings.json (no environment override).
+
+    Absent means the defaults, so off. A present but invalid block RAISES
+    :class:`IdleTimeoutSettingsError`; the sweep catches it and behaves as off.
+    """
+    terminal = _load().get("terminal", {})
+    block = terminal.get("idle_timeout") if isinstance(terminal, dict) else None
+    return parse_idle_timeout_block(block)
+
+
 def get_max_terminals() -> Optional[int]:
     """Max terminals this node will track, or None for unlimited.
 

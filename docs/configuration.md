@@ -84,6 +84,10 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
       "idle_window_minutes": 60,
       "max_per_session": 5,
       "on_cap": "teardown_oldest"
+    },
+    "idle_timeout": {
+      "enabled": false,
+      "idle_minutes": 60
     }
   },
   "apps": {
@@ -350,6 +354,13 @@ CAO's default backend is [tmux](tmux.md). [herdr](https://herdr.dev/) is an expe
   [Keep finished agents](terminal-lifecycle.md#keep-finished-agents-for-workshops-and-debugging).
   A bad value is refused by `cao config set`, and logged and treated as off when it
   is already in the file. It has no environment variable.
+- `idle_timeout`: close child agents that have been idle for `idle_minutes` (1 to
+  10080, default 60). Off by default; turn it on with
+  `cao config set terminal.idle_timeout.enabled true`. Root terminals, busy agents,
+  agents waiting for another agent's reply, agents with pending inbox messages and kept
+  agents are never closed. See
+  [Close idle agents](terminal-lifecycle.md#close-idle-agents). Bad values are refused
+  and treated as off the same way as `keep_finished`. It has no environment variable.
 
 Select a backend for a single run without touching `settings.json`:
 

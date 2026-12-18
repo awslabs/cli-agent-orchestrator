@@ -56,7 +56,11 @@ def _parsed(status: Optional[str]) -> Optional[TerminalStatus]:
         return None
 
 
-def _rows_with_status() -> List[Dict[str, Any]]:
+def rows_with_status() -> List[Dict[str, Any]]:
+    """Every terminal row with its reported status, without reading a pane.
+
+    Shared with the idle-timeout sweep (``cleanup_service``, #89).
+    """
     rows = database.list_all_terminals()
     if not registry.get_backend().supports_event_inbox():
         return terminal_service.with_live_status(rows)
@@ -82,7 +86,7 @@ def _reading(status: Optional[TerminalStatus]) -> Callable[[], Optional[Terminal
 
 
 def _terminal_items() -> List[Dict[str, Any]]:
-    rows = _rows_with_status()
+    rows = rows_with_status()
     waiting = [row["id"] for row in rows if row.get("status") == _WAITING]
     since = database.get_waiting_since(waiting, _WAITING)
     items: List[Dict[str, Any]] = []
