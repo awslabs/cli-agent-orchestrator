@@ -534,7 +534,7 @@ The Kiro CLI provider detects terminal states by analyzing ANSI-stripped output:
 
 - **IDLE**: Agent prompt visible (legacy `[profile_name] >` or new TUI `ask a question, or describe a task`), no response content
 - **PROCESSING**: No idle prompt found in output (agent is generating response)
-- **COMPLETED**: Green arrow (`>`) response marker (legacy) or `▸ Credits:` marker (TUI) present + idle prompt after it
+- **COMPLETED**: Green arrow (`>`) response marker (legacy) or a credits marker (TUI: `▸ Credits: …` before 3.10.3, `turn N credits · session N credits · Ns` from 3.10.3) present + idle prompt after it
 - **WAITING_USER_ANSWER**: Permission prompt visible (`Allow this action? [y/n/t]:`)
 - **ERROR**: Known error indicators present: "Kiro is having trouble responding right now", and the rate-limit, usage-limit, model-unavailable, expired-login and failed-response-stream texts of Kiro CLI 3.5.0 (`ERROR_INDICATORS` in `kiro_cli.py`). The match is a substring of the whole buffer, so an answer that quotes one of these texts also reads as ERROR.
 
@@ -565,7 +565,7 @@ code_supervisor · claude-opus-4.6-1m · ◔ 1%
  ask a question, or describe a task ↵
 ```
 
-The new TUI idle state is detected by the `ask a question, or describe a task` pattern, and completion is detected by the `▸ Credits:` marker followed by an idle prompt. The provider launches in TUI mode by default and auto-detects which format is active.
+The new TUI idle state is detected by the `ask a question, or describe a task` pattern, and completion is detected by the credits marker (`▸ Credits:`, or `turn N credits · session N credits` from Kiro CLI 3.10.3) followed by an idle prompt. The provider launches in TUI mode by default and auto-detects which format is active.
 
 ### Message Extraction
 
@@ -579,7 +579,8 @@ The provider uses a dual-path extraction strategy:
 5. Extract and clean text between them
 
 **TUI mode** (separator + Credits markers):
-1. Find the last `▸ Credits:` line (response end marker)
+1. Find the last credits line (`▸ Credits:`, or `turn N credits · session N credits` from 3.10.3), the response end marker
+   - For a 2.25 footer (`▸ Credits: turn …`) or a 3.10.3 footer, the reply is the last bullet (`•`) row of the turn that is not a tool or reasoning row, up to the next bullet row or the credits line. Steps 2-4 below do not apply.
 2. Find the last separator (`────`) before Credits (response start area)
 3. Extract text between separator and Credits
 4. Skip the first paragraph (user message echo)

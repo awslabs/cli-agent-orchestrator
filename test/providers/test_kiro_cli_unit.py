@@ -2694,6 +2694,118 @@ class TestKiroCli225Tui:
         assert not re.search(TUI_CREDITS_PATTERN, "▸ Credits: turn")
 
 
+class TestKiroCli310Footer:
+    """kiro-cli 3.10.3 (still current in 3.12.1, v2 engine) ends a turn with
+    ``turn 0.49 credits · session 0.49 credits · 2s``: no "▸ Credits:" prefix,
+    and the unit after each number. Before the 3.10 shape was accepted, a
+    finished tool turn read IDLE forever and the reply came back as the
+    "Trust All Tools active" band, so a handoff never returned the worker's
+    answer.
+
+    The fixtures are live kiro-cli 3.12.1 sessions (``chat --agent-engine v2
+    --trust-all-tools``), one on a 160x50 pane and ``*_narrow_*`` on a 40x40
+    pane: ``*_stream`` is the pipe-pane byte stream get_status reads,
+    ``*_capture`` is ``capture-pane -e -p -S -2000``, the history the extractor
+    reads. Host, user, path and auth text were replaced.
+    """
+
+    @patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
+    def test_finished_first_turn_is_completed(self, mock_tmux):
+        """Pins existing behavior: on the base this frame already reads COMPLETED
+        through the Check 6 separator fallback, not through the credits line."""
+        provider = KiroCliProvider("test1234", "test-session", "window-0", "developer")
+        assert provider.get_status(load_fixture("kiro_cli_tui_3_12_1_first_turn_stream.txt")) == (
+            TerminalStatus.COMPLETED
+        )
+
+    @patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
+    def test_finished_tool_turn_is_completed(self, mock_tmux):
+        """The case that read IDLE before: the separator fallback cannot see
+        a response box once a tool row and the footer band are on screen."""
+        provider = KiroCliProvider("test1234", "test-session", "window-0", "developer")
+        assert provider.get_status(load_fixture("kiro_cli_tui_3_12_1_tool_turn_stream.txt")) == (
+            TerminalStatus.COMPLETED
+        )
+
+    @patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
+    def test_running_tool_after_a_finished_turn_is_processing(self, mock_tmux):
+        """Pins existing behavior: Check 2 ("Kiro is working" with no idle prompt
+        after it) returns PROCESSING before the credits check runs, on the base too.
+        Kept so that the new footer, still in the buffer from the first turn,
+        never ends the second."""
+        provider = KiroCliProvider("test1234", "test-session", "window-0", "developer")
+        assert provider.get_status(load_fixture("kiro_cli_tui_3_12_1_tool_working_stream.txt")) == (
+            TerminalStatus.PROCESSING
+        )
+
+    def test_first_turn_extracts_the_one_word_reply(self):
+        provider = KiroCliProvider("test1234", "test-session", "window-0", "developer")
+        message = provider.extract_last_message_from_script(
+            load_fixture("kiro_cli_tui_3_12_1_first_turn_capture.txt")
+        )
+        assert message == "zebra42"
+
+    def test_tool_turn_extracts_only_the_latest_reply(self):
+        """Not the earlier turn, the "▸ ran 1 command" row or the footer band."""
+        provider = KiroCliProvider("test1234", "test-session", "window-0", "developer")
+        message = provider.extract_last_message_from_script(
+            load_fixture("kiro_cli_tui_3_12_1_tool_turn_capture.txt")
+        )
+        assert message == "ALPHA7 BETA8"
+
+    def test_multiline_reply_keeps_every_row(self):
+        provider = KiroCliProvider("test1234", "test-session", "window-0", "developer")
+        message = provider.extract_last_message_from_script(
+            load_fixture("kiro_cli_tui_3_12_1_multiline_capture.txt")
+        )
+        assert [line.strip() for line in message.splitlines() if line.strip()] == [
+            "Plan",
+            "- one",
+            "- two",
+            "- three",
+            "DONE99",
+        ]
+
+    @patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
+    def test_narrow_pane_tool_turn_is_completed(self, mock_tmux):
+        """A 40-column pane wraps the footer after "session 0.53"."""
+        provider = KiroCliProvider("test1234", "test-session", "window-0", "developer")
+        assert provider.get_status(
+            load_fixture("kiro_cli_tui_3_12_1_narrow_tool_turn_stream.txt")
+        ) == (TerminalStatus.COMPLETED)
+
+    def test_narrow_pane_extracts_the_reply_above_the_wrapped_footer(self):
+        provider = KiroCliProvider("test1234", "test-session", "window-0", "developer")
+        message = provider.extract_last_message_from_script(
+            load_fixture("kiro_cli_tui_3_12_1_narrow_tool_turn_capture.txt")
+        )
+        assert message == "NARROW42"
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "  turn 0.49 credits · session 0.49 credits · 2s",
+            "\x1b[2K  turn 0.53 credits · session 1.02 credits · 8s",
+            "  turn 0.53 credits · session 0.53",
+        ],
+    )
+    def test_credits_marker_accepts_the_310_shape(self, line):
+        assert re.search(TUI_CREDITS_PATTERN, line), line
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "Each turn 3 credits are charged.",
+            "turn 0.49 credits",
+            "turn 0.49 credits · sessions are free",
+            "session 0.49 credits · 2s",
+        ],
+    )
+    def test_310_marker_needs_the_whole_turn_and_session_shape(self, line):
+        """Prose that mentions credits is not a turn boundary."""
+        assert not re.search(TUI_CREDITS_PATTERN, line), line
+
+
 class TestKiroExitCheckInterval:
     """The exit check reads the pane command, about 0.1 s of tmux calls (more
     inside a PTY proxy). A busy frame reads it at most every
