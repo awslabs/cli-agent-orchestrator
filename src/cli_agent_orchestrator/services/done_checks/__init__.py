@@ -94,9 +94,17 @@ def read_facts(spec: dict, working_directory: str | Path, conn, task_id: str):
     if spec["kind"] == "person_accepted@1":
         if conn is None:
             return None
+        # Only an acceptance of the current assignment and its latest report counts; older rows
+        # stay for history.
         row = conn.execute(
-            "SELECT who, channel, trust, created_at FROM task_acceptances WHERE task_id=? AND who=?",
-            (task_id, spec["who"]),
+            "SELECT who, channel, trust, created_at FROM task_assignment_acceptances "
+            "WHERE task_id=? AND who=? AND assignment_id=? AND report_id=?",
+            (
+                task_id,
+                spec["who"],
+                current_assignment(conn, task_id),
+                current_report(conn, task_id),
+            ),
         ).fetchone()
         return (
             dict(zip(("who", "channel", "trust", "accepted_at"), row))
@@ -122,6 +130,79 @@ def read_facts(spec: dict, working_directory: str | Path, conn, task_id: str):
         return {"exists": True, "size": size, "sha256": digest.hexdigest()}
     except (OSError, ValueError):
         return None
+
+
+def current_assignment(conn, task_id: str) -> str | None:
+    """The id of the task's latest ``task.assigned`` history row: always present once assigned."""
+    row = conn.execute(
+        "SELECT id FROM task_events WHERE task_id=? AND kind='task.assigned' "
+        "ORDER BY rowid DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def current_report(conn, task_id: str) -> str | None:
+    """The id of the task's latest ``task.status_reported`` history row: new on every report."""
+    row = conn.execute(
+        "SELECT id FROM task_events WHERE task_id=? AND kind='task.status_reported' "
+        "ORDER BY rowid DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def baseline_facts(spec: dict, working_directory: str | Path):
+    """Per artifact leaf, its path, whether it exists and its hash, read as evaluation reads it.
+
+    Person leaves are ``None``. A leaf that cannot be hashed records ``exists`` and ``sha256`` as
+    ``None``, so it can later only evaluate ``unknown``.
+    """
+    if "all" in spec or "any" in spec:
+        return [baseline_facts(child, working_directory) for child in next(iter(spec.values()))]
+    if spec["kind"] != "artifact_present@1":
+        return None
+    try:
+        facts = read_facts(spec, working_directory, None, "")
+    except Exception:
+        facts = None
+    if facts is None:
+        return {"path": spec["path"], "exists": None, "sha256": None}
+    return {"path": spec["path"], "exists": facts["exists"], "sha256": facts.get("sha256")}
+
+
+def baseline_leaves(baseline) -> list[dict]:
+    """Flatten a baseline tree to its artifact leaves, in check order."""
+    if isinstance(baseline, list):
+        return [leaf for child in baseline for leaf in baseline_leaves(child)]
+    return [baseline] if isinstance(baseline, dict) else []
+
+
+def with_baseline(spec: dict, facts, baseline):
+    """Attach each artifact leaf's first-assignment baseline to its current facts.
+
+    No baseline (a task assigned before baselines existed) leaves the facts unchanged. A baseline
+    that does not match the check's shape makes the leaf unknown.
+    """
+    if baseline is None:
+        return facts
+    if "all" in spec or "any" in spec:
+        children = next(iter(spec.values()))
+        if not isinstance(facts, list) or not isinstance(baseline, list):
+            return None
+        if len(facts) != len(children) or len(baseline) != len(children):
+            return None
+        return [
+            with_baseline(child, fact, base) for child, fact, base in zip(children, facts, baseline)
+        ]
+    if spec["kind"] != "artifact_present@1" or not isinstance(facts, dict):
+        return facts
+    if not isinstance(baseline, dict) or baseline.get("path") != spec["path"]:
+        return None
+    return {
+        **facts,
+        "baseline": {"exists": baseline.get("exists"), "sha256": baseline.get("sha256")},
+    }
 
 
 def accepted_facts(spec: dict, facts, conn, task_id: str):
@@ -159,4 +240,14 @@ def evaluate_facts(spec: dict, facts) -> str:
         return "fail"
     if "sha256" in spec and facts.get("sha256") != spec["sha256"]:
         return "fail"
+    if "baseline" in facts:
+        baseline = facts["baseline"]
+        if not isinstance(baseline, dict):
+            return "unknown"
+        if baseline.get("exists") is False:
+            return "pass"
+        if baseline.get("exists") is not True or not baseline.get("sha256"):
+            return "unknown"
+        if baseline["sha256"] == facts.get("sha256"):
+            return "fail"
     return "pass"

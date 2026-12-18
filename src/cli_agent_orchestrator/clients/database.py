@@ -1821,10 +1821,15 @@ def _migrate_tasks() -> None:
                 actor TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, created_at);
-            CREATE TABLE IF NOT EXISTS task_acceptances (
-                task_id TEXT NOT NULL, who TEXT NOT NULL, channel TEXT NOT NULL,
-                trust TEXT NOT NULL, created_at TEXT NOT NULL,
-                PRIMARY KEY (task_id, who)
+            CREATE TABLE IF NOT EXISTS task_assignment_acceptances (
+                task_id TEXT NOT NULL, assignment_id TEXT NOT NULL, report_id TEXT NOT NULL,
+                who TEXT NOT NULL, channel TEXT NOT NULL, trust TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, assignment_id, report_id, who)
+            );
+            CREATE TABLE IF NOT EXISTS task_baselines (
+                task_id TEXT PRIMARY KEY, assignment_id TEXT NOT NULL, check_hash TEXT NOT NULL,
+                facts TEXT NOT NULL, created_at TEXT NOT NULL
             );
             """)
 

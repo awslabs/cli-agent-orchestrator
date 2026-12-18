@@ -29,6 +29,7 @@ EVENT_KINDS = frozenset(
         "task.dependencies_changed",
         "task.released",
         "task.accepted",
+        "task.baseline_recorded",
     }
 )
 
