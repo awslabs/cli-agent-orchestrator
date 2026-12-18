@@ -1,0 +1,36 @@
+Session: local-session
+Welcome to Hermes Agent! Type your message or /help for commands.
+❯ first draft line
+
+last draft line
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ☤ claude-sonnet-4 │ local-session
