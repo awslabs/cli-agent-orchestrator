@@ -48,6 +48,9 @@ from cli_agent_orchestrator.providers.claude_code import find_plan_dialog as fin
 from cli_agent_orchestrator.providers.claude_code import (
     footer_waiting_on_screen as claude_footer_waiting_on_screen,
 )
+from cli_agent_orchestrator.providers.claude_code import (
+    trust_cursor_on_trust_row as claude_trust_cursor_on_trust_row,
+)
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN as CODEX_TRUST_PATTERN
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN_V2 as CODEX_TRUST_PATTERN_V2
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN_V3 as CODEX_TRUST_PATTERN_V3
@@ -163,12 +166,16 @@ def _classify_local(provider: str, raw_prompt: str) -> str:
             return "bypass_prompt"
         if re.search(CLAUDE_MODEL_UPGRADE_PATTERN, text):
             return "model_upgrade_prompt"
-        if re.search(CLAUDE_WAITING_PATTERN, text):
-            return "permission_request"
         # The plan dialog has its own reason because Enter on it does not mean "approve":
-        # it selects the row under the cursor, and the first row turns on auto mode.
+        # it selects the row under the cursor, and the first row turns on auto mode. It is
+        # checked BEFORE the waiting pattern: a version that draws "Enter to confirm ·" or
+        # "↑/↓ to navigate" under it would otherwise be a permission request, whose approve is
+        # a bare Enter. The plan dialog needs a row that is exactly "Would you like to
+        # proceed?", and the Bash dialog asks "Do you want to proceed?".
         if find_claude_plan_dialog(text) is not None:
             return "plan_approval"
+        if re.search(CLAUDE_WAITING_PATTERN, text):
+            return "permission_request"
         # A footer a narrow pane wrapped or cut matches no single-row pattern, but the status
         # reads it as waiting through the screen rule. Same detector, so the same answer. After
         # the plan dialog, whose own footer ("... · esc to cancel") the rule also reads.
@@ -356,16 +363,46 @@ _CLAUDE_PLAN_REASON = "claude-code:plan_approval"
 _CLAUDE_TRUST_REASON = "claude-code:trust_prompt"
 
 
-def _enter_selects_another_row(shown: str, wanted: str) -> bool:
-    """True when ``shown`` has a cursor row (``❯``) and none of them is the row ``wanted`` matches.
+class _EnterRefused(ValueError):
+    """An Enter was not sent because CAO did not see the cursor on the row it means to select.
 
-    Enter selects the row under the cursor. With no cursor row on screen (a bare prompt text)
-    there is nothing to say Enter is wrong, and the answer is False.
-    """
-    cursor_rows = [
-        r for r in plain_screen_text(shown).split("\n") if r.strip().startswith(("❯", ">"))
-    ]
-    return bool(cursor_rows) and not any(re.search(wanted, r) for r in cursor_rows)
+    ``resume`` raises it as a ``ValueError``, which is how every other refusal reaches the
+    caller (422 on REST, ``RUN_ERROR`` on the run plane). The interrupt stays pending."""
+
+
+# Before an Enter, CAO reads the screen and needs the cursor on the row it means to select in
+# TWO reads in a row, one interval apart. Any read in between that shows another row or no
+# dialog starts the count again. One read is not enough: a frame CAO reads can be older than a
+# key a person pressed or than CAO's own last key (the screen is fed through the pipe-pane
+# reader, so it can lag the pane), and a lagging frame can show the target row while the pane
+# is already one row past it. After a key of its own, CAO also waits one interval before the
+# first confirming read, so that key has had time to be drawn.
+#
+# The wait is bounded. At most ``_PLAN_CURSOR_POLLS`` reads, and the first read of a plan
+# answer waits one interval, so the whole wait is at most 6 * 0.2 = 1.2 seconds (the count
+# running out sends no Enter and refuses the answer). A plan answer that succeeds on the
+# first two reads costs two intervals, 0.4 seconds. The trust prompt sends no key before its
+# Enter, so its first read is at once and its whole wait is at most 2 * 0.2 = 0.2 seconds.
+_PLAN_CURSOR_POLLS = 6
+_TRUST_CURSOR_POLLS = 2
+_CURSOR_CONFIRMATIONS = 2
+_CURSOR_POLL_SECONDS = 0.2
+
+
+def _plan_cursor_on_keep_mode(screen: Optional[str]) -> bool:
+    """Whether the cursor is on the "Yes, manually approve edits" row of a live plan dialog."""
+    dialog = find_claude_plan_dialog(plain_screen_text(screen or ""))
+    return (
+        dialog is not None
+        and dialog.live
+        and dialog.cursor is not None
+        and CLAUDE_PLAN_KEEP_MODE_OPTION.fullmatch(dialog.options[dialog.cursor]) is not None
+    )
+
+
+def _trust_cursor_on_trust_row(screen: Optional[str]) -> bool:
+    """Whether the cursor is seen on "Yes, I trust this folder" on this screen."""
+    return claude_trust_cursor_on_trust_row(plain_screen_text(screen or ""))
 
 
 def _claude_plan_approve_keys(dialog_text: Optional[str]) -> List[str]:
@@ -375,6 +412,8 @@ def _claude_plan_approve_keys(dialog_text: Optional[str]) -> List[str]:
     is on (on 2.1.351 the first, "Yes, and use auto mode"). The row to approve is the one whose
     text is "Yes, manually approve edits". It is found in the rows of ``dialog_text`` by that
     text, and reached from the row the cursor is on now: Down or Up once per row, then Enter.
+    The caller sends the walk and checks the cursor again before that Enter (see
+    ``AgentHandoffWithApproval._deliver_plan_walk``).
 
     Raises ``ValueError`` and sends nothing when ``dialog_text`` is not a live plan dialog,
     when its rows are not numbered 1..n, when the cursor is not on exactly one row, or when
@@ -395,6 +434,13 @@ def _claude_plan_approve_keys(dialog_text: Optional[str]) -> List[str]:
             "Cannot approve this plan: the dialog has no 'Yes, manually approve edits' option, "
             "so approving could change the permission mode. Answer it in the terminal."
         )
+    if targets[0] == len(dialog.options) - 1:
+        # A cursor on the last row is not read as a live dialog, so after the walk CAO could
+        # not confirm the cursor on that row before Enter. Refuse before any key is sent.
+        raise ValueError(
+            "Cannot approve this plan: 'Yes, manually approve edits' is the last option, "
+            "where the cursor cannot be confirmed before Enter. Answer it in the terminal."
+        )
     steps = targets[0] - dialog.cursor
     return ["Down" if steps > 0 else "Up"] * abs(steps) + ["Enter"]
 
@@ -405,7 +451,6 @@ def _translate_decision(
     edited_text: Optional[str] = None,
     *,
     reason: str = "",
-    dialog_text: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Translate a user decision into provider-specific terminal input.
 
@@ -413,10 +458,15 @@ def _translate_decision(
     - {"type": "text", "value": str} for text input
     - {"type": "key", "value": str} for one special key
     - {"type": "keys", "value": list[str]} for an ordered key sequence
+    - {"type": "plan_walk"} for approving a Claude Code plan, and {"type": "trust_enter"} for
+      approving the workspace trust prompt: the screen is read at the moment of delivery, under
+      the per-terminal lock, and Enter is sent only if the cursor is on the row to select (see
+      ``_deliver_plan_walk`` and ``_deliver_trust_enter``)
     Existing providers retain their single-action behavior.
 
-    ``reason`` and ``dialog_text`` (the screen as it is now) matter only for the Claude Code
-    plan dialog, where approve is a walk to one option and not a bare Enter.
+    ``reason`` matters only for the Claude Code plan dialog, where approve is a walk to one
+    option, and the workspace trust prompt, where approve is an Enter checked against the
+    screen. Neither is a bare Enter.
     """
     if decision == ApprovalDecision.EDIT:
         # Edit always sends the edited text, sanitized against terminal escape
@@ -432,7 +482,9 @@ def _translate_decision(
     if provider == "claude_code":
         if decision == ApprovalDecision.APPROVE:
             if reason == _CLAUDE_PLAN_REASON:
-                return {"type": "keys", "value": _claude_plan_approve_keys(dialog_text)}
+                return {"type": "plan_walk"}
+            if reason == _CLAUDE_TRUST_REASON:
+                return {"type": "trust_enter"}
             return {"type": "key", "value": "Enter"}
         else:  # deny
             return {"type": "key", "value": "Escape"}
@@ -488,10 +540,13 @@ _DEFAULT_OPTIONS: Dict[str, List[str]] = {
 _REASON_OPTIONS: Dict[str, List[str]] = {
     "claude-code:permission_request": ["approve", "deny"],
     _CLAUDE_PLAN_REASON: ["approve", "deny"],
-    # Startup dialogs CAO answers itself. Deny is Escape, which declines them; approve would be
-    # an Enter on the row the cursor is on, and that row is "No, exit" or the upgrade.
+    # Startup dialogs CAO answers itself. Approve would be an Enter on the row the cursor is
+    # on, and that row is "No, exit" (bypass) or the upgrade's "Yes". Deny is Escape. On the
+    # bypass warning Escape is the dialog's own "esc to cancel", so it is offered. On the model
+    # upgrade a live run showed Escape leaving the prompt standing (the startup handler types
+    # "2" instead), so a deny would do nothing while the card looked answered: no action.
     "claude-code:bypass_prompt": ["deny"],
-    "claude-code:model_upgrade_prompt": ["deny"],
+    "claude-code:model_upgrade_prompt": [],
 }
 
 
@@ -582,7 +637,9 @@ class AgentHandoffWithApproval(AguiConstruct):
         self._delivery_decisions: Dict[str, ApprovalDecision] = {}
         # The key sequence of a multi-key action, kept while part of it is delivered. A retry
         # continues THIS sequence: working it out again from a screen the first keys already
-        # moved would count the walk from the wrong row.
+        # moved would count the walk from the wrong row. A plan walk is not kept here: it
+        # reads the screen and checks the cursor before its Enter every time, so nothing it
+        # sent needs pinning, and a later decision (a deny) is never turned into an approve.
         self._delivery_actions: Dict[str, Dict[str, Any]] = {}
         # Per-terminal delivery locks. A delivery worker OUTLIVES its interrupt's
         # registry state (a status flap can expire interrupt A and open a new
@@ -634,10 +691,15 @@ class AgentHandoffWithApproval(AguiConstruct):
             # nothing can read the cursor), so approve is not offered. Same as ``edit`` on
             # a permission dialog: the answer is refused (422 / RUN_ERROR) before a key is sent.
             options = [o for o in options if o != ApprovalDecision.APPROVE.value]
-        if reason == _CLAUDE_TRUST_REASON and _enter_selects_another_row(
-            raw_prompt, CLAUDE_TRUST_PATTERN
+        if reason == _CLAUDE_TRUST_REASON and (
+            self._get_screen_fn is None
+            or not claude_trust_cursor_on_trust_row(plain_screen_text(raw_prompt))
         ):
-            # 2.1.351 draws "❯ No, exit" above "Yes, I trust this folder": Enter would quit.
+            # Approve is a bare Enter, which selects the row under the cursor. Since 2.1.250 the
+            # cursor starts on "No, exit", which quits Claude Code. So approve is offered only
+            # when the cursor is seen on "Yes, I trust this folder". A screen with no cursor row
+            # (the raw fallback, a selection drawn in inverse video) does not show that. The
+            # answer reads the screen again before its Enter, so a screen reader is needed.
             options = [o for o in options if o != ApprovalDecision.APPROVE.value]
 
         interrupt = Interrupt(
@@ -774,15 +836,7 @@ class AgentHandoffWithApproval(AguiConstruct):
                     action = kept
                 else:
                     action = _translate_decision(
-                        provider,
-                        decision,
-                        edited_text,
-                        reason=interrupt.reason,
-                        dialog_text=(
-                            self._live_screen(terminal_id)
-                            if interrupt.reason == _CLAUDE_PLAN_REASON
-                            else None
-                        ),
+                        provider, decision, edited_text, reason=interrupt.reason
                     )
                     if action["type"] == "keys":
                         self._delivery_actions[interrupt_id] = action
@@ -887,6 +941,10 @@ class AgentHandoffWithApproval(AguiConstruct):
                                 terminal_id,
                                 action["value"],
                             )
+                        elif action["type"] == "plan_walk":
+                            await self._deliver_plan_walk(terminal_id)
+                        elif action["type"] == "trust_enter":
+                            await self._deliver_trust_enter(terminal_id)
                         elif action["type"] == "keys":
                             keys = action["value"]
                             start_index = self._delivery_progress.get(interrupt_id, 0)
@@ -901,6 +959,18 @@ class AgentHandoffWithApproval(AguiConstruct):
                                 # successfully delivered prefix is not replayed.
                                 self._delivery_progress[interrupt_id] = index + 1
                                 self._delivery_decisions.setdefault(interrupt_id, decision)
+                    except _EnterRefused:
+                        # Nothing wrong with the terminal: CAO did not see the cursor on the
+                        # row it means to select, so it sent no Enter. The interrupt stays
+                        # pending and the caller gets the refusal as a ValueError. Nothing is
+                        # kept: Up or Down keys already sent are not a decision, and the next
+                        # answer (an approve or a deny) starts from the screen as it is then.
+                        self._delivery_progress.pop(interrupt_id, None)
+                        self._delivery_decisions.pop(interrupt_id, None)
+                        self._delivery_actions.pop(interrupt_id, None)
+                        if interrupt.resolved:
+                            return interrupt
+                        raise
                     except Exception as e:
                         # Reconcile a concurrent expire() (unlocked sync path) that
                         # resolved this interrupt while the FAILED delivery was in
@@ -972,6 +1042,89 @@ class AgentHandoffWithApproval(AguiConstruct):
             logger.debug("Failed to emit resolution for interrupt %s", interrupt_id)
 
         return interrupt
+
+    async def _send_key(self, terminal_id: str, key: str) -> None:
+        assert self._answer_delivery is not None
+        await asyncio.to_thread(self._answer_delivery.send_special_key, terminal_id, key)
+
+    async def _cursor_reaches(
+        self,
+        terminal_id: str,
+        on_row: Callable[[Optional[str]], bool],
+        polls: int,
+        *,
+        wait_first: bool,
+    ) -> bool:
+        """Whether ``on_row`` holds for ``_CURSOR_CONFIRMATIONS`` reads of the screen in a row.
+
+        At most ``polls`` reads, ``_CURSOR_POLL_SECONDS`` apart; with ``wait_first`` the first
+        read waits one interval too. A read for which ``on_row`` is false starts the count
+        again. False means CAO did not see the cursor on the row, and no Enter may be sent.
+        See the comment on ``_PLAN_CURSOR_POLLS`` for why one read is not enough.
+        """
+        seen = 0
+        for attempt in range(polls):
+            if attempt or wait_first:
+                await asyncio.sleep(_CURSOR_POLL_SECONDS)
+            if on_row(await asyncio.to_thread(self._live_screen, terminal_id)):
+                seen += 1
+                if seen >= _CURSOR_CONFIRMATIONS:
+                    return True
+            else:
+                seen = 0
+        return False
+
+    async def _deliver_plan_walk(self, terminal_id: str) -> None:
+        """Approve a Claude Code plan: walk the cursor to "Yes, manually approve edits", Enter.
+
+        Runs under the per-terminal delivery lock, so the screen it reads is not one a second
+        walk on this terminal is about to change, and no other walk's keys come between this
+        one's. The rule: Enter is sent only after CAO has just seen the cursor on that row. The
+        keys are worked out from a screen read here, the Up or Down keys are sent, the screen is
+        read again, and only then Enter. If the cursor is not on the row (a person pressed a key
+        first, or the dialog changed), nothing more is sent, the interrupt stays pending and
+        ``_EnterRefused`` carries the reason.
+
+        Nothing is remembered between attempts. A retry after a refusal or a failed key works
+        the walk out again from the screen as it is then, and checks before its own Enter.
+        """
+        try:
+            keys = _claude_plan_approve_keys(
+                await asyncio.to_thread(self._live_screen, terminal_id)
+            )
+        except ValueError as exc:
+            raise _EnterRefused(str(exc)) from None
+        for key in keys[:-1]:
+            await self._send_key(terminal_id, key)
+        # The screen was read to plan the walk, and any key of the walk was sent just now: the
+        # confirming reads start one interval from here, so CAO's own key has been drawn.
+        if not await self._cursor_reaches(
+            terminal_id, _plan_cursor_on_keep_mode, _PLAN_CURSOR_POLLS, wait_first=True
+        ):
+            raise _EnterRefused(
+                "Cannot approve this plan: the cursor is not on 'Yes, manually approve edits', "
+                "so Enter was not sent. Answer it in the terminal."
+            )
+        await self._send_key(terminal_id, keys[-1])
+
+    async def _deliver_trust_enter(self, terminal_id: str) -> None:
+        """Approve the workspace trust prompt: Enter, only if the cursor is on the trust row now.
+
+        The card offered approve because the cursor was on "Yes, I trust this folder" when the
+        card was raised. The operator answers later, and a person may have moved the cursor
+        since: Enter on "No, exit" quits Claude Code. So the screen is read again here, under
+        the per-terminal lock, and no key is sent unless the cursor is seen on the trust row in
+        two reads one interval apart. No key of CAO's own is pending, so the first read is at
+        once.
+        """
+        if not await self._cursor_reaches(
+            terminal_id, _trust_cursor_on_trust_row, _TRUST_CURSOR_POLLS, wait_first=False
+        ):
+            raise _EnterRefused(
+                "Cannot approve this trust prompt: the cursor is not on 'Yes, I trust this "
+                "folder', so Enter was not sent. Answer it in the terminal."
+            )
+        await self._send_key(terminal_id, "Enter")
 
     def expire(self, terminal_id: str) -> Optional[Interrupt]:
         """Expire the open interrupt for a terminal (zero keystrokes).
