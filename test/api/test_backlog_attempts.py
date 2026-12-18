@@ -278,6 +278,51 @@ def test_close_and_new_open_in_one_refresh_replace_the_live_attempt(isolated, tm
     ) == [(first["request_id"], "external_closed"), (second["request_id"], None)]
 
 
+def test_attempt_pages_follow_next_cursor_newest_first(isolated, tmp_path, clock, monkeypatch):
+    from cli_agent_orchestrator.utils import api_http
+
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        ready(api, tmp_path)
+        opened = []
+        for ref in ("worker-1", "worker-2", "worker-3"):
+            clock[0] += 1_000
+            opened.append(observe(api, ref=ref)["request_id"])
+            refresh(api)
+            observe(api, ref=ref, observation="closed")
+            refresh(api)
+        newest = opened[::-1]
+        url = f"{WORKPLACE}/items/{show(api, 'one')['item_id']}/attempts"
+
+        def page(**params):
+            response = api.get(url, params=params)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            return [a["attempt_id"] for a in body["attempts"]], body["next_cursor"]
+
+        assert page(limit=2) == (newest[:2], newest[1])
+        assert page(limit=2, after=newest[1]) == (newest[2:], None)
+        assert page(limit=3) == (newest, None)
+        assert page() == (newest, None)
+        assert api.get(url, params={"after": "d" * 64}).status_code == 404
+
+        def get(target, **kwargs):
+            kwargs.pop("allow_redirects", None)
+            kwargs.pop("timeout", None)
+            return api.get("/backlog" + target.split("/backlog", 1)[-1], **kwargs)
+
+        monkeypatch.setattr(api_http, "get", get)
+        runner = CliRunner()
+        command = ["backlog", "attempts", "one", "--workplace", "demo", "--json", "--after"]
+        shown = runner.invoke(cli, command + [newest[0]])
+        assert shown.exit_code == 0, shown.output
+        listed = json.loads(shown.output)
+        assert [a["attempt_id"] for a in listed["attempts"]] == newest[1:]
+        assert listed["next_cursor"] is None
+        assert runner.invoke(cli, command + ["d" * 64]).exit_code != 0
+
+
 @pytest.mark.parametrize(
     "intent",
     [
