@@ -190,6 +190,8 @@ def _header_prefix(existing: str) -> str:
         idx = lines.index(prefix[0])
         if idx + 1 < len(lines) and _ID_HEADER_RE.match(lines[idx + 1].strip()):
             prefix.append(lines[idx + 1])
+            if idx + 2 < len(lines) and lines[idx + 2].startswith("<!-- cao-kind: "):
+                prefix.append(lines[idx + 2])
     return "\n".join(prefix) + "\n" if prefix else ""
 
 
@@ -278,7 +280,11 @@ def _postprocess_compiled(
     """Make CAO, rather than the untrusted LLM, own compiled-topic metadata."""
     lines: list[str] = []
     for line in compiled.splitlines():
-        if _COMPILED_MARKER_RE.fullmatch(line) or line.strip() == PROVIDER_IMPORT_MARKER:
+        if (
+            _COMPILED_MARKER_RE.fullmatch(line)
+            or line.strip().startswith("<!-- cao-kind: ")
+            or line.strip() == PROVIDER_IMPORT_MARKER
+        ):
             continue
         lines.append(_TIMESTAMP_TOKEN_RE.sub(r"### Entry\1", line))
 

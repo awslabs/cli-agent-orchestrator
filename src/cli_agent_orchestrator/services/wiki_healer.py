@@ -831,12 +831,37 @@ async def heal(
     truncated_run_level = 0
     actions_applied = 0
 
+    from cli_agent_orchestrator.services.settings_service import get_approved_note_rulings
+
+    def approval_skip(issue: LintIssue, issue_type: str) -> Optional[HealAction]:
+        try:
+            approved_keys = get_approved_note_rulings()
+        except ValueError:
+            return HealAction(
+                _ACTION_TYPE[issue_type],
+                issue.key,
+                status="skipped",
+                description="approval settings unavailable; refusing memory write",
+            )
+        if issue.key in approved_keys or issue.related_key in approved_keys:
+            return HealAction(
+                _ACTION_TYPE[issue_type],
+                issue.key,
+                status="skipped",
+                description="approved standing rule; only the operator changes it",
+            )
+        return None
+
     # Dry-run: no lock, no mutations. Build the plan (respecting caps so the
     # plan matches what an apply would do).
     if not apply:
         for t in _MUTATING_TYPES:
             cap = ISSUE_CAPS.get(t)  # contradiction has no per-type cap
             for issue in by_type[t]:
+                skipped = approval_skip(issue, t)
+                if skipped is not None:
+                    actions.append(skipped)
+                    continue
                 if actions_applied >= MAX_HEAL_ACTIONS:
                     truncated_run_level += 1
                     continue
@@ -916,6 +941,10 @@ async def heal(
             db = svc._get_db_session()
             try:
                 for issue in by_type[t]:
+                    skipped = approval_skip(issue, t)
+                    if skipped is not None:
+                        actions.append(skipped)
+                        continue
                     if actions_applied >= MAX_HEAL_ACTIONS:
                         truncated_run_level += 1
                         continue

@@ -281,6 +281,7 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                         context,
                         _allow_provider_import=True,
                     )
+                    self._svc._require_writable_key(key)
                     self._svc._assert_no_cross_tier_collision(
                         key, target_scope, scope_id, target_source_kind="native"
                     )

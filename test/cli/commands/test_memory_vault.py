@@ -205,3 +205,26 @@ def test_vault_migrate_delete_source_requires_both_named_flags() -> None:
     assert "--delete-source requires --apply" in missing_apply.output
     assert missing_confirmation.exit_code != 0
     assert "--delete-source requires --confirm-delete-source" in missing_confirmation.output
+
+
+def test_vault_migrate_state_refusal_is_content_free_nonzero(monkeypatch) -> None:
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.vault import binding, migrate
+    from cli_agent_orchestrator.services.vault.migrate import StateNoteMigrationError
+
+    configured_vault = SimpleNamespace(id="vault")
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: _config(configured_vault))
+    monkeypatch.setattr(binding, "resolve", lambda *_args, **_kwargs: _binding(configured_vault))
+    monkeypatch.setattr(
+        migrate,
+        "migrate_scope",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(StateNoteMigrationError(["state-note"])),
+    )
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.memory._get_memory_service", MagicMock)
+
+    result = CliRunner().invoke(memory, ["vault", "migrate", "--scope", "global", "--apply"])
+
+    assert result.exit_code == 1
+    assert result.exception.__class__.__name__ == "SystemExit"
+    assert "state-note" in result.output
+    assert "PRIVATE_CONTENT" not in result.output

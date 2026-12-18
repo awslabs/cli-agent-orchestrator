@@ -22,7 +22,42 @@ from cli_agent_orchestrator.cli.commands.memory import (
     lint_cmd,
     list_memories,
     show,
+    store_note,
 )
+
+
+@pytest.mark.parametrize("scope", ["session", "agent"])
+def test_store_rejects_unresolvable_scope(scope):
+    result = CliRunner().invoke(store_note, ["sample", "--scope", scope])
+    assert result.exit_code == 2
+    assert "Invalid value for '--scope'" in result.output
+
+
+def test_store_help_lists_supported_scopes():
+    result = CliRunner().invoke(store_note, ["--help"])
+    assert result.exit_code == 0
+    assert "global|project|federated" in result.output
+
+
+@patch("cli_agent_orchestrator.cli.commands.memory._get_memory_service")
+def test_store_reports_partial_write_with_written_file_and_repair(mock_get_svc):
+    from cli_agent_orchestrator.services.memory_service import MemoryPartialWriteError
+
+    mock_get_svc.return_value.store = AsyncMock(
+        side_effect=MemoryPartialWriteError(
+            key="state-note", scope="global", scope_id=None, file_path="/tmp/state-note.md"
+        )
+    )
+
+    result = CliRunner().invoke(store_note, ["sample", "--scope", "global", "--key", "state-note"])
+
+    assert result.exit_code == 1
+    assert result.exception.__class__.__name__ == "SystemExit"
+    assert "written" in result.output.lower()
+    assert "/tmp/state-note.md" in result.output
+    assert "cao memory repair --apply" in result.output
+
+
 from cli_agent_orchestrator.clients.database import Base
 from cli_agent_orchestrator.models.memory import Memory
 from cli_agent_orchestrator.services import memory_service, settings_service

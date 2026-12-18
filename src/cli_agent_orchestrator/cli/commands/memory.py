@@ -17,7 +17,11 @@ import click
 
 from cli_agent_orchestrator.constants import MEMORY_ARCHIVE_DEFAULT_FORMAT, MEMORY_BASE_DIR
 from cli_agent_orchestrator.models.memory import MemoryScope, MemoryType
-from cli_agent_orchestrator.services.memory_service import MemoryDisabledError, MemoryService
+from cli_agent_orchestrator.services.memory_service import (
+    MemoryDisabledError,
+    MemoryPartialWriteError,
+    MemoryService,
+)
 from cli_agent_orchestrator.services.settings_service import is_non_accessing_inspection_enabled
 
 logger = logging.getLogger(__name__)
@@ -68,6 +72,55 @@ def _validate_key(key: str) -> str:
 @click.group()
 def memory():
     """Manage CAO memories."""
+
+
+@memory.command(name="store")
+@click.argument("content")
+@click.option(
+    "--scope",
+    type=click.Choice(["global", "project", "federated"]),
+    default="project",
+)
+@click.option(
+    "--memory-type", type=click.Choice([kind.value for kind in MemoryType]), default="project"
+)
+@click.option("--key")
+@click.option("--tags", default="")
+@click.option("--kind", type=click.Choice(["fact", "ruling", "state"]))
+@click.option(
+    "--approved-rule", is_flag=True, help="Change a listed standing rule (operator only)."
+)
+def store_note(
+    content: str,
+    scope: str,
+    memory_type: str,
+    key: Optional[str],
+    tags: str,
+    kind: Optional[str],
+    approved_rule: bool,
+):
+    """Store a local note."""
+    try:
+        memory = _run_async(
+            _get_memory_service().store(
+                content=content,
+                scope=scope,
+                memory_type=memory_type,
+                key=key,
+                tags=tags,
+                kind=kind,
+                terminal_context=_cwd_context(),
+                _approved_rule=approved_rule,
+            )
+        )
+    except MemoryPartialWriteError as error:
+        raise click.ClickException(
+            f"Memory was written to {error.file_path}, but metadata is incomplete. "
+            f"Run `{error.repair_command}`."
+        ) from error
+    except (ValueError, MemoryDisabledError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"Stored {memory.scope}/{memory.key}")
 
 
 @memory.command(
@@ -695,7 +748,7 @@ def vault_migrate(scope, scope_id, do_apply, delete_source, confirm_delete_sourc
 
     Writes them into a managed vault folder. Dry-run unless --apply.
     """
-    from cli_agent_orchestrator.services.vault.migrate import migrate_scope
+    from cli_agent_orchestrator.services.vault.migrate import StateNoteMigrationError, migrate_scope
 
     if delete_source and not do_apply:
         raise click.ClickException("--delete-source requires --apply")
@@ -711,16 +764,19 @@ def vault_migrate(scope, scope_id, do_apply, delete_source, confirm_delete_sourc
         raise click.ClickException("--scope-id is not allowed with --scope global")
 
     configured_vault, binding = _vault_scope_binding(scope, scope_id)
-    report = migrate_scope(
-        service,
-        configured_vault,
-        binding,
-        scope=scope,
-        scope_id=scope_id,
-        apply=do_apply,
-        delete_source=delete_source,
-        confirm_delete_source=confirm_delete_source,
-    )
+    try:
+        report = migrate_scope(
+            service,
+            configured_vault,
+            binding,
+            scope=scope,
+            scope_id=scope_id,
+            apply=do_apply,
+            delete_source=delete_source,
+            confirm_delete_source=confirm_delete_source,
+        )
+    except StateNoteMigrationError as error:
+        raise click.ClickException(str(error)) from error
     _render_vault_payload(report, "table")
 
 
@@ -900,6 +956,8 @@ def show(key, scope):
     click.echo(f"Key:     {match.key}")
     click.echo(f"Scope:   {match.scope}")
     click.echo(f"Type:    {match.memory_type}")
+    if match.kind is not None:
+        click.echo(f"Kind:    {match.kind}")
     click.echo(f"Tags:    {match.tags or '(none)'}")
     click.echo(f"Created: {match.created_at.strftime('%Y-%m-%d %H:%M:%S')}")
     click.echo(f"Updated: {match.updated_at.strftime('%Y-%m-%d %H:%M:%S')}")

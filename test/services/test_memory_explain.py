@@ -41,6 +41,21 @@ def test_reports_recovered_old_exact_match(explained):
     ]
 
 
+def test_state_note_is_excluded_from_explain_injection(explained):
+    service, args = explained
+    _run(
+        service.store(
+            "kafka streams transient", key="transient-state", scope="global", kind="state"
+        )
+    )
+
+    result = _run(service.recall_explain(**dict(args, limit=10)))
+
+    state_note = next(row for row in result["candidates"] if row["key"] == "transient-state")
+    assert state_note["injection"] == "excluded"
+    assert state_note["exclusion_reasons"]
+
+
 def test_relevance_rank_matches_recall_relevance_order(explained):
     service, args = explained
     result = _run(service.recall_explain(**args))

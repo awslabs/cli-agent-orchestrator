@@ -18,6 +18,16 @@ from cli_agent_orchestrator.services.settings_service import SettingsUnreadableE
 from cli_agent_orchestrator.utils import atomic_file
 
 
+def test_cli_reports_invalid_approved_rule_setting():
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.config import config
+
+    result = CliRunner().invoke(config, ["set", "memory.injection.note_rulings", "true"])
+    assert result.exit_code != 0
+    assert "note_rulings must be a list" in result.output
+
+
 @pytest.fixture(autouse=True)
 def _isolated_settings(tmp_path, monkeypatch):
     """Redirect both the unified file and the legacy config.json to temp paths.

@@ -132,6 +132,11 @@ class Memory(BaseModel):
     scope_id: Optional[str] = Field(None, description="Auto-resolved scope identifier")
     file_path: str = Field(..., description="Path to wiki topic file")
     tags: str = Field(default="", description="Comma-separated tags")
+    kind: Optional[str] = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Native topic kind: fact, ruling, or state; absent when unset",
+    )
     source_provider: Optional[str] = Field(None, description="Provider that created this memory")
     source_terminal_id: Optional[str] = Field(
         None, description="Terminal ID that created this memory"
