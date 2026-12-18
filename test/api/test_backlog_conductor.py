@@ -1876,3 +1876,52 @@ def test_the_refresh_hint_schedules_a_refresh_while_attempts_are_on(cao, tmp_pat
         monkeypatch.setattr(loop, "request_all", lambda: calls.append("all"))
         runtime.hint()
         assert calls == ["all"]
+
+
+# ---------------------------------------------------------------- review delta
+
+
+def test_a_put_replay_naming_another_target_with_the_same_selector_is_a_conflict(cao, tmp_path):
+    database, _, _ = cao
+    with client() as api:
+        conducted(api, tmp_path)
+        other = next_id()
+        terminal(other, "cao-other", profile="cao_conductor")
+        by_id = conductor_put(api, {"terminal_id": CONDUCTOR}, key="by-id")
+        by_session = conductor_put(api, {"session": "conductor"}, key="by-session")
+        assert (by_id.status_code, by_session.status_code) == (202, 202)
+        before = rows(database, "SELECT COUNT(*) FROM backlog_requests")
+        again_id = conductor_put(api, {"terminal_id": other}, key="by-id")
+        again_session = conductor_put(api, {"session": "cao-other"}, key="by-session")
+        assert (again_id.status_code, again_session.status_code) == (409, 409)
+        assert rows(database, "SELECT COUNT(*) FROM backlog_requests") == before
+        refresh(api)
+        assert conductor(api)["binding"]["terminal_id"] == CONDUCTOR
+
+
+def test_a_put_replay_of_an_unchanged_bind_reports_like_the_request_route(cao, tmp_path):
+    with client() as api:
+        conducted(api, tmp_path)
+        response, receipt = bind(api, {"terminal_id": CONDUCTOR}, key="same")
+        assert (receipt["reason"], receipt["unchanged"]) == (None, True)
+        replay = conductor_put(api, {"terminal_id": CONDUCTOR}, key="same")
+        assert replay.status_code == 200, replay.text
+        assert (replay.json()["reason"], replay.json()["unchanged"]) == (None, True)
+
+
+def test_a_put_replay_with_its_rows_gone_reports_a_null_session(cao, tmp_path):
+    database, _, _ = cao
+    with client() as api:
+        conducted(api, tmp_path)
+        other = next_id()
+        terminal(other, "cao-other", profile="cao_conductor")
+        assert conductor_put(api, {"terminal_id": other}, key="gone").status_code == 202
+        with closing_transaction(sqlite3.connect(database)) as connection:
+            connection.execute("PRAGMA foreign_keys = OFF")
+            connection.execute("DELETE FROM terminals WHERE id=?", (other,))
+            connection.execute("DELETE FROM spawn_edges WHERE terminal_id=?", (other,))
+            connection.execute("DELETE FROM launch_records WHERE terminal_id=?", (other,))
+            connection.commit()
+        replay = conductor_put(api, {"terminal_id": other}, key="gone")
+        assert replay.status_code in {200, 202}, replay.text
+        assert replay.json()["resolved"]["session"] is None
