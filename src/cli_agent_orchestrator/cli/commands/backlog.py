@@ -9,7 +9,7 @@ import click
 from pydantic import ValidationError
 from requests import RequestException
 
-from cli_agent_orchestrator.cli.main import _backlog_mode
+from cli_agent_orchestrator.cli.main import _attempts_visible, _backlog_mode
 from cli_agent_orchestrator.constants import API_BASE_URL
 from cli_agent_orchestrator.services.backlog.models import DIGEST_ADAPTER, SLUG_ADAPTER
 from cli_agent_orchestrator.utils import api_http
@@ -19,18 +19,42 @@ REQUEST_TIMEOUT_SECONDS = 30
 
 workplace_option = click.option("--workplace", required=True, metavar="SLUG")
 json_option = click.option("--json", "as_json", is_flag=True, help="Print JSON.")
-accept_states = click.Choice(["waiting", "unknown", "queued", "ready", "done", "cancelled"])
+SLICE1_STATES = ("waiting", "unknown", "queued", "ready", "done", "cancelled")
+ATTEMPT_LEAVES = frozenset({"attempts", "close-attempt"})
 weights = click.Choice(["light", "heavy"])
+
+
+class _States(click.Choice):
+    """Slice 1's states, plus `working` only while attempts are active."""
+
+    def __init__(self):
+        super().__init__(SLICE1_STATES)
+
+    @property
+    def choices(self):
+        return SLICE1_STATES + (("working",) if _attempts_visible() else ())
+
+    @choices.setter
+    def choices(self, value):
+        pass
+
+
+accept_states = _States()
 
 
 class _BacklogGroup(click.Group):
     def list_commands(self, ctx):
         if _backlog_mode() == "diagnostic":
             return ["status"]
-        return super().list_commands(ctx)
+        names = super().list_commands(ctx)
+        if not _attempts_visible():
+            names = [name for name in names if name not in ATTEMPT_LEAVES]
+        return names
 
     def get_command(self, ctx, cmd_name):
         if _backlog_mode() == "diagnostic" and cmd_name != "status":
+            return None
+        if cmd_name in ATTEMPT_LEAVES and not _attempts_visible():
             return None
         return super().get_command(ctx, cmd_name)
 
@@ -384,6 +408,38 @@ def set_check(workplace, request_key, key, check):
 def refresh(workplace, as_json):
     """Run a server-side workspace refresh."""
     _show(_call("POST", _path(workplace) + "/refresh"), as_json)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@click.option("--after", metavar="ATTEMPT_ID")
+@json_option
+def attempts(workplace, key, after, as_json):
+    """List an item's attempts, newest first."""
+    params = {"after": after} if after is not None else {}
+    value = _call("GET", _item_path(workplace, key) + "/attempts", params=params)
+    if as_json:
+        _show(value, True)
+        return
+    for attempt in value["attempts"]:
+        click.echo(
+            f"{attempt['attempt_id']}  {attempt['kind']}  {attempt['status']}"
+            f"  {attempt['close_reason'] or attempt['status_reason'] or ''}".rstrip()
+        )
+    if value["next_cursor"]:
+        click.echo(f"Next cursor: {value['next_cursor']}")
+
+
+@backlog.command("close-attempt")
+@workplace_option
+@click.argument("key")
+@click.argument("attempt_id")
+@_mutation
+def close_attempt(workplace, request_key, key, attempt_id):
+    """Close a stale, unverified or external attempt on an item."""
+    digest = _validated(DIGEST_ADAPTER, attempt_id, "attempt ID")
+    _submit(workplace, request_key, "close_attempt", key=key, attempt_id=digest)
 
 
 @backlog.group()

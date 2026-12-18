@@ -17,6 +17,7 @@ from starlette.routing import Mount
 
 from cli_agent_orchestrator.security import auth
 from cli_agent_orchestrator.services.backlog.models import (
+    ATTEMPT_STATE_ADAPTER,
     DIGEST_ADAPTER,
     IDEMPOTENCY_ADAPTER,
     KEY_ADAPTER,
@@ -27,12 +28,16 @@ from cli_agent_orchestrator.services.backlog.models import (
     AcceptBody,
     Add,
     Approve,
+    CloseAttempt,
+    ObserveAttempt,
     ObserveSource,
     Principal,
     RegisterWorkplace,
+    parse_any_intent,
     parse_intent,
 )
 from cli_agent_orchestrator.services.backlog.refresh import (
+    AttemptSettings,
     InvalidRoot,
     RefreshConflict,
     RefreshCoordinator,
@@ -176,6 +181,8 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         return router
 
     engine = loop.coordinator
+    attempts = engine.attempts
+    states = ATTEMPT_STATE_ADAPTER if attempts is not None else STATE_ADAPTER
 
     @router.post("/workplaces", dependencies=[WRITE], status_code=201)
     async def register(request: Request):
@@ -205,7 +212,7 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
             engine.list_items,
             _value(SLUG_ADAPTER, workplace),
             key=_value(KEY_ADAPTER, key) if key is not None else None,
-            state=_value(STATE_ADAPTER, state) if state is not None else None,
+            state=_value(states, state) if state is not None else None,
             after=_value(KEY_ADAPTER, after) if after is not None else None,
             limit=_page_number(limit, 1, MAX_PAGE),
         )
@@ -235,8 +242,15 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
     @router.post(WPATH + "/requests", dependencies=[WRITE], status_code=202)
     async def add_request(request: Request, workplace: str):
         _read_access(request)
-        intent = _model(parse_intent, await _body(request))
-        if isinstance(intent, (Approve, ObserveSource)) or (
+        intent = _model(parse_any_intent if attempts else parse_intent, await _body(request))
+        if isinstance(intent, (ObserveAttempt, CloseAttempt)):
+            # Operator only. Agent paths and IdP writes wait for later parts and #1674.
+            if "caller_id" in request.query_params:
+                raise HTTPException(403, "advisory local operator required")
+            if attempts is None or not attempts.writes:
+                raise HTTPException(403, "backlog attempts are read-only here")
+            actor = _operator(request)
+        elif isinstance(intent, (Approve, ObserveSource)) or (
             isinstance(intent, Add) and intent.source_key is not None
         ):
             actor = _operator(request)
@@ -286,12 +300,41 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         _read_access(request)
         return await asyncio.to_thread(_call, engine.refresh, _value(SLUG_ADAPTER, workplace))
 
+    if attempts is None:
+        return router
+
+    @router.get(WPATH + "/items/{item_id}/attempts", dependencies=[READ])
+    def item_attempts(
+        request: Request,
+        workplace: str,
+        item_id: str,
+        after: str | None = None,
+        limit: str = str(PAGE_SIZE),
+    ):
+        _read_access(request)
+        return _call(
+            engine.item_attempts,
+            _value(SLUG_ADAPTER, workplace),
+            _uuid(item_id),
+            _value(DIGEST_ADAPTER, after) if after is not None else None,
+            _page_number(limit, 1, MAX_PAGE),
+        )
+
+    @router.get(WPATH + "/attempts/{attempt_id}", dependencies=[READ])
+    def attempt(request: Request, workplace: str, attempt_id: str):
+        _read_access(request)
+        return _call(
+            engine.attempt, _value(SLUG_ADAPTER, workplace), _value(DIGEST_ADAPTER, attempt_id)
+        )
+
     return router
 
 
 @asynccontextmanager
-async def serve(mode: str, app: FastAPI, database: Path) -> AsyncIterator[None]:
-    loop = RefreshLoop(RefreshCoordinator(database)) if mode == "effective" else None
+async def serve(
+    mode: str, app: FastAPI, database: Path, attempts: AttemptSettings | None = None
+) -> AsyncIterator[None]:
+    loop = RefreshLoop(RefreshCoordinator(database, attempts)) if mode == "effective" else None
     before = tuple(app.router.routes)
     app.include_router(_router(loop))
     added = tuple(app.router.routes[len(before) :])

@@ -14,7 +14,11 @@ from pathlib import Path
 import click
 
 from cli_agent_orchestrator.cli.agent_guide import AGENT_GUIDE, FOOTER
-from cli_agent_orchestrator.utils.backlog_mode import configured_mode
+from cli_agent_orchestrator.utils.backlog_mode import (
+    attempts_active,
+    attempts_mode,
+    configured_mode,
+)
 
 try:
     __version__ = version("cli-agent-orchestrator")
@@ -118,6 +122,11 @@ def _enabled(settings: dict, section: str) -> bool:
 
 def _backlog_mode() -> str:
     return configured_mode(_cli_settings())
+
+
+def _attempts_visible() -> bool:
+    # The server's answer is authoritative. The CLI assumes a local installation.
+    return attempts_active(attempts_mode(_cli_settings(), True))
 
 
 def _visible(name: str) -> bool:

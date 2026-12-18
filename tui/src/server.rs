@@ -668,6 +668,8 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::TaskHold => None,
         CommandId::TaskList => None,
         CommandId::TaskShow => None,
+        CommandId::BacklogAttempts => None,
+        CommandId::BacklogCloseAttempt => None,
 
         // ── `cao workflow *` ─────────────────────────────────────────────────────────────
         //

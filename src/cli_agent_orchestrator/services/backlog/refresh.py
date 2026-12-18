@@ -92,6 +92,7 @@ class RefreshFence:
 class RefreshCoordinator:
     def __init__(self, database: Path, attempts: AttemptSettings | None = None):
         self.database = database
+        self.attempts_mode = attempts.mode if attempts is not None else "off"
         self.attempts = attempts if attempts is not None and attempts.active else None
         self.server_instance_id = str(uuid4())
         self._locks: WeakValueDictionary[str, Lock] = WeakValueDictionary()
@@ -167,8 +168,8 @@ class RefreshCoordinator:
             "mode": "effective",
             "server_instance_id": self.server_instance_id,
         }
-        if self.attempts is not None:
-            result["attempts"] = self.attempts.mode
+        if self.attempts_mode != "off":
+            result["attempts"] = self.attempts_mode
         if slug is not None:
             with connect(self.database, "read") as connection:
                 result |= store.workplace_status(connection, slug, now_ms())

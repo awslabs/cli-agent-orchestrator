@@ -228,6 +228,22 @@ def get_backlog_mode() -> str:
     return configured_mode(_load())
 
 
+def get_backlog_activation(local_installation: bool) -> tuple[str, str, int | None]:
+    """Read the backlog mode, attempts mode and external TTL from one startup settings read."""
+    from cli_agent_orchestrator.utils.backlog_mode import (
+        attempts_mode,
+        configured_mode,
+        external_ttl_seconds,
+    )
+
+    settings = _load()
+    return (
+        configured_mode(settings),
+        attempts_mode(settings, local_installation),
+        external_ttl_seconds(settings),
+    )
+
+
 def settings_readable() -> bool:
     """True when settings.json is absent or readable; False when it cannot be read."""
     try:

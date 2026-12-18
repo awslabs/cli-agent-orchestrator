@@ -1959,16 +1959,36 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.warning("OTel telemetry init failed; continuing", exc_info=True)
     init_db()
-    backlog_mode = settings_service.get_backlog_mode()
+    from cli_agent_orchestrator.security import auth as backlog_auth
+
+    backlog_mode, backlog_attempts_mode, backlog_ttl = settings_service.get_backlog_activation(
+        not backlog_auth.is_auth_enabled() or backlog_auth.is_local_token_mode()
+    )
+    backlog_attempts = None
     if backlog_mode == "effective":
         from cli_agent_orchestrator.constants import DATABASE_FILE
-        from cli_agent_orchestrator.services.backlog.migration import migrate
+        from cli_agent_orchestrator.services.backlog.migration import migrate, migrate_attempts
+        from cli_agent_orchestrator.services.backlog.refresh import (
+            AttemptSettings,
+            RefreshCoordinator,
+        )
 
+        backlog_attempts = AttemptSettings(backlog_attempts_mode, (backlog_ttl or 0) * 1000)
         try:
             migrate(DATABASE_FILE)
+            if backlog_attempts.active:
+                migrate_attempts(DATABASE_FILE)
         except sqlite3.Error:
             server_lock_handle.release()
             raise RuntimeError("backlog schema migration failed") from None
+        if not backlog_attempts.active:
+            # Attempts off: never serve a slice 2 state left by an earlier on period.
+            try:
+                RefreshCoordinator(DATABASE_FILE).reproject_without_attempts()
+            except Exception as exc:
+                logger.error("Backlog attempts re-projection failed (%s)", type(exc).__name__)
+                server_lock_handle.release()
+                raise RuntimeError("backlog attempts re-projection failed") from None
     _sweep_tasks_at_startup()
     from cli_agent_orchestrator.utils import agent_profiles
 
@@ -2146,7 +2166,7 @@ async def lifespan(app: FastAPI):
         from cli_agent_orchestrator.api.backlog import serve
         from cli_agent_orchestrator.constants import DATABASE_FILE
 
-        async with serve(backlog_mode, app, DATABASE_FILE):
+        async with serve(backlog_mode, app, DATABASE_FILE, backlog_attempts):
             yield
 
     # AG-UI ambient streams: backstop for launches whose shutdown reaches the
