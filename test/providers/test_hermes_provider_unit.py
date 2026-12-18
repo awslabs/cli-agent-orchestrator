@@ -1,5 +1,6 @@
 """Unit tests for Hermes provider."""
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -487,3 +488,263 @@ def test_exit_cli():
 def test_blocks_orchestrated_input_while_waiting_user_answer():
     provider = HermesProvider("tid", "sess", "win", None)
     assert provider.blocks_orchestrated_input_while_waiting_user_answer is True
+
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def _load_composer_fixture(name: str) -> str:
+    return (FIXTURES_DIR / name).read_text(encoding="utf-8")
+
+
+class TestHermesComposerReader:
+    """extract_current_composer against captured Hermes v0.23.5 panes (#1494)."""
+
+    def _provider(self):
+        return HermesProvider("tid", "sess", "win", None)
+
+    @pytest.mark.parametrize(
+        ("fixture", "expected"),
+        [
+            ("hermes_composer_empty.txt", ""),
+            ("hermes_composer_draft.txt", "draft marker alpha bravo charlie"),
+            (
+                "hermes_composer_multiline.txt",
+                "first draft line\n"
+                "second draft line with enough words to wrap around the "
+                "composer width boundary here ok",
+            ),
+            (
+                "hermes_composer_blank_line.txt",
+                "first draft line\n\nlast draft line",
+            ),
+            (
+                # Soft wrap at 60 columns: the wrap row sits at column 0 and
+                # the status bar carries no "│" at that width.
+                "hermes_composer_wrapped.txt",
+                "wrapped draft line with enough words to exceed the narrow\n"
+                "composer width boundary here",
+            ),
+        ],
+    )
+    def test_captured_panes(self, fixture, expected):
+        pane = _load_composer_fixture(fixture)
+        assert self._provider().extract_current_composer(pane) == expected
+
+    def test_held_draft_capture_reads_idle_not_processing(self):
+        # The draft row does not end in the prompt glyph and the status bar
+        # has no idle timer, so status detection used to fall through to
+        # PROCESSING -- and swallowed-Enter recovery, which counts a
+        # post-boundary PROCESSING as pickup, never ran (#1494).
+        pane = _load_composer_fixture("hermes_composer_draft.txt")
+        assert self._provider().get_status(pane) == TerminalStatus.IDLE
+
+    def test_empty_composer_capture_reads_idle_not_processing(self):
+        # The captured empty composer sits above the last-30-lines tail
+        # (blank viewport padding between the prompt row and the status
+        # bar), so the idle-prompt scan missed it and the pane read
+        # PROCESSING while idle.
+        pane = _load_composer_fixture("hermes_composer_empty.txt")
+        assert self._provider().get_status(pane) == TerminalStatus.IDLE
+
+    def test_held_draft_after_turn_reads_completed(self):
+        # A draft held after an earlier turn reads COMPLETED, not IDLE:
+        # the latch and the pickup wait treat the two differently.
+        pane = (
+            "● draft marker alpha bravo charlie\n\n"
+            " ─  ⚕ Hermes  ────────────────────────────────────────────────\n\n"
+            "     OK\n\n"
+            "❯ next draft marker\n"
+            " ☤ claude-sonnet-4 │ local-session\n"
+        )
+        assert self._provider().get_status(pane) == TerminalStatus.COMPLETED
+
+    def test_held_draft_with_processing_marker_still_reads_processing(self):
+        pane = (
+            "❯ draft marker alpha bravo charlie\n"
+            " ☤ claude-sonnet-4 │ msg=interrupt · Ctrl+C cancel\n"
+        )
+        assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
+
+    def test_default_composer_with_distant_processing_marker_reads_processing(self):
+        # No running-turn capture of the default layout exists yet, so the
+        # new ready rule re-checks active-processing markers over the whole
+        # 30-line tail: a marker above the bottom rows must still keep a
+        # draft-holding composer PROCESSING.
+        filler = "".join(f"streaming output row {i}\n" for i in range(10))
+        pane = "⏱ 12s\n" + filler + "❯ draft marker\n" + " ☤ claude-sonnet-4 │ local-session\n"
+        assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
+
+    def test_completed_pane_quoting_marker_word_reads_completed(self):
+        # The tail-wide marker guard must not pre-empt the idle-prompt
+        # return: a finished turn whose reply quotes a marker word more
+        # than 8 non-blank rows above the foot read COMPLETED at the base
+        # and must keep reading COMPLETED.
+        filler = "".join(f"reply row {i}\n" for i in range(9))
+        pane = (
+            "● q\n"
+            " ─  ⚕ Hermes  ────────────────────────────────────────────────\n"
+            "hint shows msg=interrupt\n" + filler + "❯\n" + " ☤ claude-sonnet-4 │ local-session\n"
+        )
+        assert self._provider().get_status(pane) == TerminalStatus.COMPLETED
+
+    def test_draft_with_second_prompt_glyph_keeps_full_text(self):
+        # A draft row starting with the prompt glyph keeps all text after
+        # it, including a second glyph: the optional theme-name prefix
+        # must not swallow "compare a" and leave only "b".
+        pane = "❯ compare a ❯ b\n" " ☤ claude-sonnet-4 │ local-session\n"
+        assert self._provider().extract_current_composer(pane) == "compare a ❯ b"
+
+    def test_same_text_in_transcript_is_not_the_draft(self):
+        pane = (
+            "● draft marker alpha bravo charlie\n\n"
+            " ─  ⚕ Hermes  ────────────────────────────────────────────────\n\n"
+            "     OK\n\n"
+            "❯ draft marker alpha bravo charlie\n"
+            " ☤ claude-sonnet-4 │ local-session\n"
+        )
+        assert self._provider().extract_current_composer(pane) == "draft marker alpha bravo charlie"
+
+    def test_transcript_only_empty_composer(self):
+        pane = (
+            "● draft marker alpha bravo charlie\n\n"
+            " ─  ⚕ Hermes  ────────────────────────────────────────────────\n\n"
+            "     OK\n\n"
+            "❯\n"
+            " ☤ claude-sonnet-4 │ local-session\n"
+        )
+        assert self._provider().extract_current_composer(pane) == ""
+
+    def test_themed_rails_draft(self):
+        rail = "─" * 60
+        pane = (
+            "model │ 17.1K/1M │ [░░░░░░░░░░] 2% │ 7s │ ⏲ 3s\n"
+            f"{rail}\n"
+            "custom-worker ❯ hello draft\n"
+            f"{rail}\n"
+        )
+        assert self._provider().extract_current_composer(pane) == "hello draft"
+
+    def test_clarify_row_between_rails_returns_none(self):
+        # Pins the "?" exclusion in COMPOSER_PROMPT_PATTERN on its own: no
+        # dialog text here, so _has_waiting_prompt does not trip, and only
+        # the prefix class keeps the clarify "? ❯" row from reading as an
+        # empty themed composer.
+        rail = "─" * 60
+        pane = "model │ 17.1K/1M │ [░░░░░░░░░░] 2% │ 7s │ ⏲ 3s\n" f"{rail}\n" "? ❯\n" f"{rail}\n"
+        assert self._provider().extract_current_composer(pane) is None
+
+    def test_themed_rails_draft_does_not_move_status(self):
+        # The themed-rails shape is inferred from a synthetic pane, so a
+        # draft there must not move status detection: the status-bar gate
+        # in _has_default_composer_at_foot keeps the first poll PROCESSING.
+        rail = "─" * 60
+        pane = (
+            "model │ 17.1K/1M │ [░░░░░░░░░░] 2% │ 7s │ ⏲ 3s\n"
+            f"{rail}\n"
+            "custom-worker ❯ hello draft\n"
+            f"{rail}\n"
+        )
+        assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
+
+    @pytest.mark.parametrize(
+        "pane",
+        [
+            pytest.param(
+                # Processing hint row directly above the status bar: the
+                # prompt glyph matches, so only the hint rejection in
+                # _composer_draft keeps this from reading as a draft.
+                "● Summarize this\n\n"
+                "❯ msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel\n"
+                " ☤ claude-sonnet-4 │ local-session\n",
+                id="hint-row-above-status-bar",
+            ),
+            pytest.param(
+                # A transcript prompt-like row above its ● echo, with the
+                # status bar below: the upward scan finds the prompt row,
+                # so only _is_transcript_row on the rows between it and the
+                # status bar keeps the echo out of the draft.
+                "❯ earlier submitted text\n"
+                "● earlier submitted text\n"
+                " ☤ claude-sonnet-4 │ local-session\n",
+                id="transcript-prompt-above-echo",
+            ),
+            pytest.param(
+                # A single rail under the composer, no top rail.
+                "model │ 17.1K/1M │ [░░░░░░░░░░] 2% │ 7s │ ⏲ 3s\n"
+                "custom-worker ❯ hello draft\n" + "─" * 60 + "\n",
+                id="single-rail",
+            ),
+            pytest.param(
+                # Both rails, but no status row above the top rail.
+                "some transcript text\n"
+                + "─" * 60
+                + "\ncustom-worker ❯ hello draft\n"
+                + "─" * 60
+                + "\n",
+                id="rails-without-status-row",
+            ),
+        ],
+    )
+    def test_reader_safety_branches_return_none(self, pane):
+        assert self._provider().extract_current_composer(pane) is None
+
+    def test_dialog_text_above_visible_draft_returns_none(self):
+        # Pins the _has_waiting_prompt guard itself: without it this pane
+        # reads as the draft "hello draft", because the prompt row and
+        # status bar are exactly the default composer shape.
+        pane = (
+            "Hermes needs your input\n"
+            "Other (type your answer)\n"
+            "❯ hello draft\n"
+            " ☤ claude-sonnet-4 │ local-session\n"
+        )
+        assert self._provider().extract_current_composer(pane) is None
+
+    def test_prompt_row_above_scan_cap_returns_none(self):
+        # The only prompt row sits more than COMPOSER_SCAN_ROWS above the
+        # status bar: a transcript row in a tall pane, never the draft.
+        pane = "\n".join(
+            ["❯ earlier submitted text"]
+            + ["transcript filler"] * 62
+            + [" ☤ claude-sonnet-4 │ local-session"]
+        )
+        assert self._provider().extract_current_composer(pane) is None
+
+    def test_fresh_composer_in_tall_pane_beyond_scan_cap(self):
+        # tmux resizes panes to the attached client, so a fresh empty
+        # composer can sit more than COMPOSER_SCAN_ROWS above the status
+        # bar: the reader returns None (log-only recovery) and status
+        # falls back to PROCESSING instead of reading IDLE.
+        pane = "❯\n" + "\n" * 65 + " ☤ claude-sonnet-4 │ local-session\n"
+        assert self._provider().extract_current_composer(pane) is None
+        assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
+
+    def test_bare_prompt_with_draft_returns_none(self):
+        # A bare prompt as the last row only reads as an empty composer;
+        # with draft text and no status bar or rails it is not recognised.
+        pane = "some transcript text\ncustom-worker ❯ hello\n"
+        assert self._provider().extract_current_composer(pane) is None
+
+    def test_draft_continuation_with_status_words_is_kept(self):
+        # "ctx"/"YOLO" in a continuation row is user text, not chrome:
+        # only transcript rows (echo, header, separator) reject a draft.
+        pane = "❯ fix it\n" "ctx = load()  # YOLO\n" " ☤ claude-sonnet-4 │ local-session\n"
+        assert self._provider().extract_current_composer(pane) == "fix it\nctx = load()  # YOLO"
+
+    def test_bare_empty_prompt(self):
+        assert self._provider().extract_current_composer(HERMES_COMPLETED_OUTPUT) == ""
+
+    @pytest.mark.parametrize(
+        "pane",
+        [
+            HERMES_PROCESSING_OUTPUT,
+            HERMES_WAITING_APPROVAL_OUTPUT,
+            HERMES_WAITING_CLARIFY_OUTPUT,
+            HERMES_IDLE_UNKNOWN_SYMBOL_OUTPUT,
+            "",
+            "hello world\nfoo bar\n",
+        ],
+    )
+    def test_unfamiliar_layouts_return_none(self, pane):
+        assert self._provider().extract_current_composer(pane) is None
