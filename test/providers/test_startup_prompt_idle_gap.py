@@ -8,6 +8,7 @@ total runtime is hard-capped by ``provider_init_timeout``.
 Covers: ClaudeCodeProvider, KimiCliProvider, AntigravityCliProvider.
 """
 
+from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -80,14 +81,14 @@ class TestClaudeCodeIdleGap:
         # A third frame is required because accepting trust no longer returns: the
         # model-upgrade nudge can render AFTER the trust dialog, so the handler keeps
         # polling until it sees the version banner. Live startups do exactly this.
-        mock_backend.get_history.side_effect = [
-            "WARNING: Bypass\n1. No\n2. Yes, I accept\n",
+        mock_backend.get_history.side_effect = frames(
+            DIALOG,
             "Yes, I trust this folder",
             "Welcome to Claude Code v2.1.235",
-        ]
+        )
 
         p = self._make()
-        await p._handle_startup_prompts()
+        await p._handle_startup_prompts(command=ASKS_FOR_BYPASS)
 
         # Bypass at t=18 (Down + Enter) and the late trust prompt at t=35 (Enter)
         # are both handled — proving the idle-gap reset kept the loop polling past
@@ -186,12 +187,10 @@ class TestClaudeCodeIdleGap:
             61.0,  # iter3 now >= 60 outer_deadline → return (outer cap)
         ]
         # Output always has bypass prompt (handled once, then ignored)
-        mock_backend.get_history.return_value = (
-            "WARNING: Bypass Permissions\n1. No\n2. Yes, I accept\n"
-        )
+        mock_backend.get_history.return_value = DIALOG
 
         p = self._make()
-        await p._handle_startup_prompts()
+        await p._handle_startup_prompts(command=ASKS_FOR_BYPASS)
 
         # Bypass accepted once
         mock_backend.send_keys.assert_not_called()
@@ -214,14 +213,14 @@ class TestClaudeCodeIdleGap:
             8.0,  # last_prompt_time reset to 8 — trust no longer ends the loop
             9.0,  # iter3: gap=1<20, version banner → return
         ]
-        mock_backend.get_history.side_effect = [
-            "WARNING: Bypass\n1. No\n2. Yes, I accept\n",
+        mock_backend.get_history.side_effect = frames(
+            DIALOG,
             "Yes, I trust this folder",
             "Welcome to Claude Code v2.1.235",
-        ]
+        )
 
         p = self._make()
-        await p._handle_startup_prompts()
+        await p._handle_startup_prompts(command=ASKS_FOR_BYPASS)
 
         # Bypass: special-key Down + Enter. Trust: special-key Enter.
         assert mock_backend.send_keys.call_count == 0
@@ -247,14 +246,14 @@ class TestClaudeCodeIdleGap:
             22.0,  # last_prompt_time reset to 22 — trust no longer ends the loop
             23.0,  # iter3: gap=1<20, version banner → return
         ]
-        mock_backend.get_history.side_effect = [
-            "WARNING: Bypass\n1. No\n2. Yes, I accept\n",
+        mock_backend.get_history.side_effect = frames(
+            DIALOG,
             "Yes, I trust this folder",
             "Welcome to Claude Code v2.1.235",
-        ]
+        )
 
         p = self._make()
-        await p._handle_startup_prompts()
+        await p._handle_startup_prompts(command=ASKS_FOR_BYPASS)
 
         # Both prompts handled
         assert mock_backend.send_keys.call_count == 0

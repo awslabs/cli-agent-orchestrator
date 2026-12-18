@@ -13,9 +13,14 @@ This guide covers setting up your development environment and running tests for 
 
 ### 1. Clone the Repository
 
+[Fork the repository](https://github.com/awslabs/cli-agent-orchestrator/fork)
+on GitHub. Replace `<your-username>` with your GitHub username so `origin`
+points to your fork. The `upstream` remote points to the awslabs repository.
+
 ```bash
-git clone https://github.com/awslabs/cli-agent-orchestrator.git
+git clone 'https://github.com/<your-username>/cli-agent-orchestrator.git'
 cd cli-agent-orchestrator/
+git remote add upstream https://github.com/awslabs/cli-agent-orchestrator.git
 ```
 
 ### 2. Install Dependencies
@@ -335,7 +340,8 @@ uv run python scripts/validate_markdown_links.py
 ### 1. Create a Feature Branch
 
 ```bash
-git checkout -b feature/your-feature-name
+git fetch upstream
+git checkout -b feat/your-feature-name upstream/main
 ```
 
 ### 2. Make Changes
@@ -371,13 +377,15 @@ uv run python scripts/mypy_ratchet.py
 
 ```bash
 git add .
-git commit -m "Add feature: description"
-git push origin feature/your-feature-name
+git commit -m "feat: add a provider setup check"
+git push -u origin feat/your-feature-name
 ```
 
 ### 7. Create Pull Request
 
-Create a pull request on GitHub. CI will automatically run tests and code quality checks.
+On GitHub, open a pull request from your fork branch into
+`awslabs/cli-agent-orchestrator` on `main`. CI will automatically run tests
+and code quality checks.
 
 ## CI/CD
 
@@ -398,7 +406,7 @@ See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a loc
 ### Comprehensive Workflow (`ci.yml`)
 
 Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:
-- **Unit tests**: Python 3.11, 3.12 matrix with coverage; provider-authenticated E2E tests are excluded
+- **Unit tests**: Python 3.11, 3.12 matrix with coverage; provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
 - **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls)
 - **Code quality**: black, isort, ruff, mypy — all blocking; mypy via a per-file ratchet (see [SKILL.md](skills/cao-contributing/SKILL.md))
 - **Security scan**: Trivy filesystem scan — fails on a committed secret of any severity, or on a fixable CRITICAL, HIGH or UNKNOWN (not yet scored) vulnerability; fixable MEDIUM and LOW vulnerabilities are uploaded to the Security tab without failing (see [SECURITY.md](SECURITY.md#running-security-scans-locally))

@@ -10,7 +10,12 @@ export type NodeStatusValue =
   "active" | "proposal" | "observation" | "superseded";
 
 /** Closed edge-type taxonomy, organized by family (mirrors EdgeType). */
-export type EdgeTypeValue = "relates_to" | "contradiction" | "supersedes";
+export type EdgeTypeValue =
+  | "relates_to"
+  | "contradiction"
+  | "supersedes"
+  | "derived_from"
+  | "part_of";
 
 /** A single graph node projected by a GraphProvider (mirrors Node). */
 export interface GraphNodeData {

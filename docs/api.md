@@ -46,7 +46,79 @@ unaffected.
 
 ### Events and AG-UI
 
-- `/events` and `/events/history` expose server events.
+- `/events` and `/events/history` expose the live MCP Apps event ring; `GET /journal`
+  reads the independent durable timeline with an exclusive `after` sequence cursor,
+  `next_after` and `truncated`. See [event-store.md](event-store.md).
+- `GET /needs-you` is one read-only list of what is waiting for a person, oldest first
+  (read scope, like `GET /journal`). It returns `{"items": [...]}` and has no limit or paging.
+  An item is metadata only: it never carries a prompt, an answer, an input or a plan. Two kinds:
+  - `worker_question`: a terminal whose current status reading (see below for each backend) is
+    `waiting_user_answer`. The list
+    never re-detects a status, reads a pane or runs a command. Where the status comes from
+    depends on the backend:
+    - **tmux:** the status monitor's last reading (its cache). A terminal whose cached status is
+      stale (for example a `processing` that was never re-detected, or a server that has
+      restarted and not yet read the pane) is missing until the monitor reads it again. The rows
+      of `launch_status_events` are deliberately not used here: they are a log the monitor writes
+      from a queue, and after a restart the last row can be hours old for a pane that was
+      answered while the server was down.
+    - **Herdr and Herdr app:** nothing feeds the monitor's cache, so the status is the newest
+      `launch_status_events` row of the terminal's current launch, which both Herdr services write
+      whenever the pane's reported state changes between working, blocked, done and idle. A pane
+      Herdr cannot identify (it reports `unknown`, for example a launch wrapped in `podman exec` or
+      `docker exec`) gets no row and is never listed, even when `GET /terminals/{terminal_id}` reads
+      `waiting_user_answer` from its screen. A move to a state CAO does not map (`unknown`, or
+      `error` on Herdr app) writes no row, so the previous row stays in force. A row from an
+      earlier launch of the same terminal id never counts. A status change CAO never heard about,
+      or whose row failed to write, leaves the previous row in force: a pane answered during the
+      gap stays listed, and one that became blocked during it is missing, until the pane's next
+      status event. After a `cao-server` restart, Herdr writes each managed pane's current status
+      again when it reconnects and can read a snapshot, so a stale row is replaced; without a
+      snapshot it writes nothing. Herdr app does not rewrite statuses, and a pane answered while
+      the server was down stays listed until its next event. Terminals left from a different
+      backend are judged by the current one.
+
+    Its keys are `kind`, `id` (the terminal id) and `waiting_since`.
+    **`waiting_since` is approximate.** It is the first row of the latest unbroken run of
+    `waiting_user_answer` rows in `launch_status_events`, counting only rows written since the
+    terminal's current launch, so a reused terminal id does not inherit an old wait. That
+    protection does not hold if the launch's own record failed to write (the write is best
+    effort), and then an old wait can be inherited. The time can be wrong in two directions.
+
+    **Too early.** The wait computed from it is too long, so the real wait is at most that long.
+    Three causes:
+
+    - the failed write of the launch's own record, described above;
+    - a status write was lost (a failed write is not retried), so the next question joins the
+      earlier run;
+    - an answer was followed at once by a new question, so no other status was recorded between
+      them.
+
+    **Too late, or `null`.** The wait computed from it is too short, so the real wait is at least
+    that long. Two causes:
+
+    - a server restart whose first reading is another status, such as `unknown`, which breaks the
+      run and starts the time again at the later row;
+    - the same terminal id was used before and that earlier launch was never closed, which loses a
+      status row written while the provider was still initializing (the launch record is written
+      after initialization, and the window opens at it). This happens only after a 32-bit terminal
+      id collision with an earlier unclosed launch.
+
+    After a restart whose first reading is `waiting_user_answer` again the time is expected to be
+    kept; that is inferred from the code, not checked on a live server.
+    `waiting_since` is `null` when the newest recorded status is not `waiting_user_answer` (the
+    live status can run ahead of the recorded one), or when no waiting row is left in the window.
+    The terminal is still listed.
+  - `plan_approval`: a script plan that was refused and has no row in `workflow_plan_approval`.
+    Its keys are `kind`, `id` (the `plan_id`), `waiting_since` (the first refusal),
+    `workflow_name` and `last_requested_at`. Plan items are listed only while workflow approval is
+    required: when it is turned off nothing waits for a person and none is listed, and the stored
+    requests show again if it is turned back on. A request stays listed after its script is edited
+    (the edit has a new `plan_id`) or deleted. There is no way to dismiss one yet; dismissal is
+    planned for a later change. See [Plan approval](workflows.md#plan-approval-script-tier).
+
+  Items with no recorded time come last, and equal times are ordered by `kind`, then `id`. If a
+  source cannot be read the route answers `503` rather than a shorter list.
 - `GET`/`POST /agui/v1/stream` serve the sessions and terminals this server can
   see as an AG-UI 1.0 run, and `/agui/v1/emit_ui` takes generative UI input. `POST /agui/v1/run` is the run
   plane for approval interrupts, and `GET /agui/v1/capabilities` returns its
@@ -70,6 +142,20 @@ See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
 - `POST /terminals/run-step` accepts `claim_id` for a newly created terminal; combining it with
   `reuse_terminal_id` gives 422. Policy refusals use `{kind: "ephemeral_policy", rule, message}`.
   `assign` and `handoff` launch creator-owned ephemeral names from the creator terminal.
+- For a live script step, `POST /terminals/run-step` accepts `agent_spec` instead of `agent`
+  (exactly one is required). `agent_spec` cannot be combined with `claim_id`,
+  `reuse_terminal_id`, or `allowed_tools` (422); outside a live script step it
+  refuses with `agent_spec_requires_script_step` (400). An ephemeral `caller_id`,
+  run owner, or another ephemeral step terminal recorded for the named step
+  refuses a declared child with `max_depth_exceeded` (400); the same step's
+  own child is exempt so it can be re-executed. The check cannot identify an
+  unrecorded step terminal or an omitted `caller_id`: a declared child with
+  `execute_bash` can use its run/generation/step environment variables to POST
+  `run-step` with `agent_spec` and no `caller_id`, using a new step id or its
+  own exempt step id, to create another ephemeral. The default
+  `ephemeral.workflow_tool_ceiling` (`fs_read`, `fs_list`) does not grant a
+  shell. Do not grant `execute_bash` to declared helpers unless further
+  ephemeral creation despite `max_depth=1` is acceptable.
 - `GET /agents/profiles` and `GET /agents/profiles/{name}` list and inspect
   installed profiles. A profile's `params` declarations appear in the detail
   body: each one always carries `type` and `required`, and carries `default`,
@@ -229,6 +315,27 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   if you need a different order.
 - `/terminals/{terminal_id}*` inspects terminals, sends input or keys, reads
   output and working-directory state, exits providers, and deletes terminals.
+- `POST /terminals/{terminal_id}/reattach` (tmux) re-attaches a live terminal's
+  output pipeline (FIFO reader, `pipe-pane`, status primed from the visible pane)
+  without restarting the server, for a window whose pipe is gone, e.g. one an
+  operator recreated by hand. A window with no `@cao_terminal_id` stamp is
+  refused (409) unless `?adopt=true`, which stamps this terminal's id on it.
+  Adoption works for window-spawned terminals only; a `spawn_mode=pane`
+  terminal is refused (409). 404 means no terminal has that id.
+  - A 409 raised before teardown (no stamp, a window that cannot be addressed
+    by its recorded name, adoption refused) leaves the terminal's reader and
+    status as they were. A 409 saying the previous reader did not stop, or that
+    the re-attach failed after the reader was stopped, means the old reader is
+    already stopping and unwatched: retry the call.
+  - A 200 body carries `terminal_id`, `session_name`, `window_name`, `adopted`
+    (whether this call stamped the window) and `primed` (whether a non-empty
+    viewport was replayed to the status detector). `primed: false` means the
+    pane was blank or unreadable, so status stays `unknown` until the agent
+    writes output. The replay sets status from the current screen but does not
+    count as the work of an input still pending: a delegation callback,
+    `send --wait` and inbox pickup keep waiting for that input's own output.
+- At startup the server re-attaches and primes every surviving stamped window
+  (no adoption, and no reader to replace).
 - Terminal responses carry `identity_verified`, whether a `kiro_cli` terminal's
   identity check has passed: `false` until it has (CAO refuses input to it
   meanwhile, whatever `status` says), `true` after, `null` for other providers
@@ -265,6 +372,12 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   tracked in [#965](https://github.com/awslabs/cli-agent-orchestrator/issues/965)); see
   [Tool Restrictions](tool-restrictions.md#cross-provider-inheritance) for what
   that does and does not guarantee.
+- `POST /sessions` accepts an optional `launched_from_terminal_id` in the JSON body
+  (at most 64 characters; a longer value is refused with 422): the
+  `CAO_TERMINAL_ID` of the shell that asked for the launch, which `cao launch` and
+  the ops MCP `launch_session` send. It is lineage only, recorded as the new
+  launch's parent in `spawn_edges`; it is never a caller identity or a ceiling key,
+  and it is ignored unless it names a local terminal.
 - `POST /sessions`, `POST /sessions/{session_name}/terminals` and
   `POST /sessions/{session_name}/terminals:operator` accept an optional `engine` query
   parameter, and `POST /terminals/run-step` an optional `engine` body field: the Kiro
@@ -278,6 +391,48 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   server setting, 32KB by default, see [Configuration](configuration.md)),
   not unbounded scrollback. Long sessions are truncated to the tail; use the
   on-disk terminal log for complete history.
+- `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can
+  send for the prompt a terminal is waiting on. It takes a read, write or admin
+  scope. Unless the terminal's status is `waiting_user_answer` it returns
+  `{"answers": []}`. Otherwise it returns `answers`, a `prompt_digest` (a hash of
+  the provider, the terminal's output generation and the last lines of its
+  output) and a `server_run_id` (new on every server start). `answers` is `["o"]`
+  for a Hermes once-approval prompt, `["y", "n"]` for Codex's approval modal
+  (plus `"p"` when the modal offers "don't ask again"), and `[]` for every other
+  provider and prompt, including Hermes numbered prompts and Claude Code menus.
+  An unknown terminal is a `404`; a malformed id is a `422`.
+- `POST /terminals/{terminal_id}/answer` answers that prompt. It takes a write or
+  admin scope, the same as `POST /terminals/{terminal_id}/input`. The JSON body
+  holds exactly one of `answer` (a string, not blank, at most 4000 characters) or
+  `key` (`Enter`, `Escape`, `Up` or `Down`), plus `status_generation` (the
+  terminal's `status_generation` from `GET /terminals/{terminal_id}`),
+  `prompt_digest` and `server_run_id` (both from `answer-options`). A request
+  without `prompt_digest` or `server_run_id` is refused with `409`. A `key` is
+  sent as a special key whatever the provider. An `answer` is accepted only for
+  `hermes` and `codex` terminals, and only when it is one of the offered
+  `answers`; Codex receives it as a key (`y` as `y`, `p` as `p`, `n` as
+  `Escape`) and Hermes as pasted text. A `200` returns
+  `{"success": true, "terminal_id": ..., "message": ...}`, with the message
+  `Prompt key delivered.` or `Prompt answer delivered.`.
+  - `400`: both or neither of `answer` and `key`, a blank or over-long `answer`,
+    or a `key` outside the four.
+  - `404`: no such terminal.
+  - `409`: the terminal is not in `waiting_user_answer`; `status_generation` is not
+    the terminal's current one, the digest or `server_run_id` does not match
+    (a changed prompt or a server restart: `The visible prompt has changed`); the
+    prompt was already answered (`This prompt has already been answered`); or
+    input to the terminal is blocked.
+  - `422`: FastAPI's validation error for a malformed id or a body without
+    `status_generation`; or `detail.kind` is `unsupported_prompt_answer` (the
+    provider is not `hermes` or `codex`, or the `answer` is not an offered one) or
+    `hermes_numbered_answer_unavailable` (digits `1` to `4` at a Hermes numbered
+    prompt, with a `message`; use the arrow keys and Enter, or the live terminal).
+  - `500`: the key or text could not be sent; fetch `answer-options` again
+    before retrying.
+  - A prompt can be answered once. A delivered (or possibly delivered) `answer`,
+    `Enter` or `Escape` spends its `status_generation`, so a repeat is a `409`;
+    `Up` and `Down` do not. Fetch `answer-options` again after any `409` before
+    retrying.
 - Terminal creation accepts `use_worktree` (bool, default `false`, issue #100
   Phase 1): provisions an isolated `git worktree` on its own branch instead of
   sharing `working_directory` as given, requiring the resolved directory to be
@@ -414,6 +569,15 @@ to new inputs and edits; existing rows and stored fingerprints are not migrated.
   `briefed` key/scope pairs (at most eight), `dropped` key/reason pairs, and
   `digest` (a hash of note identities and versions, not note bodies).
   Without an explicit pack the response omits `memory_briefing`.
+- `RunStepResponse` from `POST /terminals/run-step` optionally includes
+  `memory_written`, an array of content-free worker write events, when receipt
+  tracking is enabled and the local receipt read succeeds. An empty array
+  means no writes in this step. On a remote memory owner, a failed watermark
+  read, or a failed receipt read, it instead includes
+  `memory_receipt_error: "memory_receipt_unavailable"`; with tracking off,
+  both fields are omitted. Events carry `key`, `scope`, and `op`, plus `undo`
+  for a superseded note when available; the array is capped at 50 entries
+  with a `truncated` marker if more exist.
 
 #### Delegation body fields
 
@@ -466,6 +630,9 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   means the `job_id` is unknown — never sent, or already purged by the
   retention sweep (`RETENTION_DAYS`, same window as terminals and inbox
   messages).
+  A completed local handoff may carry the same optional `memory_written` or
+  `memory_receipt_error` fields as `RunStepResponse`, including after a timed-out
+  request; an unavailable receipt does not erase the persisted result.
 - Use it when a `handoff` returned `pending=true` with a `job_id`: the MCP
   transport closed before the result arrived, but the step's outcome was
   written server-side before the worker terminal was torn down. Agents call

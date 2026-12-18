@@ -548,7 +548,7 @@ own pinned copy of the schemas. Nor does `cao-ag-ui-builder`: `agui-author`
 teaches the emit-side vocabulary (the six allow-listed generative-UI components
 and the `CUSTOM` `cao.generative_ui` frame they ride in), which an agent sends
 through the `emit_ui` tool CAO already gives it. Its recorded wire trace and the
-gates that guard it live in [`examples/ag-ui/cao-dojo`](../examples/ag-ui/cao-dojo/README.md#recorded-trace-and-drift-checks),
+gates that guard it live in [`examples/ui/ag-ui/cao-dojo`](../examples/ui/ag-ui/cao-dojo/README.md#recorded-trace-and-drift-checks),
 because a generated package may hold only its manifest, docs and skills.
 
 The build also refuses to write a pin whose published `cao-ops-mcp-server` does
@@ -595,7 +595,8 @@ want to *change CAO*. Keeping them separate means each package's skills all
 serve one story, rather than every foreign agent carrying repo-development
 instructions it will never act on.
 
-Both packages are generated from CAO's canonical `skills/` tree by
+All four packages (`cao`, `cao-contributor`, `cao-agent-plugin-lifecycle` and
+`cao-ag-ui-builder`) are generated from CAO's canonical `skills/` tree by
 `scripts/build_agent_plugin.py` and committed, with `make check-agent-plugin`
 failing CI on any drift.
 
@@ -823,7 +824,7 @@ What each step asserts, and why it is the load-bearing one:
    subprocess is spawned** for it (verified against OpenCode 1.18.15).
 
 The runnable example, the offline-vs-live assertion matrix, and the recorder are
-in [`examples/agent-plugins/agent-plugins-dogfood/`](../examples/agent-plugins/agent-plugins-dogfood/README.md).
+in [`examples/integrations/agent-plugins/agent-plugins-dogfood/`](../examples/integrations/agent-plugins/agent-plugins-dogfood/README.md).
 
 **`cao-agent-plugin-lifecycle` is not exercised by that recording**, which
 installs only `cao`. It is gated in CI by `make check-agent-plugin`, and it is

@@ -457,9 +457,9 @@ test/e2e/
 - tmux installed
 - Agent profiles installed: `analysis_supervisor`, `data_analyst`, `report_generator`
   ```bash
-  cao install examples/assign/analysis_supervisor.md
-  cao install examples/assign/data_analyst.md
-  cao install examples/assign/report_generator.md
+  cao install examples/basics/assign/analysis_supervisor.md
+  cao install examples/basics/assign/data_analyst.md
+  cao install examples/basics/assign/report_generator.md
   ```
 
 ### Running E2E Tests
@@ -485,8 +485,8 @@ E2E tests are excluded from default `pytest` runs via the `-m 'not e2e'` addopts
 ## Examples
 
 See the `examples/` directory for a step-by-step walkthrough:
-- `examples/codex-basic/` - Basic Codex usage (includes three agent profiles)
-- `examples/assign/` - Assign (async parallel) workflow with data analysts and report generator
+- `examples/basics/codex-basic/` - Basic Codex usage (includes three agent profiles)
+- `examples/basics/assign/` - Assign (async parallel) workflow with data analysts and report generator
 
 ## Contributing
 

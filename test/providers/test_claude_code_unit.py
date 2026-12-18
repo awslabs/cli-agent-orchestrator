@@ -8,8 +8,10 @@ import stat
 import threading
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, mock_open, patch
+from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
+from unittest.mock import MagicMock, patch
 
+import pyte
 import pytest
 
 from cli_agent_orchestrator.models.agent_profile import (
@@ -19,10 +21,13 @@ from cli_agent_orchestrator.models.agent_profile import (
 )
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.claude_code import (
+    EXTRACTION_RESPONSE_PATTERN,
     NEW_TUI_BOX_SPINNER_PATTERN,
     ClaudeCodeProvider,
     ProviderError,
 )
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture(autouse=True)
@@ -2455,14 +2460,10 @@ class TestClaudeCodeProviderStartupPrompts:
     async def test_handle_bypass_prompt_detected_and_accepted(self, mock_tmux):
         """Test that bypass permissions prompt is detected and auto-accepted."""
         # First poll: bypass prompt; second poll: welcome banner (after dismissal)
-        mock_tmux.get_history.side_effect = [
-            "WARNING: Claude Code running in Bypass Permissions mode\n"
-            "❯ 1. No, exit\n  2. Yes, I accept\n",
-            "Welcome to Claude Code v2.1.74",
-        ]
+        mock_tmux.get_history.side_effect = frames(DIALOG, "Welcome to Claude Code v2.1.74")
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
-        await provider._handle_startup_prompts(idle_gap=5.0)
+        await provider._handle_startup_prompts(idle_gap=5.0, command=ASKS_FOR_BYPASS)
 
         # Verify the menu receives real tmux key names, not pasted escape bytes.
         assert [call.args[2] for call in mock_tmux.send_special_key.call_args_list] == [
@@ -2477,14 +2478,14 @@ class TestClaudeCodeProviderStartupPrompts:
         # Poll 1: bypass prompt; Poll 2: trust prompt (after bypass dismissed);
         # Poll 3: banner, which is now what ends the loop — accepting trust only
         # continues it, since the model-upgrade nudge may render next.
-        mock_tmux.get_history.side_effect = [
-            "WARNING: Bypass Permissions mode\n❯ 1. No, exit\n  2. Yes, I accept\n",
+        mock_tmux.get_history.side_effect = frames(
+            DIALOG,
             "❯ 1. Yes, I trust this folder\n  2. No",
             "Welcome to Claude Code v2.1.235",
-        ]
+        )
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
-        await provider._handle_startup_prompts(idle_gap=5.0)
+        await provider._handle_startup_prompts(idle_gap=5.0, command=ASKS_FOR_BYPASS)
 
         # Bypass: Down + Enter. Trust (older layout): Enter.
         assert [call.args[2] for call in mock_tmux.send_special_key.call_args_list] == [
@@ -2686,27 +2687,22 @@ class TestClaudeCodeProviderStartupPrompts:
 class TestClaudeCodeProviderSettings:
     """Tests for Claude Code settings management."""
 
-    @patch("cli_agent_orchestrator.providers.claude_code.Path")
-    def test_ensure_skip_bypass_prompt_already_set(self, mock_path_cls):
-        """Test no-op when setting is already present."""
-        mock_settings_path = MagicMock()
-        mock_settings_path.exists.return_value = True
-        mock_path_cls.home.return_value.__truediv__ = MagicMock(
-            side_effect=lambda _: mock_settings_path
-        )
-        # Chain .home() / ".claude" / "settings.json"
-        mock_home = MagicMock()
-        mock_claude_dir = MagicMock()
-        mock_path_cls.home.return_value = mock_home
-        mock_home.__truediv__ = MagicMock(return_value=mock_claude_dir)
-        mock_claude_dir.__truediv__ = MagicMock(return_value=mock_settings_path)
+    def test_ensure_skip_bypass_prompt_already_set(self, tmp_path, monkeypatch):
+        """No-op when the key is already present: the file is not replaced or touched."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        settings_file = tmp_path / ".claude" / "settings.json"
+        settings_file.parent.mkdir()
+        settings_file.write_text(json.dumps({"skipDangerousModePermissionPrompt": True}))
+        before = settings_file.read_bytes()
+        mtime = settings_file.stat().st_mtime_ns
 
-        existing = json.dumps({"skipDangerousModePermissionPrompt": True})
-        with patch("builtins.open", mock_open(read_data=existing)):
+        with patch("cli_agent_orchestrator.providers.claude_code.os.replace") as mock_replace:
             ClaudeCodeProvider._ensure_skip_bypass_prompt_setting()
 
-        # Should not write (file handle's write not called)
-        mock_settings_path.parent.mkdir.assert_not_called()
+        mock_replace.assert_not_called()
+        assert settings_file.read_bytes() == before
+        assert settings_file.stat().st_mtime_ns == mtime
+        assert [p.name for p in settings_file.parent.iterdir()] == ["settings.json"]
 
     def test_ensure_skip_bypass_prompt_writes_setting(self, tmp_path):
         """Test that setting is written when missing."""
@@ -3084,8 +3080,9 @@ class TestClaudeCodeBackgroundTaskNotCompleted:
         assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
 
     def test_screen_finished_frame_is_completed(self):
-        """The finished repaint no longer shows the wait line — composited
-        screens carry only live content, so COMPLETED resumes normally."""
+        """A finished repaint without the wait line reads COMPLETED. A wait
+        line that stays on screen above the reply is covered by
+        TestScreenStaleBackgroundWaitLine."""
         screen = [
             "● All 12 acceptance criteria pass — artifact link below.",
             "✻ Baked for 7m 48s",
@@ -3178,6 +3175,179 @@ class TestBackgroundWaitReviewHardening:
             + "\n  ⏵⏵ bypass permissions on\n"
         )
         assert self._p().get_status(output) == TerminalStatus.COMPLETED
+
+
+class TestScreenStaleBackgroundWaitLine:
+    """A wait line that stays in the transcript must not pin PROCESSING.
+
+    Claude Code 2.1.347 keeps "✻ Waiting for 1 background agent to finish" in
+    the transcript after the background agent finishes. The finished agent, the
+    reply and a new end-of-turn summary render below it, and the wait line stays
+    in the bottom 25 rows until enough output pushes it off. Observed live: a
+    supervisor started a background Agent, the agent finished, the supervisor
+    replied, and the screen path read PROCESSING for about an hour while inbox
+    messages to it sat queued. The raw path already ignores a wait line with a
+    response or summary below it (GH #392 recency guard); the screen path must
+    do the same. Synthetic frames are 185-column pyte rows from a 41-row pane.
+
+    The claude_code_1713_two_bg_agents_*.txt fixtures are real
+    ``tmux capture-pane -p -e`` captures of Claude Code 2.1.348 (185x50 pane,
+    Haiku) running two background Agent tasks, one on ``sleep 30`` and one on
+    ``sleep 150``, replayed through pyte the way StatusMonitor feeds it. When
+    the first agent finished, the TUI printed no new wait line: the reply and
+    "● Agent … finished" landed below "✻ Waiting for 2 background agents to
+    finish" while the agent panel below the box still listed the running agent.
+    """
+
+    COLS = 185
+    ROWS = 41
+
+    def _p(self):
+        return ClaudeCodeProvider("test123", "test-session", "window-0")
+
+    def _frame(self, conversation: list[str], footer: str) -> list[str]:
+        rule = "─" * self.COLS
+        rows = conversation + ["", rule, "❯ ", rule, footer]
+        rows = [""] * (self.ROWS - len(rows)) + rows
+        return [row.ljust(self.COLS) for row in rows]
+
+    def _capture(self, name: str) -> list[str]:
+        raw = (FIXTURES / f"claude_code_1713_two_bg_agents_{name}.txt").read_text(encoding="utf-8")
+        screen = pyte.Screen(185, 50)
+        # capture-pane ends rows with a bare LF; replay as CRLF like fifo_reader.
+        pyte.Stream(screen).feed(raw.replace("\n", "\r\n"))
+        return list(screen.display)
+
+    def _launched(self, *names: str) -> list[str]:
+        rows = ["  earlier history line"] * 6 + [""]
+        for name in names:
+            rows += [f'● Agent "{name}" launched', ""]
+        return rows
+
+    def test_wait_line_with_reply_and_summary_below_is_completed(self):
+        """The stale frame from the report: wait line, then the agent's
+        finished line, the reply and a completion summary below it."""
+        conversation = self._launched("Review the deploy step") + [
+            "● The review is running in the background; I will report back when it finishes.",
+            "",
+            "✻ Waiting for 1 background agent to finish",
+            "",
+            '● Agent "Review the deploy step" finished · 1m 33s',
+            "",
+            "● The review came back clean: the deploy step is idempotent and the rollback path was",
+            "  exercised. Nothing else is pending on my side.",
+            "",
+            "✻ Sautéed for 1m 55s · done 3:52 PM",
+            " " * (self.COLS - 40) + "✔ Update installed · /restart to apply",
+        ]
+        screen = self._frame(
+            conversation,
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 4 agents",
+        )
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.COMPLETED
+        assert self._p().get_status("\n".join(screen)) == TerminalStatus.COMPLETED
+
+    def test_live_wait_line_below_reply_is_processing(self):
+        conversation = self._launched("Review the deploy step") + [
+            "● The review is running in the background; I will report back when it finishes.",
+            "",
+            "✻ Waiting for 1 background agent to finish",
+        ]
+        screen = self._frame(
+            conversation,
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent",
+        )
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+        assert self._p().get_status("\n".join(screen)) == TerminalStatus.PROCESSING
+
+    def test_newer_wait_line_below_finished_agent_is_processing(self):
+        """Only the LAST wait line counts. A finished agent and a reply sit
+        below the first wait line, but a later wait line has nothing below it.
+        2.1.348 does print a later wait line as a turn's closing row (see the
+        both_finished capture), though not in the shape used here."""
+        conversation = self._launched("Review A", "Review B") + [
+            "● Both reviews are running in the background.",
+            "",
+            "✻ Waiting for 2 background agents to finish",
+            "",
+            '● Agent "Review A" finished · 1m 2s',
+            "",
+            "● Review A came back clean. Still waiting on Review B.",
+            "",
+            "✻ Waiting for 1 background agent to finish",
+        ]
+        screen = self._frame(
+            conversation,
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent",
+        )
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+        assert self._p().get_status("\n".join(screen)) == TerminalStatus.PROCESSING
+
+    def test_summary_only_below_wait_line_is_completed(self):
+        """Review F1: an end-of-turn summary alone below the wait line (no ●
+        row) clears it. Isolates the NEW_TUI_BOX_SUMMARY_PATTERN arm."""
+        conversation = self._launched("Review the deploy step") + [
+            "✻ Waiting for 1 background agent to finish",
+            "",
+            "✻ Worked for 9s",
+        ]
+        screen = self._frame(
+            conversation,
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+        )
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.COMPLETED
+
+    def test_real_two_agents_both_running_is_processing(self):
+        """Real 2.1.348 frame: both agents running. The agent panel's
+        "● main" row below the box matches EXTRACTION_RESPONSE_PATTERN, so
+        the wait line must not be checked against rows below the box."""
+        screen = self._capture("both_running")
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+
+    def test_real_one_of_two_agents_finished_is_processing(self):
+        """Real 2.1.348 frame: agent A finished, agent B still runs. No new
+        wait line: the reply and "● Agent … finished" sit below "Waiting for 2
+        background agents"; only the agent panel shows B is still running."""
+        screen = self._capture("one_finished_one_running")
+        assert any("Waiting for 2 background agents" in row for row in screen)
+        assert not any("Waiting for 1 background agent" in row for row in screen)
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+
+    def test_real_turn_ended_with_agent_still_running_is_processing(self):
+        """Real 2.1.348 frame: a turn ended with "✻ Worked for 2m 10s · done"
+        while agent B (waiting on its own shell) is still in the agent panel."""
+        screen = self._capture("turn_ended_one_running")
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+
+    def test_real_two_agents_both_finished_is_completed(self):
+        """Real 2.1.348 frame after both agents finished: the panel is gone,
+        and the last wait line has "● Agent … finished" below it."""
+        screen = self._capture("both_finished")
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.COMPLETED
+
+    def test_effort_footer_below_box_does_not_clear_live_wait_line(self):
+        """The own-line effort footer "● high · /effort" renders below the
+        box, after the wait line; it is not a response and must not clear it."""
+        conversation = self._launched("Review the deploy step") + [
+            "● The review is running in the background.",
+            "",
+            "✻ Waiting for 1 background agent to finish",
+        ]
+        screen = self._frame(conversation, "● high · /effort")
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+
+    def test_response_glyph_row_below_box_does_not_clear_live_wait_line(self):
+        """Review F3: a row below the box that EXTRACTION_RESPONSE_PATTERN
+        matches (the agent panel's "● main" row) must not clear a live wait
+        line. Only rows up to the box top are checked."""
+        conversation = self._launched("Review the deploy step") + [
+            "● The review is running in the background.",
+            "",
+            "✻ Waiting for 1 background agent to finish",
+        ]
+        screen = self._frame(conversation, "  ● main")
+        assert EXTRACTION_RESPONSE_PATTERN.match(screen[-1])
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
 
 
 class TestWaitUntilInputReady:

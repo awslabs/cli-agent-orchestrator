@@ -57,6 +57,73 @@ Without an explicit pack, API responses omit `memory_briefing`.
 The `memory.enabled` switch takes precedence. Remote placement and remote
 memory owners do not support a pack.
 
+## Worker write receipts
+
+Run `cao config set memory.receipt.enabled true` to opt in (default: `false`).
+When a worker calls the existing `memory_store` tool, CAO persists a
+content-free event under that worker's terminal ID after the memory write. A
+delegation receipt includes only events newer than its opening fence: the
+latest event ID recorded when CAO starts tracking that delegation. An edge is
+the pending caller-to-worker request that awaits a reply; a reused terminal's
+handoff includes only its current step.
+At most 50 entries are shown, followed by `{"truncated":"at least 1"}`
+if necessary; the marker does not include a total count.
+The successful `handoff` result and timed-out `get_handoff_result` retrieval
+carry `memory_written: [{"key": "...", "scope": "...", "op": "created"}]`;
+`op` may be `created`, `updated`, or `superseded`. A same-key supersede
+includes the exact version-pinned `undo` hint when available. The receipt
+never includes the note body, tags, file path, or scope ID.
+
+Result paths when tracking is enabled:
+
+- **Handoff:** A local completed step returns `memory_written` with writes since
+  this step's opening fence. A timed-out request's persisted result includes
+  the same snapshot through `get_handoff_result`.
+- **Assign reply:** The supervisor who created the worker sees a server-generated
+  `[CAO memory receipt]` block on the existing reply. If that worker sends
+  another reply while the assign edge remains open and no prior reply is
+  pending, the next block covers only subsequent writes. A peer's
+  `expect_reply` edge gets no receipt.
+- **Auto-forward:** If the worker ends without replying, the existing
+  supervisor notice carries the same block. No extra notification is sent.
+- **Remote and elastic:** A bound cross-node receipt would need to prove that
+  events on another node belong to this exact worker step; CAO does not do
+  that yet. Remote-placed `assign` and `assign_elastic` report
+  `memory_receipt_error="memory_receipt_unavailable"` once at launch. If a local
+  worker's memory owner is remote, the supervisor's copy of the worker's reply
+  carries an unavailable block. Elastic `complete_assignment` returns
+  `success: true` with `error_kind: "memory_receipt_unavailable"` and still
+  delivers and releases the worker.
+- **Failures:** A reply sent while an earlier reply remains undelivered, or
+  after a delivery failure, carries an unavailable block. A local handoff with
+  a failed receipt read preserves its result and returns
+  `memory_receipt_error="memory_receipt_unavailable"`. A failed receipt insert
+  or index update after a durable note write records an unavailable marker when
+  the database permits it; later receipt reads then report unavailable instead
+  of an empty success. If the database rejects the marker too, `memory_store`
+  still reports the partial write, but a later receipt cannot prove the failure
+  occurred.
+
+CAO neutralizes lookalike delimiters, including Unicode formatting characters
+and selected Cyrillic and Greek lookalikes, in inbox messages and notices. Other
+Unicode lookalikes are not covered. The unavailable marker is enclosed in the
+same server block; a worker cannot close that block.
+No second message or mid-task notice is sent, and disabling the setting leaves
+the original result shape intact. This switch never grants `memory_store` to a
+worker whose tool allowlist excludes it.
+
+If a native note survives a failed metadata/receipt transaction,
+`memory_store` returns `success=false`,
+`error_kind="memory_receipt_partial_write"`, and `partial_write` repair
+details. If a vault note and its projection are saved but only receipt
+insertion fails, the same named outcome carries completed phases `vault` and
+`projection`, no repair command, and "the note is saved; do not retry".
+Neither case claims an empty successful receipt. Restore a superseded note
+with the existing `memory_restore` tool and its pinned `undo` hint.
+The `/internal/memory/store`, `/internal/memory/restore`, and `/lessons` routes
+retain source provenance but do not record a receipt event for an unverified
+client-supplied terminal ID.
+
 ## How It Works
 
 1. **Agent stores a memory** via `memory_store` MCP tool during a session
@@ -331,6 +398,96 @@ key returns `not_found`. `memory_related` shows existing active edges from any
 producer, including human, compiler, and `content_link`; the
 `memory.relationships.content_links` setting controls only future authored-link
 edge production.
+
+### `memory_map` (opt-in)
+
+`memory_map` answers which visible notes mention an entity and which entities are mentioned most.
+
+1. Enable `memory.entities.enabled` with `cao config set memory.entities.enabled true`
+   or by editing `settings.json`; `CAO_MEMORY_ENTITIES_ENABLED` overrides the file.
+   For remote memory, enable it on both the worker and the memory owner.
+2. Restart the worker's MCP server so it registers `memory_map`; for remote memory,
+   restart the memory owner's server after changing its settings.
+3. Run `cao memory repair --apply` on the memory owner to index existing native topics.
+
+The default is `false`: no entity projection table is created, mentions are not
+extracted, and `memory_map` is not registered in the MCP tool list.
+`memory.enabled=false` also disables entity reads and writes.
+
+Entity IDs have the form `<kind>:<name>[@<qualifier>]`; supported kinds are
+`host`, `repo`, `tool`, `pr`, `issue`, `person`, `role`, and `episode`. Typed tags
+such as `repo:sample/widgets`, plus explicit `PR #42` and `issue #7` references,
+produce mentions (up to 64 distinct mentions per note). Numeric PR and issue IDs
+are canonicalized (`pr:042` becomes `pr:42`). Untyped tags such as `planning` and ambiguous `#42`
+are ignored. IDs are bounded and reject path traversal and control characters.
+Only native Markdown notes contribute mentions: vault-backed notes are not
+indexed, and a native replica hidden by a vault mapping is neither indexed nor
+counted, even when the vault note has the same key.
+After adding or removing a vault mapping, run `cao memory repair --apply`:
+until then a native note newly exposed by removing its scope's vault mapping
+is readable but not counted, while stale mention rows remain indexed but are
+never shown by `memory_map`.
+Entity pages, if authored, are ordinary notes named `entity-<kind>-<name>`;
+CAO does not create them. A hub is shown only if that page key is already a
+valid normalized memory key (lowercase letters, digits and hyphens, at most 60
+characters); names with dots, underscores or overlong keys cannot have a hub.
+Names containing `/` or `@` fold those characters to `-` for hub lookup, so
+different IDs can point to the same hub key.
+
+Set `memory.entities.aliases` to a mapping of same-kind entity IDs to canonical
+IDs, for example `{"host:workstation": "host:machine"}`. The default is `{}`.
+Alias IDs must use canonical form (for example, `pr:42`, not `pr:042`).
+Edit this structured mapping directly in `settings.json`; the config CLI only
+sets the boolean `memory.entities.enabled` switch.
+In note body text, a stand-alone host alias key name such as `workstation` adds
+a mention of its canonical ID (`host:machine`); canonical and unaliased host
+names in text are not matched. Other alias kinds match through typed header tags
+(and PR/issue aliases through explicit `PR #`/`issue #` references), not bare
+names in text. Invalid
+alias configurations disable entity indexing with a warning; startup and forget
+continue normally after a configuration typo.
+Run `cao memory repair --apply` after fixing an invalid alias configuration or
+changing aliases; removing a mapping and rebuilding reverses the merge without
+changing Markdown. Repair also removes
+stale mention projections in `memory_mentions`. This is the only entity
+projection: kind and label are parsed from each validated mention ID. Notes
+that repair skips keep their previous mentions; they are not re-derived.
+Forgetting a native note removes its mentions.
+
+`memory_map(scope?, entity_id?, kind?, limit=20)` returns `success`,
+`counts_by_kind` (visible entity counts by kind), and `entities` (the top visible
+entities) in list mode. Each entity has `entity_id`, `kind`, `label`,
+`mention_count` and optional `hub_key`. With `entity_id`, it returns `success`,
+`entity_id`, `mentions` (bounded content-free hooks with `scope`, `scope_id`,
+`key`, `hook`, `origin`, `status`).
+In detail mode, `hook` equals the note key (not a content-derived excerpt like
+`memory_related`), `mention_count` is the full visible total (only scanned rows
+when `partial=true`), and `truncated=true` when the returned hooks are limited.
+The caller's ordinary note-read policy is applied before counting or returning
+anything: two scopes mentioning the same entity cannot reveal each other's notes.
+A hidden entity and an absent entity both return `not_found`.
+For ordinary native notes, the native fast path is linear in the selected index
+entries plus candidate mentions: each note's safe file path and parseability are
+checked before aggregation. Any migration receipt, an enabled vault config,
+enabled lifecycle checks or the curator role triggers the exact-key fallback,
+which applies the full per-note read policy instead. Even one migration receipt
+keeps the store on this slower path. The exact-key fallback runs off the event
+loop and stops at a 25-second deadline, returning `partial=true` with
+`scanned_rows` and `total_rows` if the row scan or list-mode hub lookup is cut
+short. The deadline starts before the worker enters its thread pool, including
+any queue wait, and is checked between mention rows and before each exact read.
+These fields count mention rows, not distinct notes; partial counts and mentions
+cover only scanned
+rows. Partial row scans skip hub reads; if the deadline expires during hub
+reads, earlier entities may have a resolved `hub_key`, but later ones may not.
+The remote client timeout is 30 seconds. A single slow read cannot be interrupted
+and may still exceed it. An empty partial detail result does not prove the
+entity is absent.
+Repair dry-run does not report entity projection drift; only repair apply
+rebuilds mentions. A hub page is resolved only in scopes containing a visible
+mention, so a global page is not used for an entity mentioned only in a project.
+Background wiki compilation does not refresh mentions until the next store or
+repair apply.
 
 ### `memory_forget`
 
@@ -646,6 +803,10 @@ cao memory heal --scope project              # dry-run plan
 cao memory heal --scope project --apply
 cao memory heal --scope project --apply --aggressive   # also heal poison_frequency
 
+# Deterministic dream on an isolated snapshot (never applies to the source)
+cao memory dream --scope global --dry-run
+cao memory dream --scope project --dry-run --staging-root ./scratch-dream
+
 # Export a scope as an OKF archive bundle (directory, or .tar.gz file path)
 cao memory export --scope global -o ./memory-bundle
 cao memory export --scope global -o ./memory-bundle.tar.gz
@@ -721,10 +882,37 @@ shift. A later memory-v2 phase adds BM25 as the default ranking mode.
 ### Typed relationships
 
 Memories are linked by typed, provenance-tagged edges (`relates_to`,
-`contradiction`, `supersedes`) held in a durable store rather than inferred at
+`contradiction`, `supersedes`, `derived_from`, `part_of`) held in a durable store rather than inferred at
 read time. Each edge records its `origin` — `compiler`, `wiki_lint`, `human`,
-`legacy_related_keys`, `external_import`, `vault`, or `content_link` — and a
+`legacy_related_keys`, `external_import`, `vault`, `dream`, or `content_link` — and a
 `status`.
+
+### Dream dry run
+
+`cao memory dream --scope global|project --dry-run` snapshots the selected
+scope into a dream-owned staging directory, by default `<CAO home>/memory-dream/`
+(outside the memory wiki tree). `--staging-root` selects an alternative isolated
+directory. The source wiki and database are read-only; staging contains only
+the selected native scope's files and rows. A dream never reads transcripts or
+provider memory directories. `--dry-run` is required: there is no apply or
+proposal-accept command. Automatic application, one journal and one undo for
+the workflow arrive with the later memory workflow, not this dry run.
+
+It stages headings for truly invisible notes, unambiguous corrected links,
+episode pages for date-suffix families, new notes for exact duplicate bodies
+(with `derived_from` links; source notes stay intact), and `applies_to`
+annotations for host-local paths. Other possible duplicates and ambiguous
+links remain unchanged and appear as deferred findings. It scores original and candidate copies separately
+using the store's configured ranking, one change at a time. Any decrease in
+p@3 or, when scored, multi-hop coverage blocks that change; p@1 is reported
+but does not block, because visibility can lower recency-ranked p@1. Frozen
+three stable queries sampled from the original keys are proxy checks, not independent
+human-labelled quality judgments. A disabled memory store refuses the dry run;
+with no valid probes or zero baseline p@3, the gate approves nothing and reports
+the reason. The report shows counts, up to 20 changes with evidence, blocked changes and
+before/after scores. Runtime logs contain no note bodies. Staged runs are
+removed after `memory.dream.retention_days` (default 7); only directories
+owned by this feature are eligible for retention cleanup.
 
 With `memory.relationships.content_links=true` (opt-in), native topic content
 is also a relationship producer. On store and repair, same-scope

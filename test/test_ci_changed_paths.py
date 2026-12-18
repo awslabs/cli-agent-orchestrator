@@ -7,9 +7,17 @@ from pathlib import Path
 
 import pytest
 import yaml
+from hypothesis import given
+from hypothesis import strategies as st
 
 from scripts import ci_changed_paths
-from scripts.ci_changed_paths import FILTERS, changed_revisions, matching_filters
+from scripts.ci_changed_paths import (
+    EXCLUDE_EXCEPTIONS,
+    EXCLUDE_FILTERS,
+    FILTERS,
+    changed_revisions,
+    matching_filters,
+)
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 PROVIDER_PATHS = {
@@ -73,7 +81,7 @@ def test_filters_do_not_use_double_star_slash():
 def test_robotics_filters_cover_example_and_shared_sources(name: str):
     example = "cross-zone-transport" if name == "transport" else "hierarchical-factory"
     assert {
-        f"examples/robotics/{example}/**",
+        f"examples/showcases/robotics/{example}/**",
         "src/cli_agent_orchestrator/models/provider.py",
         "src/cli_agent_orchestrator/schemas/agent_profile.schema.json",
         "src/cli_agent_orchestrator/utils/enforcement.py",
@@ -123,6 +131,80 @@ def test_filter_matches_nested_docs_and_does_not_match_unrelated():
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "apps/cao-shelf/shelf-core/cao_shelf/poller.py",
+        "apps/cao-shelf/shelf-core/schemas/shelf.schema.json",
+        "apps/cao-shelf/kiro-crew/backend/server.py",
+        "apps/cao-shelf/kiro-crew/ui/src/components/AnswerBox.tsx",
+        "apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
+        "apps/cao-shelf/kiro-crew/install.sh",
+        "apps/cao-shelf/hermes/dashboard/plugin_api.py",
+        "apps/cao-shelf/hermes/desktop/plugin.js",
+        # the example the job runs the rig of
+        "examples/ui/apps/cao-shelf/kiro-crew/e2e/rig/fake_cao.py",
+        "examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini",
+        # read by the job from outside the app folders
+        "src/cli_agent_orchestrator/ops_mcp_server/server.py",
+        "src/cli_agent_orchestrator/plugins/registry.py",
+        # the shipped-set recorder the page's vite.config.ts imports (and its tsc interface)
+        "scripts/shipped-packages.mjs",
+        "scripts/shipped-packages.d.mts",
+        # the dependency gate code whose check of the page's build record the job runs
+        "scripts/dependency_security.py",
+        ".github/dependency-security/policy.json",
+        "test/test_dependency_security_review.py",
+        "test/test_dependency_security_shipped.py",
+        "pyproject.toml",
+        "uv.lock",
+        "mypy.ini",
+    ],
+)
+def test_cao_shelf_changes_select_the_cao_shelf_apps_job(path: str):
+    assert matching_filters([path])["cao_shelf"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "examples/ui/ag-ui/README.md",
+        "examples/ui/apps/README.md",
+        "src/cli_agent_orchestrator/api/main.py",
+        "README.md",
+    ],
+)
+def test_unrelated_changes_do_not_select_the_cao_shelf_apps_job(path: str):
+    assert not matching_filters([path])["cao_shelf"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "apps/cao-shelf/hermes/desktop/plugin.js",
+        "apps/cao-shelf/hermes/tests/page/page.test.mjs",
+        "apps/cao-shelf/hermes/tests/page/package-lock.json",
+    ],
+)
+def test_hermes_page_changes_select_the_hermes_shelf_job(path: str):
+    assert matching_filters([path])["hermes_shelf"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # the Python half is the cao-shelf-apps job's, not the page job's
+        "apps/cao-shelf/hermes/dashboard/plugin_api.py",
+        "apps/cao-shelf/kiro-crew/ui/src/App.tsx",
+        # the old location is gone; a change there must not select the page job
+        "examples/ui/apps/cao-shelf/hermes/desktop/plugin.js",
+        "README.md",
+    ],
+)
+def test_other_changes_do_not_select_the_hermes_shelf_job(path: str):
+    assert not matching_filters([path])["hermes_shelf"]
+
+
+@pytest.mark.parametrize(
     ("event_name", "payload"),
     [
         ("push", {"before": "base", "after": "head", "commits": [{"modified": ["README.md"]}]}),
@@ -146,7 +228,9 @@ def test_non_pr_events_select_all_without_diff(
 
     monkeypatch.setattr(ci_changed_paths.subprocess, "check_output", unexpected_diff)
     ci_changed_paths.main()
-    assert output.read_text().splitlines() == [f"{name}=true" for name in FILTERS]
+    assert output.read_text().splitlines() == [
+        f"{name}=true" for name in (*FILTERS, *EXCLUDE_FILTERS)
+    ]
 
 
 def test_pull_request_zero_base_refuses_to_write_output(
@@ -319,3 +403,194 @@ def test_renamed_away_provider_file_still_selects_provider(
     monkeypatch.setenv("GITHUB_SHA", head)
     ci_changed_paths.main()
     assert "codex=true\n" in output.read_text()
+
+
+_ALL_FILTER_PATTERNS = sorted({p for patterns in FILTERS.values() for p in patterns})
+_LITERAL_FILTER_PAIRS = sorted(
+    (name, pattern)
+    for name, patterns in FILTERS.items()
+    for pattern in patterns
+    if not any(ch in pattern for ch in "*?[")
+)
+_PATH_STRATEGY = st.one_of(
+    st.sampled_from(_ALL_FILTER_PATTERNS),
+    st.from_regex(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+){0,4}", fullmatch=True),
+)
+
+
+@given(
+    base_paths=st.lists(_PATH_STRATEGY, max_size=10),
+    extra_paths=st.lists(_PATH_STRATEGY, max_size=10),
+)
+def test_adding_paths_never_turns_job_from_run_to_skip(
+    base_paths: list[str], extra_paths: list[str]
+):
+    before = matching_filters(base_paths)
+    after = matching_filters(base_paths + extra_paths)
+    for name, selected in before.items():
+        if selected:
+            assert after[name], f"Adding {extra_paths!r} caused {name!r} to skip"
+
+
+@given(
+    pair=st.sampled_from(_LITERAL_FILTER_PAIRS),
+    other_paths=st.lists(_PATH_STRATEGY, max_size=8),
+    insert_at=st.integers(min_value=0, max_value=8),
+)
+def test_literal_filter_pattern_always_selects_its_job(
+    pair: tuple[str, str], other_paths: list[str], insert_at: int
+):
+    name, literal_path = pair
+    paths = list(other_paths)
+    paths.insert(min(insert_at, len(paths)), literal_path)
+    assert matching_filters(paths)[name]
+
+
+@given(
+    trigger=st.sampled_from([".github/workflows/ci.yml", "scripts/ci_changed_paths.py"]),
+    other_paths=st.lists(_PATH_STRATEGY, max_size=8),
+    insert_at=st.integers(min_value=0, max_value=8),
+)
+def test_ci_or_detector_change_selects_every_job(
+    trigger: str, other_paths: list[str], insert_at: int
+):
+    paths = list(other_paths)
+    paths.insert(min(insert_at, len(paths)), trigger)
+    assert all(matching_filters(paths).values())
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["README.md"],
+        ["docs/guide/setup.md", "docs/assets/flow.png"],
+        ["docs/assets/flow.mmd", "docs/assets/demo.mp4", "docs/assets/demo.webm"],
+        ["src/cli_agent_orchestrator/skills/cao-contributing/SKILL.md"],
+        ["web/src/components/TerminalView.tsx", "web/package-lock.json"],
+        ["tui/src/main.rs", "tui/Cargo.toml"],
+        ["cao_mcp_apps/src/views/run.tsx"],
+        ["changelog.d/1726.Changed.md"],
+        [],
+    ],
+)
+def test_python_filter_skips_changes_no_python_code_executes(paths: list[str]):
+    assert matching_filters(paths)["python"] is False
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["src/cli_agent_orchestrator/providers/codex.py"],
+        ["test/providers/fixtures/codex_idle.txt"],
+        ["src/cli_agent_orchestrator/schemas/agent_profile.schema.json"],
+        ["pyproject.toml"],
+        ["uv.lock"],
+        ["Makefile"],
+        [".github/workflows/ci.yml"],
+        [".github/pr-review/review.py"],
+        ["scripts/ci_changed_paths.py"],
+        # A path nobody listed selects the job: a forgotten entry must cost CI
+        # time, never skip the 3.11 leg.
+        ["a-new-top-level-dir/config.yaml"],
+        ["docs/guide/setup.md", "src/cli_agent_orchestrator/constants.py"],
+        # The workflow examples are Python, even under docs/.
+        ["docs/examples/loop_example.py"],
+        # Unit tests ast.parse and exec the Python blocks in these.
+        ["skills/cao-workflow/SKILL.md"],
+        ["src/cli_agent_orchestrator/skills/cao-workflow/SKILL.md"],
+        ["docs/workflows.md"],
+        ["examples/basics/skills/fixture/sample_note.md"],
+    ],
+)
+def test_python_filter_selects_any_other_change(paths: list[str]):
+    assert matching_filters(paths)["python"] is True
+
+
+def test_the_empty_name_after_the_last_nul_is_not_a_changed_path():
+    # `git diff -z` output ends with NUL, so main() passes a trailing "".
+    assert matching_filters(["docs/guide/setup.md", ""])["python"] is False
+    assert matching_filters([""]) == matching_filters([])
+
+
+def test_a_docs_only_pull_request_emits_python_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"base": {"sha": "base"}}}))
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_SHA", "head")
+    monkeypatch.setattr(
+        ci_changed_paths.subprocess,
+        "check_output",
+        lambda command, **kwargs: b"docs/guide/setup.md\0README.md\0",
+    )
+    ci_changed_paths.main()
+    assert "python=false\n" in output.read_text()
+
+
+_REPO = Path(__file__).resolve().parents[1]
+# A builtin exec/compile or ast.parse call; `re.compile(` has a dot before it.
+_PARSES_PYTHON = re.compile(r"(?<![\w.])(?:ast\.parse|exec|compile)\(")
+_MARKDOWN_PATH = re.compile(r"[\w./-]*[\w-]\.md\b")
+
+
+def _markdown_whose_python_is_parsed() -> dict[str, str]:
+    """Each tracked Markdown file with a Python block that a test or example file names
+    while it also parses or runs Python source, mapped to that file."""
+    tracked = set(subprocess.check_output(["git", "ls-files"], cwd=_REPO, text=True).splitlines())
+    found: dict[str, str] = {}
+    for source in sorted(tracked):
+        if not source.endswith(".py") or not source.startswith(("test/", "examples/")):
+            continue
+        text = (_REPO / source).read_text(encoding="utf-8", errors="replace")
+        if not _PARSES_PYTHON.search(text):
+            continue
+        folder = Path(source).parent
+        for mention in set(_MARKDOWN_PATH.findall(text)):
+            # A repo-relative path, or one relative to the file or a folder above it.
+            for candidate in [
+                Path(mention),
+                folder / mention,
+                *(up / mention for up in folder.parents),
+            ]:
+                path = candidate.as_posix()
+                if path in tracked:
+                    if re.search(r"```py(thon)?\b", (_REPO / path).read_text(encoding="utf-8")):
+                        found[path] = source
+                    break
+    return found
+
+
+def test_every_markdown_file_whose_python_the_unit_suite_parses_keeps_the_3_11_leg():
+    from test.test_authoring_sequence_is_documented import REPO, SKILL_COPIES
+
+    parsed = _markdown_whose_python_is_parsed()
+    # This test builds its paths from parts, so the census can't read them.
+    parsed.update(
+        {
+            str(path.relative_to(REPO)): "test/test_authoring_sequence_is_documented.py"
+            for path in SKILL_COPIES
+        }
+    )
+    # The census must keep finding the files that motivated it.
+    assert {
+        "skills/cao-workflow/SKILL.md",
+        "docs/workflows.md",
+        "examples/basics/skills/fixture/sample_note.md",
+    } <= set(parsed)
+    missing = {path: by for path, by in parsed.items() if not matching_filters([path])["python"]}
+    assert (
+        not missing
+    ), f"add these to EXCLUDE_EXCEPTIONS['python'] (path: file that parses it): {missing}"
+
+
+def test_exclude_exceptions_only_name_exclude_filters():
+    assert set(EXCLUDE_EXCEPTIONS) <= set(EXCLUDE_FILTERS)
+
+
+def test_exclude_patterns_do_not_use_double_star_slash():
+    for patterns in [*EXCLUDE_FILTERS.values(), *EXCLUDE_EXCEPTIONS.values()]:
+        assert all("**/" not in pattern for pattern in patterns)

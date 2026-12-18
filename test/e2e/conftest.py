@@ -264,7 +264,7 @@ def require_grok(require_cao_server: CaoServer):
     isolated_store = require_cao_server.home_dir / ".aws" / "cli-agent-orchestrator" / "agent-store"
     isolated_store.mkdir(parents=True, mode=0o700, exist_ok=True)
     for profile_name in ("analysis_supervisor", "data_analyst", "report_generator"):
-        source = repo_root / "examples" / "assign" / f"{profile_name}.md"
+        source = repo_root / "examples" / "basics" / "assign" / f"{profile_name}.md"
         target = isolated_store / f"{profile_name}.md"
         if not target.exists():
             shutil.copy2(source, target)
@@ -299,7 +299,7 @@ def require_minimax_code(require_cao_server: CaoServer):
     isolated_store = require_cao_server.home_dir / ".aws" / "cli-agent-orchestrator" / "agent-store"
     isolated_store.mkdir(parents=True, mode=0o700, exist_ok=True)
     for profile_name in ("analysis_supervisor", "data_analyst", "report_generator"):
-        source = repo_root / "examples" / "assign" / f"{profile_name}.md"
+        source = repo_root / "examples" / "basics" / "assign" / f"{profile_name}.md"
         target = isolated_store / f"{profile_name}.md"
         if not target.exists():
             shutil.copy2(source, target)
@@ -443,4 +443,4 @@ def require_qwen_cli(require_cao_server: CaoServer):
     for name in ("analysis_supervisor", "data_analyst", "report_generator"):
         dest = store / f"{name}.md"
         if not dest.exists():
-            shutil.copy2(repo / "examples" / "assign" / f"{name}.md", dest)
+            shutil.copy2(repo / "examples" / "basics" / "assign" / f"{name}.md", dest)

@@ -404,7 +404,7 @@ def _codex_mcp_server(command: str, server: str) -> dict:
     """Parse the TOML overrides for one server from the Codex command."""
     try:  # Python 3.11+
         import tomllib
-    except ModuleNotFoundError:  # Python 3.10 -- tomli is a declared dependency there
+    except ModuleNotFoundError:  # unused fallback: CAO requires Python 3.11 or later
         import tomli as tomllib  # type: ignore[no-redef]
 
     prefix = f"mcp_servers.{server}."

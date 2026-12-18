@@ -65,13 +65,13 @@ portable and make profile listings useful.
   authenticates. An entry defining neither is invalid. For a worked example
   of a remote-URL MCP server that authenticates with a header and keeps the
   key out of the committed profile, see
-  [examples/serply-research](../examples/serply-research/README.md) or
-  [examples/cooper-email-inbox](../examples/cooper-email-inbox/README.md)
+  [examples/integrations/serply-research](../examples/integrations/serply-research/README.md) or
+  [examples/integrations/cooper-email-inbox](../examples/integrations/cooper-email-inbox/README.md)
   (which also gives the agent a narrower key than the account's); for a
   keyless one, see
-  [examples/deed-page-publisher](../examples/deed-page-publisher/README.md); for
+  [examples/integrations/deed-page-publisher](../examples/integrations/deed-page-publisher/README.md); for
   a worker that provisions resources and reports back to a supervisor, see
-  [examples/cohesivity-backend](../examples/cohesivity-backend/README.md).
+  [examples/integrations/cohesivity-backend](../examples/integrations/cohesivity-backend/README.md).
 - `tools` (array), `toolAliases` (object), and `toolsSettings` (object):
   provider tool configuration. `tools` is the provider's own tool catalog and
   is passed through to it; it is not the CAO allowlist and does not restrict
