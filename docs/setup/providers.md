@@ -504,22 +504,16 @@ and uninstalling the CLI.
 ### Claude settings undo
 
 CAO adds `skipDangerousModePermissionPrompt: true` to `~/.claude/settings.json` only
-for a launch that starts Claude Code with `--dangerously-skip-permissions`, and only when
-the key is missing. Every launch carries the flag except two: a profile with a
-`permissionMode`, and a root launch whose tools include `*`. A root launch with restricted
-tools still carries it. CAO leaves an existing value alone, `false` included, and it
-never writes a file it can't read, parse or use as a JSON object, or a read-only file
-(no write bit in its mode, root included, or not writable by the user running CAO).
-The file can still end with `true` that CAO did not write: for a `false` (flag launch), or
-a missing key under `--permission-mode bypassPermissions`, Claude Code shows its bypass
-dialog, CAO's startup handler accepts it, and Claude Code then writes `true` itself.
+for a launch with `--dangerously-skip-permissions`, and only when the key is missing.
+Which launches carry the flag, what CAO never overwrites, and how the file can still end
+with `true` that CAO did not write: [Permission Bypass](../claude-code.md#permission-bypass).
 
-Before the first Claude launch that uses the flag or `--permission-mode bypassPermissions`, with the user's OK, capture only the
-prior state of `skipDangerousModePermissionPrompt` into a private file. The record never
-prints values. A file that isn't valid JSON, or isn't a JSON object, makes the capture
-stop: tell the user, and note that CAO leaves such a file as it is, so there is nothing
-to undo, and that Claude Code shows its own "Settings Error" dialog at launch (CAO does
-not answer it) until the file is fixed. Do not overwrite an earlier record.
+Before the first Claude launch that uses the flag or `--permission-mode bypassPermissions`,
+with the user's OK, capture only the prior state of `skipDangerousModePermissionPrompt`
+into a private file. The record never prints values. A file that isn't valid JSON, or
+isn't a JSON object, makes the capture stop: tell the user. CAO leaves such a file as it
+is, so there is nothing to undo, and Claude Code shows its own "Settings Error" dialog
+until the file is fixed. Do not overwrite an earlier record.
 If `~/.claude` does not exist, complete the provider's first run (step 3) before
 capturing the key state; if it is still missing, stop and ask rather than creating
 the directory just for the record.

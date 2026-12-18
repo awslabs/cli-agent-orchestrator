@@ -6,7 +6,9 @@ status being right. Most provider bugs look like "the agent is stuck" or "the an
 never came", so this file is mostly about which signals to trust.
 
 Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`,
-except the `opencode_cli` startup facts, which were checked against commit `c864393fa465da00f31bd4b2c9d77874b8714907`.
+except the `providers/claude_code.py` line numbers in the `claude_code` entries, which were checked
+against the change that last edited them (pull request #1786), and the
+`opencode_cli` startup facts, which were checked against commit `c864393fa465da00f31bd4b2c9d77874b8714907`.
 
 ## What exists
 
@@ -167,25 +169,14 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   `provider_init_timeout` (60 s). A supervisor already working when the wait ends can
   still count as started ([claude-code.md](../claude-code.md#how-cao-knows-claude-code-has-started)).
 - **A Claude Code launch can add one key to your own `~/.claude/settings.json`.** CAO adds
-  `skipDangerousModePermissionPrompt: true` only when the launch carries
-  `--dangerously-skip-permissions`, the key is missing, and the file is absent or a JSON
-  object it can read and write. Every launch carries the flag except a profile with a
-  `permissionMode` and a root launch whose tools include `*`; a root launch with restricted
-  tools still carries it. CAO never writes over an existing value, `false` included, and
-  returns without a warning when the key is there. A file with a syntax error, a
-  non-object or no read permission is left as it is with one warning, and so is a
-  read-only file (no write bit in its mode, root included, or not writable by the user
-  running CAO) whose key is missing. The file can still end up with `true` that CAO did not write:
-  for a `false`
-  (flag launch) or a missing key under `--permission-mode bypassPermissions`, Claude Code
-  shows its bypass dialog, CAO answers it at startup
-  (`providers/claude_code.py:933-1205`; [claude-code.md](../claude-code.md#permission-bypass)),
-  and Claude Code records `true` itself. For an unusable file Claude Code shows its own
-  "Settings Error" dialog, which CAO does not answer: that terminal waits until a person
-  does. CAO answers the bypass dialog only when the launch asked for bypass mode and the
-  dialog is on the visible screen, not merely in the history. If its words are on the
-  screen in a shape CAO doesn't recognise on two checks in a row, it logs one warning, types nothing, and the
-  launch waits for a person or `provider_init_timeout`.
+  `skipDangerousModePermissionPrompt: true` only for a launch with
+  `--dangerously-skip-permissions`, and never over an existing value or a file it can't
+  use (`providers/claude_code.py:1069-1205`). It answers Claude Code's bypass dialog only
+  when the launch asked for bypass mode and the dialog is on the visible screen, not
+  merely in the history (`_handle_startup_prompts`, `providers/claude_code.py:1318-1380`;
+  the shape helpers are at `957-1068`). Which launches write, when Claude Code writes
+  `true` itself, and the unanswered Settings Error dialog:
+  [claude-code.md](../claude-code.md#permission-bypass).
 
 ## codex
 

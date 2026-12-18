@@ -7,7 +7,10 @@ now answered only when the launch asked for bypass mode (the flag, or ``--permis
 bypassPermissions``) and the dialog is on the visible screen, in its bottom rows, with the
 shape recorded from Claude Code 2.1.352.
 
-Every wait here is short and bounded; ``asyncio.sleep`` inside the handler is shortened.
+No test here depends on wall-clock time. The handler's ``time.monotonic`` and
+``asyncio.sleep`` are replaced by a fake clock that only a sleep moves forward, so a run
+ends after a counted number of polls (``outer_timeout`` / 0.01 s per poll) however slow
+the machine is.
 """
 
 import asyncio
@@ -15,6 +18,7 @@ import logging
 import re
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List, Optional
 from unittest.mock import patch
 
@@ -89,23 +93,42 @@ class _Sequenced(_Screen):
         return self.history
 
 
-async def _fast_sleep(_seconds: float) -> None:
-    await _REAL_SLEEP(0.01)
+class _FakeClock:
+    """The handler's clock. Only a sleep moves it, by 1% of the time asked for.
+
+    The handler sleeps 1.0 s between polls, so one poll costs 0.01 s of fake time: the
+    ``outer_timeout`` of 1.0 allows about 100 polls and the ``idle_gap`` of 0.3 about 30,
+    whatever the real speed of the machine.
+    """
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds * 0.01
+        await _REAL_SLEEP(0)  # let the other tasks and the worker threads run
 
 
 def _run(screen: _Screen, command: Optional[str], *, outer_timeout: float = 1.0) -> List[str]:
     provider = ClaudeCodeProvider("t1781", "sess", "win")
+    clock = _FakeClock()
 
     async def go() -> None:
+        # Patch the module's own `time` name, not time.monotonic: asyncio's loop reads that.
         with (
             patch("cli_agent_orchestrator.backends.registry._backend", screen),
-            patch(f"{_CC}.asyncio.sleep", _fast_sleep),
+            patch(f"{_CC}.asyncio.sleep", clock.sleep),
+            patch(f"{_CC}.time", SimpleNamespace(monotonic=clock.monotonic)),
         ):
+            # The timeout is only a guard against a hang; the fake clock ends the handler.
             await asyncio.wait_for(
                 provider._handle_startup_prompts(
                     idle_gap=0.3, outer_timeout=outer_timeout, command=command
                 ),
-                timeout=outer_timeout + 5,
+                timeout=60,
             )
 
     asyncio.run(go())
@@ -437,7 +460,9 @@ class TestAnUnrecognisedDialogIsReported:
             keys = _run(screen, FLAG_COMMAND)
 
         assert keys == []
-        assert screen.visible_reads >= 2, "polled more than once, so 'one' is not just one poll"
+        assert (
+            screen.visible_reads >= 3
+        ), "three or more mismatched polls, so 'one' is not a single poll"
         warnings = _bypass_warnings(caplog)
         assert len(warnings) == 1
         assert "did not answer" in warnings[0]

@@ -39,24 +39,15 @@ one supervisor answering.
 
 - **This is for a machine without a running CAO.** If step 1 finds a `cao-server` already
   answering, stop and ask: updating is [Updating CAO](../updating.md), not this guide.
-- **A Claude Code launch can add one key to `~/.claude/settings.json`.** CAO adds it only
-  when it starts Claude Code with `--dangerously-skip-permissions`. Every launch carries
-  that flag except two: a profile with a `permissionMode`, and a root launch whose tools
-  include `*`. A root launch with restricted tools still carries it. For such a launch,
-  when the key is missing and the file is absent or a JSON object CAO can write, CAO adds
-  `skipDangerousModePermissionPrompt: true` (see `providers/claude_code.py`,
-  `_ensure_skip_bypass_prompt_setting`). This also suppresses the warning for your own
-  `claude --dangerously-skip-permissions` runs. CAO never writes over an existing value,
-  `false` included. It leaves a file it can't read, parse or use as a JSON object, and a
-  read-only file (no write bit in its mode, root included, or not writable by the user
-  running CAO), exactly as it is: it logs one warning and goes on. The file can still
-  end with `true` that CAO did not write. For a `false` (flag launch), or a missing key
-  under `--permission-mode bypassPermissions`, Claude Code shows its bypass dialog, CAO
-  answers it at startup, and Claude Code then writes `true` itself. For an unusable file,
-  Claude Code shows its own "Settings Error" dialog, which CAO doesn't answer, so that
-  terminal waits until the user fixes the file. Step 9 backs up the key's prior state
-  first; step 12 explains how to restore it. This guide also installs packages, changes
-  `PATH`, writes CAO's home and a profile, and starts a server.
+- **A Claude Code launch can add one key to `~/.claude/settings.json`.** CAO adds
+  `skipDangerousModePermissionPrompt: true` only for a launch with
+  `--dangerously-skip-permissions`, when the key is missing and the file is usable (see
+  `providers/claude_code.py`, `_ensure_skip_bypass_prompt_setting`). This also suppresses
+  the warning for your own `claude --dangerously-skip-permissions` runs. Which launches
+  carry the flag, what CAO never overwrites, and how the file can still end with `true`:
+  [Permission Bypass](../claude-code.md#permission-bypass). Step 9 backs up the key's prior
+  state first; step 12 explains how to restore it. This guide also installs packages,
+  changes `PATH`, writes CAO's home and a profile, and starts a server.
 - **Prerequisites:** macOS or Linux, a shell with `python3` on `PATH`, `curl` and `lsof`, and an account for one
   provider: Claude Code, Codex or Kiro CLI. If one is missing, stop and ask. On anything
   other than macOS or Linux, stop: CAO doesn't run there.
@@ -400,14 +391,10 @@ With the user's OK to that policy, launch for real. `--auto-approve` only answer
 For `claude_code`, get the user's OK **before** recording the prior key state or
 launching. Follow [the key-only capture procedure](providers.md#claude-settings-undo)
 before launch. If the file isn't valid JSON, or isn't a JSON object, the capture stops
-on it: tell the user. CAO leaves such a file exactly as it is, so there is nothing to
-undo, and Claude Code shows its own "Settings Error" dialog at launch until the user
-fixes the file. For a launch with `--dangerously-skip-permissions`, CAO adds
-`skipDangerousModePermissionPrompt: true` to this persistent file when the key is missing.
-An existing setting of `false` is not changed by CAO, but the file can still end with
-`true`: Claude Code writes it once its bypass dialog is accepted, and CAO's startup
-handler accepts it. The same happens for a missing key under
-`--permission-mode bypassPermissions`.
+on it: tell the user. CAO leaves such a file as it is, so there is nothing to undo.
+The file can also end with `true` that CAO did not write, because Claude Code records it
+when its bypass dialog is accepted. The rules are in
+[Permission Bypass](../claude-code.md#permission-bypass).
 
 `--auto-approve` doesn't change the policy:
 

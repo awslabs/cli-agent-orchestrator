@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import MagicMock, patch
 
 import pyte
 import pytest
@@ -2687,27 +2687,22 @@ class TestClaudeCodeProviderStartupPrompts:
 class TestClaudeCodeProviderSettings:
     """Tests for Claude Code settings management."""
 
-    @patch("cli_agent_orchestrator.providers.claude_code.Path")
-    def test_ensure_skip_bypass_prompt_already_set(self, mock_path_cls):
-        """Test no-op when setting is already present."""
-        mock_settings_path = MagicMock()
-        mock_settings_path.exists.return_value = True
-        mock_path_cls.home.return_value.__truediv__ = MagicMock(
-            side_effect=lambda _: mock_settings_path
-        )
-        # Chain .home() / ".claude" / "settings.json"
-        mock_home = MagicMock()
-        mock_claude_dir = MagicMock()
-        mock_path_cls.home.return_value = mock_home
-        mock_home.__truediv__ = MagicMock(return_value=mock_claude_dir)
-        mock_claude_dir.__truediv__ = MagicMock(return_value=mock_settings_path)
+    def test_ensure_skip_bypass_prompt_already_set(self, tmp_path, monkeypatch):
+        """No-op when the key is already present: the file is not replaced or touched."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        settings_file = tmp_path / ".claude" / "settings.json"
+        settings_file.parent.mkdir()
+        settings_file.write_text(json.dumps({"skipDangerousModePermissionPrompt": True}))
+        before = settings_file.read_bytes()
+        mtime = settings_file.stat().st_mtime_ns
 
-        existing = json.dumps({"skipDangerousModePermissionPrompt": True})
-        with patch("builtins.open", mock_open(read_data=existing)):
+        with patch("cli_agent_orchestrator.providers.claude_code.os.replace") as mock_replace:
             ClaudeCodeProvider._ensure_skip_bypass_prompt_setting()
 
-        # Should not write (file handle's write not called)
-        mock_settings_path.parent.mkdir.assert_not_called()
+        mock_replace.assert_not_called()
+        assert settings_file.read_bytes() == before
+        assert settings_file.stat().st_mtime_ns == mtime
+        assert [p.name for p in settings_file.parent.iterdir()] == ["settings.json"]
 
     def test_ensure_skip_bypass_prompt_writes_setting(self, tmp_path):
         """Test that setting is written when missing."""
