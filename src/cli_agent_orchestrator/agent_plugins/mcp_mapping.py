@@ -48,11 +48,13 @@ from urllib.parse import urlsplit
 from cli_agent_orchestrator.agent_plugins.containment import resolve_within_root
 from cli_agent_orchestrator.agent_plugins.models import Finding, MappedServer, Severity
 from cli_agent_orchestrator.agent_plugins.validation import (
+    DEFAULT_SPEC_VERSION,
     MCP_SCHEMA_FILENAME,
     SchemaUnavailableError,
     _offline_validator,
     _schema_unavailable_finding,
-    supported_schema_id,
+    rules_for_schema_id,
+    unsupported_version_hint,
 )
 
 logger = logging.getLogger(__name__)
@@ -346,8 +348,12 @@ def map_mcp_config(
         )
 
     declared = cfg.get("$schema")
+    # The ONE place a declared identifier becomes a version (validation.py). The same
+    # table answers for plugin.json, so the two files cannot disagree about which
+    # versions CAO supports.
     try:
-        expected = supported_schema_id(MCP_SCHEMA_FILENAME)
+        rules = rules_for_schema_id(declared, MCP_SCHEMA_FILENAME)
+        hint = unsupported_version_hint(MCP_SCHEMA_FILENAME) if rules is None else ""
     except SchemaUnavailableError as exc:  # pragma: no cover - packaging defect
         return MappedMcpResult(
             findings=(_schema_unavailable_finding(exc, path=MCP_FILENAME),),
@@ -355,7 +361,7 @@ def map_mcp_config(
             valid=False,
         )
 
-    if declared != expected:
+    if rules is None:
         return MappedMcpResult(
             findings=(
                 Finding(
@@ -363,8 +369,8 @@ def map_mcp_config(
                     code="mcp.schema_unsupported",
                     spec_ref="§7.2.2",
                     message=(
-                        f"mcp.json declares $schema {declared!r}; this CAO version pins "
-                        f"{expected!r}. MCP disabled for this plugin; its skills are unaffected."
+                        f"mcp.json declares $schema {declared!r}. {hint} "
+                        f"MCP disabled for this plugin; its skills are unaffected."
                     ),
                     path=MCP_FILENAME,
                 ),
@@ -391,7 +397,7 @@ def map_mcp_config(
             valid=False,
         )
 
-    document_errors = _document_errors(cfg)
+    document_errors = _document_errors(cfg, rules.version)
     if document_errors:
         return MappedMcpResult(findings=tuple(document_errors), present=True, valid=False)
 
@@ -437,7 +443,7 @@ def map_mcp_config(
 
     for name in sorted(raw_servers):
         entry = raw_servers[name]
-        entry_schema_errors = _server_errors(name, entry)
+        entry_schema_errors = _server_errors(name, entry, rules.version)
         if entry_schema_errors:
             findings.extend(entry_schema_errors)
             continue
@@ -609,7 +615,7 @@ def _header_findings(name: str, headers: Mapping[str, Any], where: str) -> List[
 
 
 def _version_of(schema_id: Optional[str]) -> str:
-    """Extract the ``1.0.0`` segment from a canonical schema URL."""
+    """Extract the version segment (``1.0.0``, ``1.1.0``) from a canonical schema URL."""
     match = re.search(r"/schemas/([^/]+)/", schema_id or "")
     return match.group(1) if match else ""
 
@@ -625,7 +631,7 @@ _SERVER_FRAGMENTS = {
 _SERVER_FRAGMENT_FALLBACK = "#/$defs/server"
 
 
-def _document_errors(cfg: Mapping[str, Any]) -> List[Finding]:
+def _document_errors(cfg: Mapping[str, Any], version: str = DEFAULT_SPEC_VERSION) -> List[Finding]:
     """Validate the ENVELOPE only: ``$schema``, unknown keys, ``mcpServers`` shape.
 
     The servers are deliberately not validated here. Substituting an empty
@@ -642,10 +648,10 @@ def _document_errors(cfg: Mapping[str, Any]) -> List[Finding]:
     envelope: Mapping[str, Any] = cfg
     if isinstance(cfg.get("mcpServers"), Mapping):
         envelope = {**cfg, "mcpServers": {}}
-    return _schema_errors(envelope)
+    return _schema_errors(envelope, version)
 
 
-def _server_errors(name: str, entry: Any) -> List[Finding]:
+def _server_errors(name: str, entry: Any, version: str = DEFAULT_SPEC_VERSION) -> List[Finding]:
     """Validate ONE server entry against its transport's subschema.
 
     Findings are ``mcp.server_invalid`` rather than ``mcp.invalid``: the codes
@@ -659,7 +665,7 @@ def _server_errors(name: str, entry: Any) -> List[Finding]:
         else _SERVER_FRAGMENT_FALLBACK
     )
     try:
-        validator = _offline_validator(MCP_SCHEMA_FILENAME, fragment)
+        validator = _offline_validator(MCP_SCHEMA_FILENAME, fragment, version)
     except SchemaUnavailableError as exc:  # pragma: no cover - packaging defect
         return [_schema_unavailable_finding(exc, path=f"{MCP_FILENAME}#{name}")]
 
@@ -691,10 +697,10 @@ def _server_errors(name: str, entry: Any) -> List[Finding]:
     ]
 
 
-def _schema_errors(cfg: Mapping[str, Any]) -> List[Finding]:
-    """Validate the document against the pinned ``mcp.schema.json``."""
+def _schema_errors(cfg: Mapping[str, Any], version: str = DEFAULT_SPEC_VERSION) -> List[Finding]:
+    """Validate the document against its version's pinned ``mcp.schema.json``."""
     try:
-        validator = _offline_validator(MCP_SCHEMA_FILENAME)
+        validator = _offline_validator(MCP_SCHEMA_FILENAME, None, version)
     except SchemaUnavailableError as exc:  # pragma: no cover - packaging defect
         return [_schema_unavailable_finding(exc, path=MCP_FILENAME)]
 
