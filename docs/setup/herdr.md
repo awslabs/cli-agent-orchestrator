@@ -497,6 +497,7 @@ PROFILE='<prepared agent profile>'
 WORKER_PROFILE='<prepared worker profile>'
 PROVIDER='<prepared provider>'
 API="http://127.0.0.1:${CAO_API_PORT:?set the dedicated CAO port first}"
+SMOKE_PORT="${CAO_PORT:?set the recorded port}"
 verify_launch &&
   curl -fsS -o /dev/null -w '%{http_code}\n' "$API/agents/profiles/$PROFILE" &&
   curl -fsS -o /dev/null -w '%{http_code}\n' "$API/agents/profiles/$WORKER_PROFILE"
@@ -523,6 +524,12 @@ Record `conductor.id` as `CONDUCTOR_ID` using
 Run `verify_launch` immediately before each open, then use `herdr --session "$HERDR_SESSION"`,
 the verified app tab, or `HC_SESSION="$APP_SESSION" hc attach '<terminal address from hc ls>'`.
 In each pane check the inherited identity against the recorded session, port and `EXPECTED_ID`.
+A pane inherits only CAO's exported variables, not your shell functions or other variables.
+So in each pane, first rerun the Step 5 `same_process` to `verify_launch` block and the `verify_smoke_identity` block below.
+Then set the recorded values of `RECORDED_HOME`, `CAO_PORT`, `BACKEND`, `BACKEND_SOCKET`,
+`BACKEND_PID`, `BACKEND_START`, `CAO_SERVER_PID`, `CAO_SERVER_START`, `SMOKE_PORT` and `SMOKE_SESSION`.
+In the conductor pane also set `EXPECTED_ID` to the recorded `CONDUCTOR_ID`, plus `WORKER_PROFILE` and `PROVIDER`.
+In the worker pane set `EXPECTED_ID` to the recorded `WORKER_ID`, plus `REPLY_MARKER` before the send.
 
 ```bash
 verify_smoke_identity() {
@@ -580,6 +587,18 @@ check_smoke_inbox() (
     python3 -c 'import json, sys; expected, worker, marker = sys.argv[1:]; rows = json.load(sys.stdin); hits = sum(r["status"] == "pending" and r["sender_id"] == worker and r["message"].partition("\n")[0] == marker for r in rows); print(f"inbox={len(rows)} pending_marker={hits}"); sys.exit(len(rows) != hits or hits != int(expected))' "$1" "$WORKER_ID" "$REPLY_MARKER"
 )
 check_smoke_inbox 0
+```
+
+In the dedicated shell, start a long conductor turn that sends no messages,
+then rerun the status check until it prints `processing`.
+
+```bash
+verify_launch && cao session send "$SMOKE_SESSION" 'Count slowly from 1 to 300, one number per line. Use no tools.' --async
+```
+
+```bash
+verify_launch && cao session status "$SMOKE_SESSION" --json |
+  python3 -c 'import json, sys; s = json.load(sys.stdin)["conductor"]["status"]; print(s); sys.exit(s != "processing")'
 ```
 
 Keep the conductor working. From the verified worker, repeat the identity
