@@ -114,4 +114,5 @@ model name in its status bar is redacted like the session ids above.
 panes already used inline in `test_hermes_provider_unit.py`
 (`HERMES_WAITING_CLARIFY_OUTPUT`, `HERMES_WAITING_APPROVAL_OUTPUT`) so the
 dialog-guard overlap test in `test/services/test_inbox_service.py` can drive
-them through `get_status` and `extract_current_composer` as files.
+them through `get_status` and `extract_current_composer` as files. They are
+excerpts copied from those inline unit-test panes, not dated captures.
