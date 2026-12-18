@@ -550,7 +550,7 @@ def test_leftover_working_rows_are_reprojected_before_serving(isolated, tmp_path
         opened = observe(api)
         refresh(api)
         assert show(api, "one")["state"] == "working"
-        pending = observe(api, key="two")
+        pending = observe(api, key="two", ref="worker-2")
     if off == "disabled":
         configure(settings, False)
     else:
@@ -767,7 +767,8 @@ def test_request_kind_names_fit_the_history_bound():
 
     kinds = set(models.SLICE2_KINDS)
     for cls in subclasses(models.Body):
-        if "kind" in cls.model_fields:
+        # Check leaves also carry a `kind`, but they are versioned leaf names, not requests.
+        if "kind" in cls.model_fields and not cls.__name__.endswith("Check"):
             kinds |= set(get_args(cls.model_fields["kind"].annotation))
     assert {"observe_attempt", "close_attempt", "start", "bind_conductor"} <= kinds
     assert all(len(kind) <= 16 for kind in kinds)
