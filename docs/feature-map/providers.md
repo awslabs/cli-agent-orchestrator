@@ -194,6 +194,13 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
 - **A Codex release with a new folder-trust dialog stalls startup.** CAO knows three
   versions of the dialog, the newest from Codex 0.156 (`providers/codex.py:251-263`).
   If a new release shows different text, the start waits out `provider_init_timeout`.
+- **A `codexConfig` override on the CAO server entry drops its local-token bearer.**
+  Codex passes an MCP server only the variables named in its `env_vars`. CAO names
+  `CAO_AUTH_LOCAL_TOKEN` for the CAO server, in every launch shape
+  `launches_bundled_cao_server` accepts, unless a `codexConfig` key replaces that
+  entry. Then the server's API calls get 401 in local-token mode until the profile lists
+  the name itself (`providers/codex.py:2197-2205`;
+  [codex-cli.md](../codex-cli.md#mcp-server-integration)).
 
 ## kiro_cli
 

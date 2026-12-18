@@ -279,7 +279,7 @@ def is_bundled_cao_server(config: dict) -> bool:
 
 # Options of the launchers below that take a value in the next argument, so
 # that argument is not the program they run (`uvx --from <pkg> cao-mcp-server`,
-# `pipx run --spec <pkg> cao-mcp-server`, `python -X <opt> -m <module>`).
+# `pipx run --spec <pkg> cao-mcp-server`).
 _LAUNCHER_VALUE_OPTIONS = frozenset(
     {
         "--from",
@@ -304,10 +304,13 @@ _LAUNCHER_VALUE_OPTIONS = frozenset(
         "--env-file",
         "--cache-dir",
         "--config-file",
-        "-W",
-        "-X",
     }
 )
+
+# Python's own options that take a value in the next argument
+# (`python -X utf8 -m <module>`). Kept apart from the launcher table: `-i`,
+# `-p`, `-f` and `-w` take a value there but not for Python.
+_PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
 
 
 def _program_name(value: str) -> str:
@@ -349,7 +352,9 @@ def launches_bundled_cao_server(cfg: dict) -> bool:
     name = _program_name(command)
     if name == CAO_MCP_SERVER_COMMAND:
         return True
-    if name.startswith("python"):
+    if name.startswith(("python", "pypy")) or (sys.executable and command == sys.executable):
+        # Any Python interpreter, including the one resolve_cao_mcp_command
+        # falls back to (``sys.executable -m <module>``), whatever its name.
         # The first argument that is not an option must be -m <server module>.
         skip = False
         for i, arg in enumerate(args):
@@ -358,7 +363,7 @@ def launches_bundled_cao_server(cfg: dict) -> bool:
             elif arg == "-m":
                 return i + 1 < len(args) and args[i + 1] == CAO_MCP_SERVER_MODULE
             elif isinstance(arg, str) and arg.startswith("-") and arg not in ("-", "-c"):
-                skip = arg in _LAUNCHER_VALUE_OPTIONS
+                skip = arg in _PYTHON_VALUE_OPTIONS
             else:
                 return False
         return False

@@ -668,6 +668,10 @@ class TestLaunchesBundledCaoServer:
                 "command": "/usr/bin/python3.12",
                 "args": ["-u", "-X", "utf8", "-m", "cli_agent_orchestrator.mcp_server.server"],
             },
+            {
+                "command": "/usr/bin/pypy3",
+                "args": ["-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
         ],
     )
     def test_the_bundled_server(self, entry):
@@ -692,6 +696,16 @@ class TestLaunchesBundledCaoServer:
                 "command": "python3",
                 "args": ["-c", "x", "-m", "cli_agent_orchestrator.mcp_server.server"],
             },
+            # -i and -p take no value for Python (they do for uv/pipx), so
+            # wrapper.py is the program here.
+            {
+                "command": "python3",
+                "args": ["-i", "wrapper.py", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+            {
+                "command": "python3",
+                "args": ["-p", "wrapper.py", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
         ],
     )
     def test_another_program_naming_the_server(self, entry):
@@ -711,3 +725,13 @@ class TestLaunchesBundledCaoServer:
     )
     def test_malformed_or_url_entries(self, entry):
         assert not launches_bundled_cao_server(entry)
+
+    def test_the_resolver_fallback_counts_whatever_the_interpreter_is_called(self, monkeypatch):
+        """resolve_cao_mcp_command falls back to ``sys.executable -m <module>``.
+        Claude Code and Copilot check the resolved entry, so that form must count
+        even when the interpreter is not named python."""
+        monkeypatch.setattr(f"{MOD}.sys.executable", "/opt/rt/bin/my-interpreter")
+        monkeypatch.setattr(f"{MOD}.shutil.which", lambda *_a, **_k: None)
+        command, args = resolve_cao_mcp_command("cao-mcp-server", [])
+        assert command == "/opt/rt/bin/my-interpreter"
+        assert launches_bundled_cao_server({"command": command, "args": args})
