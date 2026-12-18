@@ -320,14 +320,16 @@ class HermesProvider(BaseProvider):
         if re.search(PROCESSING_PATTERN, bottom_output, re.IGNORECASE | re.MULTILINE):
             return TerminalStatus.PROCESSING
 
-        # A held draft in the default layout is an idle composer waiting for
-        # Enter, not work in progress: the draft row does not end in the
-        # prompt glyph and the status bar carries no idle timer, so without
-        # this the pane falls through to PROCESSING and swallowed-Enter
-        # recovery reads the delivery as picked up and never runs (#1494).
-        # Waiting, error and processing markers above still win, so a draft
-        # held during a turn or a dialog never reads idle here.
-        if self._has_held_default_composer_draft(clean_output):
+        # The default-layout composer at the foot of the pane -- empty or
+        # holding a draft -- is idle, not work in progress. The draft row
+        # does not end in the prompt glyph, and an empty composer can sit
+        # above the last-30-lines tail when blank viewport padding separates
+        # it from the status bar, so both shapes used to fall through to
+        # PROCESSING; swallowed-Enter recovery then read the delivery as
+        # picked up and never ran (#1494). Waiting, error and processing
+        # markers above still win, so a composer shown during a turn or a
+        # dialog never reads idle here.
+        if self._has_default_composer_at_foot(clean_output):
             if has_user and has_response:
                 return TerminalStatus.COMPLETED
             return TerminalStatus.IDLE
@@ -338,19 +340,22 @@ class HermesProvider(BaseProvider):
         """Return Hermes idle prompt pattern for log file monitoring."""
         return IDLE_PROMPT_PATTERN_LOG
 
-    def _has_held_default_composer_draft(self, clean_output: str) -> bool:
-        """True when the default-layout composer holds an unsubmitted draft.
+    def _has_default_composer_at_foot(self, clean_output: str) -> bool:
+        """True when the default-layout composer sits above the status bar.
 
-        Default layout only: the status bar is the last row. The themed
-        rails shape is inferred from a synthetic pane, so it does not move
-        status detection until a real capture backs it.
+        Empty and draft-holding composers both count: the reader returns
+        "" for an empty composer and the draft text otherwise, and None
+        for any unrecognised shape. Default layout only: the status bar
+        is the last row. The themed rails shape is inferred from a
+        synthetic pane, so it does not move status detection until a real
+        capture backs it.
         """
         rows = [row.rstrip() for row in clean_output.splitlines()]
         while rows and not rows[-1].strip():
             rows.pop()
         if not rows or not re.match(COMPOSER_STATUS_PATTERN, rows[-1]):
             return False
-        return bool(self.extract_current_composer(clean_output))
+        return self.extract_current_composer(clean_output) is not None
 
     def _has_stable_idle_timer(self, tail_output: str) -> bool:
         """Detect settled Hermes output using the status bar idle timer."""
