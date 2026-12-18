@@ -383,7 +383,8 @@ done. CAO facts behind this section (CAO source, `src/cli_agent_orchestrator`, r
   still running" (`services/delegation_callback_service.py:241-315`, `:60-73`).
 * `completed` and `idle` are latched: the status stays at the previous turn's value until the new turn
   shows, so a repeated reading is not proof that a turn ended (`services/delegation_callback_service.py:246-251`).
-  `status_generation` moves only when a status is earned (`services/status_monitor.py:283-291`).
+  `status_generation` moves only when a status is earned (`StatusMonitor._status_generation` in
+  `services/status_monitor.py`).
 * `get_session_info(session)` returns the session's terminals, the conductor first (index 0), each with its
   `status` (`services/session_service.py:533-548`, `ops_mcp_server/server.py:873-898`).
 
