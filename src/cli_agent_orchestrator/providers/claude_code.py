@@ -219,17 +219,23 @@ IDLE_PROMPT_PATTERN = r"[>❯][\s\xa0]"  # Handle both old ">" and new "❯" pro
 # This stays ONE regular expression because ``services/agui/handoff_approval.py`` searches the
 # same string to give an interrupt its reason. The scoped flags ``(?im:...)`` keep it independent
 # of the flags a caller passes.
+#
+# The first three arms are the pattern as it was before the reworded footers: the footers
+# ``main`` already read as waiting. They are kept as ``LEGACY_WAITING_PATTERN`` so the AG-UI
+# bridge can tell a dialog ``main`` answered (its approve stays the bare Enter it was) from one
+# only this rule sees (its approve needs a checked row, see ``cursor_option_text``).
+LEGACY_WAITING_PATTERN = (
+    r"↑/↓ to navigate" r"|Enter to confirm[ \t]*·" r"|Esc to cancel[ \t]*·[ \t]*Tab to amend"
+)
 WAITING_USER_ANSWER_PATTERN = (
-    r"↑/↓ to navigate"
-    r"|Enter to confirm[ \t]*·"
-    r"|Esc to cancel[ \t]*·[ \t]*Tab to amend"
-    r"|(?im:^[ \t]*+enter to confirm[ \t]*·)"
-    r"|(?im:^[ \t]*+"
-    r"(?=(?:[ \t]*+(?!tab to amend[ \t]*+(?:·|$))"
-    r"[^\n·]*+·)*+[ \t]*+tab to amend[ \t]*+(?:·|$))"
-    r"(?=(?:[ \t]*+(?!esc to cancel[ \t]*+(?:·|$))"
-    r"[^\n·]*+·)*+[ \t]*+esc to cancel[ \t]*+(?:·|$))"
-    r"[^\n]{0,200}$)"
+    LEGACY_WAITING_PATTERN
+    + r"|(?im:^[ \t]*+enter to confirm[ \t]*·)"
+    + r"|(?im:^[ \t]*+"
+    + r"(?=(?:[ \t]*+(?!tab to amend[ \t]*+(?:·|$))"
+    + r"[^\n·]*+·)*+[ \t]*+tab to amend[ \t]*+(?:·|$))"
+    + r"(?=(?:[ \t]*+(?!esc to cancel[ \t]*+(?:·|$))"
+    + r"[^\n·]*+·)*+[ \t]*+esc to cancel[ \t]*+(?:·|$))"
+    + r"[^\n]{0,200}$)"
 )
 # Numbered choices with a cursor on one of them: the SHAPE of a choice dialog. The shape alone
 # never decides a status (a numbered list typed into the composer looks the same without its
@@ -627,6 +633,15 @@ REDUCED_MOTION_SPINNER_PATTERN = re.compile(
 # matches and no approving key may be sent.
 PLAN_APPROVE_KEEP_MODE_OPTION = re.compile(r"yes,[ \t]+manually[ \t]+approve[ \t]+edits", re.I)
 _PLAN_QUESTION_ROW = re.compile(r"^[ \t]*Would you like to proceed\?[ \t]*$")
+# The two option rows only the plan dialog has (2.1.351). A numbered row with exactly one of
+# these texts marks a plan dialog whatever its question says, so a reworded question
+# ("Ready to code?") or a missing one does not turn a plan dialog into a permission dialog. The
+# footer's ``~/.claude/plans/`` segment is NOT used: it is one capture, the path can be wrapped
+# or cut by a narrow pane, and it is not needed, because a dialog that is not recognised as the
+# plan dialog only ever gets an approve for a row whose text is exactly ``Yes``.
+_PLAN_OPTION_ROW = re.compile(
+    r"yes,[ \t]+(?:and[ \t]+use[ \t]+auto[ \t]+mode|manually[ \t]+approve[ \t]+edits)", re.I
+)
 # Rows are right-stripped before they are matched, so the row text runs to the end of the row.
 _NUMBERED_CHOICE = re.compile(
     r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]*)?(?P<number>\d+)\.[ \t]+(?P<text>\S.*)$"
@@ -697,15 +712,30 @@ def footer_waiting_on_screen(rows: List[str]) -> bool:
 def find_plan_dialog(text: str) -> Optional[PlanDialog]:
     """Read the last plan-approval dialog in ``text`` (screen rows), or None if there is none.
 
-    A plan dialog is a row that is exactly ``Would you like to proceed?`` followed by at least
-    one numbered row, with no idle prompt box below the question. The question has to be a row
-    of its own, so the same words inside a tool's output or a sentence do not match.
+    A plan dialog is numbered option rows, at least one of which is a plan option
+    (``Yes, and use auto mode`` or ``Yes, manually approve edits``), with no idle prompt box
+    below them; or a row that is exactly ``Would you like to proceed?`` followed by at least one
+    numbered row, with no idle prompt box below the question. The question has to be a row of
+    its own, so the same words inside a tool's output or a sentence do not match, and it is
+    not needed when a plan option row is there: the question can be reworded or missing.
     """
     rows = [r.rstrip() for r in text.split("\n") if r.strip()]
     questions = [i for i, r in enumerate(rows) if _PLAN_QUESTION_ROW.match(r)]
-    if not questions:
+    marked = [
+        i
+        for i, r in enumerate(rows)
+        if (m := _NUMBERED_CHOICE.match(r)) and _PLAN_OPTION_ROW.fullmatch(m.group("text"))
+    ]
+    if marked:
+        # The first row of the run of numbered rows that holds the last plan option row.
+        first = marked[-1]
+        while first > 0 and _NUMBERED_CHOICE.match(rows[first - 1]):
+            first -= 1
+        below = [""] + rows[first:]
+    elif questions:
+        below = rows[questions[-1] :]
+    else:
         return None
-    below = rows[questions[-1] :]
     if ClaudeCodeProvider._has_idle_prompt_box(below):
         return None
     choices = [m for m in (_NUMBERED_CHOICE.match(r) for r in below[1:]) if m]
@@ -713,12 +743,46 @@ def find_plan_dialog(text: str) -> Optional[PlanDialog]:
         return None
     if [int(m.group("number")) for m in choices] != list(range(1, len(choices) + 1)):
         return PlanDialog(options=(), cursor=None, live=False)
-    marked = [i for i, m in enumerate(choices) if m.group("cursor")]
+    marked_rows = [i for i, m in enumerate(choices) if m.group("cursor")]
     return PlanDialog(
         options=tuple(m.group("text") for m in choices),
-        cursor=marked[0] if len(marked) == 1 else None,
+        cursor=marked_rows[0] if len(marked_rows) == 1 else None,
         live=ClaudeCodeProvider._choice_dialog_shape(below) is not None,
     )
+
+
+def footer_matches_legacy_pattern(text: str) -> bool:
+    """Whether ``text`` ends in a footer that ``main`` already read as waiting.
+
+    True when the LAST row that ``WAITING_USER_ANSWER_PATTERN`` matches (the footer the status
+    rule reads, see ``_footer_waiting``) also matches ``LEGACY_WAITING_PATTERN``, the pattern
+    before the reworded footers. False for a reworded footer, for a footer a narrow pane wrapped
+    or cut (no row below the options matches), and when nothing matches. It decides only whether
+    an approve keeps the bare Enter ``main`` sent (True) or needs a checked row (False). Rows
+    above the dialog's last option row, such as an old footer left in the scrollback, do not
+    count.
+    """
+    rows = [r for r in text.split("\n") if r.strip()][-25:]
+    cursor_rows = [i for i, r in enumerate(rows) if _CHOICE_CURSOR_ROW.match(r)]
+    below = rows[cursor_rows[-1] + 1 :] if cursor_rows else rows
+    matched = [r for r in below if re.search(WAITING_USER_ANSWER_PATTERN, r)]
+    return bool(matched) and re.search(LEGACY_WAITING_PATTERN, matched[-1]) is not None
+
+
+def cursor_option_text(text: str) -> Optional[str]:
+    """The option text on the row that carries the cursor in the live choice dialog in ``text``.
+
+    The dialog is the one at the bottom of the screen (its last 25 rows). The answer is None
+    unless it has the choice-dialog shape (a cursor on one of at least two numbered rows, a
+    hint line below, no idle prompt box) and exactly one numbered row carries the cursor. The
+    text is the row's text with the number and the cursor removed, whole: ``Yes`` and
+    ``Yes, and don't ask again`` are different answers.
+    """
+    rows = [r.rstrip() for r in text.split("\n") if r.strip()][-25:]
+    if ClaudeCodeProvider._choice_dialog_shape(rows) is None:
+        return None
+    cursors = [m for m in (_NUMBERED_CHOICE.match(r) for r in rows) if m and m.group("cursor")]
+    return cursors[0].group("text") if len(cursors) == 1 else None
 
 
 class ClaudeCodeProvider(BaseProvider):

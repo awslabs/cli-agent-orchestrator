@@ -761,22 +761,43 @@ that decision's outcome, which names the delivered decision; nothing is typed fo
 the edit.
 
 Claude Code dialogs that Enter would answer wrongly have their own reasons, because Enter
-selects the row under the cursor. For the plan dialog and the workspace trust prompt the rule
-is: CAO sends an Enter only after it has just seen the cursor on the row it means to select.
-When it cannot see that, it sends nothing and the card stays open for the operator. The
-bypass and model-upgrade prompts never get an Enter from an answer. **The ordinary permission
-dialogs (Write, Edit and Bash, `claude-code:permission_request`) are not covered by this rule:**
-approve there is still a bare Enter on the row under the cursor, which on every recorded
-capture is the single-use "Yes". "Seen" means two reads of the screen in a row, one interval
-(0.2 seconds) apart, because the screen CAO reads is fed through the terminal's output pipe
-and can lag the pane, including CAO's own last key. What is left is a key pressed after CAO's
-second read, or a redraw slower than the bounded wait, which fails closed (no Enter).
+selects the row under the cursor. **The rule: for a Claude Code dialog that CAO reads as
+waiting, approve is offered and delivered only for a row CAO has identified. Everything else
+is deny only.** The rows that can be approved are:
 
-- `claude-code:plan_approval` (the "Would you like to proceed?" plan dialog, whose first row
-  is "Yes, and use auto mode"). It is checked before the generic waiting footer, so a footer
-  such as `Enter to confirm · esc to cancel` under it does not turn it into a permission
-  request. Approve is offered only while the dialog on screen has a row with the text "Yes,
-  manually approve edits", that row is not the last one, and the construct has a screen reader
+- the plan dialog's "Yes, manually approve edits", reached by moving the cursor to it;
+- the workspace trust prompt's "Yes, I trust this folder";
+- in any other permission dialog (Write, Edit, Bash), a numbered row whose text is exactly
+  "Yes", the single-use approve. "Yes, and don't ask again", "Yes, allow all edits during this
+  session" and "Yes, and use auto mode" are never approved this way, and neither is a row
+  whose text only starts with "Yes".
+
+CAO sends an Enter only after it has just seen the cursor on that row, in two reads of the
+screen in a row, one interval (0.2 seconds) apart, under the terminal's delivery lock. When it
+cannot see that, it sends nothing, the card stays open and the answer is refused (422 on REST,
+`RUN_ERROR` on the run plane). Without a screen to read (`CAO_PYTE_STATUS=false`, or no screen
+drawn yet) none of these three approves is offered, because none could be sent. The two reads
+are there because the screen CAO reads is fed through the terminal's output pipe and can lag
+the pane, including CAO's own last key. What is left is a key pressed after CAO's second read,
+or a redraw slower than the bounded wait, which fails closed (no Enter). The bypass and
+model-upgrade prompts never get an Enter from an answer.
+
+**Known limit: a dialog whose footer `main` already read as waiting keeps its bare Enter.**
+That is a footer with `↑/↓ to navigate` (AskUserQuestion), `Enter to confirm ·`, or the
+2.1.310 `Esc to cancel · Tab to amend`, all in that exact case. Approve there is an Enter on the row
+under the cursor, which on every recorded capture of a permission dialog is the single-use
+"Yes", and on AskUserQuestion is its first answer. `claude-code:unknown_prompt` is left as it
+was for the same reason: no screen that the status rule newly reads as waiting reaches it.
+
+- `claude-code:plan_approval` (the plan dialog, whose first row is "Yes, and use auto mode").
+  It is found by its question row "Would you like to proceed?" or by its option rows: a
+  numbered row "Yes, and use auto mode" or "Yes, manually approve edits" marks a plan dialog
+  whatever its question says, so a reworded or missing question does not turn it into a
+  permission request. (The `~/.claude/plans/` segment of its footer is not used: it is one
+  capture and a narrow pane can wrap it away.) It is checked before the generic waiting
+  footer, so a footer such as `Enter to confirm · esc to cancel` under it does not turn it
+  into a permission request. Approve is offered only while the dialog on screen has a row with the text "Yes,
+  manually approve edits", that row is not the last one, and a screen can be read now
   (`get_screen_fn`, which the server sets). When the operator answers, CAO takes the
   terminal's delivery lock, reads the screen, sends Down or Up once per row, waits 0.2 seconds
   so its own key can be drawn, and then sends Enter only if the cursor is on that row in two
@@ -790,6 +811,13 @@ second read, or a redraw slower than the bounded wait, which fails closed (no En
   its own Enter, and a deny is Escape. If the row is not there at all, or the dialog has gone
   by the time of the answer, the refusal comes before any key is sent. Without the row the
   card offers deny only. Deny is Escape.
+- `claude-code:permission_request` (Write, Edit and Bash dialogs, and any footer the status
+  rule reads as waiting). Approve is offered only while a screen can be read and the cursor is
+  on a numbered row that is exactly "Yes"; when the operator answers, CAO takes the delivery
+  lock and sends one Enter only if the cursor is on such a row in two reads 0.2 seconds apart
+  (at most 0.2 seconds added). Otherwise the card offers deny only, or the answer is refused
+  with no key sent. A dialog whose footer `main` already read keeps a bare Enter (the known
+  limit above). `edit` is never offered.
 - `claude-code:bypass_prompt` offers deny only. CAO answers this startup dialog itself, and
   Enter on it selects "No, exit". Deny sends Escape, the dialog's own "esc to cancel", which
   declines bypass mode; it was not checked on a live run whether Claude Code then exits.
@@ -801,7 +829,7 @@ second read, or a redraw slower than the bounded wait, which fails closed (no En
   operator dashboard example, shows them for this card and gets that refusal when one is
   pressed.
 - `claude-code:trust_prompt` offers approve only while the cursor is seen on "Yes, I trust this
-  folder" and the construct has a screen reader. With the cursor on "No, exit" (the default
+  folder" and a screen can be read now. With the cursor on "No, exit" (the default
   since 2.1.250), on two rows, with no cursor row in the text, or without a screen reader, it
   offers deny only. The cursor is read again when the operator answers, under the terminal's
   delivery lock, and Enter is sent only if it is on the trust row in two reads 0.2 seconds

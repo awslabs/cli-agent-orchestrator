@@ -44,7 +44,13 @@ from cli_agent_orchestrator.providers.claude_code import (
 from cli_agent_orchestrator.providers.claude_code import (
     WAITING_USER_ANSWER_PATTERN as CLAUDE_WAITING_PATTERN,
 )
+from cli_agent_orchestrator.providers.claude_code import (
+    cursor_option_text as claude_cursor_option_text,
+)
 from cli_agent_orchestrator.providers.claude_code import find_plan_dialog as find_claude_plan_dialog
+from cli_agent_orchestrator.providers.claude_code import (
+    footer_matches_legacy_pattern as claude_footer_matches_legacy_pattern,
+)
 from cli_agent_orchestrator.providers.claude_code import (
     footer_waiting_on_screen as claude_footer_waiting_on_screen,
 )
@@ -271,6 +277,9 @@ class Interrupt:
     expires_at: Optional[str] = None
     resolved: bool = False
     outcome: Optional[str] = None
+    # Approve is an Enter that is sent only after the screen shows the cursor on a numbered row
+    # whose text is exactly "Yes" (see ``_deliver_yes_enter``). Never on the wire.
+    approve_needs_yes: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -361,6 +370,7 @@ _CLAUDE_PLAN_REASON = "claude-code:plan_approval"
 
 
 _CLAUDE_TRUST_REASON = "claude-code:trust_prompt"
+_CLAUDE_PERMISSION_REASON = "claude-code:permission_request"
 
 
 class _EnterRefused(ValueError):
@@ -387,6 +397,32 @@ _PLAN_CURSOR_POLLS = 6
 _TRUST_CURSOR_POLLS = 2
 _CURSOR_CONFIRMATIONS = 2
 _CURSOR_POLL_SECONDS = 0.2
+
+
+def _claude_approve_needs_yes_row(provider: str, reason: str, shown: str) -> bool:
+    """Whether a Claude Code card's approve has to be an Enter on a row seen to say ``Yes``.
+
+    Approve is a bare Enter unless this is true, and Enter selects the row under the cursor, so
+    it is only safe on a row CAO has identified. The plan dialog (a walk to one row) and the
+    workspace trust prompt (the trust row) have their own checks. A ``permission_request``
+    needs the cursor on a row that is exactly ``Yes``, with ONE exception: one whose footer
+    ``main`` already read as waiting (see ``footer_matches_legacy_pattern``) keeps the bare
+    Enter it always had. That is the known limit of this check, not a verified row.
+
+    ``unknown_prompt`` is left as ``main`` has it. No screen this change newly reads as
+    waiting reaches that reason: every one of them is a plan dialog, a footer the waiting
+    pattern matches, or a wrapped or cut footer, and ``classify_reason`` names each of those
+    before it falls through to ``unknown_prompt``; the sweep test
+    ``test_no_screen_the_status_rule_reads_as_waiting_is_an_unknown_prompt`` pins it.
+    """
+    if provider != "claude_code" or reason != _CLAUDE_PERMISSION_REASON:
+        return False
+    return not claude_footer_matches_legacy_pattern(plain_screen_text(shown))
+
+
+def _cursor_on_yes(screen: Optional[str]) -> bool:
+    """Whether the cursor is seen on a numbered row that is exactly ``Yes`` on this screen."""
+    return claude_cursor_option_text(plain_screen_text(screen or "")) == "Yes"
 
 
 def _plan_cursor_on_keep_mode(screen: Optional[str]) -> bool:
@@ -451,6 +487,7 @@ def _translate_decision(
     edited_text: Optional[str] = None,
     *,
     reason: str = "",
+    needs_yes: bool = False,
 ) -> Dict[str, Any]:
     """Translate a user decision into provider-specific terminal input.
 
@@ -459,14 +496,18 @@ def _translate_decision(
     - {"type": "key", "value": str} for one special key
     - {"type": "keys", "value": list[str]} for an ordered key sequence
     - {"type": "plan_walk"} for approving a Claude Code plan, and {"type": "trust_enter"} for
-      approving the workspace trust prompt: the screen is read at the moment of delivery, under
-      the per-terminal lock, and Enter is sent only if the cursor is on the row to select (see
-      ``_deliver_plan_walk`` and ``_deliver_trust_enter``)
+      approving the workspace trust prompt, and {"type": "yes_enter"} for approving any other
+      Claude Code permission dialog that is not one ``main`` already answered: the screen is read at the
+      moment of delivery, under the per-terminal lock, and Enter is sent only if the cursor is
+      on the row to select (see ``_deliver_plan_walk``, ``_deliver_trust_enter`` and
+      ``_deliver_yes_enter``)
     Existing providers retain their single-action behavior.
 
     ``reason`` matters only for the Claude Code plan dialog, where approve is a walk to one
     option, and the workspace trust prompt, where approve is an Enter checked against the
-    screen. Neither is a bare Enter.
+    screen. ``needs_yes`` is the same for a Claude Code ``permission_request`` that is not one
+    ``main`` already answered: an Enter checked against a row that is exactly ``Yes``. None of them is
+    a bare Enter.
     """
     if decision == ApprovalDecision.EDIT:
         # Edit always sends the edited text, sanitized against terminal escape
@@ -485,6 +526,8 @@ def _translate_decision(
                 return {"type": "plan_walk"}
             if reason == _CLAUDE_TRUST_REASON:
                 return {"type": "trust_enter"}
+            if needs_yes:
+                return {"type": "yes_enter"}
             return {"type": "key", "value": "Enter"}
         else:  # deny
             return {"type": "key", "value": "Escape"}
@@ -686,20 +729,34 @@ class AgentHandoffWithApproval(AguiConstruct):
         message = ""
 
         options = _options_for_reason(reason)
-        if reason == _CLAUDE_PLAN_REASON and not self._can_approve_plan(raw_prompt):
+        needs_yes = _claude_approve_needs_yes_row(provider, reason, raw_prompt)
+        # Every approve below needs a screen to check the cursor on, now and again when the
+        # operator answers. With no screen (``CAO_PYTE_STATUS=false``, a terminal the status
+        # monitor has not drawn yet, a reader that fails) it could never be sent, so it is not
+        # offered; the answer would only be refused.
+        has_screen = (
+            reason in (_CLAUDE_PLAN_REASON, _CLAUDE_TRUST_REASON) or needs_yes
+        ) and self._live_screen(terminal_id) is not None
+        if reason == _CLAUDE_PLAN_REASON and not (
+            has_screen and self._can_approve_plan(raw_prompt)
+        ):
             # No option on this dialog approves it without changing the permission mode (or
             # nothing can read the cursor), so approve is not offered. Same as ``edit`` on
             # a permission dialog: the answer is refused (422 / RUN_ERROR) before a key is sent.
             options = [o for o in options if o != ApprovalDecision.APPROVE.value]
-        if reason == _CLAUDE_TRUST_REASON and (
-            self._get_screen_fn is None
-            or not claude_trust_cursor_on_trust_row(plain_screen_text(raw_prompt))
+        if reason == _CLAUDE_TRUST_REASON and not (
+            has_screen and claude_trust_cursor_on_trust_row(plain_screen_text(raw_prompt))
         ):
             # Approve is a bare Enter, which selects the row under the cursor. Since 2.1.250 the
             # cursor starts on "No, exit", which quits Claude Code. So approve is offered only
             # when the cursor is seen on "Yes, I trust this folder". A screen with no cursor row
             # (the raw fallback, a selection drawn in inverse video) does not show that. The
             # answer reads the screen again before its Enter, so a screen reader is needed.
+            options = [o for o in options if o != ApprovalDecision.APPROVE.value]
+        if needs_yes and not (has_screen and _cursor_on_yes(raw_prompt)):
+            # Same for any other dialog the status rule newly reads as waiting: Enter selects
+            # the row under the cursor, so approve is offered only when the cursor is on a row
+            # that is exactly "Yes" (not "Yes, and don't ask again" or "Yes, and use auto mode").
             options = [o for o in options if o != ApprovalDecision.APPROVE.value]
 
         interrupt = Interrupt(
@@ -712,6 +769,7 @@ class AgentHandoffWithApproval(AguiConstruct):
                 "source_event_id": None,
             },
             options=options,
+            approve_needs_yes=needs_yes,
         )
 
         self._interrupts[interrupt.id] = interrupt
@@ -753,8 +811,6 @@ class AgentHandoffWithApproval(AguiConstruct):
 
     def _can_approve_plan(self, shown: str) -> bool:
         """Whether approving the plan on this card can pick the option that keeps the mode."""
-        if self._get_screen_fn is None:
-            return False
         try:
             _claude_plan_approve_keys(shown)
         except ValueError:
@@ -836,7 +892,11 @@ class AgentHandoffWithApproval(AguiConstruct):
                     action = kept
                 else:
                     action = _translate_decision(
-                        provider, decision, edited_text, reason=interrupt.reason
+                        provider,
+                        decision,
+                        edited_text,
+                        reason=interrupt.reason,
+                        needs_yes=interrupt.approve_needs_yes,
                     )
                     if action["type"] == "keys":
                         self._delivery_actions[interrupt_id] = action
@@ -945,6 +1005,8 @@ class AgentHandoffWithApproval(AguiConstruct):
                             await self._deliver_plan_walk(terminal_id)
                         elif action["type"] == "trust_enter":
                             await self._deliver_trust_enter(terminal_id)
+                        elif action["type"] == "yes_enter":
+                            await self._deliver_yes_enter(terminal_id)
                         elif action["type"] == "keys":
                             keys = action["value"]
                             start_index = self._delivery_progress.get(interrupt_id, 0)
@@ -1123,6 +1185,25 @@ class AgentHandoffWithApproval(AguiConstruct):
             raise _EnterRefused(
                 "Cannot approve this trust prompt: the cursor is not on 'Yes, I trust this "
                 "folder', so Enter was not sent. Answer it in the terminal."
+            )
+        await self._send_key(terminal_id, "Enter")
+
+    async def _deliver_yes_enter(self, terminal_id: str) -> None:
+        """Approve a Claude Code dialog with one Enter, only if the cursor is on ``Yes`` now.
+
+        For a dialog the card could only approve by a row it identified: the single-use ``Yes``
+        of a Write, Edit or Bash permission dialog. Enter selects the row under the cursor, and
+        the card was raised some time ago, so the screen is read again here, under the
+        per-terminal lock, and no key is sent unless a numbered row that is exactly ``Yes``
+        carries the cursor in two reads one interval apart (the same check as the trust
+        prompt). On any miss nothing is sent and ``_EnterRefused`` carries the reason.
+        """
+        if not await self._cursor_reaches(
+            terminal_id, _cursor_on_yes, _TRUST_CURSOR_POLLS, wait_first=False
+        ):
+            raise _EnterRefused(
+                "Cannot approve this prompt: the cursor is not on a 'Yes' option, so Enter was "
+                "not sent. Answer it in the terminal."
             )
         await self._send_key(terminal_id, "Enter")
 
