@@ -217,8 +217,8 @@ IDLE_PROMPT_PATTERN = r"[>❯][\s\xa0]"  # Handle both old ">" and new "❯" pro
 # case-sensitive pattern).
 #
 # This stays ONE regular expression because ``services/agui/handoff_approval.py`` searches the
-# same string to give an interrupt its reason. The scoped flags ``(?i:...)`` and ``(?im:...)`` keep
-# it independent of the flags a caller passes.
+# same string to give an interrupt its reason. The scoped flags ``(?im:...)`` keep it independent
+# of the flags a caller passes.
 WAITING_USER_ANSWER_PATTERN = (
     r"↑/↓ to navigate"
     r"|Enter to confirm[ \t]*·"
@@ -231,12 +231,18 @@ WAITING_USER_ANSWER_PATTERN = (
     r"[^\n·]*+·)*+[ \t]*+esc to cancel[ \t]*+(?:·|$))"
     r"[^\n]{0,200}$)"
 )
-# Numbered choices with a cursor on one of them: the SHAPE of a choice dialog. Not used to decide
-# a status (a numbered list typed into the composer looks the same without its rails), only to
-# warn that a dialog has a footer nobody has taught this file (see _unrecognised_footer).
+# Numbered choices with a cursor on one of them: the SHAPE of a choice dialog. The shape alone
+# never decides a status (a numbered list typed into the composer looks the same without its
+# rails). It decides one in two limited ways on the screen path: together with a last row in
+# which "esc to cancel" or "tab to amend" is a whole segment, it reads a footer a narrow pane
+# wrapped or cut as waiting (see _wrapped_or_cut_footer); and it is the test for warning that a
+# dialog has a footer nobody has taught this file (see _warn_unrecognised_footer).
 _CHOICE_CURSOR_ROW = re.compile(r"^[ \t]*[❯>][ \t]*\d+\.[ \t]+\S")
 _CHOICE_ROW = re.compile(r"^[ \t]*(?:[❯>][ \t]*)?\d+\.[ \t]+\S")
 _RAIL_ROW = re.compile(r"^[ \t]*[─╌━]{8,}")
+# The two hints of a permission footer that stand alone as a whole "·"-separated segment. A
+# trailing "…" (a footer cut by a narrow pane) is ignored.
+_FOOTER_SEGMENTS = ("esc to cancel", "tab to amend")
 _WARNED_FOOTERS_MAX = 32
 _WARNED_FOOTER_CHARS = 120
 PLAN_APPROVAL_PATTERN = r"Would you like to proceed\?"
@@ -642,6 +648,24 @@ class PlanDialog:
     options: Tuple[str, ...]
     cursor: Optional[int]
     live: bool
+
+
+def _is_footer_segment(text: str) -> bool:
+    """Whether ``text`` is exactly one of the footer hints in ``_FOOTER_SEGMENTS``."""
+    return text.strip().rstrip("…").strip().lower() in _FOOTER_SEGMENTS
+
+
+def footer_waiting_on_screen(rows: List[str]) -> bool:
+    """Whether the rows of a screen end in a dialog footer the screen path reads as waiting.
+
+    This is the one detector behind both the screen status (``get_status_from_screen``) and the
+    AG-UI reason (``classify_reason``), so the two give one answer: a footer a pattern matches,
+    or a choice dialog whose footer a narrow pane wrapped or cut. The exclusions (trust, bypass,
+    model upgrade) and the precedence over other states stay with the caller.
+    """
+    return ClaudeCodeProvider._footer_waiting(rows) or ClaudeCodeProvider._wrapped_or_cut_footer(
+        rows
+    )
 
 
 def find_plan_dialog(text: str) -> Optional[PlanDialog]:
@@ -1958,32 +1982,38 @@ class ClaudeCodeProvider(BaseProvider):
         # AskUserQuestion footer can be pushed down by notes-hint, error banner,
         # or IDE status line — use a 6-line anchor.
         # Deliberately asymmetric window sizes (round-3 review, gutosantos82): the trust/bypass
-        # exclusion below reads the wider 15-line bottom_region while the WAITING match itself
-        # reads only the narrower last 6 rows (``dialog_rows[-6:]``). This is fail-closed, not a bug -- the
-        # exclusion window being a strict superset of the match window means a trust/bypass dialog
-        # can only ever be excluded MORE often, never less, so it can't accidentally let a real
-        # trust/bypass dialog through as WAITING_USER_ANSWER.
+        # exclusion below reads the last 15 rows while the WAITING match itself reads only the
+        # last 6 (``dialog_rows[-6:]``). Both windows are cut from the SAME list of non-blank
+        # rows (``dialog_rows``), so the exclusion window is a strict superset of the match
+        # window however many blank rows the buffer ends in. This is fail-closed, not a bug --
+        # a trust/bypass dialog can only ever be excluded MORE often, never less, so it can't
+        # accidentally let a real trust/bypass dialog through as WAITING_USER_ANSWER. (The 15
+        # lines of ``bottom_region`` keep blank rows; with 13 or more of them the trust row fell
+        # outside it while the footer was still in the match window.)
+        #
+        # The raw stream draws the rows of a dialog with cursor moves and no newline between
+        # them ("3. No" and the footer arrive as one run), and the footer pattern anchors to a
+        # line start. So the rows are read from text with those row moves turned into newlines,
+        # the same helper the approval bridge reads the stream with.
+        dialog_rows = [r for r in plain_screen_text(raw_output).split("\n") if r.strip()]
+        dialog_window = "\n".join(dialog_rows[-_DIALOG_BOTTOM_LINES:])
 
         if (
-            not re.search(TRUST_PROMPT_PATTERN, bottom_region)
-            and not re.search(BYPASS_PROMPT_PATTERN, bottom_region)
+            not re.search(TRUST_PROMPT_PATTERN, dialog_window)
+            and not re.search(BYPASS_PROMPT_PATTERN, dialog_window)
             # Same reason as trust/bypass: _handle_startup_prompts declines this
             # one itself, so surfacing it as WAITING_USER_ANSWER would ask an
             # operator to answer a dialog that is about to answer itself. Its
             # footer is "Enter to confirm · Esc to cancel", which the WAITING
             # match below would otherwise hit.
-            and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, bottom_region)
+            and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, dialog_window)
         ):
             # AskUserQuestion: "↑/↓ to navigate" in bottom chrome (last 6 lines).
             # Known residual: agent prose containing this exact string in the
             # 6-line footer window of an idle prompt will false-positive as
             # WAITING. Full fix needs structural composer detection (out of scope).
-            # The footer pattern anchors to a line start, and the raw stream draws the rows of a
-            # dialog with cursor moves and no newline between them ("3. No" and the footer
-            # arrive as one run). So it is searched in text with those row moves turned into
-            # newlines, the same helper the approval bridge reads the stream with. There is no
-            # unrecognised-footer warning on this path: a raw row can be many rows merged.
-            dialog_rows = [r for r in plain_screen_text(raw_output).split("\n") if r.strip()]
+            # There is no unrecognised-footer warning on this path: a raw row can be many
+            # rows merged.
             if self._footer_waiting(dialog_rows[-6:]):
                 return TerminalStatus.WAITING_USER_ANSWER
             # Plan-approval: "Would you like to proceed?" with no nav footer.
@@ -2254,7 +2284,8 @@ class ClaudeCodeProvider(BaseProvider):
 
         A choice dialog has a cursor on one of at least two numbered rows, is not the prompt box,
         has NO idle prompt box anywhere on screen (a dialog replaces it), and ends in a hint line
-        made of ``·``-separated hints. The shape alone is not a status rule: with the box on
+        made of ``·``-separated hints (the last two rows joined when a narrow pane wrapped the
+        footer so that its last row has no ``·``). The shape alone is not a status rule: with the box on
         screen, a numbered brief echoed as ``❯ 1. ...`` has the same rows.
         """
         rows = [r.rstrip() for r in rows if r.strip()]
@@ -2265,9 +2296,17 @@ class ClaudeCodeProvider(BaseProvider):
         if len([r for r in rows[cursor:] if _CHOICE_ROW.match(r)]) < 2:
             return None
         last = rows[-1].strip()
-        if "·" not in last or _RAIL_ROW.match(last) or _CHOICE_ROW.match(last):
+        if _RAIL_ROW.match(last) or _CHOICE_ROW.match(last):
             return None
-        return last
+        if "·" in last:
+            return last
+        # A hint line has a "·". A footer a narrow pane wrapped after its last "·" (or inside
+        # its last hint) ends in a row without one: ``esc to cancel`` alone, or ``to cancel``.
+        # The footer is then the row above, which has a "·", and this one joined.
+        above = rows[-2].strip() if len(rows) >= 2 else ""
+        if "·" in above and not _RAIL_ROW.match(above) and not _CHOICE_ROW.match(above):
+            return f"{above} {last}"
+        return None
 
     @classmethod
     def _wrapped_or_cut_footer(cls, rows: List[str]) -> bool:
@@ -2281,8 +2320,7 @@ class ClaudeCodeProvider(BaseProvider):
         last = cls._choice_dialog_shape(rows)
         if last is None:
             return False
-        segments = [seg.strip().rstrip("…").strip().lower() for seg in last.split("·")]
-        return any(seg in ("esc to cancel", "tab to amend") for seg in segments)
+        return any(_is_footer_segment(seg) for seg in last.split("·"))
 
     def _warn_unrecognised_footer(self, rows: List[str], whole: str) -> None:
         """Log once per footer when a choice dialog ends in a footer no pattern recognises.
@@ -2411,7 +2449,7 @@ class ClaudeCodeProvider(BaseProvider):
             return TerminalStatus.PROCESSING
 
         if (
-            (self._footer_waiting(bottom) or self._wrapped_or_cut_footer(bottom))
+            footer_waiting_on_screen(bottom)
             and not re.search(TRUST_PROMPT_PATTERN, joined)
             and not re.search(BYPASS_PROMPT_PATTERN, joined)
             and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, joined)

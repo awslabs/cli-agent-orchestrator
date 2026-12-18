@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
+import textwrap
 from pathlib import Path
 from unittest.mock import patch
 
@@ -550,3 +551,190 @@ def test_plan_approval_is_waiting_on_both_paths(mock_backend):
     provider = _provider(mock_backend)
     assert provider.get_status("\n".join(frame)) == TerminalStatus.WAITING_USER_ANSWER
     assert provider.get_status_from_screen(frame) == TerminalStatus.WAITING_USER_ANSWER
+
+
+# ---------------------------------------------------------------------------
+# Project review of PR 1783 (f80c1483): F7, F9, F10, F11
+# ---------------------------------------------------------------------------
+
+_FOOTER = "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
+
+
+def _word_wrapped(width: int, footer: str = _FOOTER) -> list:
+    """The recorded Write dialog with its footer word-wrapped at ``width`` columns, a one-column
+    indent kept on every row. Hand-made: the rows above the footer are the recorded ones."""
+    frame = _frame("write_permission_prompt")
+    rows = frame[: frame.index(f" {_FOOTER}")]
+    wrapped = textwrap.wrap(footer, width - 1, initial_indent=" ", subsequent_indent=" ")
+    return rows + wrapped + [""]
+
+
+# F7: the trust, bypass and model-upgrade exclusion window ---------------------------------
+
+_STARTUP_DIALOGS = {
+    "trust": "\n".join(_frame("workspace_trust_dialog")).rstrip("\n"),
+    "bypass": (
+        " WARNING: Claude Code running in Bypass Permissions mode\n\n"
+        " ❯ 1. No, exit\n   2. Yes, I accept\n\n enter to confirm · esc to cancel"
+    ),
+    "upgrade": (
+        "Newer Opus model available\nCurrently pinned: Opus 4.6\n"
+        "Update settings to use Opus 5? Claude Code will restart to apply.\n"
+        "❯ 1. Yes\n  2. No\nEnter to confirm · Esc to cancel"
+    ),
+}
+
+
+@pytest.mark.parametrize("blank_rows", [0, 6, 12, 13, 14, 30])
+@pytest.mark.parametrize("name", list(_STARTUP_DIALOGS))
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_a_startup_dialog_followed_by_blank_rows_is_not_waiting_on_the_raw_path(
+    mock_backend, name, blank_rows
+):
+    """The footer stays in the match window (the last six non-blank rows) however many blank
+    rows follow it, so the exclusion window has to be cut from the same non-blank rows. Cut
+    from the last 15 lines, the trust row fell out of it at 13 blank rows."""
+    raw = _STARTUP_DIALOGS[name] + "\n" * (blank_rows + 1)
+    assert _provider(mock_backend).get_status(raw) != TerminalStatus.WAITING_USER_ANSWER
+
+
+@pytest.mark.parametrize("blank_rows", [0, 13, 30])
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_a_permission_dialog_followed_by_blank_rows_is_still_waiting_on_the_raw_path(
+    mock_backend, blank_rows
+):
+    raw = "\n".join(_frame("write_permission_prompt")).rstrip("\n") + "\n" * (blank_rows + 1)
+    assert _provider(mock_backend).get_status(raw) == TerminalStatus.WAITING_USER_ANSWER
+
+
+# F9: a footer wrapped just after its last separator ----------------------------------------
+
+
+@pytest.mark.parametrize("width", [53, 54, 55, 56])
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_a_footer_wrapped_after_its_last_separator_is_waiting(mock_backend, width):
+    """From 53 to 56 columns the word wrap leaves ``esc to cancel`` alone on the last row."""
+    frame = _word_wrapped(width)
+    assert [r for r in frame if r][-1].strip() == "esc to cancel", frame[-4:]
+    assert _provider(mock_backend).get_status_from_screen(frame) == (
+        TerminalStatus.WAITING_USER_ANSWER
+    )
+    assert classify_reason("claude_code", "\n".join(frame)) == "claude-code:permission_request"
+
+
+@pytest.mark.parametrize("width", [57, 58, 59, 60, 61, 62, 63, 64, 65, 66])
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_a_footer_wrapped_inside_its_last_hint_is_waiting(mock_backend, width):
+    """From 57 columns up the wrap falls inside ``esc to cancel`` (``to cancel`` or ``cancel``
+    on the last row), so the footer is the last two rows read together."""
+    frame = _word_wrapped(width)
+    assert [r for r in frame if r][-1].strip() in ("to cancel", "cancel"), frame[-4:]
+    assert _provider(mock_backend).get_status_from_screen(frame) == (
+        TerminalStatus.WAITING_USER_ANSWER
+    )
+    assert classify_reason("claude_code", "\n".join(frame)) == "claude-code:permission_request"
+
+
+@pytest.mark.parametrize("width", [54, 58, 61])
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_the_2_1_310_order_wrapped_before_or_inside_tab_to_amend_is_waiting(mock_backend, width):
+    frame = _word_wrapped(
+        width, "esc to cancel · ctrl+x r to report unwanted prompt · tab to amend"
+    )
+    assert [r for r in frame if r][-1].strip() in ("tab to amend", "to amend", "amend"), frame[-4:]
+    assert _provider(mock_backend).get_status_from_screen(frame) == (
+        TerminalStatus.WAITING_USER_ANSWER
+    )
+
+
+@pytest.mark.parametrize(
+    "last", [" to cancel", " you can press esc to cancel", " cancel", " esc to cancel the dialog"]
+)
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_a_last_row_with_no_footer_row_above_it_is_not_the_wrapped_footer(mock_backend, last):
+    """The row above is an option, not the first half of a footer, so nothing is joined."""
+    frame = _frame("write_permission_prompt")
+    frame = frame[: frame.index(f" {_FOOTER}")] + [last]
+    assert _provider(mock_backend).get_status_from_screen(frame) != (
+        TerminalStatus.WAITING_USER_ANSWER
+    )
+
+
+@pytest.mark.parametrize("width", range(44, 71))
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_word_wrapped_footers_at_every_width_agree_with_their_reason(mock_backend, width):
+    """The status and the AG-UI reason are one answer, wrapped or not."""
+    frame = _word_wrapped(width)
+    waiting = _provider(mock_backend).get_status_from_screen(frame) == (
+        TerminalStatus.WAITING_USER_ANSWER
+    )
+    reason = classify_reason("claude_code", "\n".join(frame))
+    assert waiting == (reason == "claude-code:permission_request"), (width, frame[-4:])
+
+
+# F10: classify_reason gives the status's answer for a wrapped or cut footer -------------------
+
+
+@pytest.mark.parametrize("name", ["write_permission_prompt_wrapped", "write_permission_prompt_cut"])
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_classify_reason_reads_a_wrapped_or_cut_footer_like_the_status(mock_backend, name):
+    frame = _frame(name)
+    assert _provider(mock_backend).get_status_from_screen(frame) == (
+        TerminalStatus.WAITING_USER_ANSWER
+    )
+    assert classify_reason("claude_code", "\n".join(frame)) == "claude-code:permission_request"
+
+
+# F11: narrow-pane renderings made from the recorded stream ------------------------------------
+
+
+def _render_recorded_stream_at(width: int) -> list:
+    """Feed the recorded 2.1.351 Write stream to CAO's own pyte renderer at ``width`` columns.
+
+    This is the recorded bytes drawn by a terminal ``width`` columns wide: the terminal wraps
+    every row at the last column, so the rails, option 2 and the footer all wrap, which a
+    hand-made fixture with only the footer wrapped does not. It is not what Claude Code itself
+    draws in a pane that narrow (Ink would lay the rows out again, word by word); no such
+    capture exists. The stream was drawn for a wide pane, so rows below a wrapped one are also
+    indented by the columns the wrap used.
+    """
+    from cli_agent_orchestrator.services.status_monitor import StatusMonitor
+
+    raw = (FIXTURES / "claude_code_2351_write_permission_prompt_raw.txt").read_text("utf-8")
+    with (
+        patch("cli_agent_orchestrator.services.status_monitor.PYTE_SCREEN_COLS", width),
+        patch("cli_agent_orchestrator.services.status_monitor.PYTE_SCREEN_ROWS", 60),
+    ):
+        monitor = StatusMonitor()
+        monitor._feed_screen_locked("t", raw)
+        lines, _ = monitor._screen_lines("t")
+    return [ln.rstrip() for ln in (lines or []) if ln.strip()]
+
+
+@pytest.mark.parametrize("width", [44, 52])
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_the_recorded_stream_rendered_at_a_narrow_width_is_waiting(mock_backend, width):
+    rows = _render_recorded_stream_at(width)
+    assert all(len(r) <= width for r in rows)
+    assert "❯ 1. Yes" in "\n".join(rows)
+    assert not any(_FOOTER in r for r in rows), "the footer must have been wrapped"
+    assert _provider(mock_backend).get_status_from_screen(rows) == (
+        TerminalStatus.WAITING_USER_ANSWER
+    )
+    assert classify_reason("claude_code", "\n".join(rows)) == "claude-code:permission_request"
+
+
+@pytest.mark.parametrize("width", range(40, 72))
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_the_recorded_stream_at_every_width_has_one_answer_for_status_and_reason(
+    mock_backend, width
+):
+    """A character-wrapped footer can split inside ``esc to cancel`` (``to cancel`` alone,
+    ``cel``), and then nothing recognises it: a known gap, so this pins only that the status
+    and the reason do not disagree."""
+    rows = _render_recorded_stream_at(width)
+    waiting = _provider(mock_backend).get_status_from_screen(rows) == (
+        TerminalStatus.WAITING_USER_ANSWER
+    )
+    reason = classify_reason("claude_code", "\n".join(rows[-25:]))
+    assert waiting == (reason == "claude-code:permission_request"), (width, rows[-3:])
