@@ -44,11 +44,30 @@ The Claude Code provider detects terminal states by analyzing output patterns:
 
 - **IDLE**: Terminal shows `>` or `❯` prompt, ready for input
 - **PROCESSING**: Spinner characters visible (`✶`, `✢`, `✽`, `✻`, `·`, `✳`) with ellipsis and status text
-- **WAITING_USER_ANSWER**: Claude showing numbered selection options with `❯` cursor
+- **WAITING_USER_ANSWER**: Claude showing numbered selection options with `❯` cursor. CAO recognises the dialog by its footer, a line of hints joined by `·`:
+  - `↑/↓ to navigate`, or `Enter to confirm ·`.
+  - A permission footer in which `tab to amend` and `esc to cancel` are each a whole segment, in either order and any letter case. 2.1.310 draws `Esc to cancel · Tab to amend`; 2.1.349 to 2.1.352 draw `tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`.
+  - Prose that mentions these words in a sentence is not matched. A line that is exactly a footer, for example one quoted in a code block in the agent's answer, still is, unless the idle prompt box is on screen below it.
+  - A footer a narrow pane wrapped or cut (`... report unwanted pr…`, or `esc to cancel` alone on the last row) is recognised **by screen detection only** (the default; `CAO_PYTE_STATUS=false` does not have this rule). It needs numbered choices with a cursor, no prompt box, and a whole `·`-separated segment `esc to cancel` or `tab to amend` in the last row, or in the last two rows read together when the wrap left the last row without a `·`. A footer split inside one of those hints by a character-level wrap (`esc to canc` / `el`) is not recognised.
+  - A dialog with numbered choices and a cursor whose footer is none of the above is still read as waiting when its last row has `esc to cancel` or `tab to amend` as a whole `·`-separated segment, under the conditions of the wrapped-or-cut rule just above (it applies to any such footer, not only a wrapped one). Without such a segment it is not reported as waiting. The server log then has one warning per footer saying `unrecognised footer` (screen detection only, 120 characters of each, and at most 32 warned footers per terminal); send that footer text in an issue.
 - **COMPLETED**: Response marker `⏺` present + idle prompt visible
 - **ERROR**: No recognizable output state
 
 Status detection checks patterns in priority order: PROCESSING → WAITING_USER_ANSWER → COMPLETED → IDLE → ERROR.
+
+#### Answering a dialog from AG-UI
+
+Enter selects the row under the cursor. The **legacy footers** are the three footers CAO recognised before this change: `↑/↓ to navigate` (AskUserQuestion), `Enter to confirm ·`, and `Esc to cancel · Tab to amend` (2.1.310), in that exact case. An approve on a dialog with a legacy footer is a bare Enter, as it was before this change. On any other Claude Code dialog, approve sends Enter only on a verified row; everything else on such a dialog is deny only. The rows that can be approved: the plan's "Yes, manually approve edits", the trust prompt's "Yes, I trust this folder", and a numbered row that is exactly "Yes" in a permission dialog. Each is checked on a live screen, in two reads 0.2 seconds apart, before the one Enter; with no screen to read (`CAO_PYTE_STATUS=false`) none is offered.
+
+- **Plan approval** (`claude-code:plan_approval`): found by its question row or by its option rows ("Yes, and use auto mode", "Yes, manually approve edits"), so a reworded question does not matter. Approve walks the cursor to "Yes, manually approve edits", waits 0.2 seconds, and presses Enter only if the cursor is on that row in two reads 0.2 seconds apart. The first row, "Yes, and use auto mode", is never chosen, so approving a plan does not switch the session to auto mode. If the cursor is not on the row after the walk (a person moved it, or the redraw took more than about 1.2 seconds), no Enter is sent and the card stays open; a later approve or deny starts again from the screen as it is then. If the dialog has no such row (another Claude Code version), or it is the last row, the card offers deny only.
+- **Write, Edit and Bash permission dialogs** (`claude-code:permission_request`): approve is one Enter, only while the cursor is on a numbered row that is exactly "Yes". "Yes, and don't ask again", "Yes, allow all edits during this session" and "Yes, and use auto mode" are never approved this way.
+- **Workspace trust** (`claude-code:trust_prompt`): approve only while the cursor is seen on "Yes, I trust this folder". With the cursor on "No, exit" or no cursor row in view, there is only deny.
+- **Bypass-mode warning** (`claude-code:bypass_prompt`): deny only. CAO answers this dialog at startup. Deny sends Escape, the dialog's own "esc to cancel"; it was not checked on a live run whether Claude Code then exits.
+- **Model upgrade** (`claude-code:model_upgrade_prompt`): no action. CAO declines it at startup by typing `2`, because Escape left it standing in a live run, so a deny would do nothing.
+
+**Known limit:** a dialog with a legacy footer keeps the bare Enter: on a recorded permission dialog that is "Yes", on AskUserQuestion it is the first answer. This includes the raw path, where a legacy footer followed by blank rows used to be missed: with `CAO_PYTE_STATUS=false`, such a screen is now read as waiting and gets that same bare Enter.
+
+See [AG-UI approval](agui.md#agenthandoffwithapproval) for the options of every reason.
 
 ### Message Extraction
 
