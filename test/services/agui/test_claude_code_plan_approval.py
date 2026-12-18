@@ -564,3 +564,26 @@ def test_rest_approve_on_a_dialog_without_the_option_is_422_and_sends_nothing(mo
     assert resp.status_code == 422
     assert "not supported" in resp.json()["detail"]
     assert delivery.keys == []
+
+
+def test_the_question_with_no_numbered_rows_is_not_a_plan_dialog():
+    assert (
+        find_plan_dialog("   Would you like to proceed?\n\n   ctrl+g to edit · esc to cancel")
+        is None
+    )
+
+
+def test_the_server_gives_the_construct_the_status_monitors_screen(monkeypatch):
+    """Plan approve needs the screen as it is when the operator answers, so the construct the
+    server builds has to be given the status monitor's reader."""
+    import cli_agent_orchestrator.api.main as main
+
+    monkeypatch.setenv("CAO_AGUI_ENABLED", "1")
+    monkeypatch.delenv("CAO_MCP_APPS_ENABLED", raising=False)
+    monkeypatch.setattr(main, "is_auth_enabled", lambda: False)
+    monkeypatch.setattr("cli_agent_orchestrator.security.auth.is_auth_enabled", lambda: False)
+
+    with TestClient(main.app, base_url="http://localhost") as client:
+        assert client.get("/health").status_code == 200
+        construct = main.app.state.approval_bridge.construct
+        assert construct._get_screen_fn == main.status_monitor.get_screen_text

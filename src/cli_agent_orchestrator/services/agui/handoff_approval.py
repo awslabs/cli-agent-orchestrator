@@ -45,6 +45,9 @@ from cli_agent_orchestrator.providers.claude_code import (
     WAITING_USER_ANSWER_PATTERN as CLAUDE_WAITING_PATTERN,
 )
 from cli_agent_orchestrator.providers.claude_code import find_plan_dialog as find_claude_plan_dialog
+from cli_agent_orchestrator.providers.claude_code import (
+    footer_waiting_on_screen as claude_footer_waiting_on_screen,
+)
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN as CODEX_TRUST_PATTERN
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN_V2 as CODEX_TRUST_PATTERN_V2
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN_V3 as CODEX_TRUST_PATTERN_V3
@@ -166,6 +169,11 @@ def _classify_local(provider: str, raw_prompt: str) -> str:
         # it selects the row under the cursor, and the first row turns on auto mode.
         if find_claude_plan_dialog(text) is not None:
             return "plan_approval"
+        # A footer a narrow pane wrapped or cut matches no single-row pattern, but the status
+        # reads it as waiting through the screen rule. Same detector, so the same answer. After
+        # the plan dialog, whose own footer ("... · esc to cancel") the rule also reads.
+        if claude_footer_waiting_on_screen([r for r in text.split("\n") if r.strip()][-25:]):
+            return "permission_request"
         return "unknown_prompt"
 
     elif provider == "kiro_cli":
