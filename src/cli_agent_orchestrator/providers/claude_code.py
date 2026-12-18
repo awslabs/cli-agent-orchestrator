@@ -61,6 +61,15 @@ class _SettingsUnusable(Exception):
         self.claude_code_complains = claude_code_complains
 
 
+def _reject_non_json_constant(name: str) -> None:
+    """``parse_constant`` hook: ``NaN``, ``Infinity`` and ``-Infinity`` are not JSON.
+
+    Python's ``json.load`` accepts them, so without this hook CAO would treat a file
+    Claude Code rejects as usable and write it back.
+    """
+    raise ValueError(f"{name} is not JSON")
+
+
 # Sentinel so _build_claude_command can tell "caller passed no profile, load it"
 # from "caller explicitly passed None" (native/missing profile). initialize()
 # loads the profile once and passes it in; direct callers omit it and get a
@@ -836,28 +845,15 @@ class ClaudeCodeProvider(BaseProvider):
                 if fallback_model:
                     command_parts.extend(["--fallback-model", str(fallback_model)])
 
-            # Add system prompt - escape newlines to prevent tmux chunking issues
-            system_prompt = profile.system_prompt if profile.system_prompt is not None else ""
-            system_prompt = self._apply_skill_prompt(system_prompt)
-            if system_prompt:
-                tmp_dir = CAO_HOME_DIR / "tmp"
-                tmp_dir.mkdir(parents=True, exist_ok=True)
-                prompt_file = tmp_dir / f"{self.terminal_id}.prompt"
-                prompt_file.write_text(system_prompt, encoding="utf-8")
-                try:
-                    prompt_file.chmod(0o600)
-                except OSError:
-                    pass
-                command_parts.extend(
-                    ["--append-system-prompt-file", self._translate_path(str(prompt_file), profile)]
-                )
-
-            # Add MCP config if present.
+            # Build the MCP config text up front (the file is written further down), so a
+            # profile number that is not valid JSON fails the launch before any file is
+            # written.
             # Forward CAO_TERMINAL_ID so MCP servers (e.g. cao-mcp-server)
             # can identify the current terminal for handoff/assign operations
             # and authorize them (#1062). Claude Code does not automatically
             # forward parent shell env vars to MCP subprocesses, so we inject it
             # explicitly via the env field.
+            mcp_text = None
             if profile.mcpServers:
                 mcp_config = {}
                 for server_name, server_config in profile.mcpServers.items():
@@ -876,10 +872,38 @@ class ClaudeCodeProvider(BaseProvider):
                         mcp_config[server_name], self.terminal_id, server_name=server_name
                     )
 
+                try:
+                    mcp_text = json.dumps({"mcpServers": mcp_config}, allow_nan=False)
+                except ValueError:
+                    # YAML reads .inf and .nan as floats, and json.dumps would write them
+                    # as the words Infinity and NaN, which Claude Code cannot parse.
+                    raise ProviderError(
+                        "The agent profile's mcpServers holds a number that is not valid "
+                        "JSON (NaN or infinity); fix it in the profile."
+                    ) from None
+
+            # Add system prompt - escape newlines to prevent tmux chunking issues
+            system_prompt = profile.system_prompt if profile.system_prompt is not None else ""
+            system_prompt = self._apply_skill_prompt(system_prompt)
+            if system_prompt:
+                tmp_dir = CAO_HOME_DIR / "tmp"
+                tmp_dir.mkdir(parents=True, exist_ok=True)
+                prompt_file = tmp_dir / f"{self.terminal_id}.prompt"
+                prompt_file.write_text(system_prompt, encoding="utf-8")
+                try:
+                    prompt_file.chmod(0o600)
+                except OSError:
+                    pass
+                command_parts.extend(
+                    ["--append-system-prompt-file", self._translate_path(str(prompt_file), profile)]
+                )
+
+            # Write the MCP config built above, if present.
+            if mcp_text is not None:
                 tmp_dir = CAO_HOME_DIR / "tmp"
                 tmp_dir.mkdir(parents=True, exist_ok=True)
                 mcp_file = tmp_dir / f"{self.terminal_id}.mcp.json"
-                mcp_file.write_text(json.dumps({"mcpServers": mcp_config}), encoding="utf-8")
+                mcp_file.write_text(mcp_text, encoding="utf-8")
                 try:
                     mcp_file.chmod(0o600)
                 except OSError:
@@ -1145,7 +1169,7 @@ class ClaudeCodeProvider(BaseProvider):
             try:
                 existing_mode = stat.S_IMODE(os.stat(link_path).st_mode)
                 with open(link_path, encoding="utf-8") as f:
-                    loaded = json.load(f)
+                    loaded = json.load(f, parse_constant=_reject_non_json_constant)
             except FileNotFoundError:
                 # Absent (or a link to nothing): nothing to lose, start empty.
                 existing_mode = None
@@ -1174,12 +1198,21 @@ class ClaudeCodeProvider(BaseProvider):
 
             settings["skipDangerousModePermissionPrompt"] = True
             try:
-                text = json.dumps(settings, indent=2, ensure_ascii=False)
-                text.encode("utf-8")
-            except UnicodeEncodeError:
-                # A lone surrogate escape in a value (legal JSON) cannot be UTF-8 text;
-                # keep it as the escape it was.
-                text = json.dumps(settings, indent=2)
+                try:
+                    text = json.dumps(settings, indent=2, ensure_ascii=False, allow_nan=False)
+                    text.encode("utf-8")
+                except UnicodeEncodeError:
+                    # A lone surrogate escape in a value (legal JSON) cannot be UTF-8 text;
+                    # keep it as the escape it was.
+                    text = json.dumps(settings, indent=2, allow_nan=False)
+            except ValueError:
+                # A valid number such as 1e400 loads as inf, which JSON cannot write
+                # back: the file would stop being JSON. Claude Code reads the number
+                # fine, so it shows no settings error; leave the file as it is.
+                raise _SettingsUnusable(
+                    "it holds a number too large to write back as JSON (such as 1e400)",
+                    claude_code_complains=False,
+                ) from None
             settings_path.parent.mkdir(parents=True, exist_ok=True)
             # PID-suffixed so a stale tmp file from a prior crashed process
             # can never collide with -- or be clobbered by -- this write.
