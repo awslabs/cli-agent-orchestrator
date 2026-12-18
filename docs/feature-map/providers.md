@@ -240,12 +240,10 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   With no report yet the status is `unknown` (`providers/vibe_cli.py`,
   `VibeCliProvider.get_status`). The launch line turns the reports on with
   `VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS=true`.
-- **After a `cao-server` restart, an idle Vibe terminal reads `unknown`.** Its
-  inbox stays `pending`, and `cao session send` refuses it ("is currently
-  unknown"). The rebuilt provider has seen no report, and Vibe sends one only when
-  its state changes. One `POST /terminals/<terminal-id>/input` starts a turn, and
-  then the pending messages are delivered (measured on 2026-12-02;
-  [vibe-cli.md](../vibe-cli.md#known-limitations)).
+- **After a `cao-server` restart, a rebuilt Vibe provider seeds its state from `logs/terminal/<terminal-id>.log`.**
+  It reads the last OSC 7501 report from the terminal log tail
+  (`VibeCliProvider._seed_state_from_log`), remaining `unknown` only when that
+  log has no report ([vibe-cli.md](../vibe-cli.md#known-limitations)).
 - **A hook retry is not a completion.** When a `post_agent` hook sends a turn back,
   the pane shows "Requested turn revision" (also in
   `logs/terminal/<terminal-id>.log`) and the status stays `processing` until Vibe

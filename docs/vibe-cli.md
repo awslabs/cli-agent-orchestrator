@@ -22,13 +22,13 @@ uv run cao-server
 cao launch --agents developer --provider vibe
 ```
 
-[`examples/cross-provider/developer_vibe.md`](../examples/cross-provider/developer_vibe.md)
+[`examples/basics/cross-provider/developer_vibe.md`](../examples/basics/cross-provider/developer_vibe.md)
 is the built-in `developer` profile with `provider: vibe`. A supervisor on any
 provider reaches it by name, for example with `handoff` and
 `agent_profile: developer_vibe`:
 
 ```bash
-cao install examples/cross-provider/developer_vibe.md
+cao install examples/basics/cross-provider/developer_vibe.md
 cao launch --agents code_supervisor --provider claude_code
 ```
 
@@ -36,13 +36,13 @@ cao launch --agents code_supervisor --provider claude_code
 
 ### Model and thinking level
 
-The `--model` value of `cao launch`, else the profile's `model`, goes to
-`vibe --model`. Use a model alias from your Vibe configuration. With neither
-value, Vibe uses its `active_model`.
+The `--model` value on `cao agent` worker commands (`assign` or `handoff`),
+else the profile's `model` field, goes to `vibe --model`. Use a model alias
+from your Vibe configuration. With neither value, Vibe uses its `active_model`.
 
-When a launch carries a reasoning effort, CAO passes it to `vibe --thinking`
-(`off`, `low`, `medium`, `high`, `xhigh` or `max`). A plain `cao launch`
-passes no effort.
+When a launch plan carries a reasoning effort (`low`, `medium` or `high`), CAO
+passes it to `vibe --thinking`; other Vibe thinking levels come from your
+Vibe configuration. A plain `cao launch` passes no effort.
 
 ## What CAO adds to Vibe
 
@@ -81,7 +81,7 @@ run for CAO workers.
 | --- | --- | --- |
 | `tmp/vibe/<terminal-id>/agents/cao-<terminal-id>.toml` | Agent instructions (mode `0600`) | Deleted |
 | `tmp/vibe/<terminal-id>/mcp.json` | MCP servers with their `env` (mode `0600`) | Deleted |
-| `logs/vibe/<terminal-id>/` | Vibe session store, the agent's chat (mode `0700`) | Kept |
+| `logs/vibe/<terminal-id>/` | Vibe session store, the agent's chat (mode `0700`) | Kept (not pruned by CAO log retention; remove old directories manually) |
 | `logs/vibe/mcp-descriptors/` | Vibe's cache of MCP tool descriptions (no server `env`) | Kept |
 
 ## MCP servers and terminal identity
@@ -127,8 +127,11 @@ text is not read.
 | no report yet | `UNKNOWN` |
 
 After CAO sends a message, the status stays `PROCESSING` until Vibe reports
-`working`, because the last report belongs to the previous turn. If the pane
-is back at the shell, the status is `ERROR`.
+`working` (falling back to `IDLE` after 15 seconds if no turn starts), because
+the last report belongs to the previous turn. After a `cao-server` restart, a
+rebuilt provider seeds its state from the last OSC 7501 report in
+`logs/terminal/<terminal-id>.log`. If the pane is back at the shell, the status
+is `ERROR`.
 
 Vibe reports `done` only when the whole turn has ended. When a `post_agent`
 hook sends the turn back for a revision (the pane shows "Requested turn
@@ -150,17 +153,10 @@ An answer that only repeats the answer before it is given once.
 
 ## Known limitations
 
-- **After a `cao-server` restart, an idle Vibe terminal reads `UNKNOWN`.**
-  Vibe sends a report only when its state changes, and the new server has seen
-  none. Inbox messages to that terminal stay `pending`, and `cao session send`
-  refuses it. Send one message straight to the terminal API:
-
-  ```bash
-  curl -X POST -G "http://localhost:9889/terminals/<terminal-id>/input" \
-    --data-urlencode "message=<message>"
-  ```
-
-  Its turn sends new reports, and then the pending messages are delivered.
+- **After a `cao-server` restart with no OSC 7501 report in `logs/terminal/<terminal-id>.log`, a terminal reads `UNKNOWN`.**
+  Normally the rebuilt provider seeds its state from the terminal log tail;
+  if that log has been pruned or has no report yet, send one turn via
+  `POST /terminals/<terminal-id>/input` so Vibe emits a new report.
 - **The herdr backends are not tested.** If a backend passes no terminal output,
   no report arrives and the status stays `UNKNOWN`.
 - **HTTP MCP servers are not supported yet.**
@@ -175,8 +171,10 @@ the shell that tmux starts, then check `vibe --version`.
 log (`logs/terminal/<terminal-id>.log` in the CAO home). After a server
 restart, see [Known limitations](#known-limitations).
 
-**No answer** (`No Vibe session journal`, or `no answer to the last message`):
-look for the journal under `logs/vibe/<terminal-id>/unified/`.
+**No answer** (`GET /terminals/<terminal-id>/output?mode=last` returns
+`[NO RESPONSE ...]` or `[PARTIAL RESPONSE ...]` with raw pane rows): extraction
+errors from the session journal are logged at `DEBUG`. Look for the journal
+under `logs/vibe/<terminal-id>/unified/`.
 
 ## Testing
 
