@@ -2593,7 +2593,6 @@ class TestInboxRecoveryCoverageByProvider:
         "copilot_cli",
         "cursor_cli",
         "grok_cli",
-        "hermes",
         "kimi_cli",
         # Qwen has no composer reader, so a swallowed submit cannot be retried
         # safely without risking duplicate input.
