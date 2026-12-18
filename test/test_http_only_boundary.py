@@ -684,7 +684,7 @@ def test_mcp_server_modules_do_not_import_process_local_state() -> None:
     ],
 )
 def test_process_local_import_is_caught(source: str) -> None:
-    """Each way of importing the event log is a finding, so the guard cannot be walked around."""
+    """The guard catches absolute import, from-package import, and both relative forms."""
 
     violations = _process_local_violations([("mcp_server/app_tools.py", ast.parse(source))])
     assert len(violations) == 1

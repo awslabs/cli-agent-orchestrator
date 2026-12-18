@@ -243,20 +243,6 @@ def test_cao_fetch_history_empty_strings_in_kinds_filtered_out() -> None:
     assert len(calls) == 0
 
 
-def test_cao_fetch_history_mixed_empty_strings_becomes_no_filter() -> None:
-    """kinds=[''] and ['', ''] are dropped; if nothing left, return [] without HTTP."""
-
-    from cli_agent_orchestrator.services.event_log_service import reset_event_log
-
-    reset_event_log()
-    calls: List[Dict[str, Any]] = []
-    with patch.object(app_tools.requests, "get", _fake_history_get([], calls)):
-        result = app_tools._cao_fetch_history_impl(limit=10, kinds=["", ""])
-
-    assert result == {"events": []}
-    assert len(calls) == 0
-
-
 def test_cao_fetch_history_kinds_with_empty_strings_filtered_keeps_valid_ones() -> None:
     """kinds=['launch', '', 'completion'] -> after filtering empty strings -> ['launch', 'completion']."""
 
@@ -337,6 +323,88 @@ def test_cao_fetch_history_propagates_http_errors(
     assert calls[0]["url"].endswith("/events/history")
     if kinds:
         assert calls[0]["params"] == {"limit": 500, "kinds": ",".join(kinds)}
+
+
+def test_cao_fetch_history_raises_on_non_dict_body() -> None:
+    """When GET /events/history returns a list instead of a dict, raise ValueError."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+
+    def _list_response(url: str, params=None, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = []  # Wrong shape: a list, not a dict
+        return resp
+
+    with patch.object(app_tools.requests, "get", _list_response):
+        with pytest.raises(ValueError) as exc_info:
+            app_tools._cao_fetch_history_impl()
+
+    assert "unexpected body" in str(exc_info.value)
+    assert "expected an object with an 'events' list" in str(exc_info.value)
+
+
+def test_cao_fetch_history_raises_on_missing_events_key() -> None:
+    """When GET /events/history returns a dict without 'events', raise ValueError."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+
+    def _no_events_key(url: str, params=None, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"data": []}  # Missing 'events' key
+        return resp
+
+    with patch.object(app_tools.requests, "get", _no_events_key):
+        with pytest.raises(ValueError) as exc_info:
+            app_tools._cao_fetch_history_impl()
+
+    assert "unexpected body" in str(exc_info.value)
+    assert "expected an object with an 'events' list" in str(exc_info.value)
+
+
+def test_cao_fetch_history_raises_on_non_list_events() -> None:
+    """When GET /events/history returns dict with 'events' as non-list, raise ValueError."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+
+    def _string_events(url: str, params=None, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"events": "not a list"}
+        return resp
+
+    with patch.object(app_tools.requests, "get", _string_events):
+        with pytest.raises(ValueError) as exc_info:
+            app_tools._cao_fetch_history_impl()
+
+    assert "unexpected body" in str(exc_info.value)
+    assert "expected an object with an 'events' list" in str(exc_info.value)
+
+
+def test_cao_fetch_history_accepts_empty_events_list() -> None:
+    """{'events': []} is a valid response."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+
+    def _empty_events(url: str, params=None, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"events": []}
+        return resp
+
+    with patch.object(app_tools.requests, "get", _empty_events):
+        result = app_tools._cao_fetch_history_impl()
+
+    assert result == {"events": []}
 
 
 def test_subscribe_events_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
