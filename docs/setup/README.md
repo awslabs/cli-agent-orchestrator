@@ -56,7 +56,7 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 
 | Planned guide | File | What it will cover | Status |
 | --- | --- | --- | --- |
-| Providers, second and third waves | sections in `providers.md` | Hermes, Kimi and OpenCode next; then Copilot, Cursor, Antigravity, Qwen, MiniMax, OMP and Grok | Planned |
+| Providers, third wave | sections in `providers.md` | Copilot, Cursor, Antigravity, Qwen, MiniMax, OMP and Grok | Planned |
 | Headless CI and GitHub Actions | `headless-ci.md` | Runner prerequisites, credentials as CI secrets (or the `mock_cli` provider), wait for `/health`, poll with `--json`, clean up, exit codes | Planned |
 | Kiro CLI v3 engine | `kiro-v3.md` | The supported `kiro-cli` versions, workspace `.kiro/` checks, `cao install --engine v3`, and each refusal with its fix | Planned |
 | Agent profiles, tool restrictions and settings | `profiles.md` | Install and verify a profile per provider, `role` or `allowedTools`, which providers enforce, writing settings safely | Planned |

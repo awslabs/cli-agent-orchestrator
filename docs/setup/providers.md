@@ -359,8 +359,8 @@ session with `"provider"` set to yours and `"status": "idle"` inside its `"condu
 
 ## 6. Confirm CAO's MCP tools show up
 
-`code_supervisor` gets CAO's tools from `cao-mcp-server`. Follow the provider's
-configuration check. For Claude Code and Codex, CAO prefers the script next to
+`code_supervisor` gets CAO's tools from `cao-mcp-server`. Follow the provider
+section's MCP check. For Claude Code and Codex, CAO prefers the script next to
 the server's interpreter, then the server's `PATH` (`utils/mcp_resolution.py`,
 `resolve_cao_mcp_command`). For Kiro, `cao install` prefers the script on its `PATH`
 in the persisted agent file, then the script next to its interpreter.
@@ -369,7 +369,7 @@ in the persisted agent file, then the script next to its interpreter.
 SESSION="cao-first-$PROVIDER"     # or cao-first, if you came from install.md
 ```
 
-First do the provider's configuration check. Then ask the agent which tools it can use.
+First do the provider section's MCP check. Then ask the agent which tools it can use.
 
 Get the user's OK first: this is one prompt to the model.
 
@@ -378,7 +378,7 @@ cao session send "$SESSION" "Reply with one line: the names of your tools that c
 ```
 
 **What you should see:** a reply that names `assign`, `handoff` and `send_message`. If they
-are missing, the provider section's no-model check says where it broke.
+are missing, the provider section's MCP check says where it broke.
 
 ### Second-wave supervisor round trip
 
@@ -392,14 +392,25 @@ are missing, the provider section's no-model check says where it broke.
 > cao session status "$SESSION" --workers
 > ```
 >
-> Verify the worker and its `ASSIGN_OK` callback. Stop on a refusal, a prompt
+> Verify the worker and its `ASSIGN_OK` callback. The callback is a message in the
+> supervisor's inbox. Set `WORKER_ID` to the worker's ID from `--workers`, then read it:
+>
+> ```bash
+> SUPERVISOR_ID=$(cao session status "$SESSION" --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["conductor"]["id"])')
+> curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/terminals/$SUPERVISOR_ID/inbox/messages?sender_id=$WORKER_ID&order=desc"
+> ```
+>
+> Expect an entry whose `"message"` contains `ASSIGN_OK`. Stop on a refusal, a prompt
 > or no verified callback within 300 seconds. Then:
 >
 > ```bash
 > cao session send "$SESSION" "Call handoff with agent_profile=code_supervisor. Ask the worker to reply HANDOFF_OK without editing files or delegating. Report the returned result." --timeout 300
 > ```
 >
-> Inspect the actual tool result for `HANDOFF_OK`. Treat supervisor stdout alone
+> Inspect the actual tool result for `HANDOFF_OK`: the user attaches to the supervisor's
+> pane (`tmux attach -t "$SESSION"`) and reads the `handoff` result there without typing.
+> No `cao` command shows a handoff's returned result, and CAO removes the handoff worker
+> once it answers (check before use). Treat supervisor stdout alone
 > as inconclusive. Stop on failure or missing evidence. Report both markers and
 > end through [Undo](#7-undo). A `mock_cli` run checks only CAO orchestration.
 
