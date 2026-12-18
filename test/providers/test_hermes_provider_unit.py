@@ -682,6 +682,15 @@ class TestHermesComposerReader:
         )
         assert self._provider().extract_current_composer(pane) is None
 
+    def test_fresh_composer_in_tall_pane_beyond_scan_cap(self):
+        # tmux resizes panes to the attached client, so a fresh empty
+        # composer can sit more than COMPOSER_SCAN_ROWS above the status
+        # bar: the reader returns None (log-only recovery) and status
+        # falls back to PROCESSING instead of reading IDLE.
+        pane = "❯\n" + "\n" * 65 + " ☤ claude-sonnet-4 │ local-session\n"
+        assert self._provider().extract_current_composer(pane) is None
+        assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
+
     def test_bare_prompt_with_draft_returns_none(self):
         # A bare prompt as the last row only reads as an empty composer;
         # with draft text and no status bar or rails it is not recognised.
