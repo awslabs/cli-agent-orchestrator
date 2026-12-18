@@ -23,9 +23,8 @@ the ``threading.Thread`` objects, which the test keeps alive, never
 a fresh event-loop thread for every request and stops it when the request ends, and
 the OS may hand a finished thread's identifier to a thread started later. An ident
 taken from one request can therefore equal the ident of the worker of the next, and
-the old "worker != loop" assertion failed at random in CI. The old test was not
-reproduced locally by chance; a separate script that repeated the two requests saw the
-idents match in about 3 of 1000 pairs. Two live threads are always two objects.
+the old "worker != loop" assertion failed at random in CI. The fix is discussed in
+#1795. Two live threads are always two objects.
 """
 
 from __future__ import annotations
