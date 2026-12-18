@@ -129,7 +129,11 @@ def _call(method, path, *, conflict_body=False, **kwargs):
         }
         raise click.ClickException(messages.get(response.status_code, "backlog request failed"))
     if conflict_body:
-        return response.status_code, response.json()
+        try:
+            value = response.json()
+        except ValueError:
+            raise click.ClickException("backlog request failed") from None
+        return response.status_code, value
     return response.json()
 
 
