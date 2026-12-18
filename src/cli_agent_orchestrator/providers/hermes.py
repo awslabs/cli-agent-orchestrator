@@ -62,10 +62,12 @@ COMPOSER_PROMPT_PATTERN = r"^(?:[^\s│╭╰?][^\n│╭╰]*?\s)?[❯✦](?:\s
 # Status bar: glyph-led (" ☤ <model> ...", no "│" at narrow widths) or the
 # themed "<model> │ ..." row above the top rail.
 COMPOSER_STATUS_PATTERN = r"^\s*(?:[☤⚕]\s*\S.*|\S[^\n]*│[^\n]*)$"
-# Default-pane scan cap: CAO creates sessions 50 rows tall (tmux.py), so the
-# composer sits within 60 rows of the status bar even after a resize that
-# adds blank padding. A taller pane with the prompt further up returns None
-# (log-only recovery) rather than risk matching a transcript prompt row.
+# Default-pane scan cap: the reader scans at most 60 rows above the status
+# bar (up to 59 blank padding rows). CAO creates sessions 50 rows tall
+# (tmux.py), but tmux resizes panes to an attached client, so in a fresh
+# pane taller than the cap the composer can sit above the scan window:
+# the reader then returns None (log-only recovery) and get_status falls
+# back to PROCESSING, rather than risk matching a transcript prompt row.
 COMPOSER_SCAN_ROWS = 60
 COMPOSER_RAIL_PATTERN = r"^\s*[─━═]{10,}\s*$"
 # The processing hint row shares the prompt glyph; it is not a draft.
