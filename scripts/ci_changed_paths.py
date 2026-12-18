@@ -53,13 +53,73 @@ FILTERS = {
         ".github/workflows/gh-pages.yml",
     ),
     "hermes_shelf": (
-        "examples/ui/apps/cao-shelf/hermes/desktop/**",
-        "examples/ui/apps/cao-shelf/hermes/tests/page/**",
+        "apps/cao-shelf/hermes/desktop/**",
+        "apps/cao-shelf/hermes/tests/page/**",
+    ),
+    # The cao-shelf-apps job runs the apps and the Kiro Crew example's rig. It also reads the
+    # cao-ops-mcp tools, including the ones plugins register (the manifest's disabledTools check),
+    # the Python dependencies and the mypy settings.
+    "cao_shelf": (
+        "apps/cao-shelf/**",
+        "examples/ui/apps/cao-shelf/**",
+        "src/cli_agent_orchestrator/ops_mcp_server/**",
+        "src/cli_agent_orchestrator/plugins/**",
+        "pyproject.toml",
+        "uv.lock",
+        "mypy.ini",
+        # the page's vite.config.ts imports the shipped-set recorder; tsc reads its interface
+        "scripts/shipped-packages.mjs",
+        "scripts/shipped-packages.d.mts",
+        # the job runs the dependency gate's check of the page's real build record
+        "scripts/dependency_security.py",
+        ".github/dependency-security/policy.json",
+        "test/test_dependency_security_review.py",
+        "test/test_dependency_security_shipped.py",
     ),
 }
 
 for name in FILTERS:
     FILTERS[name] += (".github/workflows/ci.yml", "scripts/ci_changed_paths.py")
+
+# Exclude-based filters: True unless EVERY changed path matches one of the
+# patterns. A path nobody listed (a new directory, a new file type) therefore
+# selects the job, so a forgotten entry costs CI time and never skips work.
+EXCLUDE_FILTERS = {
+    # `python`: a change that can make the unit suite differ between Python
+    # versions. The unit suite reads these files but does not parse or run them
+    # as Python, so PRs changing only these run Unit Tests on 3.12 alone (#1726).
+    # They must still run it once: many unit tests read docs, skills and
+    # workflows. Python files under docs/ (docs/examples/*.py) are not excluded.
+    "python": (
+        "*.md",
+        "*.png",
+        "*.gif",
+        "*.jpg",
+        "*.svg",
+        "*.mmd",
+        "*.mp4",
+        "*.webm",
+        "web/*",
+        "tui/*",
+        "cao_mcp_apps/*",
+        "changelog.d/*",
+    ),
+}
+
+# Paths an exclude pattern above matches but that still select the filter.
+# The unit suite ast.parses or execs the ```python blocks in these Markdown files
+# (test/services/test_script_lint.py, test/test_authoring_sequence_is_documented.py,
+# examples/basics/skills/fixture/apply_checklist.py), with the running
+# interpreter's grammar, so 3.12-only syntax in them fails only on 3.11.
+# test_ci_changed_paths.py finds such files and fails if one is missing here.
+EXCLUDE_EXCEPTIONS = {
+    "python": (
+        "skills/cao-workflow/*",
+        "src/cli_agent_orchestrator/skills/cao-workflow/*",
+        "docs/workflows.md",
+        "examples/basics/skills/fixture/*",
+    ),
+}
 
 
 def changed_revisions(event_name: str, event: dict) -> tuple[str, str]:
@@ -69,10 +129,22 @@ def changed_revisions(event_name: str, event: dict) -> tuple[str, str]:
 
 
 def matching_filters(paths: list[str]) -> dict[str, bool]:
-    return {
+    # `git diff -z` ends with a NUL, so the split leaves an empty name. It must
+    # not count as a changed path: no exclude pattern matches "", so it would
+    # select every exclude-based filter on every PR.
+    paths = [path for path in paths if path]
+    results = {
         name: any(fnmatch.fnmatchcase(path, pattern) for path in paths for pattern in patterns)
         for name, patterns in FILTERS.items()
     }
+    for name, patterns in EXCLUDE_FILTERS.items():
+        exceptions = EXCLUDE_EXCEPTIONS.get(name, ())
+        results[name] = any(
+            any(fnmatch.fnmatchcase(path, pattern) for pattern in exceptions)
+            or not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+            for path in paths
+        )
+    return results
 
 
 def main() -> None:
@@ -80,13 +152,15 @@ def main() -> None:
     event_name = os.environ["GITHUB_EVENT_NAME"]
     if event_name in ("push", "merge_group"):
         print(f"{event_name}: run every filtered job")
-        results = dict.fromkeys(FILTERS, True)
+        results = dict.fromkeys([*FILTERS, *EXCLUDE_FILTERS], True)
     else:
         base, head = changed_revisions(event_name, event)
         if not base or not head or base == "0" * 40:
             raise ValueError("no valid change range; refusing to skip jobs")
         changes = (
-            subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, head])
+            subprocess.check_output(
+                ["git", "diff", "--name-only", "--no-renames", "-z", base, head]
+            )
             .decode()
             .split("\0")
         )

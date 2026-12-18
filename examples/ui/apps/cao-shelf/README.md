@@ -1,12 +1,50 @@
-# CAO Shelf
+# CAO Shelf examples
 
-The CAO Shelf shows every CAO session on one page. You can ask a conductor, answer a waiting terminal, start a session and stop a session from it.
+The CAO Shelf shows every CAO session on one page inside a desktop app, with controls to
+ask, answer, start, stop and remote control. The app code is in
+[`apps/cao-shelf/`](../../../../apps/cao-shelf/README.md). This folder holds the material
+for trying, testing and understanding each host.
 
-The shelf rules live in one Python package, `cao_shelf`. Each folder here is the same shelf in a different host app. Only the host is different: the page and the HTTP routes that the host serves.
+Both host apps import the shared backend package `cao_shelf` from
+[`apps/cao-shelf/shelf-core/`](../../../../apps/cao-shelf/shelf-core/README.md). Only the host
+is different:
 
-| Host app | Example | Status |
-|----------|---------|--------|
-| Kiro Crew | [`kiro-crew/`](kiro-crew/README.md) | The first host, with the remote-control chat. `cao_shelf` lives in its `backend/` folder. |
-| Hermes desktop | [`hermes/`](hermes/README.md) | Ask, answer, start and stop. No remote-control chat. |
+| Part | Kiro Crew | Hermes |
+|------|-----------|--------|
+| Routes | `backend/server.py` with signed proxy | `dashboard/plugin_api.py`, mounted at `/api/plugins/cao-shelf/` |
+| Page | `ui/` React bundle | `desktop/plugin.js` (plain JavaScript, no build step) |
+| Remote control | Yes (chat on `cao-remote-control` agent) | Not in this version |
 
-To add a host app, add a folder here. Import `cao_shelf` from `kiro-crew/backend/`, as [`hermes/dashboard/plugin_api.py`](hermes/dashboard/plugin_api.py) does. Do not copy the package.
+## What you can try
+
+### Kiro Crew
+
+The Kiro Crew App adds a sidebar page with session cards, tier toggles, and remote control
+from a chat. You need Kiro Crew 0.12.2, `cao-server` and `cao-ops-mcp-server` on `PATH`.
+
+| What | Command (from `kiro-crew/`) | What you see |
+|---|---|---|
+| The page without Kiro Crew | `make dev` | Fake CAO, real backend, SDK stub at `http://127.0.0.1:8765/` |
+| An isolated Kiro Crew | `make harness-up` | Kiro Crew on port 5499, scratch CAO on 9990, the App installed |
+| Playwright journeys | `make e2e` | 49 journeys against the harness |
+| The rig's own tests | `make check-rig` | Fake CAO, mock model, dev server and shellcheck |
+
+Build the dependencies first: `make -C ../../../../../apps/cao-shelf/kiro-crew ui-deps build-ui`
+(run from `kiro-crew/`).
+
+Full documentation (install, configure, architecture, security, tour, remote control,
+troubleshooting): [`kiro-crew/README.md`](kiro-crew/README.md).
+
+### Hermes
+
+The Hermes plugin adds a sidebar page with session cards, a Show stale button, ask, answer,
+start and stop. No remote control in this version. You need Hermes, `cao-server` and this
+repository checkout.
+
+Full documentation (install, configure, tour, troubleshooting, remove):
+[`hermes/README.md`](hermes/README.md).
+
+| Example | Shows |
+|---------|-------|
+| [`kiro-crew/`](kiro-crew/README.md) | The page without Kiro Crew, an isolated Kiro Crew with scratch CAO, the Playwright journeys, and the design notes |
+| [`hermes/`](hermes/README.md) | Install, configure, use, troubleshoot and remove the Hermes plugin |

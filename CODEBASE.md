@@ -87,7 +87,10 @@ Terminal mechanics are abstracted by `backends/base.py` and selected through
 `backends/factory.py` and `backends/registry.py`. The tmux implementation uses
 `clients/tmux.py`; the herdr implementation integrates its own terminal
 backend. Provider logic should not assume a concrete backend when the base
-contract supplies the operation.
+contract supplies the operation. The experimental `herdr-app` backend
+(`backends/herdr_app_backend.py`) runs terminals in a herdr-core session that the
+Herdr desktop app shows, one space per session and one tab per terminal; see
+[Herdr app](docs/herdr-app.md).
 
 ## Persistence and event flow
 
@@ -109,6 +112,11 @@ Workflow specifications and runs are handled by the workflow services and the
 separate `src/cao_workflow/` package. Scheduled flows are handled by
 `services/flow_service.py`. Memory, archive, wiki, and graph modules own their
 respective persistence and projection behavior.
+
+`services/remote/` supports the experimental `cao remote` command: a local registry
+of boxes (`registry.py`), read-only laptop and box checks (`checks.py`), consent-gated
+setup (`connect.py`), and the subprocess seam they share (`runner.py`); see the
+[Remote CLI reference](docs/remote-cli.md).
 
 ## Plugins, security, and telemetry
 

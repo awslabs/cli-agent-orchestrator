@@ -491,6 +491,28 @@ async def test_run_without_a_terminal_stores_only_admission_digest(monkeypatch, 
 
 
 @pytest.mark.asyncio
+async def test_run_script_workflow_clears_the_held_admission_block(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import frozen_run_memory, memory_gateway
+
+    content = "<cao-memory>admitted</cao-memory>"
+    held = []
+    original_hold = frozen_run_memory.hold_admission
+
+    def spy_hold(run_id, block):
+        held.append(run_id)
+        original_hold(run_id, block)
+
+    monkeypatch.setattr(memory_gateway, "memory_context_for_run", lambda root: content)
+    monkeypatch.setattr(frozen_run_memory, "hold_admission", spy_hold)
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0))
+    await run_script_workflow(
+        _FakeScriptSpec(), {}, "clears-admission", working_directory=str(tmp_path)
+    )
+    assert held == ["clears-admission"]
+    assert "clears-admission" not in frozen_run_memory._admission_blocks
+
+
+@pytest.mark.asyncio
 async def test_resolve_error_at_admission_freezes_empty_block(monkeypatch, tmp_path):
     from cli_agent_orchestrator.services import memory_gateway
 
@@ -1769,6 +1791,43 @@ async def test_superseded_queued_background_script_does_not_spawn(monkeypatch):
     await queued_task
     assert len(spawned) == 1
     assert workflow_journal.get_run(run_id).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_background_drive_clears_the_held_admission_block(monkeypatch):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-held-admission"
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=True,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+    frozen_run_memory.hold_admission(run_id, "<cao-memory>admitted</cao-memory>")
+
+    await api_main._run_in_background(
+        record, SimpleNamespace(source="print('queued')\n"), run_id, "script", {}
+    )
+
+    assert spawned == []
+    assert run_id not in frozen_run_memory._admission_blocks
 
 
 @pytest.mark.asyncio

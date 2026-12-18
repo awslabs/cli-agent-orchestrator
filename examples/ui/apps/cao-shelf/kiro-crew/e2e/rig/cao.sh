@@ -35,7 +35,6 @@ done
 rig_check_scratch
 rig_check_ports
 
-REPO_ROOT="$(cd "$EXAMPLE_DIR/../../../../.." && pwd)"
 MOCK_BIN="$REPO_ROOT/test/providers/fixtures/bin"
 TMUX_TMP="$WORK_DIR/tmux-tmp"
 CAO_USER_HOME="$WORK_DIR/cao-user"
