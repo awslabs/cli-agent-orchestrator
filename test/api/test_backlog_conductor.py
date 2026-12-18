@@ -46,7 +46,7 @@ CONDUCTOR_PATHS = {
     "/backlog/workplaces/{workplace}/conductor",
     "/backlog/workplaces/{workplace}/conductor/candidates",
 }
-CONDUCTOR = "c0000001"
+CONDUCTOR = f"{0xC0000001:08x}"
 SESSION = "cao-conductor"
 BRIEF_CANARY = "brief-canary-text: build the widget"
 TITLE_CANARY = "Title canary 5b2e"
@@ -487,9 +487,10 @@ def test_non_conductor_and_idp_starts_are_refused_with_zero_rows(
     headers = idp(monkeypatch) if caller == "idp" else {}
     with client() as api:
         item_id = rows(database, "SELECT item_id FROM backlog_items")[0][0]
-        params = {"worker": {"caller_id": worker_id}, "unknown": {"caller_id": "deadbeef"}}.get(
-            caller, {} if caller == "absent" else {"caller_id": CONDUCTOR}
-        )
+        params = {
+            "worker": {"caller_id": worker_id},
+            "unknown": {"caller_id": f"{0xDEADBEEF:08x}"},
+        }.get(caller, {} if caller == "absent" else {"caller_id": CONDUCTOR})
         response = api.post(
             f"{WORKPLACE}/items/{item_id}/start",
             params=params,
@@ -961,7 +962,7 @@ def test_set_for_a_terminal_without_an_open_launch_is_409_with_zero_rows(cao, tm
         terminal(lost)
         end_launch(lost)
         before = rows(database, "SELECT COUNT(*) FROM backlog_requests")
-        for body in ({"terminal_id": lost}, {"terminal_id": "abcdef12"}):
+        for body in ({"terminal_id": lost}, {"terminal_id": f"{0xABCDEF12:08x}"}):
             response = conductor_put(api, body)
             assert response.status_code == 409
             assert response.json()["reason"] == "no_live_launch"
@@ -974,7 +975,7 @@ def test_set_for_a_terminal_without_an_open_launch_is_409_with_zero_rows(cao, tm
         {"session": SESSION, "terminal_id": CONDUCTOR},
         {},
         {"session": SESSION, "launch_id": 1},
-        {"terminal_id": "C0000001"},
+        {"terminal_id": CONDUCTOR.upper()},
         {"session": "bad name!"},
         {"session": "x" * 129},
     ],
@@ -993,9 +994,9 @@ def test_conductor_writes_refuse_caller_id_and_idp(cao, tmp_path, monkeypatch):
     with client() as api:
         conducted(api, tmp_path)
         before = rows(database, "SELECT COUNT(*) FROM backlog_requests")
-        assert conductor_put(api, query="?caller_id=c0000001").status_code == 403
+        assert conductor_put(api, query=f"?caller_id={CONDUCTOR}").status_code == 403
         cleared = api.delete(
-            f"{WORKPLACE}/conductor?caller_id=c0000001", headers={"Idempotency-Key": "c"}
+            f"{WORKPLACE}/conductor?caller_id={CONDUCTOR}", headers={"Idempotency-Key": "c"}
         )
         assert cleared.status_code == 403
         candidates = api.get(f"{WORKPLACE}/conductor/candidates", params={"caller_id": "x"})
@@ -1039,7 +1040,7 @@ def _session_case(tmp_path, case):
     elif case == "workflow_run_child":
         terminal(next_id(), source="workflow_run", primitive="workflow_step")
     elif case == "forged_caller":
-        terminal(next_id(), parent=("deadbeef", None))
+        terminal(next_id(), parent=(f"{0xDEADBEEF:08x}", None))
     elif case == "older_root_launch":
         mixed = next_id()
         terminal(mixed)

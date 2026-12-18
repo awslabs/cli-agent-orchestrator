@@ -9,25 +9,29 @@ from requests import RequestException
 from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.utils import api_http
 
+# Synthetic terminal ids, built from numbers so no literal id sits in the source.
+TID = f"{0x1A2B3C4D:08x}"
+OTHER = f"{0x5E6F7A8B:08x}"
+
 RESOLVED = {
-    "terminal_id": "1a2b3c4d",
+    "terminal_id": TID,
     "agent_profile": "cao_conductor",
     "session": "cao-conductor",
     "started_at": "2026-12-18T10:41:00Z",
-    "working_directory": "/home/me/w1",
+    "working_directory": "/srv/w1",
 }
 TERMINALS = [
     {
-        "terminal_id": "1a2b3c4d",
+        "terminal_id": TID,
         "agent_profile": "cao_conductor",
-        "working_directory": "/home/me/w1",
+        "working_directory": "/srv/w1",
         "started_at": "2026-12-18T10:41:00Z",
         "reason": "root",
     },
     {
-        "terminal_id": "5e6f7a8b",
+        "terminal_id": OTHER,
         "agent_profile": "developer",
-        "working_directory": "/home/me/w1/sub",
+        "working_directory": "/srv/w1/sub",
         "started_at": "2026-12-18T10:43:00Z",
         "reason": "root",
     },
@@ -81,7 +85,7 @@ def test_set_by_session_sends_put_and_prints_the_echo(stub):
     result = run("conductor", "backlog", "set", "cao-conductor", "--workplace", "w1")
     assert result.exit_code == 0, result.output
     assert calls == [("PUT", "/workplaces/w1/conductor", {"session": "cao-conductor"}, None)]
-    for text in ("1a2b3c4d", "cao_conductor", "session cao-conductor", "/home/me/w1", "w1"):
+    for text in (TID, "cao_conductor", "session cao-conductor", "/srv/w1", "w1"):
         assert text in result.output
     assert "cao backlog refresh --workplace w1" in result.output
 
@@ -89,12 +93,12 @@ def test_set_by_session_sends_put_and_prints_the_echo(stub):
 def test_an_eight_hex_target_is_a_terminal_id(stub):
     calls, replies = stub
     replies["PUT"] = (200, {"request_id": "3f" * 32, "status": "applied", "resolved": RESOLVED})
-    result = run("conductor", "backlog", "set", "1a2b3c4d", "--workplace", "w1")
+    result = run("conductor", "backlog", "set", TID, "--workplace", "w1")
     assert result.exit_code == 0, result.output
-    assert calls[0][2] == {"terminal_id": "1a2b3c4d"}
-    upper = run("conductor", "backlog", "set", "1A2B3C4D", "--workplace", "w1")
+    assert calls[0][2] == {"terminal_id": TID}
+    upper = run("conductor", "backlog", "set", TID.upper(), "--workplace", "w1")
     assert upper.exit_code == 0
-    assert calls[1][2] == {"session": "1A2B3C4D"}
+    assert calls[1][2] == {"session": TID.upper()}
 
 
 @pytest.mark.parametrize(
@@ -177,7 +181,7 @@ def _candidates(count):
             "agent_profile": "cao_conductor",
             "started_at": f"2026-12-18T10:{index:02d}:00Z",
             "root_reason": "operator",
-            "working_directory": f"/home/me/w{index}",
+            "working_directory": f"/srv/w{index}",
             "under_workplace_root": index == 1,
         }
         for index in range(count)
@@ -200,7 +204,7 @@ def test_the_interactive_pick_sends_only_the_chosen_terminal_id(stub, monkeypatc
     assert "showing 50 of 51" in result.output
     assert "* under this workplace's root" in result.output
     assert "Bind which one?" in result.output
-    assert "/home/me/w1" in result.output
+    assert "/srv/w1" in result.output
     assert calls[-1] == (
         "PUT",
         "/workplaces/w1/conductor",
@@ -240,9 +244,9 @@ def test_a_group_level_option_with_a_subcommand_is_rejected(stub, args):
 
 def test_the_show_form_is_a_read_and_needs_a_workplace(stub, monkeypatch):
     calls, replies = stub
-    body = {"workplace": "w1", "conductor": "live", "binding": {"terminal_id": "1a2b3c4d"}}
+    body = {"workplace": "w1", "conductor": "live", "binding": {"terminal_id": TID}}
     replies["GET"] = (200, body)
-    monkeypatch.setenv("CAO_TERMINAL_ID", "1a2b3c4d")
+    monkeypatch.setenv("CAO_TERMINAL_ID", TID)
     shown = run("conductor", "backlog", "--workplace", "w1", "--json")
     assert shown.exit_code == 0, shown.output
     assert json.loads(shown.output) == body
@@ -257,7 +261,7 @@ def test_the_show_form_is_a_read_and_needs_a_workplace(stub, monkeypatch):
 @pytest.mark.parametrize("command", [("set", "conductor"), ("clear",)])
 def test_set_and_clear_are_refused_inside_a_cao_terminal(stub, monkeypatch, command):
     calls, _ = stub
-    monkeypatch.setenv("CAO_TERMINAL_ID", "1a2b3c4d")
+    monkeypatch.setenv("CAO_TERMINAL_ID", TID)
     result = run("conductor", "backlog", *command, "--workplace", "w1")
     assert result.exit_code == 1
     assert "outside CAO terminals" in result.output

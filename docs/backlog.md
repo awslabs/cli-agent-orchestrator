@@ -266,7 +266,7 @@ from your own shell (inside a CAO terminal, `set` and `clear` are refused):
 
 ```sh
 cao conductor backlog set cao-conductor --workplace SLUG   # by session name
-cao conductor backlog set 1a2b3c4d --workplace SLUG        # by terminal id
+cao conductor backlog set TERMINAL_ID --workplace SLUG     # by terminal id
 cao conductor backlog set --workplace SLUG                 # pick from a list
 cao conductor backlog --workplace SLUG                     # show the binding
 cao conductor backlog clear --workplace SLUG
