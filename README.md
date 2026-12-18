@@ -144,8 +144,8 @@ provider override while keeping the same sequence.
 - [Tool restrictions](docs/tool-restrictions.md): roles, allowlists, and
   provider enforcement.
 - [Updating CAO](docs/updating.md): update an installed uv tool.
-- [Remote CLI reference](docs/remote-cli.md): local Remote CAO registration
-  and read-only prerequisite checks.
+- [Remote CLI reference](docs/remote-cli.md): local registration, read-only checks,
+  and consent-gated `connect` (writes SSH config, pins a host key, runs SSM Run Command).
 - [Remote CAO](docs/remote.md): run CAO on one always-on EC2 box and reach it from your laptop.
 
 ### Examples

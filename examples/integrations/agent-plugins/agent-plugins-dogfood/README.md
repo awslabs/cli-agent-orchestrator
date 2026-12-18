@@ -49,7 +49,7 @@ behaviour the fix depends on — so §2a requires the **observational** step. It
 the live half here because it needs the provider binary; the offline substitute
 still fails the recording if CAO stops disabling the server. The observed
 no-spawn behaviour was verified against **OpenCode 1.18.15** (see
-[`../../../docs/issues/573-agent-plugins/opencode-verification.md`](../../../../docs/issues/573-agent-plugins/opencode-verification.md)).
+[`../../../../docs/issues/573-agent-plugins/opencode-verification.md`](../../../../docs/issues/573-agent-plugins/opencode-verification.md)).
 
 ## Running
 
