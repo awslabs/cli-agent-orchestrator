@@ -78,7 +78,12 @@ def approve(task_id: str, check: str) -> None:
 @task.command()
 @click.argument("task_id", type=TASK_ID)
 def accept(task_id: str) -> None:
-    """Record advisory acceptance; same-user agents may invoke this CLI."""
+    """Accept the current worker's reported_done (advisory) and run the check.
+
+    Only an assigned task whose worker reported reported_done can be accepted, and the
+    acceptance counts for that report only: a new reported_done needs a new acceptance.
+    Same-user agents may invoke this CLI.
+    """
     _render(lambda: task_service.accept(task_id, actor=_user_actor(), channel="cli"))
 
 

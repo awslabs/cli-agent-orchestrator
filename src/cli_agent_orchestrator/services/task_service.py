@@ -16,9 +16,14 @@ from cli_agent_orchestrator.services import event_store, task_events
 from cli_agent_orchestrator.services.done_checks import (
     APPROVAL_POLICY,
     accepted_facts,
+    baseline_facts,
+    baseline_leaves,
+    current_assignment,
+    current_report,
     evaluate_facts,
     read_facts,
     validate_check,
+    with_baseline,
 )
 
 JSON_FIELDS = ("depends_on", "done_check", "evidence", "correlation")
@@ -252,22 +257,73 @@ def request_check_change(task_id: str, *, actor: str, check: dict, channel: str 
         )
 
 
+def _artifact_baseline(task: dict):
+    """Read the artifact facts outside the write lock; ``None`` when the check has no artifact."""
+    baseline = baseline_facts(task["done_check"], task["working_directory"])
+    return baseline if baseline_leaves(baseline) else None
+
+
+def _record_baseline(conn, task: dict, actor: str, assignment_id: str, baseline) -> None:
+    conn.execute(
+        "INSERT INTO task_baselines (task_id,assignment_id,check_hash,facts,created_at) "
+        "VALUES (?,?,?,?,?)",
+        (
+            task["id"],
+            assignment_id,
+            task["check_hash"],
+            json.dumps(baseline, sort_keys=True),
+            _now(),
+        ),
+    )
+    leaves = baseline_leaves(baseline)
+    payload: dict = {
+        "assignment_id": assignment_id,
+        "check_hash": task["check_hash"],
+        "artifacts": leaves,
+    }
+    if len(json.dumps(payload).encode()) > event_store.MAX_PAYLOAD_BYTES:
+        # Long paths: keep the history bounded by naming each path by its hash.
+        payload["artifacts"] = [
+            {
+                "path_sha256": hashlib.sha256(leaf["path"].encode()).hexdigest(),
+                "exists": leaf["exists"],
+                "sha256": leaf["sha256"],
+            }
+            for leaf in leaves
+        ]
+    task_events.record(conn, "task.baseline_recorded", task["id"], actor, payload)
+
+
 def assign(task_id: str, *, actor: str, assignee: str, worker_launch_id: int | None = None) -> dict:
+    # The artifact baseline is taken at the first assignment, not at approval: a waiting task's
+    # dependency may write the same file, and that output must not count as this task's work.
+    with _db() as conn:
+        original = _get(conn, task_id)
+        needs_baseline = original["state"] == "ready" and current_assignment(conn, task_id) is None
+    baseline = _artifact_baseline(original) if needs_baseline else None
     with _db(write=True) as conn:
         task = _get(conn, task_id)
         _require_owner(task, actor)
         if task["state"] != "ready" or not assignee:
             raise ValueError("only ready tasks may be assigned")
-        return _update(
-            conn,
-            task,
-            actor,
-            "task.assigned",
-            {"assignee": assignee, "worker_launch_id": worker_launch_id},
-            state="assigned",
-            assignee=assignee,
-            worker_status=None,
+        first_assignment = current_assignment(conn, task_id) is None
+        if first_assignment and task["check_hash"] != original["check_hash"]:
+            raise ValueError("stale task version")
+        if first_assignment and not needs_baseline:
+            baseline = _artifact_baseline(task)
+        task = _update(
+            conn, task, actor, None, {}, state="assigned", assignee=assignee, worker_status=None
         )
+        assignment_id = task_events.record(
+            conn,
+            "task.assigned",
+            task_id,
+            actor,
+            {"assignee": assignee, "worker_launch_id": worker_launch_id},
+        )
+        if first_assignment and baseline is not None:
+            _record_baseline(conn, task, actor, assignment_id, baseline)
+        return task
 
 
 def report_status(
@@ -312,11 +368,25 @@ def report_status(
 
 
 def evaluate(task_id: str, *, actor: str) -> dict:
+    return _evaluate(task_id, actor=actor, party_only=True)
+
+
+def _baseline(conn, task_id: str):
+    row = conn.execute("SELECT facts FROM task_baselines WHERE task_id=?", (task_id,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def _evaluate(task_id: str, *, actor: str, party_only: bool) -> dict:
+    """Run the frozen check. ``party_only=False`` is only for a CLI acceptance just recorded."""
+
+    def refuse(task: dict) -> bool:
+        if task["state"] != "assigned":
+            return True
+        return party_only and actor != task["assignee"] and actor != task["owner"]
+
     with _db() as conn:
         original = _get(conn, task_id)
-    if original["state"] != "assigned" or (
-        actor != original["assignee"] and actor != original["owner"]
-    ):
+    if refuse(original):
         raise PermissionError("only the owner or assigned worker may evaluate an assigned task")
     try:
         artifact_facts = read_facts(
@@ -328,10 +398,14 @@ def evaluate(task_id: str, *, actor: str) -> dict:
         task = _get(conn, task_id)
         if task["version"] != original["version"] or task["state"] != original["state"]:
             raise ValueError("stale task version")
-        if task["state"] != "assigned" or (actor != task["assignee"] and actor != task["owner"]):
+        if refuse(task):
             raise PermissionError("only the owner or assigned worker may evaluate an assigned task")
         try:
-            facts = accepted_facts(task["done_check"], artifact_facts, conn, task_id)
+            facts = with_baseline(
+                task["done_check"],
+                accepted_facts(task["done_check"], artifact_facts, conn, task_id),
+                _baseline(conn, task_id),
+            )
             result = evaluate_facts(task["done_check"], facts)
         except Exception:
             facts, result = None, "unknown"
@@ -440,17 +514,30 @@ def cancel(task_id: str, *, actor: str, channel: str = "api") -> dict:
 
 
 def accept(task_id: str, *, actor: str, channel: str) -> dict:
+    """Accept the current assignment's latest ``reported_done``, then run the frozen check.
+
+    The acceptance covers that report only: a later ``reported_done`` needs a new acceptance.
+    """
     if channel != "cli":
         raise PermissionError("person acceptance requires the CLI channel")
     with _db(write=True) as conn:
         task = _get(conn, task_id)
-        if task["state"] not in {"ready", "assigned", "waiting"}:
+        assignment_id = current_assignment(conn, task_id)
+        report_id = current_report(conn, task_id)
+        if (
+            task["state"] != "assigned"
+            or task["worker_status"] != "reported_done"
+            or assignment_id is None
+            or report_id is None
+        ):
             raise ValueError("task not open for acceptance")
         who = actor
         now = _now()
         inserted = conn.execute(
-            "INSERT OR IGNORE INTO task_acceptances VALUES (?,?,?,?,?)",
-            (task_id, who, channel, ACCEPTANCE_TRUST_WITHOUT_AUTH, now),
+            "INSERT OR IGNORE INTO task_assignment_acceptances "
+            "(task_id,assignment_id,report_id,who,channel,trust,created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (task_id, assignment_id, report_id, who, channel, ACCEPTANCE_TRUST_WITHOUT_AUTH, now),
         )
         if inserted.rowcount:
             task_events.record(
@@ -458,17 +545,28 @@ def accept(task_id: str, *, actor: str, channel: str) -> dict:
                 "task.accepted",
                 task_id,
                 actor,
-                {"channel": channel, "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH},
+                {
+                    "channel": channel,
+                    "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH,
+                    "assignment_id": assignment_id,
+                    "report_id": report_id,
+                },
             )
         else:
             row = conn.execute(
-                "SELECT created_at FROM task_acceptances WHERE task_id=? AND who=? AND channel=?",
-                (task_id, who, channel),
+                "SELECT created_at FROM task_assignment_acceptances "
+                "WHERE task_id=? AND assignment_id=? AND report_id=? AND who=?",
+                (task_id, assignment_id, report_id, who),
             ).fetchone()
             now = row[0]
-        return {
-            "who": who,
-            "channel": channel,
-            "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH,
-            "accepted_at": now,
-        }
+    evaluated = _evaluate(task_id, actor=actor, party_only=False)
+    return {
+        "who": who,
+        "channel": channel,
+        "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH,
+        "accepted_at": now,
+        "assignment_id": assignment_id,
+        "report_id": report_id,
+        "state": evaluated["state"],
+        "check_result": evaluated["check_result"],
+    }
