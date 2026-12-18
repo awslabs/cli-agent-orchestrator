@@ -552,3 +552,43 @@ def test_the_cell_budget_is_a_small_multiple_of_the_chunk():
             monitor._process_chunk("t1", rewrite)
             changed = monitor._capture_generation["t1"] == generation + 1
             assert changed is expect_change, (cells, budget)
+
+
+def test_a_reset_that_blanks_a_screen_of_unknown_text_counts_as_a_change():
+    """Text on record unknown (after a scroll over budget), then ESC c erases the screen.
+
+    The reset leaves a blank screen that fits the budget. Every row then compares equal to
+    "never written", so without a rebuild the chunk would read as no change although a full
+    screen of text is gone.
+    """
+    with _patched_monitor_deps(_tmux_backend()), patch.object(sm_module, "provider_manager") as pm:
+        pm.get_provider.return_value = _agy()
+        monitor = StatusMonitor()
+        monitor._process_chunk("t1", _full_screen())
+        monitor._process_chunk("t1", "\r\n" + "w" * 100)  # a scroll over budget: unknown
+        assert monitor._screen_rows["t1"] is None, "premise: the text on record is unknown"
+        generation = monitor._capture_generation["t1"]
+
+        monitor._process_chunk("t1", "\x1bc")  # RIS: a full reset, the buffer is empty
+
+        assert monitor._capture_generation["t1"] == generation + 1, "the blanked screen is a change"
+        assert monitor._screen_rows["t1"] == {}, "the record is rebuilt: every row blank"
+
+        monitor._process_chunk("t1", "\x1bc")  # a second reset of a blank screen: nothing changed
+        assert monitor._capture_generation["t1"] == generation + 1
+
+
+def test_a_reset_after_a_failed_comparison_counts_as_a_change():
+    """A failed comparison also leaves the text on record unknown, and a reset must be seen."""
+    with _patched_monitor_deps(_tmux_backend()), patch.object(sm_module, "provider_manager") as pm:
+        pm.get_provider.return_value = _agy()
+        monitor = StatusMonitor()
+        monitor._process_chunk("t1", ONE_CELL)  # row 0 holds "x"
+        monitor._screen_rows["t1"] = _FailsOnce(monitor._screen_rows["t1"])
+        monitor._process_chunk("t1", "\x1b[3;1Hz")  # fails: the record is dropped
+        assert "t1" not in monitor._screen_rows, "premise: the text on record is unknown"
+        generation = monitor._capture_generation["t1"]
+
+        monitor._process_chunk("t1", "\x1bc")  # RIS: every row is blank now
+
+        assert monitor._capture_generation["t1"] == generation + 1

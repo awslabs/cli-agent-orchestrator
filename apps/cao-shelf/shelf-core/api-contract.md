@@ -151,13 +151,19 @@ test suites in one change.
   `status_generation` is CAO's (`-` when CAO reports none). `<hash>` is the first 32 hex characters
   of the SHA-256 of the whole output CAO returned, not of the 20-line `tail`. CAO keeps
   `status_generation` when a waiting terminal reaches another waiting prompt, so the hash is what
-  tells those prompts apart. `output_generation` is not in the token, because CAO still bumps it on a
-  repaint of the same frame. For a provider read from raw output (one that does not use screen
-  detection, such as `kiro_cli` and `copilot_cli`, and every provider when `CAO_PYTE_STATUS=false`),
-  every chunk counts. For the others, a chunk that touches more cells than its comparison budget (a
-  scroll, or a full repaint of a full screen; the budget is counted in cells, not rows) counts as a
-  change even when the text is the same, and each later chunk that dirties a row counts too, until a
-  chunk can read every row within the budget. The cached tail is used only while both
+  tells those prompts apart. `output_generation` is not in the token: it can move while the text
+  stays the same (the exceptions below), and the hash already covers the text. The base rule is
+  that a chunk that changes the text of no row does not advance `output_generation`, so a repaint
+  of the same frame leaves it as it was. There are two exceptions. A provider read from raw output
+  (one that does not use screen detection, such as `kiro_cli` and `copilot_cli`, and every provider
+  when `CAO_PYTE_STATUS=false`) advances it on every chunk. For the others, a chunk advances it
+  even when the text is the same if the rows CAO must read hold more cells than the comparison
+  budget (a scroll, or a full repaint of a full screen), and so does each later chunk that dirties
+  a row, up to and including the first chunk that can read every row within the budget. After that
+  chunk, a chunk that leaves the text of every row the same does not advance it. The budget is
+  counted in cells, not rows. In `services/status_monitor.py` it is
+  `SCREEN_COMPARE_CELLS_PER_CHAR * len(chunk) + SCREEN_COMPARE_CELLS_FLOOR`: 2 cells for each
+  character of the chunk, plus 512. The cached tail is used only while both
   `status_generation` and `output_generation` are unchanged.
 * `POST /api/terminals/{id}/answer` requires that `prompt_token`. One answer per terminal runs at a
   time. It re-reads the terminal and answers `409 not_waiting` (`detail.status`) if it is no longer

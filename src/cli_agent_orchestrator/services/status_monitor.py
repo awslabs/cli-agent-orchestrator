@@ -855,6 +855,7 @@ class StatusMonitor:
         which keeps the old behaviour of counting the chunk as activity.
         """
         scr = self._screens.get(terminal_id)
+        fresh = scr is None  # a screen with no history: a blank one has lost nothing
         if scr is None:
             import pyte
 
@@ -954,13 +955,15 @@ class StatusMonitor:
             self._screens[terminal_id] = scr
         scr[1].feed(chunk)
         try:
-            return self._screen_text_changed_locked(terminal_id, scr[0], len(chunk))
+            return self._screen_text_changed_locked(terminal_id, scr[0], len(chunk), fresh)
         except Exception:
             logger.debug("screen change check failed for %s", terminal_id, exc_info=True)
             self._screen_rows.pop(terminal_id, None)
             return True
 
-    def _screen_text_changed_locked(self, terminal_id: str, rendered, chunk_len: int) -> bool:
+    def _screen_text_changed_locked(
+        self, terminal_id: str, rendered, chunk_len: int, fresh: bool = False
+    ) -> bool:
         """Whether the chunk just fed changed the text of any row. Caller holds the lock.
 
         Only the rows pyte marked dirty are read, and each row's text is compared with what
@@ -976,7 +979,10 @@ class StatusMonitor:
           above): every row is read, not only the dirty ones, once the cell budget allows.
           A row nobody rewrites would otherwise stay unrecorded and its later erase would
           compare equal. While the screen is too full to read within the budget, each chunk
-          that dirties a row counts as a change.
+          that dirties a row counts as a change. Once it is rebuilt, the chunk that rebuilt
+          it counts as a change too: there was nothing to compare it with, and a reset that
+          blanks the screen would otherwise read as rows equal to "never written". The
+          first chunk of a new screen (``fresh``) is the exception: it has no text to lose.
         """
         dirty = rendered.dirty
         if not dirty:
@@ -991,12 +997,16 @@ class StatusMonitor:
                 dirty.clear()
                 self._screen_rows[terminal_id] = None
                 return True
+        unknown = rows is None and not fresh
         if rows is None:
             rows = self._screen_rows[terminal_id] = {}
         else:
             to_read = sorted(dirty)
         dirty.clear()
-        changed = False
+        # With no text on record for a screen that has had output, nothing says the rows did
+        # not change: a reset that blanks it reads as rows equal to "never written". A dirty
+        # row is a change.
+        changed = unknown
         for y in to_read:
             # The row's text: its written cells, keyed by column. pyte stores only written
             # cells, so this costs what the row holds, not the screen width. Blank cells
