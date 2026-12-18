@@ -12,9 +12,9 @@ spirit as the super-agent sample (#1300).
 
 Want an agent to do the setup for you? Point it at [`AGENT-SETUP.md`](AGENT-SETUP.md); it starts from a laptop with nothing installed.
 
-> **Nothing here creates AWS resources by itself.** Every command that creates
-> or deletes something in your account is written out in this README for you
-> to run. `bootstrap.sh` runs on the box and only sets up the box.
+> The manual commands in this README, which create and delete the AWS resources,
+> are the primary setup; the optional [CDK Python app](cdk/README.md) can create
+> the same resources instead. `bootstrap.sh` runs on the box and only sets up the box.
 
 ## Contents
 
@@ -775,6 +775,7 @@ Then remove the `cao-box` entries from the laptop's `~/.ssh/config`, run
 | [`systemd/`](systemd/) | `herdr-cao.service`, `cao-server.service`, `cao-backup.service` and `.timer`, and the optional relay unit. |
 | [`config/`](config/) | Box versions of the herdr, CAO and Claude Code settings (Sydney model ids). |
 | [`iam/`](iam/README.md) | A narrow instance-role policy and a backup-bucket policy, with what to check before use. |
+| [`cdk/`](cdk/README.md) | Optional CDK Python app to create the step 2 AWS resources. |
 | [`ssh/config.snippet`](ssh/config.snippet) | The laptop's SSH entries, plus the `herdr machine add` command. |
 | [`telegram/README.md`](telegram/README.md) | The second bot, step by step. |
 
@@ -785,11 +786,31 @@ See also [herdr in CAO](../../../docs/herdr.md).
 The tests need no network, no AWS, no root and no real servers. They don't
 depend on the host either: each one runs with umask 022, and with a PATH that
 holds only basic tools and the test's own stubs, so a host `aws` or `gh`
-changes nothing. CI runs them with the rest of the unit tests.
+changes nothing. CI runs the sample tests, including `test_cdk_snapshot.py`: it
+checks the committed [CDK template snapshot](cdk/README.md#template-snapshot)
+without the CDK. `test_cdk.py` runs the same checks on a live synth and fails
+when the stack code and the snapshot differ; it needs the CDK Python libraries,
+so CI skips it and does not catch that drift.
 
 ```bash
 uv run pytest examples/deploy/ec2/tests -q --no-cov
 ```
+
+To run the CDK tests locally, install Node.js 22 and the pinned CDK Python
+dependencies in an isolated environment, then run the test file:
+
+```bash
+python3 -m venv examples/deploy/ec2/cdk/.venv
+examples/deploy/ec2/cdk/.venv/bin/python -m pip install -r examples/deploy/ec2/cdk/requirements.txt -c examples/deploy/ec2/cdk/constraints.txt pytest==8.4.2
+examples/deploy/ec2/cdk/.venv/bin/python -m pytest examples/deploy/ec2/tests/test_cdk.py -o addopts='' -q
+```
+
+If your Python lacks `ensurepip`, use `uv venv --seed examples/deploy/ec2/cdk/.venv`
+in place of the `python3 -m venv` line. The test command overrides the repo's
+coverage addopts, which require plugins not installed in this isolated venv.
+
+Without `aws_cdk`, `test_cdk.py` skips; its jsii runtime also needs Node.js
+on `PATH` when the tests run.
 
 They cover:
 - `bash -n` and `shellcheck` (skipped if it isn't installed);
@@ -816,4 +837,6 @@ They cover:
 - the session name from a mocked IMDSv2;
 - a backup and restore round trip with `integrity_check`;
 - the clean-layout step and the resource probe;
+- the CDK stack's template checks on the committed snapshot: IAM, KMS and S3
+  policies, no ingress, IMDSv2, encryption and retention;
 - a leak grep (no local paths, account numbers or `us.` model ids).
