@@ -59,9 +59,11 @@ Status detection checks patterns in priority order: PROCESSING → WAITING_USER_
 
 Enter selects the row under the cursor, so the AG-UI approve is not always a bare Enter:
 
-- **Plan approval** (`claude-code:plan_approval`): approve walks the cursor to the row "Yes, manually approve edits" and presses Enter. The first row, "Yes, and use auto mode", is never chosen, so approving a plan does not switch the session to auto mode. If the dialog has no such row (another Claude Code version), the card offers deny only.
-- **Bypass-mode warning and model upgrade** (`claude-code:bypass_prompt`, `claude-code:model_upgrade_prompt`): deny only. CAO answers these at startup.
-- **Workspace trust**: deny only while the cursor is on "No, exit".
+- **Plan approval** (`claude-code:plan_approval`): approve walks the cursor to the row "Yes, manually approve edits", waits 0.2 seconds, and presses Enter only if the cursor is on that row in two reads 0.2 seconds apart. The first row, "Yes, and use auto mode", is never chosen, so approving a plan does not switch the session to auto mode. If the cursor is not on the row after the walk (a person moved it, or the redraw took more than about 1.2 seconds), no Enter is sent and the card stays open; a later approve or deny starts again from the screen as it is then. If the dialog has no such row (another Claude Code version), or it is the last row, the card offers deny only.
+- **Bypass-mode warning** (`claude-code:bypass_prompt`): deny only. CAO answers this dialog at startup. Deny sends Escape, the dialog's own "esc to cancel"; it was not checked on a live run whether Claude Code then exits.
+- **Model upgrade** (`claude-code:model_upgrade_prompt`): no action. CAO declines it at startup by typing `2`, because Escape left it standing in a live run, so a deny would do nothing.
+- **Workspace trust** (`claude-code:trust_prompt`): approve only while the cursor is seen on "Yes, I trust this folder" and the server has a screen reader. The screen is read again when the operator answers, and Enter is sent only if the cursor is on that row in two reads 0.2 seconds apart. With the cursor on "No, exit" or no cursor row in view, there is only deny.
+- **Write, Edit and Bash permission dialogs** (`claude-code:permission_request`) are not covered: approve is still a bare Enter on the row under the cursor, which on every recorded capture is the single-use "Yes".
 
 See [AG-UI approval](agui.md#agenthandoffwithapproval) for the options of every reason.
 

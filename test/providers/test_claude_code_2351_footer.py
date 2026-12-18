@@ -729,9 +729,10 @@ def test_the_recorded_stream_rendered_at_a_narrow_width_is_waiting(mock_backend,
 def test_the_recorded_stream_at_every_width_has_one_answer_for_status_and_reason(
     mock_backend, width
 ):
-    """A character-wrapped footer can split inside ``esc to cancel`` (``to cancel`` alone,
-    ``cel``), and then nothing recognises it: a known gap, so this pins only that the status
-    and the reason do not disagree."""
+    """A character-wrapped footer can split inside the word ``cancel`` (``el``, ``cel`` or ``l``
+    on the last row), and then nothing recognises it: a known gap, so this pins only that the
+    status and the reason do not disagree. ``to cancel`` alone on the last row is recognised
+    now (the last two rows are read together), so it is no longer an example of the gap."""
     rows = _render_recorded_stream_at(width)
     waiting = _provider(mock_backend).get_status_from_screen(rows) == (
         TerminalStatus.WAITING_USER_ANSWER

@@ -650,6 +650,32 @@ class PlanDialog:
     live: bool
 
 
+# One option row of the workspace trust dialog: the cursor glyph if it carries one, an optional
+# number (2.1.351 draws the rows unnumbered, older versions "1. Yes, I trust this folder"), and
+# the option text. The text is the real option text, so a quoted ">" line elsewhere on screen is
+# not an option row and does not count as a cursor row.
+_TRUST_OPTION_ROW = re.compile(
+    r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]*)?(?:\d+\.[ \t]+)?"
+    r"(?:(?P<yes>" + TRUST_PROMPT_PATTERN + r")|No\b)[^\n]*$"
+)
+
+
+def trust_cursor_on_trust_row(text: str) -> bool:
+    """Whether the cursor is seen on the trust row of the workspace trust dialog in ``text``.
+
+    True only when exactly one option row (``Yes, I trust this folder`` or a ``No...`` row)
+    carries the cursor and it is the trust row. With no cursor row on screen, or the cursor on
+    ``No, exit``, or on two rows, it is False: Enter selects the row under the cursor, and since
+    2.1.250 that is ``No, exit`` by default, which quits Claude Code.
+    """
+    cursor_rows = []
+    for row in text.split("\n"):
+        match = _TRUST_OPTION_ROW.match(row.rstrip())
+        if match and match.group("cursor"):
+            cursor_rows.append(match)
+    return len(cursor_rows) == 1 and cursor_rows[0].group("yes") is not None
+
+
 def _is_footer_segment(text: str) -> bool:
     """Whether ``text`` is exactly one of the footer hints in ``_FOOTER_SEGMENTS``."""
     return text.strip().rstrip("…").strip().lower() in _FOOTER_SEGMENTS

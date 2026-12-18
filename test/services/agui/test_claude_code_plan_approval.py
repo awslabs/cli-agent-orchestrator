@@ -18,8 +18,10 @@ screen and model what the keys it sends would select.
 from __future__ import annotations
 
 import asyncio
+import re
+import time
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 from unittest.mock import patch
 
 import pytest
@@ -28,6 +30,7 @@ from fastapi.testclient import TestClient
 from cli_agent_orchestrator.api.main import app
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider, find_plan_dialog
+from cli_agent_orchestrator.services.agui import handoff_approval
 from cli_agent_orchestrator.services.agui.approval_bridge import ApprovalBridge
 from cli_agent_orchestrator.services.agui.base import RecordingUiEmitter
 from cli_agent_orchestrator.services.agui.handoff_approval import (
@@ -42,6 +45,16 @@ FIXTURES = Path(__file__).resolve().parents[2] / "providers" / "fixtures"
 TID = "term-plan"
 SAFE = "Yes, manually approve edits"
 AUTO = "Yes, and use auto mode"
+
+
+_REAL_POLL_SECONDS = getattr(handoff_approval, "_CURSOR_POLL_SECONDS", 0.2)
+
+
+@pytest.fixture(autouse=True)
+def _fast_redraw_polls(monkeypatch):
+    """The wait for the redraw is real in production (about a second at most); tests poll at once."""
+    monkeypatch.setattr(handoff_approval, "_CURSOR_POLL_SECONDS", 0.0, raising=False)
+    monkeypatch.setattr(handoff_approval, "_PLAN_CURSOR_POLL_SECONDS", 0.0, raising=False)
 
 
 def _plan_rows() -> List[str]:
@@ -90,19 +103,113 @@ def _selected_by(keys: List[str], screen: str) -> Optional[str]:
     return None
 
 
+_NUMBERED = re.compile(r"^(\s*)(?:❯\s*)?(\d+\. .*)$")
+_GONE = "● Done.\n────────────\n❯ \n────────────"
+
+
+def _set_cursor(screen: str, index: int) -> str:
+    """``screen`` with the cursor ``❯`` on the numbered row ``index`` (0-based), in ``_screen``'s
+    layout. A screen with no numbered rows is returned as it is."""
+    lines = screen.split("\n")
+    rows = [i for i, line in enumerate(lines) if _NUMBERED.match(line)]
+    for n, i in enumerate(rows):
+        match = _NUMBERED.match(lines[i])
+        assert match is not None
+        lines[i] = ("   ❯ " if n == index else "     ") + match.group(2)
+    return "\n".join(lines)
+
+
+def _cursor_index(screen: str) -> Optional[int]:
+    rows = [line for line in screen.split("\n") if _NUMBERED.match(line)]
+    marked = [n for n, line in enumerate(rows) if "❯" in line]
+    return marked[0] if len(marked) == 1 else None
+
+
+def _four_rows(cursor: int) -> str:
+    """The recorded dialog with one more row, so the cursor can be on row 3 and still be live.
+    SYNTHETIC: no 4-row plan dialog was recorded."""
+    lines = _screen(cursor=1).replace("3. Tell Claude", "4. Tell Claude").split("\n")
+    at = next(i for i, line in enumerate(lines) if SAFE in line)
+    lines.insert(at + 1, "     3. Keep planning")
+    return _set_cursor("\n".join(lines), cursor - 1)
+
+
+class _Terminal:
+    """A Claude Code pane showing a plan dialog, and what keys do to it.
+
+    Up and Down move the cursor one row (no wrap), Enter selects the row under it and the
+    dialog goes away. A key changes the pane at once, but the screen CAO reads shows it only
+    after ``lag`` reads that still show the frame before it (the redraw). ``press(key, lag=0)``
+    is a key that is drawn by the next read, as a person's key can be while CAO's own is still
+    in flight. A test that sets ``screen`` changes the pane and the frame at once.
+    """
+
+    def __init__(self, screen: Optional[str], lag: int = 0) -> None:
+        self._true = screen
+        self._frames: List[Tuple[int, Optional[str]]] = [(0, screen)]
+        self.lag = lag
+        self.reads = 0
+        self.selected: Optional[str] = None
+
+    @property
+    def screen(self) -> Optional[str]:
+        return self._true
+
+    @screen.setter
+    def screen(self, value: Optional[str]) -> None:
+        self._true = value
+        self._frames = [(0, value)]
+
+    def read(self, terminal_id: str) -> Optional[str]:
+        self.reads += 1
+        shown = self._frames[0][1]
+        for due, frame in self._frames:
+            if due <= self.reads:
+                shown = frame
+        return shown
+
+    def press(self, key: str, lag: Optional[int] = None) -> None:
+        """A key reaches the pane (from CAO or from a person)."""
+        if self._true is None:
+            return
+        at = _cursor_index(self._true)
+        if at is None:
+            return
+        if key == "Enter":
+            self.selected = _selected_by(["Enter"], self._true)
+            self._true = _GONE
+        elif key in ("Up", "Down"):
+            count = len([ln for ln in self._true.split("\n") if _NUMBERED.match(ln)])
+            moved = at + (1 if key == "Down" else -1)
+            self._true = _set_cursor(self._true, max(0, min(count - 1, moved)))
+        shown_after = self.reads + (self.lag if lag is None else lag) + 1
+        self._frames.append((shown_after, self._true))
+
+
 class _Delivery:
-    def __init__(self) -> None:
+    """Sends keys to a ``_Terminal`` and records the ones that arrived."""
+
+    def __init__(self, terminal: Optional[_Terminal] = None) -> None:
+        self.terminal = terminal
         self.keys: List[Tuple[str, str]] = []
         self.fail_on: Optional[str] = None
+        self.before_key: Optional[Callable[[str], None]] = None
+        self.delay = 0.0
 
     def send_input(self, terminal_id: str, text: str, **kwargs: Any) -> None:
         self.keys.append(("input", text))
 
     def send_special_key(self, terminal_id: str, key: str) -> bool:
+        if self.delay:
+            time.sleep(self.delay)
+        if self.before_key is not None:
+            self.before_key(key)
         if key == self.fail_on:
             self.fail_on = None
             raise RuntimeError("tmux send-keys failed")
         self.keys.append(("key", key))
+        if self.terminal is not None:
+            self.terminal.press(key)
         return True
 
     @property
@@ -110,23 +217,13 @@ class _Delivery:
         return [v for kind, v in self.keys if kind == "key"]
 
 
-class _Terminal:
-    """The screen the construct reads when it answers. ``screen`` can change after the card."""
-
-    def __init__(self, screen: str) -> None:
-        self.screen: Optional[str] = screen
-
-    def read(self, terminal_id: str) -> Optional[str]:
-        return self.screen
-
-
 def _card(
-    screen: str, *, reader: bool = True, live: Optional[str] = None
+    screen: str, *, reader: bool = True, live: Optional[str] = None, lag: int = 0
 ) -> Tuple[AgentHandoffWithApproval, _Delivery, Any, _Terminal]:
     """Raise a card for ``screen`` through the real bridge. ``live`` is what the screen shows
     when the operator answers, ``screen`` when it is omitted."""
-    delivery = _Delivery()
-    terminal = _Terminal(screen)
+    terminal = _Terminal(screen, lag=lag)
+    delivery = _Delivery(terminal)
     construct = AgentHandoffWithApproval(
         RecordingUiEmitter(),
         answer_delivery=delivery,
@@ -190,17 +287,57 @@ def test_permission_dialogs_keep_permission_request(name):
     assert classify_reason("claude_code", rows) == "claude-code:permission_request"
 
 
+@pytest.mark.parametrize(
+    "footer",
+    [
+        "Enter to confirm · esc to cancel",
+        "↑/↓ to navigate · esc to cancel",
+        "ctrl+g to edit in VS Code · tab to amend · esc to cancel",
+    ],
+)
+def test_a_plan_dialog_whose_footer_also_matches_the_waiting_pattern_is_still_plan_approval(footer):
+    """A version that draws one of these under the plan dialog would, with the plan check after
+    the waiting-pattern check, make it a permission request, and approve a bare Enter."""
+    from cli_agent_orchestrator.providers.claude_code import WAITING_USER_ANSWER_PATTERN
+
+    shown = _screen(cursor=1) + f"\n\n   {footer}"
+    assert re.search(WAITING_USER_ANSWER_PATTERN, plain_screen_text(shown)), "the premise"
+    assert classify_reason("claude_code", shown) == "claude-code:plan_approval"
+
+    construct, delivery, interrupt, terminal = _card(shown)
+    assert interrupt.reason == "claude-code:plan_approval"
+    assert interrupt.options == ["approve", "deny"]
+    _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    assert delivery.sent == ["Down", "Enter"]
+    assert terminal.selected == SAFE
+
+
+def test_the_bash_dialog_question_is_still_a_permission_request():
+    """'Do you want to proceed?' is not the plan question 'Would you like to proceed?'."""
+    rows = (FIXTURES / "claude_code_2351_bash_permission_prompt.txt").read_text(encoding="utf-8")
+    assert "Do you want to proceed?" in rows and "Would you like to proceed?" not in rows
+    assert classify_reason("claude_code", rows) == "claude-code:permission_request"
+
+
 def test_workspace_trust_and_ask_user_question_are_not_plan_approval():
     for name in ("workspace_trust_dialog", "ask_user_question"):
         rows = (FIXTURES / f"claude_code_2351_{name}.txt").read_text(encoding="utf-8")
         assert classify_reason("claude_code", rows) != "claude-code:plan_approval", name
 
 
-def test_a_permission_dialog_that_quotes_the_plan_question_stays_a_permission_request():
+def test_a_permission_dialog_with_a_row_that_is_the_plan_question_gets_no_approve():
+    """A command whose text is exactly the plan question, on a Write, Edit or Bash dialog. With
+    the plan check first it reads as a plan dialog. That is the fail-closed side: the dialog has
+    no 'Yes, manually approve edits' row, so there is no approve and no key is sent."""
     rows = (FIXTURES / "claude_code_2351_bash_permission_prompt.txt").read_text(encoding="utf-8")
     quoted = rows.replace(" echo made-by-bash > b.txt", " Would you like to proceed?")
     assert "Would you like to proceed?" in quoted
-    assert classify_reason("claude_code", quoted) == "claude-code:permission_request"
+    construct, delivery, interrupt, _ = _card(quoted)
+    assert interrupt.reason == "claude-code:plan_approval"
+    assert interrupt.options == ["deny"]
+    with pytest.raises(ValueError, match="not supported"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    assert delivery.keys == []
 
 
 def test_the_plan_question_in_a_sentence_is_not_a_plan_dialog():
@@ -226,7 +363,7 @@ def test_approve_selects_the_no_mode_change_option_from_any_cursor_position(curs
 
     assert result.resolved and result.outcome == "approve"
     assert delivery.sent == keys
-    assert _selected_by(delivery.sent, terminal.screen or "") == SAFE
+    assert terminal.selected == SAFE
 
 
 def test_approve_reads_the_cursor_when_the_operator_answers_not_when_the_card_was_raised():
@@ -238,7 +375,7 @@ def test_approve_reads_the_cursor_when_the_operator_answers_not_when_the_card_wa
     _resume(construct, interrupt, ApprovalDecision.APPROVE)
 
     assert delivery.sent == ["Enter"]
-    assert _selected_by(delivery.sent, terminal.screen) == SAFE
+    assert terminal.selected == SAFE
 
 
 def test_the_walk_goes_up_when_the_safe_option_is_above_the_cursor():
@@ -270,22 +407,38 @@ def test_a_cursor_on_the_last_row_is_not_a_live_dialog_so_approve_is_refused():
 
 
 def test_the_option_is_found_by_text_not_by_row_number():
-    """Reordered rows: the safe option is row 3 and the cursor is on row 2."""
-    base = _screen(cursor=1)
+    """Reordered rows: the safe option is row 3 of 4 and the cursor is on row 2."""
+    four = _four_rows(1)
     reordered = (
-        base.replace(f"1. {AUTO}", "1. TMP")
-        .replace(f"2. {SAFE}", f"2. {AUTO}")
-        .replace("3. Tell Claude what to change", f"3. {SAFE}")
-        .replace("1. TMP", "1. Tell Claude what to change")
+        four.replace(f"2. {SAFE}", "2. TMP")
+        .replace("3. Keep planning", f"3. {SAFE}")
+        .replace("2. TMP", "2. Keep planning")
     )
-    reordered = reordered.replace("❯ 1.", "  1.").replace("   2.", " ❯ 2.", 1)
-    assert _selected_by(["Enter"], reordered) == AUTO
-    construct, delivery, interrupt, _ = _card(reordered)
+    reordered = _set_cursor(reordered, 1)
+    assert _selected_by(["Enter"], reordered) == "Keep planning"
+    construct, delivery, interrupt, terminal = _card(reordered)
 
     _resume(construct, interrupt, ApprovalDecision.APPROVE)
 
     assert delivery.sent == ["Down", "Enter"]
-    assert _selected_by(delivery.sent, reordered) == SAFE
+    assert terminal.selected == SAFE
+
+
+def test_the_safe_option_on_the_last_row_gets_no_approve_because_its_cursor_could_not_be_seen():
+    """A cursor on the last row is not read as a live dialog (see ``find_plan_dialog``), so
+    after a walk to the last row CAO could not confirm the cursor before Enter. The approve is
+    refused up front instead of walking there and stopping."""
+    last = _set_cursor(
+        _screen(cursor=1).replace(SAFE, "TMP").replace("Tell Claude what to change", SAFE), 0
+    )
+    last = last.replace("TMP", "Tell Claude what to change")
+    assert f"3. {SAFE}" in last
+    construct, delivery, interrupt, _ = _card(last)
+
+    assert interrupt.options == ["deny"]
+    with pytest.raises(ValueError, match="not supported"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    assert delivery.keys == []
 
 
 # No option that keeps the mode: approve is not offered, and is refused ---------------------
@@ -407,6 +560,371 @@ def test_retry_after_the_walk_was_cut_off_sends_only_the_keys_that_are_left():
     assert delivery.sent == ["Down", "Enter"]
 
 
+def test_a_retry_after_a_failed_enter_works_the_walk_out_again_from_the_screen_as_it_is():
+    """Down arrived, Enter failed, and then a person pressed Up. Nothing is pinned from the first
+    attempt: the retry reads the cursor on row 1 and walks Down again, then checks, then Enter.
+    Continuing the first walk with a bare Enter would select auto mode."""
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=1))
+    delivery.fail_on = "Enter"
+    with pytest.raises(DeliveryError):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    assert delivery.sent == ["Down"]
+
+    terminal.press("Up")  # a person
+    result = _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert result.resolved and result.outcome == "approve"
+    assert delivery.sent == ["Down", "Down", "Enter"]
+    assert terminal.selected == SAFE
+
+
+def test_a_deny_after_a_failed_enter_is_escape_not_the_rest_of_the_approve_walk():
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=1))
+    delivery.fail_on = "Enter"
+    with pytest.raises(DeliveryError):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    result = _resume(construct, interrupt, ApprovalDecision.DENY)
+
+    assert result.outcome == "deny"
+    assert delivery.sent == ["Down", "Escape"]
+    assert terminal.selected is None
+
+
+# The walk is read, sent and checked under the per-terminal delivery lock ----------------------
+
+
+@pytest.mark.parametrize(("cursor", "keys"), [(1, ["Down", "Enter"]), (3, ["Up", "Enter"])])
+def test_the_walk_from_row_1_and_row_3_ends_on_the_safe_row(cursor, keys):
+    shown = _four_rows(cursor)
+    dialog = find_plan_dialog(shown)
+    assert dialog is not None and dialog.live and dialog.cursor == cursor - 1
+    construct, delivery, interrupt, terminal = _card(shown)
+    assert interrupt.options == ["approve", "deny"]
+
+    _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.sent == keys
+    assert terminal.selected == SAFE
+
+
+def test_a_person_pressing_up_before_the_walk_does_not_send_enter_on_auto_mode():
+    """The cursor is read on row 3, so the keys are Up, Enter. A person presses Up first, CAO's
+    Up lands on row 1, and an Enter sent blind would select 'Yes, and use auto mode'."""
+    shown = _four_rows(3)
+    construct, delivery, interrupt, terminal = _card(shown)
+    pressed: List[str] = []
+
+    def person(key: str) -> None:
+        if not pressed:
+            pressed.append(key)
+            terminal.press("Up")
+
+    delivery.before_key = person
+
+    with pytest.raises(ValueError, match="Cannot approve this plan"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.sent == ["Up"], delivery.sent
+    assert terminal.selected is None
+    assert _cursor_index(terminal.screen or "") == 0
+    assert not construct.get_interrupt(interrupt.id).resolved
+    assert [i.id for i in construct.pending()] == [interrupt.id]
+
+
+def test_a_card_whose_screen_reader_is_gone_by_the_answer_is_refused_and_sends_nothing():
+    construct, delivery, interrupt, _ = _card(_screen(cursor=1))
+    construct._get_screen_fn = None
+
+    with pytest.raises(ValueError, match="Cannot approve this plan"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.keys == []
+
+
+def test_an_interrupt_that_expires_during_a_refused_walk_stays_expired_and_gets_no_enter():
+    """The dialog went away while the walk was being sent (the interrupt expired). The walk
+    stops without an Enter, and the answer is the expiry, not an error."""
+    construct, delivery, interrupt, terminal = _card(_four_rows(3))
+    pressed: List[str] = []
+
+    def person_and_expiry(key: str) -> None:
+        if not pressed:
+            pressed.append(key)
+            terminal.press("Up")  # CAO's Up will land on row 1, so the check will refuse
+            construct.expire(TID)
+
+    delivery.before_key = person_and_expiry
+
+    result = _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert result.resolved and result.outcome == "expired"
+    assert delivery.sent == ["Up"]
+    assert terminal.selected is None
+
+
+def test_a_deny_after_a_refused_walk_sends_escape_and_no_enter():
+    """The walk sent Down and was refused because the redraw was slow. The operator then
+    presses deny on the card that is still open. By then the redraw has landed and the cursor
+    is on the safe row, so continuing the approve walk would send Enter: an approve after the
+    operator said deny."""
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=1), lag=10_000)
+    with pytest.raises(ValueError, match="Cannot approve this plan"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    assert delivery.sent == ["Down"]
+    terminal.screen = terminal.screen  # the redraw lands: the cursor is on the safe row now
+
+    result = _resume(construct, interrupt, ApprovalDecision.DENY)
+
+    assert result.resolved and result.outcome == "deny"
+    assert delivery.sent == ["Down", "Escape"], delivery.sent
+    assert terminal.selected is None
+
+
+def test_an_approve_retried_after_a_refusal_ends_on_the_safe_row_and_never_one_past_it():
+    """The first attempt's Down has moved the cursor to the safe row. The retry reads the
+    screen as it is now, so it sends only Enter, not another Down."""
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=1), lag=10_000)
+    with pytest.raises(ValueError, match="Cannot approve this plan"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    terminal.screen = terminal.screen  # the redraw lands
+
+    result = _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert result.outcome == "approve"
+    assert delivery.sent == ["Down", "Enter"], delivery.sent
+    assert terminal.selected == SAFE
+
+
+def test_an_approve_retried_on_a_screen_that_still_shows_the_old_cursor_sends_no_enter():
+    """The redraw has not landed at the retry either: the screen shows row 1 although the
+    pane is on row 2. The retry plans from that, walks Down to row 3, and the check before
+    Enter does not see the safe row, so nothing selects row 3."""
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=1), lag=10_000)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="Cannot approve this plan"):
+            _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert "Enter" not in delivery.sent
+    assert terminal.selected is None
+    assert not construct.get_interrupt(interrupt.id).resolved
+
+
+def _scripted(construct: AgentHandoffWithApproval, screens: List[Optional[str]]) -> List[int]:
+    """Make the construct's screen reader return ``screens`` in order, then the last one for
+    ever. Returns the list that records one entry per read."""
+    reads: List[int] = []
+
+    def read(_tid: str) -> Optional[str]:
+        reads.append(1)
+        return screens[min(len(reads), len(screens)) - 1]
+
+    construct._get_screen_fn = read
+    return reads
+
+
+def _trace(monkeypatch, construct, delivery, *, real_interval: bool = False) -> List[Any]:
+    """Record reads, keys and sleeps in the order they happen. Sleeps take no time."""
+    events: List[Any] = []
+    inner = construct._get_screen_fn
+    assert inner is not None
+
+    def read(tid: str) -> Optional[str]:
+        events.append("read")
+        return inner(tid)
+
+    construct._get_screen_fn = read
+    delivery.before_key = lambda key: events.append(key)
+
+    async def fake_sleep(delay: float) -> None:
+        events.append("sleep")
+        if real_interval:
+            events.append(delay)
+
+    monkeypatch.setattr(handoff_approval.asyncio, "sleep", fake_sleep)
+    return events
+
+
+def test_a_person_up_that_is_drawn_while_caos_up_is_one_read_late_sends_no_enter():
+    """The cursor is read on row 3, so the keys are Up, Enter. A person's Up is already drawn
+    (the screen shows row 2, the safe row) but CAO's own Up arrives one read later (the pane is
+    on row 1). A check that Enter may follow the first read showing the safe row sends Enter
+    on 'Yes, and use auto mode'. Two reads in a row on the safe row are needed, and the second
+    one shows row 1."""
+    construct, delivery, interrupt, terminal = _card(_four_rows(3), lag=1)
+    pressed: List[str] = []
+
+    def person(key: str) -> None:
+        if not pressed:
+            pressed.append(key)
+            terminal.press("Up", lag=0)
+
+    delivery.before_key = person
+
+    with pytest.raises(ValueError, match="Cannot approve this plan"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.sent == ["Up"], delivery.sent
+    assert terminal.selected is None
+    assert _cursor_index(terminal.screen or "") == 0
+    assert not construct.get_interrupt(interrupt.id).resolved
+
+
+def test_the_safe_row_seen_once_and_then_another_row_sends_no_enter():
+    """No walk is needed. The first confirming read shows the safe row, the next one does not,
+    and it stays that way for the rest of the bounded wait."""
+    safe, other = _screen(cursor=2), _screen(cursor=1)
+    construct, delivery, interrupt, terminal = _card(safe)
+    reads = _scripted(construct, [safe, safe, other])
+
+    with pytest.raises(ValueError, match="Cannot approve this plan"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.keys == []
+    assert len(reads) <= 1 + handoff_approval._PLAN_CURSOR_POLLS
+
+
+def test_a_read_that_shows_another_row_resets_the_count_of_reads_on_the_safe_row():
+    safe, other = _screen(cursor=2), _screen(cursor=1)
+    construct, delivery, interrupt, terminal = _card(safe)
+    reads = _scripted(construct, [safe, safe, other, safe, safe])
+
+    result = _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert result.outcome == "approve"
+    assert delivery.sent == ["Enter"]
+    assert len(reads) == 5, "the count restarted after the read that showed another row"
+
+
+def test_the_first_confirming_read_comes_one_interval_after_caos_own_key(monkeypatch):
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=1))
+    events = _trace(monkeypatch, construct, delivery)
+
+    _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert events == ["read", "Down", "sleep", "read", "sleep", "read", "Enter"], events
+    assert terminal.selected == SAFE
+
+
+def test_with_no_walk_two_reads_one_interval_apart_precede_the_single_enter(monkeypatch):
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=2))
+    events = _trace(monkeypatch, construct, delivery)
+
+    _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert events == ["read", "sleep", "read", "sleep", "read", "Enter"], events
+    assert terminal.selected == SAFE
+
+
+def test_the_added_wait_is_bounded_and_running_out_means_no_enter(monkeypatch):
+    """Sleeps take no time here but are counted at their real length: the first read waits one
+    interval and the whole wait is ``_PLAN_CURSOR_POLLS`` intervals, about 1.2 seconds."""
+    monkeypatch.setattr(handoff_approval, "_CURSOR_POLL_SECONDS", _REAL_POLL_SECONDS)
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=1), lag=10_000)
+    delays: List[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr(handoff_approval.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(ValueError, match="Cannot approve this plan"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.sent == ["Down"]
+    assert len(delays) == handoff_approval._PLAN_CURSOR_POLLS
+    assert 0.2 <= sum(delays) <= 1.25, sum(delays)
+
+
+def test_the_walk_waits_for_the_redraw_before_it_checks_the_cursor():
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=1), lag=3)
+
+    _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.sent == ["Down", "Enter"]
+    assert terminal.selected == SAFE
+
+
+def test_a_redraw_that_never_comes_sends_no_enter_after_a_bounded_number_of_reads():
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=1), lag=10_000)
+
+    with pytest.raises(ValueError, match="Cannot approve this plan"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.sent == ["Down"]
+    assert terminal.reads <= 1 + handoff_approval._PLAN_CURSOR_POLLS
+    assert not construct.get_interrupt(interrupt.id).resolved
+
+
+def test_the_wait_for_the_redraw_is_bounded_at_about_a_second_and_a_fifth():
+    """The first read waits one interval, then at most ``polls - 1`` more: ``polls`` intervals."""
+    plan = handoff_approval._PLAN_CURSOR_POLLS * _REAL_POLL_SECONDS
+    trust = handoff_approval._TRUST_CURSOR_POLLS * _REAL_POLL_SECONDS
+    assert handoff_approval._PLAN_CURSOR_POLLS >= 3 and 0.4 <= plan <= 1.25
+    assert handoff_approval._TRUST_CURSOR_POLLS >= 2 and trust <= plan
+
+
+def test_the_cursor_already_on_the_safe_row_is_checked_before_the_single_enter():
+    """No walk is needed, and the check still runs: the cursor moved between the read and Enter."""
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=2))
+    reads_at_enter: List[Optional[int]] = []
+
+    def at_enter(key: str) -> None:
+        reads_at_enter.append(_cursor_index(terminal.screen or ""))
+
+    delivery.before_key = at_enter
+    _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.sent == ["Enter"]
+    assert reads_at_enter == [1]
+    assert terminal.reads >= 2, "one read to plan the walk and one to check before Enter"
+
+
+def test_the_cursor_leaves_the_safe_row_before_a_single_enter():
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=2))
+    real_read = terminal.read
+    calls: List[int] = []
+
+    def read(tid: str) -> Optional[str]:
+        calls.append(1)
+        if len(calls) >= 2:  # the check before Enter: a person has moved the cursor to row 1
+            terminal.screen = _screen(cursor=1)
+        return real_read(tid)
+
+    construct._get_screen_fn = read
+    with pytest.raises(ValueError, match="Cannot approve this plan"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.keys == []
+    assert terminal.selected is None
+
+
+def test_a_second_interrupt_on_the_same_terminal_cannot_interleave_its_walk():
+    """Two cards for one terminal, both approved at once. Each walk is read, sent and checked
+    under the terminal's delivery lock, so the second one reads the screen after the first has
+    finished (the dialog is gone) and sends nothing. Planned before the lock, both would have
+    been planned from the same screen and sent Down, Enter twice."""
+    shown = _screen(cursor=1)
+    construct, delivery, first, terminal = _card(shown)
+    second = construct.on_provider_waiting(TID, "claude_code", shown, "s")
+    assert second.id != first.id and second.options == ["approve", "deny"]
+    delivery.delay = 0.02
+
+    async def both():
+        return await asyncio.gather(
+            construct.resume(first.id, ApprovalDecision.APPROVE),
+            construct.resume(second.id, ApprovalDecision.APPROVE),
+            return_exceptions=True,
+        )
+
+    results = asyncio.run(both())
+
+    assert delivery.sent == ["Down", "Enter"], delivery.sent
+    assert terminal.selected == SAFE
+    assert sum(isinstance(r, ValueError) for r in results) == 1, results
+    assert sum(1 for r in results if not isinstance(r, Exception) and r.resolved) == 1
+
+
 # The same path for the other permission dialogs --------------------------------------------
 
 
@@ -505,9 +1023,10 @@ def test_startup_dialogs_do_not_read_as_waiting_on_either_path(mock_backend, nam
     assert provider.get_status_from_screen(frame.split("\n")) != TerminalStatus.WAITING_USER_ANSWER
 
 
-@pytest.mark.parametrize("name", ["bypass_legacy", "bypass_352", "upgrade", "upgrade_lower"])
-def test_bypass_and_upgrade_cards_offer_no_approve_and_send_no_enter(name):
-    """If one of these ever reads as waiting, the card has its own reason and only deny."""
+@pytest.mark.parametrize("name", ["bypass_legacy", "bypass_352"])
+def test_bypass_card_offers_deny_only_and_sends_no_enter(name):
+    """If the bypass warning ever reads as waiting, the card has its own reason and only deny.
+    Deny is Escape, the dialog's own 'esc to cancel'."""
     frame, reason = _STARTUP_FRAMES[name]
     assert classify_reason("claude_code", frame) == reason
     construct, delivery, interrupt, _ = _card(frame)
@@ -521,6 +1040,43 @@ def test_bypass_and_upgrade_cards_offer_no_approve_and_send_no_enter(name):
     assert delivery.sent == ["Escape"]
 
 
+@pytest.mark.parametrize("name", ["upgrade", "upgrade_lower"])
+def test_model_upgrade_card_offers_no_action_because_escape_does_not_dismiss_it(name):
+    """The startup handler declines this dialog by typing ``2``: a live run showed Escape leaving
+    it standing. A deny that sends Escape would do nothing and the card would look answered, so
+    the card has no actions and every answer is refused before a key is sent."""
+    frame, reason = _STARTUP_FRAMES[name]
+    construct, delivery, interrupt, _ = _card(frame)
+
+    assert interrupt.reason == reason
+    assert interrupt.options == []
+    for decision in (ApprovalDecision.APPROVE, ApprovalDecision.DENY):
+        with pytest.raises(ValueError, match="not supported"):
+            _resume(construct, interrupt, decision)
+    assert delivery.keys == []
+    assert [i.id for i in construct.pending()] == [interrupt.id]
+
+
+def test_model_upgrade_card_with_no_actions_is_a_valid_card_and_run_plane_interrupt():
+    """The card contract (props are free JSON under the 8 KB bound) and the run plane both
+    accept an empty ``options`` list."""
+    from cli_agent_orchestrator.services.agui.run_plane import run_plane_stream
+
+    emitter = RecordingUiEmitter()
+    construct = AgentHandoffWithApproval(emitter, answer_delivery=_Delivery())
+    interrupt = construct.on_provider_waiting(TID, "claude_code", _UPGRADE, "s")
+    card = [e["props"] for e in emitter.intents if e["component"] == "approval_card"][-1]
+    assert card["options"] == []
+
+    frames = asyncio.run(
+        _collect(run_plane_stream(input_data=_run_input(), approval_construct=construct))
+    )
+    finished = frames[-1]
+    assert finished["type"] == "RUN_FINISHED" and finished["outcome"]["type"] == "interrupt"
+    assert finished["outcome"]["interrupts"][0]["id"] == interrupt.id
+    assert finished["outcome"]["interrupts"][0]["metadata"]["options"] == []
+
+
 def test_trust_card_offers_no_approve_while_the_cursor_is_on_no_exit():
     assert "❯ No, exit" in _TRUST
     construct, delivery, interrupt, _ = _card(_TRUST)
@@ -532,16 +1088,192 @@ def test_trust_card_offers_no_approve_while_the_cursor_is_on_no_exit():
     assert delivery.keys == []
 
 
+_ON_TRUST = _TRUST.replace("❯ No, exit", "  No, exit").replace(
+    "  Yes, I trust this folder", "❯ Yes, I trust this folder"
+)
+
+
 def test_trust_card_keeps_approve_when_the_cursor_is_on_the_trust_row():
-    on_trust = _TRUST.replace("❯ No, exit", "  No, exit").replace(
-        "  Yes, I trust this folder", "❯ Yes, I trust this folder"
-    )
-    assert "❯ Yes, I trust this folder" in on_trust
-    construct, delivery, interrupt, _ = _card(on_trust)
+    assert "❯ Yes, I trust this folder" in _ON_TRUST
+    construct, delivery, interrupt, _ = _card(_ON_TRUST)
 
     assert interrupt.options == ["approve", "deny"]
     _resume(construct, interrupt, ApprovalDecision.APPROVE)
     assert delivery.sent == ["Enter"]
+
+
+def test_trust_card_keeps_approve_on_the_numbered_layout_with_the_cursor_on_the_trust_row():
+    numbered = (
+        "Do you trust the files in this folder?\n❯ 1. Yes, I trust this folder\n  2. No, exit"
+    )
+    _, _, interrupt, _ = _card(numbered)
+    assert interrupt.options == ["approve", "deny"]
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        "no_cursor_glyph",
+        "no_rows_at_all",
+        "cursor_on_other_row_numbered",
+        "quoted_trust_row_under_the_cursor_on_no",
+        "two_cursors",
+    ],
+)
+def test_trust_card_offers_no_approve_unless_the_cursor_is_seen_on_the_trust_row(shown):
+    """Since 2.1.250 the default cursor is on 'No, exit', where Enter quits Claude Code. A screen
+    that lost the glyph (the raw fallback, or a selection drawn in inverse video) must not get
+    an approve, and neither must one where the trust row only looks like it carries the cursor."""
+    screens = {
+        "no_cursor_glyph": _ON_TRUST.replace("❯ ", "  "),
+        "no_rows_at_all": "Yes, I trust this folder",
+        "cursor_on_other_row_numbered": "❯ 1. No, exit\n  2. Yes, I trust this folder",
+        "quoted_trust_row_under_the_cursor_on_no": _TRUST.replace(
+            "   Yes, I trust this folder", " > Yes, I trust this folder"
+        ),
+        "two_cursors": _ON_TRUST.replace("  No, exit", "❯ No, exit"),
+    }
+    construct, delivery, interrupt, _ = _card(screens[shown])
+
+    assert interrupt.reason == "claude-code:trust_prompt"
+    assert interrupt.options == ["deny"], screens[shown]
+    with pytest.raises(ValueError, match="not supported"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    assert delivery.keys == []
+
+
+def test_a_quoted_greater_than_row_elsewhere_does_not_take_away_a_seen_cursor_on_the_trust_row():
+    shown = "> an unrelated quoted line\n" + _ON_TRUST
+    _, _, interrupt, _ = _card(shown)
+    assert interrupt.options == ["approve", "deny"]
+
+
+def _run_input(resume: Optional[List[dict]] = None) -> dict:
+    data: dict = {
+        "threadId": "thread-1",
+        "runId": "run-1",
+        "state": {},
+        "messages": [],
+        "tools": [],
+        "context": [],
+        "forwardedProps": {},
+    }
+    if resume is not None:
+        data["resume"] = resume
+    return data
+
+
+async def _collect(gen) -> List[dict]:
+    """The frames of a run plane stream, parsed."""
+    import json
+
+    frames: List[dict] = []
+    async for raw in gen:
+        for line in raw.strip().split("\n"):
+            if line.startswith("data: "):
+                frames.append(json.loads(line[len("data: ") :]))
+    return frames
+
+
+def test_trust_approve_reads_the_screen_again_and_sends_no_enter_when_the_cursor_moved():
+    """The card is raised with the cursor on 'Yes, I trust this folder'. A person presses Up in
+    the pane, so by the answer the cursor is on 'No, exit', where Enter quits Claude Code."""
+    construct, delivery, interrupt, terminal = _card(_ON_TRUST)
+    assert interrupt.options == ["approve", "deny"]
+    terminal.screen = _TRUST  # a person pressed Up: the cursor is on 'No, exit'
+
+    with pytest.raises(ValueError, match="Cannot approve this trust prompt"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.keys == []
+    assert [i.id for i in construct.pending()] == [interrupt.id]
+
+    terminal.screen = _ON_TRUST  # the cursor is back on the trust row
+    result = _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    assert result.outcome == "approve"
+    assert delivery.sent == ["Enter"]
+
+
+@pytest.mark.parametrize("live", [None, "no_cursor", "dialog_gone"])
+def test_trust_approve_is_refused_when_the_cursor_is_not_seen_at_the_answer(live):
+    construct, delivery, interrupt, terminal = _card(_ON_TRUST)
+    terminal.screen = {
+        None: None,
+        "no_cursor": _ON_TRUST.replace("❯ ", "  "),
+        "dialog_gone": _GONE,
+    }[live]
+
+    with pytest.raises(ValueError, match="Cannot approve this trust prompt"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.keys == []
+    assert not construct.get_interrupt(interrupt.id).resolved
+
+
+def test_trust_deny_after_a_refused_approve_is_escape():
+    construct, delivery, interrupt, terminal = _card(_ON_TRUST)
+    terminal.screen = _TRUST
+    with pytest.raises(ValueError):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    result = _resume(construct, interrupt, ApprovalDecision.DENY)
+
+    assert result.outcome == "deny"
+    assert delivery.sent == ["Escape"]
+
+
+def test_trust_approve_is_not_offered_without_a_screen_reader():
+    construct, delivery, interrupt, _ = _card(_ON_TRUST, reader=False)
+
+    assert interrupt.reason == "claude-code:trust_prompt"
+    assert interrupt.options == ["deny"]
+    with pytest.raises(ValueError, match="not supported"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    assert delivery.keys == []
+
+
+def test_trust_cursor_seen_once_and_then_on_another_row_sends_no_enter():
+    construct, delivery, interrupt, _ = _card(_ON_TRUST)
+    reads = _scripted(construct, [_ON_TRUST, _TRUST])
+
+    with pytest.raises(ValueError, match="Cannot approve this trust prompt"):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert delivery.keys == []
+    assert len(reads) <= handoff_approval._TRUST_CURSOR_POLLS
+    assert not construct.get_interrupt(interrupt.id).resolved
+
+
+def test_trust_approve_needs_two_reads_one_interval_apart_on_the_trust_row(monkeypatch):
+    construct, delivery, interrupt, _ = _card(_ON_TRUST)
+    events = _trace(monkeypatch, construct, delivery)
+
+    result = _resume(construct, interrupt, ApprovalDecision.APPROVE)
+
+    assert result.outcome == "approve"
+    assert events == ["read", "sleep", "read", "Enter"], events
+
+
+def test_trust_approve_takes_the_terminal_delivery_lock_before_it_reads():
+    """A second answer on the same terminal reads the screen only after the first one's Enter."""
+    construct, delivery, first, terminal = _card(_ON_TRUST)
+    second = construct.on_provider_waiting(TID, "claude_code", _ON_TRUST, "s")
+    delivery.delay = 0.02
+    reads_at_send: List[int] = []
+    delivery.before_key = lambda key: reads_at_send.append(terminal.reads)
+
+    async def both():
+        return await asyncio.gather(
+            construct.resume(first.id, ApprovalDecision.APPROVE),
+            construct.resume(second.id, ApprovalDecision.APPROVE),
+            return_exceptions=True,
+        )
+
+    results = asyncio.run(both())
+
+    assert all(not isinstance(r, Exception) for r in results), results
+    assert delivery.sent == ["Enter", "Enter"]
+    assert reads_at_send == [2, 4], "each Enter is preceded by its own two reads, in turn"
 
 
 # The route -------------------------------------------------------------------------------
@@ -564,6 +1296,65 @@ def test_rest_approve_on_a_dialog_without_the_option_is_422_and_sends_nothing(mo
     assert resp.status_code == 422
     assert "not supported" in resp.json()["detail"]
     assert delivery.keys == []
+
+
+def _late_card(case: str):
+    """A card raised while the safe row was on screen, answered after the dialog went away
+    (``dialog_gone``) or after the screen could not be read (``no_screen``)."""
+    construct, delivery, interrupt, terminal = _card(_screen(cursor=1), live=_GONE)
+    if case == "no_screen":
+        terminal.screen = None
+    assert interrupt.options == ["approve", "deny"]
+    return construct, delivery, interrupt
+
+
+_LATE = ["dialog_gone", "no_screen"]
+
+
+@pytest.mark.parametrize("case", _LATE)
+def test_rest_late_approve_after_the_dialog_changed_is_422_and_sends_nothing(monkeypatch, case):
+    """The card offered approve while the safe row was on screen. By the answer the dialog is
+    gone: ``resume`` raises ``ValueError`` and the route maps it to 422
+    (``api/main.py``, ``agui_resume_interrupt``: ``except ValueError`` -> ``HTTPException(422)``).
+    """
+    monkeypatch.setenv("CAO_AGUI_ENABLED", "true")
+    monkeypatch.delenv("AUTH0_DOMAIN", raising=False)
+    monkeypatch.delenv("CAO_AUTH_JWKS_URI", raising=False)
+    construct, delivery, interrupt = _late_card(case)
+    app.state.approval_bridge = ApprovalBridge(construct=construct)
+    try:
+        client = TestClient(app, base_url="http://localhost")
+        resp = client.post(
+            f"/agui/v1/interrupts/{interrupt.id}/resume", json={"decision": "approve"}
+        )
+    finally:
+        del app.state.approval_bridge
+
+    assert resp.status_code == 422
+    assert "Cannot approve this plan" in resp.json()["detail"]
+    assert delivery.keys == []
+    assert not construct.get_interrupt(interrupt.id).resolved
+
+
+@pytest.mark.parametrize("case", _LATE)
+def test_run_plane_late_approve_after_the_dialog_changed_is_run_error_and_sends_nothing(case):
+    """Same refusal on the run plane: ``run_plane_stream`` catches ``(KeyError, ValueError)``
+    from ``resume`` and ends the run with ``RUN_ERROR``."""
+    from cli_agent_orchestrator.services.agui.run_plane import run_plane_stream
+
+    construct, delivery, interrupt = _late_card(case)
+    run_input = _run_input(
+        resume=[{"interruptId": interrupt.id, "status": "resolved", "payload": {"approved": True}}]
+    )
+
+    frames = asyncio.run(
+        _collect(run_plane_stream(input_data=run_input, approval_construct=construct))
+    )
+
+    assert frames[-1]["type"] == "RUN_ERROR", [f["type"] for f in frames]
+    assert "Cannot approve this plan" in frames[-1]["message"]
+    assert delivery.keys == []
+    assert not construct.get_interrupt(interrupt.id).resolved
 
 
 def test_the_question_with_no_numbered_rows_is_not_a_plan_dialog():
