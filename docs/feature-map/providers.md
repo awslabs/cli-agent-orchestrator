@@ -7,7 +7,7 @@ never came", so this file is mostly about which signals to trust.
 
 Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`,
 except the `providers/claude_code.py` line numbers in the `claude_code` entries, which were checked
-against the change that last edited them (pull request #1786), the
+against the change that last edited them (pull request #1822), the
 `opencode_cli` startup facts, which were checked against commit `c864393fa465da00f31bd4b2c9d77874b8714907`,
 and the `vibe` entries, which were checked against commit
 `7bd7e684e1766916e21403cea4794bdc1d20d348` and Mistral Vibe 3.2.0, except the
@@ -173,16 +173,16 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   (`services/inbox_service.py:370-384`; [claude-code.md](../claude-code.md#eager-inbox-delivery)).
 - **A slow start that "times out" may still be running.** CAO answers the bypass and
   folder-trust dialogs and declines the Bedrock model-upgrade nudge
-  (`providers/claude_code.py:1234-1257`). A dialog it doesn't know waits out
+  (`providers/claude_code.py:1240-1263`). A dialog it doesn't know waits out
   `provider_init_timeout` (60 s). A supervisor already working when the wait ends can
   still count as started ([claude-code.md](../claude-code.md#how-cao-knows-claude-code-has-started)).
 - **A Claude Code launch can add one key to your own `~/.claude/settings.json`.** CAO adds
   `skipDangerousModePermissionPrompt: true` only for a launch with
   `--dangerously-skip-permissions`, and never over an existing value or a file it can't
-  use (`providers/claude_code.py:1087-1232`). It answers Claude Code's bypass dialog only
+  use (`providers/claude_code.py:1093-1238`). It answers Claude Code's bypass dialog only
   when the launch asked for bypass mode and the dialog is on the visible screen, not
-  merely in the history (`_handle_startup_prompts`, `providers/claude_code.py:1345-1407`;
-  the shape helpers are at `975-1086`). Which launches write, when Claude Code writes
+  merely in the history (`_handle_startup_prompts`, `providers/claude_code.py:1351-1413`;
+  the shape helpers are at `981-1092`). Which launches write, when Claude Code writes
   `true` itself, and the unanswered Settings Error dialog:
   [claude-code.md](../claude-code.md#permission-bypass).
 
