@@ -5683,7 +5683,9 @@ def _normalized_box_text(text: str) -> str:
     return "".join(character.casefold() for character in text if character.isalnum())
 
 
-def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
+def _message_in_composer(
+    terminal_id: str, message: str, *, require_whole_draft: bool = False
+) -> Optional[bool]:
     """Whether the current editable composer contains the message text, if knowable.
 
     Three answers, and the difference between the last two is load-bearing:
@@ -5701,6 +5703,9 @@ def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
       treating it like ``False`` (its worker is fresh, see
       ``redeliver_dropped_message_with_boundary``).
 
+    With ``require_whole_draft``, a nonempty box must match the whole message
+    apart from whitespace. Any other draft is unknown rather than absent.
+
     The pane can retain historical deliveries, so cursor-adjacent or transcript
     text is never an input boundary; only the provider's own composer is.
     """
@@ -5713,6 +5718,14 @@ def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
     if composer is None:
         return None
     certain = getattr(composer, "certain_prefix", composer)
+    if require_whole_draft:
+        # A probe-capable inbox can re-paste on a miss as well as press Enter
+        # on a hit. Neither is safe for a partial paste or someone else's edit.
+        if not composer:
+            return False
+        if certain != composer or composer.split() != message.split():
+            return None
+        return True
     if probe in _normalized_box_text(certain):
         return True
     if certain != composer and probe in _normalized_box_text(composer):
@@ -5815,9 +5828,10 @@ def redeliver_dropped_message_with_boundary(
     out: it says whether the agent is working, not whether the composer is
     empty. With this gate on, the full re-send runs only when
     ``_message_in_composer`` returned ``False`` -- the provider read its own
-    composer and the message is not in it. When the composer cannot be read
-    (``None``: no ``extract_current_composer``) nothing is sent and the drop is
-    logged, exactly as for providers without a probe.
+    composer and the message is not in it. For providers that require a
+    whole-draft match, only an empty composer counts as a miss. A different
+    draft or an unreadable composer returns ``None``, so the inbox logs the
+    drop and sends nothing.
 
     ``screen_may_show_previous_turn`` tells the direct probe that a COMPLETED on
     screen may be the receiver's EARLIER turn; see
@@ -5864,7 +5878,13 @@ def redeliver_dropped_message_with_boundary(
             accept_retained_completed=not screen_may_show_previous_turn,
         ):
             return True, None
-    in_composer = _message_in_composer(terminal_id, message)
+    if (
+        full_resend_requires_composer_evidence
+        and getattr(provider, "requires_whole_draft_for_inbox", False) is True
+    ):
+        in_composer = _message_in_composer(terminal_id, message, require_whole_draft=True)
+    else:
+        in_composer = _message_in_composer(terminal_id, message)
     if in_composer is True:
         # The bare Enter is machine-originated input too, and it is the ONE
         # recovery that does not go through ``dispatch_input`` -- so #896's
@@ -5896,12 +5916,10 @@ def redeliver_dropped_message_with_boundary(
         send_special_key(terminal_id, "Enter")
         return False, boundary
     if full_resend_requires_composer_evidence and in_composer is None:
-        # The composer cannot be read, so a full re-send might land on top of
-        # the first paste and submit the instruction twice. Send nothing; the
-        # caller's own deadline classifies the outcome.
+        # A re-send could duplicate the first paste or submit someone else's draft.
         logger.warning(
-            "Delivery to %s not accepted and its composer cannot be read; "
-            "skipping full re-send to avoid a duplicate task (attempt %d)",
+            "Delivery to %s unconfirmed: composer cannot be read or holds a different draft. "
+            "Skipping full re-send (attempt %d)",
             terminal_id,
             attempt,
         )

@@ -914,7 +914,9 @@ class InboxService:
         is bare Enter when the text is still visible in the receiver's composer
         (only the Enter was swallowed), a full re-send when the provider read
         its composer and the text is NOT there and the provider is
-        probe-capable, and nothing at all otherwise.
+        probe-capable, and nothing at all otherwise. Providers that opt into
+        whole-draft matching (Kimi Code) need the entire message in the box
+        for a bare Enter and an empty box for a full re-send.
 
         Both gates are on on purpose. ``full_resend_requires_probe``: without a
         direct status probe there is no way to tell "paste dropped" from "the

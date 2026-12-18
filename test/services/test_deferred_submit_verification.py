@@ -996,6 +996,24 @@ class TestMessageInComposerTriState:
     def test_none_when_the_message_is_too_short_to_probe_for(self):
         assert self._answer("❯ go", message="go") is None
 
+    @pytest.mark.parametrize(
+        ("composer", "expected"),
+        [
+            ("", False),
+            ("Analyze the\nlogs", True),
+            ("Analyze THE logs", None),
+            ("Analy\nze the logs", None),
+            ("Analyzethelogs", None),
+            ("Analyze the logs!", None),
+        ],
+    )
+    def test_whole_draft_allows_only_an_empty_box_or_the_message(self, composer, expected):
+        with patch.object(ts, "_capture_current_composer_region", return_value=composer):
+            assert (
+                ts._message_in_composer("t1", "Analyze the logs", require_whole_draft=True)
+                is expected
+            )
+
     def test_bool_view_treats_unknown_as_not_visible(self):
         with patch.object(ts, "_message_in_composer", return_value=None):
             assert ts._message_visible_in_box("t1", "Analyze the logs") is False
@@ -1085,6 +1103,32 @@ class TestInboxRecoveryGates:
                 full_resend_requires_composer_evidence=True,
             )
         assert (started, boundary) == (False, 4)
+        key.assert_called_once_with("t1", "Enter")
+        send.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "inbox, whole_draft",
+        [
+            pytest.param(True, False, id="probe-without-opt-in"),
+            pytest.param(False, True, id="deferred-init-with-opt-in"),
+        ],
+    )
+    def test_tail_match_still_submits_unless_both_gates_are_on(self, inbox, whole_draft):
+        provider = self._provider(requires_whole_draft_for_inbox=whole_draft)
+        with (
+            patch.object(ts, "_worker_is_started_direct", return_value=False),
+            patch.object(ts, "_capture_current_composer_region", return_value="❯ Analyze the logs"),
+            patch.object(ts, "send_special_key") as key,
+            patch.object(ts, "dispatch_input") as send,
+        ):
+            ts.redeliver_dropped_message_with_boundary(
+                "t1",
+                "Analyze the logs",
+                1,
+                provider,
+                full_resend_requires_probe=True,
+                full_resend_requires_composer_evidence=inbox,
+            )
         key.assert_called_once_with("t1", "Enter")
         send.assert_not_called()
 

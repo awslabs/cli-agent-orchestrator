@@ -41,15 +41,19 @@ If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery r
 
 | Provider can... | Recovery |
 |-----------------|----------|
-| read its composer and the text is still there (`extract_current_composer`: antigravity_cli, codex, claude_code, kiro_cli) | bare Enter |
+| read its composer and the text is still there (`extract_current_composer`: antigravity_cli, codex, claude_code, kiro_cli, boxed Kimi Code) | bare Enter |
 | read its composer, the text is gone, and it has a direct status probe (`supports_direct_status_probe`) | full re-send |
 | not read its composer (all other providers) | nothing is sent; the drop is logged |
 
 A full re-send is never attempted when the composer cannot be read: it would paste a second copy on top of the first and submit both.
 
-A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent. No provider has both a composer reader and a direct status probe today, so the full re-send row is not reached by any shipped provider.
+A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent.
 
-The providers with no composer reader are copilot_cli, cursor_cli, grok_cli, hermes, kimi_cli, mcode, mock_cli, omp, opencode_cli and qwen_cli. `TestInboxRecoveryCoverageByProvider` in `test/services/test_inbox_service.py` pins that list (`NO_RECOVERY`), and issue #1494 tracks adding composer readers.
+Kimi Code has both a composer reader and a direct status probe. It also opts into whole-draft matching for inbox recovery. Only an empty box permits a full re-send. A bare Enter requires the same words in the same order, including punctuation and case. If the terminal wraps a word, URL or file path in the middle, the reader sees a line break and the draft no longer matches. CAO logs the drop and sends nothing.
+
+A partial or unrelated draft, a collapsed paste, a busy screen or an unrecognized layout also stops recovery. The legacy Kimi prompt has no reader.
+
+The providers with no composer reader are copilot_cli, cursor_cli, grok_cli, hermes, mcode, mock_cli, omp, opencode_cli and qwen_cli. `TestInboxRecoveryCoverageByProvider` in `test/services/test_inbox_service.py` pins that list (`NO_RECOVERY`), and issue #1494 tracks adding composer readers.
 
 The `WAITING_USER_ANSWER` guard protects dialogs from both recovery paths (issue #896). A full re-send uses the guard in `dispatch_input`. The bare-Enter path checks the same guard before sending Enter. It skips the key when the receiver is waiting on a prompt and the provider sets `blocks_orchestrated_input_while_waiting_user_answer`. The recorded dialog captures for Antigravity CLI, Claude Code, and Codex hide the composer. The guard also covers dialogs that leave it visible.
 
