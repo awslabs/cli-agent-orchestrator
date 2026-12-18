@@ -45,6 +45,7 @@ jobs:
       docs: ${{ steps.paths.outputs.docs }}
       hermes_shelf: ${{ steps.paths.outputs.hermes_shelf }}
       cao_shelf: ${{ steps.paths.outputs.cao_shelf }}
+      python: ${{ steps.paths.outputs.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,9 +106,16 @@ jobs:
     # slower leg), so 60 is 1.5x the slowest recent run. Unbounded, a hang held
     # the runner for GitHub's default of 360 min.
     timeout-minutes: 60
+    # Not a filtered job: the suite always runs, because many of its tests read
+    # docs, skills and workflows. A PR that changes only files no Python code
+    # executes (the `python` filter in scripts/ci_changed_paths.py) runs it on
+    # 3.12 alone; pushes to main and merge-queue entries always run both (#1726).
+    # A list, not the string "changed-paths": the string marks a job that
+    # filtered-gate may count as skipped, and this one never is.
+    needs: [changed-paths]
     strategy:
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ${{ fromJSON(needs.changed-paths.outputs.python == 'true' && '["3.11", "3.12"]' || '["3.12"]') }}
 
     steps:
       - name: Checkout code
@@ -120,7 +128,11 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
+        # Through env, not `${{ }}` in the script: the matrix now comes from a
+        # job output, which zizmor's template-injection audit treats as untrusted.
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: uv python install "$PYTHON_VERSION"
 
       - name: Install dependencies
         run: uv sync --locked --all-extras --dev
@@ -136,8 +148,9 @@ jobs:
         # installs Trivy, so only the 3.12 leg claims the "unit" gate.
         env:
           CAO_MUST_RUN: ${{ matrix.python-version == '3.12' && 'unit' || '' }}
+          PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
-          if [ "${{ matrix.python-version }}" = "3.12" ]; then
+          if [ "$PYTHON_VERSION" = "3.12" ]; then
             trivy --version
           fi
           # CI intentionally includes integration-marked tests except for the Kiro
@@ -653,8 +666,9 @@ jobs:
     runs-on: ubuntu-latest
     # The job takes about 1 min. Unbounded, a hang would hold the runner for
     # GitHub's 360-min default; the checks moved here from `Unit Tests` were
-    # bounded by its 60 (#1726).
-    timeout-minutes: 20
+    # bounded by its 60 (#1726). 30, not less: one uv sync took 15.5 min on
+    # 2026-11-17 (see cao-mcp-apps), so the sync step gets its own 20.
+    timeout-minutes: 30
 
     steps:
       - name: Checkout code
@@ -670,6 +684,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
+        timeout-minutes: 20
         run: uv sync --locked --all-extras --dev
 
       - name: Check code formatting with black

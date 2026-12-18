@@ -1059,7 +1059,7 @@ The refusal causes are deliberately distinct, because the operator's next action
 |---|---|---|
 | `403` | The plan's `plan_id` has no approval. | `cao workflow approve <plan_id>`, then run again. |
 | `409` | `plan_inputs_changed`: while approval enforcement is on, the run's recorded agent profile or memory setting changed, the directory at its working-directory path was replaced or removed, its launch state is unreadable, approval enforcement was turned on after this run started, or approval settings could not be read. This surfaces from an agent step's `POST /terminals/run-step`, not the initial run attempt. | Start a new run for changed inputs, a replaced working directory, unreadable launch state, or newly enabled enforcement. A working directory that was **removed** rather than replaced needs restoring first — starting a new run in a path that does not exist is refused with `422`. If approval settings could not be read, repair `settings.json`, then resume. |
-| `502` | A script run's admission memory changed since admission, its memory manifest is unreadable, or its memory could not be re-resolved before the agent step created a terminal. The detail's `kind` is `error`, and no terminal was created. This surfaces from an agent step's `POST /terminals/run-step`. | Start a new run when the memory changed or the manifest is unreadable; this run can never pass the check again. If the memory could not be re-resolved, retry the step; if it keeps failing, start a new run. |
+| `502` | A script run's admission memory changed since admission, its memory manifest is unreadable, or its memory could not be re-resolved before the agent step created a terminal. The detail's `kind` is `error`, and no terminal was created. This surfaces from an agent step's `POST /terminals/run-step`. | Start a new run when the memory changed or the manifest is unreadable: this run's agent steps stay refused until its memory matches the admission digest again or memory is turned off, and a new run is the way to take the new memory. If the memory could not be re-resolved, run `cao workflow resume <run-id> --decide <step_id>=rerun` to retry the step; if it keeps failing, start a new run. |
 | `503` | CAO could not compute a plan identifier: untracked files exceed 64 MiB or contain unsupported entries, Git is unavailable/unreadable/timed out, files changed during the snapshot, profiles are unreadable, the freeze failed, or an older run has no recorded identity. | Follow the message; retry only when it says the cause was transient. No approval will help. |
 | `503` | The approval store could not be read, so CAO cannot determine whether the plan is approved. | Restore database access, then retry. The run remains refused. |
 
@@ -1114,6 +1114,31 @@ Bolt 3 ships the conversational authoring sequence around this loop: create or u
 (which validates it before writing), present it for review, make the plan-discovery run above, and
 surface the refused run's `plan_id` for a human to approve before retrying. The discovery run remains
 necessary because the `plan_id` does not exist before run admission computes it.
+
+### A refused plan is remembered
+
+A refused start writes no run row, and an approval gets a row only once it is granted. So that a
+plan waiting for a person does not vanish, each refusal for a plan with no approval is also recorded
+in the `workflow_plan_request` table: one row per `plan_id`, with the workflow name and the first and
+last time it was refused. This applies to all three places the gate runs: `POST /workflows/runs`,
+`POST /workflows/runs:submit` and a resume. While approval is required, `GET /needs-you` lists a
+request until `workflow_plan_approval` has a row for the same `plan_id`
+([API](api.md#events-and-ag-ui)). Approval is a decision about one exact script, so do not approve
+a plan to clear a list item.
+
+- **It is not an approval.** The gate never reads this table; only the approval store decides.
+- **It is not a run.** A refused start still leaves no `workflow_run` row. A refused resume leaves
+  the run row and its generation as they were, and adds only this plan-level row.
+- **Only a plan that needs approval is recorded.** A refusal because CAO could not compute a plan
+  identifier (`503`), one because the approval store could not be read (`503`), a YAML run and a run
+  with approval turned off all write nothing.
+- **A failed write changes nothing for the caller.** It is logged, and the refusal is the same `403`.
+- **Nothing is deleted.** Approving closes the item and keeps the row. An edited plan has a new
+  `plan_id`, so the request for the old one stays listed, and so does the request of a workflow
+  that was deleted. There is no way to dismiss a request yet; that is planned for a later change.
+- **Turning approval off hides the items, it does not delete them.** While approval is not
+  required the plan runs without one, so nothing is waiting for a person and `GET /needs-you` lists
+  no plan item. The stored requests show again if approval is turned back on.
 
 ### What approval is, and is not
 
