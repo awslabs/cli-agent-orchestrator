@@ -12,6 +12,7 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from cli_agent_orchestrator.services.settings_service import get_event_settings
+from cli_agent_orchestrator.utils.backlog_mode import attempts_active
 
 from . import history, projector, requests, store
 from .migration import connect
@@ -45,6 +46,22 @@ def _mirror_enabled() -> bool:
 
 
 @dataclass(frozen=True)
+class AttemptSettings:
+    """The startup snapshot of the attempts mode. Edits take effect at a restart."""
+
+    mode: str
+    external_ttl_ms: int = 0
+
+    @property
+    def active(self) -> bool:
+        return attempts_active(self.mode)
+
+    @property
+    def writes(self) -> bool:
+        return self.mode == "effective"
+
+
+@dataclass(frozen=True)
 class RefreshFence:
     """Revalidate the planning snapshot after acquiring the SQLite write lock."""
 
@@ -73,8 +90,9 @@ class RefreshFence:
 
 
 class RefreshCoordinator:
-    def __init__(self, database: Path):
+    def __init__(self, database: Path, attempts: AttemptSettings | None = None):
         self.database = database
+        self.attempts = attempts if attempts is not None and attempts.active else None
         self.server_instance_id = str(uuid4())
         self._locks: WeakValueDictionary[str, Lock] = WeakValueDictionary()
         self._locks_guard = Lock()
@@ -145,10 +163,17 @@ class RefreshCoordinator:
             return store.describe_workplace(connection, slug)
 
     def status(self, slug: str | None = None) -> dict:
-        result = {"mode": "effective", "server_instance_id": self.server_instance_id}
+        result: dict[str, Any] = {
+            "mode": "effective",
+            "server_instance_id": self.server_instance_id,
+        }
+        if self.attempts is not None:
+            result["attempts"] = self.attempts.mode
         if slug is not None:
             with connect(self.database, "read") as connection:
-                return result | store.workplace_status(connection, slug, now_ms())
+                result |= store.workplace_status(connection, slug, now_ms())
+                if self.attempts is not None:
+                    result |= store.attempt_status(connection, slug)
         return result
 
     def list_items(self, slug: str, **filters: Any) -> dict:
@@ -157,7 +182,17 @@ class RefreshCoordinator:
 
     def show(self, slug: str, item_id: str) -> dict:
         with connect(self.database, "read") as connection:
-            return store.show(connection, slug, item_id, now_ms())
+            return store.show(
+                connection, slug, item_id, now_ms(), attempts=self.attempts is not None
+            )
+
+    def item_attempts(self, slug: str, item_id: str, after: str | None, limit: int) -> dict:
+        with connect(self.database, "read") as connection:
+            return store.item_attempts(connection, slug, item_id, after, limit)
+
+    def attempt(self, slug: str, attempt_id: str) -> dict:
+        with connect(self.database, "read") as connection:
+            return store.attempt(connection, slug, attempt_id)
 
     def item_history(self, slug: str, item_id: str, after: int, limit: int) -> dict:
         with connect(self.database, "read") as connection:
@@ -166,8 +201,16 @@ class RefreshCoordinator:
     def _refresh(self, slug: str) -> dict:
         started = time.monotonic_ns()
         refresh_id = str(uuid4())
+        attempts = self.attempts
         with connect(self.database, "read") as connection:
-            snapshot = store.snapshot(connection, slug)
+            snapshot = store.snapshot(
+                connection,
+                slug,
+                attempts=attempts is not None,
+                apply_attempts=attempts is not None and attempts.writes,
+            )
+        if attempts is not None:
+            snapshot.external_ttl_ms = attempts.external_ttl_ms
         fence = RefreshFence.from_snapshot(snapshot)
         sampled = now_ms()
         plan = requests.plan_requests(snapshot, sampled)
@@ -239,6 +282,20 @@ class RefreshCoordinator:
         finally:
             lock.release()
         raise RuntimeError("refresh had no attempts")
+
+    def reproject_without_attempts(self) -> list[str]:
+        """Re-project left-over attempt states with slice 1 rules before serving (attempts off)."""
+        if self.attempts is not None:
+            return []
+        with connect(self.database) as connection:
+            slugs = [
+                row[0]
+                for row in connection.execute("""SELECT DISTINCT workplace FROM backlog_projection
+                       WHERE state='working' OR rule GLOB 'attempt_*' ORDER BY workplace""")
+            ]
+        for slug in slugs:
+            self.refresh(slug)
+        return slugs
 
     def refresh_due(self, workplaces: list[str] | None = None) -> list[dict]:
         if workplaces is None:

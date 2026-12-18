@@ -14,7 +14,18 @@ from cli_agent_orchestrator.models.event_store import (
 )
 from cli_agent_orchestrator.services import event_store
 
-from .models import SYSTEM, Digest, Health, Principal, Reason, Result, Rule, State
+from .models import (
+    SYSTEM,
+    CloseReason,
+    Digest,
+    Health,
+    Principal,
+    Reason,
+    Result,
+    Rule,
+    State,
+    StatusReason,
+)
 
 Counter = Annotated[int, Field(ge=0)]
 UUIDText = Annotated[str, Field(pattern=r"^[0-9a-f-]{36}$")]
@@ -42,7 +53,12 @@ class BacklogEvent(EventPayload):
     refresh_id: UUIDText | None = None
     server_instance_id: UUIDText | None = None
     duration_ms: Counter | None = None
-    counts: Annotated[dict[State, Counter], Field(max_length=6)] | None = None
+    counts: Annotated[dict[State, Counter], Field(max_length=7)] | None = None
+    attempt_id: Digest | None = None
+    close_reason: CloseReason | None = None
+    status_reason: StatusReason | None = None
+    expires_at: Counter | None = None
+    external_ref_digest: Digest | None = None
 
 
 # Python serializes module imports before refresh and request threads can record.
@@ -63,6 +79,9 @@ FIELDS = {
     "check_evaluated": {"check_hash", "result", "leaf_counts"},
     "done": {"done_at", "check_hash"},
     "refresh_completed": {"refresh_id", "server_instance_id", "duration_ms", "counts"},
+    "attempt_observed": {"attempt_id", "generation", "expires_at", "external_ref_digest"},
+    "attempt_stale": {"attempt_id", "status_reason"},
+    "attempt_closed": {"attempt_id", "close_reason", "duration_ms"},
 }
 
 

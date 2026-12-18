@@ -6,7 +6,19 @@ from collections import Counter
 from dataclasses import asdict
 
 from . import requests
-from .models import ITEM_FINAL, Hold, Item, Projection, Rule, Snapshot, Source, Workplace
+from .models import (
+    ITEM_FINAL,
+    Attempt,
+    CloseAttempt,
+    Hold,
+    Item,
+    Projection,
+    Rule,
+    Snapshot,
+    Source,
+    State,
+    Workplace,
+)
 
 PAGE_SIZE = 100
 MAX_PAGE = 200
@@ -65,7 +77,68 @@ def _projection(row: sqlite3.Row) -> Projection:
     )
 
 
-def snapshot(connection: sqlite3.Connection, slug: str) -> Snapshot:
+_ATTEMPT_FIELDS = (
+    "attempt_id",
+    "item_id",
+    "kind",
+    "status",
+    "opened_by",
+    "weight",
+    "actor",
+    "trust",
+    "opened_at",
+    "version",
+    "task_id",
+    "verified_launch",
+    "source_key",
+    "external_ref",
+    "source_generation",
+    "observed_at",
+    "expires_at",
+    "closed_at",
+    "status_reason",
+    "close_reason",
+    "ready_since_at_open",
+    "episode_id_at_open",
+)
+
+
+def _attempt(row: sqlite3.Row) -> Attempt:
+    values = {field: row[field] for field in _ATTEMPT_FIELDS}
+    values["verified_launch"] = bool(values["verified_launch"])
+    return Attempt(**values)
+
+
+def attempt_rule(attempt: Attempt) -> tuple[State, Rule]:
+    """The first-match slot for a live attempt. 2a can't reconcile task attempts (fail closed)."""
+    if attempt.kind == "task":
+        return "unknown", "attempt_unverified"
+    if attempt.status == "stale":
+        return "unknown", "attempt_stale"
+    return "working", "attempt_external"
+
+
+def _live_attempts(
+    connection: sqlite3.Connection, slug: str, extra: tuple[str, ...] = ()
+) -> dict[str, Attempt]:
+    placeholders = ",".join("?" for _ in extra)
+    clause = f" OR attempt_id IN ({placeholders})" if extra else ""
+    return {
+        row["attempt_id"]: _attempt(row)
+        for row in connection.execute(
+            f"SELECT * FROM backlog_attempts WHERE workplace=? AND (closed_at IS NULL{clause})",
+            (slug, *extra),
+        )
+    }
+
+
+def snapshot(
+    connection: sqlite3.Connection,
+    slug: str,
+    *,
+    attempts: bool = False,
+    apply_attempts: bool = False,
+) -> Snapshot:
     result = Snapshot(workplace(connection, slug))
     for row in connection.execute(
         "SELECT * FROM backlog_items WHERE workplace=? ORDER BY item_key", (slug,)
@@ -89,7 +162,14 @@ def snapshot(connection: sqlite3.Connection, slug: str) -> Snapshot:
         (slug,),
     ):
         result.sources[key] = Source(generation, health, at)
-    result.pending = requests.pending(connection, slug)
+    result.pending = requests.pending(connection, slug, apply_attempts=apply_attempts)
+    if attempts:
+        closes = tuple(
+            entry.intent.attempt_id
+            for entry in result.pending
+            if isinstance(entry.intent, CloseAttempt)
+        )
+        result.attempts = _live_attempts(connection, slug, closes)
     return result
 
 
@@ -184,8 +264,20 @@ def _blocker_rows(
     }
 
 
-def show(connection: sqlite3.Connection, slug: str, item_id: str, now: int) -> dict:
+def show(
+    connection: sqlite3.Connection, slug: str, item_id: str, now: int, *, attempts: bool = False
+) -> dict:
     row = _item_row(connection, slug, item_id)
+    live = None
+    if attempts:
+        live = next(
+            (
+                a
+                for a in _live_attempts(connection, slug).values()
+                if a.item_id == item_id and row["state"] not in ITEM_FINAL
+            ),
+            None,
+        )
     item = _item(row)
     projection = _projection(row)
     dependencies = projection.dependency_ids[:MAX_PAGE]
@@ -203,6 +295,8 @@ def show(connection: sqlite3.Connection, slug: str, item_id: str, now: int) -> d
     blockers: list[Rule] = []
     if projection.rule in ("invalid_check", "source_unavailable"):
         blockers.append(projection.rule)
+    if live is not None:
+        blockers.append(attempt_rule(live)[1])
     if dependencies:
         blockers.append("dependency_pending")
     park_reason = item.park_reason if projection.state not in ITEM_FINAL else None
@@ -213,7 +307,7 @@ def show(connection: sqlite3.Connection, slug: str, item_id: str, now: int) -> d
     if item.approved_at is None and projection.state not in ITEM_FINAL:
         blockers.append("approval_required")
 
-    return {
+    body = {
         **_summary(row),
         "blockers": blockers,
         "park_reason": park_reason,
@@ -231,6 +325,73 @@ def show(connection: sqlite3.Connection, slug: str, item_id: str, now: int) -> d
         "holds": [render_hold(hold_id) for hold_id in holds],
         "recheck_hold_id": projection.recheck_hold_id,
     }
+    if live is not None:
+        body["attempt"] = render_attempt(live)
+    return body
+
+
+def render_attempt(attempt: Attempt) -> dict:
+    return {
+        "attempt_id": attempt.attempt_id,
+        "kind": attempt.kind,
+        "status": attempt.status,
+        # A 2a binary never reconciles task attempts, whatever a newer binary stored.
+        "status_reason": (
+            "unsupported_kind" if attempt.kind == "task" and attempt.live else attempt.status_reason
+        ),
+        "opened_by": attempt.opened_by,
+        "opened_at": attempt.opened_at,
+        "observed_at": attempt.observed_at,
+        "expires_at": attempt.expires_at,
+        "closed_at": attempt.closed_at,
+        "close_reason": attempt.close_reason,
+        "task_id": attempt.task_id,
+        "source_key": attempt.source_key,
+        "external_ref": attempt.external_ref,
+        "source_generation": attempt.source_generation,
+        "weight": attempt.weight,
+    }
+
+
+def _attempt_detail(row: sqlite3.Row) -> dict:
+    return render_attempt(_attempt(row)) | {
+        field: row[field] for field in ("assignment_id", "worker_launch_id")
+    }
+
+
+def item_attempts(
+    connection: sqlite3.Connection, slug: str, item_id: str, after: str | None, limit: int
+) -> dict:
+    _item_row(connection, slug, item_id)
+    clause, params = "", ()
+    if after is not None:
+        cursor = connection.execute(
+            "SELECT opened_at FROM backlog_attempts WHERE workplace=? AND item_id=? AND attempt_id=?",
+            (slug, item_id, after),
+        ).fetchone()
+        if cursor is None:
+            raise NotFound
+        clause, params = " AND (opened_at, attempt_id) < (?, ?)", (cursor[0], after)
+    rows = connection.execute(
+        "SELECT * FROM backlog_attempts WHERE workplace=? AND item_id=?"
+        + clause
+        + " ORDER BY opened_at DESC, attempt_id DESC LIMIT ?",
+        (slug, item_id, *params, limit + 1),
+    ).fetchall()
+    return {
+        "attempts": [_attempt_detail(row) for row in rows[:limit]],
+        "next_cursor": rows[limit - 1]["attempt_id"] if len(rows) > limit else None,
+    }
+
+
+def attempt(connection: sqlite3.Connection, slug: str, attempt_id: str) -> dict:
+    workplace(connection, slug)
+    row = connection.execute(
+        "SELECT * FROM backlog_attempts WHERE workplace=? AND attempt_id=?", (slug, attempt_id)
+    ).fetchone()
+    if row is None:
+        raise NotFound
+    return _attempt_detail(row) | {"item_id": row["item_id"]}
 
 
 def item_history(
@@ -257,6 +418,22 @@ def describe_workplace(connection: sqlite3.Connection, slug: str) -> dict:
     return {
         key: record[key] for key in ("slug", "root", "refresh_id", "computed_at", "duration_ms")
     }
+
+
+def attempt_status(connection: sqlite3.Connection, slug: str) -> dict:
+    live = dict(
+        connection.execute(
+            """SELECT status, COUNT(*) FROM backlog_attempts
+               WHERE workplace=? AND closed_at IS NULL GROUP BY status""",
+            (slug,),
+        )
+    )
+    (heavy,) = connection.execute(
+        """SELECT COUNT(*) FROM backlog_attempts
+           WHERE workplace=? AND closed_at IS NULL AND weight='heavy'""",
+        (slug,),
+    ).fetchone()
+    return {"live_attempts": live, "heavy_live": heavy}
 
 
 def workplace_status(connection: sqlite3.Connection, slug: str, now: int) -> dict:

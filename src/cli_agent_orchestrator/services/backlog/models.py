@@ -11,7 +11,18 @@ IdempotencyKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:/-]{1,
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Weight = Literal["light", "heavy"]
-State = Literal["waiting", "unknown", "queued", "ready", "done", "cancelled"]
+SliceOneState = Literal["waiting", "unknown", "queued", "ready", "done", "cancelled"]
+# Only attempt rules produce "working". Slice 1's adapter stays the attempts-off state filter.
+State = Literal["waiting", "unknown", "queued", "ready", "done", "cancelled", "working"]
+AttemptRule = Literal[
+    "attempt_conflict",
+    "attempt_unverified",
+    "attempt_stale",
+    "attempt_delivered",
+    "attempt_reserved",
+    "attempt_active",
+    "attempt_external",
+]
 Rule = Literal[
     "approval_required",
     "invalid_check",
@@ -22,6 +33,7 @@ Rule = Literal[
     "eligible",
     "check_passed",
     "cancelled",
+    AttemptRule,
 ]
 Result = Literal["pass", "fail", "unknown"]
 Health = Literal["healthy", "degraded"]
@@ -42,7 +54,20 @@ Reason = Literal[
     "hold_refused",
     "invalid_hold_target",
     "stale_generation",
+    "attempt_live",
+    "source_degraded",
+    "unknown_attempt",
+    "attempt_active",
+    "attempt_closed",
 ]
+AttemptKind = Literal["task", "external"]
+AttemptStatus = Literal["reserved", "active", "unverified", "stale", "delivered", "closed"]
+OpenedBy = Literal["start", "late_assignment", "external"]
+CloseReason = Literal["external_closed", "operator_closed", "item_final"]
+StatusReason = Literal["ttl_expired", "source_unavailable", "unsupported_kind"]
+# Every slice 2 kind name. A 2a binary applies the first two and leaves the rest pending.
+SLICE2_KINDS = ("observe_attempt", "close_attempt", "start", "bind_conductor", "clear_conductor")
+APPLIED_SLICE2_KINDS = frozenset(SLICE2_KINDS[:2])
 ITEM_FINAL = frozenset({"done", "cancelled"})
 SOURCE_TTL_MS = 600_000
 EPISODE_GRACE_MS = 600_000
@@ -190,6 +215,21 @@ class ObserveSource(Body):
     source_health: Health
 
 
+class ObserveAttempt(Body):
+    kind: Literal["observe_attempt"]
+    key: Key
+    source_key: Key
+    source_generation: Annotated[int, Field(ge=1, le=2**63 - 1)]
+    external_ref: Key
+    observation: Literal["open", "closed"]
+
+
+class CloseAttempt(Body):
+    kind: Literal["close_attempt"]
+    key: Key
+    attempt_id: Digest
+
+
 class AcceptBody(Body):
     check_hash: Digest
 
@@ -215,17 +255,42 @@ PublicIntent = Annotated[
     | ObserveSource,
     Field(discriminator="kind"),
 ]
-Intent = PublicIntent | Accept
+AttemptIntent = ObserveAttempt | CloseAttempt
+AnyPublicIntent = Annotated[
+    Add
+    | Approve
+    | ChangeCheck
+    | Cancel
+    | Dependency
+    | Priority
+    | Park
+    | Unpark
+    | ChangeWeight
+    | HoldIntent
+    | Release
+    | ObserveSource
+    | ObserveAttempt
+    | CloseAttempt,
+    Field(discriminator="kind"),
+]
+Intent = PublicIntent | AttemptIntent | Accept
 INTENT_ADAPTER = TypeAdapter(PublicIntent)
+ATTEMPT_INTENT_ADAPTER = TypeAdapter(AnyPublicIntent)
 KEY_ADAPTER = TypeAdapter(Key)
 SLUG_ADAPTER = TypeAdapter(Slug)
 DIGEST_ADAPTER = TypeAdapter(Digest)
 IDEMPOTENCY_ADAPTER = TypeAdapter(IdempotencyKey)
-STATE_ADAPTER = TypeAdapter(State)
+STATE_ADAPTER = TypeAdapter(SliceOneState)
+ATTEMPT_STATE_ADAPTER = TypeAdapter(State)
 
 
 def parse_intent(raw: object) -> PublicIntent:
     return INTENT_ADAPTER.validate_python(raw)
+
+
+def parse_any_intent(raw: object) -> PublicIntent | AttemptIntent:
+    """Parse with the attempt kinds. Used only while attempts are active."""
+    return ATTEMPT_INTENT_ADAPTER.validate_python(raw)
 
 
 @dataclass(frozen=True)
@@ -312,6 +377,36 @@ class Projection:
 
 
 @dataclass(frozen=True)
+class Attempt:
+    attempt_id: str
+    item_id: str
+    kind: AttemptKind
+    status: AttemptStatus
+    opened_by: OpenedBy
+    weight: Weight
+    actor: str
+    trust: str
+    opened_at: int
+    version: int = 1
+    task_id: str | None = None
+    verified_launch: bool = False
+    source_key: str | None = None
+    external_ref: str | None = None
+    source_generation: int | None = None
+    observed_at: int | None = None
+    expires_at: int | None = None
+    closed_at: int | None = None
+    status_reason: str | None = None
+    close_reason: str | None = None
+    ready_since_at_open: int | None = None
+    episode_id_at_open: str | None = None
+
+    @property
+    def live(self) -> bool:
+        return self.closed_at is None
+
+
+@dataclass(frozen=True)
 class Pending:
     request_id: str
     intent: Intent | None
@@ -328,3 +423,6 @@ class Snapshot:
     holds: dict[str, Hold] = field(default_factory=dict)
     sources: dict[str, Source] = field(default_factory=dict)
     pending: list[Pending] = field(default_factory=list)
+    # None while attempts are off. Otherwise live attempts plus rows named by pending closes.
+    attempts: dict[str, Attempt] | None = None
+    external_ttl_ms: int = 0
