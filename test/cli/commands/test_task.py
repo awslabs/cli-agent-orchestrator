@@ -78,6 +78,8 @@ def test_cli_acceptance_is_advisory_and_not_available_over_other_channels(cli_ho
         actor="owner",
         check={"kind": "person_accepted@1", "who": "owner", "ask": "Accept result?"},
     )
+    task_service.assign(created["id"], actor="owner", assignee="worker")
+    task_service.report_status(created["id"], actor="worker", worker_status="reported_done")
     with pytest.raises(PermissionError):
         task_service.accept(created["id"], actor="owner", channel="api")
     with pytest.raises(PermissionError):
@@ -86,6 +88,8 @@ def test_cli_acceptance_is_advisory_and_not_available_over_other_channels(cli_ho
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["channel"] == "cli"
     assert json.loads(result.output)["trust"] == "advisory"
+    assert json.loads(result.output)["check_result"] == "pass"
+    assert task_service.get(created["id"])["state"] == "done"
 
 
 def test_cli_has_no_direct_done_command(cli_home):

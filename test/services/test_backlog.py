@@ -1,5 +1,6 @@
 """SQLite schema, reader, and refresh fence regressions."""
 
+import json
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -517,3 +518,82 @@ def test_artifact_symlink_that_escapes_root_is_rejected_at_add(store, tmp_path):
     rejected = engine.request("demo", receipt["request_id"])
     assert (rejected["status"], rejected["reason"]) == ("rejected", "invalid_check")
     assert engine.list_items("demo")["items"] == []
+
+
+def test_check_evaluated_is_recorded_only_when_the_check_outcome_changes(
+    store, tmp_path, monkeypatch
+):
+    from cli_agent_orchestrator.services.backlog import facts
+    from cli_agent_orchestrator.services.done_checks import canonical_hash
+
+    database, engine = store
+    enqueue(
+        engine,
+        "add",
+        key="one",
+        title="One",
+        check={
+            "all": [
+                {"kind": "artifact_present@1", "path": "first"},
+                {"kind": "artifact_present@1", "path": "second"},
+            ]
+        },
+    )
+    enqueue(engine, "approve", key="one")
+
+    def evaluated():
+        with closing_transaction(sqlite3.connect(database)) as connection:
+            return [row[0] for row in connection.execute("""SELECT event_id FROM backlog_history
+                       WHERE kind='backlog.check_evaluated' ORDER BY rowid""")]
+
+    def refreshed():
+        engine.refresh("demo")
+        item = engine.list_items("demo")["items"][0]
+        return engine.show("demo", item["item_id"])
+
+    first = refreshed()
+    assert first["check_result"] == "fail"
+    assert len(evaluated()) == 1
+    assert first["check_event_id"] == evaluated()[0]
+
+    unchanged = refreshed()
+    assert evaluated() == [first["check_event_id"]]
+    assert unchanged["check_event_id"] == first["check_event_id"]
+
+    # Same result, different leaf counts.
+    (tmp_path / "first").write_text("present")
+    counted = refreshed()
+    assert counted["check_result"] == "fail"
+    assert len(evaluated()) == 2
+    assert counted["check_event_id"] == evaluated()[1] != first["check_event_id"]
+    assert refreshed()["check_event_id"] == counted["check_event_id"]
+    assert len(evaluated()) == 2
+
+    # Different result.
+    def unreadable(*args, **kwargs):
+        raise OSError("test source error")
+
+    monkeypatch.setattr(facts, "read_artifact", unreadable)
+    unknown = refreshed()
+    assert unknown["check_result"] == "unknown"
+    assert len(evaluated()) == 3
+    assert unknown["check_event_id"] == evaluated()[2]
+    assert refreshed()["check_event_id"] == unknown["check_event_id"]
+    assert len(evaluated()) == 3
+
+    # Different check hash with the same result and leaf counts (the frozen row is rewritten).
+    check = {
+        "all": [
+            {"kind": "artifact_present@1", "path": "second"},
+            {"kind": "artifact_present@1", "path": "first"},
+        ]
+    }
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        connection.execute(
+            "UPDATE backlog_items SET check_spec=?, check_hash=?",
+            (json.dumps(check, sort_keys=True, separators=(",", ":")), canonical_hash(check)),
+        )
+    rehashed = refreshed()
+    assert rehashed["check_result"] == "unknown"
+    assert len(evaluated()) == 4
+    assert rehashed["check_event_id"] == evaluated()[3]

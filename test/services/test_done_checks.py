@@ -130,3 +130,60 @@ def test_person_acceptance_facts_require_cli_channel():
     assert evaluate_facts(spec, {"who": "owner", "channel": "api"}) != "pass"
     assert evaluate_facts(spec, {"who": "owner", "channel": "mcp"}) != "pass"
     assert evaluate_facts(spec, {"who": "owner", "channel": "cli"}) == "pass"
+
+
+@pytest.mark.parametrize(
+    ("baseline", "current", "expected"),
+    [
+        ({"exists": False, "sha256": None}, "new", "pass"),
+        ({"exists": True, "sha256": "same"}, "same", "fail"),
+        ({"exists": True, "sha256": "old"}, "new", "pass"),
+        ({"exists": None, "sha256": None}, "new", "unknown"),
+        ({"exists": True, "sha256": None}, "new", "unknown"),
+        ("not a baseline", "new", "unknown"),
+    ],
+)
+def test_baseline_decides_whether_an_existing_artifact_changed(baseline, current, expected):
+    facts = {"exists": True, "size": 5, "sha256": current, "baseline": baseline}
+    assert evaluate_facts(ARTIFACT, facts) == expected
+
+
+def test_baseline_never_rescues_a_missing_artifact():
+    facts = {"exists": False, "baseline": {"exists": False, "sha256": None}}
+    assert evaluate_facts(ARTIFACT, facts) == "fail"
+
+
+def test_baseline_facts_record_paths_and_hashes_only(tmp_path):
+    from cli_agent_orchestrator.services.done_checks import baseline_facts, baseline_leaves
+
+    person = {"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"}
+    missing = {"kind": "artifact_present@1", "path": "missing.txt"}
+    (tmp_path / "result.txt").write_text("secret body")
+    (tmp_path / "folder").mkdir()
+    folder = {"kind": "artifact_present@1", "path": "folder"}
+    spec = {"all": [ARTIFACT, {"any": [missing, person, folder]}]}
+
+    baseline = baseline_facts(spec, tmp_path)
+
+    assert baseline_leaves(baseline) == [
+        {
+            "path": "result.txt",
+            "exists": True,
+            "sha256": hashlib.sha256(b"secret body").hexdigest(),
+        },
+        {"path": "missing.txt", "exists": False, "sha256": None},
+        {"path": "folder", "exists": None, "sha256": None},
+    ]
+    assert baseline[1][1] is None
+    assert "secret body" not in str(baseline)
+
+
+def test_with_baseline_without_row_is_identity_and_mismatch_is_unknown():
+    from cli_agent_orchestrator.services.done_checks import with_baseline
+
+    facts = {"exists": True, "size": 5, "sha256": "x"}
+    assert with_baseline(ARTIFACT, facts, None) is facts
+    other = {"path": "other.txt", "exists": True, "sha256": "x"}
+    assert evaluate_facts(ARTIFACT, with_baseline(ARTIFACT, facts, other)) == "unknown"
+    spec = {"all": [ARTIFACT, ARTIFACT]}
+    assert evaluate_facts(spec, with_baseline(spec, [facts, facts], [other])) == "unknown"

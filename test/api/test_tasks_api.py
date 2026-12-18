@@ -874,6 +874,8 @@ def test_host_cli_acceptance_is_advisory_without_auth(tmp_path, monkeypatch):
         actor="owner",
         check={"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"},
     )
+    task_service.assign(task["id"], actor="owner", assignee="worker")
+    task_service.report_status(task["id"], actor="worker", worker_status="reported_done")
     monkeypatch.setattr(task_cli, "is_tasks_enabled", lambda: True)
     monkeypatch.setattr(task_cli.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="owner"))
     result = CliRunner().invoke(task_cli.task, ["accept", task["id"]])
@@ -881,6 +883,7 @@ def test_host_cli_acceptance_is_advisory_without_auth(tmp_path, monkeypatch):
     accepted = json.loads(result.output)
     assert accepted["channel"] == "cli"
     assert accepted["trust"] == "advisory"
+    assert accepted["state"] == "done"
 
 
 def test_off_setting_refuses_all_task_routes(tmp_path, monkeypatch):
