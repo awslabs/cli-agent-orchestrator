@@ -310,6 +310,8 @@ def test_end_reason_vocabulary():
         "kept_evicted",
         # #1277: killed with a session another terminal's failed create rolled back.
         "creator_rollback",
+        # #89: a child agent closed by the idle-timeout sweep.
+        "idle_timeout",
     }
 
 
@@ -540,3 +542,48 @@ def test_a_good_edge_commits_with_its_launch_record(fresh_db):
     record_id = _launch("t-edge-ok", spawn_edge=_edge())
     edges = db_mod.list_spawn_edges("t-edge-ok")
     assert [e["launch_id"] for e in edges] == [record_id]
+
+
+# -- get_quiet_since (#89) ----------------------------------------------------------------
+
+QUIET = ("idle", "completed")
+
+
+def _status_rows(terminal_id, *rows):
+    for status, seconds in rows:
+        db_mod.record_launch_status_event(terminal_id, status, T0 + timedelta(seconds=seconds))
+
+
+def test_quiet_since_is_the_first_row_of_the_current_quiet_stretch(fresh_db):
+    _status_rows("q1", ("processing", 0), ("completed", 10), ("idle", 20))
+    assert db_mod.get_quiet_since(["q1"], QUIET) == {"q1": T0 + timedelta(seconds=10)}
+
+
+def test_quiet_since_restarts_after_work(fresh_db):
+    _status_rows("q2", ("idle", 0), ("processing", 50), ("idle", 60))
+    assert db_mod.get_quiet_since(["q2"], QUIET) == {"q2": T0 + timedelta(seconds=60)}
+
+
+@pytest.mark.parametrize("newest", ["processing", "waiting_user_answer", "error", "unknown"])
+def test_quiet_since_is_none_when_the_newest_row_is_not_quiet(fresh_db, newest):
+    _status_rows("q3", ("idle", 0), (newest, 10))
+    assert db_mod.get_quiet_since(["q3"], QUIET) == {"q3": None}
+
+
+def test_quiet_since_is_none_with_no_rows_or_no_ids(fresh_db):
+    assert db_mod.get_quiet_since(["q4"], QUIET) == {"q4": None}
+    assert db_mod.get_quiet_since([], QUIET) == {}
+
+
+def test_quiet_since_ignores_rows_of_an_earlier_launch(fresh_db, clock):
+    clock.at(0)
+    _launch("q5")
+    _status_rows("q5", ("idle", 5))
+    clock.at(100)
+    db_mod.finalize_launch_records(["q5"], "deleted")
+    clock.at(200)
+    _launch("q5")
+    # The new launch has no row yet: the old launch's idle row must not count.
+    assert db_mod.get_quiet_since(["q5"], QUIET) == {"q5": None}
+    _status_rows("q5", ("idle", 210))
+    assert db_mod.get_quiet_since(["q5"], QUIET) == {"q5": T0 + timedelta(seconds=210)}

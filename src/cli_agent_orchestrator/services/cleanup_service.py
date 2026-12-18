@@ -1,8 +1,10 @@
 """Cleanup service for old terminals, messages, and logs."""
 
 import logging
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -20,6 +22,7 @@ from cli_agent_orchestrator.constants import (
     TERMINAL_LOG_DIR,
 )
 from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.manager import provider_manager
 from cli_agent_orchestrator.services.fifo_reader import fifo_manager
 from cli_agent_orchestrator.services.memory_format import parse_index_entry
@@ -219,6 +222,218 @@ def cleanup_old_data():
 
     deleted_edges = data_foundation.prune_expired_spawn_edges()
     logger.info(f"Deleted {deleted_edges} old spawn edges")
+
+
+# =============================================================================
+# Idle-timeout sweep (#89)
+# =============================================================================
+
+# How often the sweep runs. The window is in minutes, as for the keep reaper.
+IDLE_SWEEP_INTERVAL_SECONDS = 60
+
+# Statuses that count as "not working". Anything else (processing, waiting on a person,
+# error) restarts nothing and closes nothing; unknown is counted on its own.
+QUIET_STATUSES = frozenset({TerminalStatus.IDLE.value, TerminalStatus.COMPLETED.value})
+
+# The last invalid-block message logged, so a typo warns once, not once a minute.
+_last_invalid_idle_setting: Optional[str] = None
+
+
+def _idle_timeout_settings():
+    """The idle-timeout setting, or None when it is off or invalid (a typo means off)."""
+    global _last_invalid_idle_setting
+    from cli_agent_orchestrator.services import settings_service
+
+    try:
+        settings = settings_service.get_idle_timeout_settings()
+    except settings_service.IdleTimeoutSettingsError as exc:
+        if str(exc) != _last_invalid_idle_setting:
+            _last_invalid_idle_setting = str(exc)
+            logger.warning("%s; closing idle agents is OFF until it is fixed", exc)
+        else:
+            logger.debug("%s; closing idle agents is still OFF", exc)
+        return None
+    _last_invalid_idle_setting = None
+    return settings if settings.enabled else None
+
+
+def log_idle_timeout_posture() -> None:
+    """Log the idle-timeout setting once at server start when it is on or invalid."""
+    from cli_agent_orchestrator.services import settings_service
+
+    try:
+        settings = settings_service.get_idle_timeout_settings()
+    except settings_service.IdleTimeoutSettingsError as exc:
+        logger.error(
+            "%s is invalid: %s. Closing idle agents stays OFF until you fix it.",
+            settings_service.IDLE_TIMEOUT_SETTING,
+            exc,
+        )
+        return
+    if settings.enabled:
+        logger.info("closing idle agents: ON (after %d idle minutes)", settings.idle_minutes)
+
+
+def _rows_with_status() -> List[Dict[str, Any]]:
+    """Every terminal row with its reported status, read the way ``GET /needs-you`` does.
+
+    tmux reads the status monitor's cache; Herdr and Herdr app, which feed no cache,
+    read the newest status row of the current launch. No pane is read here.
+    """
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.services import terminal_service
+
+    rows = database.list_all_terminals()
+    if not get_backend().supports_event_inbox():
+        return terminal_service.with_live_status(rows)
+    ids = [
+        row["id"]
+        for row in rows
+        if isinstance(row.get("id"), str) and not isinstance(row.get("deferred_init_failure"), dict)
+    ]
+    latest = database.get_latest_status(ids)
+    with_status: List[Dict[str, Any]] = []
+    for row in rows:
+        recorded = _parsed_status(latest.get(row["id"]))
+        with_status.append(
+            {**row, "status": terminal_service.status_of_row(row, _reading(recorded))}
+        )
+    return with_status
+
+
+def _parsed_status(status: Optional[str]) -> Optional[TerminalStatus]:
+    """A recorded status as the enum; a value this version does not know reads as none."""
+    try:
+        return TerminalStatus(status) if status is not None else None
+    except ValueError:
+        return None
+
+
+def _reading(status: Optional[TerminalStatus]) -> Callable[[], Optional[TerminalStatus]]:
+    return lambda: status
+
+
+def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def sweep_idle_terminals(registry: Any = None) -> Dict[str, int]:
+    """Close child agents idle longer than ``terminal.idle_timeout.idle_minutes`` (#89).
+
+    One pass; never raises; returns counts by outcome. Does nothing while the setting
+    is off or invalid. A terminal is closed only when ALL of these hold, and is
+    counted under the first that does not:
+
+    * it is a child (its row records the agent that created it, ``caller_id``) and not
+      a deferred-init row (``not_eligible``): a root terminal is what a person drives;
+    * it is not kept by ``terminal.keep_finished`` (``kept``): the keep reaper owns it;
+    * its reported status is idle or completed (``busy``, or ``unknown`` when CAO
+      cannot say, kept as its own count so a refused answer never reads as in use);
+    * it has no pending inbox message (``pending_inbox``): someone still means to
+      reach it;
+    * its quiet stretch started, by the status rows, at least the window ago
+      (``recent``), and no input was delivered since (``last_active``). With no
+      status row in its current launch there is no honest start (``no_record``).
+
+    Decisions use present facts (status, inbox, keep mark), not stored history: every
+    deletion writes a scrollback and a snapshot, so "has a transcript" says nothing
+    about use. The close goes through ``terminal_service.delete_terminal`` with
+    ``end_reason="idle_timeout"``, so the window, the row and its sidecars go together
+    and the scrollback is saved first, as for any delete (``closed``, or ``deferred``
+    when the teardown could not finish).
+    """
+    counts: Counter[str] = Counter()
+    try:
+        settings = _idle_timeout_settings()
+        if settings is None:
+            return {}
+        from cli_agent_orchestrator.clients import database
+        from cli_agent_orchestrator.services import terminal_service
+
+        now = datetime.now(timezone.utc)
+        window = timedelta(minutes=settings.idle_minutes)
+        rows = _rows_with_status()
+        kept = {row["terminal_id"] for row in database.list_kept_terminals()}
+
+        quiet: List[Dict[str, Any]] = []
+        for row in rows:
+            terminal_id = row.get("id")
+            if not isinstance(terminal_id, str):
+                continue
+            if (
+                row.get("deferred_init_failure")
+                or row.get("deferred_init_external_owner")
+                or row.get("deferred_init_runtime_reclaimed")
+            ):
+                counts["not_eligible"] += 1
+                continue
+            if terminal_id in kept or row.get("kept_until") is not None:
+                counts["kept"] += 1
+                continue
+            status = row.get("status")
+            if status is None or status == TerminalStatus.UNKNOWN.value:
+                counts["unknown"] += 1
+            elif status not in QUIET_STATUSES:
+                counts["busy"] += 1
+            else:
+                quiet.append(row)
+
+        if not quiet:
+            return {key: value for key, value in counts.items() if value}
+
+        quiet_ids = [row["id"] for row in quiet]
+        pending = database.get_pending_inbox_counts(quiet_ids)
+        since = database.get_quiet_since(quiet_ids, QUIET_STATUSES)
+
+        for row in quiet:
+            terminal_id = row["id"]
+            try:
+                metadata = database.get_terminal_metadata(terminal_id)
+                if not metadata or not metadata.get("caller_id"):
+                    counts["not_eligible"] += 1
+                    continue
+                if pending.get(terminal_id):
+                    counts["pending_inbox"] += 1
+                    continue
+                quiet_from = _as_utc(since.get(terminal_id))
+                if quiet_from is None:
+                    counts["no_record"] += 1
+                    continue
+                last_active = _as_utc(metadata.get("last_active"))
+                if last_active is not None and last_active > quiet_from:
+                    quiet_from = last_active
+                if now - quiet_from < window:
+                    counts["recent"] += 1
+                    continue
+                # Read the present facts once more right before the close: a message
+                # or a keep may have arrived while the pass ran.
+                if database.get_pending_inbox_counts([terminal_id]).get(terminal_id):
+                    counts["pending_inbox"] += 1
+                    continue
+                if database.get_kept_terminal(terminal_id) is not None:
+                    counts["kept"] += 1
+                    continue
+                if terminal_service.delete_terminal(
+                    terminal_id, registry, end_reason="idle_timeout"
+                ):
+                    counts["closed"] += 1
+                    logger.info(
+                        "Closed idle agent %s (quiet since %s)", terminal_id, quiet_from.isoformat()
+                    )
+                else:
+                    counts["deferred"] += 1
+            except Exception as exc:  # noqa: BLE001 — one terminal must not stop the pass
+                logger.warning("idle sweep: terminal %s: %s", terminal_id, exc)
+                counts["errors"] += 1
+    except Exception as exc:  # noqa: BLE001 — a maintenance pass never raises
+        logger.warning("idle sweep pass failed: %s", exc)
+        counts["errors"] += 1
+    result = {key: value for key, value in counts.items() if value}
+    if result.get("closed") or result.get("deferred") or result.get("errors"):
+        logger.info("idle sweep: %s", result)
+    return result
 
 
 # =============================================================================

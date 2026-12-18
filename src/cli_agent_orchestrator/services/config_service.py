@@ -135,6 +135,13 @@ class KeepFinishedConfig(BaseModel):
     on_cap: str = "teardown_oldest"
 
 
+class IdleTimeoutConfig(BaseModel):
+    """``terminal.idle_timeout`` (#89). Validated by settings_service."""
+
+    enabled: bool = False
+    idle_minutes: int = 60
+
+
 class TerminalConfig(BaseModel):
     backend: str = "tmux"
     herdr_session: str = "cao"
@@ -144,6 +151,7 @@ class TerminalConfig(BaseModel):
     pane_window: str = "cao-agents"
     pane_layout: str = "tiled"
     keep_finished: KeepFinishedConfig = Field(default_factory=KeepFinishedConfig)
+    idle_timeout: IdleTimeoutConfig = Field(default_factory=IdleTimeoutConfig)
 
 
 class AppsConfig(BaseModel):
@@ -248,6 +256,9 @@ _OWNED_DEFAULTS: Dict[str, Any] = {
     "terminal.keep_finished.idle_window_minutes": 60,
     "terminal.keep_finished.max_per_session": 5,
     "terminal.keep_finished.on_cap": "teardown_oldest",
+    # #89: the idle-timeout sweep, off by default.
+    "terminal.idle_timeout.enabled": False,
+    "terminal.idle_timeout.idle_minutes": 60,
     "apps.enabled": False,
     "apps.static_dir": None,
     "data_foundation.spawn_edges.retention_days": 90,
@@ -705,8 +716,12 @@ def _set_value(path: str, value: Any) -> Any:
     if path.startswith("memory."):
         key = path.split(".", 1)[1]
         return settings_service.set_memory_setting(key, value)
-    if path == "terminal" or path.startswith(settings_service.KEEP_FINISHED_SETTING):
-        return _set_keep_finished_value(path, value)
+    if (
+        path == "terminal"
+        or path.startswith(settings_service.KEEP_FINISHED_SETTING)
+        or path.startswith(settings_service.IDLE_TIMEOUT_SETTING)
+    ):
+        return _set_validated_terminal_value(path, value)
     if path.startswith("data_foundation"):
         _check_data_foundation_value(path, value)
 
@@ -734,11 +749,12 @@ def _data_foundation_config() -> DataFoundationConfig:
     )
 
 
-def _set_keep_finished_value(path: str, value: Any) -> Any:
-    """Write a ``terminal.keep_finished`` value only if the whole block stays valid.
+def _set_validated_terminal_value(path: str, value: Any) -> Any:
+    """Write a ``terminal`` value only if its validated blocks all stay valid.
 
-    The block is checked as it WOULD be after the write, under the settings lock,
-    and a bad value raises ``KeepFinishedSettingsError`` before anything is
+    ``terminal.keep_finished`` (#1225) and ``terminal.idle_timeout`` (#89) are checked
+    as they WOULD be after the write, under the settings lock, and a bad value raises
+    ``KeepFinishedSettingsError`` or ``IdleTimeoutSettingsError`` before anything is
     published: ``cao config set`` then exits non-zero with the reason and the file
     is unchanged (#1225: refuse bad values with a clear message).
     """
@@ -752,6 +768,7 @@ def _set_keep_finished_value(path: str, value: Any) -> Any:
         if not isinstance(terminal, dict):
             raise settings_service.KeepFinishedSettingsError("terminal must be an object")
         settings_service.parse_keep_finished_block(terminal.get("keep_finished"))
+        settings_service.parse_idle_timeout_block(terminal.get("idle_timeout"))
 
     _mutate_raw(update)
     return value
@@ -789,6 +806,8 @@ _ALL_PATHS = sorted(
         "terminal.keep_finished.idle_window_minutes",
         "terminal.keep_finished.max_per_session",
         "terminal.keep_finished.on_cap",
+        "terminal.idle_timeout.enabled",
+        "terminal.idle_timeout.idle_minutes",
     }
 )
 
@@ -802,6 +821,17 @@ def _keep_finished_config() -> KeepFinishedConfig:
     except settings_service.KeepFinishedSettingsError as exc:
         logger.warning("%s; keeping finished agents is off until it is fixed", exc)
         return KeepFinishedConfig()
+
+
+def _idle_timeout_config() -> IdleTimeoutConfig:
+    """The resolved idle-timeout block; an invalid one reads as off, as the server does."""
+    from cli_agent_orchestrator.services import settings_service
+
+    try:
+        return IdleTimeoutConfig(**settings_service.get_idle_timeout_settings()._asdict())
+    except settings_service.IdleTimeoutSettingsError as exc:
+        logger.warning("%s; closing idle agents is off until it is fixed", exc)
+        return IdleTimeoutConfig()
 
 
 class ConfigService:
@@ -910,6 +940,7 @@ class ConfigService:
                 pane_window=_get_value("terminal.pane_window", default="cao-agents"),
                 pane_layout=_get_value("terminal.pane_layout", default="tiled"),
                 keep_finished=_keep_finished_config(),
+                idle_timeout=_idle_timeout_config(),
             ),
             apps=AppsConfig(
                 enabled=_get_value("apps.enabled", default=False),

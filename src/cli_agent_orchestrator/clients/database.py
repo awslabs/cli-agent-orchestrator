@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
     Any,
+    Collection,
     Dict,
     List,
     NamedTuple,
@@ -533,6 +534,8 @@ LAUNCH_TARGET_KINDS = ("installed", "ephemeral", "workflow")
 # rollback of ANOTHER terminal's failed create: the create that made the session
 # failed and, seeing no other row in it, killed the session. A row that joined
 # it anyway (written without this process's lifecycle lock) died with it.
+# ``idle_timeout`` (#89) is a child agent closed by the idle-timeout sweep after
+# ``terminal.idle_timeout.idle_minutes`` without work.
 LAUNCH_END_REASONS = (
     "launch_failed",
     "deleted",
@@ -542,6 +545,7 @@ LAUNCH_END_REASONS = (
     "kept_expired",
     "kept_evicted",
     "creator_rollback",
+    "idle_timeout",
 )
 
 
@@ -1015,6 +1019,50 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
                 .filter(
                     *in_window,
                     LaunchStatusEventModel.status == status,
+                    LaunchStatusEventModel.id > (last_other or 0),
+                )
+                .order_by(LaunchStatusEventModel.id.asc())
+                .first()
+            )
+            since[terminal_id] = as_utc(first[0]) if first is not None else None
+    return since
+
+
+def get_quiet_since(
+    terminal_ids: List[str], quiet_statuses: Collection[str]
+) -> Dict[str, Optional[datetime]]:
+    """Roughly when each terminal's current run of QUIET status rows began (#89).
+
+    The same reading as :func:`get_waiting_since`, for a SET of statuses: the first row
+    after the newest row whose status is not in ``quiet_statuses``, taken only when the
+    newest row is itself quiet. A run of ``completed`` then ``idle`` rows is one quiet
+    stretch. A terminal whose newest row is not quiet, or that has no row in its
+    current launch (:func:`_launch_window_lower`), gets ``None``: nothing says how long
+    it has been quiet. The time is approximate for the reasons given there.
+
+    Read only. Raises on a database fault: the caller decides what an unreadable store
+    means.
+    """
+    quiet = list(quiet_statuses)
+    since: Dict[str, Optional[datetime]] = {}
+    if not terminal_ids or not quiet:
+        return {terminal_id: None for terminal_id in terminal_ids}
+    with SessionLocal() as db:
+        for terminal_id in terminal_ids:
+            lower = _launch_window_lower(db, terminal_id)
+            in_window = [LaunchStatusEventModel.terminal_id == terminal_id]
+            if lower is not None:
+                in_window.append(LaunchStatusEventModel.created_at > lower)
+            last_other = (
+                db.query(func.max(LaunchStatusEventModel.id))
+                .filter(*in_window, LaunchStatusEventModel.status.notin_(quiet))
+                .scalar()
+            )
+            first = (
+                db.query(LaunchStatusEventModel.created_at)
+                .filter(
+                    *in_window,
+                    LaunchStatusEventModel.status.in_(quiet),
                     LaunchStatusEventModel.id > (last_other or 0),
                 )
                 .order_by(LaunchStatusEventModel.id.asc())
