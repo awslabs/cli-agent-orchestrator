@@ -18,6 +18,26 @@ from libtmux.pane import Pane
 from libtmux.session import Session
 from libtmux.window import Window
 
+try:
+    from libtmux.exc import ObjectDoesNotExist as _LibTmuxObjectDoesNotExist
+except Exception:  # pragma: no cover - libtmux < 0.51 moved the type
+    try:
+        from libtmux._internal.query_list import ObjectDoesNotExist as _LibTmuxObjectDoesNotExist
+    except Exception:  # pragma: no cover
+        _LibTmuxObjectDoesNotExist = ()  # type: ignore[assignment,misc]
+
+# libtmux listing races can surface as strict-zip ValueError, ObjectDoesNotExist
+# ("Could not find object"), or IndexError ("list index out of range") when a
+# session/window/pane appears or disappears mid-listing. All mean "could not
+# read the listing", never "definitively absent" — callers signal absence as
+# None or by raising ValueError outside the read callable.
+_TMUX_LISTING_ERRORS = (
+    ValueError,
+    IndexError,
+    TmuxObjectDoesNotExist,
+    _LibTmuxObjectDoesNotExist,
+)
+
 from cli_agent_orchestrator.backends.base import (
     TerminalCleanupOutcome,
     TerminalCleanupResult,
@@ -909,9 +929,9 @@ class TmuxClient:
         """Run one libtmux listing read, retrying ONCE on a parse failure.
 
         ``read`` must contain nothing but libtmux attribute access / query
-        calls. That invariant is what lets us classify *any* ``ValueError``
-        escaping it as a libtmux parse failure rather than matching on
-        CPython's ``zip()`` message text (which is not part of any contract).
+        calls. That invariant is what lets us classify any listing-parse/race
+        error escaping it (ValueError, IndexError, libtmux ObjectDoesNotExist)
+        as "could not read the listing" rather than a definitive absence.
         Callers therefore raise their own "not found" ``ValueError``s outside
         the callable, never inside it.
 
@@ -927,7 +947,7 @@ class TmuxClient:
         """
         try:
             return read()
-        except ValueError as first_error:
+        except _TMUX_LISTING_ERRORS as first_error:
             logger.warning(
                 "tmux listing parse failed (%s): %s — retrying once", description, first_error
             )
@@ -935,7 +955,7 @@ class TmuxClient:
         time.sleep(cls._LISTING_RETRY_DELAY_S)
         try:
             return read()
-        except ValueError as second_error:
+        except _TMUX_LISTING_ERRORS as second_error:
             raise TmuxLookupError(
                 f"Could not read tmux listing ({description}): {second_error}. "
                 "The tmux server output failed to parse twice; this is transient "
@@ -1478,19 +1498,19 @@ class TmuxClient:
                     x=220,
                     y=50,
                 )
-            except (ValueError, IndexError, TmuxObjectDoesNotExist) as e:
+            except _TMUX_LISTING_ERRORS as e:
                 # new_session() builds its Session object from what tmux
                 # printed, so it can fail to READ BACK a session tmux has
                 # ALREADY created: a parse failure is a ValueError (see
                 # TmuxLookupError), an empty `new-session -P` output is an
                 # IndexError, and libtmux 0.51-0.53 list the sessions again
                 # and raise TmuxObjectDoesNotExist when the new id is missing
-                # (#1305). It is named explicitly because it is not a
-                # LibTmuxException on those versions. tmux refusing a
-                # duplicate name raises LibTmuxException (TmuxSessionExists,
-                # or new-session's stderr) and must never land here: that
-                # session belongs to someone else. So any of these three
-                # means "our session may exist but we cannot see it".
+                # (#1305). _TMUX_LISTING_ERRORS names that exception and also
+                # covers its ObjectDoesNotExist base on other libtmux versions.
+                # tmux refusing a duplicate name raises LibTmuxException
+                # (TmuxSessionExists, or new-session's stderr) and must never
+                # land here: that session belongs to someone else. So any of
+                # these means "our session may exist but we cannot see it".
                 # Tear it down through the parse-free CLI: otherwise
                 # the caller's rollback never fires (it only knows the session
                 # was created once this method RETURNS) and the retry is
@@ -1606,7 +1626,11 @@ class TmuxClient:
                 try:
                     session.kill()
                 except Exception as kill_error:  # pragma: no cover - best effort
-                    logger.warning(f"Failed to roll back session {session_name}: {kill_error}")
+                    logger.warning(
+                        f"Failed to roll back session {session_name} via libtmux: {kill_error} "
+                        "— trying tmux CLI"
+                    )
+                    self._kill_via_cli(session_name)
                 raise
             return window_name_result
         except Exception as e:
