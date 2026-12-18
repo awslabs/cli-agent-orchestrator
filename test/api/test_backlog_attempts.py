@@ -323,6 +323,47 @@ def test_attempt_pages_follow_next_cursor_newest_first(isolated, tmp_path, clock
         assert runner.invoke(cli, command + ["d" * 64]).exit_code != 0
 
 
+@pytest.mark.parametrize("kind", ["observe_attempt", "close_attempt"])
+def test_attempt_requests_replay_one_key_and_refuse_a_changed_body(isolated, tmp_path, kind):
+    database, settings = isolated
+    configure(settings)
+    with client() as api:
+        ready(api, tmp_path)
+        opened = observe(api)
+        refresh(api)
+        if kind == "observe_attempt":
+            fields = {
+                "key": "one",
+                "source_key": "feed",
+                "source_generation": 1,
+                "external_ref": "worker-1",
+                "observation": "closed",
+            }
+            changed = {**fields, "observation": "open"}
+        else:
+            fields = {"key": "one", "attempt_id": opened["request_id"]}
+            changed = {**fields, "attempt_id": "c" * 64}
+        first = submit(api, kind, request_key="attempt-key", **fields)
+        assert first["status"] == "pending"
+        replay = submit(api, kind, request_key="attempt-key", **fields)
+        assert replay["request_id"] == first["request_id"]
+        count = "SELECT COUNT(*) FROM backlog_requests"
+        before = rows(database, count)
+        response = api.post(
+            f"{WORKPLACE}/requests",
+            json={"kind": kind, **changed},
+            headers={"Idempotency-Key": "attempt-key"},
+        )
+        assert response.status_code == 409, response.text
+        assert rows(database, count) == before
+        refresh(api)
+        assert status(api, first)["status"] == "applied"
+        applied = submit(api, kind, request_key="attempt-key", **fields)
+        assert (applied["request_id"], applied["status"]) == (first["request_id"], "applied")
+        assert show(api, "one")["state"] == "ready"
+    assert rows(database, "SELECT COUNT(*) FROM backlog_attempts WHERE closed_at IS NULL") == [(0,)]
+
+
 @pytest.mark.parametrize(
     "intent",
     [
