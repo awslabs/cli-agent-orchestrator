@@ -43,6 +43,16 @@ if you want to use other providers:
 |---------|------------------|
 | `report_generator_codex.md` | `codex` |
 
+### Developer on Mistral Vibe
+
+| Profile | Provider Override |
+|---------|------------------|
+| `developer_vibe.md` | `vibe` |
+
+The built-in `developer` profile with `provider: vibe`. A supervisor on any provider
+reaches it by name, for example with `handoff` and `agent_profile: developer_vibe`.
+See [docs/vibe-cli.md](../../../docs/vibe-cli.md).
+
 ## Setup
 
 1. Start the CAO server:
@@ -144,7 +154,7 @@ mcpServers:
 
 Valid provider values: `kiro_cli`, `claude_code`, `codex`, `antigravity_cli`,
 `kimi_cli`, `qwen_cli`, `copilot_cli`, `opencode_cli`, `cursor_cli`, `hermes`,
-`grok_cli`, `omp`, `mcode`.
+`grok_cli`, `omp`, `mcode`, `vibe`.
 
 ## E2E Tests
 

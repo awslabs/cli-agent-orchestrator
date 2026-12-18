@@ -47,6 +47,7 @@ PROVIDER_ENFORCEMENT: Dict[str, str] = {
     "antigravity_cli": PROMPT,
     "omp": PROMPT,
     "mcode": PROMPT,
+    "vibe": PROMPT,  # --auto-approve; the policy reaches Vibe as agent instructions
     "hermes": NONE,  # launches --yolo --accept-hooks; restrict inside the Hermes profile
     "cursor_cli": NONE,  # launches --force; allowedTools is not applied
     "mock_cli": NONE,

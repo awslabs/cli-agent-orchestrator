@@ -105,6 +105,40 @@ def test_create_provider_minimax_code_forwards_launch_configuration():
     assert manager.get_provider("t1") is provider
 
 
+def test_create_provider_vibe_forwards_launch_configuration():
+    """The manager passes the model and the effort through to the Vibe provider."""
+    manager = ProviderManager()
+    provider = MagicMock()
+
+    with patch(
+        "cli_agent_orchestrator.providers.manager.VibeCliProvider", return_value=provider
+    ) as provider_cls:
+        result = manager.create_provider(
+            ProviderType.VIBE.value,
+            terminal_id="t1",
+            tmux_session="s1",
+            tmux_window="w1",
+            agent_profile="developer",
+            allowed_tools=["fs_read"],
+            skill_prompt="runtime skill catalog",
+            model="model-x",
+            effort="high",
+        )
+
+    assert result is provider
+    assert manager.get_provider("t1") is provider
+    provider_cls.assert_called_once_with(
+        "t1",
+        "s1",
+        "w1",
+        "developer",
+        ["fs_read"],
+        skill_prompt="runtime skill catalog",
+        model="model-x",
+        effort="high",
+    )
+
+
 def test_create_provider_claude_code_passes_the_ephemeral_flag():
     """Only the caller's flag marks a Claude Code helper's launch."""
     from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
@@ -404,6 +438,32 @@ def test_cleanup_provider_recovers_minimax_code_data_after_restart():
 
     provider_cls.assert_called_once_with("restored-mcode", "s1", "w1", "developer")
     cleanup_only_provider.cleanup.assert_called_once()
+
+
+def test_cleanup_provider_removes_a_restored_vibe_terminals_files(tmp_path):
+    """After a restart, deleting a Vibe terminal removes its agent file and MCP overlay, not its session."""
+    overlay = tmp_path / "home" / "tmp" / "vibe" / "restored-vibe"
+    session = tmp_path / "logs" / "vibe" / "restored-vibe"
+    overlay.mkdir(parents=True)
+    (overlay / "mcp.json").write_text("[]", encoding="utf-8")
+    session.mkdir(parents=True)
+    with (
+        patch("cli_agent_orchestrator.providers.vibe_cli.CAO_HOME_DIR", tmp_path / "home"),
+        patch("cli_agent_orchestrator.providers.vibe_cli.LOG_DIR", tmp_path / "logs"),
+        patch(
+            "cli_agent_orchestrator.providers.manager.get_terminal_metadata",
+            return_value={
+                "provider": ProviderType.VIBE.value,
+                "tmux_session": "s1",
+                "tmux_window": "w1",
+                "agent_profile": "developer",
+            },
+        ),
+    ):
+        assert ProviderManager().cleanup_provider("restored-vibe") is True
+
+    assert not overlay.exists()
+    assert session.exists()
 
 
 def test_cleanup_provider_retains_restored_grok_metadata_when_cleanup_is_deferred():

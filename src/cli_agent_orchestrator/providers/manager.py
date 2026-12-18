@@ -28,6 +28,7 @@ from cli_agent_orchestrator.providers.mock_cli import MockCliProvider
 from cli_agent_orchestrator.providers.omp import OmpProvider
 from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
 from cli_agent_orchestrator.providers.qwen_cli import QwenCliProvider
+from cli_agent_orchestrator.providers.vibe_cli import VibeCliProvider
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,7 @@ class ProviderManager:
             ProviderType.ANTIGRAVITY_CLI.value: AntigravityCliProvider,
             ProviderType.GROK_CLI.value: GrokCliProvider,
             ProviderType.MINIMAX_CODE.value: MiniMaxCodeProvider,
+            ProviderType.VIBE.value: VibeCliProvider,
             ProviderType.MOCK_CLI.value: MockCliProvider,
         }
         try:
@@ -252,6 +254,17 @@ class ProviderManager:
                     skill_prompt=skill_prompt,
                     model=model,
                 )
+            elif provider_type == ProviderType.VIBE.value:
+                provider = VibeCliProvider(
+                    terminal_id,
+                    tmux_session,
+                    tmux_window,
+                    agent_profile,
+                    allowed_tools,
+                    skill_prompt=skill_prompt,
+                    model=model,
+                    effort=effort,
+                )
             # --- Credentials-free mock provider (test/CI infrastructure) ---
             elif provider_type == ProviderType.MOCK_CLI.value:
                 provider = MockCliProvider(
@@ -413,6 +426,15 @@ class ProviderManager:
                 logger.info(
                     "Cleaned up restored MiniMax Code provider for terminal: %s", terminal_id
                 )
+            elif metadata and metadata.get("provider") == ProviderType.VIBE.value:
+                # The agent file and the MCP overlay, which holds the servers' env.
+                VibeCliProvider(
+                    terminal_id,
+                    metadata["tmux_session"],
+                    metadata["tmux_window"],
+                    metadata.get("agent_profile"),
+                ).cleanup()
+                logger.info("Cleaned up restored Vibe provider for terminal: %s", terminal_id)
             elif metadata and metadata.get("provider") == ProviderType.KIMI_CLI.value:
                 # Kimi Code copies the operator's credentials, MCP configuration
                 # and Kimi state into a deterministic managed home, so a restart
