@@ -17,17 +17,22 @@ label for the workflow, which the refusal already shows.
 ``plan_id`` is opaque, as in ``approval_store``: stored and compared verbatim.
 """
 
+import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import List
 
 from cli_agent_orchestrator.clients.database import (
+    _ensure_needs_you_record_schema,
     _migrate_workflow_plan_approval,
     _migrate_workflow_plan_request,
 )
 from cli_agent_orchestrator.constants import DATABASE_FILE
+from cli_agent_orchestrator.services import needs_you_record
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -63,7 +68,13 @@ def record_refusal(plan_id: str, workflow_name: str) -> None:
 
     The first refusal inserts the row. A repeat moves only ``last_requested_at`` (never backwards,
     so a slower writer that lands late cannot undo a newer time) and keeps the first workflow name
-    and the first time. Raises on a database fault; the gate's wrapper logs it and carries on.
+    and the first time. In the same transaction, inside a savepoint, opens a ``needs_you_record``
+    row if the plan is still unapproved and reconciles any open plan records whose approval has
+    already landed. A fault contained within the savepoint is logged and rolled back to the
+    savepoint so the request upsert still commits. A fault that closes the whole SQLite
+    transaction (such as disk full, I/O error, out of memory, or a transaction-aborting busy
+    error) rolls back the request upsert too and is re-raised so the gate's wrapper logs the real
+    loss and carries on.
     """
     now = _now()
     with closing_transaction(_connect()) as conn:
@@ -74,6 +85,33 @@ def record_refusal(plan_id: str, workflow_name: str) -> None:
             "MAX(last_requested_at, excluded.last_requested_at)",
             (plan_id, workflow_name, now, now),
         )
+        row = conn.execute(
+            "SELECT first_requested_at FROM workflow_plan_request WHERE plan_id = ?",
+            (plan_id,),
+        ).fetchone()
+        first_requested_at = row[0] if row is not None else now
+        conn.execute("SAVEPOINT needs_you_record_write")
+        try:
+            _ensure_needs_you_record_schema(conn)
+            needs_you_record.record_plan_refusal(
+                conn, plan_id, first_requested_at=first_requested_at, refused_at=now
+            )
+            needs_you_record.reconcile_plan_approvals(conn)
+        except Exception as exc:  # noqa: BLE001 — record failure must not undo the request upsert
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT needs_you_record_write")
+                conn.execute("RELEASE SAVEPOINT needs_you_record_write")
+            except sqlite3.Error:
+                pass
+            if not conn.in_transaction:
+                raise
+            logger.warning(
+                "Could not update needs_you_record for plan_id %s: %s",
+                plan_id,
+                type(exc).__name__,
+            )
+        else:
+            conn.execute("RELEASE SAVEPOINT needs_you_record_write")
 
 
 def list_open() -> List[PlanRequest]:
