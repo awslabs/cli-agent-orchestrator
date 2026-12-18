@@ -521,23 +521,21 @@ the core's Step 5 list. In the app, match the space and tab to the Step 6 record
 
 Record `conductor.id` as `CONDUCTOR_ID` using
 `verify_launch && cao session status "$SMOKE_SESSION" --json`.
-Run `verify_launch` immediately before each open, then use `herdr --session "$HERDR_SESSION"`,
+Run the identity checks, the worker creation and the reply send in the dedicated shell.
+A CAO pane runs the provider CLI in the foreground, so text typed into it goes to the agent as a prompt, not to a shell.
+CAO sets `CAO_TERMINAL_ID` and `CAO_SESSION_NAME` only in the panes it creates. A tab or split you open yourself starts without them.
+To watch a pane, run `verify_launch` immediately before each open, then use `herdr --session "$HERDR_SESSION"`,
 the verified app tab, or `HC_SESSION="$APP_SESSION" hc attach '<terminal address from hc ls>'`.
-In each pane check the inherited identity against the recorded session, port and `EXPECTED_ID`.
-A pane inherits only CAO's exported variables, not your shell functions or other variables.
-So in each pane, first rerun the Step 5 `same_process` to `verify_launch` block and the `verify_smoke_identity` block below.
-Then set the recorded values of `RECORDED_HOME`, `CAO_PORT`, `BACKEND`, `BACKEND_SOCKET`,
-`BACKEND_PID`, `BACKEND_START`, `CAO_SERVER_PID`, `CAO_SERVER_START`, `SMOKE_PORT` and `SMOKE_SESSION`.
-In the conductor pane also set `EXPECTED_ID` to the recorded `CONDUCTOR_ID`, plus `WORKER_PROFILE` and `PROVIDER`.
-In the worker pane set `EXPECTED_ID` to the recorded `WORKER_ID`, plus `REPLY_MARKER` before the send.
+The pane shows only the agent's screen. Asking its agent to run these blocks with a shell tool is untested.
+Check each recorded terminal ID against the dedicated port and session, starting with the conductor.
 
 ```bash
+EXPECTED_ID="$CONDUCTOR_ID"
 verify_smoke_identity() {
   verify_launch || return 1
   if [ "${CAO_API_HOST:-127.0.0.1}" != 127.0.0.1 ] ||
-     [ "${CAO_API_PORT:-}" != "$SMOKE_PORT" ] ||
-     [ -z "$EXPECTED_ID" ] || [ "${CAO_TERMINAL_ID:-}" != "$EXPECTED_ID" ]; then
-    printf '%s\n' 'Stop: this pane does not match the recorded port and terminal.'
+     [ "${CAO_API_PORT:-}" != "$SMOKE_PORT" ] || [ -z "$EXPECTED_ID" ]; then
+    printf '%s\n' 'Stop: this shell does not match the recorded port and terminal.'
     return 1
   fi
   curl -fsS "http://127.0.0.1:$SMOKE_PORT/sessions/$SMOKE_SESSION/terminals" |
@@ -547,9 +545,9 @@ verify_smoke_identity() {
 verify_smoke_identity
 ```
 
-Expect exit 0. From the verified conductor, create its worker without an
-initial message. Use the checked profile, provider and session from this step.
-Record the returned worker ID as `WORKER_ID` in the dedicated shell.
+Expect exit 0. Create the conductor's worker without an initial message,
+with the conductor as its caller. Use the checked profile, provider and session
+from this step. Record the returned worker ID as `WORKER_ID`.
 
 ```bash
 verify_smoke_identity &&
@@ -561,8 +559,12 @@ verify_smoke_identity &&
   python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'
 ```
 
-Repeat the pane check for the worker. For MCP, confirm `send_message`
-is available in both verified terminals.
+Check the worker the same way and expect exit 0.
+
+```bash
+EXPECTED_ID="${WORKER_ID:?set the recorded worker ID}"
+verify_smoke_identity
+```
 
 ### Queue and verify one reply
 
@@ -601,12 +603,19 @@ verify_launch && cao session status "$SMOKE_SESSION" --json |
   python3 -c 'import json, sys; s = json.load(sys.stdin)["conductor"]["status"]; print(s); sys.exit(s != "processing")'
 ```
 
-Keep the conductor working. From the verified worker, repeat the identity
-check immediately before calling MCP `send_message` once, or run the CLI
-equivalent. Send only the exact marker to the recorded caller.
+Keep the conductor working. In the dedicated shell, repeat the worker check
+immediately before sending only the exact marker once, as the worker, to the
+recorded caller. The block uses the inbox route and parameters that MCP
+`send_message` uses. Prompting the worker's agent to call `send_message` is untested.
 
 ```bash
-verify_smoke_identity && cao agent send-message "$REPLY_MARKER" --json
+EXPECTED_ID="$WORKER_ID"
+verify_smoke_identity &&
+  curl -fsS --max-time 60 --get --request POST \
+    --data-urlencode "sender_id=$WORKER_ID" \
+    --data-urlencode "message=$REPLY_MARKER" \
+    --data-urlencode "wait_for_outcome=true" \
+    "$API/terminals/$CONDUCTOR_ID/inbox/messages" | python3 -m json.tool
 ```
 
 Confirm `"delivery": "queued"`. In the dedicated shell, run
