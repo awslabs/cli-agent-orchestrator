@@ -87,8 +87,10 @@ The `hermes_composer_*.txt` excerpts were captured 2026-12-18 on Linux with
 Hermes Agent v0.23.5 and `tmux capture-pane -p` at 100x40 / 120x40. Drafts
 were typed / bracketed-pasted into the composer and Enter was never sent.
 Shell rows above the Hermes banner and the session id in the status bar were
-omitted/redacted; blank viewport padding between the composer and the status
-bar (pinned to the last row) is kept, because the reader has to cross it.
+omitted/redacted; in the 100/120-column excerpts the blank viewport padding
+between the composer and the status bar (the last row) is kept, because the
+reader has to cross it. `wrapped` is the exception: it is trimmed to 8 rows
+(see its bullet below), so that sentence does not describe it.
 
 - `empty` and `draft` show the fresh composer before and after typing.
 - `multiline` shows continuation rows at column 0 (no indent). Its second
@@ -97,6 +99,13 @@ bar (pinned to the last row) is kept, because the reader has to cross it.
 - `wrapped` was captured at 60x40: one long draft line soft-wraps onto a
   column-0 row, and the status bar below it carries no `│` at that width.
   The model name in its status bar is redacted like the session ids above.
+  Unlike the excerpts above, this one is trimmed to 8 rows: the status bar
+  is row 5, followed by 3 blank rows, and the rest of the 40-row pane's
+  bottom padding was not kept. Where exactly the status bar sat in the
+  original 60x40 pane was not recorded, so this file does not show it
+  pinned to the last row; the reader strips trailing blank rows before
+  anchoring on the status bar, which is why the trimmed excerpt still
+  exercises the same shape.
 
 `hermes_clarify_dialog.txt` and `hermes_approval_dialog.txt` hold the dialog
 panes already used inline in `test_hermes_provider_unit.py`

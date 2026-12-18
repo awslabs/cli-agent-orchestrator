@@ -564,6 +564,48 @@ class TestHermesComposerReader:
         )
         assert self._provider().extract_current_composer(pane) == "hello draft"
 
+    @pytest.mark.parametrize(
+        "pane",
+        [
+            pytest.param(
+                # Processing hint row directly above the status bar: the
+                # prompt glyph matches, so only the hint rejection in
+                # _composer_draft keeps this from reading as a draft.
+                "● Summarize this\n\n"
+                "❯ msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel\n"
+                " ☤ claude-sonnet-4 │ local-session\n",
+                id="hint-row-above-status-bar",
+            ),
+            pytest.param(
+                # A transcript prompt-like row above its ● echo, with the
+                # status bar below: the upward scan finds the prompt row,
+                # so only the chrome check on the rows between it and the
+                # status bar keeps the echo out of the draft.
+                "❯ earlier submitted text\n"
+                "● earlier submitted text\n"
+                " ☤ claude-sonnet-4 │ local-session\n",
+                id="transcript-prompt-above-echo",
+            ),
+            pytest.param(
+                # A single rail under the composer, no top rail.
+                "model │ 17.1K/1M │ [░░░░░░░░░░] 2% │ 7s │ ⏲ 3s\n"
+                "custom-worker ❯ hello draft\n" + "─" * 60 + "\n",
+                id="single-rail",
+            ),
+            pytest.param(
+                # Both rails, but no status row above the top rail.
+                "some transcript text\n"
+                + "─" * 60
+                + "\ncustom-worker ❯ hello draft\n"
+                + "─" * 60
+                + "\n",
+                id="rails-without-status-row",
+            ),
+        ],
+    )
+    def test_reader_safety_branches_return_none(self, pane):
+        assert self._provider().extract_current_composer(pane) is None
+
     def test_bare_empty_prompt(self):
         assert self._provider().extract_current_composer(HERMES_COMPLETED_OUTPUT) == ""
 
