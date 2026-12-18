@@ -270,15 +270,12 @@ def show(
 ) -> dict:
     row = _item_row(connection, slug, item_id)
     live = None
-    if attempts:
-        live = next(
-            (
-                a
-                for a in _live_attempts(connection, slug).values()
-                if a.item_id == item_id and row["state"] not in ITEM_FINAL
-            ),
-            None,
-        )
+    if attempts and row["state"] not in ITEM_FINAL:
+        found = connection.execute(
+            "SELECT * FROM backlog_attempts WHERE workplace=? AND item_id=? AND closed_at IS NULL",
+            (slug, item_id),
+        ).fetchone()
+        live = _attempt(found) if found is not None else None
     item = _item(row)
     projection = _projection(row)
     dependencies = projection.dependency_ids[:MAX_PAGE]
