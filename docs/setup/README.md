@@ -41,7 +41,7 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 | [Set up ephemeral agents and a decider](../ephemeral-agents-agent-setup.md) | `ephemeral-agents` | Single-use helper agents, and a decider that picks their model size | Available |
 | [Set up a fresh CAO box on EC2](../../examples/deploy/ec2/AGENT-SETUP.md) | `remote-ec2` | One always-on CAO box in AWS, reached from your laptop over SSM. The optional Telegram relay has its own [manual guide](../../examples/deploy/ec2/telegram/README.md) | Available |
 | [Install CAO and launch a first supervisor](install.md) | `install` | Python, uv and tmux 3.3+; `uv tool install`; start `cao-server` and check `/health`; the `cao` on `PATH` belongs to that server; `code_supervisor` launched with an explicit `--provider`, attached and answering | Rehearsed |
-| [Set up a provider for CAO](providers.md) | `providers` | Shared provider setup for Claude Code, Codex, Kiro CLI v2, Hermes, Kimi Code and OpenCode | Rehearsed. Hermes, Kimi Code and OpenCode used stubs and `mock_cli`. Signed-in round trips pending |
+| [Set up a provider for CAO](providers.md) | `providers` | Claude Code, Codex, Kiro CLI v2, Hermes, Kimi Code, OpenCode, Copilot, Cursor, Antigravity, Qwen, MiniMax, OMP and Grok | Rehearsed. The second and third waves used stubs and `mock_cli`. Signed-in round trips pending |
 | [Set up self-learning](self-learning.md) | `self-learning` | Outcome reporting and retrospection, profile SOP approval, and an itemized, non-mutating promotion preview | Rehearsed with `mock_cli`; promotion apply remains a user decision |
 | [Set up control-plane authentication](auth.md) | `auth` | Local-token and IdP modes, authenticated CLI and in-pane MCP, Web UI token, and narrow network allowlists | Rehearsed with `mock_cli`; browser tab and WebSocket pending a user run |
 | [Set up a first workflow and approve its plan](workflows.md) | `workflows` | Create a two-step draft, discover its plan, hand approval to the user, run and inspect the retained result | Rehearsed with mock_cli; real provider pending |
@@ -58,7 +58,6 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 
 | Planned guide | File | What it will cover | Status |
 | --- | --- | --- | --- |
-| Providers, third wave | sections in `providers.md` | Copilot, Cursor, Antigravity, Qwen, MiniMax, OMP and Grok | Planned |
 | Headless CI and GitHub Actions | `headless-ci.md` | Runner prerequisites, credentials as CI secrets (or the `mock_cli` provider), wait for `/health`, poll with `--json`, clean up, exit codes | Planned |
 | Kiro CLI v3 engine | `kiro-v3.md` | The supported `kiro-cli` versions, workspace `.kiro/` checks, `cao install --engine v3`, and each refusal with its fix | Planned |
 | Agent profiles, tool restrictions and settings | `profiles.md` | Install and verify a profile per provider, `role` or `allowedTools`, which providers enforce, writing settings safely | Planned |
