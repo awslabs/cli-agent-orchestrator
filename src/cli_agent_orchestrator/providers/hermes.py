@@ -48,6 +48,17 @@ SEPARATOR_PATTERN = r"^[\s─━═-]{10,}$|^[\s─━═-]+\s+.*\s+[\s─━═
 STATUS_LINE_PATTERN = r"^.*(?:YOLO|ctx|⏲|⏱|msg=interrupt|Ctrl\+C cancel).*$"
 MAX_STABLE_IDLE_TIMER_POLLS = int(os.environ.get("CAO_HERMES_MAX_STABLE_IDLE_POLLS", "8"))
 
+# Composer (issue #1494): prompt row is an optional profile/theme name, then
+# the prompt glyph. Captured on Hermes v0.23.5 (tmux capture-pane): the
+# default pane renders "❯ <draft>" with continuation rows at column 0 and the
+# status bar pinned to the last row; themed panes render "<name> ❯" between
+# separator rails with the status bar above the top rail.
+COMPOSER_PROMPT_PATTERN = r"^(?:\S[^\n│╭╰]*?\s)?[❯✦](?:\s(.*))?$"
+COMPOSER_STATUS_PATTERN = r"^\s*[☤⚕]?\s*\S[^\n]*│[^\n]*$"
+COMPOSER_RAIL_PATTERN = r"^\s*[─━═]{10,}\s*$"
+# The processing hint row shares the prompt glyph; it is not a draft.
+COMPOSER_PROCESSING_HINT_PATTERN = r"msg=interrupt|Ctrl\+C cancel"
+
 
 class ProviderError(Exception):
     """Exception raised for Hermes provider-specific errors."""
@@ -105,6 +116,20 @@ def _has_waiting_prompt(text: str) -> bool:
         )
         return bool(clarify_context or approval_context)
     return False
+
+
+def _composer_draft(composer_rows: list[str]) -> Optional[str]:
+    """Draft text from composer rows whose first row carries the prompt glyph."""
+    prompt, *continuation = composer_rows
+    match = re.match(COMPOSER_PROMPT_PATTERN, prompt)
+    if not match:
+        return None
+    first = match.group(1) or ""
+    if re.search(COMPOSER_PROCESSING_HINT_PATTERN, first):
+        return None
+    if any(re.match(COMPOSER_RAIL_PATTERN, row) for row in continuation):
+        return None
+    return "\n".join([first, *continuation]).rstrip()
 
 
 class HermesProvider(BaseProvider):
@@ -337,6 +362,61 @@ class HermesProvider(BaseProvider):
         """Extract the last Hermes response from terminal output."""
         clean_output = _strip_ansi(script_output)
         return self._extract_response(clean_output, require_header=False)
+
+
+    def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
+        """Read the live draft above Hermes' status bar / between its rails.
+
+        Anchored on the foot of the pane so transcript rows (including a
+        ``● <same text>`` user echo) are never read as the draft. Returns
+        ``None`` on any layout that does not match a captured shape, so an
+        unfamiliar theme keeps today's log-only recovery instead of
+        guessing.
+        """
+        rows = [row.rstrip() for row in _strip_ansi(rendered_pane).splitlines()]
+        while rows and not rows[-1].strip():
+            rows.pop()
+        if not rows:
+            return None
+
+        bottom = len(rows) - 1
+        if re.match(COMPOSER_RAIL_PATTERN, rows[bottom]):
+            # Themed pane: status, rail, composer rows, rail.
+            top = next(
+                (
+                    i
+                    for i in range(bottom - 1, -1, -1)
+                    if re.match(COMPOSER_RAIL_PATTERN, rows[i])
+                ),
+                -1,
+            )
+            if top < 0 or top + 1 == bottom:
+                return None
+            if top == 0 or not re.match(COMPOSER_STATUS_PATTERN, rows[top - 1]):
+                return None
+            return _composer_draft(rows[top + 1 : bottom])
+
+        if re.match(COMPOSER_STATUS_PATTERN, rows[bottom]) and "│" in rows[bottom]:
+            # Default pane: the status bar is pinned to the last row, blank
+            # viewport padding sits between it and the composer, and a blank
+            # line inside a multi-line draft renders as a blank row too.
+            for i in range(bottom - 1, max(bottom - 61, -1), -1):
+                if re.match(COMPOSER_PROMPT_PATTERN, rows[i]):
+                    continuation = rows[i + 1 : bottom]
+                    while continuation and not continuation[-1].strip():
+                        continuation.pop()
+                    if any(
+                        row.strip() and _is_chrome_line(row.strip()) for row in continuation
+                    ):
+                        return None
+                    return _composer_draft([rows[i], *continuation])
+            return None
+
+        # A bare empty prompt as the last row (themed idle, no status bar).
+        match = re.match(COMPOSER_PROMPT_PATTERN, rows[bottom])
+        if match and not (match.group(1) or "").strip():
+            return ""
+        return None
 
     def exit_cli(self) -> str:
         """Get the command to exit Hermes."""
