@@ -135,10 +135,40 @@ curl -fsS "http://127.0.0.1:${PORT}/memory/vault/status"
 Check the agreed settings path and exit 0 from every help probe. Status and
 reconcile include `--format`, scan includes `--dry-run`, reconcile and
 migrate include `--apply`, and migrate, list and show include `--scope`. The
-memory endpoint reports `"enabled":true` and `"settings_readable":true`. The
-vault endpoint returns `{"configured":false,"vaults":[]}` for a first setup.
-If it already reports a configured vault, stop and review the existing
-mappings with the user.
+memory endpoint reports `"enabled":true` and `"settings_readable":true`. If
+the vault endpoint reports `"configured":true`, stop and review the existing
+mappings with the user. It returns `{"configured":false,"vaults":[]}` for a
+first setup, but also for a disabled, invalid or unreadable `memory.vault`.
+Run this read-only check of the same settings path to tell them apart. It
+prints one word and no settings values.
+
+```bash
+SETTINGS="$(cao config path)" && "$CAO_PY" - "$SETTINGS" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+try:
+    data = json.loads(path.read_text()) if path.exists() else {}
+except (OSError, UnicodeDecodeError, ValueError):
+    data = None
+memory = data.get("memory", {}) if isinstance(data, dict) else None
+if not isinstance(memory, dict):
+    print("settings unreadable")
+elif "vault" in memory:
+    print("memory.vault present")
+else:
+    print("memory.vault absent")
+PY
+```
+
+**What you should see** for a first setup is `"configured":false` and
+`memory.vault absent`. If it prints `memory.vault present`, stop before
+step 5. Show the user the existing object's vault IDs, roots, managed folders
+and mapping folders and scopes, without other values, and ask whether to
+keep, replace or repair it. If it prints `settings unreadable`, nothing, or
+an error, stop and ask the user.
 
 For each project mapping, explain that CAO's resolver can create or repoint
 an alias for the working directory in the CAO database. Ask for the user's
@@ -246,7 +276,9 @@ directory. Confirm the server runs as an account that can write there.
 
 ## 5. Configure the vault and restart
 
-Show the proposed `memory.vault` object and review the scope replacement
+Write `memory.vault` only if step 2 printed `memory.vault absent` or the
+user chose there to replace or repair the existing object, which the step 3
+backup keeps. Show the proposed `memory.vault` object and review the scope replacement
 with the user. With their OK, merge the object into the `settings.json` file
 backed up in step 3. Preserve existing keys outside `memory.vault`. This
 example uses the demo mappings. Replace the root and project ID with the
