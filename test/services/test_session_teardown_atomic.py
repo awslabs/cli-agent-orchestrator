@@ -35,6 +35,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
+from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
 from cli_agent_orchestrator.backends.registry import set_backend
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.services import (
@@ -1973,6 +1974,37 @@ def test_delete_terminal_row_emits_only_when_given_a_registry(real_db, runtime):
         is True
     )
     assert events == [("post_kill_terminal", "t2")]
+
+
+def test_herdr_teardown_paths_forget_the_in_process_native_id(real_db, runtime):
+    """Dismantling runtime and deleting the row each drop the herdr id pair (#1565)."""
+    backend = HerdrBackend.__new__(HerdrBackend)
+    set_backend(backend)
+    session_name = "cao-herdr-forget"
+    for terminal_id, window in (("t1", "w1"), ("t2", "w2")):
+        database.create_terminal(
+            terminal_id=terminal_id,
+            tmux_session=session_name,
+            tmux_window=window,
+            provider="claude_code",
+            agent_profile="developer",
+        )
+        runtime.register(terminal_id)
+        backend.remember_native_terminal_id(terminal_id, f"term_{terminal_id}")
+    meta1 = database.get_terminal_metadata("t1")
+    meta2 = database.get_terminal_metadata("t2")
+
+    assert terminal_service.dismantle_terminal_runtime("t1", meta1, kill_window=False) is True
+    assert backend.native_terminal_id("t1") is None
+    assert "term_t1" not in backend._native_id_maps()[1]
+
+    assert backend.native_terminal_id("t2") == "term_t2"
+    assert (
+        terminal_service.delete_terminal_row("t2", meta2, registry=None, end_reason="stale_cleanup")
+        is True
+    )
+    assert backend.native_terminal_id("t2") is None
+    assert "term_t2" not in backend._native_id_maps()[1]
 
 
 def test_the_inner_teardown_the_herdr_callers_use_emits_no_plugin_event(real_db, runtime):

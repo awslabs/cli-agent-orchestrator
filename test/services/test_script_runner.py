@@ -2854,6 +2854,127 @@ async def test_journal_fallback_herdr_leaves_runtime_when_exact_close_fails(
     assert memory_briefing.take_briefing_block("term-herdr") == "pending briefing"
 
 
+def test_close_proven_herdr_terminal_does_nothing_without_a_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A herdr row that vanished before its snapshot is left alone."""
+    calls: List[str] = []
+
+    class _Backend:
+        def cleanup_terminal_exact(self, *args, **kwargs):
+            calls.append("cleanup")
+            return TerminalCleanupResult(TerminalCleanupOutcome.DELETED, "closed")
+
+    monkeypatch.setattr(script_runner, "get_backend", lambda: _Backend())
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.capture_terminal_snapshot",
+        lambda terminal_id: None,
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.delete_terminal_row",
+        lambda *args, **kwargs: calls.append("delete") or True,
+    )
+
+    assert script_runner._close_proven_herdr_terminal("term-herdr") is False
+    assert calls == []
+
+
+def test_close_proven_herdr_terminal_tears_down_when_notice_fails(
+    monkeypatch: pytest.MonkeyPatch, caplog
+):
+    """A failing delegation notice is logged but must not block herdr teardown."""
+    closed: List[tuple] = []
+    dismantled: List[tuple] = []
+    deleted: List[tuple] = []
+    notices: List[tuple] = []
+
+    class _Backend:
+        def cleanup_terminal_exact(
+            self, terminal_id, session_name=None, window_name=None, *, close=True
+        ):
+            closed.append((terminal_id, session_name, window_name, close))
+            return TerminalCleanupResult(TerminalCleanupOutcome.DELETED, "closed")
+
+    snapshot = {"tmux_session": "cao-s", "tmux_window": "w-term"}
+    monkeypatch.setattr(script_runner, "get_backend", lambda: _Backend())
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.capture_terminal_snapshot",
+        lambda terminal_id: snapshot,
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.dismantle_terminal_runtime",
+        lambda terminal_id, snap, kill_window=True: dismantled.append((terminal_id, kill_window))
+        or True,
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.delete_terminal_row",
+        lambda terminal_id, snap, registry=None, end_reason=None: deleted.append(
+            (terminal_id, end_reason)
+        )
+        or True,
+    )
+    from cli_agent_orchestrator.services import delegation_callback_service, memory_briefing
+
+    def _raise_notice(*args):
+        notices.append(args)
+        raise RuntimeError("notice failed")
+
+    monkeypatch.setattr(delegation_callback_service, "handle_worker_ended", _raise_notice)
+    monkeypatch.setitem(memory_briefing._pending_blocks, "term-herdr", "pending briefing")
+
+    with caplog.at_level(logging.WARNING):
+        assert script_runner._close_proven_herdr_terminal("term-herdr") is True
+
+    assert closed == [("term-herdr", "cao-s", "w-term", True)]
+    assert dismantled == [("term-herdr", False)]
+    assert deleted == [("term-herdr", "stale_cleanup")]
+    assert notices == [("term-herdr", "was deleted", None)]
+    assert memory_briefing.take_briefing_block("term-herdr") == ""
+    assert "delegation notice failed" in caplog.text
+
+
+def test_close_proven_herdr_terminal_keeps_row_when_dismantle_fails(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """If runtime dismantling defers, the row stays for a durable retry."""
+    dismantled: List[tuple] = []
+    deleted: List[str] = []
+
+    class _Backend:
+        def cleanup_terminal_exact(
+            self, terminal_id, session_name=None, window_name=None, *, close=True
+        ):
+            return TerminalCleanupResult(TerminalCleanupOutcome.DELETED, "closed")
+
+    snapshot = {"tmux_session": "cao-s", "tmux_window": "w-term"}
+    monkeypatch.setattr(script_runner, "get_backend", lambda: _Backend())
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.capture_terminal_snapshot",
+        lambda terminal_id: snapshot,
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.dismantle_terminal_runtime",
+        lambda terminal_id, snap, kill_window=True: dismantled.append((terminal_id, kill_window))
+        or False,
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.delete_terminal_row",
+        lambda terminal_id, snap, registry=None, end_reason=None: deleted.append(terminal_id)
+        or True,
+    )
+    from cli_agent_orchestrator.services import delegation_callback_service
+
+    monkeypatch.setattr(
+        delegation_callback_service,
+        "handle_worker_ended",
+        lambda *args: None,
+    )
+
+    assert script_runner._close_proven_herdr_terminal("term-herdr") is False
+    assert dismantled == [("term-herdr", False)]
+    assert deleted == []
+
+
 # ---------------------------------------------------------------------------
 # BR-31 terminal recorder wiring
 # ---------------------------------------------------------------------------

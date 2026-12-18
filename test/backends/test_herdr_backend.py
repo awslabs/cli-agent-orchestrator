@@ -1378,6 +1378,25 @@ class TestCreateWindowWindowShell:
         assert result == "restored-win"
 
 
+# --- root_pane response parsing ---
+
+
+class TestParseRootPane:
+    """_parse_root_pane reads pane_id and herdr's terminal_id, tolerating bad output."""
+
+    def test_reads_pane_id_and_herdr_terminal_id(self, backend):
+        stdout = json.dumps({"result": {"root_pane": {"pane_id": "w1-1", "terminal_id": "term_1"}}})
+        assert backend._parse_root_pane(stdout) == ("w1-1", "term_1")
+
+    def test_non_object_root_pane_returns_no_ids(self, backend):
+        stdout = json.dumps({"result": {"root_pane": "not-an-object"}})
+        assert backend._parse_root_pane(stdout) == (None, None)
+
+    @pytest.mark.parametrize("stdout", ["not json", "[]"])
+    def test_malformed_response_returns_no_ids(self, backend, stdout):
+        assert backend._parse_root_pane(stdout) == (None, None)
+
+
 # --- get_native_status() mapping ---
 
 

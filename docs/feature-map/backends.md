@@ -192,8 +192,13 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   succeeds its runtime is marked reclaimed (`deferred_init_runtime_reclaimed`)
   because a later retry cannot learn an id that was never stored. That cleanup
   therefore runs with no proof that the herdr pane is gone, and CAO will not
-  close the pane itself. If the pane is still running, find it by session name
-  and tab label (`herdr --session <name> workspace list`,
-  `herdr --session <name> tab list`, `herdr --session <name> pane list`) and
-  close it manually with `herdr --session <name> pane close <pane_id>` (or in
-  the herdr TUI).
+  close the pane itself. If the pane is still running, close it manually using
+  the herdr session from `terminal.herdr_session` (default `cao`) as
+  `<herdr-session>`:
+  1. Match the workspace label to the CAO session:
+     `herdr --session <herdr-session> workspace list`.
+  2. Match the tab label to the terminal row's `tmux_window`:
+     `herdr --session <herdr-session> tab list`.
+  3. Find the pane with `herdr --session <herdr-session> pane list`, then
+     close it with `herdr --session <herdr-session> pane close <pane_id>` (or
+     in the herdr TUI).

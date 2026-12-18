@@ -329,6 +329,13 @@ class TestCaoIdentityOnHerdrIds:
         assert backend._native_id_maps()[1].get(HERDR_ID) is None
         assert backend._native_id_maps()[1]["term_other"] == CAO_ID
 
+    def test_remembering_the_same_pair_twice_keeps_both_directions(self, backend):
+        backend.remember_native_terminal_id(CAO_ID, HERDR_ID)
+        backend.remember_native_terminal_id(CAO_ID, HERDR_ID)
+
+        assert backend.native_terminal_id(CAO_ID) == HERDR_ID
+        assert backend._native_id_maps()[1] == {HERDR_ID: CAO_ID}
+
     def test_remembering_an_herdr_id_taken_by_another_cao_id_drops_the_other(self, backend):
         backend.remember_native_terminal_id(CAO_ID, HERDR_ID)
         backend.remember_native_terminal_id("other-cao", HERDR_ID)
@@ -342,6 +349,13 @@ class TestCaoIdentityOnHerdrIds:
 
         assert backend.native_terminal_id(CAO_ID) is None
         assert HERDR_ID not in backend._native_id_maps()[1]
+
+    def test_forget_ignores_a_blank_terminal_id(self, backend):
+        backend.remember_native_terminal_id(CAO_ID, HERDR_ID)
+        backend.forget_native_terminal_id("")
+
+        assert backend.native_terminal_id(CAO_ID) == HERDR_ID
+        assert backend._native_id_maps()[1] == {HERDR_ID: CAO_ID}
 
     def test_create_does_not_record_a_non_string_herdr_id(self, backend):
         responses = [_create_result(terminal_id=42), _completed()]
