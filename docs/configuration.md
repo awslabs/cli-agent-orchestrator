@@ -357,7 +357,8 @@ CAO's default backend is [tmux](tmux.md). [herdr](https://herdr.dev/) is an expe
 - `idle_timeout`: close child agents that have been idle for `idle_minutes` (1 to
   10080, default 60). Off by default; turn it on with
   `cao config set terminal.idle_timeout.enabled true`. Root terminals, busy agents,
-  agents with pending inbox messages and kept agents are never closed. See
+  agents waiting for another agent's reply, agents with pending inbox messages and kept
+  agents are never closed. See
   [Close idle agents](terminal-lifecycle.md#close-idle-agents). Bad values are refused
   and treated as off the same way as `keep_finished`. It has no environment variable.
 

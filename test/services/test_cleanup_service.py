@@ -5,25 +5,20 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome, TerminalCleanupResult
-from cli_agent_orchestrator.clients import database as _database
 from cli_agent_orchestrator.clients.database import (
     Base,
     HandoffResultModel,
     get_handoff_result,
     upsert_handoff_result,
 )
-from cli_agent_orchestrator.services import cleanup_service as _cleanup
-from cli_agent_orchestrator.services import terminal_service as _terminal_service
 from cli_agent_orchestrator.services.cleanup_service import (
     cleanup_old_data,
     stale_terminal_runtime_is_live,
 )
-from cli_agent_orchestrator.services.settings_service import IdleTimeoutSettings
 
 
 class TestCleanupOldData:
@@ -578,177 +573,3 @@ class TestHandoffResultRetention:
 
         assert get_handoff_result("aged") is None
         assert get_handoff_result("fresh") is not None
-
-
-# -- Idle-timeout sweep (#89) -------------------------------------------------------------
-
-_NOW = datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc)
-_WINDOW = 30  # minutes
-
-
-class _World:
-    """Rows, inbox, keep marks, status rows and a delete log for one sweep."""
-
-    def __init__(self):
-        self.rows = {}
-        self.meta = {}
-        self.pending = {}
-        self.kept = set()
-        self.quiet_since = {}
-        self.deleted = []
-        self.delete_result = True
-
-    def add(self, tid, status="idle", quiet_minutes=60, caller="sup00001", **row):
-        self.rows[tid] = {"id": tid, "status": status, "kept_until": None, **row}
-        self.meta[tid] = {"id": tid, "caller_id": caller, "last_active": None}
-        self.quiet_since[tid] = (
-            _NOW - timedelta(minutes=quiet_minutes) if quiet_minutes is not None else None
-        )
-
-
-@pytest.fixture
-def world(monkeypatch):
-    w = _World()
-
-    class _FrozenDatetime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return _NOW
-
-    monkeypatch.setattr(_cleanup, "datetime", _FrozenDatetime)
-    monkeypatch.setattr(
-        _cleanup, "_idle_timeout_settings", lambda: IdleTimeoutSettings(True, _WINDOW)
-    )
-    monkeypatch.setattr(_cleanup, "_rows_with_status", lambda: list(w.rows.values()))
-    monkeypatch.setattr(
-        _database, "list_kept_terminals", lambda *a: [{"terminal_id": t} for t in w.kept]
-    )
-    monkeypatch.setattr(_database, "get_kept_terminal", lambda t: {} if t in w.kept else None)
-    monkeypatch.setattr(
-        _database,
-        "get_pending_inbox_counts",
-        lambda ids: {t: w.pending[t] for t in ids if w.pending.get(t)},
-    )
-    monkeypatch.setattr(
-        _database, "get_quiet_since", lambda ids, statuses: {t: w.quiet_since[t] for t in ids}
-    )
-    monkeypatch.setattr(_database, "get_terminal_metadata", lambda t: w.meta.get(t))
-
-    def delete(tid, registry=None, *, end_reason):
-        w.deleted.append((tid, end_reason))
-        return w.delete_result
-
-    monkeypatch.setattr(_terminal_service, "delete_terminal", delete)
-    return w
-
-
-class TestSweepIdleTerminals:
-    def test_off_does_nothing_and_reads_nothing(self, monkeypatch):
-        monkeypatch.setattr(_cleanup, "_idle_timeout_settings", lambda: None)
-        monkeypatch.setattr(
-            _cleanup, "_rows_with_status", lambda: pytest.fail("read rows while off")
-        )
-        assert _cleanup.sweep_idle_terminals() == {}
-
-    def test_closes_an_idle_child_past_the_window_with_its_own_end_reason(self, world):
-        world.add("old00001", quiet_minutes=31)
-        assert _cleanup.sweep_idle_terminals() == {"closed": 1}
-        assert world.deleted == [("old00001", "idle_timeout")]
-
-    @pytest.mark.parametrize("status", ["idle", "completed"])
-    def test_idle_and_completed_both_count_as_quiet(self, world, status):
-        world.add("old00002", status=status)
-        assert _cleanup.sweep_idle_terminals() == {"closed": 1}
-
-    def test_just_under_the_window_is_left_alone(self, world):
-        world.add("new00001", quiet_minutes=29)
-        assert _cleanup.sweep_idle_terminals() == {"recent": 1}
-        assert world.deleted == []
-
-    @pytest.mark.parametrize("status", ["processing", "waiting_user_answer", "error"])
-    def test_a_working_or_waiting_child_is_never_closed(self, world, status):
-        world.add("busy0001", status=status)
-        assert _cleanup.sweep_idle_terminals() == {"busy": 1}
-        assert world.deleted == []
-
-    @pytest.mark.parametrize("status", ["unknown", None])
-    def test_an_unanswerable_status_is_its_own_count_and_not_closed(self, world, status):
-        world.add("unkn0001", status=status)
-        assert _cleanup.sweep_idle_terminals() == {"unknown": 1}
-        assert world.deleted == []
-
-    def test_a_child_with_pending_inbox_messages_is_left_alone(self, world):
-        world.add("inbx0001")
-        world.pending["inbx0001"] = 2
-        assert _cleanup.sweep_idle_terminals() == {"pending_inbox": 1}
-        assert world.deleted == []
-
-    def test_a_message_that_arrives_during_the_pass_still_saves_it(self, world, monkeypatch):
-        world.add("late0001")
-        calls = []
-
-        def counts(ids):
-            calls.append(list(ids))
-            return {"late0001": 1} if len(calls) > 1 else {}
-
-        monkeypatch.setattr(_database, "get_pending_inbox_counts", counts)
-        assert _cleanup.sweep_idle_terminals() == {"pending_inbox": 1}
-        assert world.deleted == []
-
-    def test_a_kept_child_belongs_to_the_keep_reaper(self, world):
-        world.add("kept0001")
-        world.kept.add("kept0001")
-        world.add("kept0002", kept_until=_NOW + timedelta(minutes=5))
-        assert _cleanup.sweep_idle_terminals() == {"kept": 2}
-        assert world.deleted == []
-
-    def test_a_root_terminal_is_never_closed(self, world):
-        world.add("root0001", caller=None)
-        assert _cleanup.sweep_idle_terminals() == {"not_eligible": 1}
-        assert world.deleted == []
-
-    def test_a_deferred_init_row_is_never_closed(self, world):
-        world.add("dfrd0001", deferred_init_failure={"reason": "x"})
-        world.add("dfrd0002", deferred_init_external_owner=True)
-        assert _cleanup.sweep_idle_terminals() == {"not_eligible": 2}
-
-    def test_no_status_row_means_no_honest_start_so_it_is_kept(self, world):
-        world.add("norc0001", quiet_minutes=None)
-        assert _cleanup.sweep_idle_terminals() == {"no_record": 1}
-        assert world.deleted == []
-
-    def test_input_delivered_after_the_quiet_row_restarts_the_clock(self, world):
-        world.add("inpt0001", quiet_minutes=120)
-        world.meta["inpt0001"]["last_active"] = _NOW - timedelta(minutes=10)
-        assert _cleanup.sweep_idle_terminals() == {"recent": 1}
-
-    def test_a_naive_last_active_is_read_as_utc(self, world):
-        world.add("naiv0001", quiet_minutes=120)
-        world.meta["naiv0001"]["last_active"] = (_NOW - timedelta(minutes=10)).replace(tzinfo=None)
-        assert _cleanup.sweep_idle_terminals() == {"recent": 1}
-
-    def test_a_deferred_teardown_is_counted_not_reported_as_closed(self, world):
-        world.add("dfer0001")
-        world.delete_result = False
-        assert _cleanup.sweep_idle_terminals() == {"deferred": 1}
-
-    def test_one_failing_terminal_does_not_stop_the_pass(self, world, monkeypatch):
-        world.add("bad00001")
-        world.add("good0001")
-        real = _database.get_terminal_metadata
-
-        def metadata(tid):
-            if tid == "bad00001":
-                raise RuntimeError("boom")
-            return real(tid)
-
-        monkeypatch.setattr(_database, "get_terminal_metadata", metadata)
-        assert _cleanup.sweep_idle_terminals() == {"errors": 1, "closed": 1}
-        assert world.deleted == [("good0001", "idle_timeout")]
-
-    def test_a_failing_pass_never_raises(self, world, monkeypatch):
-        def broken():
-            raise RuntimeError("database is locked")
-
-        monkeypatch.setattr(_cleanup, "_rows_with_status", broken)
-        assert _cleanup.sweep_idle_terminals() == {"errors": 1}

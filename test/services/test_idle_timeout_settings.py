@@ -122,15 +122,29 @@ class TestCaoConfig:
         assert word in result.output
         assert settings_file.read_text() == before
 
-    def test_a_bad_idle_block_does_not_block_a_keep_finished_write_check(self, settings_file):
-        # Each terminal block is validated on any terminal write, so a bad keep value
-        # is still refused when the idle block is fine.
-        settings_file.write_text(json.dumps({"terminal": {"idle_timeout": {"enabled": True}}}))
-        result = CliRunner().invoke(
-            config_cli, ["set", "--", "terminal.keep_finished.max_per_session", "0"]
-        )
-        assert result.exit_code != 0
-        assert "max_per_session" in result.output
+    @pytest.mark.parametrize(
+        "bad_block, path",
+        [
+            ({"idle_timeout": {"idle_minutes": 0}}, "terminal.keep_finished.enabled"),
+            ({"keep_finished": {"max_per_session": 0}}, "terminal.idle_timeout.enabled"),
+        ],
+    )
+    def test_a_bad_value_in_one_block_does_not_stop_a_write_to_the_other(
+        self, settings_file, bad_block, path
+    ):
+        settings_file.write_text(json.dumps({"terminal": bad_block}))
+        result = CliRunner().invoke(config_cli, ["set", path, "true"])
+        assert result.exit_code == 0, result.output
+        saved = json.loads(settings_file.read_text())["terminal"]
+        assert saved[path.split(".")[1]]["enabled"] is True
+
+    @pytest.mark.parametrize(
+        "block", [{"idle_timeout": {"idle_minutes": 0}}, {"keep_finished": {"max_per_session": 0}}]
+    )
+    def test_writing_the_whole_terminal_section_checks_both_blocks(self, settings_file, block):
+        with pytest.raises(ValueError, match="must be a whole number"):
+            ConfigService.set("terminal", block)
+        assert not settings_file.exists()
 
     def test_get_and_list_show_the_defaults(self, settings_file):
         assert ConfigService.get("terminal.idle_timeout.enabled") is False

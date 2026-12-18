@@ -1000,32 +1000,7 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
     Herdr terminal's rows: ``status_monitor`` never sees them. Read only. Raises on a database
     fault: the caller decides what an unreadable store means.
     """
-    since: Dict[str, Optional[datetime]] = {}
-    if not terminal_ids:
-        return since
-    with SessionLocal() as db:
-        for terminal_id in terminal_ids:
-            lower = _launch_window_lower(db, terminal_id)
-            in_window = [LaunchStatusEventModel.terminal_id == terminal_id]
-            if lower is not None:
-                in_window.append(LaunchStatusEventModel.created_at > lower)
-            last_other = (
-                db.query(func.max(LaunchStatusEventModel.id))
-                .filter(*in_window, LaunchStatusEventModel.status != status)
-                .scalar()
-            )
-            first = (
-                db.query(LaunchStatusEventModel.created_at)
-                .filter(
-                    *in_window,
-                    LaunchStatusEventModel.status == status,
-                    LaunchStatusEventModel.id > (last_other or 0),
-                )
-                .order_by(LaunchStatusEventModel.id.asc())
-                .first()
-            )
-            since[terminal_id] = as_utc(first[0]) if first is not None else None
-    return since
+    return get_quiet_since(terminal_ids, (status,))
 
 
 def get_quiet_since(

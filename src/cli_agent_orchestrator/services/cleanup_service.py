@@ -4,7 +4,7 @@ import logging
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -27,6 +27,9 @@ from cli_agent_orchestrator.providers.manager import provider_manager
 from cli_agent_orchestrator.services.fifo_reader import fifo_manager
 from cli_agent_orchestrator.services.memory_format import parse_index_entry
 from cli_agent_orchestrator.services.status_monitor import status_monitor
+
+if TYPE_CHECKING:
+    from cli_agent_orchestrator.services.settings_service import IdleTimeoutSettings
 
 logger = logging.getLogger(__name__)
 
@@ -231,15 +234,14 @@ def cleanup_old_data():
 # How often the sweep runs. The window is in minutes, as for the keep reaper.
 IDLE_SWEEP_INTERVAL_SECONDS = 60
 
-# Statuses that count as "not working". Anything else (processing, waiting on a person,
-# error) restarts nothing and closes nothing; unknown is counted on its own.
+# Statuses that count as "not working". A terminal in any other status is never closed.
 QUIET_STATUSES = frozenset({TerminalStatus.IDLE.value, TerminalStatus.COMPLETED.value})
 
 # The last invalid-block message logged, so a typo warns once, not once a minute.
 _last_invalid_idle_setting: Optional[str] = None
 
 
-def _idle_timeout_settings():
+def _idle_timeout_settings() -> "Optional[IdleTimeoutSettings]":
     """The idle-timeout setting, or None when it is off or invalid (a typo means off)."""
     global _last_invalid_idle_setting
     from cli_agent_orchestrator.services import settings_service
@@ -274,49 +276,41 @@ def log_idle_timeout_posture() -> None:
         logger.info("closing idle agents: ON (after %d idle minutes)", settings.idle_minutes)
 
 
-def _rows_with_status() -> List[Dict[str, Any]]:
-    """Every terminal row with its reported status, read the way ``GET /needs-you`` does.
+def _status_outcome(status: Optional[str]) -> Optional[str]:
+    """Why this status keeps a terminal open, or ``None`` when it is quiet."""
+    if status is None or status == TerminalStatus.UNKNOWN.value:
+        return "unknown"
+    return None if status in QUIET_STATUSES else "busy"
 
-    tmux reads the status monitor's cache; Herdr and Herdr app, which feed no cache,
-    read the newest status row of the current launch. No pane is read here.
+
+def _why_not_idle(terminal_id: str, cutoff: datetime) -> Optional[str]:
+    """The first reason to leave this terminal open, or ``None`` to close it.
+
+    Every fact is read here, at decision time. The caller holds the terminal's inbox
+    delivery lock: a delivery marks its message DELIVERED before typing it, while the
+    status still shows the previous turn.
     """
     from cli_agent_orchestrator.clients import database
-    from cli_agent_orchestrator.services import terminal_service
 
-    rows = database.list_all_terminals()
-    if not get_backend().supports_event_inbox():
-        return terminal_service.with_live_status(rows)
-    ids = [
-        row["id"]
-        for row in rows
-        if isinstance(row.get("id"), str) and not isinstance(row.get("deferred_init_failure"), dict)
-    ]
-    latest = database.get_latest_status(ids)
-    with_status: List[Dict[str, Any]] = []
-    for row in rows:
-        recorded = _parsed_status(latest.get(row["id"]))
-        with_status.append(
-            {**row, "status": terminal_service.status_of_row(row, _reading(recorded))}
-        )
-    return with_status
-
-
-def _parsed_status(status: Optional[str]) -> Optional[TerminalStatus]:
-    """A recorded status as the enum; a value this version does not know reads as none."""
-    try:
-        return TerminalStatus(status) if status is not None else None
-    except ValueError:
-        return None
-
-
-def _reading(status: Optional[TerminalStatus]) -> Callable[[], Optional[TerminalStatus]]:
-    return lambda: status
-
-
-def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
-    if value is None:
-        return None
-    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    metadata = database.get_terminal_metadata(terminal_id)
+    if not metadata or not metadata.get("caller_id"):
+        return "not_eligible"
+    if database.get_kept_terminal(terminal_id) is not None:
+        return "kept"
+    if database.get_pending_inbox_counts([terminal_id]).get(terminal_id):
+        return "pending_inbox"
+    if database.list_open_edges_out_of(terminal_id):
+        return "waiting"
+    quiet_from = database.get_quiet_since([terminal_id], QUIET_STATUSES)[terminal_id]
+    if quiet_from is None:
+        return "no_record"
+    last_active = metadata.get("last_active")
+    if quiet_from > cutoff or (last_active is not None and last_active > cutoff):
+        return "recent"
+    # Last, and only for a terminal about to be closed: unlike the cached reading, this
+    # one sees work the provider still has running behind an idle prompt, and on Herdr it
+    # asks the backend.
+    return _status_outcome(status_monitor.get_status(terminal_id).value)
 
 
 def sweep_idle_terminals(registry: Any = None) -> Dict[str, int]:
@@ -324,104 +318,57 @@ def sweep_idle_terminals(registry: Any = None) -> Dict[str, int]:
 
     One pass; never raises; returns counts by outcome. Does nothing while the setting
     is off or invalid. A terminal is closed only when ALL of these hold, and is
-    counted under the first that does not:
+    otherwise counted under one reason that does not:
 
     * it is a child (its row records the agent that created it, ``caller_id``) and not
       a deferred-init row (``not_eligible``): a root terminal is what a person drives;
     * it is not kept by ``terminal.keep_finished`` (``kept``): the keep reaper owns it;
-    * its reported status is idle or completed (``busy``, or ``unknown`` when CAO
-      cannot say, kept as its own count so a refused answer never reads as in use);
-    * it has no pending inbox message (``pending_inbox``): someone still means to
-      reach it;
-    * its quiet stretch started, by the status rows, at least the window ago
-      (``recent``), and no input was delivered since (``last_active``). With no
-      status row in its current launch there is no honest start (``no_record``).
+    * its status is idle or completed (``busy``, or ``unknown`` when CAO cannot say, so
+      an unreadable status never counts as in use);
+    * it has no pending inbox message (``pending_inbox``) and none being delivered
+      (``busy``);
+    * it is not itself waiting for a reply from another terminal (``waiting``): a
+      supervisor that assigned work is idle until its workers answer;
+    * its quiet stretch started, by the status rows, at least the window ago, and no
+      input was delivered since (``recent``). With no status row in its current launch
+      there is no start to measure from (``no_record``).
 
-    Decisions use present facts (status, inbox, keep mark), not stored history: every
-    deletion writes a scrollback and a snapshot, so "has a transcript" says nothing
-    about use. The close goes through ``terminal_service.delete_terminal`` with
-    ``end_reason="idle_timeout"``, so the window, the row and its sidecars go together
-    and the scrollback is saved first, as for any delete (``closed``, or ``deferred``
-    when the teardown could not finish).
+    The close goes through ``terminal_service.delete_terminal`` with
+    ``end_reason="idle_timeout"``, like any other delete (``closed``, or ``deferred``
+    when the teardown could not finish). The delivery lock is released first, because a
+    delete delivers a notice to the caller under the caller's own lock.
     """
     counts: Counter[str] = Counter()
     try:
         settings = _idle_timeout_settings()
         if settings is None:
             return {}
-        from cli_agent_orchestrator.clients import database
-        from cli_agent_orchestrator.services import terminal_service
+        from cli_agent_orchestrator.services import needs_you, terminal_service
+        from cli_agent_orchestrator.services.inbox_service import inbox_service
 
-        now = datetime.now(timezone.utc)
-        window = timedelta(minutes=settings.idle_minutes)
-        rows = _rows_with_status()
-        kept = {row["terminal_id"] for row in database.list_kept_terminals()}
-
-        quiet: List[Dict[str, Any]] = []
-        for row in rows:
-            terminal_id = row.get("id")
-            if not isinstance(terminal_id, str):
-                continue
-            if (
-                row.get("deferred_init_failure")
-                or row.get("deferred_init_external_owner")
-                or row.get("deferred_init_runtime_reclaimed")
-            ):
-                counts["not_eligible"] += 1
-                continue
-            if terminal_id in kept or row.get("kept_until") is not None:
-                counts["kept"] += 1
-                continue
-            status = row.get("status")
-            if status is None or status == TerminalStatus.UNKNOWN.value:
-                counts["unknown"] += 1
-            elif status not in QUIET_STATUSES:
-                counts["busy"] += 1
-            else:
-                quiet.append(row)
-
-        if not quiet:
-            return {key: value for key, value in counts.items() if value}
-
-        quiet_ids = [row["id"] for row in quiet]
-        pending = database.get_pending_inbox_counts(quiet_ids)
-        since = database.get_quiet_since(quiet_ids, QUIET_STATUSES)
-
-        for row in quiet:
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=settings.idle_minutes)
+        for row in needs_you.rows_with_status():
             terminal_id = row["id"]
             try:
-                metadata = database.get_terminal_metadata(terminal_id)
-                if not metadata or not metadata.get("caller_id"):
+                if (
+                    row.get("deferred_init_failure")
+                    or row.get("deferred_init_external_owner")
+                    or row.get("deferred_init_runtime_reclaimed")
+                ):
                     counts["not_eligible"] += 1
                     continue
-                if pending.get(terminal_id):
-                    counts["pending_inbox"] += 1
-                    continue
-                quiet_from = _as_utc(since.get(terminal_id))
-                if quiet_from is None:
-                    counts["no_record"] += 1
-                    continue
-                last_active = _as_utc(metadata.get("last_active"))
-                if last_active is not None and last_active > quiet_from:
-                    quiet_from = last_active
-                if now - quiet_from < window:
-                    counts["recent"] += 1
-                    continue
-                # Read the present facts once more right before the close: a message
-                # or a keep may have arrived while the pass ran.
-                if database.get_pending_inbox_counts([terminal_id]).get(terminal_id):
-                    counts["pending_inbox"] += 1
-                    continue
-                if database.get_kept_terminal(terminal_id) is not None:
-                    counts["kept"] += 1
-                    continue
-                if terminal_service.delete_terminal(
+                # The cached status settles most terminals without a further read.
+                reason = _status_outcome(row.get("status"))
+                if reason is None:
+                    with inbox_service.hold_delivery_if_idle(terminal_id) as held:
+                        reason = _why_not_idle(terminal_id, cutoff) if held else "busy"
+                if reason is not None:
+                    counts[reason] += 1
+                elif terminal_service.delete_terminal(
                     terminal_id, registry, end_reason="idle_timeout"
                 ):
                     counts["closed"] += 1
-                    logger.info(
-                        "Closed idle agent %s (quiet since %s)", terminal_id, quiet_from.isoformat()
-                    )
+                    logger.info("Closed idle agent %s", terminal_id)
                 else:
                     counts["deferred"] += 1
             except Exception as exc:  # noqa: BLE001 — one terminal must not stop the pass
@@ -430,7 +377,7 @@ def sweep_idle_terminals(registry: Any = None) -> Dict[str, int]:
     except Exception as exc:  # noqa: BLE001 — a maintenance pass never raises
         logger.warning("idle sweep pass failed: %s", exc)
         counts["errors"] += 1
-    result = {key: value for key, value in counts.items() if value}
+    result = dict(counts)
     if result.get("closed") or result.get("deferred") or result.get("errors"):
         logger.info("idle sweep: %s", result)
     return result

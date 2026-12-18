@@ -141,9 +141,12 @@ Once a minute, CAO closes a terminal only when all of these hold:
 
 - it is a **child**: some agent created it (`assign`, `handoff`). The terminal you
   launched yourself, and any other terminal with no creator, is never closed;
-- its status is `idle` or `completed`. A busy agent, one waiting on your answer, one
-  in `error`, and one whose status CAO cannot read are left alone;
+- its status is `idle` or `completed`, checked again just before the close. A busy
+  agent, one waiting on your answer, one in `error`, and one whose status CAO cannot
+  read are left alone;
 - it has **no pending inbox messages**: someone still means to reach it;
+- it is **not waiting for a reply** from another agent. A supervisor that assigned work
+  is idle until its workers answer, so it stays open until they do;
 - it is not [kept](#keep-finished-agents-for-workshops-and-debugging): kept agents
   have their own window and reaper;
 - its quiet stretch began at least `idle_minutes` ago. The start is the first `idle`

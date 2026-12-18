@@ -750,10 +750,12 @@ def _data_foundation_config() -> DataFoundationConfig:
 
 
 def _set_validated_terminal_value(path: str, value: Any) -> Any:
-    """Write a ``terminal`` value only if its validated blocks all stay valid.
+    """Write a ``terminal`` value only if the validated block it touches stays valid.
 
     ``terminal.keep_finished`` (#1225) and ``terminal.idle_timeout`` (#89) are checked
-    as they WOULD be after the write, under the settings lock, and a bad value raises
+    as they WOULD be after the write, under the settings lock. Only the block that
+    ``path`` names is checked (both for ``terminal`` itself), so a bad value already in
+    one block never stops a write to the other. A bad value raises
     ``KeepFinishedSettingsError`` or ``IdleTimeoutSettingsError`` before anything is
     published: ``cao config set`` then exits non-zero with the reason and the file
     is unchanged (#1225: refuse bad values with a clear message).
@@ -767,8 +769,10 @@ def _set_validated_terminal_value(path: str, value: Any) -> Any:
         terminal = data.get("terminal")
         if not isinstance(terminal, dict):
             raise settings_service.KeepFinishedSettingsError("terminal must be an object")
-        settings_service.parse_keep_finished_block(terminal.get("keep_finished"))
-        settings_service.parse_idle_timeout_block(terminal.get("idle_timeout"))
+        if not path.startswith(settings_service.IDLE_TIMEOUT_SETTING):
+            settings_service.parse_keep_finished_block(terminal.get("keep_finished"))
+        if not path.startswith(settings_service.KEEP_FINISHED_SETTING):
+            settings_service.parse_idle_timeout_block(terminal.get("idle_timeout"))
 
     _mutate_raw(update)
     return value
