@@ -45,6 +45,8 @@ If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery r
 | read its composer, the text is gone, and it has a direct status probe (`supports_direct_status_probe`) | full re-send |
 | not read its composer (all other providers) | nothing is sent; the drop is logged |
 
+Hermes caveat: its composer reader and idle/completed status rule are verified on rendered capture-pane fixtures. On tmux the status monitor feeds Hermes the raw pipe-pane buffer, whose row structure is not yet covered by a capture or test, so bare-Enter recovery there is not yet verified end to end (see `docs/hermes.md`).
+
 A full re-send is never attempted when the composer cannot be read: it would paste a second copy on top of the first and submit both.
 
 A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent. No provider has both a composer reader and a direct status probe today, so the full re-send row is not reached by any shipped provider.
