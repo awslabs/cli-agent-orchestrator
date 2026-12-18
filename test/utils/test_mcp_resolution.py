@@ -599,6 +599,11 @@ class TestForwardLocalTokenRef:
                 "command": "/usr/bin/python3",
                 "args": ["-m", "cli_agent_orchestrator.mcp_server.server"],
             },
+            # The cao agent plugin's operations server (#1779 review).
+            {
+                "command": "uvx",
+                "args": ["--from", "cli-agent-orchestrator==2.6.0", "cao-ops-mcp-server"],
+            },
         ],
     )
     def test_bundled_server_gets_the_reference(self, monkeypatch, entry):
@@ -726,6 +731,45 @@ class TestLaunchesBundledCaoServer:
         ],
     )
     def test_malformed_or_url_entries(self, entry):
+        assert not launches_bundled_cao_server(entry)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "cao-ops-mcp-server"},
+            {"command": "/opt/venv/bin/cao-ops-mcp-server"},
+            {"command": "C:\\venv\\Scripts\\cao-ops-mcp-server.exe"},
+            {
+                "command": "uvx",
+                "args": ["--from", "cli-agent-orchestrator==2.6.0", "cao-ops-mcp-server"],
+            },
+            {"command": "uv", "args": ["tool", "run", "cao-ops-mcp-server"]},
+            {
+                "command": "pipx",
+                "args": ["run", "--spec", "cli-agent-orchestrator", "cao-ops-mcp-server"],
+            },
+            {"command": "python3", "args": ["-m", "cli_agent_orchestrator.ops_mcp_server.server"]},
+        ],
+    )
+    def test_the_operations_server(self, entry):
+        """CAO's operations server (shipped by the cao agent plugin) makes the
+        same scope-gated API calls, so it gets the token too (#1779 review). It
+        is not the orchestration server, so is_bundled_cao_server stays False."""
+        assert not is_bundled_cao_server(entry)
+        assert launches_bundled_cao_server(entry)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "uvx", "args": ["some-tool", "cao-ops-mcp-server"]},
+            {"command": "third-party-server", "args": ["cao-ops-mcp-server"]},
+            {
+                "command": "python3",
+                "args": ["wrapper.py", "-m", "cli_agent_orchestrator.ops_mcp_server.server"],
+            },
+        ],
+    )
+    def test_another_program_naming_the_operations_server(self, entry):
         assert not launches_bundled_cao_server(entry)
 
     @pytest.mark.parametrize(

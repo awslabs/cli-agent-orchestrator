@@ -51,10 +51,13 @@ _CAO_WORKER_MCP_ENV_VARS = (
     "CAO_MEMORY_API_URL",
     "CAO_PROJECT_ID",
     "CAO_MCP_REQUEST_TIMEOUT",
-    # Local-token mode (#1776): the in-pane cao-mcp-server's bearer. Named, not
-    # valued, so the token never appears in the launch command.
-    CAO_AUTH_LOCAL_TOKEN_ENV,
 )
+
+# What CAO's MCP servers need to authenticate their API calls (#1776): the
+# bearer, and in IdP mode the variables that tell them auth is on (without
+# them get_local_bearer sends no bearer). Named, not valued, so the token never
+# appears in the launch command.
+_CAO_AUTH_MCP_ENV_VARS = (CAO_AUTH_LOCAL_TOKEN_ENV, "CAO_AUTH_JWKS_URI", "AUTH0_DOMAIN")
 
 # Regex patterns for Codex output analysis
 ANSI_CODE_PATTERN = r"\x1b\[[0-9;]*m"
@@ -2195,14 +2198,14 @@ class CodexProvider(BaseProvider):
                         for key in codex_config
                     )
                     if uses_bundled_command and not overridden:
-                        required_env_vars += _CAO_WORKER_MCP_ENV_VARS
+                        required_env_vars += _CAO_WORKER_MCP_ENV_VARS + _CAO_AUTH_MCP_ENV_VARS
                     elif not overridden and launches_bundled_cao_server(cfg):
-                        # The bundled server launched by absolute path, through
-                        # uvx or with python -m still needs its bearer in
-                        # local-token mode (#1776), by the same rule claude_code
-                        # and copilot_cli use. Only the token: the other worker
-                        # variables stay tied to the bare command.
-                        required_env_vars += (CAO_AUTH_LOCAL_TOKEN_ENV,)
+                        # CAO's servers launched another way (an absolute path,
+                        # uvx, python -m, or cao-ops-mcp-server) still need their
+                        # bearer (#1776), by the same rule claude_code and
+                        # copilot_cli use. Only the auth variables: the other
+                        # worker variables stay tied to the bare command.
+                        required_env_vars += _CAO_AUTH_MCP_ENV_VARS
                     env_vars = list(cfg.get("env_vars", []))
                     env_vars.extend(key for key in required_env_vars if key not in env_vars)
                     env_vars_toml = "[" + ", ".join(_toml_scalar(v) for v in env_vars) + "]"

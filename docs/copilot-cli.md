@@ -110,7 +110,7 @@ Implementation:
   `${CAO_AUTH_LOCAL_TOKEN:-}` placeholder, so the server can authenticate its
   API calls. The token value is never written into the JSON. It is added only
   when CAO itself has a non-blank token, and only to an entry whose program is
-  the CAO server.
+  one of CAO's MCP servers (`cao-mcp-server` or `cao-ops-mcp-server`).
 - Pass the merged MCP payload inline as JSON
 
 A grant without `web_fetch` also adds `--disable-builtin-mcps` and

@@ -64,6 +64,15 @@ def cao_server_env() -> Dict[str, str]:
 # interpreter directly, with no dependency on a script being on PATH.
 CAO_MCP_SERVER_MODULE = "cli_agent_orchestrator.mcp_server.server"
 
+# CAO's operations MCP server (the cao agent plugin ships it). It makes the same
+# scope-gated API calls, so it needs the same bearer in local-token mode (#1776).
+CAO_OPS_MCP_SERVER_COMMAND = "cao-ops-mcp-server"
+CAO_OPS_MCP_SERVER_MODULE = "cli_agent_orchestrator.ops_mcp_server.server"
+
+# The programs and modules of CAO's own MCP servers, for launches_bundled_cao_server.
+_CAO_TOKEN_PROGRAMS = frozenset({CAO_MCP_SERVER_COMMAND, CAO_OPS_MCP_SERVER_COMMAND})
+_CAO_TOKEN_MODULES = frozenset({CAO_MCP_SERVER_MODULE, CAO_OPS_MCP_SERVER_MODULE})
+
 # Console-script filename to look for next to the interpreter. On Windows the
 # script is installed as a .exe wrapper.
 _SCRIPT_FILENAME = (
@@ -385,10 +394,11 @@ def _positionals(args: list, value_options: frozenset[str]) -> list[str]:
 
 
 def launches_bundled_cao_server(cfg: dict) -> bool:
-    """Is the program this entry runs **CAO's own** MCP server itself?
+    """Is the program this entry runs one of **CAO's own** MCP servers itself?
 
     The rule for who gets ``CAO_AUTH_LOCAL_TOKEN`` (#1776), the same for every
-    provider. Narrower than :func:`is_bundled_cao_server`: the command must be the server
+    provider. CAO's servers are ``cao-mcp-server`` and ``cao-ops-mcp-server``.
+    Narrower than :func:`is_bundled_cao_server`: the command must be the server
     script, or a launcher whose program is the server (``uvx [opts]
     cao-mcp-server``, ``uv run [opts] cao-mcp-server``, ``uv tool run`` and
     ``pipx run`` likewise, ``python [opts] -m <server module>``). Another
@@ -400,7 +410,7 @@ def launches_bundled_cao_server(cfg: dict) -> bool:
     if not isinstance(command, str) or not command or not isinstance(args, list):
         return False
     name = _program_name(command)
-    if name == CAO_MCP_SERVER_COMMAND:
+    if name in _CAO_TOKEN_PROGRAMS:
         return True
     if name.startswith(("python", "pypy")) or (sys.executable and command == sys.executable):
         # Any Python interpreter, including the one resolve_cao_mcp_command
@@ -411,7 +421,7 @@ def launches_bundled_cao_server(cfg: dict) -> bool:
             if skip:
                 skip = False
             elif arg == "-m":
-                return i + 1 < len(args) and args[i + 1] == CAO_MCP_SERVER_MODULE
+                return i + 1 < len(args) and args[i + 1] in _CAO_TOKEN_MODULES
             elif isinstance(arg, str) and arg.startswith("-") and arg not in ("-", "-c"):
                 skip = arg in _PYTHON_VALUE_OPTIONS
             else:
@@ -426,7 +436,7 @@ def launches_bundled_cao_server(cfg: dict) -> bool:
         program = positionals[2:3]
     else:
         return False
-    return bool(program) and _program_name(program[0]) == CAO_MCP_SERVER_COMMAND
+    return bool(program) and _program_name(program[0]) in _CAO_TOKEN_PROGRAMS
 
 
 def forward_terminal_identity(
@@ -504,7 +514,7 @@ def forward_local_token_ref(config: dict) -> dict:
     unset variable to an empty value, which leaves the bearer off, rather than
     to the literal text.
 
-    Only the bundled server gets it (:func:`launches_bundled_cao_server`, the
+    Only CAO's own servers get it (:func:`launches_bundled_cao_server`, the
     rule Codex uses too): the token is this node's credential and a third-party
     server has no use for it. Only when this process has a non-blank token, so a
     CAO with auth off writes the same config as before. A value the profile
