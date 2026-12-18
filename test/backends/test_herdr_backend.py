@@ -352,7 +352,7 @@ class TestHerdrBackendCommands:
     @patch("subprocess.run")
     def test_create_session_calls_workspace_create(self, mock_run, backend):
         """create_session should call herdr workspace create with --label and native --env."""
-        # Include root_pane.pane_id so _parse_new_pane_id succeeds and the pane
+        # Include root_pane.pane_id so _parse_root_pane succeeds and the pane
         # cache is seeded directly from the create response (no list scan needed).
         ws_create_resp = _completed(
             json.dumps(
@@ -1376,6 +1376,25 @@ class TestCreateWindowWindowShell:
         )
 
         assert result == "restored-win"
+
+
+# --- root_pane response parsing ---
+
+
+class TestParseRootPane:
+    """_parse_root_pane reads pane_id and herdr's terminal_id, tolerating bad output."""
+
+    def test_reads_pane_id_and_herdr_terminal_id(self, backend):
+        stdout = json.dumps({"result": {"root_pane": {"pane_id": "w1-1", "terminal_id": "term_1"}}})
+        assert backend._parse_root_pane(stdout) == ("w1-1", "term_1")
+
+    def test_non_object_root_pane_returns_no_ids(self, backend):
+        stdout = json.dumps({"result": {"root_pane": "not-an-object"}})
+        assert backend._parse_root_pane(stdout) == (None, None)
+
+    @pytest.mark.parametrize("stdout", ["not json", "[]"])
+    def test_malformed_response_returns_no_ids(self, backend, stdout):
+        assert backend._parse_root_pane(stdout) == (None, None)
 
 
 # --- get_native_status() mapping ---
