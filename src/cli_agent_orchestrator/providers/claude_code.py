@@ -1111,6 +1111,9 @@ class ClaudeCodeProvider(BaseProvider):
           tell what it would be discarding. Only a missing file counts as empty.
         * A read-only file is left alone too: one with no write bit in its mode (root
           included), or one the user running CAO cannot write.
+        * A file holding a number that cannot be written back as JSON, such as ``1e400``
+          (Python reads it as infinity), is left alone too. Claude Code reads that
+          number fine, so it shows no error (``claude_code_complains=False``).
         * A symlink (a dotfiles manager's) is followed: the target is replaced
           and the link stays.
         * The file is read and written as UTF-8 whatever the locale says, and
@@ -1119,8 +1122,10 @@ class ClaudeCodeProvider(BaseProvider):
         Whatever goes wrong here costs one warning, never the file's content, and
         the launch goes on. For a file CAO leaves alone because it is unusable, Claude
         Code reports the same fault itself (a "Settings Error" dialog that CAO does
-        not answer, so the terminal waits for a person); for a failed write the
-        bypass dialog is the only consequence, and the startup handler answers it.
+        not answer, so the terminal waits for a person), except the overflow case
+        above, where it shows no error and the startup handler answers the bypass
+        dialog; for a failed write the bypass dialog is the only consequence, and
+        the startup handler answers it.
         """
         try:
             ClaudeCodeProvider._add_skip_bypass_prompt_key()
