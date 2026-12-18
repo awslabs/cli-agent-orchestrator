@@ -112,6 +112,16 @@ override, with a 180-second floor for both the startup-dialog phase and the
 readiness phase. The `startup_prompt_handler_timeout` idle gap starts only after
 the first dialog is answered and resets after each subsequent dialog.
 
+## Recovering an unsubmitted inbox message
+
+On tmux, CAO can recover a swallowed Enter when the matching text is still in
+Qwen's visible, ready input box. The reader checks the current box at the foot of
+the pane, not earlier echoed prompts. It supports the captured bordered layout,
+including multiline drafts. On an empty box, a picker or an unfamiliar layout,
+nothing is submitted again. Inbox recovery does not re-paste the message into Qwen.
+See [inbox delivery](inbox-delivery.md#submit-confirmation) for the
+confirmation policy and backend limits.
+
 ## Tool restrictions and limits
 
 The CLI is launched with `--approval-mode yolo`. CAO `allowedTools` restrictions

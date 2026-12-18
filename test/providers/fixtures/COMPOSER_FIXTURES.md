@@ -47,6 +47,30 @@ padding were omitted. Drafts were inserted with `tmux paste-buffer -p`.
 When text is in the composer, the shortcuts hint disappears. The footer can
 then be empty or show only the right-aligned model name.
 
+## Qwen Code composer (issue #1494)
+
+The six Qwen captures are from the real Qwen Code 0.28.0 npm binary on Linux
+x86-64, Node.js 24.24.0, and a 115×35 Linux PTY rendered by pyte 0.8.2 on
+2026-12-18. This is a real CLI viewport, not a hand-written terminal frame.
+This executor disallows the Unix socket that tmux needs, so these captures
+are not tmux captures. Each fixture is a contiguous tail excerpt, dropping
+only earlier banner rows and blank viewport padding.
+
+The CLI ran in safe mode with a throwaway home and working directory, a
+dummy credential and an unreachable loopback endpoint. IPv4/IPv6 socket
+creation was denied. The previous prompt in the transcript fixtures follows
+a deliberate offline connection error, not a model response. The new draft
+was sent with bracketed paste without Enter.
+
+- empty / draft: the same bordered prompt before and after the offline paste.
+- transcript_only / transcript_and_draft: the same synthetic text in history,
+  then both in history and in the current composer.
+- multiline: two literal lines with an empty visual row between them.
+- slash_picker: Qwen's actual command suggestions replace the ready footer.
+
+Older empty-prompt variants are additionally covered by the existing
+Qwen 0.19.8 and 0.28.0 status fixtures.
+
 ## Status-area fixtures (PR #975, P2-1)
 
 Real `tmux capture-pane -p` snapshots (80x45) of Claude Code 2.1.308 (Bedrock)

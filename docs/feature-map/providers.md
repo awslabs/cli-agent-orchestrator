@@ -167,6 +167,14 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   `provider_init_timeout` (60 s). A supervisor already working when the wait ends can
   still count as started ([claude-code.md](../claude-code.md#how-cao-knows-claude-code-has-started)).
 
+## qwen_cli
+
+- **Inbox submit recovery reads the live composer, not conversation history.**
+  In a supported ready pane, matching draft text can be submitted by another
+  Enter without repeating the paste. An empty box, a picker or an unfamiliar
+  layout leaves Qwen untouched. See
+  [Qwen inbox recovery](../qwen-cli.md#recovering-an-unsubmitted-inbox-message).
+
 ## codex
 
 - **Codex 0.174.0 can appear stuck after finishing a task.** This release draws
