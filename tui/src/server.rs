@@ -663,6 +663,12 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::WorkerSend => None,
         CommandId::WorkerSessions => None,
         CommandId::WorkerStatus => None,
+        CommandId::TaskAccept => None,
+        CommandId::TaskApprove => None,
+        CommandId::TaskCancel => None,
+        CommandId::TaskHold => None,
+        CommandId::TaskList => None,
+        CommandId::TaskShow => None,
 
         // ── `cao workflow *` ─────────────────────────────────────────────────────────────
         //

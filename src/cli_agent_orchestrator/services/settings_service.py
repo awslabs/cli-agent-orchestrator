@@ -3,6 +3,8 @@
 import json
 import logging
 import os
+import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
@@ -13,6 +15,30 @@ from cli_agent_orchestrator.utils.paths import normalized_path
 logger = logging.getLogger(__name__)
 
 SETTINGS_FILE = CAO_HOME_DIR / "settings.json"
+TASKS_SETTING = "tasks.enabled"
+TASKS_ENABLED_DEFAULT = False
+
+
+def is_tasks_enabled() -> bool:
+    """Only the exact boolean true enables tasks; failures are off."""
+    try:
+        stat = SETTINGS_FILE.stat()
+        signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    except FileNotFoundError:
+        signature = None
+    except OSError:
+        return False
+    if signature is not None and abs(time.time_ns() - stat.st_mtime_ns) <= 2_000_000_000:
+        return _tasks_enabled_at.__wrapped__(SETTINGS_FILE, signature, _load)
+    return _tasks_enabled_at(SETTINGS_FILE, signature, _load)
+
+
+@lru_cache(maxsize=16)
+def _tasks_enabled_at(path: Path, signature: Optional[Tuple[int, ...]], loader: Callable) -> bool:
+    section, key = TASKS_SETTING.split(".", 1)
+    block = loader().get(section, {})
+    return isinstance(block, dict) and block.get(key, TASKS_ENABLED_DEFAULT) is True
+
 
 # Default agent directories per provider
 _DEFAULTS = {

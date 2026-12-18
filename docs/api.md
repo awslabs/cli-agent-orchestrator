@@ -126,6 +126,34 @@ unaffected.
 
 See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
 
+### Task records (opt-in)
+
+With `tasks.enabled: true`, task routes include:
+
+- `GET /tasks` lists tasks; `POST /tasks?caller_id=ID` creates a draft with
+  `title`, `expected_output`, `working_directory`, optional `depends_on` and
+  optional `correlation` (short workflow/session identifiers).
+- `GET /tasks/{task_id}` reads one task.
+- `POST /tasks/{task_id}/approve` (`check`, optional `version`),
+  `/dependencies` (`depends_on`, optional `version`), `/check-change` (`check`),
+  `/hold` and `/cancel` require the owner.
+- `POST /tasks/{task_id}/evaluate` allows the owner or assignee.
+- `POST /tasks/{task_id}/status` allows the assignee and takes `worker_status`,
+  optional `evidence` and `version`.
+
+The `/hold`, `/cancel` and `/evaluate` routes take no state override; requests
+carrying `state` (including `done`) are rejected with 422.
+`POST /sessions/{name}/terminals` takes an optional `task_id` in the JSON body;
+linking requires a ready task owned by its `caller_id`. Tools `task_create`,
+`task_get`, `task_report_status`, and optional `task_id` on `assign` appear only
+when enabled at MCP startup. There is intentionally no route or tool for
+acceptance or directly setting `done`; use `cao task accept` from a local CLI.
+Task actors are taken from the HTTP `caller_id` query parameter and checked
+only for a live terminal, as with existing delegation. Until #774 binds the
+caller, an adversarial local caller may act as any live terminal. Task creation
+requires a workdir inside the creating terminal's workdir; `/` and the OS home
+directory are refused. A keyed assign retry returns the existing linked worker.
+
 ### Profiles, providers, and settings
 
 - `POST /ephemeral-agents` creates and stores an opt-in, [ephemeral agent](ephemeral-agents.md).
