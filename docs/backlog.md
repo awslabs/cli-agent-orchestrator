@@ -258,10 +258,94 @@ Attempt events (`backlog.attempt_observed`, `backlog.attempt_stale` and
 generation, the expiry and the close reason. They never carry the reference
 itself, the source key, terminal IDs or item keys.
 
+## Conductor
+
+Task-linked attempts are started by the workplace's conductor, the terminal you
+run the backlog from. CAO doesn't guess which terminal that is. You bind it,
+from your own shell (inside a CAO terminal, `set` and `clear` are refused):
+
+```sh
+cao conductor backlog set cao-conductor --workplace SLUG   # by session name
+cao conductor backlog set 1a2b3c4d --workplace SLUG        # by terminal id
+cao conductor backlog set --workplace SLUG                 # pick from a list
+cao conductor backlog --workplace SLUG                     # show the binding
+cao conductor backlog clear --workplace SLUG
+```
+
+A session name resolves to that session's root terminal: the newest open launch
+of a terminal that you started yourself (`cao launch` or `cao session add`), not
+one that an agent created. The `cao-` prefix is optional. If the session has no
+such terminal, `set` exits 3 and lists the session's terminals with the reason
+each one is not a root. If it has more than one, `set` exits 4 and lists them;
+pass a terminal id instead. A terminal id with no live launch exits 5. Any
+other failure exits 1. With no target in an interactive terminal, `set` lists up
+to 50 live root terminals, marks the ones under the workplace root with `*`,
+and sends only the terminal id you pick.
+
+`set` records the exact launch. The binding applies at the next refresh, and
+`cao backlog refresh --workplace SLUG` applies it at once. Binding the same
+launch again is applied with `unchanged: true` and changes nothing. If the
+launch has ended by then, the request is rejected as `launch_not_live`.
+Changing the conductor closes the old conductor's reserved attempts as
+`conductor_changed`. The show form reads `conductor` as `unbound`, `live`,
+`ended` or `missing`. A binding whose conductor has ended or gone is never
+rebound automatically: run `set` again after you relaunch it. The show form
+also lists `untagged_workers` (live terminals the conductor started that no
+attempt names, up to 50) and `orphan_tasks` (open tasks the conductor created
+with no live attempt).
+
+The binding is advisory. CAO identifies the conductor from the `caller_id` its
+terminal sends, which prevents an honest agent from acting for the wrong
+workplace but does not stop a local process from claiming to be the
+conductor. It is not a security boundary. In an IdP installation `start`
+returns 403, because CAO cannot attribute agents there.
+
+## Starting work
+
+The bound conductor starts work on a `ready` item with
+`POST WPATH/items/{item_id}/start?caller_id=TERMINAL_ID` and a body of
+`{"expected_output": "..."}` (1 to 2000 characters) plus an `Idempotency-Key`.
+CAO then:
+
+1. reserves an attempt for the item, which reads `working / attempt_reserved`;
+2. creates and approves a task whose check is the item's check with its
+   person-only parts removed (an item with no worker-checkable part is refused
+   as `no_worker_check`);
+3. links the task to the attempt and returns 201 with the attempt, the
+   `task_id`, `reserved_until` and `next`, the `assign(task_id=...)` call to
+   make.
+
+The reservation lasts `backlog.attempts.reservation_seconds` (default 900).
+Assigning the task to a worker before it ends makes the attempt `active`;
+otherwise it closes as `reservation_expired` and the item is ready again. A
+retry with the same key returns 200 with the same attempt. `start` refuses an
+item with a live attempt (`attempt_live`, with that attempt in the body), an
+item that isn't ready (`item_not_ready`), a full heavy cap (`heavy_capacity`;
+`backlog.max_heavy` live heavy attempts per workplace, default 2), and a
+caller that isn't the bound conductor (403). A task the task service refuses
+closes the attempt as `task_refused`.
+
+While the attempt is open, each refresh follows the task and its worker:
+
+- the worker's launch ending, or its terminal going, closes the attempt as
+  `launch_ended`; a launch CAO can't verify reads `unverified` with a
+  `launch_*` status reason until the worker is gone;
+- a task that is held or cancelled reads `unverified` until the worker is
+  gone, then closes as `task_held` or `task_cancelled`;
+- a task released back to the queue closes as `task_released`;
+- a done task makes the attempt `delivered` (`task_done`). The item stays
+  `working` until you accept it with `cao backlog accept KEY`, or close the
+  attempt and recheck;
+- a final item closes the attempt as `item_final`.
+
+A second live attempt on the same item, for example from a late assignment,
+reads `attempt_conflict` until one of them is closed.
+
 ### Turning attempts off, and rolling back
 
 With attempts off, the server creates no attempt tables or routes, and the CLI
-shows neither `attempts` nor `close-attempt`. At startup, the server
+shows neither `attempts`, `close-attempt` nor the `cao conductor` group.
+Pending binding requests stay pending until attempts are on again. At startup, the server
 re-projects any `working` or `attempt_*` item with slice 1 rules before it
 serves anything. If that pass fails, startup fails with `backlog attempts
 re-projection failed`. Fix the cause, or turn attempts back on. Live attempt

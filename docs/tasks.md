@@ -97,3 +97,5 @@ task store directly and validates ids before looking them up.
 
 For longer-lived workplace items that reuse these check kinds, see the
 [manual backlog](backlog.md).
+With backlog attempts on, the bound conductor's `start` call creates and
+approves a task for a backlog item; see [starting work](backlog.md#starting-work).

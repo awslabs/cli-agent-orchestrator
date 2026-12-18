@@ -604,7 +604,11 @@ turns it on, and it takes effect only when the backlog is effective.
 `backlog.attempts.external_ttl_seconds` (default 900, an integer from 60 to
 86400) sets how long an observation keeps an attempt active. An out-of-range
 or non-integer value turns attempts off, and status reports
-`invalid_settings`. Neither setting appears in the config output. Restart the
+`invalid_settings`. `backlog.attempts.reservation_seconds` (default 900, an
+integer from 60 to 3600) is how long a started attempt waits for its task to be
+assigned. `backlog.max_heavy` (default 2, an integer from 0 to 16) caps live
+heavy attempts per workplace. Out-of-range values for either behave the same
+way. None of these settings appears in the config output. Restart the
 server after a change.
 
 ## Environment variable reference

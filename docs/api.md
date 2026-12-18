@@ -185,6 +185,16 @@ two read routes are added, and `POST WPATH/requests` also takes the operator-onl
 | GET | `WPATH/items/{item_id}/attempts` | The item's attempts, newest first, with an `after` attempt ID cursor and `limit` |
 | GET | `WPATH/attempts/{attempt_id}` | One attempt: kind, status, reasons, times, reference and generation |
 
+Attempts also add the [conductor and start](backlog.md#conductor) routes:
+
+| Method | Path | Result |
+|---|---|---|
+| POST | `WPATH/items/{item_id}/start?caller_id=` | The bound conductor starts a task-linked attempt: 201, 200 on replay, 409 refusal, 403 |
+| GET | `WPATH/conductor` | The binding, its `conductor` state, `untagged_workers` and `orphan_tasks` |
+| GET | `WPATH/conductor/candidates` | Up to 50 live root terminals with `total`, for the local operator only |
+| PUT | `WPATH/conductor` | Bind by `session` or `terminal_id`: 202 pending, 409 with the terminal list |
+| DELETE | `WPATH/conductor` | Clear the binding: 202 pending |
+
 With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
 `read_only`), and workplace status adds `live_attempts` and `heavy_live`. An
 out-of-range setting reports `"attempts": "invalid_settings"` and otherwise
