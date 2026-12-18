@@ -1700,6 +1700,37 @@ class TestPipeLivenessWatchdog:
         manager._check_pipe_liveness("term")
         assert rearm_calls == [True], "the genuine post-clear stall is still caught"
 
+    def test_pane_that_stays_blank_never_rearms(self, tmp_path, monkeypatch):
+        """A pane that goes blank and stays blank on a silent FIFO has
+        nothing undelivered on it, so it must not strike into a re-arm
+        every few checks; a stall behind the blank frame is still caught
+        once the pane draws."""
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 2)
+        manager = self._manager(tmp_path, monkeypatch)
+        pane = {"content": "prompt\nreal output"}
+        fifo_buffer = {"content": "prompt\r\nreal output\r\n"}
+        rearm_calls: list = []
+        self._enroll(
+            manager,
+            "term",
+            pane,
+            rearm_calls,
+            last_data_at=time.monotonic(),
+            fifo_buffer=fifo_buffer,
+        )
+
+        manager._check_pipe_liveness("term")  # baseline
+        pane["content"] = "  \n"
+        for _ in range(8):
+            manager._check_pipe_liveness("term")
+        assert rearm_calls == [], "a blank pane must not loop re-arms"
+        assert manager._liveness["term"][2] == 0
+
+        pane["content"] = "output the stalled pipe never delivered"
+        manager._check_pipe_liveness("term")
+        manager._check_pipe_liveness("term")
+        assert rearm_calls == [True], "the stall behind the blank frame is still caught"
+
     def test_screen_probe_short_pane_tail_cannot_match_stale_screen(self, tmp_path, monkeypatch):
         """A bare prompt tail whose folded form is a suffix
         of stale screen content must NOT count as frame reached — the #711

@@ -952,7 +952,7 @@ class FifoManager:
                         # baseline stays; a stall that follows is caught once
                         # the FIFO goes silent.
                         self._liveness[terminal_id] = (baseline_content, now, 0)
-                    elif diverged and frame_reached and content.strip():
+                    elif diverged and frame_reached:
                         # frame_reached is True only from real probe evidence
                         # here: None (no evidence) took the healthy branch
                         # above via the #388 bytes-arrived heuristic.
@@ -962,7 +962,11 @@ class FifoManager:
                         # last_data_at): the frame WAS delivered, so this is
                         # a reconcile, not a stall — advance the baseline and
                         # leave strikes alone rather than striking a pipe
-                        # that just delivered (#717 panel F1).
+                        # that just delivered (#717 panel F1). A blank pane
+                        # lands here too (nothing on it is undelivered):
+                        # striking it would re-arm a terminal that stays
+                        # blank every few checks, forever. A stall behind the
+                        # blank frame still diverges once the pane draws.
                         self._liveness[terminal_id] = (content, now, 0)
                     elif diverged:
                         # FIFO silent since the last check. Compare against the
@@ -1056,7 +1060,7 @@ class FifoManager:
             (
                 "never started forwarding (cold-start, harness-control#93)"
                 if cold_start
-                else "stalled (pane advanced, no FIFO data)"
+                else "stalled (the FIFO side never reached the live pane frame)"
             ),
         )
         try:
