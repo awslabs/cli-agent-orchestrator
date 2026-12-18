@@ -38,8 +38,8 @@ plain enough for you to read along.
   exist there. The coordinator also works out the tool policy from its own copy of the
   profile, and falls back to developer defaults when it has none.
 - **The panel shows `500` for the whole fleet if one node has no `label`.** The docs call
-  `label` optional, but the panel reads it on every node. Only someone holding the panel
-  token sees the `500`; without it the panel answers `401` first.
+  `label` optional, but the panel reads it on every node. When the panel token is set,
+  only someone holding it sees the `500`, because the panel answers `401` first.
 - **`cao fleet` is something else.** It inspects Kubernetes workers. The helper on this page
   is `bin/fleet` in the example folder.
 
@@ -179,13 +179,18 @@ planned.
 
 > **User step.** On **each** node, in their own terminal, from a checkout of this
 > repository. First record the state the undo needs (the CAO install, and a backup of any
-> of the three profiles the node already has), then run bootstrap with the planned address:
+> of the three profiles the node already has) and report the output:
 >
 > ```bash
 > uv tool list --show-version-specifiers --show-with --show-extras | grep '^cli-agent-orchestrator ' || echo 'CAO not installed before'
 > C=~/.aws/cli-agent-orchestrator; B=~/cao-fleet-undo; mkdir "$B" && for p in code_supervisor developer reviewer; do for d in agent-store agent-context; do test ! -e "$C/$d/$p.md" || { mkdir -p "$B/$d" && cp -p "$C/$d/$p.md" "$B/$d/" && echo "backed up $d/$p.md"; }; done; done
 > loginctl show-user "$(id -un)" -p Linger                  # Linux only; note yes or no
 > command -v tmux && tmux -V                                # must be tmux 3.3 or later
+> ```
+>
+> Only if those passed, run bootstrap with the planned address:
+>
+> ```bash
 > CAO_BIND_HOST=<private-address> CAO_PORT=<port> bash examples/deploy/fleet/deploy/bootstrap.sh
 > ```
 >
@@ -195,10 +200,10 @@ planned.
 
 **What you should see** from the record lines: the install, such as
 `cli-agent-orchestrator v2.6.0 [required: <source>] [with: <add-on>]`, or
-`CAO not installed before`; then one `backed up agent-store/<name>.md` (and
-`agent-context/<name>.md`) line per profile the node already had, or nothing. The user
-tells you the first line for Undo. A `mkdir` error ending `File exists` means an earlier
-backup is there: stop and ask. If the node's CAO uses `CAO_HOME_DIR`, set `C` to that
+`CAO not installed before` (possibly after uv's `No tools installed`); then one
+`backed up agent-store/<name>.md` (and `agent-context/<name>.md`) line per profile the node
+already had, or nothing. The user tells you the first line for Undo. A `mkdir` error
+ending `File exists` means an earlier backup is there: stop and ask, before bootstrap. If the node's CAO uses `CAO_HOME_DIR`, set `C` to that
 folder.
 
 **What you should see** at the end of bootstrap (the script's own lines, without their
@@ -526,16 +531,21 @@ partial: see "What Undo leaves" below.
 >
 > - Profiles: restore each one step 3 backed up, and remove only the ones bootstrap added
 >   (`cao profile remove` deletes from `agent-store` only, so the loop also handles
->   `agent-context`). Then delete the backup:
+>   `agent-context`). The loop runs only if step 3's backup folder exists:
 >
 >   ```bash
->   C=~/.aws/cli-agent-orchestrator; B=~/cao-fleet-undo; for p in code_supervisor developer reviewer; do if test -e "$B/agent-store/$p.md"; then cp -p "$B/agent-store/$p.md" "$C/agent-store/"; else cao profile remove "$p" --yes; fi; if test -e "$B/agent-context/$p.md"; then cp -p "$B/agent-context/$p.md" "$C/agent-context/"; else rm -f "$C/agent-context/$p.md"; fi; done
->   ls "$C/agent-store" "$C/agent-context"
->   rm -r "$B"
+>   C=~/.aws/cli-agent-orchestrator; B=~/cao-fleet-undo; if ! test -d "$B"; then echo "no backup at $B: stop and ask"; else for p in code_supervisor developer reviewer; do if test -e "$B/agent-store/$p.md"; then cp -p "$B/agent-store/$p.md" "$C/agent-store/"; else cao profile remove "$p" --yes; fi; if test -e "$B/agent-context/$p.md"; then cp -p "$B/agent-context/$p.md" "$C/agent-context/"; else rm -f "$C/agent-context/$p.md"; fi; done; ls "$C/agent-store" "$C/agent-context"; fi
 >   ```
 >
 >   `✓ Removed '<name>' from <path>/agent-store` for each profile bootstrap added; `ls`
->   lists only the profiles the node had before.
+>   lists only the profiles the node had before. For a profile bootstrap skipped,
+>   `Error: Profile '<name>' not found in local store.` is expected. `no backup at <path>`
+>   means step 3's backup is missing or Undo already ran: stop and ask. Only once `ls`
+>   looks right, delete the backup:
+>
+>   ```bash
+>   rm -r ~/cao-fleet-undo
+>   ```
 > - CAO itself. If step 3 recorded `CAO not installed before`:
 >   `uv tool uninstall cli-agent-orchestrator`. Otherwise reinstall what it recorded, then
 >   check `cao --version` prints the recorded version:
@@ -548,7 +558,8 @@ partial: see "What Undo leaves" below.
 >   `<spec>` is the `required:` source when it is a URL or path, else
 >   `cli-agent-orchestrator==<recorded version>`. With `[extras: <x>]`, write
 >   `cli-agent-orchestrator[<x>] @ <source>` (or `cli-agent-orchestrator[<x>]==<version>`).
->   Give one `--with` per recorded add-on, or none.
+>   Give one `--with` per recorded add-on, or none. A branch ref such as `@main` is not
+>   pinned: the reinstall gets that branch's commit today, not the one the node had.
 > - **Delete any host you created for this**, with its disks, in the provider's console.
 
 **What Undo leaves:** `cao init`'s database and the skills it seeded, under
