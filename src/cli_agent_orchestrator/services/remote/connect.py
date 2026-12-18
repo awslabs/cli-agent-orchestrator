@@ -419,11 +419,12 @@ def ensure_host_key(
             "rerun with --rekey or delete the extra lines"
         )
     pinned = None
+    readable = None
     if matching and not duplicate:
         try:
-            parsed = parse_host_key(matching[0][len(host) + 1 :])
-            if matching[0].rstrip("\r\n") == f"{host} {parsed}":
-                pinned = parsed
+            readable = parse_host_key(matching[0][len(host) + 1 :])
+            if matching[0].rstrip("\r\n") == f"{host} {readable}":
+                pinned = readable
         except ConnectError:
             pass
         if pinned is None and not rekey:
@@ -448,7 +449,10 @@ def ensure_host_key(
                 tell(f"Old host key fingerprint for {host}: {_fingerprint(old_key)}")
             action = f"Replace multiple pinned host keys in {path} for {host}"
         elif pinned is None:
-            tell(f"The pinned host key for {host} can't be read, so it has no old fingerprint")
+            if readable is None:
+                tell(f"The pinned host key for {host} can't be read, so it has no old fingerprint")
+            else:
+                tell(f"Old host key fingerprint for {host}: {_fingerprint(readable)}")
             action = f"Replace invalid pinned host key in {path} for {host}"
         else:
             tell(f"Old host key fingerprint for {host}: {_fingerprint(matching[0])}")
@@ -513,11 +517,12 @@ def has_ssh_artifacts(box: RemoteBox, home: Path) -> bool:
     host = f"cao-{box.name}"
     config = home / ".ssh" / "config"
     if config.exists():
-        config_text = config.read_bytes().decode("latin-1")
-        if any(
-            MARKER.format(host=managed_host) in config_text
-            for managed_host in (host, f"{host}-dash")
-        ):
+        config_text = config.read_bytes().decode("utf-8", errors="surrogateescape")
+        try:
+            if _managed_spans(config_text, (host, f"{host}-dash")):
+                return True
+        except ConnectError:
+            # Broken markers are still CAO entries; removal reports why it can't clean them.
             return True
     known_hosts = home / ".ssh" / "cao_known_hosts"
     if not known_hosts.exists():

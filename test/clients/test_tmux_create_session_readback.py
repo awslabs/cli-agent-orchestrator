@@ -153,3 +153,63 @@ def test_tmux_refusing_a_duplicate_leaves_the_existing_session_alone(
 
     assert _tmux_has_session(session_name)
     assert _session_id(session_name) == owner
+
+
+def test_read_back_error_does_not_blame_a_listing(
+    client, session_name, monkeypatch, tmp_path, caplog
+):
+    """An empty ``new-session`` output is a read-back failure, not a listing one.
+
+    The log line and the error both have to say so, or an operator goes looking
+    at ``list-sessions`` parsing.
+    """
+    _fail_read_back_once(client, monkeypatch, IndexError("list index out of range"))
+
+    with caplog.at_level("ERROR", logger="cli_agent_orchestrator.clients.tmux"):
+        with pytest.raises(TmuxLookupError) as raised:
+            client.create_session(session_name, "win", "tid-first", str(tmp_path))
+
+    message = str(raised.value)
+    assert "read back new tmux session" in message
+    assert "listing" not in message
+    assert "has been removed" in message
+    logged = [r.getMessage() for r in caplog.records if session_name in r.getMessage()]
+    assert logged and all("listing" not in line for line in logged)
+
+
+def test_failed_cleanup_is_not_reported_as_removed(client, session_name, monkeypatch, tmp_path):
+    """If the CLI kill fails and tmux still has the session, the error says so."""
+    _fail_read_back_once(client, monkeypatch, IndexError("list index out of range"))
+    monkeypatch.setattr(client, "_kill_via_cli", lambda *args, **kwargs: False)
+
+    with pytest.raises(TmuxLookupError) as raised:
+        client.create_session(session_name, "win", "tid-first", str(tmp_path))
+
+    assert _tmux_has_session(session_name)
+    message = str(raised.value)
+    assert "has been removed" not in message
+    assert f"tmux kill-session -t '={session_name}'" in message
+
+
+def test_session_already_gone_still_reports_a_retry_can_work(
+    client, session_name, monkeypatch, tmp_path
+):
+    """The CLI kill also fails when there is no session left to kill.
+
+    That leaves nothing to block a retry, so the error must not claim one.
+    """
+    real_new_session = client.server.new_session
+
+    def new_session(*args, **kwargs):
+        real_new_session(*args, **kwargs)
+        subprocess.run(["tmux", "kill-session", "-t", f"={session_name}"], check=True)
+        raise IndexError("list index out of range")
+
+    monkeypatch.setattr(client.server, "new_session", new_session)
+
+    with pytest.raises(TmuxLookupError) as raised:
+        client.create_session(session_name, "win", "tid-first", str(tmp_path))
+    assert "has been removed" in str(raised.value)
+
+    monkeypatch.undo()
+    assert client.create_session(session_name, "win", "tid-retry", str(tmp_path)) == "win"

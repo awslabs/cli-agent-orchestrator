@@ -16,6 +16,15 @@ Two independent assertions, because each catches something the other does not:
 
 Both are mutation-verified: reverting the ``asyncio.to_thread`` offload fails
 them.
+
+The thread-identity tests sample both threads in the **same request** and compare
+the ``threading.Thread`` objects, which the test keeps alive, never
+``threading.get_ident()`` values (#1735). A ``TestClient`` used without ``with`` starts
+a fresh event-loop thread for every request and stops it when the request ends, and
+the OS may hand a finished thread's identifier to a thread started later. An ident
+taken from one request can therefore equal the ident of the worker of the next, and
+the old "worker != loop" assertion failed at random in CI. The fix is discussed in
+#1795. Two live threads are always two objects.
 """
 
 from __future__ import annotations
@@ -23,12 +32,49 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from dataclasses import dataclass
+from typing import Optional
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from .conftest import build_plugin
+
+
+@dataclass
+class Sampled:
+    """The two threads of one request: the event loop's, and the one that ran the work.
+
+    Holds ``Thread`` objects, not idents. An object that is referenced here stays
+    alive and distinct, and ``is`` cannot be fooled by a recycled identifier.
+    """
+
+    loop: Optional[threading.Thread] = None
+    worker: Optional[threading.Thread] = None
+
+
+class _SamplesTheLoopThread:
+    """An ASGI wrapper that records the loop thread of each HTTP request, in the request.
+
+    An ASGI application is awaited on the event loop, so the thread it runs on IS the
+    loop thread of this very request. It adds nothing to the app under test.
+    """
+
+    def __init__(self, app, sampled: Sampled) -> None:
+        self._app = app
+        self._sampled = sampled
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            self._sampled.loop = threading.current_thread()
+        await self._app(scope, receive, send)
+
+
+@dataclass
+class Offload:
+    client: TestClient
+    sampled: Sampled
 
 
 @pytest.fixture
@@ -50,84 +96,68 @@ def offload_client(tmp_path, monkeypatch):
 
     from cli_agent_orchestrator.api.main import app
 
-    return TestClient(app, base_url="http://localhost")
+    sampled = Sampled()
+    client = TestClient(_SamplesTheLoopThread(app, sampled), base_url="http://localhost")
+    return Offload(client=client, sampled=sampled)
 
 
 class TestBlockingWorkLeavesTheEventLoopThread:
     """The pipeline must run on a worker thread, not the loop's own thread."""
 
-    def _thread_probe(self, monkeypatch, target: str):
-        """Record the thread of the coroutine vs. the thread of the blocking call.
+    def _probe_the_worker(self, monkeypatch, target: str, sampled: Sampled) -> None:
+        """Replace ``target`` with a function that records the thread it runs on.
 
-        ``_plugin_source(body)`` is evaluated in the handler coroutine itself, so
-        it samples the *event loop* thread; the patched pipeline function samples
-        wherever the blocking work actually ran. Comparing the two needs no
-        sleeps and cannot flake.
+        The loop thread is recorded by the ASGI wrapper in the same request, so the two
+        samples come from one request, one event loop and two threads that are alive
+        together. Comparing them needs no sleeps and cannot flake.
         """
-        seen: dict[str, int] = {}
-        real_source = getattr(
-            __import__("cli_agent_orchestrator.api.main", fromlist=["_plugin_source"]),
-            "_plugin_source",
-        )
-
-        def probe_source(body):
-            seen["loop"] = threading.get_ident()
-            return real_source(body)
 
         def probe_target(*args, **kwargs):
-            seen["work"] = threading.get_ident()
+            sampled.worker = threading.current_thread()
             raise RuntimeError("stop here — thread identity is all this test needs")
 
-        monkeypatch.setattr("cli_agent_orchestrator.api.main._plugin_source", probe_source)
         monkeypatch.setattr(target, probe_target)
-        return seen
+
+    @staticmethod
+    def _assert_offloaded(sampled: Sampled, what: str) -> None:
+        assert sampled.loop is not None, "the request never reached the app, so nothing was proven"
+        assert sampled.worker is not None, f"{what} never reached the blocking call"
+        assert sampled.worker is not sampled.loop, f"{what} ran on the event loop thread"
 
     def test_install_runs_off_the_loop_thread(self, offload_client, monkeypatch, tmp_path):
-        seen = self._thread_probe(
-            monkeypatch, "cli_agent_orchestrator.agent_plugins.installer.install"
+        self._probe_the_worker(
+            monkeypatch,
+            "cli_agent_orchestrator.agent_plugins.installer.install",
+            offload_client.sampled,
         )
         pkg = build_plugin(tmp_path / "pkg", name="demo", skills=("alpha",))
 
-        offload_client.post("/plugins", json={"source": str(pkg)})
+        offload_client.client.post("/plugins", json={"source": str(pkg)})
 
-        assert "loop" in seen and "work" in seen
-        assert seen["work"] != seen["loop"], "install ran on the event loop thread"
+        self._assert_offloaded(offload_client.sampled, "install")
 
     def test_validate_runs_off_the_loop_thread(self, offload_client, monkeypatch, tmp_path):
-        seen = self._thread_probe(
-            monkeypatch, "cli_agent_orchestrator.agent_plugins.installer.validate_source"
+        self._probe_the_worker(
+            monkeypatch,
+            "cli_agent_orchestrator.agent_plugins.installer.validate_source",
+            offload_client.sampled,
         )
         pkg = build_plugin(tmp_path / "pkg2", name="demo", skills=("alpha",))
 
-        offload_client.post("/plugins/validate", json={"source": str(pkg)})
+        offload_client.client.post("/plugins/validate", json={"source": str(pkg)})
 
-        assert seen["work"] != seen["loop"], "validate ran on the event loop thread"
+        self._assert_offloaded(offload_client.sampled, "validate")
 
     def test_uninstall_runs_off_the_loop_thread(self, offload_client, monkeypatch):
-        seen: dict[str, int] = {}
-
-        def probe(*args, **kwargs):
-            seen["work"] = threading.get_ident()
-            raise RuntimeError("stop")
-
-        monkeypatch.setattr("cli_agent_orchestrator.agent_plugins.installer.uninstall", probe)
-
-        # The loop thread is sampled from a plain request that does no offloading.
-        loop_probe: dict[str, int] = {}
-        real_warn = getattr(
-            __import__("cli_agent_orchestrator.api.main", fromlist=["_with_untrusted_warning"]),
-            "_with_untrusted_warning",
+        self._probe_the_worker(
+            monkeypatch,
+            "cli_agent_orchestrator.agent_plugins.installer.uninstall",
+            offload_client.sampled,
         )
 
-        def probe_warn(payload):
-            loop_probe["loop"] = threading.get_ident()
-            return real_warn(payload)
+        offload_client.client.delete("/plugins/demo")
 
-        monkeypatch.setattr("cli_agent_orchestrator.api.main._with_untrusted_warning", probe_warn)
-        offload_client.get("/plugins")
-        offload_client.delete("/plugins/demo")
-
-        assert seen["work"] != loop_probe["loop"], "uninstall ran on the event loop thread"
+        self._assert_offloaded(offload_client.sampled, "uninstall")
 
 
 @pytest.mark.asyncio
