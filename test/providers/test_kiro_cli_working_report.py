@@ -201,6 +201,28 @@ class TestRealCapture:
                 wrong.append((cut, status.value, expected.value))
         assert wrong == []
 
+    def test_second_turn_working_report_turns_completed_into_processing(self, mock_backend):
+        """Two turns of the capture, joined, cut between the second turn's working report and its
+        "Thinking...".
+
+        The first turn's finished frame is still in the buffer, so without the second working
+        report this buffer is COMPLETED: the response box (two separators with content between
+        them) and the placeholder after it are there. The report turns that reading into
+        PROCESSING at every cut. A working rule moved after those checks would leave COMPLETED,
+        and a handoff to a reused seat would end in this gap.
+        """
+        p = provider(mock_backend, pane_command="kiro-cli")
+        second_turn_start = WHOLE_TURN + BEFORE_REPORT
+        assert p.get_status(second_turn_start + AFTER_REPORT) == TerminalStatus.COMPLETED
+        report_end = len(second_turn_start) + len(WORKING_REPORT)
+        second_turn = second_turn_start + WORKING_REPORT + AFTER_REPORT
+        wrong = []
+        for cut in range(report_end, len(second_turn) + 1):
+            status = p.get_status(second_turn[:cut])
+            if status != TerminalStatus.PROCESSING:
+                wrong.append((cut, status.value))
+        assert wrong == []
+
     def test_processing_to_the_end_of_the_turn_then_completed(self, mock_backend):
         """Pins: from "Thinking..." to the answer it is PROCESSING, and the finished turn is
         COMPLETED. Both hold on main."""

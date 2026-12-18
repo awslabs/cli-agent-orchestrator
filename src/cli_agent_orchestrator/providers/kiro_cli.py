@@ -1589,8 +1589,8 @@ class KiroCliProvider(BaseProvider):
         # report. Dialog text still in the buffer is then stale, so the
         # screen-text permission checks below are skipped.
         kiro_reports_unblocked = False
-        # Kiro's last report when it says kiro-cli is working (checked below, once the idle
-        # prompts are known).
+        # Kiro's last report when it says kiro-cli is working. Checked at Check 3a, after every
+        # check that can return WAITING_USER_ANSWER or ERROR.
         kiro_reports_working: Optional[re.Match[str]] = None
         if reports:
             last, fields = reports[-1]
