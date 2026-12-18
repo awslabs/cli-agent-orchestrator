@@ -258,12 +258,21 @@ def _cao_fetch_history_impl(limit: int = 500, kinds: Optional[List[str]] = None)
     401/403 on auth failure) and ``requests.RequestException`` propagate,
     mirroring ``_render_dashboard_impl``, ``_render_agent_view_impl`` and
     ``_render_graph_view_impl``.
+
+    When kinds is an empty list or contains only empty strings after filtering,
+    returns [] without calling the server (preserving the old EventLog.history([])
+    semantics where kinds=[] matched nothing).
     """
 
     clamped_limit = max(0, min(limit, _HISTORY_RING_CAPACITY))
     params: Dict[str, Any] = {"limit": clamped_limit}
-    if kinds:
-        params["kinds"] = ",".join(kinds)
+
+    if kinds is not None:
+        filtered_kinds = [k for k in kinds if k]
+        if not filtered_kinds:
+            return {"events": []}
+        params["kinds"] = ",".join(filtered_kinds)
+
     payload = _get_json("/events/history", **params)
     raw = (payload.get("events") or []) if isinstance(payload, dict) else []
     events: List[Dict[str, Any]] = []
