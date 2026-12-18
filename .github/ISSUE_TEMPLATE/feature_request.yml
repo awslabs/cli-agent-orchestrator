@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest an idea for this project.
+title: "[Feat]"
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: overview
+    attributes:
+      label: Overview
+      description: A short description of the feature.
+    validations:
+      required: true
+  - type: textarea
+    id: user-stories
+    attributes:
+      label: User stories
+      placeholder: As a [user type], I want to [action] so that [benefit].
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance criteria
+      description: How a reviewer can tell the feature is done.
+  - type: textarea
+    id: proposed-solution
+    attributes:
+      label: Proposed solution
+      description: How you would build it, if you have an idea.
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: |
+        The problem this solves, the alternatives you considered, and any other context or screenshots.

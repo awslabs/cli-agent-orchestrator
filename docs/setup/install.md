@@ -2,7 +2,7 @@
 feature: install
 title: Install CAO and launch a first supervisor
 applies_to: cao --version; cao install --provider; cao launch --provider --headless --auto-approve --session-name; cao session list --json; cao session send; cao shutdown --session; GET /health with "status" and "components"
-user_steps: [2, 5, 6, 10]
+user_steps: [2, 5, 6, 7, 10]
 consent_before: [2, 3, 4, 6, 7, 8, 9, 11, 12]
 touches: [system packages, uv tool environment, ~/.local/bin, shell rc files, CAO home, provider config, ~/.claude/settings.json, tmux]
 undo: true
@@ -52,6 +52,8 @@ one supervisor answering.
   which your provider account pays for.
 
 ### Rules for the agent
+
+The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
 
 1. **Stop at the first failed check** and report it. Don't guess past a refusal.
 2. **Ask for the user's explicit OK before** installing anything (steps 2 and 3),
@@ -209,17 +211,20 @@ executables, each under the folder `uv tool dir --bin` prints (`~/.local/bin` by
 ## 4. Check the `cao` on your `PATH` is the one you installed
 
 ```bash
-readlink -f "$(command -v cao)"
-readlink -f "$(uv tool dir --bin)/cao"
-cao --version
+# Run in Bash.
+hash -r && (
+[ "$(type -t -- cao)" = file ] && CLI="$(command -v cao)" && TOOL_BIN="$(uv tool dir --bin)" && [ -n "$TOOL_BIN" ] && [ -f "$TOOL_BIN/cao" ] || { echo "check the CLI and uv tool paths: stop and ask" >&2; exit 1; }
+python3 -c 'from pathlib import Path; import sys; print(*(Path(p).resolve(strict=True) for p in sys.argv[1:]), sep="\n")' "$CLI" "$TOOL_BIN/cao" && "$CLI" --version
+)
 ```
 
 **What you should see:** the same path twice, under `$(uv tool dir)/cli-agent-orchestrator/`,
 and `cao, version <version>`.
 
-- `command -v cao` prints nothing: uv's bin folder isn't on the `PATH`. With the user's OK,
-  run `uv tool update-shell` (it edits the shell's rc files), then open a new terminal and
-  check again.
+- `check the CLI and uv tool paths: stop and ask`: verify that `cao` resolves to a file and that
+  `uv tool dir --bin` succeeds and contains `cao`. If only the uv bin folder is missing from
+  `PATH`, get the user's OK to run `uv tool update-shell` (it edits shell rc files), then open
+  a new terminal and check again.
 - Two different paths: another `cao` comes first on the `PATH` (an older pipx or venv
   install, say). Show the user both paths and ask which to keep. Don't remove either
   yourself.
@@ -251,15 +256,22 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
 - **A. In a terminal they keep open** (best for a first run; they can watch its log). This is
   the user's to do:
 
-  > **User step.** In a new terminal, where the provider's CLI is on the `PATH`:
+  > **User step.** In a new terminal, where the provider's CLI is on the `PATH`, do the
+  > [provider step 4](providers.md#4-check-the-server-and-the-pane-find-the-same-cli) lookup
+  > and create its detached check session **before** starting the server:
   >
   > ```bash
-  > command -v '<provider CLI>'     # substitute claude, codex or kiro-cli before running
-  > printf '%s\n' "$PATH"         # give this PATH value to the agent for step 7
+  > hash -r
+  > command -v '<provider CLI>'     # substitute claude, codex or kiro-cli; must print a path starting with /
+  > tmux new-session -d -s '<name>' -c '<working-directory>' -e "PATH=$PATH"
   > cao-server
   > ```
   >
-  > Leave that terminal open.
+  > `command -v` and the absolute-path rule are POSIX, so the lookup works in Bash and zsh. In both,
+  > a function prints its name and an alias prints its definition (Bash manual, `command`; zsh
+  > manual, Shell Builtin Commands, `whence`). If the result doesn't start with `/`, stop and ask.
+  >
+  > Leave that terminal open. Keep the lookup result local for the provider comparison in step 7.
 
 - **B. In the background, started by the agent**, with the user's OK. Its log goes to a file
   in CAO's log folder:
@@ -276,8 +288,8 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
 Either way, use the wait loop in
 [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health).
 On this first start there is no earlier process to restart or compare: run the snippet's
-check block after starting, including its `ps` start-time and args checks. Keep the
-new `ps` line; `CAO_PY` is not set yet, so step 7 checks its interpreter match.
+check block after starting. The operator checks the process start time and keeps
+the process arguments local. Step 7 checks the interpreter match.
 Never replace the loop with a fixed `sleep`. Then request `/health` on the same port.
 
 **What you should see:** one JSON object with `"status": "ok"`,
@@ -293,48 +305,43 @@ Never replace the loop with a fixed `sleep`. Then request `/health` on the same 
 
 ## 7. Check the server runs this install, and can find the provider
 
-Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep the `ps` line
-if a server was running, and compare its interpreter with this install as the snippet says.
+Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep process arguments local.
+Require the discovery message `CAO /health verified on port <port>` and step 4's CLI path on both of the last two lines.
+Stop if discovery reports the uv fallback.
 
-**What you should see:** the import succeeds, the last line prints the same path twice,
-and that path is step 4's path. Then the `cao` you'll type, and the server it talks to, are
-the same install.
+For every provider, follow the [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli).
 
-Now check the server's `PATH` finds the provider. For Claude Code the server answers that
-itself:
+> **User step.** The operator compares the lookup in the launch environment and working directory with the lookup in the representative pane.
+> For option A, the operator already ran the lookup and created the check session in the server's terminal in step 6.
+> For option B, after the operator's OK, the agent shows and runs the detached check-session command in provider step 4 from the shell that started the server.
+> The operator uses `tmux attach -t =<name>` for the pane lookup.
+> Ask only whether the two lookups agree.
+
+For Claude Code, also check the server component:
 
 ```bash
 curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import json, sys; print("claude:", json.load(sys.stdin)["components"]["claude"])'
 ```
 
-**What you should see**, for `claude_code`: `claude: ok`. For the other providers, follow the
-provider guide's [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli),
-which needs the `PATH` the server started with: in option B that is this shell's `PATH`; in
-option A, use the `PATH` value the user recorded before starting it in step 6, not the
-executable path from `command -v`.
-
-- `claude: unavailable` while `command -v claude` works in your shell: the server was
-  started with another `PATH`. A launch would wait about two minutes and then fail with
-  `cao-server refused the launch (500): Failed to create session: Claude Code initialization timed out after 60s`.
-  With the user's OK, stop the server (only if you started it: option B's pid), start it
-  again from a shell where the CLI resolves, and rerun the checks in step 6 and this step.
+**What you should see:** `claude: ok`. If unavailable, correct the launch environment and use the [approved restart procedure](snippets.md#restart-the-server-and-wait-for-health):
+the operator stops option A, the agent stops only its own option B process, then rerun steps 6 and 7.
 
 ## 8. Install the `code_supervisor` profile for that provider
 
-For every provider, with the user's OK, use [step 5's backup and post-install hash
-procedure](providers.md#5-launch-under-cao): run its backup block before `cao install`
-below, then its hash block immediately afterward. Do not run its separate install or
-launch commands; step 9 handles launch here. Use a private folder the user chooses.
-Record which files were absent too; keep the folder and hashes for step 12. For Kiro,
-the procedure also covers its agent file. Never print file contents.
+Before any write, follow the source check in [provider step 5](providers.md#5-launch-under-cao).
+Use its source and enabled-store checks to choose `PROFILE_TARGET`, including the built-in name route on a fresh install.
+For every provider, use the linked backup and post-install hash procedure and run its backup block
+before installing into the verified CAO home. Retain the private backup, absence records and hashes for step 12.
 
-`code_supervisor` is the built-in supervisor. With the user's OK, install it for the provider
-from step 5:
+Install the profile for the provider from step 5:
 
 ```bash
 PROVIDER='<claude_code | codex | kiro_cli>'
-cao install code_supervisor --provider "$PROVIDER"
+cao install "$PROFILE_TARGET" --provider "$PROVIDER"
 ```
+
+Run the linked hash block immediately after install. Continue to step 9 after it
+succeeds.
 
 **What you should see:**
 
@@ -525,14 +532,14 @@ These are **the user's** steps: removing uv, Python or tmux if step 2 installed 
 | `Proceed? [Y/n]: Error:` and exit 1 | The launch confirm ran without a terminal to answer it | Expected in step 9's preview; pass `--auto-approve` only after the user's OK |
 | Status `waiting_user_answer` right after launch | A sign-in or first-run screen in the pane | Step 10: the user attaches and completes it |
 | `Failed to connect to cao-server` | The server isn't running, or runs on another port | Step 6; set `CAO_API_PORT` in this shell too if the user picked a port |
-| `command -v cao` empty, or two different `cao` paths | uv's bin folder isn't on the `PATH`, or another install comes first | Step 4 |
+| `check the CLI and uv tool paths: stop and ask` or two different `cao` paths | The CLI or uv tool path failed a check, or another install comes first | Step 4 |
 | An agent can't see an exported key, or sees an unexpected one | CAO forwards a filtered slice, but the shared tmux global environment and pane shell can add keys | Check both names-only lists in step 10; use the CLI's own login rather than exported keys |
 | Server stops while agents remain active | tmux sessions outlive `cao-server` | Restart only with the user's OK; stop agents with `cao shutdown --session …` before stopping the server |
 
 ## FAQ
 
 **Can the agent do the whole thing?** Everything except the provider login, any `sudo`, the
-attach and the OKs.
+server and pane comparison in step 7, the attach and the OKs.
 
 **What leaves this machine?** The installs download packages from PyPI (and from GitHub for
 the `@main` source). The smoke test sends one prompt to your provider. CAO itself listens on

@@ -414,6 +414,37 @@ class TestProfileListIsolated:
         assert "beta" in result.output
         assert "2 profile(s) found" in result.output
 
+    def test_list_json_renders_profiles_sorted_by_name(self, runner: CliRunner):
+        """--json prints a JSON list of {name, source, description}, sorted by name."""
+        from unittest.mock import patch
+
+        profiles = [
+            {"name": "beta", "source": "built-in", "description": "Second agent"},
+            {"name": "alpha", "source": "local", "description": "First agent"},
+        ]
+        with patch(
+            "cli_agent_orchestrator.cli.commands.profile.list_agent_profiles",
+            return_value=profiles,
+        ):
+            result = runner.invoke(profile, ["list", "--json"])
+        assert result.exit_code == 0
+        assert json.loads(result.output) == [
+            {"name": "alpha", "source": "local", "description": "First agent"},
+            {"name": "beta", "source": "built-in", "description": "Second agent"},
+        ]
+
+    def test_list_json_empty_prints_empty_list(self, runner: CliRunner):
+        """--json with no profiles prints [] instead of the table message."""
+        from unittest.mock import patch
+
+        with patch(
+            "cli_agent_orchestrator.cli.commands.profile.list_agent_profiles",
+            return_value=[],
+        ):
+            result = runner.invoke(profile, ["list", "--json"])
+        assert result.exit_code == 0
+        assert json.loads(result.output) == []
+
 
 class TestInjectionRegression:
     """Regression tests locking in the security posture."""

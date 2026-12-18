@@ -2628,6 +2628,35 @@ def journal(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@app.get("/needs-you")
+async def needs_you(
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """List what is waiting for a person, oldest first (issue #1669).
+
+    Two kinds of item, metadata only. ``worker_question``: a terminal whose cached status (the
+    status monitor's last reading, never a re-detection; on Herdr and Herdr app the newest
+    ``launch_status_events`` row of its current launch) is ``waiting_user_answer``, with
+    ``waiting_since`` from ``launch_status_events`` (``null`` when no time was recorded).
+    ``plan_approval``: a refused script plan that has no approval yet, with its ``workflow_name``
+    and ``last_requested_at``. No prompt, answer, input or plan is ever returned.
+
+    There is no limit and no paging. An unreadable store is a 503, never a shorter list. Read
+    scope, like ``GET /journal``.
+    """
+    from cli_agent_orchestrator.services import needs_you as needs_you_service
+
+    try:
+        items = await asyncio.to_thread(needs_you_service.collect)
+    except needs_you_service.NeedsYouUnavailable as exc:
+        logger.warning("GET /needs-you could not read a source: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The needs-you list could not be read; try again.",
+        ) from exc
+    return {"items": items}
+
+
 @app.get("/events/history")
 async def events_history(
     limit: int = Query(default=RING_CAPACITY, ge=0, le=RING_CAPACITY),
@@ -4614,7 +4643,7 @@ async def get_skill_content(
 # Added inline next to the /skills and /settings/skill-dirs handlers because
 # api/main.py is flat (no routers package). The naming is decision M1, recorded
 # by the issue author in #573; the surface does not ship to end users until it
-# graduates (#1244), so every route below is gated on
+# graduates (#1393), so every route below is gated on
 # CAO_AGENT_PLUGINS_ENABLED (default off) and 404s without it — the routes are
 # constructed but not executable, mirroring the AG-UI gate above. The scope
 # dependencies are authorization, not the gate: they are a no-op when auth is
@@ -8441,9 +8470,12 @@ async def get_workflow_run_plan_endpoint(
 # -> run -> observe", and that centre link was not executable before this. Three facts composed into
 # a dead end:
 #
-#   1. A refused start writes NO run row -- ``ensure_plan_approved`` runs at ``script_runner``:1183
-#      and ``insert_run`` at :1215, deliberately, because "every first run of every new plan is
-#      refused by design, so recording them would durably record runs that never happened".
+#   1. A refused start writes NO run row -- ``approval_gate.ensure_plan_approved_recorded`` runs in
+#      ``script_runner`` before ``workflow_journal.insert_run`` is called, deliberately, because
+#      "every first run of every new plan is refused by design, so recording them would durably
+#      record runs that never happened".
+#      (Since issue #1669 the refusal itself is remembered in ``workflow_plan_request``, one row
+#      per plan, so ``GET /needs-you`` can list it. That is not a run row and not an approval.)
 #   2. So ``workflow_plan_approval(run_id)`` -- the only surface that reports a ``plan_id`` as a
 #      FIELD -- has nothing to read on the first run of a new plan. It works from the SECOND run
 #      onward, i.e. never when the sequence needs it.
@@ -8840,10 +8872,11 @@ async def submit_workflow_run_endpoint(
                 )
             except approval_gate.PlanIdentityUnavailableError as exc:
                 capture_error = exc
-            approval_gate.ensure_plan_approved(
+            await approval_gate.ensure_plan_approved_recorded(
                 tier="script",
                 manifest_json=manifest_json,
                 unavailable_reason=frozen.unavailable_reason or "internal",
+                workflow_name=spec.name,
             )
             if capture_error is not None:
                 raise capture_error

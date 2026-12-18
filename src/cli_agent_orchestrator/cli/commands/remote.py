@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import click
@@ -129,15 +130,39 @@ def check_cmd(box: str, as_json: bool) -> None:
         raise click.exceptions.Exit(1)
 
 
+def _stdin_is_terminal() -> bool:
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
 @remote.command("connect")
 @click.argument("box")
 @click.option("--no-attach", is_flag=True, help="Print connection instructions without attaching.")
-@click.option("--yes", is_flag=True, help="Approve each setup action without prompting.")
-@click.option("--rekey", is_flag=True, help="Replace a changed pinned host key after confirmation.")
+@click.option(
+    "--yes",
+    is_flag=True,
+    help="Approve each setup action without prompting; never a host-key replacement.",
+)
+@click.option(
+    "--rekey",
+    is_flag=True,
+    help="Replace a changed pinned host key after confirmation in a terminal, even with --yes.",
+)
 def connect_cmd(box: str, no_attach: bool, yes: bool, rekey: bool) -> None:
     """Set up an experimental Remote CAO connection after confirmation."""
     try:
         remote_box = load(box)
+
+        def confirm_replacement(action: str) -> bool:
+            # Replacing a pinned host key is a trust decision: --yes never approves it.
+            if not _stdin_is_terminal():
+                raise ConnectError(
+                    f"{action}: this needs confirmation in a terminal, and --yes does not "
+                    f"give it. Verify the box's host key, then rerun 'cao remote connect "
+                    f"{remote_box.name} --rekey' in a terminal, or remove the "
+                    f"cao-{remote_box.name} lines from ~/.ssh/cao_known_hosts and rerun connect"
+                )
+            return click.confirm(f"{action}?", default=False)
+
         status = connect(
             remote_box,
             runner=Runner(),
@@ -146,6 +171,7 @@ def connect_cmd(box: str, no_attach: bool, yes: bool, rekey: bool) -> None:
             tell=click.echo,
             no_attach=no_attach,
             rekey=rekey,
+            confirm=confirm_replacement,
         )
         if status:
             raise click.exceptions.Exit(status)

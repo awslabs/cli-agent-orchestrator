@@ -8,8 +8,9 @@ command and without ever becoming a CAO terminal.
 
 This is **not** an orchestration example. Nothing here uses `handoff`, `assign`,
 or `send_message`; those are in-session tools that require a terminal CAO
-already manages. For delegation between agents see [`../assign/`](../../basics/assign/)
-and [`../orchestration/`](../../basics/model-mix/). For choosing between control
+already manages. For delegation between agents see
+[`../../basics/assign/`](../../basics/assign/) and
+[`../../basics/model-mix/`](../../basics/model-mix/). For choosing between control
 surfaces see [Control planes](../../../docs/control-planes.md).
 
 ## Naming note
@@ -146,5 +147,5 @@ rather than reporting success.
 - [HTTP API](../../../docs/api.md) — the REST surface the ops server calls
 - [Kiro Crew](../../../docs/kiro-crew.md) — the CAO Shelf's remote control chat, which runs four of these tools
 - [`cao-session-liveness`](../../../skills/cao-session-liveness/SKILL.md) — verifying a session is alive
-- [`../assign/`](../../basics/assign/) and [`../orchestration/`](../../basics/model-mix/) — in-session delegation
-- [`../headless-ci/`](../../basics/headless-ci/) — the same lifecycle driven by shell instead of MCP
+- [`../../basics/assign/`](../../basics/assign/) and [`../../basics/model-mix/`](../../basics/model-mix/) — in-session delegation
+- [`../../basics/headless-ci/`](../../basics/headless-ci/) — the same lifecycle driven by shell instead of MCP

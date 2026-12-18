@@ -929,6 +929,132 @@ def record_launch_status_event(
         logger.debug(f"Launch status event record failed for {terminal_id}: {e}")
 
 
+def _launch_window_lower(db: Any, terminal_id: str) -> Optional[datetime]:
+    """Where the rows of a terminal's CURRENT launch begin, or ``None`` for "from the start".
+
+    Windowed the way :func:`compute_busy_seconds` windows a launch: the newest ``launch_records``
+    row for the id opens the window at the PREVIOUS launch's ``ended_at``, or at its own
+    ``created_at`` when the previous launch was never finalized. A terminal with no previous launch,
+    or none recorded, is unbounded. Status rows carry only the terminal id, so without this a new
+    launch that reuses an id could inherit the old terminal's last rows.
+
+    KNOWN LIMIT. On the synchronous create path ``provider.initialize()`` runs before the launch
+    record is written (``terminal_service.create_terminal``), so a status written during
+    initialization is older than the record's ``created_at``. When the id was used before and that
+    earlier launch was never finalized, the window opens at ``created_at`` and that first row is
+    dropped. That needs a 32-bit terminal id collision with an earlier unclosed launch: ids are 8
+    random hex characters and are redrawn against live terminals, idempotency mappings and inbox
+    messages, but not against launch records. Any earlier bound would let the old launch's rows
+    back in, and the terminal row stores no creation time to use instead; the honest fix is to
+    stamp the record before initialization, which is a change to the create path and not made
+    here. Every other case includes those rows.
+    """
+    launches = (
+        db.query(LaunchRecordModel)
+        .filter(LaunchRecordModel.terminal_id == terminal_id)
+        .order_by(LaunchRecordModel.id.desc())
+        .limit(2)
+        .all()
+    )
+    if len(launches) == 2:
+        opens_at: Optional[datetime] = launches[1].ended_at or launches[0].created_at
+        return opens_at
+    return None
+
+
+def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optional[datetime]]:
+    """Roughly when each terminal's current run of ``status`` rows began (issue #1669).
+
+    The answer is the first row of the latest unbroken run of ``status`` rows in
+    ``launch_status_events``, taken only when the terminal's NEWEST row is itself ``status``. A newest
+    row of another status means the current wait is not recorded yet (the live status can run ahead
+    of the writer thread), so that terminal gets ``None``.
+
+    Only rows written since the terminal's CURRENT launch count (:func:`_launch_window_lower`).
+
+    THE TIME IS APPROXIMATE, in both directions, and nothing here can tell:
+
+    * TOO EARLY (so the wait computed from it is too long, and the real wait is at most that):
+      ``record_launch_status_event`` swallows a failed write, so if the row written after an answer
+      is lost the next question joins the old run; an answer followed at once by a new question,
+      with no other status seen between, writes no separating row; and a reused terminal id whose
+      launch record failed to write inherits the old terminal's rows.
+    * TOO LATE, or ``None`` (so the computed wait is too short, and the real wait is at least that):
+      a restart writes the first reading again, so a second ``status`` row keeps the original
+      time, but a restart whose first reading is another status (``StatusMonitor`` lets an initial
+      ``unknown`` through) breaks the run and the time restarts at the later row; and a row dropped
+      by the launch window (:func:`_launch_window_lower`, known limit) can leave a later first row
+      or none.
+
+    Ordered by row id, which is the transition order. On tmux one writer thread appends the rows
+    (``status_monitor._status_event_executor``). On Herdr each service awaits every write before the
+    next one starts, from one task: ``HerdrInboxService._record_agent_status`` is called only from
+    ``_socket_loop`` (its post-subscribe replay, the settled-pane sweep and ``_event_loop``), and
+    ``HerdrAppInboxService._on_status`` only from ``_follow``. The write itself runs in a worker
+    thread (``asyncio.to_thread``), but it has committed before the awaiting task goes on, so one
+    terminal's rows are appended in the order the service handled the events. Nothing else writes a
+    Herdr terminal's rows: ``status_monitor`` never sees them. Read only. Raises on a database
+    fault: the caller decides what an unreadable store means.
+    """
+    since: Dict[str, Optional[datetime]] = {}
+    if not terminal_ids:
+        return since
+    with SessionLocal() as db:
+        for terminal_id in terminal_ids:
+            lower = _launch_window_lower(db, terminal_id)
+            in_window = [LaunchStatusEventModel.terminal_id == terminal_id]
+            if lower is not None:
+                in_window.append(LaunchStatusEventModel.created_at > lower)
+            last_other = (
+                db.query(func.max(LaunchStatusEventModel.id))
+                .filter(*in_window, LaunchStatusEventModel.status != status)
+                .scalar()
+            )
+            first = (
+                db.query(LaunchStatusEventModel.created_at)
+                .filter(
+                    *in_window,
+                    LaunchStatusEventModel.status == status,
+                    LaunchStatusEventModel.id > (last_other or 0),
+                )
+                .order_by(LaunchStatusEventModel.id.asc())
+                .first()
+            )
+            since[terminal_id] = as_utc(first[0]) if first is not None else None
+    return since
+
+
+def get_latest_status(terminal_ids: List[str]) -> Dict[str, Optional[str]]:
+    """The status of each terminal's NEWEST ``launch_status_events`` row in its current launch.
+
+    For the backends where nothing feeds the status monitor's cache (Herdr and Herdr app, the
+    event-inbox backends): both services write a row whenever the pane's state changes between
+    working, blocked, done and idle, so the newest row is what the pane last reported in one of
+    those states. A state they do not map writes no row. ``None`` means no row in the current
+    launch. The rows are cut at
+    the same place as :func:`get_waiting_since` (:func:`_launch_window_lower`), so a row of an
+    earlier launch of the same id never counts. Ordered by row id, the transition order (the basis
+    for that on each backend is in :func:`get_waiting_since`).
+
+    A database read and nothing else: no shell-out, no pane read. Read only. Raises on a database
+    fault: the caller decides what an unreadable store means.
+    """
+    latest: Dict[str, Optional[str]] = {}
+    if not terminal_ids:
+        return latest
+    with SessionLocal() as db:
+        for terminal_id in terminal_ids:
+            lower = _launch_window_lower(db, terminal_id)
+            query = db.query(LaunchStatusEventModel.status).filter(
+                LaunchStatusEventModel.terminal_id == terminal_id
+            )
+            if lower is not None:
+                query = query.filter(LaunchStatusEventModel.created_at > lower)
+            row = query.order_by(LaunchStatusEventModel.id.desc()).first()
+            latest[terminal_id] = row[0] if row is not None else None
+    return latest
+
+
 def find_bound_launch_record(
     launch_terminal_id: str, source_terminal_id: str
 ) -> tuple[Optional[int], bool]:
@@ -1596,6 +1722,9 @@ def init_db() -> None:
     # Appended LAST (issue #583 Bolt 2, ``approval-store``). Disjoint from every table above —
     # its own new table, no shared columns — so registry order is immaterial here too.
     _migrate_workflow_plan_approval()
+    # Appended LAST (issue #1669, ``needs-you``). The refused-plan record is the open half of the
+    # pair above, so it sits beside it. Its own new table, no shared columns, no backfill.
+    _migrate_workflow_plan_request()
     # Add the nullable columns before the exclusion backfill so a pre-existing
     # excluded note can carry its provenance into the durable tombstone.
     _migrate_vault_key_provenance()
@@ -2345,6 +2474,46 @@ def _migrate_workflow_plan_approval() -> None:
             )
     except Exception as e:  # noqa: BLE001 — derived/recoverable; logged at debug (B4-RD-4)
         logger.debug(f"workflow_plan_approval migration skipped: {e}")
+
+
+def _migrate_workflow_plan_request() -> None:
+    """Create the durable ``workflow_plan_request`` table if missing (issue #1669, ``needs-you``).
+
+    A refused script start writes no run row, and ``workflow_plan_approval`` gets a row only once a
+    plan is approved, so a plan that waits for a person has no durable trace. This is that trace:
+    one row per refused ``plan_id``, with the workflow name and the first and last time it was
+    refused. It is written by ``approval_gate.ensure_plan_approved_recorded`` and read by
+    ``GET /needs-you``, where a request is open while ``workflow_plan_approval`` has no row for the
+    same ``plan_id``.
+
+    KEYED EXACTLY LIKE ``workflow_plan_approval`` (``plan_id TEXT PRIMARY KEY``), because issue 778
+    will re-key both and they must move together. Like it, no foreign key to ``workflow_run``: a
+    refused start has no run, and deleting a run must not remove the request. Nothing deletes a row.
+    This table is NOT an approval and is never consulted by the gate; it only remembers.
+
+    Idempotent, zero-arg, self-connecting, and a failure is not propagated, as for every migrator
+    above. Unlike them it is logged at WARNING with the exception type only: if the table cannot be
+    created, every ``GET /needs-you`` is a 503, and that must not be invisible. ``plan_requests._connect``
+    runs it on every connect, so a transient failure is retried on the next operation.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS workflow_plan_request ("
+                "plan_id TEXT PRIMARY KEY, "
+                "workflow_name TEXT NOT NULL, "
+                "first_requested_at TEXT NOT NULL, "
+                "last_requested_at TEXT NOT NULL"
+                ")"
+            )
+    except Exception as e:  # noqa: BLE001 — never raised; only the exception type is logged
+        # A warning, not a debug line: without this table every ``GET /needs-you`` is a 503 and the
+        # refusal write fails, and the cause must be findable. Type only, so no path or content.
+        logger.warning("workflow_plan_request migration failed: %s", type(e).__name__)
 
 
 def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = False) -> None:

@@ -125,7 +125,8 @@ def test_restart_before_first_terminal_compares_digest_and_refuses_drift(
     current[0] = "changed"
     frozen_run_memory.clear_admission(journalled_run)
     with pytest.raises(
-        frozen_run_memory.MemoryChangedError, match="memory changed since admission"
+        frozen_run_memory.MemoryChangedError,
+        match="memory changed since admission; no terminal was created. Start a new run.",
     ):
         frozen_run_memory.check_before_create(journalled_run)
     assert (

@@ -19,6 +19,7 @@ import { div as sbDiv } from "gpui-kit";
 import { v_flex as sbCol, h_flex as sbRow } from "gpui-base";
 import { exec as sbExec, layout as sbLayout, theme as sbTheme, checking as sbChecking } from "herdr";
 import { callCao, AUTH_MESSAGE } from "./cao.js";
+import { liveRunTip } from "./agents.js";
 import { shapeMark, openDialog, dialogBusyNotice } from "./ui.js";
 import { shownBlock, applyOutcome, repaintDue, ageWords, dialogKey, statusShape, displayState, sectionSummary } from "./logic.js";
 import {
@@ -414,7 +415,7 @@ function sbFlowDetails(panel, t, m, rside, gate) {
     .child(sbTitle(t, "Runs"))
     .child(sbCol().gap(4)
       .when(Boolean(live), (e) => e.child(sbRow().id("cao-flow-run").flex_wrap().px(8).py(5).gap(8).items_center().rounded(6).border_1().border_color(t.border).cursor_pointer()
-        .hover((st) => st.bg(t.hover)).on_click((_e, cx) => { sbSelectSession(panel, v.session); cx.notify(); })
+        .hover((st) => st.bg(t.hover)).tooltip(liveRunTip(v.session, live.terms[0])).on_click((_e, cx) => { sbSelectSession(panel, v.session); cx.notify(); })
         .child(shapeMark(statusShape(displayState(live.terms[0], { replied: false, quiet: false })), t)).child(sbDiv().min_w(0).text_size(12).child(v.session))))
       .when(!live, (e) => e.child(sbHint(t, "No session from this schedule is alive.")))
       .child(sbTagged(t, v.runsNote.text, v.runsNote.label)));

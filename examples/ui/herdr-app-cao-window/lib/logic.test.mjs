@@ -12,9 +12,9 @@ import { HONESTY, HONESTY_PENDING, HONESTY_SOURCES } from "./honesty.js";
 import * as L from "./logic.js";
 
 const {
-  applyOutcome, ageWords, askingKind, barText, buildModel, caoTerms, classify, contextPercent, displayState,
+  applyOutcome, ageWords, askingKind, barText, buildModel, caoTerms, classify, contextPercent, contextRegexSet, displayState,
   fallbackPlan, fallbackResult, filterSessions, flowOfSession, headerNote, initialObs,
-  initialToast, isReplied, knownGapNote, markPending, navStep, nextFilter, observe, parseRecap, prunePins,
+  initialToast, isReplied, knownGapNote, markPending, navStep, nextFilter, observe, prunePins,
   quietHint, rememberFinishedSeen, rememberSeen, sectionSummary, seenState, seenVerify, seenWrite, sessionsFrom, sortSessions,
   statusCounts, statusShape, tabsFor, termOf, toastStep, withFallback, writesDisabled,
   holdModel, sharedCache, rowShowsReplied, repaintDue, readOfThisTurn, shownBlock,
@@ -308,14 +308,17 @@ test("flowOfSession survives missing input and regex characters in names", () =>
   assert.equal(flowOfSession("cao-flow-日本", ["日本"]).text, "Started by schedule 日本");
 });
 
-// ---- status shapes: every state has its Herdr mark ----
+// ---- status shapes: what each state draws ----
 const EIGHT = ["working", "idle", "done", "replied", "blocked", "quiet", "starting", "error"];
-// The marks are Herdr's own, so the states Herdr has no mark for share the mark of the
-// Herdr status they refine (replied is done, error is blocked, quiet is working); lib/agents.test.mjs pins the mapping and the drawing.
-test("Every state has its Herdr mark: working, idle, done and blocked have four different marks, and the other four borrow one", () => {
+// Herdr draws a ring for idle and a dot for done; this window draws neither, so a finished turn that was seen shows nothing and replied is the
+// one visible mark of a finished turn. The states Herdr has no mark for share the mark of the Herdr status they refine (error is blocked,
+// quiet is working); lib/agents.test.mjs pins the mapping and the drawing.
+test("Every state has a mark name: idle and done draw nothing, and replied is the only visible mark of a finished turn", () => {
   const shapes = EIGHT.map(statusShape);
-  assert.deepEqual(shapes, ["spinner", "ring", "dot", "dot-hi", "bang", "spinner", "none", "bang"]);
-  assert.equal(new Set(["working", "idle", "done", "blocked"].map(statusShape)).size, 4);
+  assert.deepEqual(shapes, ["spinner", "none", "none", "dot-hi", "bang", "spinner", "none", "bang"]);
+  assert.deepEqual(["idle", "done"].map(statusShape), ["none", "none"], "a finished turn you have seen draws no ring and no dot");
+  assert.equal(statusShape("replied"), "dot-hi");
+  assert.deepEqual(["idle", "done", "replied"].filter((s) => statusShape(s) !== "none"), ["replied"], "of the finished-turn states, only replied is drawn");
   for (const s of shapes) assert.ok(typeof s === "string" && s !== "");
 });
 test("statusShape gives an unknown state no mark without throwing", () => {
@@ -430,25 +433,14 @@ test("navStep does not mutate its state", () => {
   assert.doesNotThrow(() => navStep(freeze({ items: ITEMS.map((i) => ({ ...i })), index: 0, folded: {} }), "left"));
 });
 
-// ---- recap, context percentage, known gap (session details) ----
-test("Recap present: the line is returned as the agent's own words, with its label", () => {
-  const r = parseRecap("x\n※ recap: Tests pass; waiting for review.\nmore");
-  assert.deepEqual([r.text, r.label], ["Tests pass; waiting for review.", HONESTY.recap]);
+// ---- context percentage, known gap (session details) ----
+test("No parseRecap: the agent's own words are not read from the screen any more", () => {
+  assert.equal(L.parseRecap, undefined);
+  assert.equal(Object.hasOwn(HONESTY, "recap"), false, "no label for the recap");
 });
-test("Recap present: a later recap line on the screen wins (assumed: one recap line is shown)", () => {
-  assert.equal(parseRecap("※ recap: first\nmore\n※ recap: second\n").text, "second");
-});
-test("No recap: nothing is inferred from text that is not a recap line", () => {
-  for (const text of ["no recap here", "recap: not it", "※ recap:", "※ recap:   ", "", undefined, null, 7, {}]) assert.equal(parseRecap(text), null, JSON.stringify(text));
-});
-test("parseRecap reads Windows line endings, indentation and unicode, and trims the text", () => {
-  assert.equal(parseRecap("a\r\n   ※ recap:   Done ✓  \r\nb").text, "Done ✓");
-});
-test("parseRecap handles a very long screen and a very long recap quickly", () => {
-  const t0 = Date.now();
-  assert.equal(parseRecap(`${"x\n".repeat(200_000)}※ recap: end`).text, "end");
-  assert.equal(parseRecap(`※ recap: ${"a".repeat(200_000)}`).text.length, 200_000);
-  assert.ok(Date.now() - t0 < 1000);
+test("contextRegexSet: only a non-empty string turns the screen read on", () => {
+  for (const regex of ["ctx (\\d+)%", "x", " "]) assert.equal(contextRegexSet(regex), true, JSON.stringify(regex));
+  for (const regex of [undefined, null, "", 5, {}, [], true]) assert.equal(contextRegexSet(regex), false, String(regex));
 });
 test("Context percentage off by default: no regex, an empty regex or a non-string regex show nothing", () => {
   for (const regex of [undefined, null, "", 5, {}]) assert.equal(contextPercent("ctx 42%", regex), null, String(regex));
@@ -1270,11 +1262,11 @@ test("Asking kind: a kind with spaces or newlines around it is trimmed", () => {
 });
 
 // ---- honesty: the surfaces of these rules are produced by the registered functions ----
-const MINE = ["bestGuess", "stuckHint", "contextPercent", "knownGap", "recap", "startedByFlow", "releasedToast"];
-test("the session rules and the toast are built: their seven surfaces are no longer pending", () => {
+const MINE = ["bestGuess", "stuckHint", "contextPercent", "knownGap", "startedByFlow", "releasedToast"];
+test("the session rules and the toast are built: their six surfaces are no longer pending", () => {
   for (const surface of MINE) assert.ok(!Object.hasOwn(HONESTY_PENDING, surface), `${surface} is still listed as pending`);
 });
-test("the audit calls classify, quietHint, contextPercent, knownGapNote, parseRecap, flowOfSession and toastStep and finds each label", async () => {
+test("the audit calls classify, quietHint, contextPercent, knownGapNote, flowOfSession and toastStep and finds each label", async () => {
   const r = await auditHonesty({ expected: MINE, honesty: HONESTY, sources: HONESTY_SOURCES, pending: {}, load: (m) => import(new URL(m, import.meta.url).href) });
   assert.deepEqual(r.problems, []);
 });
@@ -1514,8 +1506,8 @@ test("repaintDue: a period of 0 is due on every tick, even in the same milliseco
   assert.equal(repaintDue(5, 6, 0), true);
 });
 
-// ---- readOfThisTurn (Session details: the recap and context show "after its turn ends"; "No recap": nothing is inferred) ----
-const READ = { turn: 5, recap: { text: "Tests pass; waiting for review.", label: "the agent's own words" }, context: null };
+// ---- readOfThisTurn (Session details: the context percentage shows "after its turn ends"; a read of another turn shows nothing) ----
+const READ = { turn: 5, text: "ctx 42% used" };
 test("readOfThisTurn: the read is returned for a done or idle terminal at the turn it was read", () => {
   for (const state of ["done", "idle"]) assert.deepEqual(readOfThisTurn(T("c1", "s", { state, turn: 5 }), READ), READ, state);
 });
@@ -1535,15 +1527,13 @@ test("readOfThisTurn: a missing read is null, not undefined", () => {
   for (const read of [undefined, null, {}]) assert.equal(readOfThisTurn(done, read), null, JSON.stringify(read));
   assert.equal(readOfThisTurn(T("c1", "s", { state: "working", turn: 0 }), undefined), null);
 });
-test("readOfThisTurn: the recap of one turn is not shown during the next, and is read again at its end", () => {
-  const read3 = { turn: 3, recap: parseRecap("log\n\u203b recap: Tests pass; waiting for review.\n"), context: null };
+test("readOfThisTurn: the read of one turn is not shown during the next, and is read again at its end", () => {
+  const read3 = { turn: 3, text: "ctx 42% used" };
   const at = (state, turn) => T("c1", "s", { state, turn });
-  assert.equal(readOfThisTurn(at("done", 3), read3).recap.text, "Tests pass; waiting for review.");
+  assert.equal(readOfThisTurn(at("done", 3), read3).text, "ctx 42% used");
   assert.equal(readOfThisTurn(at("working", 3), read3), null, "the agent is working again");
   assert.equal(readOfThisTurn(at("working", 4), read3), null);
-  assert.equal(readOfThisTurn(at("done", 4), read3), null, "the old recap is not shown for the new turn");
-  const read4 = { turn: 4, recap: parseRecap("log\nno recap line here\n"), context: null };
-  assert.equal(readOfThisTurn(at("done", 4), read4).recap, null, "a turn with no recap line shows no recap block");
+  assert.equal(readOfThisTurn(at("done", 4), read3), null, "the old read is not shown for the new turn");
 });
 
 // ---- shownBlock (a hidden block fetches nothing; a hidden sidebar hides everything in it) ----
