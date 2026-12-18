@@ -201,7 +201,6 @@ def test_cao_fetch_history_passes_limit_and_kinds_to_endpoint() -> None:
     with patch.object(app_tools.requests, "get", _fake_history_get([], calls)):
         app_tools._cao_fetch_history_impl(limit=25, kinds=["launch", "completion"])
         app_tools._cao_fetch_history_impl(limit=10, kinds=None)
-        app_tools._cao_fetch_history_impl(limit=10, kinds=[])
         app_tools._cao_fetch_history_impl(limit=999)
         app_tools._cao_fetch_history_impl(limit=-5)
         app_tools._cao_fetch_history_impl(limit=0)
@@ -209,12 +208,67 @@ def test_cao_fetch_history_passes_limit_and_kinds_to_endpoint() -> None:
     assert [c["params"] for c in calls] == [
         {"limit": 25, "kinds": "launch,completion"},
         {"limit": 10},
-        {"limit": 10},
         {"limit": 500},
         {"limit": 0},
         {"limit": 0},
     ]
     assert all(c["url"].endswith("/events/history") for c in calls)
+
+
+def test_cao_fetch_history_empty_kinds_returns_no_events_and_no_http_call() -> None:
+    """kinds=[] returns [] without calling the server (old EventLog.history([]) behavior)."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+    calls: List[Dict[str, Any]] = []
+    with patch.object(app_tools.requests, "get", _fake_history_get([], calls)):
+        result = app_tools._cao_fetch_history_impl(limit=10, kinds=[])
+
+    assert result == {"events": []}
+    assert len(calls) == 0
+
+
+def test_cao_fetch_history_empty_strings_in_kinds_filtered_out() -> None:
+    """kinds=[''] (empty string) is treated the same as kinds=[] -> return [] without HTTP."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+    calls: List[Dict[str, Any]] = []
+    with patch.object(app_tools.requests, "get", _fake_history_get([], calls)):
+        result = app_tools._cao_fetch_history_impl(limit=10, kinds=[""])
+
+    assert result == {"events": []}
+    assert len(calls) == 0
+
+
+def test_cao_fetch_history_mixed_empty_strings_becomes_no_filter() -> None:
+    """kinds=[''] and ['', ''] are dropped; if nothing left, return [] without HTTP."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+    calls: List[Dict[str, Any]] = []
+    with patch.object(app_tools.requests, "get", _fake_history_get([], calls)):
+        result = app_tools._cao_fetch_history_impl(limit=10, kinds=["", ""])
+
+    assert result == {"events": []}
+    assert len(calls) == 0
+
+
+def test_cao_fetch_history_kinds_with_empty_strings_filtered_keeps_valid_ones() -> None:
+    """kinds=['launch', '', 'completion'] -> after filtering empty strings -> ['launch', 'completion']."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+    calls: List[Dict[str, Any]] = []
+    with patch.object(app_tools.requests, "get", _fake_history_get([], calls)):
+        app_tools._cao_fetch_history_impl(limit=10, kinds=["launch", "", "completion"])
+
+    assert len(calls) == 1
+    assert calls[0]["params"] == {"limit": 10, "kinds": "launch,completion"}
 
 
 def test_cao_fetch_history_forwards_bearer_header(monkeypatch: pytest.MonkeyPatch) -> None:
