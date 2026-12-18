@@ -366,7 +366,7 @@ Some reasons cover more than one case:
 | Reason | Covers |
 |---|---|
 | `launch_ended` (close) | a verified launch that is over with its terminal row gone, and an unverified launch whose terminal row is gone, ended or not |
-| `launch_missing` (status) | no launch record with that id, and a verified launch still open whose terminal row is gone |
+| `launch_missing` (status) | an unverified launch with no launch record for its id, and a verified launch still open whose terminal row is gone |
 | `task_missing` (status) | no task row, and a task in a state the reconcile doesn't expect, such as `draft` or `waiting` |
 
 ### Turning attempts off, and rolling back
