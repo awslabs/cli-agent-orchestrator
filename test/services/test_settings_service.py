@@ -4,6 +4,7 @@ import json
 import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -76,6 +77,53 @@ class TestLoad:
         settings_file.write_text(json.dumps(data))
         result = _load()
         assert result == data
+
+
+def test_tasks_enabled_reuses_unchanged_settings_but_sees_edits(settings_file, monkeypatch):
+    monkeypatch.setattr(settings_service, "time", SimpleNamespace(time_ns=lambda: 10**20))
+    settings_file.write_text(json.dumps({"tasks": {"enabled": True}}))
+    load = settings_service._load
+    calls = []
+
+    def counted_load():
+        calls.append(None)
+        return load()
+
+    monkeypatch.setattr(settings_service, "_load", counted_load)
+    assert settings_service.is_tasks_enabled() is True
+    assert settings_service.is_tasks_enabled() is True
+    assert len(calls) == 1
+    settings_file.write_text(json.dumps({"tasks": {"enabled": False}}))
+    assert settings_service.is_tasks_enabled() is False
+    assert len(calls) == 2
+
+
+def test_tasks_enabled_reads_same_size_edit_on_coarse_timestamp(settings_file, monkeypatch):
+    clock_ns = 2_000_000_000_000
+    monkeypatch.setattr(
+        settings_service, "time", SimpleNamespace(time_ns=lambda: clock_ns), raising=False
+    )
+    original_stat = Path.stat
+
+    def coarse_stat(path, *args, **kwargs):
+        stat = original_stat(path, *args, **kwargs)
+        if path != settings_file:
+            return stat
+        return SimpleNamespace(
+            st_dev=stat.st_dev,
+            st_ino=stat.st_ino,
+            st_size=stat.st_size,
+            st_mtime_ns=clock_ns,
+            st_ctime_ns=clock_ns,
+        )
+
+    monkeypatch.setattr(Path, "stat", coarse_stat)
+    settings_file.write_text('{"tasks":{"enabled":true }}')
+    os.utime(settings_file, ns=(clock_ns, clock_ns))
+    assert settings_service.is_tasks_enabled() is True
+    settings_file.write_text('{"tasks":{"enabled":false}}')
+    os.utime(settings_file, ns=(clock_ns, clock_ns))
+    assert settings_service.is_tasks_enabled() is False
 
 
 class TestWorkflowApprovalPosture:

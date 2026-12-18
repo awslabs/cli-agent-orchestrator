@@ -38,8 +38,12 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-def migrate() -> None:
-    with closing_transaction(_connect()) as conn:
+def migrate(conn: Optional[sqlite3.Connection] = None) -> None:
+    if conn is None:
+        with closing_transaction(_connect()) as connection:
+            migrate(connection)
+        return
+    if conn is not None:
         conn.execute("""CREATE TABLE IF NOT EXISTS cao_events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 id TEXT NOT NULL UNIQUE,
@@ -90,16 +94,28 @@ def _insert(conn: sqlite3.Connection, kind: str, payload: dict, **fields: Any) -
     return cursor.lastrowid
 
 
-def append(
-    kind: str, *, payload: dict, conn: Optional[sqlite3.Connection] = None, **fields: Any
-) -> Optional[int]:
-    """Join a caller's transaction, or append in a failure-isolated transaction."""
+def _validated_payload(kind: str, payload: dict, fields: dict) -> dict:
     unknown = fields.keys() - EVENT_FIELDS
     if unknown:
         raise ValueError(f"Unknown event fields: {', '.join(sorted(unknown))}")
     clean = validate_payload(kind, payload)
     if len(json.dumps(clean).encode("utf-8")) > MAX_PAYLOAD_BYTES:
         raise ValueError("Event payload exceeds metadata size limit")
+    return clean
+
+
+def append_transactional(
+    kind: str, *, payload: dict, conn: sqlite3.Connection, **fields: Any
+) -> int:
+    """Append using the caller's event-enable snapshot and transaction."""
+    return _insert(conn, kind, _validated_payload(kind, payload, fields), **fields)
+
+
+def append(
+    kind: str, *, payload: dict, conn: Optional[sqlite3.Connection] = None, **fields: Any
+) -> Optional[int]:
+    """Join a caller's transaction, or append in a failure-isolated transaction."""
+    clean = _validated_payload(kind, payload, fields)
     if not get_event_settings()["enabled"]:
         if conn is not None:
             raise RuntimeError("Event store is disabled")
