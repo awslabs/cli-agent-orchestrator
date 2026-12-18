@@ -531,6 +531,21 @@ class TestHermesComposerReader:
         pane = _load_composer_fixture(fixture)
         assert self._provider().extract_current_composer(pane) == expected
 
+    def test_held_draft_capture_reads_idle_not_processing(self):
+        # The draft row does not end in the prompt glyph and the status bar
+        # has no idle timer, so status detection used to fall through to
+        # PROCESSING -- and swallowed-Enter recovery, which counts a
+        # post-boundary PROCESSING as pickup, never ran (#1494).
+        pane = _load_composer_fixture("hermes_composer_draft.txt")
+        assert self._provider().get_status(pane) == TerminalStatus.IDLE
+
+    def test_held_draft_with_processing_marker_still_reads_processing(self):
+        pane = (
+            "\u276f draft marker alpha bravo charlie\n"
+            " \u2624 claude-sonnet-4 \u2502 msg=interrupt \u00b7 Ctrl+C cancel\n"
+        )
+        assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
+
     def test_same_text_in_transcript_is_not_the_draft(self):
         pane = (
             "● draft marker alpha bravo charlie\n\n"
