@@ -596,6 +596,19 @@ class TestHermesComposerReader:
         )
         assert self._provider().extract_current_composer(pane) == "hello draft"
 
+    def test_themed_rails_draft_does_not_move_status(self):
+        # The themed-rails shape is inferred from a synthetic pane, so a
+        # draft there must not move status detection: the status-bar gate
+        # in _has_default_composer_at_foot keeps the first poll PROCESSING.
+        rail = "─" * 60
+        pane = (
+            "model │ 17.1K/1M │ [░░░░░░░░░░] 2% │ 7s │ ⏲ 3s\n"
+            f"{rail}\n"
+            "custom-worker ❯ hello draft\n"
+            f"{rail}\n"
+        )
+        assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
+
     @pytest.mark.parametrize(
         "pane",
         [
@@ -611,7 +624,7 @@ class TestHermesComposerReader:
             pytest.param(
                 # A transcript prompt-like row above its ● echo, with the
                 # status bar below: the upward scan finds the prompt row,
-                # so only the chrome check on the rows between it and the
+                # so only _is_transcript_row on the rows between it and the
                 # status bar keeps the echo out of the draft.
                 "❯ earlier submitted text\n"
                 "● earlier submitted text\n"
