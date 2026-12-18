@@ -566,6 +566,16 @@ class TestHermesComposerReader:
         )
         assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
 
+    @pytest.mark.parametrize("composer_row", ["❯ draft marker", "❯"])
+    def test_default_composer_with_distant_processing_marker_reads_processing(self, composer_row):
+        # No running-turn capture of the default layout exists yet, so the
+        # ready rule re-checks active-processing markers over the whole
+        # 30-line tail: a marker above the bottom rows must still keep a
+        # ready-looking composer (empty or holding a draft) PROCESSING.
+        filler = "".join(f"streaming output row {i}\n" for i in range(10))
+        pane = "⏱ 12s\n" + filler + f"{composer_row}\n" + " ☤ claude-sonnet-4 │ local-session\n"
+        assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
+
     def test_same_text_in_transcript_is_not_the_draft(self):
         pane = (
             "● draft marker alpha bravo charlie\n\n"
