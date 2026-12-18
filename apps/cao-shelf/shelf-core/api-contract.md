@@ -151,9 +151,20 @@ test suites in one change.
   `status_generation` is CAO's (`-` when CAO reports none). `<hash>` is the first 32 hex characters
   of the SHA-256 of the whole output CAO returned, not of the 20-line `tail`. CAO keeps
   `status_generation` when a waiting terminal reaches another waiting prompt, so the hash is what
-  tells those prompts apart. `output_generation` is not in the token, because CAO bumps it on a
-  repaint of the same frame too. The cached tail is used only while both `status_generation` and
-  `output_generation` are unchanged.
+  tells those prompts apart. `output_generation` is not in the token: it can move while the text
+  stays the same (the exceptions below), and the hash already covers the text. The base rule is
+  that a chunk that changes the text of no row does not advance `output_generation`, so a repaint
+  of the same frame leaves it as it was. There are two exceptions. A provider read from raw output
+  (one that does not use screen detection, such as `kiro_cli` and `copilot_cli`, and every provider
+  when `CAO_PYTE_STATUS=false`) advances it on every chunk. For the others, a chunk advances it
+  even when the text is the same if the rows CAO must read hold more cells than the comparison
+  budget (a scroll, or a full repaint of a full screen), and so does each later chunk that dirties
+  a row, up to and including the first chunk that can read every row within the budget. After that
+  chunk, a chunk that leaves the text of every row the same does not advance it. The budget is
+  counted in cells, not rows. In `services/status_monitor.py` it is
+  `SCREEN_COMPARE_CELLS_PER_CHAR * len(chunk) + SCREEN_COMPARE_CELLS_FLOOR`: 2 cells for each
+  character of the chunk, plus 512. The cached tail is used only while both
+  `status_generation` and `output_generation` are unchanged.
 * `POST /api/terminals/{id}/answer` requires that `prompt_token`. One answer per terminal runs at a
   time. It re-reads the terminal and answers `409 not_waiting` (`detail.status`) if it is no longer
   `waiting_user_answer`. It then reads the whole output again, uncached, and answers
@@ -372,7 +383,8 @@ done. CAO facts behind this section (CAO source, `src/cli_agent_orchestrator`, r
   still running" (`services/delegation_callback_service.py:241-315`, `:60-73`).
 * `completed` and `idle` are latched: the status stays at the previous turn's value until the new turn
   shows, so a repeated reading is not proof that a turn ended (`services/delegation_callback_service.py:246-251`).
-  `status_generation` moves only when a status is earned (`services/status_monitor.py:283-291`).
+  `status_generation` moves only when a status is earned (`StatusMonitor._status_generation` in
+  `services/status_monitor.py`).
 * `get_session_info(session)` returns the session's terminals, the conductor first (index 0), each with its
   `status` (`services/session_service.py:533-548`, `ops_mcp_server/server.py:873-898`).
 

@@ -26,6 +26,9 @@
 - `status_generation` versions the terminal status, but two different prompts
   can share a generation. The phone sends the digest of the server's recent
   output and output generation, plus the server run ID from `/answer-options`.
+  For a provider read from the screen, the output generation counts only output that
+  changes the screen, so the terminal-mode codes an idle agent repeats do not change
+  the digest. For a provider read from raw output, every chunk counts, so they do.
   `/answer` requires both for keys and answers; missing or stale bindings,
   server restarts, and repeated answers receive 409
   (`src/cli_agent_orchestrator/api/main.py:6186`,
