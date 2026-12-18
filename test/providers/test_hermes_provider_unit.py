@@ -566,15 +566,34 @@ class TestHermesComposerReader:
         )
         assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
 
-    @pytest.mark.parametrize("composer_row", ["❯ draft marker", "❯"])
-    def test_default_composer_with_distant_processing_marker_reads_processing(self, composer_row):
+    def test_default_composer_with_distant_processing_marker_reads_processing(self):
         # No running-turn capture of the default layout exists yet, so the
-        # ready rule re-checks active-processing markers over the whole
+        # new ready rule re-checks active-processing markers over the whole
         # 30-line tail: a marker above the bottom rows must still keep a
-        # ready-looking composer (empty or holding a draft) PROCESSING.
+        # draft-holding composer PROCESSING.
         filler = "".join(f"streaming output row {i}\n" for i in range(10))
-        pane = "⏱ 12s\n" + filler + f"{composer_row}\n" + " ☤ claude-sonnet-4 │ local-session\n"
+        pane = "⏱ 12s\n" + filler + "❯ draft marker\n" + " ☤ claude-sonnet-4 │ local-session\n"
         assert self._provider().get_status(pane) == TerminalStatus.PROCESSING
+
+    def test_completed_pane_quoting_marker_word_reads_completed(self):
+        # The tail-wide marker guard must not pre-empt the idle-prompt
+        # return: a finished turn whose reply quotes a marker word more
+        # than 8 non-blank rows above the foot read COMPLETED at the base
+        # and must keep reading COMPLETED.
+        filler = "".join(f"reply row {i}\n" for i in range(9))
+        pane = (
+            "● q\n"
+            " ─  ⚕ Hermes  ────────────────────────────────────────────────\n"
+            "hint shows msg=interrupt\n" + filler + "❯\n" + " ☤ claude-sonnet-4 │ local-session\n"
+        )
+        assert self._provider().get_status(pane) == TerminalStatus.COMPLETED
+
+    def test_draft_with_second_prompt_glyph_keeps_full_text(self):
+        # A draft row starting with the prompt glyph keeps all text after
+        # it, including a second glyph: the optional theme-name prefix
+        # must not swallow "compare a" and leave only "b".
+        pane = "❯ compare a ❯ b\n" " ☤ claude-sonnet-4 │ local-session\n"
+        assert self._provider().extract_current_composer(pane) == "compare a ❯ b"
 
     def test_same_text_in_transcript_is_not_the_draft(self):
         pane = (

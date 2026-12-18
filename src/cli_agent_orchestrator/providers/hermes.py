@@ -58,7 +58,7 @@ MAX_STABLE_IDLE_TIMER_POLLS = int(os.environ.get("CAO_HERMES_MAX_STABLE_IDLE_POL
 # synthetic pane in test_themed_rails_draft.
 # A "?" or box-drawing prefix is a dialog row (e.g. the clarify "? ❯"), never
 # a profile name, so it cannot start the optional prefix.
-COMPOSER_PROMPT_PATTERN = r"^(?:[^\s│╭╰?][^\n│╭╰]*?\s)?[❯✦](?:\s(.*))?$"
+COMPOSER_PROMPT_PATTERN = r"^(?:[^\s│╭╰?❯✦][^\n│╭╰❯✦]*?\s)?[❯✦](?:\s(.*))?$"
 # Status bar: glyph-led (" ☤ <model> ...", no "│" at narrow widths) or the
 # themed "<model> │ ..." row above the top rail.
 COMPOSER_STATUS_PATTERN = r"^\s*(?:[☤⚕]\s*\S.*|\S[^\n]*│[^\n]*)$"
@@ -315,16 +315,7 @@ class HermesProvider(BaseProvider):
         if re.search(ACTIVE_PROCESSING_PATTERN, bottom_output, re.IGNORECASE | re.MULTILINE):
             return TerminalStatus.PROCESSING
 
-        # No running-turn capture of the default layout exists yet, so a
-        # ready-looking default composer is not trusted on shape alone:
-        # an active-processing marker anywhere in the 30-line tail (not
-        # just the bottom rows checked above) keeps the pane PROCESSING,
-        # ahead of the idle-prompt return an empty composer would trip.
         default_composer_at_foot = self._has_default_composer_at_foot(clean_output)
-        if default_composer_at_foot and re.search(
-            ACTIVE_PROCESSING_PATTERN, tail_output, re.IGNORECASE | re.MULTILINE
-        ):
-            return TerminalStatus.PROCESSING
 
         if has_stable_idle_timer or has_idle_prompt:
             if has_user and has_response:
@@ -344,6 +335,15 @@ class HermesProvider(BaseProvider):
         # markers above still win, so a composer shown during a turn or a
         # dialog never reads idle here.
         if default_composer_at_foot:
+            # No running-turn capture of the default layout exists yet, so
+            # this new ready rule is not trusted on shape alone: an
+            # active-processing marker anywhere in the 30-line tail (not
+            # just the bottom rows checked above) keeps the pane
+            # PROCESSING. The guard sits after the idle-timer/idle-prompt
+            # return above, so a finished pane whose reply merely quotes
+            # a marker word still reads COMPLETED as it did at the base.
+            if re.search(ACTIVE_PROCESSING_PATTERN, tail_output, re.IGNORECASE | re.MULTILINE):
+                return TerminalStatus.PROCESSING
             if has_user and has_response:
                 return TerminalStatus.COMPLETED
             return TerminalStatus.IDLE
