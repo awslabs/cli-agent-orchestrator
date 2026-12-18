@@ -262,6 +262,9 @@ def _cao_fetch_history_impl(limit: int = 500, kinds: Optional[List[str]] = None)
     When kinds is an empty list or contains only empty strings after filtering,
     returns [] without calling the server (preserving the old EventLog.history([])
     semantics where kinds=[] matched nothing).
+
+    Raises ValueError if the response body is not a dict with an 'events' key
+    holding a list (empty lists are valid).
     """
 
     clamped_limit = max(0, min(limit, _HISTORY_RING_CAPACITY))
@@ -274,18 +277,25 @@ def _cao_fetch_history_impl(limit: int = 500, kinds: Optional[List[str]] = None)
         params["kinds"] = ",".join(filtered_kinds)
 
     payload = _get_json("/events/history", **params)
-    raw = (payload.get("events") or []) if isinstance(payload, dict) else []
-    events: List[Dict[str, Any]] = []
+
+    events = payload.get("events") if isinstance(payload, dict) else None
+    if not isinstance(events, list):
+        raise ValueError(
+            "GET /events/history returned an unexpected body: expected an object with an 'events' list"
+        )
+
+    raw = events
+    result_events: List[Dict[str, Any]] = []
     for event in raw:
         detail = event.get("detail", {}) or {}
         # Events are already normalized at append time; re-normalize defensively
         # when the original lifecycle event_type is preserved in detail.
         if "event_type" in detail:
             kind = normalize_kind(str(detail.get("event_type", event.get("kind"))), detail)
-            events.append({**event, "kind": kind})
+            result_events.append({**event, "kind": kind})
         else:
-            events.append(event)
-    return {"events": events}
+            result_events.append(event)
+    return {"events": result_events}
 
 
 def _stream_base_url() -> str:
