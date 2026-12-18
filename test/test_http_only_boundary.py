@@ -571,12 +571,30 @@ def _stale_pins(findings: Mapping[PinKey, Finding], allowlist: Mapping[PinKey, P
     return stale
 
 
+def _names_process_local_module(target: str, module: str) -> bool:
+    """True if an import target is ``module`` or a name under it, written any way.
+
+    ``_scoped_imports`` drops ``ImportFrom.level``, so ``from ..services import
+    event_log_service`` reaches here as ``services.event_log_service``. Like the
+    state-client check's ``FORBIDDEN_SUFFIXES``, match the module's path without
+    the package prefix, and anything ending in that path.
+    """
+
+    tail = module.split(".", 1)[1] if "." in module else module
+    for name in (module, tail):
+        if target == name or target.startswith(f"{name}."):
+            return True
+    return target.endswith(f".{tail}") or f".{tail}." in target
+
+
 def _process_local_violations(modules: Iterable[Tuple[str, ast.AST]]) -> List[str]:
     """Every import, in the given ``(relative path, tree)`` pairs, of a process-local module.
 
     Catches ``from pkg.event_log_service import x``, ``import pkg.event_log_service``
-    and ``from pkg.services import event_log_service``, at module scope or inside a
-    function. Unlike the state-module pins, nothing can excuse one of these.
+    and ``from pkg.services import event_log_service``, and the relative forms
+    ``from ..services.event_log_service import x`` and ``from ..services import
+    event_log_service``, at module scope or inside a function. Unlike the state-module
+    pins, nothing can excuse one of these.
     """
 
     violations: List[str] = []
@@ -588,7 +606,7 @@ def _process_local_violations(modules: Iterable[Tuple[str, ast.AST]]) -> List[st
                 module
                 for target in site.targets()
                 for module in PROCESS_LOCAL_STATE_MODULES
-                if target == module or target.startswith(f"{module}.")
+                if _names_process_local_module(target, module)
             }
             for module in sorted(hit):
                 violations.append(
@@ -653,8 +671,17 @@ def test_mcp_server_modules_do_not_import_process_local_state() -> None:
         "async def tool():\n"
         "    from cli_agent_orchestrator.services.event_log_service import get_event_log\n"
         "    return get_event_log().history()\n",
+        "from ..services.event_log_service import get_event_log\n",
+        "from ..services import event_log_service\n",
     ],
-    ids=["from-import", "plain-import", "from-package", "inside-a-tool"],
+    ids=[
+        "from-import",
+        "plain-import",
+        "from-package",
+        "inside-a-tool",
+        "relative-from-import",
+        "relative-from-package",
+    ],
 )
 def test_process_local_import_is_caught(source: str) -> None:
     """Each way of importing the event log is a finding, so the guard cannot be walked around."""
