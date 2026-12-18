@@ -193,12 +193,37 @@ source of "where did my memory go?" questions.
 
 Scope controls where a memory is stored and who can read it back.
 
+Choose a scope by **who can recall the note**. `global` means the fact is true for
+you in every project (such as a preference, standing rule or machine fact).
+Facts about one repository — including its issues, PRs and paths — belong in
+`project`, the default. Use `session` for this session and `agent` for this
+agent profile; `federated` is a machine-wide tier for reusable, non-secret
+lessons available to ordinary agents by recall across projects, but not
+auto-injected. The scope controls eligibility, not a promise to inject every
+stored note.
+Do not promote a repository fact to global just because its project id is
+uncertain.
+
+When `memory.store_scope_feedback.enabled` is `true` (default `false`), the
+successful MCP `memory_store` reply includes a `reach` line such as
+`global: available to agents across projects via recall; eligible for startup injection`.
+If a global store creates a topic tied to the caller's repository, the reply includes a
+non-blocking `hint` with a two-call move on one line: store the original content
+with the resolved key in `project`, then call `memory_forget` for that key in
+`global` only after the project store succeeds. The hint uses the actual key
+from the reply, including generated keys. This move is not atomic: if the
+project store fails, leave the global copy intact and retry the store. The
+heuristic looks for the current repository name or checkout path (including
+repository-qualified PR/issue references); a bare number such as `#123` is
+insufficient. With the setting off,
+the reply is unchanged.
+
 | Scope | Storage location | scope_id | Use when |
 |---|---|---|---|
 | `global` | `memory/global/wiki/global/` | none (`None`) | Cross-project facts: user preferences, coding standards |
-| `project` | `memory/{project_id}/wiki/project/` | `project_id` (cwd hash / override) | Project-specific: architecture decisions, conventions |
+| `project` | `memory/{project_id}/wiki/project/` | `project_id` (override / git remote / cwd hash) | Project-specific: architecture decisions, conventions |
 | `session` | `memory/global/wiki/session/{session_name}/` | `session_name` | Ephemeral: notes for current session only |
-| `agent` | `memory/global/wiki/agent/{agent_profile}/` | `agent_profile` | Role-specific: patterns the agent role always applies |
+| `agent` | `memory/global/wiki/agent/{agent_profile}/` | `agent_profile` | Role-specific: patterns available to this agent profile by recall |
 | `federated` | `memory/federated/wiki/federated/` | none (`None`) | Machine-wide shared tier: facts shared across all projects on this host |
 
 `project` is the default scope. Project identity resolves via a precedence chain — a
@@ -261,8 +286,9 @@ absent when nothing was superseded.
 
 The only argument that changes *where* the memory lands is `scope`. `memory_type` is
 carried along as a label and is orthogonal — pass `user`, `feedback`, `reference`, or
-`project` with any scope. Each non-`global` scope needs a piece of the terminal's
-context to resolve its `scope_id`; if it can't, the store raises `ValueError`.
+`project` with any scope. `project`, `session` and `agent` need the terminal's
+context to resolve a `scope_id`; `global` and `federated` need none. If a required
+id cannot be resolved, the store raises `ValueError`.
 
 ```python
 # global — cross-project. No scope_id needed.
@@ -335,7 +361,8 @@ memory_recall(
 
 `sort_by` controls ranking: `recency` (newest first), `score` (composite 3-factor —
 BM25 relevance + recency + usage), or `usage` (most accessed). When no `scope` is
-given, results follow scope precedence: `session` > `project` > `global`.
+given, results follow scope precedence: `session` > `project` > `global` >
+`agent` > `federated`. This recall order differs from startup injection eligibility.
 
 `memory.ranking.default_sort` defaults to `recency`, preserving the existing result
 order. Set it to `bm25` to make query recalls with neither `search_mode` nor `sort_by`

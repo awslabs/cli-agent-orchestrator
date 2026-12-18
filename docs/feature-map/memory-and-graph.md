@@ -45,6 +45,10 @@ Run `cao memory dream --scope global|project --dry-run`; choose a separate
 scratch directory with `--staging-root` when testing. There is no apply mode.
 
 Use the MCP tools `memory_store` and `memory_recall` for notes, and the
+`memory.store_scope_feedback.enabled` setting (default `false`) for opt-in
+store replies showing the note's audience and a non-blocking project-scope hint.
+Use `project` for facts about one repository; `global` for facts true in every
+project. The existing MCP reply is unchanged when the setting is off. Use
 `cao memory export` and `cao memory import` CLI commands for bundles. The provider importer is opt-in via
 `--format claude_code_auto_memory` and supports `--scope global|project|federated`
 and `--conflict skip` only.
@@ -55,6 +59,14 @@ To see content-free write receipts, set `memory.receipt.enabled` to `true`
 before delegating; it defaults to `false` and does not grant memory write tools.
 
 ## How to drive it
+
+In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
+store a synthetic new global note naming the current repository with `memory_store`.
+Verify `reach` describes recall across projects and `hint` suggests storing
+in `project` with the resolved key, then forgetting the global copy only after
+success; repeat with the setting off and verify both fields are absent. The targeted
+`test/mcp_server/test_memory_store_scope_feedback.py` performs this drive without
+touching the live memory store.
 
 In an isolated home with two dated synthetic notes and an initialized database,
 run `cao memory dream --scope global --dry-run --staging-root ./scratch-dream`.

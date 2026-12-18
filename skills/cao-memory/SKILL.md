@@ -25,11 +25,16 @@ Every memory has a **scope** (where it applies) and a **type** (what kind of fac
 
 | Scope | Applies to | Use for |
 |-------|-----------|---------|
-| `project` (default) | This repo / working directory | Conventions, architecture, build rules |
-| `global` | Every project | User identity, durable cross-project preferences |
-| `federated` | Every project on this machine | Reusable, repo-independent lessons worth sharing across all your work (rejects credentials) |
-| `session` | This run only | Short-lived task context |
-| `agent` | This agent role | Role-specific working notes |
+| `project` (default) | Agents in this project via recall (eligible for selective startup injection) | Conventions, architecture, build rules for one repository |
+| `global` | Agents across projects via recall (eligible for selective startup injection) | Things true for you in every project: preferences, standing rules, machine facts |
+| `federated` | Ordinary agents across projects on this machine via recall (not auto-injected) | Reusable, repo-independent lessons worth sharing across all your work (rejects credentials) |
+| `session` | Agents in this session via recall (eligible for selective startup injection) | Short-lived task context |
+| `agent` | Agents with this profile via recall (not ordinarily auto-injected) | Role-specific working notes |
+
+Choose by **who needs to see the note**, not how its project id is detected. Anything
+about one repository, including its PRs, issues and paths, belongs in `project`.
+When unsure, keep the default `project`; don't use `global` as a fallback for
+an uncertain project identity.
 
 **Types:** `project` (default), `user` (who the user is / preferences), `feedback`
 (corrections and how-to-work guidance), `reference` (pointers to docs, tickets, URLs).
@@ -56,6 +61,15 @@ authored-link edge production.
 
 A `memory_store` result may report same-key replacement in append mode when enabled.
 Use its version-pinned `memory_restore(key=..., scope=..., version=...)` hint.
+With `memory.store_scope_feedback.enabled` on, a successful result also reports
+`reach` (the scope and who can recall it; startup injection selects eligible
+notes, not every stored note). A global write that creates a topic and looks specific
+to the current repository additionally reports a `hint` with a two-call move on one line:
+`memory_store` in `project`, then `memory_forget` in `global` only after the store
+succeeds. Use the original content and resolved key in the hint. The move is
+not atomic: if the project store fails, leave the global copy intact and retry.
+Bare PR/issue numbers alone do not qualify. The hint is advisory and never
+blocks the write.
 
 ## Store — save anything worth remembering, immediately
 
@@ -84,7 +98,8 @@ Same `key` + `scope` upserts (updates in place) rather than duplicating.
 
 When a lesson is durable **and not specific to this repo** — a reusable library gotcha, a
 debugging trick, a tooling preference that holds everywhere — store it with
-`scope="federated"` so it follows you into every project on this machine, not just this one.
+`scope="federated"` so agents can recall it across projects on this machine;
+federated memories are not auto-injected.
 
 ```
 memory_store(
