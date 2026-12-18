@@ -596,6 +596,20 @@ class TestHermesComposerReader:
         )
         assert self._provider().extract_current_composer(pane) == "hello draft"
 
+    def test_clarify_row_between_rails_returns_none(self):
+        # Pins the "?" exclusion in COMPOSER_PROMPT_PATTERN on its own: no
+        # dialog text here, so _has_waiting_prompt does not trip, and only
+        # the prefix class keeps the clarify "? ❯" row from reading as an
+        # empty themed composer.
+        rail = "─" * 60
+        pane = (
+            "model │ 17.1K/1M │ [░░░░░░░░░░] 2% │ 7s │ ⏲ 3s\n"
+            f"{rail}\n"
+            "? ❯\n"
+            f"{rail}\n"
+        )
+        assert self._provider().extract_current_composer(pane) is None
+
     def test_themed_rails_draft_does_not_move_status(self):
         # The themed-rails shape is inferred from a synthetic pane, so a
         # draft there must not move status detection: the status-bar gate
