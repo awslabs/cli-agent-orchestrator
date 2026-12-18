@@ -1532,8 +1532,11 @@ class KiroCliProvider(BaseProvider):
         2. No IDLE prompt visible → PROCESSING (agent is generating response)
         3. Error indicators present → ERROR
         4. Permission prompt visible → WAITING_USER_ANSWER
-        5. Green arrow + prompt visible → COMPLETED (response ready)
-        6. Only prompt visible → IDLE (waiting for input)
+        5. Kiro's last OSC 7501 report is state=working from kiro-cli, and nothing after it
+           ends it (no idle prompt or placeholder, no return to the shell, no permission
+           dialog) → PROCESSING, even with a prompt or green arrow earlier in the buffer
+        6. Green arrow + prompt visible → COMPLETED (response ready)
+        7. Only prompt visible → IDLE (waiting for input)
 
         Native (herdr): if the backend can report a native agent_status, trust it
         and skip buffer parsing. On herdr the pipe-pane buffer is never fed, so
