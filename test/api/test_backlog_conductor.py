@@ -474,13 +474,16 @@ def test_a_replay_queued_on_the_workplace_lock_finds_the_guard_registered(
 
         engine.pause_before_reserve = queue_replay
         engine.pause_before_guard_wait = lambda request_id: waiting.set()
+        # Right after the workplace lock is released, hold the first call until the replay has
+        # looked up the guard: a guard registered only after the release would be missing.
+        engine.pause_after_unlock = lambda request_id: waiting.wait(20)
         threading.current_thread().name, name = "first", threading.current_thread().name
         try:
             results["first"] = engine.start("demo", item_id, "same", "Build", CONDUCTOR)
         finally:
             threading.current_thread().name = name
         replay.join(30)
-        engine.pause_before_guard_wait = None
+        engine.pause_before_guard_wait = engine.pause_after_unlock = None
         (code, body), (replay_code, replay_body) = results["first"], results["replay"]
         assert (code, replay_code) == (201, 200)
         assert replay_body["task_id"] == body["task_id"]

@@ -159,6 +159,7 @@ class RefreshCoordinator:
         self.pause_before_reserve: Callable[[str], None] | None = None
         self.pause_after_reserve: Callable[[str], None] | None = None
         self.pause_before_guard_wait: Callable[[str], None] | None = None
+        self.pause_after_unlock: Callable[[str], None] | None = None
 
     def register(
         self, slug: str, root: str, actor: Principal = LOCAL_OPERATOR
@@ -508,6 +509,8 @@ class RefreshCoordinator:
                     self._guards[request_id] = guard
         finally:
             lock.release()
+            if guard is not None and self.pause_after_unlock is not None:
+                self.pause_after_unlock(request_id)
         if guard is None:
             return self._replay(slug, request_id, item_id, expected_output, caller_id)
         try:
