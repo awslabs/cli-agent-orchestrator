@@ -1,5 +1,6 @@
 """Unit tests for Hermes provider."""
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -487,3 +488,87 @@ def test_exit_cli():
 def test_blocks_orchestrated_input_while_waiting_user_answer():
     provider = HermesProvider("tid", "sess", "win", None)
     assert provider.blocks_orchestrated_input_while_waiting_user_answer is True
+
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def _load_composer_fixture(name: str) -> str:
+    return (FIXTURES_DIR / name).read_text(encoding="utf-8")
+
+
+class TestHermesComposerReader:
+    """extract_current_composer against captured Hermes v0.23.5 panes (#1494)."""
+
+    def _provider(self):
+        return HermesProvider("tid", "sess", "win", None)
+
+    @pytest.mark.parametrize(
+        ("fixture", "expected"),
+        [
+            ("hermes_composer_empty.txt", ""),
+            ("hermes_composer_draft.txt", "draft marker alpha bravo charlie"),
+            (
+                "hermes_composer_multiline.txt",
+                "first draft line\n"
+                "second draft line with enough words to wrap around the "
+                "composer width boundary here ok",
+            ),
+            (
+                "hermes_composer_blank_line.txt",
+                "first draft line\n\nlast draft line",
+            ),
+        ],
+    )
+    def test_captured_panes(self, fixture, expected):
+        pane = _load_composer_fixture(fixture)
+        assert self._provider().extract_current_composer(pane) == expected
+
+    def test_same_text_in_transcript_is_not_the_draft(self):
+        pane = (
+            "● draft marker alpha bravo charlie\n\n"
+            " ─  ⚕ Hermes  ────────────────────────────────────────────────\n\n"
+            "     OK\n\n"
+            "❯ draft marker alpha bravo charlie\n"
+            " ☤ claude-sonnet-4 │ local-session\n"
+        )
+        assert (
+            self._provider().extract_current_composer(pane)
+            == "draft marker alpha bravo charlie"
+        )
+
+    def test_transcript_only_empty_composer(self):
+        pane = (
+            "● draft marker alpha bravo charlie\n\n"
+            " ─  ⚕ Hermes  ────────────────────────────────────────────────\n\n"
+            "     OK\n\n"
+            "❯\n"
+            " ☤ claude-sonnet-4 │ local-session\n"
+        )
+        assert self._provider().extract_current_composer(pane) == ""
+
+    def test_themed_rails_draft(self):
+        rail = "─" * 60
+        pane = (
+            "model │ 17.1K/1M │ [░░░░░░░░░░] 2% │ 7s │ ⏲ 3s\n"
+            f"{rail}\n"
+            "custom-worker ❯ hello draft\n"
+            f"{rail}\n"
+        )
+        assert self._provider().extract_current_composer(pane) == "hello draft"
+
+    def test_bare_empty_prompt(self):
+        assert self._provider().extract_current_composer(HERMES_COMPLETED_OUTPUT) == ""
+
+    @pytest.mark.parametrize(
+        "pane",
+        [
+            HERMES_PROCESSING_OUTPUT,
+            HERMES_WAITING_CLARIFY_OUTPUT,
+            HERMES_IDLE_UNKNOWN_SYMBOL_OUTPUT,
+            "",
+            "hello world\nfoo bar\n",
+        ],
+    )
+    def test_unfamiliar_layouts_return_none(self, pane):
+        assert self._provider().extract_current_composer(pane) is None
