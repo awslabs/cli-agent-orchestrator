@@ -56,7 +56,7 @@ The operator is the person responsible for the server and its launch environment
    up or installing a profile and launching (step 5), sending a paid model prompt (step 6), and
    every undo (step 7).
 3. **Logins, keys and consent are the user's.** Never type at their prompts or handle a
-   token. Hand them the exact command (steps 2 and 3). The signed-in second-wave round trip is theirs (step 6).
+   token. Hand them the exact command (steps 2 and 3). The signed-in Hermes, Kimi Code and OpenCode round trip is theirs (step 6).
 4. **Never print secrets.** No bare `env` or `printenv`, no echoed values, no `cat` of a key
    file or of a provider's login file, no `cao env list`. Report variable names only.
 5. **Use exact names** from this page or from the user, never a short name you heard. The
@@ -380,7 +380,7 @@ cao session send "$SESSION" "Reply with one line: the names of your tools that c
 **What you should see:** a reply that names `assign`, `handoff` and `send_message`. If they
 are missing, the provider section's MCP check says where it broke.
 
-### Second-wave supervisor round trip
+### Supervisor round trip for Hermes, Kimi Code and OpenCode
 
 > **User step.** The signed-in round trip is pending for Hermes, Kimi Code and OpenCode.
 > Confirm the supervisor's provider with `cao session status "$SESSION"` and get approval for model calls and cost.
@@ -409,8 +409,9 @@ are missing, the provider section's MCP check says where it broke.
 >
 > Inspect the actual tool result for `HANDOFF_OK`: the user attaches to the supervisor's
 > pane (`tmux attach -t "$SESSION"`) and reads the `handoff` result there without typing.
-> No `cao` command shows a handoff's returned result, and CAO removes the handoff worker
-> once it answers (check before use). Treat supervisor stdout alone
+> No `cao` command shows a handoff's returned result (check before use). CAO removes the
+> handoff worker once it answers, unless `terminal.keep_finished.enabled` is on: then it
+> keeps a worker whose handoff succeeded idle until its keep window ends. Treat supervisor stdout alone
 > as inconclusive. Stop on failure or missing evidence. Report both markers and
 > end through [Undo](#7-undo). A `mock_cli` run checks only CAO orchestration.
 
@@ -937,7 +938,7 @@ See [Per-Worker KIMI_CODE_HOME](../kimi-cli.md#per-worker-kimi_code_home) for co
 **5–6. Launch and verify.** Set `PROVIDER=kimi_cli` and follow
 [shared launch](#5-launch-under-cao) from the approved workspace. The operator checks logs locally and reports only `kimi_dialect_resolved`, `kimi_runtime_home_built` or `kimi_runtime_home_trust_skip`, the dialect label and whether `cao-mcp-server` is listed. Expect `dialect=code` and a built runtime home.
 Stop and ask on a skipped, truncated or `not-a-directory` trust snapshot.
-Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and use the first assigned worker in the [round trip](#second-wave-supervisor-round-trip) to check trust. Verify its callback and directory before handoff. Stop on a trust prompt or refusal.
+Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and use the first assigned worker in the [round trip](#supervisor-round-trip-for-hermes-kimi-code-and-opencode) to check trust. Verify its callback and directory before handoff. Stop on a trust prompt or refusal.
 
 **7. Undo.** Follow [shared Undo](#7-undo). CAO removes the stopped
 worker's runtime home on cleanup. The user reverses the trust granted
@@ -1016,7 +1017,7 @@ chooses. Verify the old path is absent. Stop and ask on any uncertainty.
 ## FAQ
 
 **Can the agent do the whole thing?** Everything except the login, the first run, the server and pane check in step 4,
-the signed-in second-wave round trip in step 6, and the OKs.
+the signed-in Hermes, Kimi Code and OpenCode round trip in step 6, and the OKs.
 
 **Why didn't OpenCode's launch flag change permissions?** CAO says
 `Note: --yolo has no runtime effect on opencode_cli.` Review the installed policy.

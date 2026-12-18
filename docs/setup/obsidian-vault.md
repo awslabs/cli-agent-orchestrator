@@ -40,8 +40,11 @@ finding codes and recall behavior.
   within the same scope and scope ID by design and groups these findings by
   source note. Your own vault can show the same finding for links that work
   in Obsidian. The demo README's zero-finding baseline is incorrect. For
-  this walkthrough, copy the seven generated
-  Markdown files into a disposable vault and use a separate CAO home. The
+  this walkthrough, run `./vault-demo.sh up` in the demo's folder of a CAO
+  checkout. It writes seven Markdown files under `DemoVault` in
+  `${CAO_VAULT_DEMO_DIR:-${TMPDIR:-/tmp}/cao-vault-demo}`.
+  Copy the six `Notes/*.md` files into a disposable vault; step 4 adds the
+  seventh, `CAO/Agent Notes.md`. Use a separate CAO home. The
   demo's `up` command already applies its own index. [Repository demo](../../examples/integrations/obsidian-vault-demo/README.md)
 - The HTTP checks below use a local server with auth off. If auth is on, use
   the user's existing authenticated client for the same requests with read
@@ -91,8 +94,8 @@ Ask in this order, skipping answers already provided.
    contains the managed folder and is writable. Step 4 checks its path
    whether the folder already exists or will be created.
 5. Which existing note with a known `cao.key` and scope should prove recall?
-   If possible, also choose a native key in a scope that will be mapped so you
-   can check that it returns after undo.
+   If possible, also choose a native key in a global or project scope that
+   will be mapped so you can check that it returns after undo.
 
 Choose disjoint mapping folders and distinct `(scope, scope_id)` pairs. Use
 relative POSIX paths without `..`. Omit `scope_id` for `global`. Use CAO's
@@ -197,6 +200,11 @@ Keep the printed backup or absence marker path and retain that file until
 the user chooses to close the Undo window. If this scope starts empty,
 record that baseline and proceed with the backup.
 
+These requests use global scope. For a project key, use
+`?scope=project&scope_id=<resolved project ID>` instead of `?scope=global`
+here and in the native-key checks of steps 8 and 10. It then prints
+`<native key> project native`.
+
 **What you should see** is `<native key> global native` for the global
 baseline when one exists, followed by the settings path and the backup or
 absence marker path described in the shared settings section.
@@ -248,8 +256,8 @@ path, vault root and managed folder for the postcheck.
 > **User step.** With your OK, create the agreed folder in your own
 > terminal. Set `VAULT_ROOT` and `MANAGED_FOLDER` to the answers from step 1
 > in that terminal. If the directory already exists, confirm the exact
-> directory CAO may manage. For the demo copy, place the original
-> `CAO/Agent Notes.md` in the managed folder after creating it.
+> directory CAO may manage. For the demo copy, copy `CAO/Agent Notes.md`
+> from `DemoVault` into the managed folder after creating it.
 > To prepare a zero-finding sample, make the demo's four cross-scope
 > wikilinks plain text in the disposable copies. Remove the square brackets
 > around `Managed Folder` and `Scopes` in `CAO/Agent Notes.md`, and around
@@ -313,6 +321,10 @@ The root must be an existing absolute directory outside CAO's home and
 other protected paths. The single writable mapping needs `index: true`.
 The example sets the explicit recall limit to the injection scope budget
 and uses the default [scan bounds](../obsidian-vault.md#scan-selection-and-bounds).
+Both mappings set `inject: false`, so the 1000 cap only clips explicit recall:
+a longer note body comes back cut, ending in `[Content truncated for recall]`.
+It also avoids the warning CAO logs for a cap above 1000. Keep the
+default 4096 if full bodies matter.
 
 Follow [Restart the server and wait for health](snippets.md#restart-the-server-and-wait-for-health)
 and present the exact stop and start actions when asking for the user's OK.
@@ -405,7 +417,7 @@ From the project directory used for step 2, also run:
 cao memory list --scope project
 ```
 
-If you recorded a native global key, check only its HTTP status while the
+If you recorded a native key, check only its HTTP status while the
 mapping is active.
 
 ```bash
