@@ -1,0 +1,36 @@
+Session: local-session
+Welcome to Hermes Agent! Type your message or /help for commands.
+❯ first draft line
+second draft line with enough words to wrap around the composer width boundary here ok
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ☤ claude-sonnet-4 │ local-session
