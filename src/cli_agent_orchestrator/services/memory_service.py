@@ -12,6 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 from typing import (
@@ -26,6 +27,7 @@ from typing import (
     TypeVar,
     cast,
 )
+from urllib.parse import urlsplit
 
 from cli_agent_orchestrator.constants import (
     MEMORY_BASE_DIR,
@@ -486,6 +488,140 @@ def _git_remote_identity(cwd: Path) -> Optional[str]:
     return url or None
 
 
+def _project_identity_enabled() -> bool:
+    from cli_agent_orchestrator.services.settings_service import get_memory_settings
+
+    identity = get_memory_settings().get("project_identity", {})
+    return isinstance(identity, dict) and identity.get("enabled") is True
+
+
+_SSH_CONFIG_LOOKUP_TIMEOUT_SECONDS = 2
+
+
+def _ssh_hostname(host: str) -> str:
+    """Use the cached hostname only when SSH configuration was read successfully."""
+    try:
+        return _successful_ssh_hostname(host)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return host
+
+
+@lru_cache(maxsize=None)
+def _successful_ssh_hostname(host: str) -> str:
+    result = subprocess.run(
+        ["ssh", "-G", host],
+        capture_output=True,
+        text=True,
+        timeout=_SSH_CONFIG_LOOKUP_TIMEOUT_SECONDS,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError("ssh -G failed")
+    actual = next(
+        (
+            line.split(None, 1)[1]
+            for line in result.stdout.splitlines()
+            if line.lower().startswith("hostname ")
+        ),
+        None,
+    )
+    if actual is None or not re.fullmatch(r"[a-zA-Z0-9._-]+", actual):
+        raise ValueError("ssh -G returned no valid hostname")
+    return actual
+
+
+def _canonical_remote_id(url: str) -> str:
+    """Resolve dotless SSH aliases without connecting, using the two-second budget."""
+    stripped = url.strip()
+    is_ssh_uri = stripped.lower().startswith(("ssh://", "git+ssh://"))
+    if is_ssh_uri:
+        parsed = urlsplit(stripped)
+        host = parsed.hostname
+    elif ":" in stripped and "://" not in stripped:
+        host = stripped.split("@")[-1].split(":", 1)[0]
+    else:
+        host = None
+    if not host or "." in host or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", host):
+        return _normalize_git_remote(url)
+    actual = _ssh_hostname(host)
+    if actual.lower() == host.lower():
+        return _normalize_git_remote(url)
+    if is_ssh_uri:
+        host_port = parsed.netloc.rsplit("@", 1)[-1]
+        prefix = parsed.netloc[: -len(host_port)]
+        rewritten = parsed._replace(netloc=f"{prefix}{actual}{host_port[len(host):]}").geturl()
+    else:
+        username, separator, host_path = stripped.rpartition("@")
+        rewritten = f"{username}{separator}{actual}{host_path[len(host):]}"
+    return _normalize_git_remote(rewritten)
+
+
+def _project_bookkeeping_safe(operation: Callable[..., Any], *args: Any) -> Any:
+    try:
+        return operation(*args)
+    except Exception as exc:
+        logger.debug(
+            "project identity bookkeeping failed (non-fatal): %s: %s", operation.__name__, exc
+        )
+        return None
+
+
+def _resolve_project_id_v2(
+    cwd: Optional[Path], cwd_hash: Optional[str], override: Optional[str]
+) -> str:
+    from cli_agent_orchestrator.clients.database import (
+        get_or_record_project_path,
+        get_project_id_by_alias,
+        get_project_join_target,
+        record_project_display_name,
+        record_project_join,
+        record_project_spelling,
+    )
+
+    remote = _git_remote_identity(cwd) if cwd is not None and not override else None
+    project_id = override or (_canonical_remote_id(remote) if remote else cwd_hash)
+    if project_id is None:
+        raise ProjectIdentityResolutionError(
+            "Cannot resolve project identity: no override, no git remote, and no cwd provided"
+        )
+    raw_name = (
+        remote.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        if remote
+        else cwd.name if cwd else project_id
+    )
+    if raw_name.lower().endswith(".git"):
+        raw_name = raw_name[:-4]
+    display_name = re.sub(r"[^a-zA-Z0-9._-]", "-", raw_name)[:128] or project_id
+    _project_bookkeeping_safe(record_project_display_name, project_id, display_name)
+    path_owner = (
+        _project_bookkeeping_safe(
+            get_or_record_project_path, os.path.realpath(str(cwd)), project_id
+        )
+        or project_id
+        if cwd
+        else project_id
+    )
+    if remote:
+        old_spelling = _normalize_git_remote(remote)
+        scheme = remote.strip().split("://", 1)[0].lower() if "://" in remote else "ssh"
+        _project_bookkeeping_safe(record_project_spelling, project_id, f"{scheme}:{old_spelling}")
+        if old_spelling != project_id:
+            _project_bookkeeping_safe(
+                record_project_join, project_id, old_spelling, "remote_spelling"
+            )
+    if cwd_hash and cwd_hash != project_id:
+        previous = (
+            _project_bookkeeping_safe(get_project_join_target, cwd_hash)
+            or _project_bookkeeping_safe(get_project_id_by_alias, cwd_hash)
+            or (path_owner if path_owner != project_id else None)
+        )
+        if previous and previous != project_id:
+            _project_bookkeeping_safe(record_project_join, project_id, previous, "known_path")
+        elif not previous:
+            _project_bookkeeping_safe(record_project_join, project_id, cwd_hash, "folder_hash")
+    return project_id
+
+
 def _record_alias_safe(project_id: str, alias: str, kind: str) -> None:
     """Opportunistically record an alias row; swallow DB errors.
 
@@ -526,6 +662,8 @@ def resolve_project_id(cwd: Optional[Path]) -> str:
             logger.debug(f"cwd-hash derivation failed for {cwd}: {e}")
 
     override = _read_project_id_override()
+    if _project_identity_enabled():
+        return _resolve_project_id_v2(cwd, cwd_hash, override)
     if override:
         if cwd_hash and override != cwd_hash:
             _record_alias_safe(override, cwd_hash, "cwd_hash")
@@ -5526,6 +5664,43 @@ class MemoryService:
                             dirs.append(alias_dir)
                 except Exception as e:
                     logger.debug(f"alias dir enumeration failed: {e}")
+                if _project_identity_enabled():
+                    try:
+                        from cli_agent_orchestrator.clients.database import list_project_joins
+
+                        for join in list_project_joins(project_scope_id):
+                            try:
+                                source_id = join["source_id"]
+                                source_dir = Path(
+                                    safe_join_under_base(
+                                        str(self.base_dir),
+                                        source_id,
+                                        description="project identity",
+                                    )
+                                )
+                            except (ValueError, KeyError, TypeError):
+                                logger.debug("invalid joined project identity skipped")
+                                continue
+                            if source_dir.exists() and source_dir not in dirs:
+                                dirs.append(source_dir)
+                            for alias in list_aliases_for_project(source_id):
+                                if alias.get("kind") != "cwd_hash":
+                                    continue
+                                try:
+                                    alias_dir = Path(
+                                        safe_join_under_base(
+                                            str(self.base_dir),
+                                            alias["alias"],
+                                            description="project identity",
+                                        )
+                                    )
+                                except (ValueError, KeyError, TypeError):
+                                    logger.debug("invalid joined project alias skipped")
+                                    continue
+                                if alias_dir.exists() and alias_dir not in dirs:
+                                    dirs.append(alias_dir)
+                    except Exception as e:
+                        logger.debug(f"project identity search skipped: {e}")
         # Without context and scan_all=False, only global is safe (agent/MCP context).
 
         return dirs

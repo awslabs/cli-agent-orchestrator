@@ -196,7 +196,7 @@ Scope controls where a memory is stored and who can read it back.
 | Scope | Storage location | scope_id | Use when |
 |---|---|---|---|
 | `global` | `memory/global/wiki/global/` | none (`None`) | Cross-project facts: user preferences, coding standards |
-| `project` | `memory/{project_id}/wiki/project/` | `project_id` (cwd hash / override) | Project-specific: architecture decisions, conventions |
+| `project` | `memory/{project_id}/wiki/project/` | `project_id` (remote / local hash / override) | Project-specific: architecture decisions, conventions |
 | `session` | `memory/global/wiki/session/{session_name}/` | `session_name` | Ephemeral: notes for current session only |
 | `agent` | `memory/global/wiki/agent/{agent_profile}/` | `agent_profile` | Role-specific: patterns the agent role always applies |
 | `federated` | `memory/federated/wiki/federated/` | none (`None`) | Machine-wide shared tier: facts shared across all projects on this host |
@@ -205,6 +205,51 @@ Scope controls where a memory is stored and who can read it back.
 `CAO_PROJECT_ID` / `memory.project_id` override, then the normalized git remote URL, then
 `sha256(realpath(cwd))[:12]` as a fallback — so a project stays recallable across renames
 and moves.
+
+With `memory.project_identity.enabled=true` (off by default), project IDs come
+from the canonical origin remote. SSH remotes with dotted hosts use the host
+as written, so SCP-style, `ssh://`, and HTTPS URLs for the same host, owner,
+and repository share one project even if SSH config maps that host to a different
+`HostName`. Dotless SSH aliases use their configured `HostName` when `ssh -G`
+succeeds.
+Different owners, including forks, remain different projects. Without a
+remote, the local folder hash remains the ID until that folder acquires one.
+The display name is the remote's repository name, or the folder name when
+there is no remote (including when an override is set); it is set on first
+resolution and is not the override or hash. It does not change ownership.
+When enabled, CAO runs `ssh -G <host>` only for dotless SSH aliases to read
+SSH configuration (successful lookups are cached per host per process). It does
+not connect to the host, but SSH evaluates your `Match exec` configuration
+while reading it. With the setting off, CAO does not run `ssh -G`.
+
+Each project can have multiple identities: historical remote spellings, folder
+hashes, and known paths. Proven joins (the same remote in two spellings, a
+previously known folder hash, or a folder whose remote changes once) are recorded
+automatically. Recall and injection search the joined identities, including
+old project directories; notes are never moved or rewritten on upgrade.
+Unproven similarities, such as a shared root commit, do not cause a join.
+`cao memory which` prints the current project and its identities;
+`cao memory project list` shows projects and join receipt IDs. To undo a join,
+use `cao memory project split JOIN_ID`. Splitting marks the receipt undone,
+removes the joined identity from contextual recall, and prevents the resolver
+from automatically rejoining it. After a `remote_spelling` split, even the
+original checkout resolves to the canonical project ID, so notes under the old
+spelling are hidden from contextual recall. Use `cao memory list --all` to find
+those notes, or `cao memory project link JOIN_ID` to restore recall from that
+receipt. Linking cannot create a free-form join. The note files and older alias
+rows remain unchanged.
+
+**Known limits.** A dotted SSH alias (for example `Host gh.work` pointing to
+`github.com`) is not resolved and gets its own project. A dotless SSH alias
+whose `HostName` differs from the HTTPS remote's host (for example `Host gh`
+with `HostName ssh.github.com` for GitHub SSH over port 443) also gets its own
+project. When this setting changes a vault-mapped project's ID, native notes
+under the old ID stay reachable through the join, but the vault mapped to the
+old ID no longer binds until its mapping is updated to the new ID. After a folder's second
+remote change, only its first change is joined; notes from the middle remote
+are hidden from the later project. Turning this setting off stops searching
+joined identities, so notes written while enabled may no longer be recalled
+until the setting is enabled again.
 
 **scope_id resolution.** `global` and `federated` need no id (`scope_id=None`). Every
 other scope requires a resolvable id, taken from the terminal's context — `project` from

@@ -48,6 +48,23 @@ Use the MCP tools `memory_store` and `memory_recall` for notes, and the
 `cao memory export` and `cao memory import` CLI commands for bundles. The provider importer is opt-in via
 `--format claude_code_auto_memory` and supports `--scope global|project|federated`
 and `--conflict skip` only.
+With `memory.project_identity.enabled=true`, `cao memory which` shows the canonical
+remote project and its proven identities. `cao memory project list` shows
+reversible join receipts; `cao memory project split JOIN_ID` removes the joined
+identity from contextual recall without moving notes. A `remote_spelling` split
+hides old-identity notes even from the original checkout; `cao memory list --all`
+finds them, and `cao memory project link JOIN_ID` restores contextual recall by
+reactivating the receipt. The setting defaults to off.
+Set it with `cao config set memory.project_identity.enabled true`.
+SSH remotes with dotted hosts use the host as written, regardless of `HostName`;
+dotless aliases resolve through SSH config when lookup succeeds. A dotted SSH
+alias such as `gh.work` is not resolved and gets its own project. A dotless SSH
+alias whose `HostName` differs from the HTTPS remote's host (for example
+`Host gh` with `HostName ssh.github.com` for GitHub SSH over port 443) also gets
+its own project. A second remote change in one folder does not join the middle
+remote; turning the setting off also stops searching joined identities.
+If `which` or `project list` reports missing identity tables, run `cao init` or
+restart `cao-server` before retrying.
 For local worker delegation, first enable `memory.briefing.enabled` (default
 `false`, and `memory.enabled` must remain on), then pass a `memory` pack to
 `assign` or `handoff`.
@@ -55,6 +72,14 @@ To see content-free write receipts, set `memory.receipt.enabled` to `true`
 before delegating; it defaults to `false` and does not grant memory write tools.
 
 ## How to drive it
+
+In an isolated home, create two local git repositories with equivalent SSH
+and HTTPS origin URLs, configure a synthetic SSH alias's `HostName` (use an
+isolated `ssh -G` wrapper so the real user configuration is not read), and enable
+`memory.project_identity.enabled`. Run `cao memory which` in each directory;
+both print the same project ID. `cao memory project list` prints the joined
+legacy identity with a receipt; splitting that receipt removes its old folder
+from contextual recall.
 
 In an isolated home with two dated synthetic notes and an initialized database,
 run `cao memory dream --scope global --dry-run --staging-root ./scratch-dream`.

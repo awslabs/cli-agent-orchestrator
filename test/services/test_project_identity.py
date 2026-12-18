@@ -80,6 +80,15 @@ def clear_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def isolate_ssh_hostname_cache() -> Any:
+    from cli_agent_orchestrator.services.memory_service import _successful_ssh_hostname
+
+    _successful_ssh_hostname.cache_clear()
+    yield
+    _successful_ssh_hostname.cache_clear()
+
+
 def _init_repo(path: Path, remote_url: str) -> None:
     path.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=path, check=True, capture_output=True)
@@ -472,3 +481,567 @@ def test_legacy_cwd_hash_dir_remains_searchable_after_alias_recorded(
     dir_names = {d.name for d in dirs}
     assert legacy_hash in dir_names
     assert canonical in dir_names
+
+
+def test_v2_ssh_alias_and_https_share_project_and_notes(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.services import memory_service
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    original_run = memory_service.subprocess.run
+
+    def ssh_host(command, **kwargs):
+        if command[:2] == ["ssh", "-G"]:
+            return subprocess.CompletedProcess(command, 0, "hostname github.com\n", "")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(memory_service.subprocess, "run", ssh_host)
+    alias_repo = tmp_path / "alias"
+    web_repo = tmp_path / "web"
+    ssh_repo = tmp_path / "ssh"
+    _init_repo(alias_repo, "git@github-work:acme/widgets.git")
+    _init_repo(web_repo, "https://github.com/acme/widgets.git")
+    _init_repo(ssh_repo, "ssh://git@github.com/Acme/Widgets.git")
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    assert (
+        resolve_project_id(alias_repo)
+        == resolve_project_id(web_repo)
+        == resolve_project_id(ssh_repo)
+    )
+    assert resolve_project_id(alias_repo) == "github-com-acme-widgets"
+    assert (
+        memory_service._canonical_remote_id("SSH://git@GITHUB-WORK/Acme/Widgets.GIT")
+        == "github-com-acme-widgets"
+    )
+    from cli_agent_orchestrator.clients.database import list_project_spellings
+
+    assert {"ssh:github-work-acme-widgets", "https:github-com-acme-widgets"} <= set(
+        list_project_spellings("github-com-acme-widgets")
+    )
+    old = svc.base_dir / "github-work-acme-widgets"
+    old.mkdir(parents=True)
+    assert old in svc._get_search_dirs("project", {"cwd": str(web_repo)})
+
+
+def test_v2_port_443_ssh_and_https_share_project(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.services import memory_service, settings_service
+
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    original_run = memory_service.subprocess.run
+    ssh_calls = []
+
+    def ssh_host(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[:2] == ["ssh", "-G"]:
+            ssh_calls.append(command[2])
+            return subprocess.CompletedProcess(command, 0, "hostname ssh.github.com\n", "")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(memory_service.subprocess, "run", ssh_host)
+    scp_repo = tmp_path / "scp"
+    uri_repo = tmp_path / "uri"
+    web_repo = tmp_path / "web"
+    _init_repo(scp_repo, "git@github.com:acme/widgets.git")
+    _init_repo(uri_repo, "ssh://git@github.com/acme/widgets.git")
+    _init_repo(web_repo, "https://github.com/acme/widgets.git")
+    assert {resolve_project_id(repo) for repo in (scp_repo, uri_repo, web_repo)} == {
+        "github-com-acme-widgets"
+    }
+    assert ssh_calls == []
+
+
+def test_v2_dotless_ssh_alias_joins_https_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cli_agent_orchestrator.services import memory_service
+
+    ssh_calls = []
+
+    def ssh_host(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        ssh_calls.append(command[2])
+        return subprocess.CompletedProcess(command, 0, "hostname github.com\n", "")
+
+    monkeypatch.setattr(memory_service.subprocess, "run", ssh_host)
+    assert memory_service._canonical_remote_id("git@github-work:acme/widgets.git") == (
+        memory_service._canonical_remote_id("https://github.com/acme/widgets.git")
+    )
+    assert ssh_calls == ["github-work"]
+
+
+def test_v2_dotted_ssh_alias_is_not_rewritten(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cli_agent_orchestrator.services import memory_service
+
+    ssh_calls = []
+
+    def ssh_host(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        ssh_calls.append(command[2])
+        return subprocess.CompletedProcess(command, 0, "hostname github.com\n", "")
+
+    monkeypatch.setattr(memory_service.subprocess, "run", ssh_host)
+    assert memory_service._canonical_remote_id("git@gh.work:acme/widgets.git") == (
+        "gh-work-acme-widgets"
+    )
+    assert ssh_calls == []
+
+
+def test_v2_no_git_gains_remote_and_split_restores_search(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.clients.database import (
+        list_project_joins,
+        list_project_paths,
+        split_project_join,
+    )
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    local_id = resolve_project_id(plain)
+    (svc.base_dir / local_id).mkdir(parents=True)
+    _init_repo(plain, "https://github.com/acme/widgets.git")
+    canonical = resolve_project_id(plain)
+    assert canonical == "github-com-acme-widgets"
+    assert svc.base_dir / local_id in svc._get_search_dirs("project", {"cwd": str(plain)})
+    joins = list_project_joins(canonical)
+    assert len(joins) == 1
+    assert os.path.realpath(plain) in list_project_paths(local_id)
+    split_project_join(joins[0]["id"])
+    assert svc.base_dir / local_id not in svc._get_search_dirs("project", {"cwd": str(plain)})
+
+
+def test_v2_set_url_joins_but_fork_does_not(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.clients.database import list_project_joins
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    repo = tmp_path / "repo"
+    fork = tmp_path / "fork"
+    _init_repo(repo, "https://github.com/acme/widgets.git")
+    _init_repo(fork, "https://github.com/other/widgets.git")
+    assert resolve_project_id(repo) != resolve_project_id(fork)
+    assert "github-com-acme-widgets" not in {
+        item["source_id"] for item in list_project_joins(resolve_project_id(fork))
+    }
+    subprocess.run(
+        ["git", "remote", "set-url", "origin", "https://github.com/newowner/widgets.git"],
+        cwd=repo,
+        capture_output=True,
+        check=True,
+    )
+    new_id = resolve_project_id(repo)
+    assert "github-com-acme-widgets" in {item["source_id"] for item in list_project_joins(new_id)}
+    assert "github-com-other-widgets" not in {
+        item["source_id"] for item in list_project_joins(new_id)
+    }
+
+
+def test_v2_existing_alias_stays_exactly_intact_through_join_and_split(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.clients.database import list_project_joins, split_project_join
+
+    repo = tmp_path / "repo"
+    _init_repo(repo, "https://github.com/acme/widgets.git")
+    old_id = resolve_project_id(repo)
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    note_file = svc.base_dir / old_id / "wiki" / "project" / "old-note.md"
+    note_file.parent.mkdir(parents=True)
+    original_bytes = b"# Original project note\n\r\nDo not rewrite this file.\n"
+    note_file.write_bytes(original_bytes)
+    cwd_hash = hashlib.sha256(os.path.realpath(repo).encode()).hexdigest()[:12]
+    previous = list_aliases_for_project(old_id)
+    subprocess.run(
+        ["git", "remote", "set-url", "origin", "https://github.com/newowner/widgets.git"],
+        cwd=repo,
+        capture_output=True,
+        check=True,
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    new_id = resolve_project_id(repo)
+    join = next(item for item in list_project_joins(new_id) if item["source_id"] == old_id)
+    assert note_file.read_bytes() == original_bytes
+    assert list_aliases_for_project(old_id) == previous
+    assert get_project_id_by_alias(cwd_hash) == old_id
+    split_project_join(join["id"])
+    resolve_project_id(repo)
+    assert list_aliases_for_project(old_id) == previous
+    assert note_file.read_bytes() == original_bytes
+    assert not any(item["source_id"] == old_id for item in list_project_joins(new_id))
+
+
+def test_v2_disabled_preserves_legacy_remote_and_no_join(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.clients.database import list_project_joins
+
+    repo = tmp_path / "repo"
+    _init_repo(repo, "git@github-work:acme/widgets.git")
+    from cli_agent_orchestrator.services import memory_service
+
+    original_run = memory_service.subprocess.run
+
+    def only_git(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert command[:2] != ["ssh", "-G"]
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(memory_service.subprocess, "run", only_git)
+    assert resolve_project_id(repo) == "github-work-acme-widgets"
+    assert list_project_joins("github-com-acme-widgets") == []
+
+
+def test_v2_failed_ssh_lookup_does_not_guess_a_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cli_agent_orchestrator.services import memory_service
+
+    monkeypatch.setattr(
+        memory_service.subprocess,
+        "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(
+            command, 1, "hostname github.com\n", "invalid SSH configuration"
+        ),
+    )
+    assert (
+        memory_service._canonical_remote_id("git@github-work:acme/widgets.git")
+        == "github-work-acme-widgets"
+    )
+
+
+def test_v2_invalid_flag_keeps_legacy_resolution(
+    tmp_path: Path, isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CAO_PROJECT_ID", raising=False)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": "invalid"},
+    )
+    repo = tmp_path / "repo"
+    _init_repo(repo, "git@github-work:acme/widgets.git")
+    assert resolve_project_id(repo) == "github-work-acme-widgets"
+
+
+def test_v2_recall_and_injection_from_second_remote_spelling(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.clients.database import list_project_joins, split_project_join
+
+    repo = tmp_path / "alias"
+    reader = tmp_path / "web"
+    _init_repo(repo, "git@github-work:acme/widgets.git")
+    _init_repo(reader, "https://github.com/acme/widgets.git")
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _run(
+        svc.store(
+            content="Project context shared through proven remote identity",
+            scope="project",
+            memory_type="project",
+            key="identity-test-note",
+            terminal_context={"cwd": str(repo)},
+        )
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    from cli_agent_orchestrator.services import memory_service
+
+    original_run = memory_service.subprocess.run
+
+    def ssh_host(command, **kwargs):
+        if command[:2] == ["ssh", "-G"]:
+            return subprocess.CompletedProcess(command, 0, "hostname github.com\n", "")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(memory_service.subprocess, "run", ssh_host)
+    resolve_project_id(repo)
+    context = {"cwd": str(reader)}
+    hits = _run(svc.recall(query="identity-test-note", scope="project", terminal_context=context))
+    assert {hit.key for hit in hits} == {"identity-test-note"}
+    assert "identity-test-note" in svc.get_memory_context(context)
+    receipt = next(
+        join
+        for join in list_project_joins(resolve_project_id(reader))
+        if join["source_id"] == "github-work-acme-widgets"
+    )
+    split_project_join(receipt["id"])
+    assert (
+        _run(svc.recall(query="identity-test-note", scope="project", terminal_context=context))
+        == []
+    )
+    assert "identity-test-note" not in svc.get_memory_context(context)
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.memory import memory
+
+    linked = CliRunner().invoke(memory, ["project", "link", receipt["id"]])
+    assert linked.exit_code == 0, linked.output
+    hits = _run(svc.recall(query="identity-test-note", scope="project", terminal_context=context))
+    assert {hit.key for hit in hits} == {"identity-test-note"}
+    assert "identity-test-note" in svc.get_memory_context(context)
+
+
+def test_v2_join_event_records_link_and_split(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.clients.database import (
+        ProjectJoinEventModel,
+        SessionLocal,
+        link_project_join,
+        list_project_joins,
+        split_project_join,
+    )
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    repo = tmp_path / "checkout"
+    _init_repo(repo, "https://example.com/acme/widgets.git")
+    join_id = list_project_joins(resolve_project_id(repo))[0]["id"]
+    assert split_project_join(join_id)
+    assert link_project_join(join_id)
+    with SessionLocal() as session:
+        assert [
+            row.action
+            for row in session.query(ProjectJoinEventModel)
+            .filter_by(join_id=join_id)
+            .order_by(ProjectJoinEventModel.id)
+            .all()
+        ] == ["join", "split", "link"]
+
+
+def test_v2_cli_which_list_split(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.memory import memory
+    from cli_agent_orchestrator.clients.database import list_project_joins
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    repo = tmp_path / "repo"
+    _init_repo(repo, "https://github.com/acme/widgets.git")
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+    which = runner.invoke(memory, ["which"])
+    assert which.exit_code == 0, which.output
+    assert "github-com-acme-widgets" in which.output
+    assert os.path.realpath(repo) in which.output
+    join = list_project_joins("github-com-acme-widgets")[0]
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.memory._get_memory_service",
+        lambda: _make_svc(tmp_path / "memory", isolated_db),
+    )
+    listed = runner.invoke(memory, ["project", "list"])
+    assert listed.exit_code == 0, listed.output
+    assert join["id"] in listed.output
+    split = runner.invoke(memory, ["project", "split", join["id"]])
+    assert split.exit_code == 0, split.output
+    assert list_project_joins("github-com-acme-widgets") == []
+
+
+def test_v2_display_name_keeps_hyphenated_repository_name(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.clients.database import get_project_display_name
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    repo = tmp_path / "checkout"
+    _init_repo(repo, "https://example.com/acme/cli-agent-orchestrator.git")
+    project_id = resolve_project_id(repo)
+    assert get_project_display_name(project_id) == "cli-agent-orchestrator"
+
+
+def test_v2_database_failure_does_not_block_canonical_identity(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.clients import database
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    repo = tmp_path / "checkout"
+    _init_repo(repo, "https://example.com/acme/widgets.git")
+
+    def unavailable(*args: Any) -> None:
+        raise OSError("database unavailable")
+
+    for name in (
+        "record_project_display_name",
+        "get_or_record_project_path",
+        "record_project_spelling",
+        "record_project_join",
+        "get_project_join_target",
+        "get_project_id_by_alias",
+    ):
+        monkeypatch.setattr(database, name, unavailable)
+    assert resolve_project_id(repo) == "example-com-acme-widgets"
+
+
+def test_v2_ssh_hostname_cached_for_process(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.services import memory_service
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    repo = tmp_path / "checkout"
+    _init_repo(repo, "git@github-work:acme/widgets.git")
+    original_run = memory_service.subprocess.run
+    ssh_calls = []
+
+    def count_ssh(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[:2] == ["ssh", "-G"]:
+            ssh_calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "hostname github.com\n", "")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(memory_service.subprocess, "run", count_ssh)
+    assert resolve_project_id(repo) == "github-com-acme-widgets"
+    assert resolve_project_id(repo) == "github-com-acme-widgets"
+    assert len(ssh_calls) == 1
+
+
+def test_ssh_hostname_failed_lookup_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cli_agent_orchestrator.services import memory_service
+
+    calls = []
+
+    def lookup(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(command, 1, "", "unavailable")
+        return subprocess.CompletedProcess(command, 0, "hostname github.com\n", "")
+
+    monkeypatch.setattr(memory_service.subprocess, "run", lookup)
+    assert memory_service._ssh_hostname("github-work") == "github-work"
+    assert memory_service._ssh_hostname("github-work") == "github.com"
+    assert len(calls) == 2
+
+
+def test_identity_cli_reports_missing_tables(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.memory import memory
+    from cli_agent_orchestrator.clients import database
+
+    engine = database.SessionLocal.kw["bind"]
+    database.Base.metadata.tables["project_identity_joins"].drop(bind=engine)
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    for arguments in (["which"], ["project", "list"]):
+        result = runner.invoke(memory, arguments)
+        assert result.exit_code != 0
+        assert "cao init" in result.output
+        assert "cao-server" in result.output
+
+
+def test_v2_cli_link_reactivates_only_undone_receipt(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.memory import memory
+    from cli_agent_orchestrator.clients.database import list_project_joins
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    repo = tmp_path / "checkout"
+    _init_repo(repo, "https://example.com/acme/widgets.git")
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    project_id = resolve_project_id(repo)
+    join = list_project_joins(project_id)[0]
+    source_dir = svc.base_dir / join["source_id"]
+    source_dir.mkdir(parents=True)
+    (source_dir / "index.md").write_text("legacy note", encoding="utf-8")
+    context = {"cwd": str(repo)}
+    assert source_dir in svc._get_search_dirs("project", context)
+    runner = CliRunner()
+    active = runner.invoke(memory, ["project", "link", join["id"]])
+    assert active.exit_code != 0 and "already active" in active.output
+    assert runner.invoke(memory, ["project", "split", join["id"]]).exit_code == 0
+    assert source_dir not in svc._get_search_dirs("project", context)
+    unknown = runner.invoke(memory, ["project", "link", "not-a-receipt"])
+    assert unknown.exit_code != 0 and "Unknown" in unknown.output
+    linked = runner.invoke(memory, ["project", "link", join["id"]])
+    assert linked.exit_code == 0, linked.output
+    assert source_dir in svc._get_search_dirs("project", context)
+
+
+def test_v2_bad_join_and_alias_do_not_hide_remaining_search_dirs(
+    tmp_path: Path,
+    isolated_db: Path,
+    clear_overrides: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from cli_agent_orchestrator.clients import database
+
+    repo = tmp_path / "checkout"
+    _init_repo(repo, "https://example.com/acme/widgets.git")
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    source_dir = svc.base_dir / "good-source"
+    alias_dir = svc.base_dir / "good-alias"
+    other_kind_dir = svc.base_dir / "other-kind"
+    for directory in (source_dir, alias_dir, other_kind_dir):
+        directory.mkdir(parents=True)
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    monkeypatch.setattr(
+        database,
+        "list_project_joins",
+        lambda target: [{"source_id": "../invalid-source"}, {"source_id": "good-source"}],
+    )
+    monkeypatch.setattr(
+        database,
+        "list_aliases_for_project",
+        lambda target: (
+            [
+                {"alias": "../invalid-alias", "kind": "cwd_hash"},
+                {"alias": "good-alias", "kind": "cwd_hash"},
+                {"alias": "other-kind", "kind": "git_remote"},
+            ]
+            if target == "good-source"
+            else []
+        ),
+    )
+
+    with caplog.at_level("DEBUG", logger="cli_agent_orchestrator.services.memory_service"):
+        dirs = svc._get_search_dirs("project", {"cwd": str(repo)})
+    assert source_dir in dirs
+    assert alias_dir in dirs
+    assert other_kind_dir not in dirs
+    assert "invalid-source" not in caplog.text
+    assert "invalid-alias" not in caplog.text

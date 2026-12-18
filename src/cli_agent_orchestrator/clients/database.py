@@ -1547,6 +1547,57 @@ class ProjectAliasModel(Base):
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
 
+class ProjectJoinModel(Base):
+    """A reversible, content-free proven project identity join."""
+
+    __tablename__ = "project_identity_joins"
+
+    id = Column(String, primary_key=True)
+    source_id = Column(String, nullable=False, unique=True, index=True)
+    project_id = Column(String, nullable=False, index=True)
+    kind = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    undone_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class ProjectJoinEventModel(Base):
+    """Append-only record of explicit changes to a project join receipt."""
+
+    __tablename__ = "project_identity_join_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    join_id = Column(String, nullable=False, index=True)
+    action = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
+
+
+class ProjectPathModel(Base):
+    """The original owning project of a known checkout path."""
+
+    __tablename__ = "project_identity_paths"
+
+    path = Column(String, primary_key=True)
+    project_id = Column(String, nullable=False, index=True)
+
+
+class ProjectSpellingModel(Base):
+    """Credential-free transport and remote spelling of a project."""
+
+    __tablename__ = "project_identity_spellings"
+
+    identity = Column(String, primary_key=True)
+    project_id = Column(String, nullable=False, index=True)
+
+
+class ProjectRecordModel(Base):
+    """The canonical project ID and its readable display name."""
+
+    __tablename__ = "project_identity_records"
+
+    project_id = Column(String, primary_key=True)
+    display_name = Column(String, nullable=False)
+
+
 class WorkflowOutcomeModel(Base):
     """SQLAlchemy model for workflow outcome records (self-learning Phase 1).
 
@@ -4886,6 +4937,147 @@ def list_aliases_for_project(project_id: str) -> List[Dict[str, Any]]:
     except Exception as e:
         logger.debug(f"list_aliases_for_project failed (non-fatal): {e}")
         return []
+
+
+def record_project_join(project_id: str, source_id: str, kind: str) -> Optional[str]:
+    """Join an identity without changing old aliases or moving files."""
+    if not project_id or not source_id or source_id == project_id:
+        return None
+    with SessionLocal.begin() as db:
+        existing = db.query(ProjectJoinModel).filter_by(source_id=source_id).first()
+        if existing is not None:
+            return (
+                cast(str, existing.id)
+                if existing.undone_at is None and existing.project_id == project_id
+                else None
+            )
+        join_id = str(uuid.uuid4())
+        db.add(ProjectJoinModel(id=join_id, source_id=source_id, project_id=project_id, kind=kind))
+        db.add(ProjectJoinEventModel(join_id=join_id, action="join"))
+        return join_id
+
+
+def get_or_record_project_path(path: str, project_id: str) -> str:
+    """Keep the first proven path ownership; subsequent changes are joins."""
+    with SessionLocal.begin() as db:
+        row = db.get(ProjectPathModel, path)
+        if row is None:
+            db.add(ProjectPathModel(path=path, project_id=project_id))
+            return project_id
+        return cast(str, row.project_id)
+
+
+def list_project_paths(project_id: str) -> List[str]:
+    """Return paths whose original owner was this project."""
+    with SessionLocal() as db:
+        return [
+            cast(str, row.path)
+            for row in db.query(ProjectPathModel).filter_by(project_id=project_id).all()
+        ]
+
+
+def record_project_spelling(project_id: str, identity: str) -> None:
+    """Remember a credential-free spelling without changing past ownership."""
+    with SessionLocal.begin() as db:
+        if db.get(ProjectSpellingModel, identity) is None:
+            db.add(ProjectSpellingModel(project_id=project_id, identity=identity))
+
+
+def record_project_display_name(project_id: str, display_name: str) -> None:
+    """Set an initial label without renaming the canonical identity."""
+    with SessionLocal.begin() as db:
+        if db.get(ProjectRecordModel, project_id) is None:
+            db.add(ProjectRecordModel(project_id=project_id, display_name=display_name))
+
+
+def get_project_display_name(project_id: str) -> Optional[str]:
+    """Return the initial human-readable label of a project."""
+    with SessionLocal() as db:
+        row = db.get(ProjectRecordModel, project_id)
+        return cast(Optional[str], row.display_name) if row else None
+
+
+def list_project_spellings(project_id: str) -> List[str]:
+    """Return known transport-qualified remote spellings."""
+    with SessionLocal() as db:
+        return [
+            cast(str, row.identity)
+            for row in db.query(ProjectSpellingModel).filter_by(project_id=project_id).all()
+        ]
+
+
+def get_project_join_target(source_id: str) -> Optional[str]:
+    """Return the existing join target without changing its history."""
+    with SessionLocal() as db:
+        row = db.query(ProjectJoinModel).filter_by(source_id=source_id, undone_at=None).first()
+        return cast(Optional[str], row.project_id) if row else None
+
+
+def list_project_joins(project_id: str) -> List[Dict[str, str]]:
+    """Return joins whose targets are reachable from this project."""
+    with SessionLocal() as db:
+        discovered = {project_id}
+        while True:
+            rows = (
+                db.query(ProjectJoinModel)
+                .filter(
+                    ProjectJoinModel.project_id.in_(discovered),
+                    ProjectJoinModel.undone_at.is_(None),
+                )
+                .all()
+            )
+            additions = {cast(str, row.source_id) for row in rows} - discovered
+            if not additions:
+                return [
+                    {
+                        "id": cast(str, row.id),
+                        "source_id": cast(str, row.source_id),
+                        "project_id": cast(str, row.project_id),
+                        "kind": cast(str, row.kind),
+                    }
+                    for row in rows
+                ]
+            discovered.update(additions)
+
+
+def list_all_project_joins() -> List[Dict[str, Any]]:
+    """List both active and undone join receipts for CLI inspection."""
+    with SessionLocal() as db:
+        rows = db.query(ProjectJoinModel).order_by(ProjectJoinModel.created_at).all()
+        return [
+            {
+                "id": row.id,
+                "source_id": row.source_id,
+                "project_id": row.project_id,
+                "kind": row.kind,
+                "undone": row.undone_at is not None,
+            }
+            for row in rows
+        ]
+
+
+def split_project_join(join_id: str) -> bool:
+    """Undo one join; the original aliases and note directories are unchanged."""
+    with SessionLocal.begin() as db:
+        row = db.get(ProjectJoinModel, join_id)
+        if row is None:
+            return False
+        if row.undone_at is not None:
+            return False
+        row.undone_at = _utcnow()
+        db.add(ProjectJoinEventModel(join_id=join_id, action="split"))
+        return True
+
+
+def link_project_join(join_id: str) -> bool:
+    """Reactivate only a previously undone receipt; append an audit event."""
+    with SessionLocal.begin() as db:
+        row = db.get(ProjectJoinModel, join_id)
+        if row is None or row.undone_at is None:
+            return False
+        row.undone_at = None
+        db.add(ProjectJoinEventModel(join_id=join_id, action="link"))
+        return True
 
 
 # ---------------------------------------------------------------------------
