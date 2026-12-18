@@ -1,4 +1,4 @@
-"""Informational PR risk label; no workflow applies it yet.
+"""Informational PR risk label for the scheduled risk-label workflow.
 
 Read a JSON array of {"path": str, "additions": int, "deletions": int} from stdin.
 Renames may include "previous_path" for the path before the rename.
