@@ -131,24 +131,24 @@ command `cao-mcp-server`, CAO also includes these worker variables.
 - Shared memory and MCP requests use `CAO_MEMORY_API_URL`, `CAO_PROJECT_ID`,
   and `CAO_MCP_REQUEST_TIMEOUT`.
 - Authentication uses `CAO_AUTH_LOCAL_TOKEN`, the bearer the CAO server needs
-  on every API call, and in IdP mode `CAO_AUTH_JWKS_URI` and `AUTH0_DOMAIN`,
-  which tell the server that auth is on (see [Configuration](configuration.md)).
+  on every API call (see [Configuration](configuration.md)).
 
 When the entry launches one of CAO's MCP servers another way, CAO includes
-these three authentication variables but not the other worker variables. That
+`CAO_AUTH_LOCAL_TOKEN` but not the other worker variables. That
 covers an absolute path to `cao-mcp-server`, `uvx`, `uv run`, `uv tool run` or
 `pipx run` with `cao-mcp-server` as the program they run,
 `python -m cli_agent_orchestrator.mcp_server.server`, and the operations server
 `cao-ops-mcp-server` in the same shapes (the `cao` agent plugin launches it with
 `uvx`). Another program that only takes a server's name as an argument gets
-none of them.
+neither. The rule goes by program name: it does not check which package a
+launcher installs.
 
 A `codexConfig` key at `mcp_servers`, at `mcp_servers.<name>`, or under that
 entry's path disables the automatic worker list and the token for the entry.
 This includes timeouts such as `mcp_servers.<name>.tool_timeout_sec`. For these
 overrides, or to give the other worker variables to a server launched via an
 absolute path or `uvx`, list the required names in the profile entry's
-`env_vars`, including the authentication variables when auth is on. Keep
+`env_vars`, including `CAO_AUTH_LOCAL_TOKEN` when auth is on. Keep
 credential values in the worker environment.
 
 For the CAO server, CAO also sets `omit_tools_from=["deferred"]`. Codex defers MCP tools behind its `tool_search` tool, and a search for `assign handoff` can rank other CAO tools first; a supervisor then reports that `cao-mcp-server` failed to start. With the setting, the CAO tools are in the initial tool list. The key exists from Codex 0.150.

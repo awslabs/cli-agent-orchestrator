@@ -404,11 +404,26 @@ def launches_bundled_cao_server(cfg: dict) -> bool:
     ``pipx run`` likewise, ``python [opts] -m <server module>``). Another
     program that merely takes ``cao-mcp-server`` as an argument, also through a
     launcher (``uvx some-tool cao-mcp-server``), stays a custom process.
+
+    An entry wrapped by :func:`apply_cwd_shim` (agent-plugin servers under the
+    providers with no ``cwd`` field, such as claude_code and copilot_cli) is
+    judged by the command it wraps. Only CAO's own shim is unwrapped; any other
+    ``sh -c`` script stays a custom process.
+
+    The rule goes by program name: it does not check which package a launcher
+    installs, so a same-user program that calls itself ``cao-mcp-server`` would
+    also get the token.
     """
     command = cfg.get("command")
     args = cfg.get("args") or []
     if not isinstance(command, str) or not command or not isinstance(args, list):
         return False
+    if (
+        command == "/bin/sh"
+        and len(args) >= 5
+        and args[:3] == ["-c", _CWD_SHIM_SCRIPT, _CWD_SHIM_LABEL]
+    ):
+        return launches_bundled_cao_server({"command": args[4], "args": args[5:]})
     name = _program_name(command)
     if name in _CAO_TOKEN_PROGRAMS:
         return True

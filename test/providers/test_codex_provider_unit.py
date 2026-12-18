@@ -544,8 +544,6 @@ class TestCodexBuildCommand:
             "CAO_PROJECT_ID",
             "CAO_MCP_REQUEST_TIMEOUT",
             "CAO_AUTH_LOCAL_TOKEN",
-            "CAO_AUTH_JWKS_URI",
-            "AUTH0_DOMAIN",
         ]
         assert overrides["cao-mcp-server"]["env_vars"] == ["CAO_TERMINAL_ID"]
         assert overrides["replaced"]["env_vars"] == ["CAO_TERMINAL_ID"]
@@ -616,8 +614,7 @@ class TestCodexBuildCommand:
         self, mock_load_profile, monkeypatch, entry
     ):
         """An absolute-path or uvx launch of the bundled server, and CAO's
-        operations server, get the auth variables by name too (#1779 review): the
-        token, and the IdP variables that tell the server auth is on. Not the
+        operations server, get the token by name too (#1779 review), but not the
         other worker variables, which stay tied to the bare command."""
         monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-token-secret-value")
         mock_load_profile.return_value = AgentProfile(
@@ -633,12 +630,7 @@ class TestCodexBuildCommand:
             )
         )["mcp_servers"]
 
-        assert overrides["orchestrator"]["env_vars"] == [
-            "CAO_TERMINAL_ID",
-            "CAO_AUTH_LOCAL_TOKEN",
-            "CAO_AUTH_JWKS_URI",
-            "AUTH0_DOMAIN",
-        ]
+        assert overrides["orchestrator"]["env_vars"] == ["CAO_TERMINAL_ID", "CAO_AUTH_LOCAL_TOKEN"]
         assert "local-token-secret-value" not in command
 
     @patch("cli_agent_orchestrator.providers.codex.agent_profiles.load_agent_profile")

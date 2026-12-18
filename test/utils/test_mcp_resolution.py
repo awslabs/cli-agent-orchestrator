@@ -10,6 +10,7 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     _PIPX_VALUE_OPTIONS,
     _UV_VALUE_OPTIONS,
     CAO_MCP_SERVER_MODULE,
+    apply_cwd_shim,
     cao_server_env,
     forward_local_token_ref,
     is_bundled_cao_server,
@@ -607,6 +608,14 @@ class TestForwardLocalTokenRef:
         ],
     )
     def test_bundled_server_gets_the_reference(self, monkeypatch, entry):
+        self._check(monkeypatch, entry)
+
+    def test_a_plugin_server_in_the_cwd_shim_gets_the_reference(self, monkeypatch):
+        """The cao plugin's ops server as claude_code and copilot_cli deliver it,
+        wrapped by apply_cwd_shim (#1779 review)."""
+        self._check(monkeypatch, apply_cwd_shim(TestLaunchesBundledCaoServer.PLUGIN_OPS))
+
+    def _check(self, monkeypatch, entry):
         monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "secret-value")
         result = forward_local_token_ref(entry)
         assert result["env"] == {"CAO_AUTH_LOCAL_TOKEN": self.REF}
@@ -770,6 +779,49 @@ class TestLaunchesBundledCaoServer:
         ],
     )
     def test_another_program_naming_the_operations_server(self, entry):
+        assert not launches_bundled_cao_server(entry)
+
+    PLUGIN_OPS = {
+        "type": "stdio",
+        "command": "uvx",
+        "args": ["--from", "cli-agent-orchestrator==2.6.0", "cao-ops-mcp-server"],
+        "cwd": "/home/u/.cao/plugins/cao",
+    }
+
+    def test_a_plugin_server_in_the_cwd_shim_is_judged_by_what_it_wraps(self):
+        """Agent-plugin servers get a ``cwd``, which claude_code and copilot_cli
+        carry with apply_cwd_shim: the command becomes /bin/sh (#1779 review).
+        The cao plugin's ops server must still count, and another program in
+        the same shim must not."""
+        shimmed = apply_cwd_shim(self.PLUGIN_OPS)
+        assert shimmed["command"] == "/bin/sh"
+        assert launches_bundled_cao_server(shimmed)
+        other = apply_cwd_shim({**self.PLUGIN_OPS, "args": ["some-tool", "cao-ops-mcp-server"]})
+        assert not launches_bundled_cao_server(other)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            # Not CAO's shim: another sh script, or the shim's text with another label.
+            {"command": "/bin/sh", "args": ["-c", "exec cao-mcp-server"]},
+            {"command": "/bin/sh", "args": ["-c", 'exec "$@"', "x", "cao-mcp-server"]},
+            {
+                "command": "sh",
+                "args": [
+                    "-c",
+                    'cd -- "$1" && shift && exec "$@"',
+                    "cao-cwd-shim",
+                    "/d",
+                    "cao-mcp-server",
+                ],
+            },
+            {
+                "command": "/bin/sh",
+                "args": ["-c", 'cd -- "$1" && shift && exec "$@"', "cao-cwd-shim", "/d"],
+            },
+        ],
+    )
+    def test_other_shell_wrappers_are_custom_processes(self, entry):
         assert not launches_bundled_cao_server(entry)
 
     @pytest.mark.parametrize(

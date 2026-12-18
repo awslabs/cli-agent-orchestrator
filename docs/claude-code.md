@@ -82,7 +82,8 @@ When launched with an agent profile (e.g., `--agents code_supervisor`), CAO:
 3. Passes it via `--append-system-prompt` (newlines escaped to `\n` for tmux compatibility)
 4. Injects MCP servers via `--mcp-config` JSON if the profile defines `mcpServers`.
    In local-token mode, an entry whose program is one of CAO's MCP servers
-   (`cao-mcp-server` or `cao-ops-mcp-server`) also gets
+   (`cao-mcp-server` or `cao-ops-mcp-server`, also inside the `/bin/sh`
+   working-directory wrapper CAO puts around agent-plugin servers) also gets
    `CAO_AUTH_LOCAL_TOKEN: "${CAO_AUTH_LOCAL_TOKEN:-}"` in its `env`. Claude Code
    expands the placeholder from its own environment when it starts the server
    (checked with Claude Code 2.1.351), so the token value is never written into
