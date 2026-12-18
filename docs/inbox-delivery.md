@@ -49,7 +49,9 @@ A full re-send is never attempted when the composer cannot be read: it would pas
 
 A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent.
 
-Kimi Code has both a composer reader and a direct status probe. It also opts into whole-draft matching for inbox recovery. Only an empty box permits a full re-send. A bare Enter requires the same words in the same order, including punctuation and case. A partial or unrelated draft, a collapsed paste, a busy screen or an unrecognized layout stops recovery. The legacy Kimi prompt has no reader.
+Kimi Code has both a composer reader and a direct status probe. It also opts into whole-draft matching for inbox recovery. Only an empty box permits a full re-send. A bare Enter requires the same words in the same order, including punctuation and case. If the terminal wraps a word, URL or file path in the middle, the reader sees a line break and the draft no longer matches. CAO logs the drop and sends nothing.
+
+A partial or unrelated draft, a collapsed paste, a busy screen or an unrecognized layout also stops recovery. The legacy Kimi prompt has no reader.
 
 The providers with no composer reader are copilot_cli, cursor_cli, grok_cli, hermes, mcode, mock_cli, omp, opencode_cli and qwen_cli. `TestInboxRecoveryCoverageByProvider` in `test/services/test_inbox_service.py` pins that list (`NO_RECOVERY`), and issue #1494 tracks adding composer readers.
 
