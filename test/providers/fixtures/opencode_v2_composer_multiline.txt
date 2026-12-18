@@ -1,0 +1,7 @@
+▪ oc mini v2.5.1 · ~/oss/oc-scratch
+
+┃ Run the migration once.
+┃ Then report the row counts.
+┃ Do not retry on failure.
+
+Build · DeepSeek V4.1 Flash 1214 Free · OpenCode · ctrl+p menu
