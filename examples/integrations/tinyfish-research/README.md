@@ -49,7 +49,13 @@ a fleet.
 
 ## Setup
 
-Create a key on the [TinyFish API Keys page](https://agent.tinyfish.ai/api-keys), then:
+You need:
+
+- The `claude` CLI installed and signed in, because the profile pins
+  `provider: claude_code` (or another HTTP-capable provider, as above).
+- A TinyFish API key from the [API Keys page](https://agent.tinyfish.ai/api-keys).
+
+Then:
 
 ```bash
 # 1. Install the profile, writing the key to the managed env file
@@ -89,6 +95,18 @@ CAO resolves `${VAR}` with `Template.safe_substitute`, so an unset
 load time, and the server receives that text as the key. If the agent reports
 authentication errors from TinyFish, check `cao env list` first (it prints
 values, so do not paste its output).
+
+## Clean up
+
+```bash
+# Remove the stored key from CAO's managed env file
+cao env unset TINYFISH_API_KEY
+
+# Remove the installed profile from the local agent store
+cao profile remove tinyfish_researcher
+```
+
+You can also revoke the key on the TinyFish API Keys page.
 
 ## Data flow
 
