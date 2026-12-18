@@ -153,6 +153,9 @@ ATTEMPTS_DDL = (
         observed_at INTEGER NOT NULL, version INTEGER NOT NULL,
         FOREIGN KEY (workplace,request_id) REFERENCES backlog_requests(workplace,request_id)
     )""",
+    # The show form reads every launch a workplace ever bound; keep that off a history scan.
+    """CREATE INDEX IF NOT EXISTS backlog_history_conductor_bound
+        ON backlog_history (workplace) WHERE kind='backlog.conductor_bound'""",
 )
 
 

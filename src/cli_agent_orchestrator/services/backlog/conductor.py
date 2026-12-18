@@ -254,12 +254,11 @@ def reconcile(
     """Apply bind and clear requests in order, then reconcile `observed`.
 
     Runs after ``fence.check`` on rows read in this transaction: the fence covers neither this
-    table nor CAO's launch rows. Returns the launch bound when the refresh began when an
-    applied request changed the binding, so the caller can close that launch's reservations.
+    table nor CAO's launch rows. Returns the launch bound when the refresh began when the
+    pass ends bound elsewhere or unbound, so the caller can close that launch's reservations.
     """
     row = binding_row(connection, slug)
     initial = row["launch_id"] if row is not None else None
-    changed = False
     for request in bindings:
         intent = request.intent
         if isinstance(intent, BindConductor):
@@ -302,21 +301,19 @@ def reconcile(
                 request_id=request.request_id,
                 conductor_launch_id=intent.launch_id,
             )
-            changed = True
         elif isinstance(intent, ClearConductor):
+            _outcome(connection, slug, request, now, None, mirror=mirror)
             if row is not None:
                 connection.execute("DELETE FROM backlog_conductors WHERE workplace=?", (slug,))
-                changed = True
-            _outcome(connection, slug, request, now, None, mirror=mirror)
-            history.record(
-                connection,
-                slug,
-                now,
-                "conductor_cleared",
-                actor=request.principal,
-                mirror=mirror,
-                request_id=request.request_id,
-            )
+                history.record(
+                    connection,
+                    slug,
+                    now,
+                    "conductor_cleared",
+                    actor=request.principal,
+                    mirror=mirror,
+                    request_id=request.request_id,
+                )
         else:
             _outcome(connection, slug, request, now, "invalid_intent", mirror=mirror)
         row = binding_row(connection, slug)
@@ -337,7 +334,9 @@ def reconcile(
                 conductor_launch_id=row["launch_id"],
                 observed=observed,
             )
-    return initial if changed else None
+    # Compare where the pass ended with where it began: A to B and back to A changed nothing.
+    final = row["launch_id"] if row is not None else None
+    return initial if initial is not None and final != initial else None
 
 
 def ever_bound(connection: sqlite3.Connection, slug: str) -> set[int]:
@@ -405,7 +404,7 @@ def describe(connection: sqlite3.Connection, slug: str, root: str) -> dict[str, 
     ]
     body["untagged_workers"] = {"total": len(workers), "workers": workers[:CANDIDATE_CAP]}
     (body["orphan_tasks"],) = connection.execute(
-        """SELECT COUNT(*) FROM tasks t WHERE t.state='ready' AND t.owner=?
+        """SELECT COUNT(*) FROM tasks t WHERE t.state IN ('draft','ready') AND t.owner=?
            AND t.working_directory=?
            AND NOT EXISTS (SELECT 1 FROM backlog_attempts a WHERE a.task_id=t.id)""",
         (row["terminal_id"], root),
