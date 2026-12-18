@@ -2346,6 +2346,12 @@ class TestSwallowedEnterRecoveryOnRealComposers:
                 MSG1,
             ),
             (
+                "hermes",
+                "hermes_composer_empty.txt",
+                "hermes_composer_draft.txt",
+                "draft marker alpha bravo charlie",
+            ),
+            (
                 "antigravity_cli",
                 "agy_composer_transcript_only.txt",
                 "agy_composer_transcript_and_draft.txt",
