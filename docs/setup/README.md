@@ -51,6 +51,7 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 | [Set up server add-ons that survive CAO updates](add-ons.md) | `add-ons` | Event plugins and extras in uv's receipt, projected agent-plugin skills, and restart and delivery checks after an update | Rehearsed on a local Git scratch install with mock_cli and a loopback webhook. Discord, a live `cao update` on the user's installation, live provider checks, and the Claude Code and Codex marketplace installations are pending |
 | [Set up an Obsidian vault for CAO memory](obsidian-vault.md) | `obsidian-vault` | Map vault folders to memory scopes, review and apply reconciliation, verify vault recall, restore native recall | Rehearsed on Linux in scratch; macOS, an authenticated server and agent-scope recall pending |
 | [Set up a Herdr terminal backend](herdr.md) | `herdr` | Pinned binaries, TUI and herdr-core sessions, health and inbox checks, and switching back to tmux | Rehearsed with mock_cli on TUI and headless core; release verification, desktop app, managed services and macOS pending |
+| [Run a CAO agent in headless CI](headless-ci.md) | `headless-ci` | Runner setup, a credential-free smoke test, status and cleanup checks, and a GitHub Actions workflow | Rehearsed with mock_cli locally; GitHub Actions pending |
 
 ## Planned guides
 
@@ -59,7 +60,6 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 | Planned guide | File | What it will cover | Status |
 | --- | --- | --- | --- |
 | Providers, third wave | sections in `providers.md` | Copilot, Cursor, Antigravity, Qwen, MiniMax, OMP and Grok | Planned |
-| Headless CI and GitHub Actions | `headless-ci.md` | Runner prerequisites, credentials as CI secrets (or the `mock_cli` provider), wait for `/health`, poll with `--json`, clean up, exit codes | Planned |
 | Kiro CLI v3 engine | `kiro-v3.md` | The supported `kiro-cli` versions, workspace `.kiro/` checks, `cao install --engine v3`, and each refusal with its fix | Planned |
 | Agent profiles, tool restrictions and settings | `profiles.md` | Install and verify a profile per provider, `role` or `allowedTools`, which providers enforce, writing settings safely | Planned |
 | Workflows: first run and plan approval | `workflows.md` | A headless provider, create from a draft, the discovery run, your approval, the real run, the result | Planned |
