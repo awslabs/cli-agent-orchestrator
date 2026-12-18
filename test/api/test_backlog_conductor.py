@@ -394,6 +394,47 @@ def test_same_key_replay_waits_for_the_guard_and_returns_the_linked_task(cao, tm
     assert rows(database, "SELECT COUNT(*) FROM tasks") == [(1,)]
 
 
+def test_a_replay_queued_on_the_workplace_lock_finds_the_guard_registered(
+    cao, tmp_path, monkeypatch
+):
+    # The replay waits on the workplace lock while transaction 1 runs. The guard is registered
+    # before that lock is released, so the replay never sees a reserved row with no guard and
+    # never creates a task alongside the first call's slow one.
+    from cli_agent_orchestrator.services import task_service
+
+    database, _, engines = cao
+    create = task_service.create
+
+    def slow_create(*args, **kwargs):
+        time.sleep(0.5)
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(task_service, "create", slow_create)
+    with client() as api:
+        conducted(api, tmp_path)
+        item_id = show(api, "one")["item_id"]
+        engine = engines[-1]
+        results = {}
+        replay = threading.Thread(
+            target=lambda: results.setdefault(
+                "replay", engine.start("demo", item_id, "same", "Build", CONDUCTOR)
+            )
+        )
+
+        def queue_replay(slug):
+            engine.pause_before_reserve = None
+            replay.start()
+            time.sleep(0.3)
+
+        engine.pause_before_reserve = queue_replay
+        results["first"] = engine.start("demo", item_id, "same", "Build", CONDUCTOR)
+        replay.join(30)
+        (code, body), (replay_code, replay_body) = results["first"], results["replay"]
+        assert (code, replay_code) == (201, 200)
+        assert replay_body["task_id"] == body["task_id"]
+    assert rows(database, "SELECT COUNT(*) FROM tasks") == [(1,)]
+
+
 def test_replay_after_a_restart_before_linking_creates_and_links_one_task(cao, tmp_path):
     database, _, engines = cao
     with client() as api:
@@ -831,6 +872,23 @@ def test_reservation_expires_without_an_assignment(cao, tmp_path, clock):
         assert attempt(api, body["attempt_id"])["close_reason"] == "reservation_expired"
 
 
+def test_reservation_expiry_never_closes_an_active_attempt(cao, tmp_path, clock):
+    _, settings, _ = cao
+    configure(settings, reservation=60)
+    with client() as api:
+        launch = conducted(api, tmp_path)
+        body = started(api)
+        worker_id, worker_launch = worker(launch)
+        assign(body["task_id"], worker_id, worker_launch)
+        refresh(api)
+        assert rule(api) == ("working", "attempt_active")
+        clock[0] += 120_000
+        refresh(api)
+        assert rule(api) == ("working", "attempt_active")
+        active = attempt(api, body["attempt_id"])
+        assert (active["status"], active["close_reason"]) == ("active", None)
+
+
 def test_an_assignment_before_the_deadline_seen_after_it_keeps_one_row(cao, tmp_path, clock):
     database, settings, _ = cao
     configure(settings, reservation=60)
@@ -1041,6 +1099,15 @@ def _session_case(tmp_path, case):
         terminal(next_id(), source="workflow_run", primitive="workflow_step")
     elif case == "forged_caller":
         terminal(next_id(), parent=(f"{0xDEADBEEF:08x}", None))
+    elif case == "root_source_with_parent":
+        # A `root` source that still names a parent is not a root: all three columns count.
+        terminal(
+            next_id(),
+            parent=(CONDUCTOR, launch),
+            source="root",
+            primitive="operator_launch",
+            root_reason="operator",
+        )
     elif case == "older_root_launch":
         mixed = next_id()
         terminal(mixed)
@@ -1071,6 +1138,7 @@ SESSION_CASES = [
     "shell_env_and_unknown_root",
     "workflow_run_child",
     "forged_caller",
+    "root_source_with_parent",
     "older_root_launch",
     "other_session_root",
     "non_operator_roots",
@@ -1210,6 +1278,19 @@ def test_a_pending_bind_applies_from_rows_read_after_the_fence(cao, tmp_path):
         engine.pause_before_write = lambda slug: end_launch(other)
         refresh(api)
         engine.pause_before_write = None
+        assert status(api, response.json())["reason"] == "launch_not_live"
+        assert conductor(api)["binding"]["terminal_id"] == CONDUCTOR
+
+
+def test_a_pending_bind_is_rejected_when_a_newer_launch_opened_on_its_terminal(cao, tmp_path):
+    # The resolved launch never ended, but it is no longer the terminal's newest open launch.
+    with client() as api:
+        conducted(api, tmp_path)
+        other = next_id()
+        terminal(other, "cao-other", profile="cao_conductor")
+        response = conductor_put(api, {"terminal_id": other})
+        terminal(other, "cao-other", profile="cao_conductor")
+        refresh(api)
         assert status(api, response.json())["reason"] == "launch_not_live"
         assert conductor(api)["binding"]["terminal_id"] == CONDUCTOR
 
