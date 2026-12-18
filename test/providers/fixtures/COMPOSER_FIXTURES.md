@@ -91,5 +91,11 @@ omitted/redacted; blank viewport padding between the composer and the status
 bar (pinned to the last row) is kept, because the reader has to cross it.
 
 - `empty` and `draft` show the fresh composer before and after typing.
-- `multiline` shows continuation rows at column 0 (no indent).
+- `multiline` shows continuation rows at column 0 (no indent). Its second
+  row did not soft-wrap at the capture width, so how Hermes renders a
+  soft-wrapped draft row is not captured here.
+- `hermes_clarify_dialog.txt` is the clarify-dialog pane already pinned
+  inline as `HERMES_WAITING_CLARIFY_OUTPUT` in the Hermes unit tests,
+  kept as a fixture so the dialog-guard overlap test can assert the
+  reader returns `None` while the dialog is open.
 - `blank_line` shows a blank row inside a pasted multi-line draft.

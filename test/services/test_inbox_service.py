@@ -2651,6 +2651,7 @@ class TestDialogGuardCoversSubmitRecovery:
         "antigravity_cli": "agy_",
         "claude_code": "claude_code",
         "codex": "codex",
+        "hermes": "hermes_",
     }
 
     def test_overlap_matches_providers_with_dialog_block_and_reader(self):
