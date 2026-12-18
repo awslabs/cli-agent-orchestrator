@@ -8,6 +8,7 @@ id (never by the reusable session/window name), and anything other than
 runtime incomplete so a later pass can retry it.
 """
 
+import json
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -176,6 +177,56 @@ class TestTombstoneUsesExactIdentity:
 
         assert terminal_service.dismantle_terminal_runtime("tid-1", dict(TOMBSTONE)) is False
         assert backend.kill_window_calls == []
+
+    def test_restart_rebind_proves_a_live_herdr_tombstone_still_present(
+        self, monkeypatch, runtime, isolated_memory_db
+    ):
+        """A fresh HerdrBackend reloads backend_native_id and proves STILL_PRESENT."""
+        from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
+        from cli_agent_orchestrator.clients import database
+
+        terminal_id = "tid-1"
+        herdr_id = "term_tombstone_live"
+        database.create_terminal(
+            terminal_id,
+            "cao-x",
+            "coder-3",
+            "claude_code",
+            backend_native_id=herdr_id,
+        )
+        monkeypatch.setattr(HerdrBackend, "_ensure_session_running", lambda self: None)
+        backend = HerdrBackend()
+        assert backend.native_terminal_id(terminal_id) is None
+        pane = {
+            "pane_id": "w1:p1",
+            "terminal_id": herdr_id,
+            "tab_id": "w1:t1",
+            "workspace_id": "w1",
+        }
+        snapshot = MagicMock(
+            stdout=json.dumps({"result": {"snapshot": {"panes": [pane]}}}),
+            returncode=0,
+            stderr="",
+        )
+        monkeypatch.setattr(backend, "_run_herdr", lambda *args, **kwargs: snapshot)
+        observed = []
+        real_cleanup_exact = backend.cleanup_terminal_exact
+
+        def spy_cleanup_exact(*args, **kwargs):
+            result = real_cleanup_exact(*args, **kwargs)
+            observed.append(result.outcome)
+            return result
+
+        monkeypatch.setattr(backend, "cleanup_terminal_exact", spy_cleanup_exact)
+        use_backend(monkeypatch, backend)
+
+        complete = terminal_service.dismantle_terminal_runtime(
+            terminal_id, dict(TOMBSTONE), kill_window=False
+        )
+
+        assert complete is False
+        assert observed == [TerminalCleanupOutcome.STILL_PRESENT]
+        assert backend.native_terminal_id(terminal_id) == herdr_id
 
     def test_a_deferred_failure_tombstone_uses_exact_identity_too(self, monkeypatch, runtime):
         backend = FakeBackend(outcome(TerminalCleanupOutcome.UNKNOWN))

@@ -183,9 +183,28 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   workspace/tab create and uses it to prove the pane is still present, including
   after a cao-server restart (`backends/herdr_backend.py`, #1565). A terminal
   with no recorded herdr id (including pre-upgrade rows) cannot be proven absent,
-  so the probe returns UNKNOWN and retention keeps the row. Session listing and
-  incarnation backfill skip those no-id rows instead of failing the session.
-  Session and tab labels stay reusable and are not used as identity.
+  so the probe returns UNKNOWN. For an ordinary terminal, retention treats
+  UNKNOWN as live and keeps the row past `RETENTION_DAYS`, logging a warning
+  every sweep. Session listing and incarnation backfill skip those no-id rows
+  instead of failing the session. Session and tab labels stay reusable and are
+  not used as identity.
+- **Pre-upgrade ordinary no-id herdr rows need a manual check before cleanup.**
+  They never age out because a herdr snapshot reports herdr's own `terminal_id`,
+  not the CAO id used before this upgrade, so CAO has no id to match or to
+  prove absent. Deferred-init tombstones stay retained by design (next bullet).
+  Inspect the row with
+  `sqlite3 <home>/db/cli-agent-orchestrator.db "SELECT id, tmux_session, tmux_window FROM terminals WHERE id = '<terminal-id>';"`
+  (use the database path printed by `cao info`; `<home>` is
+  `~/.aws/cli-agent-orchestrator` unless `CAO_HOME_DIR` is set). If its
+  `tmux_window` still appears in a live CAO row, do not touch that window;
+  labels are reusable. Otherwise confirm in herdr that no pane belongs to the
+  row, and close a still-running pane by its exact `pane_id` with the manual
+  steps below. Once the pane is gone, remove the stale row with
+  `delete_terminal_row` from `terminal_service` (which also clears its sidecars
+  and delegation edges), or with `sqlite3` against the same database after
+  stopping `cao-server`:
+  `DELETE FROM terminals WHERE id = '<terminal-id>' AND backend_native_id IS NULL;`.
+  Never delete by `tmux_window`.
 - **No-id deferred-init tombstones on herdr are marked reclaimed, not proven
   gone.** Their registry row stays as the durable failure tombstone
   (`_retain_deferred_failure_tombstone`), and once worktree and provider cleanup
@@ -194,11 +213,16 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   therefore runs with no proof that the herdr pane is gone, and CAO will not
   close the pane itself. If the pane is still running, close it manually using
   the herdr session from `terminal.herdr_session` (default `cao`) as
-  `<herdr-session>`:
-  1. Match the workspace label to the CAO session:
-     `herdr --session <herdr-session> workspace list`.
-  2. Match the tab label to the terminal row's `tmux_window`:
-     `herdr --session <herdr-session> tab list`.
-  3. Find the pane with `herdr --session <herdr-session> pane list`, then
-     close it with `herdr --session <herdr-session> pane close <pane_id>` (or
-     in the herdr TUI).
+  `<herdr-session>`. Workspace and tab labels are reusable, so a later
+  replacement terminal can share both labels: before closing any pane, confirm
+  that no live CAO row uses that `tmux_window`.
+  1. Find the workspace whose `label` is the CAO session in
+     `herdr --session <herdr-session> workspace list`, and record its
+     `workspace_id`.
+  2. Find the tab in that `workspace_id` whose `label` is the terminal row's
+     `tmux_window` in `herdr --session <herdr-session> tab list`, and record its
+     `tab_id`.
+  3. Find the pane whose `tab_id` matches that `tab_id` in
+     `herdr --session <herdr-session> pane list`, then close its `pane_id` with
+     `herdr --session <herdr-session> pane close <pane_id>` (or in the herdr
+     TUI). If no pane carries that `tab_id`, the pane is already gone.
