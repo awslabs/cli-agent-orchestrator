@@ -405,13 +405,13 @@ def _claude_approve_needs_yes_row(provider: str, reason: str, shown: str) -> boo
     Approve is a bare Enter unless this is true, and Enter selects the row under the cursor, so
     it is only safe on a row CAO has identified. The plan dialog (a walk to one row) and the
     workspace trust prompt (the trust row) have their own checks. A ``permission_request``
-    needs the cursor on a row that is exactly ``Yes`` when its footer is one ``main`` does not
-    recognise. A dialog whose footer ``main`` recognises (see ``footer_matches_legacy_pattern``)
-    keeps the bare Enter ``main`` sends for that dialog, including on a screen where ``main``'s
-    narrower read missed it (on the raw path, a footer followed by blank rows). That is the
-    known limit of this check, not a verified row.
+    needs the cursor on a row that is exactly ``Yes`` unless its footer is a legacy footer. A
+    dialog with a legacy footer (see ``footer_matches_legacy_pattern``) keeps the bare Enter it
+    had before this change, including on the raw path, where a legacy footer followed by blank
+    rows used to be missed and is now read as waiting. That is the known limit of this check,
+    not a verified row.
 
-    ``unknown_prompt`` is left as ``main`` has it. No screen this change newly reads as
+    ``unknown_prompt`` is left as it was before this change. No screen this change newly reads as
     waiting reaches that reason: every one of them is a plan dialog, a footer the waiting
     pattern matches, or a wrapped or cut footer, and ``classify_reason`` names each of those
     before it falls through to ``unknown_prompt``; the sweep test
@@ -499,7 +499,7 @@ def _translate_decision(
     - {"type": "keys", "value": list[str]} for an ordered key sequence
     - {"type": "plan_walk"} for approving a Claude Code plan, and {"type": "trust_enter"} for
       approving the workspace trust prompt, and {"type": "yes_enter"} for approving any other
-      Claude Code permission dialog that is not one ``main`` already answered: the screen is read at the
+      Claude Code permission dialog that has no legacy footer: the screen is read at the
       moment of delivery, under the per-terminal lock, and Enter is sent only if the cursor is
       on the row to select (see ``_deliver_plan_walk``, ``_deliver_trust_enter`` and
       ``_deliver_yes_enter``)
@@ -507,9 +507,9 @@ def _translate_decision(
 
     ``reason`` matters only for the Claude Code plan dialog, where approve is a walk to one
     option, and the workspace trust prompt, where approve is an Enter checked against the
-    screen. ``needs_yes`` is the same for a Claude Code ``permission_request`` that is not one
-    ``main`` already answered: an Enter checked against a row that is exactly ``Yes``. None of them is
-    a bare Enter.
+    screen. ``needs_yes`` is the same for a Claude Code ``permission_request`` that has no legacy
+    footer: an Enter checked against a row that is exactly ``Yes``. None of them is a bare
+    Enter.
     """
     if decision == ApprovalDecision.EDIT:
         # Edit always sends the edited text, sanitized against terminal escape
@@ -680,11 +680,13 @@ class AgentHandoffWithApproval(AguiConstruct):
         # contrary retry must continue the original terminal selection rather
         # than applying a new decision to the already-moved selector.
         self._delivery_decisions: Dict[str, ApprovalDecision] = {}
-        # The key sequence of a multi-key action, kept while part of it is delivered. A retry
-        # continues THIS sequence: working it out again from a screen the first keys already
-        # moved would count the walk from the wrong row. A plan walk is not kept here: it
-        # reads the screen and checks the cursor before its Enter every time, so nothing it
-        # sent needs pinning, and a later decision (a deny) is never turned into an approve.
+        # The key sequence of a "keys" action, kept while part of it is delivered. Only a
+        # "keys" action is kept, and the only one is the OMP deny, the fixed sequence Down,
+        # Enter (see _translate_decision), which reads no screen. So this cache pins that
+        # fixed sequence across a retry; nothing is recomputed from a screen either way. A
+        # plan walk is not kept here: it reads the screen and checks the cursor before its
+        # Enter every time, so nothing it sent needs pinning, and a later decision (a deny)
+        # is never turned into an approve.
         self._delivery_actions: Dict[str, Dict[str, Any]] = {}
         # Per-terminal delivery locks. A delivery worker OUTLIVES its interrupt's
         # registry state (a status flap can expire interrupt A and open a new
