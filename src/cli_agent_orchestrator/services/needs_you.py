@@ -19,8 +19,8 @@ the workflow's name and the last refusal. The key sets are pinned by tests, so a
 by accident.
 
 Oldest first, ties broken by kind and id so the order is the same every time; items with no recorded
-time come last. There is no limit and no paging: a cap would hide an item, and this list is short by
-nature. There is also no way to dismiss an item yet.
+time come last. There is no limit and no paging: a cap would hide an item. Requests that nobody
+approves stay listed until a way to dismiss them exists (#1768).
 
 A fault in either source raises :class:`NeedsYouUnavailable`. A half list would look like "nothing
 else needs you", which is the one thing this list must never say by accident.
