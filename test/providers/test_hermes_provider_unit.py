@@ -602,12 +602,7 @@ class TestHermesComposerReader:
         # the prefix class keeps the clarify "? ❯" row from reading as an
         # empty themed composer.
         rail = "─" * 60
-        pane = (
-            "model │ 17.1K/1M │ [░░░░░░░░░░] 2% │ 7s │ ⏲ 3s\n"
-            f"{rail}\n"
-            "? ❯\n"
-            f"{rail}\n"
-        )
+        pane = "model │ 17.1K/1M │ [░░░░░░░░░░] 2% │ 7s │ ⏲ 3s\n" f"{rail}\n" "? ❯\n" f"{rail}\n"
         assert self._provider().extract_current_composer(pane) is None
 
     def test_themed_rails_draft_does_not_move_status(self):
