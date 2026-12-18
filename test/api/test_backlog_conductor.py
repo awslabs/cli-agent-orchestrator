@@ -3,7 +3,6 @@
 import json
 import sqlite3
 import threading
-import time
 from contextlib import asynccontextmanager
 from itertools import count
 from pathlib import Path
@@ -354,43 +353,93 @@ def test_two_concurrent_starts_give_one_live_attempt(cao, tmp_path):
     assert rows(database, "SELECT COUNT(*) FROM tasks") == [(1,)]
 
 
-def test_same_key_replay_waits_for_the_guard_and_returns_the_linked_task(cao, tmp_path):
+class ContendedLock:
+    """A workplace lock that reports when a second caller has to wait for it."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.contended = threading.Event()
+
+    def acquire(self, blocking=True, timeout=-1):
+        if self._lock.acquire(blocking=False):
+            return True
+        self.contended.set()
+        return self._lock.acquire(blocking, timeout) if blocking else False
+
+    def release(self):
+        self._lock.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def _creates_by_thread(monkeypatch, gate=None):
+    """Record which thread creates each task; optionally hold every create until `gate` is set."""
+    from cli_agent_orchestrator.services import task_service
+
+    create, callers = task_service.create, []
+
+    def spy(*args, **kwargs):
+        callers.append(threading.current_thread().name)
+        if gate is not None:
+            assert gate.wait(20)
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(task_service, "create", spy)
+    return callers
+
+
+def test_same_key_replay_waits_for_the_guard_and_returns_the_linked_task(
+    cao, tmp_path, monkeypatch
+):
     database, _, engines = cao
+    callers = _creates_by_thread(monkeypatch)
     with client() as api:
         conducted(api, tmp_path)
         item_id = show(api, "one")["item_id"]
         engine = engines[-1]
-        reserved, go = threading.Event(), threading.Event()
+        reserved, go, waiting = threading.Event(), threading.Event(), threading.Event()
 
         def pause(attempt_id):
             reserved.set()
             assert go.wait(20)
 
         engine.pause_after_reserve = pause
+        engine.pause_before_guard_wait = lambda request_id: waiting.set()
         results = {}
         first = threading.Thread(
+            name="first",
             target=lambda: results.setdefault(
                 "first", engine.start("demo", item_id, "same", "Build", CONDUCTOR)
-            )
+            ),
         )
         first.start()
         assert reserved.wait(20)
         engine.pause_after_reserve = None
         replay = threading.Thread(
+            name="replay",
             target=lambda: results.setdefault(
                 "replay", engine.start("demo", item_id, "same", "Build", CONDUCTOR)
-            )
+            ),
         )
         replay.start()
-        time.sleep(0.3)
+        # The replay has reached the guard while the first call is still paused before its task.
+        assert waiting.wait(20)
         assert "replay" not in results
         go.set()
         first.join(30)
         replay.join(30)
+        engine.pause_before_guard_wait = None
         (code, body), (replay_code, replay_body) = results["first"], results["replay"]
         assert (code, replay_code) == (201, 200)
         assert body["task_id"] and replay_body["task_id"] == body["task_id"]
         assert replay_body["status"] == "reserved"
+    # Only the first call ever creates a task: the replay waited instead of racing it.
+    assert callers == ["first"]
     assert rows(database, "SELECT COUNT(*) FROM tasks") == [(1,)]
 
 
@@ -399,39 +448,43 @@ def test_a_replay_queued_on_the_workplace_lock_finds_the_guard_registered(
 ):
     # The replay waits on the workplace lock while transaction 1 runs. The guard is registered
     # before that lock is released, so the replay never sees a reserved row with no guard and
-    # never creates a task alongside the first call's slow one.
-    from cli_agent_orchestrator.services import task_service
-
+    # never creates a task alongside the first call's. The first call's create is held until
+    # the replay is seen waiting on the guard, so no step depends on a sleep.
     database, _, engines = cao
-    create = task_service.create
-
-    def slow_create(*args, **kwargs):
-        time.sleep(0.5)
-        return create(*args, **kwargs)
-
-    monkeypatch.setattr(task_service, "create", slow_create)
+    waiting = threading.Event()
+    callers = _creates_by_thread(monkeypatch, gate=waiting)
     with client() as api:
         conducted(api, tmp_path)
         item_id = show(api, "one")["item_id"]
         engine = engines[-1]
+        lock = ContendedLock()
+        engine._locks["demo"] = lock
         results = {}
         replay = threading.Thread(
+            name="replay",
             target=lambda: results.setdefault(
                 "replay", engine.start("demo", item_id, "same", "Build", CONDUCTOR)
-            )
+            ),
         )
 
         def queue_replay(slug):
             engine.pause_before_reserve = None
             replay.start()
-            time.sleep(0.3)
+            assert lock.contended.wait(20)
 
         engine.pause_before_reserve = queue_replay
-        results["first"] = engine.start("demo", item_id, "same", "Build", CONDUCTOR)
+        engine.pause_before_guard_wait = lambda request_id: waiting.set()
+        threading.current_thread().name, name = "first", threading.current_thread().name
+        try:
+            results["first"] = engine.start("demo", item_id, "same", "Build", CONDUCTOR)
+        finally:
+            threading.current_thread().name = name
         replay.join(30)
+        engine.pause_before_guard_wait = None
         (code, body), (replay_code, replay_body) = results["first"], results["replay"]
         assert (code, replay_code) == (201, 200)
         assert replay_body["task_id"] == body["task_id"]
+    assert callers == ["first"]
     assert rows(database, "SELECT COUNT(*) FROM tasks") == [(1,)]
 
 
@@ -1108,6 +1161,9 @@ def _session_case(tmp_path, case):
             primitive="operator_launch",
             root_reason="operator",
         )
+    elif case == "operator_reason_other_primitive":
+        # `root_reason='operator'` alone is not enough: the primitive is the fifth column.
+        terminal(next_id(), source="root", primitive="scheduled_flow", root_reason="operator")
     elif case == "older_root_launch":
         mixed = next_id()
         terminal(mixed)
@@ -1139,6 +1195,7 @@ SESSION_CASES = [
     "workflow_run_child",
     "forged_caller",
     "root_source_with_parent",
+    "operator_reason_other_primitive",
     "older_root_launch",
     "other_session_root",
     "non_operator_roots",
@@ -1636,3 +1693,183 @@ def test_pending_binds_stay_pending_while_attempts_are_off(cao, tmp_path):
         refresh(api)
         assert status(api, receipt)["status"] == "applied"
         assert conductor(api)["conductor"] == "live"
+
+
+# ---------------------------------------------------------------- review round 1
+
+
+def test_a_worker_row_deleted_while_its_launch_stamp_failed_is_unverified(cao, tmp_path):
+    # Teardown deleted the terminal row but never stamped the launch: not proven gone.
+    database, _, _ = cao
+    with client() as api:
+        launch = conducted(api, tmp_path)
+        body = started(api)
+        worker_id, worker_launch = worker(launch)
+        assign(body["task_id"], worker_id, worker_launch)
+        refresh(api)
+        assert rule(api) == ("working", "attempt_active")
+        drop_row(database, worker_id)
+        refresh(api)
+        record = attempt(api, body["attempt_id"])
+        assert (record["status"], record["status_reason"]) == ("unverified", "launch_missing")
+        assert rule(api) != ("working", "attempt_active")
+        assert rule(api)[0] != "ready"
+        end_launch(worker_id)
+        refresh(api)
+        assert attempt(api, body["attempt_id"])["close_reason"] == "launch_ended"
+        assert rule(api) == ("ready", "eligible")
+
+
+def test_an_applied_clear_closes_the_old_conductors_reserved_attempts(cao, tmp_path):
+    with client() as api:
+        conducted(api, tmp_path)
+        body = started(api)
+        response = api.delete(f"{WORKPLACE}/conductor", headers={"Idempotency-Key": "clear"})
+        assert response.status_code == 202
+        refresh(api)
+        record = attempt(api, body["attempt_id"])
+        assert (record["status"], record["close_reason"]) == ("closed", "conductor_changed")
+        assert rule(api) == ("ready", "eligible")
+
+
+def test_a_clear_with_no_binding_records_no_conductor_cleared(cao, tmp_path):
+    database, _, _ = cao
+    with client() as api:
+        register(api, tmp_path)
+        response = api.delete(f"{WORKPLACE}/conductor", headers={"Idempotency-Key": "clear"})
+        assert response.status_code == 202
+        refresh(api)
+        assert status(api, response.json())["status"] == "applied"
+    assert "backlog.conductor_cleared" not in history_kinds(database)
+
+
+def test_rebinding_away_and_back_in_one_refresh_closes_nothing(cao, tmp_path):
+    # A to B then B to A in one pass ends where it began: the old launch is the current one.
+    with client() as api:
+        conducted(api, tmp_path)
+        body = started(api)
+        other = next_id()
+        terminal(other, "cao-other", profile="cao_conductor")
+        away = conductor_put(api, {"terminal_id": other})
+        back = conductor_put(api, {"terminal_id": CONDUCTOR})
+        assert (away.status_code, back.status_code) == (202, 202)
+        refresh(api)
+        assert status(api, away.json())["status"] == "applied"
+        assert status(api, back.json())["status"] == "applied"
+        assert conductor(api)["binding"]["terminal_id"] == CONDUCTOR
+        assert attempt(api, body["attempt_id"])["status"] == "reserved"
+
+
+def test_a_conductor_replaced_during_start_gets_conductor_changed_not_the_attempt(cao, tmp_path):
+    # The pre-pass applies a pending rebind; transaction 1 must refuse before it says anything
+    # about the item's live attempt.
+    with client() as api:
+        launch = conducted(api, tmp_path)
+        body = started(api)
+        worker_id, worker_launch = worker(launch)
+        assign(body["task_id"], worker_id, worker_launch)
+        refresh(api)
+        assert rule(api) == ("working", "attempt_active")
+        other = next_id()
+        terminal(other, "cao-other", profile="cao_conductor")
+        assert conductor_put(api, {"terminal_id": other}).status_code == 202
+        response = start(api)
+        assert response.status_code == 409, response.text
+        refused = response.json()
+        assert refused["reason"] == "conductor_changed"
+        assert "attempt" not in refused
+        assert body["task_id"] not in response.text
+
+
+def test_approve_failing_after_create_is_task_refused_and_counted_as_an_orphan(
+    cao, tmp_path, monkeypatch
+):
+    from cli_agent_orchestrator.services import task_service
+
+    database, _, _ = cao
+
+    def refuse(*args, **kwargs):
+        raise ValueError("approve refused")
+
+    monkeypatch.setattr(task_service, "approve", refuse)
+    with client() as api:
+        conducted(api, tmp_path)
+        response = start(api)
+        assert response.status_code == 409, response.text
+        assert response.json()["reason"] == "task_refused"
+        record = attempt(api, response.json()["request_id"])
+        assert (record["status"], record["close_reason"]) == ("closed", "task_refused")
+        refresh(api)
+        assert rule(api) == ("ready", "eligible")
+        # The created task stays as a draft: the backlog never writes tasks after creation, so
+        # the show form reports it for the operator to clean up.
+        assert rows(database, "SELECT state FROM tasks") == [("draft",)]
+        assert conductor(api)["orphan_tasks"] == 1
+
+
+def test_a_put_replay_returns_the_recorded_bind_after_the_session_gained_a_root(cao, tmp_path):
+    with client() as api:
+        conducted(api, tmp_path)
+        first = conductor_put(api, key="bind-again")
+        assert first.status_code == 202, first.text
+        terminal(next_id(), primitive="operator_add", source="root", root_reason="operator")
+        replay = conductor_put(api, key="bind-again")
+        assert replay.status_code in {200, 202}, replay.text
+        assert replay.json()["request_id"] == first.json()["request_id"]
+        assert replay.json()["resolved"]["terminal_id"] == CONDUCTOR
+        assert replay.json()["resolved"]["session"] == SESSION
+        changed = conductor_put(api, {"terminal_id": CONDUCTOR}, key="bind-again")
+        assert changed.status_code == 409
+
+
+def test_the_bind_marker_reads_the_intent_kind_not_its_text(cao, tmp_path):
+    with client() as api:
+        register(api, tmp_path)
+        receipt = submit(api, "add", key="odd", title="bind_conductor", check=ARTIFACT)
+        refresh(api)
+        assert "unchanged" not in status(api, receipt)
+
+
+def test_ever_bound_reads_conductor_bound_rows_through_an_index(cao, tmp_path):
+    database, _, _ = cao
+    with client() as api:
+        conducted(api, tmp_path)
+    plan = rows(
+        database,
+        "EXPLAIN QUERY PLAN SELECT payload FROM backlog_history "
+        "WHERE workplace=? AND kind='backlog.conductor_bound'",
+        "demo",
+    )
+    assert any("backlog_history_conductor_bound" in str(row) for row in plan), plan
+
+
+@pytest.mark.parametrize("attempts", [False, "invalid"])
+def test_the_refresh_hint_does_nothing_while_attempts_are_off(cao, tmp_path, monkeypatch, attempts):
+    from cli_agent_orchestrator.services.backlog import refresh as runtime
+
+    _, settings, _ = cao
+    if attempts == "invalid":
+        configure(settings, reservation=10)
+    else:
+        configure(settings, False)
+    with client() as api:
+        register(api, tmp_path)
+        loop = runtime.active_loop()
+        assert loop is not None
+        calls = []
+        monkeypatch.setattr(loop, "request_all", lambda: calls.append("all"))
+        runtime.hint()
+        assert calls == []
+
+
+def test_the_refresh_hint_schedules_a_refresh_while_attempts_are_on(cao, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.backlog import refresh as runtime
+
+    with client() as api:
+        register(api, tmp_path)
+        loop = runtime.active_loop()
+        assert loop is not None
+        calls = []
+        monkeypatch.setattr(loop, "request_all", lambda: calls.append("all"))
+        runtime.hint()
+        assert calls == ["all"]

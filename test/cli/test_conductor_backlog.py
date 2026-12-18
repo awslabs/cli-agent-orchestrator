@@ -290,3 +290,17 @@ def test_slice_one_and_2a_leaves_keep_their_errors(stub, args, reply, expected):
         replies[method] = reply
     result = run(*args)
     assert (result.exit_code, result.output) == (1, f"Error: {expected}\n")
+
+
+class NotJson(Reply):
+    def json(self):
+        raise ValueError("not json")
+
+
+def test_a_non_json_success_exits_one_without_a_traceback(stub, monkeypatch):
+    calls, _ = stub
+    monkeypatch.setattr(api_http, "put", lambda url, **kwargs: NotJson(202, None))
+    result = run("conductor", "backlog", "set", "conductor", "--workplace", "w1")
+    assert result.exit_code == 1, result.output
+    assert result.output == "Error: backlog request failed\n"
+    assert not isinstance(result.exception, ValueError)
