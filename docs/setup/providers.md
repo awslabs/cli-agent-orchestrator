@@ -516,9 +516,10 @@ with `true` that CAO did not write: [Permission Bypass](../claude-code.md#permis
 Before the first Claude launch that uses the flag or `--permission-mode bypassPermissions`,
 with the user's OK, capture only the prior state of `skipDangerousModePermissionPrompt`
 into a private file. The record never prints values. A file that isn't valid JSON, or
-isn't a JSON object, makes the capture stop: tell the user. CAO leaves such a file as it
-is, so there is nothing to undo, and Claude Code shows its own "Settings Error" dialog
-until the file is fixed. Do not overwrite an earlier record.
+isn't a JSON object, makes the capture stop: stop and ask the user before launching,
+because the launch waits at Claude Code's "Settings Error" dialog until the file is
+fixed. CAO leaves such a file as it is, so there is nothing to undo. Do not overwrite
+an earlier record.
 If `~/.claude` does not exist, complete the provider's first run (step 3) before
 capturing the key state; if it is still missing, stop and ask rather than creating
 the directory just for the record.
@@ -531,7 +532,13 @@ import pathlib
 import sys
 
 settings, record = map(pathlib.Path, sys.argv[1:])
-data = json.loads(settings.read_text()) if settings.exists() else {}
+
+
+def reject(constant):
+    raise SystemExit("settings is not valid JSON: stop and ask")
+
+
+data = json.loads(settings.read_text(), parse_constant=reject) if settings.exists() else {}
 if not isinstance(data, dict):
     raise SystemExit("settings is not a JSON object: stop and ask")
 state = {"file_existed": settings.exists(),
@@ -563,8 +570,14 @@ import sys
 import tempfile
 
 settings, record = map(pathlib.Path, sys.argv[1:])
+
+
+def reject(constant):
+    raise SystemExit("settings is not valid JSON: stop and ask")
+
+
 state = json.loads(record.read_text())
-data = json.loads(settings.read_text())
+data = json.loads(settings.read_text(), parse_constant=reject)
 key = "skipDangerousModePermissionPrompt"
 if not isinstance(data, dict) or data.get(key) is not True:
     raise SystemExit("key changed or settings invalid: leave unchanged and ask")
@@ -579,7 +592,12 @@ else:
     descriptor, temporary = tempfile.mkstemp(dir=settings.parent, prefix=".cao-settings-undo-")
     try:
         with os.fdopen(descriptor, "w") as stream:
-            json.dump(data, stream, indent=2)
+            try:
+                json.dump(data, stream, indent=2, allow_nan=False)
+            except ValueError:
+                raise SystemExit(
+                    "settings holds a number JSON can't write back: leave unchanged and ask"
+                )
         os.chmod(temporary, mode)
         os.replace(temporary, settings)
     finally:
