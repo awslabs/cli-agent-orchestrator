@@ -42,13 +42,14 @@ cao --version           # Show version
 | `cao skills` | Skills management |
 | `cao terminal` | Terminal management |
 | `cao workflow` | Workflow management |
+| `cao worktrees` | List and remove leftover CAO-managed git worktrees in the current repository (`clean`) |
 | `cao update` | Update CAO to the latest version |
 | `cao decisions` | Manage launch decisions (status, set, tier, off, enable, list, match, …) |
 | `cao fleet` | Inspect and tear down a *remote* fleet's workers (status, shutdown) |
 | `cao worker` | Talk to one worker in a remote fleet (list, status, send, sessions, attach, logs, release) |
 | `cao flow` | **[Deprecated]** Alias for `schedule` |
 
-Every command in this table acts on this machine — its `cao-server`, its config, or its sessions — except `cao fleet` and `cao worker`, which address a remote cluster through that cluster's worker broker. Those two are configured entirely by environment and never fall back to the local server.
+Every command in this table acts on this machine — its `cao-server`, its config, or its sessions — except `cao fleet` and `cao worker`, which address a remote cluster through that cluster's worker broker, and `cao worktrees clean`, which acts on the git repository containing the current directory. The fleet commands are configured entirely by environment and never fall back to the local server.
 
 ---
 
@@ -583,6 +584,47 @@ Workflow management for complex multi-step operations.
 ```bash
 cao workflow
 ```
+
+---
+
+## cao worktrees clean
+
+List leftover CAO-managed git worktrees, or remove them with `--yes`.
+
+```bash
+cao worktrees clean          # dry run: list only
+cao worktrees clean --yes    # remove them
+```
+
+The command acts on the git repository containing the current directory, and
+only ever touches worktrees under that repository's `.cao/worktrees/`
+directory (including CAO worktrees nested inside one of them, which are
+removed before their parent). Run inside a CAO worktree, it covers only the
+worktrees nested in that worktree. Outside a git repository it exits with an
+error telling you to run it inside one.
+
+`--yes` force-removes each listed worktree, discarding any uncommitted or
+untracked files in it. Branches are only safe-deleted (`git branch -d`): a
+`cao/<terminal_id>` branch with unmerged commits is kept and reported, never
+force-deleted.
+
+Skipped, in both dry run and `--yes`:
+
+- Worktrees of live terminals, and parents containing a live nested worktree.
+  A terminal counts as live while its record exists in the CAO database,
+  including a live terminal whose working directory is inside the worktree.
+  If a worktree is always skipped because of a stale record, shut that
+  session down first (`cao shutdown`, see above), then run the command again.
+- Detached-HEAD worktrees whose HEAD commit is on no branch, so those commits
+  are not discarded.
+- Worktrees created in the last two minutes, which may belong to a terminal
+  that is still starting up.
+
+If the terminal database cannot be read, live worktrees cannot be ruled out:
+a dry run warns about this, and `--yes` refuses to remove anything.
+
+If a worktree cannot be removed (for example it is locked), it is left in
+place, any parent containing it is also kept, and the command exits non-zero.
 
 ---
 
