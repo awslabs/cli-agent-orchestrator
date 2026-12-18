@@ -413,8 +413,10 @@ def test_replay_after_a_restart_before_linking_creates_and_links_one_task(cao, t
         assert body["status"] == "reserved" and body["task_id"]
         again_code, again = engine.start("demo", item_id, "crash", "Build", CONDUCTOR)
         assert (again_code, again["task_id"]) == (200, body["task_id"])
-        changed = engine.start("demo", item_id, "crash", "Other text", CONDUCTOR)
-        assert changed[0] == 409
+        from cli_agent_orchestrator.services.backlog.requests import RequestConflict
+
+        with pytest.raises(RequestConflict):
+            engine.start("demo", item_id, "crash", "Other text", CONDUCTOR)
     assert rows(database, "SELECT COUNT(*) FROM tasks") == [(1,)]
 
 
@@ -1135,7 +1137,7 @@ def test_unknown_session_is_no_root_terminal_with_session_found_false(cao, tmp_p
         assert body["reason"] == "no_root_terminal"
         assert (body["terminals"], body["session_found"]) == ([], False)
         assert body["detail"]
-    assert rows(database, "SELECT COUNT(*) FROM backlog_requests") == []
+    assert rows(database, "SELECT COUNT(*) FROM backlog_requests") == [(0,)]
 
 
 @pytest.mark.parametrize("selector", ["session", "terminal_id"])
