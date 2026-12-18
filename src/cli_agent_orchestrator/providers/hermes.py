@@ -62,8 +62,9 @@ COMPOSER_PROMPT_PATTERN = r"^(?:[^\s│╭╰?][^\n│╭╰]*?\s)?[❯✦](?:\s
 # Status bar: glyph-led (" ☤ <model> ...", no "│" at narrow widths) or the
 # themed "<model> │ ..." row above the top rail.
 COMPOSER_STATUS_PATTERN = r"^\s*(?:[☤⚕]\s*\S.*|\S[^\n]*│[^\n]*)$"
-# Default-pane scan cap: the reader scans at most 60 rows above the status
-# bar (up to 59 blank padding rows). CAO creates sessions 50 rows tall
+# Default-pane scan cap: the prompt row must sit within 60 rows above the
+# status bar, and that window includes draft continuation rows, so a
+# k-row draft leaves room for only 60-k blank padding rows. CAO creates sessions 50 rows tall
 # (tmux.py), but tmux resizes panes to an attached client, so in a fresh
 # pane taller than the cap the composer can sit above the scan window:
 # the reader then returns None (log-only recovery) and get_status falls
@@ -314,6 +315,17 @@ class HermesProvider(BaseProvider):
         if re.search(ACTIVE_PROCESSING_PATTERN, bottom_output, re.IGNORECASE | re.MULTILINE):
             return TerminalStatus.PROCESSING
 
+        # No running-turn capture of the default layout exists yet, so a
+        # ready-looking default composer is not trusted on shape alone:
+        # an active-processing marker anywhere in the 30-line tail (not
+        # just the bottom rows checked above) keeps the pane PROCESSING,
+        # ahead of the idle-prompt return an empty composer would trip.
+        default_composer_at_foot = self._has_default_composer_at_foot(clean_output)
+        if default_composer_at_foot and re.search(
+            ACTIVE_PROCESSING_PATTERN, tail_output, re.IGNORECASE | re.MULTILINE
+        ):
+            return TerminalStatus.PROCESSING
+
         if has_stable_idle_timer or has_idle_prompt:
             if has_user and has_response:
                 return TerminalStatus.COMPLETED
@@ -331,7 +343,7 @@ class HermesProvider(BaseProvider):
         # picked up and never ran (#1494). Waiting, error and processing
         # markers above still win, so a composer shown during a turn or a
         # dialog never reads idle here.
-        if self._has_default_composer_at_foot(clean_output):
+        if default_composer_at_foot:
             if has_user and has_response:
                 return TerminalStatus.COMPLETED
             return TerminalStatus.IDLE
