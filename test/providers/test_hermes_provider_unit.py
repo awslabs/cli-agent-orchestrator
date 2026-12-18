@@ -539,6 +539,26 @@ class TestHermesComposerReader:
         pane = _load_composer_fixture("hermes_composer_draft.txt")
         assert self._provider().get_status(pane) == TerminalStatus.IDLE
 
+    def test_empty_composer_capture_reads_idle_not_processing(self):
+        # The captured empty composer sits above the last-30-lines tail
+        # (blank viewport padding between the prompt row and the status
+        # bar), so the idle-prompt scan missed it and the pane read
+        # PROCESSING while idle.
+        pane = _load_composer_fixture("hermes_composer_empty.txt")
+        assert self._provider().get_status(pane) == TerminalStatus.IDLE
+
+    def test_held_draft_after_turn_reads_completed(self):
+        # A draft held after an earlier turn reads COMPLETED, not IDLE:
+        # the latch and the pickup wait treat the two differently.
+        pane = (
+            "● draft marker alpha bravo charlie\n\n"
+            " ─  ⚕ Hermes  ────────────────────────────────────────────────\n\n"
+            "     OK\n\n"
+            "❯ next draft marker\n"
+            " ☤ claude-sonnet-4 │ local-session\n"
+        )
+        assert self._provider().get_status(pane) == TerminalStatus.COMPLETED
+
     def test_held_draft_with_processing_marker_still_reads_processing(self):
         pane = (
             "❯ draft marker alpha bravo charlie\n"
