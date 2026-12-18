@@ -87,6 +87,15 @@ def _intent_kind(intent: str) -> object:
     return data.get("kind") if isinstance(data, dict) else None
 
 
+def _bind_receipt(receipt: dict) -> dict:
+    """An applied bind reports `unchanged`; a same-launch one is stored with that reason."""
+    if receipt["status"] != "applied":
+        return receipt
+    if receipt["reason"] == "unchanged":
+        return receipt | {"reason": None, "unchanged": True}
+    return receipt | {"unchanged": False}
+
+
 def now_ms() -> int:
     return time.time_ns() // 1_000_000
 
@@ -220,16 +229,13 @@ class RefreshCoordinator:
             receipt = requests.receipt(connection, slug, request_id)
             if receipt is None:
                 raise store.NotFound
-            if self.attempts is not None and receipt["reason"] == "unchanged":
-                # A same-launch bind: applied, and it changed nothing.
-                return receipt | {"reason": None, "unchanged": True}
             if self.attempts is not None and receipt["status"] == "applied":
                 (intent,) = connection.execute(
                     "SELECT intent FROM backlog_requests WHERE workplace=? AND request_id=?",
                     (slug, request_id),
                 ).fetchone()
                 if _intent_kind(intent) == "bind_conductor":
-                    return receipt | {"unchanged": False}
+                    return _bind_receipt(receipt)
             return receipt
 
     def workplace(self, slug: str) -> dict:
@@ -453,7 +459,7 @@ class RefreshCoordinator:
             "working_directory": terminal["working_directory"] if terminal is not None else None,
             "started_at": conductor.iso(launch["created_at"]) if launch is not None else None,
         }
-        return receipt | {"resolved": conductor.resolved(entry, str(session))}
+        return _bind_receipt(receipt) | {"resolved": conductor.resolved(entry, session)}
 
     def clear(self, slug: str, key: str) -> dict:
         return self.enqueue(slug, key, ClearConductor(), LOCAL_OPERATOR)

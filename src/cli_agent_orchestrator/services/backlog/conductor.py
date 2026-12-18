@@ -157,7 +157,7 @@ def resolve_terminal(connection: sqlite3.Connection, terminal_id: str) -> dict[s
     return entry if entry["launch_id"] is not None else None
 
 
-def resolved(entry: dict[str, Any], session: str) -> dict[str, Any]:
+def resolved(entry: dict[str, Any], session: str | None) -> dict[str, Any]:
     return {
         "terminal_id": entry["terminal_id"],
         "agent_profile": entry["agent_profile"],
