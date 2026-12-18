@@ -183,6 +183,41 @@ def test_shell_prompt_after_vibe_exits_reads_error(cao_home):
         assert provider.get_status("") == TerminalStatus.ERROR
 
 
+def test_restored_provider_seeds_state_from_terminal_log(cao_home):
+    """A provider rebuilt after a restart seeds status from ``logs/terminal/<id>.log``."""
+    log_dir = cao_home / "logs" / "terminal"
+    log_dir.mkdir(parents=True)
+    (log_dir / "term-1.log").write_text("\x1b]7501;state=idle:app=vibe\x1b\\", encoding="utf-8")
+    assert make_provider().get_status("") == TerminalStatus.IDLE
+
+    (log_dir / "term-2.log").write_text("\x1b]7501;state=done:app=vibe\x1b\\", encoding="utf-8")
+    restored = VibeCliProvider("term-2", "cao-session", "window-0")
+    assert restored.get_status("") == TerminalStatus.COMPLETED
+
+    missing = VibeCliProvider("term-missing", "cao-session", "window-0")
+    assert missing.get_status("") == TerminalStatus.UNKNOWN
+
+
+def test_awaiting_turn_latch_expires_to_idle_when_no_turn_starts(monkeypatch):
+    """A swallowed submit drops the PROCESSING latch back to IDLE after the confirm timeout."""
+    clock = [100.0]
+    monkeypatch.setattr(f"{MODULE}.time.monotonic", lambda: clock[0])
+
+    stream = load_fixture(TWO_TURNS)
+    provider = make_provider()
+    provider.record_status_chunk(stream[: report_end(stream, "done", 1)], epoch=0)
+    provider.mark_input_received()
+    assert provider.get_status("") == PROCESSING
+
+    clock[0] += 20.0
+    assert provider.get_status("") == TerminalStatus.IDLE
+
+    provider.mark_input_received()
+    assert provider.get_status("") == PROCESSING
+    provider.record_status_chunk("\x1b]7501;state=error:app=vibe\x1b\\", epoch=1)
+    assert provider.get_status("") == TerminalStatus.ERROR
+
+
 # -- Launch command ----------------------------------------------------------
 
 
@@ -238,6 +273,14 @@ def test_launch_without_profile_adds_no_agent_or_servers(cao_home):
     assert "VIBE_MCP_SERVERS" not in command
 
 
+def test_profile_model_is_used_when_no_launch_model_is_given(cao_home):
+    """The profile's ``model`` goes to ``vibe --model`` when no launch override is set."""
+    command = launch(make_provider(agent_profile="developer_vibe"), make_profile(model="devstral-small"))
+    args = shlex.split(command.split(" vibe ", 1)[1])
+    idx = args.index("--model")
+    assert args[idx + 1] == "devstral-small"
+
+
 def test_restricted_tools_put_the_security_prompt_first(cao_home):
     """A restricted tool list reaches Vibe only as prompt text, before the profile prompt."""
     provider = make_provider(agent_profile="developer_vibe", allowed_tools=["fs_read"])
@@ -290,6 +333,49 @@ def test_an_answer_that_the_final_answer_repeats_comes_once(cao_home):
     lines = load_fixture(REPEATED_ANSWER_JOURNAL).splitlines(keepends=True)
     install_journal(cao_home, lines)
     assert make_provider().extract_last_message_from_script("pane text") == "FILES 9"
+
+
+def test_two_consecutive_hook_retries_keep_both_discarded_answers(cao_home):
+    """Two ``post_agent`` hook retries keep both discarded answers before the final one."""
+    base_lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    user_idx = next(i for i, line in enumerate(base_lines) if '"role":"user"' in line)
+
+    def _retry_msg(msg_id: str, text: str) -> str:
+        op = {
+            "op": "append_entry",
+            "entry": {
+                "id": msg_id,
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": text}],
+                "outcome": {"cause": "retry"},
+            },
+        }
+        return journal_record(op)
+
+    final_op = final_answer_op()
+    final_op["entry"].update(id="assistant-final", content=[{"type": "text", "text": "final-answer"}])
+    lines = [
+        *base_lines[: user_idx + 1],
+        _retry_msg("retry-1", "first-attempt"),
+        _retry_msg("retry-2", "second-attempt"),
+        journal_record(final_op),
+    ]
+    install_journal(cao_home, lines)
+    assert (
+        make_provider().extract_last_message_from_script("pane text")
+        == "first-attempt\n\nsecond-attempt\n\nfinal-answer"
+    )
+
+
+def test_partial_multibyte_utf8_at_journal_tail_is_ignored(cao_home):
+    """An incomplete UTF-8 character at the unfinished journal tail does not fail extraction."""
+    raw_lines = "".join(load_fixture(JOURNAL).splitlines(keepends=True)).encode("utf-8")
+    journal = cao_home / "logs" / "vibe" / "term-1" / "unified" / "74301e7c" / "journal"
+    journal.mkdir(parents=True)
+    partial_tail = b'{"type":"projection_delta","payload":"' + "…".encode("utf-8")[:2]
+    (journal / "0000000000000022.jsonl").write_bytes(raw_lines + partial_tail)
+    assert make_provider().extract_last_message_from_script("pane text") == "hello-from-probe\n\nSKIPPED"
 
 
 def final_answer_op() -> dict:

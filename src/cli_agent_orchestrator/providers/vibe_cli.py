@@ -18,6 +18,7 @@ import logging
 import re
 import shlex
 import shutil
+import time
 from typing import Dict, List, Optional
 
 import tomlkit
@@ -40,9 +41,14 @@ from cli_agent_orchestrator.utils.tool_mapping import tool_constraint_instructio
 logger = logging.getLogger(__name__)
 
 # ``ESC ] 7501 ; state=<state>[:<key>=<value>...]``, ended by BEL or ST.
-_PROGRAM_STATUS_PATTERN = re.compile(r"\x1b\]7501;state=([a-z]+)[^\x07\x1b]*(?:\x07|\x1b\\)")
+_PROGRAM_STATUS_PATTERN = re.compile(r"\x1b\]7501;state=([a-z]+)(?::[^\x07\x1b]*)?(?:\x07|\x1b\\)")
+_OSC_TERMINATOR_RE = re.compile(r"\x07|\x1b\\")
 _OSC_START = "\x1b]"
 _OSC_CARRY_MAX = 4096
+# Bounds the post-dispatch PROCESSING latch when a swallowed Enter or command starts no Vibe turn.
+_AWAITING_TURN_TIMEOUT_S = 15.0
+# Tail of logs/terminal/<id>.log scanned once to seed status on a provider rebuilt after restart.
+_RESTORE_LOG_TAIL_BYTES = 65536
 _STATE_STATUS = {
     "working": TerminalStatus.PROCESSING,
     "blocked": TerminalStatus.WAITING_USER_ANSWER,
@@ -112,6 +118,8 @@ class VibeCliProvider(BaseProvider):
         self._initialized = False
         self._state: Optional[str] = None
         self._awaiting_turn = False
+        self._awaiting_turn_since: Optional[float] = None
+        self._log_seeded = False
         self._osc_carry = ""
 
     @property
@@ -221,14 +229,32 @@ class VibeCliProvider(BaseProvider):
         states = _PROGRAM_STATUS_PATTERN.findall(data)
         if states:
             self._state = states[-1]
-            if "working" in states:
+            if any(s in ("working", "blocked", "error") for s in states):
                 self._awaiting_turn = False
+                self._awaiting_turn_since = None
         # A read can end inside a report; keep its start for the next chunk.
         start = data.rfind(_OSC_START)
-        if start != -1 and not re.search(r"\x07|\x1b\\", data[start + 2 :]):
+        if start != -1 and not _OSC_TERMINATOR_RE.search(data, start + 2):
             self._osc_carry = data[start:][-_OSC_CARRY_MAX:]
         else:
             self._osc_carry = "\x1b" if data.endswith("\x1b") else ""
+
+    def _seed_state_from_log(self) -> None:
+        """Seed ``_state`` once from ``logs/terminal/<id>.log`` after a server restart."""
+        self._log_seeded = True
+        log_path = LOG_DIR / "terminal" / f"{self.terminal_id}.log"
+        try:
+            with log_path.open("rb") as handle:
+                handle.seek(0, 2)
+                handle.seek(max(0, handle.tell() - _RESTORE_LOG_TAIL_BYTES))
+                tail = handle.read().decode("utf-8", errors="ignore")
+        except OSError:
+            return
+        states = _PROGRAM_STATUS_PATTERN.findall(tail)
+        if states:
+            self._state = states[-1]
+            if self._state == "done":
+                self._task_dispatched = True
 
     def get_status(self, buffer: str) -> TerminalStatus:
         """Return the status from Vibe's latest OSC 7501 report; the screen text is not read."""
@@ -239,10 +265,18 @@ class VibeCliProvider(BaseProvider):
             command = get_backend().get_pane_current_command(self.session_name, self.window_name)
             if command == self.shell_baseline:
                 return TerminalStatus.ERROR
+        if self._state is None and not self._log_seeded:
+            self._seed_state_from_log()
         if self._state is None:
             # No report yet: Vibe has not started, or the backend passes no output (herdr).
             return TerminalStatus.UNKNOWN
         if self._awaiting_turn:
+            if (
+                self._awaiting_turn_since is not None
+                and time.monotonic() - self._awaiting_turn_since >= _AWAITING_TURN_TIMEOUT_S
+            ):
+                # Do not leave a swallowed submit wedged in PROCESSING or stale COMPLETED.
+                return TerminalStatus.IDLE
             # Until Vibe reports ``working``, the last report is from an earlier turn.
             return TerminalStatus.PROCESSING
         if self._state in ("idle", "done"):
@@ -253,6 +287,7 @@ class VibeCliProvider(BaseProvider):
         """Hold the status at PROCESSING until Vibe starts the turn for this message."""
         super().mark_input_received()
         self._awaiting_turn = True
+        self._awaiting_turn_since = time.monotonic()
 
     def extract_last_message_from_script(self, script_output: str) -> str:
         """Return the answer to the last message, read from Vibe's session journal.
@@ -277,9 +312,10 @@ class VibeCliProvider(BaseProvider):
             raise OutputExtractionError(f"No Vibe session journal under {self._sessions}")
         entries: Dict[str, dict] = {}
         for path in sorted(journals[-1].parent.glob("*.jsonl")):
-            # The text after the last newline is a line that Vibe is still writing.
-            for line in path.read_text(encoding="utf-8").split("\n")[:-1]:
-                record = json.loads(line)
+            # The bytes after the last newline are a line that Vibe is still writing; split in
+            # bytes so a partial multi-byte UTF-8 sequence at the tail never fails decoding.
+            for raw_line in path.read_bytes().split(b"\n")[:-1]:
+                record = json.loads(raw_line.decode("utf-8"))
                 if record.get("type") == "projection_delta":
                     for op in record["payload"]["delta"]:
                         _apply_delta(entries, op)
@@ -297,7 +333,7 @@ class VibeCliProvider(BaseProvider):
                 continue
             is_retried = (entry.get("outcome") or {}).get("cause") == "retry"
             # Only the last message of an attempt counts; one after a retried message starts the next.
-            if answers and not (retried and not is_retried):
+            if answers and not retried:
                 answers[-1] = text
             else:
                 answers.append(text)
