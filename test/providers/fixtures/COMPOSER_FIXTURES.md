@@ -92,10 +92,14 @@ bar (pinned to the last row) is kept, because the reader has to cross it.
 
 - `empty` and `draft` show the fresh composer before and after typing.
 - `multiline` shows continuation rows at column 0 (no indent). Its second
-  row did not soft-wrap at the capture width, so how Hermes renders a
-  soft-wrapped draft row is not captured here.
-- `hermes_clarify_dialog.txt` is the clarify-dialog pane already pinned
-  inline as `HERMES_WAITING_CLARIFY_OUTPUT` in the Hermes unit tests,
-  kept as a fixture so the dialog-guard overlap test can assert the
-  reader returns `None` while the dialog is open.
+  row did not wrap at the 100/120-column capture width, despite its wording.
 - `blank_line` shows a blank row inside a pasted multi-line draft.
+- `wrapped` was captured at 60x40: one long draft line soft-wraps onto a
+  column-0 row, and the status bar below it carries no `│` at that width.
+  The model name in its status bar is redacted like the session ids above.
+
+`hermes_clarify_dialog.txt` and `hermes_approval_dialog.txt` hold the dialog
+panes already used inline in `test_hermes_provider_unit.py`
+(`HERMES_WAITING_CLARIFY_OUTPUT`, `HERMES_WAITING_APPROVAL_OUTPUT`) so the
+dialog-guard overlap test in `test/services/test_inbox_service.py` can drive
+them through `get_status` and `extract_current_composer` as files.

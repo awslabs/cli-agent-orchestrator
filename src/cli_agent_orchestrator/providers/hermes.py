@@ -49,20 +49,22 @@ STATUS_LINE_PATTERN = r"^.*(?:YOLO|ctx|⏲|⏱|msg=interrupt|Ctrl\+C cancel).*$"
 MAX_STABLE_IDLE_TIMER_POLLS = int(os.environ.get("CAO_HERMES_MAX_STABLE_IDLE_POLLS", "8"))
 
 # Composer (issue #1494): prompt row is an optional profile/theme name, then
-# the prompt glyph. Only the default pane was captured on Hermes v0.23.5
-# (tmux capture-pane): it renders "❯ <draft>" with continuation rows at
-# column 0 and the status bar pinned to the last row. The themed shape
-# ("<name> ❯" between separator rails, status bar above the top rail) comes
-# from the existing inline fixtures, not from a v0.23.5 capture. A profile
-# name never starts with "?" or "│": "? ❯" is the clarify dialog's answer
-# row, not a composer.
-COMPOSER_PROMPT_PATTERN = r"^(?:[^\s?│╭╰][^\n│╭╰]*?\s)?[❯✦](?:\s(.*))?$"
-# Default-pane scan cap: CAO creates tmux panes 50 rows tall, so the prompt
-# row sits within 60 rows of the pinned status bar even after a modest
-# resize. A taller pane returns None (log-only recovery) rather than risk
-# matching a prompt-shaped transcript row far above the composer.
+# the prompt glyph. Only the default layout was captured on Hermes v0.23.5
+# (tmux capture-pane): "❯ <draft>" with continuation rows at column 0 and the
+# status bar below the composer. The themed shape ("<name> ❯" between
+# separator rails, status bar above the top rail) comes from the existing
+# inline fixtures in test_hermes_provider_unit.py, not a v0.23.5 capture.
+# A "?" or box-drawing prefix is a dialog row (e.g. the clarify "? ❯"), never
+# a profile name, so it cannot start the optional prefix.
+COMPOSER_PROMPT_PATTERN = r"^(?:[^\s│╭╰?][^\n│╭╰]*?\s)?[❯✦](?:\s(.*))?$"
+# Status bar: glyph-led (" ☤ <model> ...", no "│" at narrow widths) or the
+# themed "<model> │ ..." row above the top rail.
+COMPOSER_STATUS_PATTERN = r"^\s*(?:[☤⚕]\s*\S.*|\S[^\n]*│[^\n]*)$"
+# Default-pane scan cap: CAO creates sessions 50 rows tall (tmux.py), so the
+# composer sits within 60 rows of the status bar even after a resize that
+# adds blank padding. A taller pane with the prompt further up returns None
+# (log-only recovery) rather than risk matching a transcript prompt row.
 COMPOSER_SCAN_ROWS = 60
-COMPOSER_STATUS_PATTERN = r"^\s*[☤⚕]?\s*\S[^\n]*│[^\n]*$"
 COMPOSER_RAIL_PATTERN = r"^\s*[─━═]{10,}\s*$"
 # The processing hint row shares the prompt glyph; it is not a draft.
 COMPOSER_PROCESSING_HINT_PATTERN = r"msg=interrupt|Ctrl\+C cancel"
@@ -385,9 +387,9 @@ class HermesProvider(BaseProvider):
             rows.pop()
         if not rows:
             return None
-        # An open approval/clarify dialog replaces the composer; its answer
-        # row ("? ❯" between rails) must never read as an empty draft, or
-        # recovery would treat the dialog as a known-empty composer.
+
+        # An open approval/clarify dialog is never a composer, even when its
+        # rows share the prompt glyph (the clarify "? ❯" row).
         bottom_rows = [row for row in rows if row.strip()][-_WAITING_BOTTOM_LINES:]
         if _has_waiting_prompt("\n".join(bottom_rows)):
             return None
@@ -409,7 +411,7 @@ class HermesProvider(BaseProvider):
                 return None
             return _composer_draft(rows[top + 1 : bottom])
 
-        if re.match(COMPOSER_STATUS_PATTERN, rows[bottom]) and "│" in rows[bottom]:
+        if re.match(COMPOSER_STATUS_PATTERN, rows[bottom]):
             # Default pane: the status bar is pinned to the last row, blank
             # viewport padding sits between it and the composer, and a blank
             # line inside a multi-line draft renders as a blank row too.

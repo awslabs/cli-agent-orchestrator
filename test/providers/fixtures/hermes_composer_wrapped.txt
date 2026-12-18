@@ -1,0 +1,8 @@
+Session: local-session
+Welcome to Hermes Agent! Type your message or /help for commands.
+❯ wrapped draft line with enough words to exceed the narrow
+composer width boundary here
+ ☤ hermes-model · -- · 16s · ~
+
+
+

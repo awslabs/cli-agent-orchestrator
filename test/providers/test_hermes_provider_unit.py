@@ -518,6 +518,13 @@ class TestHermesComposerReader:
                 "hermes_composer_blank_line.txt",
                 "first draft line\n\nlast draft line",
             ),
+            (
+                # Soft wrap at 60 columns: the wrap row sits at column 0 and
+                # the status bar carries no "│" at that width.
+                "hermes_composer_wrapped.txt",
+                "wrapped draft line with enough words to exceed the narrow\n"
+                "composer width boundary here",
+            ),
         ],
     )
     def test_captured_panes(self, fixture, expected):
@@ -564,6 +571,7 @@ class TestHermesComposerReader:
         "pane",
         [
             HERMES_PROCESSING_OUTPUT,
+            HERMES_WAITING_APPROVAL_OUTPUT,
             HERMES_WAITING_CLARIFY_OUTPUT,
             HERMES_IDLE_UNKNOWN_SYMBOL_OUTPUT,
             "",
