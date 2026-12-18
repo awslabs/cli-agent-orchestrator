@@ -130,7 +130,7 @@ divider. The provider therefore avoids hard-coding concrete prompt strings.
 Defaults prefer stable status-bar signals over prompt symbols:
 
 - idle: the status-bar idle timer `⏲ <duration>` is unchanged across consecutive polls
-- idle: in the default layout, a composer (empty or holding a draft) above the status bar, across up to 59 blank padding rows, reads IDLE, or COMPLETED after a response.
+- idle: in the default layout, a composer (empty or holding a draft) whose prompt row sits within 60 rows above the status bar reads IDLE, or COMPLETED after a response. The 60-row window includes draft continuation rows, so a multi-line draft leaves room for fewer blank padding rows. An active-processing marker (`msg=interrupt`, `Ctrl+C cancel`, a running `⏱` timer) anywhere in the last 30 rows still reads PROCESSING and pre-empts this rule; no running-turn capture of the default layout exists yet, so that guard is deliberately wide.
   The `CAO_HERMES_*` patterns still apply around this rule: the processing pattern is checked first and can pre-empt it, and the idle-prompt, user-prefix and assistant-header patterns feed the transcript-row check, so tuning them can change or disable the result.
   The rule is verified on rendered capture-pane fixtures. A raw pipe-pane capture of the default layout has not been taken, so the row structure the status monitor sees on tmux is not yet covered by a test.
 - processing: prompt placeholder/status text such as `msg=interrupt`, `/queue`, `/bg`, `Ctrl+C cancel`, `musing...`, `Initializing agent`, or active timer hints
