@@ -1,8 +1,9 @@
 """Guard test: the MCP boundary must stay HTTP-only.
 
 Every module under ``src/cli_agent_orchestrator/mcp_server/`` reaches Backplane
-state exclusively through the FastAPI REST/SSE surface over HTTP (or through
-process-local read-only services). It must never import the state clients
+state exclusively through the FastAPI REST/SSE surface over HTTP (the one in-process exception is the pinned
+dual-mode memory fallback below; pure projection helpers such as
+``ui_state_service`` hold no state). It must never import the state clients
 ``clients.tmux`` or ``clients.database`` directly. This test AST-scans every
 ``mcp_server`` module and fails if any forbidden import is present, locking the
 invariant the codebase already satisfies (Requirement 7; Correctness Property 9).
@@ -32,9 +33,16 @@ Depth is deliberately ONE hop. ``services.memory_gateway`` -- the HTTP path the
 dual-mode tools fall back to -- imports ``MemoryService`` at module scope, so a
 transitive rule would forbid the very module that keeps those tools HTTP-first,
 and would flag nearly every ``mcp_server`` import along with it, contradicting
-the "process-local read-only services" carve-out above. The rule is therefore:
+the pinned dual-mode memory fallback described above. The rule is therefore:
 an ``mcp_server`` module may not import a module that *itself* names a state
 client.
+
+A module can also hold state without naming a client: it keeps it in the memory
+of the ``cao-server`` process. The MCP server runs in another process, so
+importing such a module gives it its own, empty copy, and a tool that reads it
+returns nothing without raising (``cao_fetch_history`` read a local, always empty
+event ring until #1821). ``PROCESS_LOCAL_STATE_MODULES`` lists those modules, and
+no pin can allow them.
 """
 
 from __future__ import annotations
@@ -273,6 +281,15 @@ _MCP_SERVER_DIR = _PACKAGE_ROOT / "mcp_server"
 # Top-level package directories the derivation does not scan: ``clients`` is
 # the forbidden target itself, ``mcp_server`` is the side being guarded.
 _UNSCANNED_TOP_LEVEL = frozenset({"clients", "mcp_server"})
+
+# Modules that hold state in the ``cao-server`` process's memory. ``mcp_server/`` runs in
+# another process, so it must read this state over HTTP and may never import the module.
+# Hand-listed, because no client import gives these away; add a module here when a
+# service keeps process-local state that a tool would otherwise read in place.
+# Maps the module to the HTTP route that serves the same data.
+PROCESS_LOCAL_STATE_MODULES: Dict[str, str] = {
+    "cli_agent_orchestrator.services.event_log_service": "GET /events/history",
+}
 
 _FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -554,6 +571,34 @@ def _stale_pins(findings: Mapping[PinKey, Finding], allowlist: Mapping[PinKey, P
     return stale
 
 
+def _process_local_violations(modules: Iterable[Tuple[str, ast.AST]]) -> List[str]:
+    """Every import, in the given ``(relative path, tree)`` pairs, of a process-local module.
+
+    Catches ``from pkg.event_log_service import x``, ``import pkg.event_log_service``
+    and ``from pkg.services import event_log_service``, at module scope or inside a
+    function. Unlike the state-module pins, nothing can excuse one of these.
+    """
+
+    violations: List[str] = []
+    for rel, tree in modules:
+        for site in _scoped_imports(tree):
+            # ``targets()`` yields the module and each name bound from it, so one
+            # statement can match twice; report each module once per statement.
+            hit = {
+                module
+                for target in site.targets()
+                for module in PROCESS_LOCAL_STATE_MODULES
+                if target == module or target.startswith(f"{module}.")
+            }
+            for module in sorted(hit):
+                violations.append(
+                    f"{rel}:{site.lineno} ({site.scope}) imports process-local module "
+                    f"'{module}'; read it from cao-server over HTTP "
+                    f"({PROCESS_LOCAL_STATE_MODULES[module]})"
+                )
+    return violations
+
+
 def test_mcp_server_package_exists() -> None:
     """Sanity: the scan target directory is present and non-empty."""
 
@@ -586,6 +631,55 @@ def test_mcp_server_modules_do_not_open_state_services() -> None:
 
     violations = _state_service_violations(_findings(), ALLOWLIST, FORBIDDEN_STATE_MODULES)
     assert not violations, "HTTP-only boundary violated (state module):\n" + "\n".join(violations)
+
+
+def test_mcp_server_modules_do_not_import_process_local_state() -> None:
+    """No module under mcp_server/ may import a module that holds cao-server's in-memory state."""
+
+    violations = _process_local_violations(
+        (path.relative_to(_PACKAGE_ROOT).as_posix(), _parse(path)) for path in _mcp_server_modules()
+    )
+    assert not violations, "HTTP-only boundary violated (process-local state):\n" + "\n".join(
+        violations
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from cli_agent_orchestrator.services.event_log_service import get_event_log\n",
+        "import cli_agent_orchestrator.services.event_log_service as log\n",
+        "from cli_agent_orchestrator.services import event_log_service\n",
+        "async def tool():\n"
+        "    from cli_agent_orchestrator.services.event_log_service import get_event_log\n"
+        "    return get_event_log().history()\n",
+    ],
+    ids=["from-import", "plain-import", "from-package", "inside-a-tool"],
+)
+def test_process_local_import_is_caught(source: str) -> None:
+    """Each way of importing the event log is a finding, so the guard cannot be walked around."""
+
+    violations = _process_local_violations([("mcp_server/app_tools.py", ast.parse(source))])
+    assert len(violations) == 1
+    assert "event_log_service" in violations[0] and "GET /events/history" in violations[0]
+
+
+def test_process_local_scan_passes_http_only_code() -> None:
+    """Control: a tool that reads over HTTP and imports a pure helper is clean."""
+
+    source = (
+        "import requests\n"
+        "from cli_agent_orchestrator.services.ui_state_service import project_dashboard\n"
+    )
+    assert _process_local_violations([("mcp_server/app_tools.py", ast.parse(source))]) == []
+
+
+def test_process_local_modules_exist() -> None:
+    """A renamed or removed module would leave its entry guarding nothing."""
+
+    for module in PROCESS_LOCAL_STATE_MODULES:
+        relative = Path(*module.split(".")[1:]).with_suffix(".py")
+        assert (_PACKAGE_ROOT / relative).is_file(), f"{module} no longer exists: update the list"
 
 
 def test_pinned_allowlists_are_exact() -> None:
