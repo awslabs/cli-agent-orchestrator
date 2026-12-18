@@ -1,0 +1,187 @@
+# Manual backlog
+
+The backlog records long-lived work in a workplace. Each item has an approval,
+a frozen check, and a projection that the server refreshes. Requests record
+operator intent. The server marks an item done when its frozen check passes.
+
+## Enable and run it
+
+Set both flags in the server's settings.json and restart.
+
+```json
+{"backlog": {"enabled": true}, "tasks": {"enabled": true}}
+```
+
+| Startup settings | Available operations |
+|---|---|
+| Backlog absent or off | Backlog routes return 404, OpenAPI omits them, and the CLI group is hidden. |
+| Backlog on, tasks absent or off | Only the status route and CLI command report `tasks_required`. |
+| Both on | The full API and CLI are available and the server runs refreshes. |
+
+Both flags require the JSON boolean `true`. The CLI reads its local settings
+for command discovery. The server uses its startup snapshot. Turning backlog
+off and restarting disables the feature and leaves its data available for
+re-enable.
+
+Run the following commands from a shell outside CAO terminals. Use an existing,
+dedicated directory that the operator controls for checked artifacts.
+
+```bash
+cao backlog workplace add demo --root /path/to/checked-artifacts
+cao backlog add roadmap:demo/example --workplace demo --title "Produce the result" \
+  --check '{"kind":"artifact_present@1","path":"result.txt","min_bytes":1}'
+cao backlog approve roadmap:demo/example --workplace demo
+cao backlog refresh --workplace demo
+cao backlog show roadmap:demo/example --workplace demo
+```
+
+After the first refresh the example is `ready`. Create a nonempty
+`result.txt` under the registered root and refresh again. The item is
+`done`. Use `cao backlog history KEY --workplace SLUG` to inspect its check
+receipt and `cao backlog request REQUEST_ID --workplace SLUG` to inspect a
+pending, applied, or rejected request. The server also refreshes at startup,
+every five minutes, and after a two-second debounce on new requests.
+
+A person check uses `person_accepted@1` with `who` set to
+`local-operator` and a short `ask`. Approve the item, refresh to freeze the
+check, inspect it, and run `cao backlog accept KEY --workplace SLUG`.
+The next refresh evaluates the saved acceptance. Acceptance applies to one
+workplace, item, and frozen check hash.
+
+## Projection rules
+
+The first matching rule wins.
+
+| Condition | State |
+|---|---|
+| Already final | Preserve the previous final state and timestamps. |
+| Cancel applied in the current batch | `cancelled` |
+| Approved, valid frozen check passes | `done` |
+| An approved item's frozen specification is invalid | `unknown` |
+| Required facts or source health are unavailable | `unknown` |
+| A prerequisite has yet to reach `done` | `queued` with `dependency_pending` |
+| The item is parked | `queued` with `parked` |
+| An active structured hold exists | `waiting` on the hold |
+| An otherwise eligible item awaits approval | `waiting` for approval |
+| All eligibility blockers have cleared | `ready` |
+
+The same batch evaluates all final latches before dependencies and referenced
+holds. A verified check can complete an item while a dependency or hold still
+blocks eligibility. An independently verified branch can satisfy an `any`
+check. A missing artifact in a healthy root is a verified negative, and an
+unreadable, replaced, or unsafe source produces unknown. Unknown blocks
+readiness when the check still lacks authoritative completion. An open
+unapproved item lists `approval_required` in `blockers` even when source
+health, a dependency, parking, or a hold supplies the primary rule.
+
+Use `depend KEY DEPENDENCY_KEY` and `undepend KEY DEPENDENCY_KEY` to edit the
+dependency graph. The server rejects cycles and unknown keys at application.
+A hold takes `--waiting-on WHO --on item:KEY|none --ask TEXT`. An item
+reference clears when that item is done. With `--on none`, a hold returns
+after seven days by default or the supplied `--return-days`. User holds
+become overdue and stay actionable. Other returned holds suggest a recheck
+when dependencies, remaining holds, and source health allow it. The filer
+or local operator can run `release KEY HOLD_REQUEST_ID`. Group approval freezes
+the current group members' open, unapproved checks as one operation.
+
+Run `cao backlog park KEY --workplace SLUG --reason TEXT` to keep an open
+item queued after its prerequisites finish. Item details show its reason
+and include `parked` among its blockers. The reason is limited to 160
+characters and stays out of event payloads. Run
+`cao backlog unpark KEY --workplace SLUG` to restore the normal eligibility
+rules. An approved frozen check can still complete a parked item.
+
+A ready episode has a persisted ID and `ready_since` timestamp. A short,
+health-only outage keeps both fields for up to ten minutes while the state
+is unknown. Recovery with the same eligibility resumes the episode. A final
+latch, material blocker, or longer outage ends it.
+
+## Authorization and roots
+
+Read operations require any CAO read, write, or admin scope when auth is
+enabled. Mutations require write or admin scope. Root registration,
+item and group approval, acceptance, source observations, and add or propose
+requests with a `source_key` are local operator actions. They use the server's
+direct loopback surface with auth off or a standalone shared bearer and
+record advisory trust. Use a direct local connection without a reverse proxy
+or tunnel. An SSH port forward can appear to the server as an ordinary
+loopback connection. Same-host callers can exercise the installation's
+advisory privileges. The CLI refuses mutations from inside a CAO terminal.
+
+IdP callers can read, refresh, and submit ordinary requests within their
+installation scopes. For recorded intent the server derives an opaque actor
+from the verified issuer and subject. A verified human channel for trusted
+approval and acceptance is a later capability.
+
+Registration pins an absolute directory and its filesystem identity. Only
+relative file checks below that root are supported. The server rejects
+symlink traversal during evidence reads and checks only regular files up to
+64 MiB. Protect the registered root and the files your checks trust.
+
+## Replay and source health
+
+A feeder or script posts directly to
+`POST /backlog/workplaces/{workplace}/requests` with an `Idempotency-Key`
+header. Keep `CAO_TERMINAL_ID` intact when running a feeder or script. The CLI
+guard is for interactive operator commands.
+
+Use a deterministic key for each imported source row and observation.
+A retry with the same principal and normalized intent returns its original
+receipt. Reusing a key for different intent produces HTTP 409. Add all items
+before submitting dependency and initial approval requests, and use stable
+keys for that initial approval snapshot. Requests, outcomes, and local
+history remain available across restarts and have no automatic prune.
+
+For imported items, supply a `source_key` on add or propose. A source
+observation sends `kind=observe_source`, `source_key`, a positive increasing
+`source_generation`, and `source_health=healthy|degraded`. Report degraded
+and wait for its applied receipt before changing markers. Validate feeder
+inputs, publish or remove contained markers atomically, then report a
+healthy generation. Use a stable relative marker path in the frozen check.
+Unobserved, stale, and degraded sources block readiness. Observations expire
+after ten minutes. Completion remains final if a source subsequently degrades.
+
+### Request bodies
+
+Send a JSON object with a `kind` and the fields in the table. The workplace
+slug goes in the path, and `Idempotency-Key` goes in the header. The server
+limits each JSON body to 32 KiB and derives the actor, channel and trust.
+
+| Kind | Required fields | Optional fields |
+|---|---|---|
+| `add`, `propose` | `key`, `title` | `group`, `priority` (−100 to 100), `weight` (`light` or `heavy`), `check`, `source_key` |
+| `approve` | Exactly one of `key` or `group` | |
+| `set_check` | `key`, `check` | |
+| `cancel`, `unpark` | `key` | |
+| `depend`, `undepend` | `key`, `dependency_key` | |
+| `prioritise` | `key`, `priority` | |
+| `set_weight` | `key`, `weight` | |
+| `park` | `key`, `reason` (up to 160 characters) | |
+| `hold` | `key`, `who`, `on` (`item:KEY` or `none`), `ask` | `return_days` (1 to 365, for `none`) |
+| `release` | `key`, `hold_id` (the hold's request ID) | |
+| `observe_source` | `source_key`, `source_generation`, `source_health` | |
+
+The `check` field is a versioned check object, as shown in the walkthrough.
+The `weight` CLI command sends `set_weight`, and the `hold --waiting-on`
+option supplies `who`. The dedicated acceptance route takes `check_hash`
+in its body and also requires `Idempotency-Key`. Workplace registration takes
+`slug` and an absolute `root` directory.
+
+
+## Receipts and recovery
+
+List and history use cursor pages of up to 200 rows. An item view reports the
+first 200 blockers in each category and the full counts. Status and refresh
+receipts include the current server-instance ID, and workplace status
+includes the last committed refresh ID, duration, state counts, and source
+health totals. Manual refresh waits up to five seconds for an in-flight pass.
+A wait timeout or stale refresh returns HTTP 409. The server discards a stale plan before making any projection writes.
+
+Backlog history commits with its mutation. With events enabled, the same
+transaction also writes bounded, metadata-only `backlog.*` entries to the
+event journal. The effective event setting is sampled for each transaction
+and the journal follows its own retention. Backlog events omit request
+prose, raw facts, artifact paths, and acceptance identities.
+
+See the [route table](api.md#manual-backlog-opt-in) and
+[settings reference](configuration.md#backlog-backlog).

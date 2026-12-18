@@ -108,6 +108,9 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
   "logging": {
     "level": "INFO"
   },
+  "tasks": {
+    "enabled": false
+  },
   "ephemeral": {
     "enabled": false,
     "allow_runtime_in_workflows": false,
@@ -133,10 +136,11 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
 ```
 
 Every top-level key is optional — omit any section/key you don't want to override; `ConfigService` fills in built-in defaults.
-The `events`, `ephemeral`, `decisions`, `model_tiers` and `kiro` blocks are read outside `ConfigService`. See
+The `events`, `ephemeral`, `decisions`, `model_tiers`, `kiro` and `tasks` blocks are read outside `ConfigService`. See
 [Ephemeral agents (`ephemeral`)](#ephemeral-agents-ephemeral) below for every `ephemeral` key,
-[Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`, and
-[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`.
+[Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`,
+[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`, and
+[Tasks (`tasks`)](#tasks-tasks) for `tasks`.
 
 ## `cao config` CLI
 
@@ -573,6 +577,26 @@ Default-off auth core; see [security/auth.py](../src/cli_agent_orchestrator/secu
 | Setting | Default | Description |
 |---------|---------|--------------|
 | `level` | `"INFO"` | Log level for the CAO server log file. |
+
+### Tasks (`tasks`)
+
+`settings.json` can contain `{"tasks": {"enabled": true}}` to turn on
+task routes and MCP tools. The default is false; a missing, malformed, or
+unreadable setting fails closed. Restart the MCP server after changing it.
+The default resolved config output is unchanged; this option is read from
+the settings file directly. See [task records](tasks.md).
+
+### Backlog (`backlog`)
+
+Set `"backlog": {"enabled": true}` alongside `"tasks": {"enabled": true}` in
+`settings.json`, then restart the server. Backlog defaults to off. With tasks
+off, backlog status reports `tasks_required` and the other routes and
+refresh loop stay disabled. The server creates the additive backlog schema
+only when both flags are on. Disabling backlog leaves earlier data in place.
+
+The flag is read directly from the settings file. The default config output
+stays the same. `events.enabled` controls the optional journal mirror
+independently. See [manual backlog](backlog.md).
 
 ## Environment variable reference
 
