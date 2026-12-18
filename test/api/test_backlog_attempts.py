@@ -254,6 +254,30 @@ def test_second_live_attempt_on_an_item_is_rejected(isolated, tmp_path):
     assert rows(database, "SELECT COUNT(*) FROM backlog_attempts WHERE closed_at IS NULL") == [(1,)]
 
 
+def test_close_and_new_open_in_one_refresh_replace_the_live_attempt(isolated, tmp_path, clock):
+    database, settings = isolated
+    configure(settings)
+    with client() as api:
+        ready(api, tmp_path)
+        first = observe(api)
+        refresh(api)
+        assert show(api, "one")["attempt"]["attempt_id"] == first["request_id"]
+        clock[0] += 1_000
+        closed = observe(api, observation="closed")
+        second = observe(api, ref="worker-2")
+        refresh(api)
+        assert status(api, closed)["status"] == "applied"
+        assert status(api, second)["status"] == "applied"
+        item = show(api, "one")
+        assert (item["state"], item["rule"]) == ("working", "attempt_external")
+        assert item["attempt"]["attempt_id"] == second["request_id"]
+        assert item["attempt"]["external_ref"] == "worker-2"
+        refresh(api)
+    assert rows(
+        database, "SELECT attempt_id, close_reason FROM backlog_attempts ORDER BY opened_at"
+    ) == [(first["request_id"], "external_closed"), (second["request_id"], None)]
+
+
 @pytest.mark.parametrize(
     "intent",
     [
