@@ -220,7 +220,11 @@ source's current generation equals `source_generation` (otherwise
   attempt, the request is rejected as `unknown_attempt`.
 
 An active attempt turns `stale` when its TTL passes or its source becomes
-unavailable. Only a renewal or a close changes it after that. Derive the
+unavailable. A source becomes unavailable 10 minutes after its last
+`observe_source`, so an attempt also goes stale then, whatever
+`external_ttl_seconds` says. A TTL above 600 seconds lasts only while the
+feeder keeps posting new source generations. Once stale, an attempt changes
+only through a renewal or a close. Derive the
 `Idempotency-Key` from `["observe_attempt", source_key, external_ref,
 source_generation, observation]`, so a retry never appends twice. On each
 healthy generation, re-observe every worker that is still running, and send
@@ -262,13 +266,19 @@ re-projects any `working` or `attempt_*` item with slice 1 rules before it
 serves anything. If that pass fails, startup fails with `backlog attempts
 re-projection failed`. Fix the cause, or turn attempts back on. Live attempt
 rows are kept. Pending attempt requests stay pending, and they apply in
-sequence when attempts are turned back on.
+sequence when attempts are turned back on. They apply after any slice 1
+requests that were applied in the meantime, even ones received later. An old
+`open` that still applies keeps its `expires_at` of time received plus the
+TTL. If that time has passed, the attempt lands as `stale`.
 
 To roll back to a binary without attempts:
 
 1. Set `backlog.attempts.enabled` to false and restart. The startup pass
    re-projects every attempt state. This step is required, because an older
    binary can't refresh a workplace that still holds a `working` projection.
+   Keep `backlog.enabled` and `tasks.enabled` true for this restart: the
+   startup pass runs only while the backlog is effective. Turning the whole
+   backlog off instead leaves the `working` rows in place.
 2. Optionally, install the older binary. It ignores the extra tables and the
    `backlog_component_schema` row. It rejects each pending attempt request
    once as `invalid_intent`, which is harmless because feeders re-observe.
