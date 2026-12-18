@@ -660,6 +660,22 @@ def test_a_last_row_with_no_footer_row_above_it_is_not_the_wrapped_footer(mock_b
     )
 
 
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_a_choice_dialog_whose_last_row_is_an_option_has_no_footer_shape(mock_backend):
+    """The recorded Write dialog cut before its footer row ends in ``3. No``: the cursor is on a
+    numbered row and there are three options, but no footer has been drawn yet. The last row is
+    an option, so it is not a footer even when its text holds a ``·`` (a footer is told by that
+    separator). Without the check the row is returned as the footer, and the status reads it."""
+    frame = _frame("write_permission_prompt")
+    frame = [r for r in frame[: frame.index(f" {_FOOTER}")] if r.strip()]
+    assert frame[-1].strip() == "3. No"  # the premise: the last row is a numbered option
+    frame[-1] = "   3. No · keep asking"
+    assert ClaudeCodeProvider._choice_dialog_shape(frame) is None
+    assert _provider(mock_backend).get_status_from_screen(frame) != (
+        TerminalStatus.WAITING_USER_ANSWER
+    )
+
+
 @pytest.mark.parametrize("width", range(44, 71))
 @patch("cli_agent_orchestrator.backends.registry._backend")
 def test_word_wrapped_footers_at_every_width_agree_with_their_reason(mock_backend, width):
