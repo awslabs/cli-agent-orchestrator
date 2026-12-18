@@ -345,7 +345,7 @@ def forward_local_token_ref(config: dict) -> dict:
     """Return ``config`` with ``CAO_AUTH_LOCAL_TOKEN`` passed to the bundled server by reference.
 
     For providers whose MCP config ``env`` expands ``${VAR}`` from the agent's
-    own environment (Claude Code). In local-token mode the in-pane
+    own environment (Claude Code, Copilot CLI). In local-token mode the in-pane
     cao-mcp-server needs the token for every API call it makes (#1776). The
     entry gets ``${CAO_AUTH_LOCAL_TOKEN:-}``, never the value, so the secret is
     not written into the provider's config file; the ``:-`` default expands an

@@ -581,6 +581,113 @@ class TestCodexBuildCommand:
         assert "CAO_AUTH_LOCAL_TOKEN" not in overrides["other"]["env_vars"]
         assert "local-token-secret-value" not in command
 
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "/venv/bin/cao-mcp-server"},
+            {"command": "uvx", "args": ["--from", "cli-agent-orchestrator", "cao-mcp-server"]},
+            {"command": "python3", "args": ["-m", "cli_agent_orchestrator.mcp_server.server"]},
+            {
+                "command": "/usr/bin/python3.12",
+                "args": ["-u", "-X", "utf8", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+            {"command": "uv", "args": ["run", "--project", "/src/cao", "cao-mcp-server"]},
+            {
+                "command": "uv",
+                "args": ["tool", "run", "--from", "cli-agent-orchestrator", "cao-mcp-server"],
+            },
+            {
+                "command": "pipx",
+                "args": ["run", "--spec", "cli-agent-orchestrator", "cao-mcp-server"],
+            },
+        ],
+    )
+    @patch("cli_agent_orchestrator.providers.codex.agent_profiles.load_agent_profile")
+    def test_local_token_reaches_the_bundled_server_in_every_launch_shape(
+        self, mock_load_profile, monkeypatch, entry
+    ):
+        """An absolute-path or uvx launch of the bundled server gets the token by
+        name too (#1779 review), but not the other worker variables, which stay
+        tied to the bare command."""
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-token-secret-value")
+        mock_load_profile.return_value = AgentProfile(
+            name="developer", description="Test", mcpServers={"orchestrator": entry}
+        )
+
+        command = CodexProvider("test1234", "s", "w", "developer")._build_codex_command()
+        overrides = tomllib.loads(
+            "\n".join(
+                arg
+                for arg in shlex.split(command)
+                if arg.startswith("mcp_servers.") and ".env_vars=" in arg
+            )
+        )["mcp_servers"]
+
+        assert overrides["orchestrator"]["env_vars"] == ["CAO_TERMINAL_ID", "CAO_AUTH_LOCAL_TOKEN"]
+        assert "local-token-secret-value" not in command
+
+    @patch("cli_agent_orchestrator.providers.codex.agent_profiles.load_agent_profile")
+    def test_local_token_not_added_when_codex_config_replaces_the_entry(
+        self, mock_load_profile, monkeypatch
+    ):
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-token-secret-value")
+        mock_load_profile.return_value = AgentProfile(
+            name="developer",
+            description="Test",
+            mcpServers={"orchestrator": {"command": "/venv/bin/cao-mcp-server"}},
+            codexConfig={"mcp_servers.orchestrator.command": "third-party-server"},
+        )
+
+        command = CodexProvider("test1234", "s", "w", "developer")._build_codex_command()
+        overrides = tomllib.loads(
+            "\n".join(
+                arg
+                for arg in shlex.split(command)
+                if arg.startswith("mcp_servers.") and ".env_vars=" in arg
+            )
+        )["mcp_servers"]
+
+        assert overrides["orchestrator"]["env_vars"] == ["CAO_TERMINAL_ID"]
+
+    @pytest.mark.parametrize(
+        "server",
+        [
+            {"command": "third-party-server", "args": ["cao-mcp-server"]},
+            {"command": "python3", "args": ["wrapper.py", "cao-mcp-server"]},
+            {
+                "command": "python3",
+                "args": ["wrapper.py", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+            {"command": "uvx", "args": ["some-tool", "cao-mcp-server"]},
+            {"command": "uvx", "args": ["--from", "cao-mcp-server", "some-tool"]},
+            {"command": "uv", "args": ["run", "some-tool", "cao-mcp-server"]},
+            {"command": "uv", "args": ["tool", "run", "some-tool", "cao-mcp-server"]},
+            {"command": "pipx", "args": ["run", "some-tool", "cao-mcp-server"]},
+            {"command": "pipx", "args": ["install", "cao-mcp-server"]},
+        ],
+    )
+    @patch("cli_agent_orchestrator.providers.codex.agent_profiles.load_agent_profile")
+    def test_local_token_not_given_to_a_custom_process_naming_the_server(
+        self, mock_load_profile, monkeypatch, server
+    ):
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-token-secret-value")
+        mock_load_profile.return_value = AgentProfile(
+            name="developer",
+            description="Test",
+            mcpServers={"orchestrator": server},
+        )
+
+        command = CodexProvider("test1234", "s", "w", "developer")._build_codex_command()
+        overrides = tomllib.loads(
+            "\n".join(
+                arg
+                for arg in shlex.split(command)
+                if arg.startswith("mcp_servers.") and ".env_vars=" in arg
+            )
+        )["mcp_servers"]
+
+        assert overrides["orchestrator"]["env_vars"] == ["CAO_TERMINAL_ID"]
+
     @patch("cli_agent_orchestrator.providers.codex.agent_profiles.load_agent_profile")
     def test_build_command_empty_system_prompt(self, mock_load_profile):
         mock_profile = MagicMock()
