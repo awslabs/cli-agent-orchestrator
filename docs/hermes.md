@@ -130,6 +130,7 @@ divider. The provider therefore avoids hard-coding concrete prompt strings.
 Defaults prefer stable status-bar signals over prompt symbols:
 
 - idle: the status-bar idle timer `⏲ <duration>` is unchanged across consecutive polls
+- idle: in the default layout, a composer (empty or holding a draft) directly above the status bar reads IDLE, or COMPLETED after a response; this rule is built in and no environment variable overrides it
 - processing: prompt placeholder/status text such as `msg=interrupt`, `/queue`, `/bg`, `Ctrl+C cancel`, `musing...`, `Initializing agent`, or active timer hints
 - response extraction: assistant divider when present, otherwise the last non-status content block after the last user message
 
