@@ -1575,7 +1575,14 @@ def _parse_run_step_error(
         message = detail.get("message") or f"status {response.status_code}"
         kind = detail.get("kind")
         rule = detail.get("rule", "unexpected_failure") if kind == "ephemeral_policy" else None
-        return kind, message, detail.get("terminal_id"), rule
+        field_tid = detail.get("terminal_id")
+        if response.status_code >= 500 and not (
+            isinstance(field_tid, str) and _TERMINAL_ID_PATTERN.fullmatch(field_tid)
+        ):
+            # A 5xx names its worker only through this field (issue #1261), and the
+            # caller may DELETE that id on a remote node: accept only a well-formed id.
+            field_tid = None
+        return kind, message, field_tid, rule
     if isinstance(detail, str) and detail:
         tid = _terminal_id_from_detail(detail) if scrape_terminal_id else None
         return None, detail, tid, None

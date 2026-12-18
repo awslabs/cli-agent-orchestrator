@@ -128,3 +128,65 @@ def test_remote_structured_extraction_500_cleans_only_the_named_worker():
     assert result.terminal_id == _WORKER
     delete.assert_called_once()
     assert delete.call_args[0][0] == f"http://node-b:9889/terminals/{_WORKER}"
+
+
+def _remote_structured(status, kind, field_tid):
+    detail = {"message": "step failed", "kind": kind, "terminal_id": field_tid}
+    response = _response(status, detail)
+    with (
+        patch.object(orchestration.requests, "post", return_value=response),
+        patch.object(orchestration.requests, "delete") as delete,
+    ):
+        delete.return_value.status_code = 404
+        result = asyncio.run(
+            _run_step_and_build_result(
+                {"job_id": "j1"},
+                "developer",
+                "claude_code",
+                600,
+                time.time(),
+                base_url="http://node-b:9889",
+                target_host="node-b",
+            )
+        )
+    return result, delete
+
+
+_5XX_KINDS = [(500, "extraction_failed"), (502, "error"), (504, "timeout")]
+
+
+@pytest.mark.parametrize(("status", "kind"), _5XX_KINDS)
+@pytest.mark.parametrize("field_tid", [int("ab" * 4, 16), [_WORKER], {"id": _WORKER}])
+def test_remote_structured_5xx_non_string_terminal_id_deletes_nothing(status, kind, field_tid):
+    # Input validation of the structured id: a 5xx names its worker only through this
+    # field, so an id that is not a string is treated as no id.
+    result, delete = _remote_structured(status, kind, field_tid)
+    assert result.terminal_id is None
+    delete.assert_not_called()
+
+
+@pytest.mark.parametrize(("status", "kind"), _5XX_KINDS)
+@pytest.mark.parametrize(
+    "field_tid",
+    [_WORKER.upper(), _WORKER + "0", _WORKER[:7], f"{_WORKER}/../{_FOREIGN}", f"{_WORKER}\n", ""],
+    ids=["upper", "nine", "seven", "path", "newline", "empty"],
+)
+def test_remote_structured_5xx_malformed_terminal_id_deletes_nothing(status, kind, field_tid):
+    result, delete = _remote_structured(status, kind, field_tid)
+    assert result.terminal_id is None
+    delete.assert_not_called()
+
+
+@pytest.mark.parametrize(("status", "kind"), _5XX_KINDS)
+def test_remote_structured_5xx_valid_terminal_id_is_cleaned(status, kind):
+    result, delete = _remote_structured(status, kind, _WORKER)
+    assert result.terminal_id == _WORKER
+    delete.assert_called_once()
+    assert delete.call_args[0][0] == f"http://node-b:9889/terminals/{_WORKER}"
+
+
+def test_structured_4xx_terminal_id_is_not_revalidated():
+    # The id check is for 5xx only; a structured 4xx field is returned as before.
+    detail = {"message": "bad", "kind": "ephemeral_policy", "terminal_id": _WORKER.upper()}
+    _, _, tid, _ = _parse_run_step_error(_response(400, detail))
+    assert tid == _WORKER.upper()
