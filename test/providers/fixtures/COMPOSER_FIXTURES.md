@@ -99,11 +99,11 @@ padding; see its bullet below.
 - `wrapped` was captured at 60x40: one long draft line soft-wraps onto a
   column-0 row, and the status bar below it carries no `│` at that width.
   The model name in its status bar is redacted like the session ids above.
-  Unlike the excerpts above, this one is trimmed to 8 rows: the status bar
-  is row 5, followed by 3 blank rows, and the rest of the 40-row pane's
-  bottom padding was not kept. Where exactly the status bar sat in the
-  original 60x40 pane was not recorded, so the 60-column layout around
-  the status bar is unknown: this excerpt tests only the soft wrap and
+  Unlike the excerpts above, this one is trimmed to 8 rows (within the
+  excerpt, the status bar is row 5, followed by 3 blank rows); the rest
+  of the 40-row pane was not kept and where exactly the status bar sat
+  in the original 60x40 pane was not recorded, so the 60-column layout
+  around the status bar is unknown: this excerpt tests only the soft wrap and
   the status bar without `│`, not the gap between composer and status
   bar in a full pane.
 
