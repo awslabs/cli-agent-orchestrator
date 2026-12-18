@@ -80,3 +80,16 @@ row and the `❯ Press up to edit queued messages` placeholder fills it, so the
 raw walk never finds the input box. `TestLiveCaptureFixtures` asserts that
 verdict as-is rather than skipping it, so the gap is recorded; accepting the
 placeholder is a follow-up.
+
+## Hermes composer (issue #1494)
+
+The `hermes_composer_*.txt` excerpts were captured 2026-12-18 on Linux with
+Hermes Agent v0.23.5 and `tmux capture-pane -p` at 100x40 / 120x40. Drafts
+were typed / bracketed-pasted into the composer and Enter was never sent.
+Shell rows above the Hermes banner and the session id in the status bar were
+omitted/redacted; blank viewport padding between the composer and the status
+bar (pinned to the last row) is kept, because the reader has to cross it.
+
+- `empty` and `draft` show the fresh composer before and after typing.
+- `multiline` shows continuation rows at column 0 (no indent).
+- `blank_line` shows a blank row inside a pasted multi-line draft.
