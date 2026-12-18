@@ -17,7 +17,7 @@ from uuid import uuid4
 
 import pytest
 
-from cli_agent_orchestrator.constants import TERMINALS_RUN_STEP_ROUTE
+from cli_agent_orchestrator.constants import HANDOFF_RESULTS_ROUTE, TERMINALS_RUN_STEP_ROUTE
 from cli_agent_orchestrator.providers.base import OutputExtractionError
 
 _RUN_STEP = "cli_agent_orchestrator.api.main.run_agent_step"
@@ -101,6 +101,43 @@ class TestExceptionType:
             raise OutputExtractionError(_MARKER_MISSING)
 
 
+class TestExtractionFailureJobState:
+    """The extraction arm persists the worker it names (issue #1261).
+
+    A caller whose HTTP call timed out reads the job through
+    ``GET /handoff-results``; the row must name the worker, as the
+    StepExecutionError arm's row does.
+    """
+
+    def test_job_state_names_the_worker_after_an_extraction_failure(self, client):
+        job_id = uuid4().hex
+        exc = OutputExtractionError(f"terminal {_WORKER}: {_MARKER_MISSING}")
+        exc.terminal_id = _WORKER
+        with patch(_RUN_STEP, new=AsyncMock(side_effect=exc)):
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body(job_id=job_id))
+        assert resp.status_code == 500
+
+        job = client.get(HANDOFF_RESULTS_ROUTE.format(job_id=job_id))
+        assert job.status_code == 200
+        record = job.json()
+        assert record["state"] == "error"
+        assert record["terminal_id"] == _WORKER
+        assert record["error_message"] == f"terminal {_WORKER}: {_MARKER_MISSING}"
+
+    def test_job_state_has_no_worker_when_the_error_names_none(self, client):
+        # A non-string worker id is neither relayed nor persisted.
+        job_id = uuid4().hex
+        exc = OutputExtractionError(_MARKER_MISSING)
+        exc.terminal_id = {"id": _OTHER}
+        with patch(_RUN_STEP, new=AsyncMock(side_effect=exc)):
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body(job_id=job_id))
+        assert resp.status_code == 500
+
+        record = client.get(HANDOFF_RESULTS_ROUTE.format(job_id=job_id)).json()
+        assert record["state"] == "error"
+        assert record["terminal_id"] is None
+
+
 class TestExtractionFailureSettlement:
     """An extraction failure must settle a script step as FAILED.
 
@@ -154,3 +191,49 @@ class TestExtractionFailureSettlement:
         assert step.state == StepState.FAILED
         assert step.attempts == 1
         assert step.error == _MARKER_MISSING
+
+    def test_extraction_failure_settles_the_step_on_its_worker(self, client, monkeypatch):
+        # Issue #1261: the settled step names the worker the error carries, as the
+        # StepExecutionError arm's settlement does.
+        from cli_agent_orchestrator.models.workflow import StepState
+        from cli_agent_orchestrator.models.workflow_runtime import RunState
+        from cli_agent_orchestrator.services import workflow_journal, workflow_service
+        from cli_agent_orchestrator.services.script_runner import ScriptRunRecord
+
+        run_id = f"run-bookkeeping-{uuid4().hex}"
+        env_vars = {
+            "CAO_WORKFLOW_RUN_ID": run_id,
+            "CAO_WORKFLOW_GENERATION": "1",
+            "CAO_WORKFLOW_STEP_ID": "step-1",
+        }
+        record = ScriptRunRecord(
+            run_id=run_id,
+            workflow_name="wf",
+            state=RunState.RUNNING,
+            cancelled=False,
+            current_step_id=None,
+            step_states={},
+            process=None,
+            generation="1",
+            started_at="2026-07-15T00:00:00Z",
+            finished_at=None,
+        )
+        monkeypatch.setitem(workflow_service.run_registry, run_id, record)
+        monkeypatch.setattr(workflow_journal, "append_step", lambda *args, **kwargs: None)
+        monkeypatch.setattr(workflow_journal, "update_step", lambda *args, **kwargs: None)
+
+        exc = OutputExtractionError(f"terminal {_WORKER}: {_MARKER_MISSING}")
+        exc.terminal_id = _WORKER
+        with (
+            patch(
+                "cli_agent_orchestrator.services.workflow_service.check_generation",
+                return_value=None,
+            ),
+            patch(_RUN_STEP, new=AsyncMock(side_effect=exc)),
+        ):
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body(env_vars=env_vars))
+
+        assert resp.status_code == 500
+        step = record.step_states["step-1"]
+        assert step.state == StepState.FAILED
+        assert step.terminal_id == _WORKER

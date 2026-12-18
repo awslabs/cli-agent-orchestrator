@@ -7393,16 +7393,19 @@ async def run_step(
         # was missing -- so this is not a bad terminal reference: 500, not 404
         # (issue #570). The detail is structured like the 502/504 arms, so the
         # worker run_agent_step set on the error is a field the client reads, not
-        # an id it scrapes out of the message (issue #1261).
-        worker_id = getattr(e, "terminal_id", None)
-        _settle_step(None, str(e))
-        await _record_job_state(job_id, "error", error_message=str(e))
+        # an id it scrapes out of the message (issue #1261). The worker is also
+        # persisted, as the StepExecutionError arm does, so a caller that reads the
+        # job after a transport timeout learns which worker failed.
+        raw_worker_id = getattr(e, "terminal_id", None)
+        worker_id = raw_worker_id if isinstance(raw_worker_id, str) and raw_worker_id else None
+        _settle_step(worker_id, str(e))
+        await _record_job_state(job_id, "error", terminal_id=worker_id, error_message=str(e))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={
                 "message": str(e),
                 "kind": "extraction_failed",
-                "terminal_id": worker_id if isinstance(worker_id, str) and worker_id else None,
+                "terminal_id": worker_id,
             },
         )
     except TerminalLimitError as e:
