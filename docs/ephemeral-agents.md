@@ -428,8 +428,9 @@ nothing is asked.
 ## Create surface and stored files
 
 `POST /ephemeral-agents?caller_id=<terminal-id>` requires a registered creator and write or
-admin scope. The JSON body is the flat eight-field spec: `spec_version` (1), `purpose`,
-`brief`, `description`, `provider`, `tools`, `model_tier`, and `effort`. Optional fields
+admin scope. The JSON body is the flat spec: `spec_version` (1), `purpose`,
+`brief`, `description`, `provider`, `tools`, `model_tier`, `effort`, and
+`memory_family`. Optional fields
 can be omitted or null. Extra fields are refused. The MCP tool forwards this same body.
 
 `purpose` is 3 to 32 characters: a lowercase letter, then lowercase letters, digits or `_`
@@ -438,6 +439,17 @@ becomes the middle of the agent's name. `description` is optional, at most 280 c
 Neither may hold control characters. A body that breaks these rules, has a wrong type or
 carries an extra field is refused with `invalid_spec` (422). The message names each bad
 field, but an extra field shows only as `unknown field: extra_forbidden`.
+
+`memory_family` is optional and uses the same grammar as `purpose`. Short names
+such as `builder`, `fixer`, `reviewer`, `publisher`, `researcher`, `probe`, and
+`installer` are useful, but the list is open. With `memory.role_family.enabled`
+(off by default), local helpers share agent-scope lessons with later helpers
+of the same family. Without a family, the purpose is the fallback. Two lines
+in the generated profile prompt explain this to the helper only when memory is
+enabled and no remote memory owner is configured. While the setting
+is off, the declared family is retained in the spec but does not alter scope
+or prompt bytes. See [memory scopes](memory.md#memory-scopes) for installed
+profile isolation, collision protection, and remote limitations.
 
 Providers are Claude Code by default, or Codex or Kiro when explicitly enabled by the
 operator. `provider: "auto"` lets a decider choose between equivalent providers at launch
@@ -551,7 +563,10 @@ to an already launched terminal, but does not deduplicate task delivery. The def
 blocking handoff does not forward an early-path idempotency key.
 
 Claude Code enforces the recorded native-tool list through `--disallowedTools`. Its prompt
-contains the creator preamble, the honesty fence, and the brief; its generated MCP config
+contains the creator preamble, the honesty fence, and the brief. With
+`memory.role_family.enabled`, memory enabled, and no remote memory owner configured,
+two memory-family lines appear between the fence and the brief marker. Its generated
+MCP config
 contains only the CAO server. On top of what the list cuts, and of
 [the Claude Code built-ins CAO always removes](tool-restrictions.md#claude-code-built-ins-cao-always-removes),
 a Claude Code helper's `--disallowedTools` always names `Agent`, `Task`, `Monitor`, `Skill`,
@@ -730,7 +745,7 @@ Create has these refusals too:
 | 400 | `policy_config_error:workflow_tool_ceiling` | the operator's workflow tool ceiling is invalid; all ephemeral creates refuse |
 | 403 | `DelegationCeilingError` (launch; message string) | the child's launch tools exceed the run owner's recorded ceiling; no child launches |
 | 400 | `brief_too_large` | the normalized brief exceeds `ephemeral.max_brief_bytes` |
-| 400 | `secret_detected` | the brief, description or purpose looks like it holds a credential |
+| 400 | `secret_detected` | the brief, description, purpose or memory_family looks like it holds a credential |
 | 409 | `max_live_exceeded` | the session is at `ephemeral.max_live_per_session` |
 | 409 | `name_space_exhausted` | no free name was found for this purpose; retry |
 | 503 | `store_busy`, `store_lock_unavailable` | see [Operator settings](#operator-settings) |

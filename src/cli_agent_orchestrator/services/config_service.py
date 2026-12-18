@@ -536,6 +536,8 @@ def _get_owned_section(path: str, default: Any) -> Any:
     if section == "memory":
         if key == "briefing.enabled":
             return settings_service.is_memory_briefing_enabled()
+        if key == "role_family.enabled":
+            return settings_service.is_memory_role_family_enabled()
         if key == "receipt.enabled":
             return settings_service.is_memory_receipt_enabled()
         if key == "lifecycle.enabled":
@@ -773,6 +775,7 @@ _ALL_PATHS = sorted(
         "server.startup_prompt_handler_timeout",
         "memory.enabled",
         "memory.briefing.enabled",
+        "memory.role_family.enabled",
         "memory.receipt.enabled",
         "memory.lint_enabled",
         "memory.compile_mode",

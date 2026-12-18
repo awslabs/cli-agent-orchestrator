@@ -423,6 +423,8 @@ def normalize_brief(brief: str) -> str:
 
 def canonical_spec_bytes(spec: EphemeralSpec) -> bytes:
     declared = spec.model_dump(mode="json")
+    if spec.memory_family is None:
+        declared.pop("memory_family")
     declared["brief"] = normalize_brief(spec.brief)
     if spec.tools is not None:
         declared["tools"] = sorted(set(spec.tools), key=TOOL_ATOMS.index)
@@ -531,7 +533,13 @@ def validate_static_specs(source: str) -> list[dict[str, Any]]:
 
 
 def render_prompt_parts(
-    name: str, caller_id: str, purpose: str, tools: list[str], *, workflow_step: bool = False
+    name: str,
+    caller_id: str,
+    purpose: str,
+    tools: list[str],
+    memory_family: Optional[str] = None,
+    *,
+    workflow_step: bool = False,
 ) -> tuple[str, str]:
     # Markers are prompt structure, not a security boundary; the tool ceiling and honesty statement describe the boundary.
     owner = (
@@ -544,12 +552,19 @@ def render_prompt_parts(
         if workflow_step
         else f"Report results using send_message to terminal {caller_id}.\n\n"
     )
+    guidance = (
+        f"Your memory family is {memory_family}.\n"
+        f'Lessons you store with scope="agent" reach the next {memory_family} helper.\n'
+        if memory_family is not None
+        else ""
+    )
     prefix = (
         owner
         + f"Your tool ceiling is: {', '.join(tools)}.\n"
         + reply
         + FENCE_SENTENCE
         + "\n"
+        + guidance
         + BEGIN_MARKER
         + "\n"
     )
@@ -564,6 +579,7 @@ def render_profile(
     caller_id: str,
     model: Optional[str] = None,
     effort: Optional[str] = None,
+    role_family_enabled: Optional[bool] = None,
     workflow_step: bool = False,
 ) -> bytes:
     metadata = {
@@ -583,8 +599,22 @@ def render_profile(
     if effort is not None and effort_config is not None:
         section, key = effort_config
         metadata[section] = {key: effort}
+    from cli_agent_orchestrator.services.settings_service import (
+        is_memory_enabled,
+        is_memory_role_family_enabled,
+    )
+
+    if role_family_enabled is None:
+        role_family_enabled = is_memory_role_family_enabled()
+    from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
+
+    family = (
+        (spec.memory_family or spec.purpose)
+        if role_family_enabled and is_memory_enabled() and not remote_memory_url()
+        else None
+    )
     prefix, suffix = render_prompt_parts(
-        name, caller_id, spec.purpose, tools, workflow_step=workflow_step
+        name, caller_id, spec.purpose, tools, family, workflow_step=workflow_step
     )
     return cast(
         str,
@@ -1013,7 +1043,7 @@ def create_ephemeral_agent(
                 "brief_too_large",
                 f"{size} bytes exceeds ephemeral.max_brief_bytes={config['max_brief_bytes']}",
             )
-        for content in (brief, spec.description or "", spec.purpose):
+        for content in (brief, spec.description or "", spec.purpose, spec.memory_family or ""):
             hit = scan_for_secrets(content)
             if hit:
                 raise EphemeralPolicyError("secret_detected", hit)
@@ -1084,6 +1114,7 @@ def create_ephemeral_agent(
                     owner_id,
                     model=model,
                     effort=effort,
+                    role_family_enabled=config.get("_role_family_enabled", False),
                     workflow_step=workflow_step is not None,
                 )
                 profile_digest = hashlib.sha256(profile).hexdigest()
@@ -1153,6 +1184,7 @@ def create_ephemeral_agent(
                             spec_sha256=digest,
                             profile_sha256=profile_digest,
                             audit_path=str(audit_path),
+                            memory_family=spec.memory_family or spec.purpose,
                         )
                     )
                     db.commit()
@@ -1470,7 +1502,12 @@ def _recheck_policy(
     )
 
 
-def finalize(name: str, claim_id: str, values: dict[str, Any]) -> None:
+def finalize(
+    name: str,
+    claim_id: str,
+    values: dict[str, Any],
+    role_family_enabled: Optional[bool] = None,
+) -> None:
     """Re-render the verified stored spec with the claim's stored values, for one live claim.
 
     ``values`` are ``_recheck_policy``'s: the stored tier, its current model id and the stored
@@ -1508,6 +1545,7 @@ def finalize(name: str, claim_id: str, values: dict[str, Any]) -> None:
             row["owner_id"],
             model=values.get("model"),
             effort=values.get("effort"),
+            role_family_enabled=role_family_enabled,
             workflow_step=row["owner_kind"] == "workflow_step",
         )
         temp = EPHEMERAL_DIR / "live" / ("." + name + ".md." + secrets.token_hex(4) + ".tmp")
@@ -1944,7 +1982,7 @@ def claim_ephemeral_agent(
         won_claim = token
         _audit_update(row, "claimed")
         values = _recheck_policy(row, config, token)
-        finalize(name, token, values)
+        finalize(name, token, values, config.get("_role_family_enabled", False))
         # #1099 (provisional): the launch may run another CLI than ``provider``, so the MCP
         # helpers shape the delegated text the same way whichever one runs. The spec finalize
         # has just verified is read again strictly: if it changed or vanished since, the

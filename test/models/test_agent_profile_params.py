@@ -26,6 +26,25 @@ from cli_agent_orchestrator.utils.agent_profiles import parse_agent_profile_text
 
 _MODEL_LOGGER = "cli_agent_orchestrator.models.agent_profile"
 
+
+@pytest.mark.parametrize("memory_text", ["project", "{enabled: true}", "{family: builder}"])
+def test_unknown_memory_frontmatter_is_ignored_but_strict_validation_rejects(memory_text):
+    # Pins existing profile parsing and strict validation; this PR does not change them.
+    text = f"---\nname: orders-agent\ndescription: Reads orders\nmemory: {memory_text}\n---\nBody"
+    profile = parse_agent_profile_text(text, "orders-agent")
+    assert "memory" not in profile.model_fields_set
+    assert any(
+        finding.severity == "error" and "memory" in finding.message
+        for finding in validate_frontmatter(
+            {
+                "name": "orders-agent",
+                "description": "Reads orders",
+                "memory": memory_text,
+            }
+        )
+    )
+
+
 # Every line break other than "\n" and "\r": the rest of what ``str.splitlines()`` splits on.
 OTHER_LINE_BREAKS = {
     "VT": "\v",

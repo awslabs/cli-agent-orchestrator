@@ -198,7 +198,7 @@ Scope controls where a memory is stored and who can read it back.
 | `global` | `memory/global/wiki/global/` | none (`None`) | Cross-project facts: user preferences, coding standards |
 | `project` | `memory/{project_id}/wiki/project/` | `project_id` (cwd hash / override) | Project-specific: architecture decisions, conventions |
 | `session` | `memory/global/wiki/session/{session_name}/` | `session_name` | Ephemeral: notes for current session only |
-| `agent` | `memory/global/wiki/agent/{agent_profile}/` | `agent_profile` | Role-specific: patterns the agent role always applies |
+| `agent` | `memory/global/wiki/agent/{scope_id}/` | installed profile name, or ephemeral `role.<family>` / `role.<purpose>` (when `memory.role_family.enabled`) | Role-specific: patterns the agent role always applies |
 | `federated` | `memory/federated/wiki/federated/` | none (`None`) | Machine-wide shared tier: facts shared across all projects on this host |
 
 `project` is the default scope. Project identity resolves via a precedence chain — a
@@ -208,9 +208,30 @@ and moves.
 
 **scope_id resolution.** `global` and `federated` need no id (`scope_id=None`). Every
 other scope requires a resolvable id, taken from the terminal's context — `project` from
-`realpath(cwd)`, `session` from `session_name`, `agent` from `agent_profile`. If a
-non-`global`/non-`federated` store can't resolve an id, it raises `ValueError` rather
+`realpath(cwd)`, `session` from `session_name`, `agent` from `agent_profile`
+(or `role.<family>` when `memory.role_family.enabled` for ephemeral helpers).
+If a non-`global`/non-`federated` store can't resolve an id, it raises `ValueError` rather
 than writing to the wrong place.
+
+Run `cao config set memory.role_family.enabled true` to opt in; it is **off by
+default**. Local ephemeral helpers then use `role.<memory_family>` for agent
+scope, or `role.<purpose>` when `memory_family` is omitted. Installed profiles
+always retain their own agent scope, even when a helper uses the same family name.
+
+- Family notes are only as private as any agent that may create helpers on this
+  CAO home: a creator can choose any family, read its agent-scope lessons, and
+  store lessons that may be injected into later helpers in that family.
+- Family names follow the same 3–32-character lowercase/underscore grammar as
+  ephemeral purposes. No installed-profile name can normalize to a `role.` family scope ID.
+- A corrupt live ephemeral spec has no agent scope; a collected helper keeps its
+  family on its registry row after its spec is removed. Family sharing stays within one
+  CAO home: remote memory requests use the memory owner's local registry, not
+  the remote helper's spec. Helper prompt guidance is omitted when a remote
+  memory owner is configured.
+- `cao memory promote <profile>` does not see ephemeral family lessons for an
+  installed profile. Session-scope isolation is unchanged. Turning the setting
+  off restores old scope IDs without deleting notes. A `memory_family` supplied
+  while off stays in the spec but changes neither scope nor first-message prompt.
 
 > **Note:** `session` and `agent` scopes are stored *under* the `global` container,
 > nested by their `scope_id`. Only `project` and `federated` get their own top-level
@@ -290,7 +311,7 @@ memory_store(
   key="auth-decision",
 )
 
-# agent — scope_id = agent_profile, from the terminal context
+# agent — scope_id = agent_profile, or role.<family> when memory.role_family.enabled
 memory_store(
   content="As the reviewer, always check for missing error handling first",
   scope="agent",
@@ -315,7 +336,7 @@ memory_store(
 | `federated` | nothing |
 | `project` | `cwd` → hashed to `project_id` (or `CAO_PROJECT_ID` / git remote override) |
 | `session` | `session_name` |
-| `agent` | `agent_profile` |
+| `agent` | `agent_profile` (or `role.<family>` when `memory.role_family.enabled`) |
 
 ### `memory_recall`
 
@@ -1247,7 +1268,7 @@ surfaces stored memories back into later sessions automatically.
 │       │   └── {session_name}/
 │       │       └── {key}.md
 │       └── agent/
-│           └── {agent_profile}/
+│           └── {agent_profile or role.<family> when memory.role_family.enabled}/
 │               └── {key}.md
 ├── {project_id}/                 # e.g. 14ae6bda7bac (sha256(realpath(cwd))[:12])
 │   └── wiki/

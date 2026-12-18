@@ -24,6 +24,9 @@ alias name appears in note body text, not just its header tags or title;
 Opt-in worker briefing packs resolve keys and a query under the newly registered
 worker's identity and attach up to eight one-line reference hooks to its first
 message (`src/cli_agent_orchestrator/services/memory_briefing.py:239`).
+With `memory.role_family.enabled=true`, local ephemeral helpers sharing a
+family can recall each other's agent-scope lessons; installed profiles retain
+their own agent scopes.
 Opt-in `memory.receipt.enabled` persists content-free, per-worker write events;
 the local handoff result and the existing assign supervisor reply show
 delegation-fenced writes (`src/cli_agent_orchestrator/services/memory_write_receipt.py:36`).
@@ -51,6 +54,8 @@ and `--conflict skip` only.
 For local worker delegation, first enable `memory.briefing.enabled` (default
 `false`, and `memory.enabled` must remain on), then pass a `memory` pack to
 `assign` or `handoff`.
+The role-family setting defaults to false; enable it with
+`cao config set memory.role_family.enabled true` to opt in.
 To see content-free write receipts, set `memory.receipt.enabled` to `true`
 before delegating; it defaults to `false` and does not grant memory write tools.
 
@@ -75,6 +80,10 @@ cao memory import ./provider-notes --format claude_code_auto_memory --scope glob
 Illustrative MCP call (not executed as part of the captured stdout below):
 with the briefing opt-in enabled, from a local CAO agent terminal, invoke
 `assign(agent_profile="developer", message="Fix the bug", memory={"keys": ["example-key"], "query": "database fix"})`.
+For a local role-family check, create two ephemeral agents with different
+purposes and `memory_family="builder"`, store a synthetic `scope="agent"`
+lesson from the first, then recall it from the second. A different family
+must not see that lesson.
 
 Captured stdout in an initialized isolated home with a synthetic `tip.md`:
 
@@ -101,6 +110,11 @@ one `[CAO memory receipt]` block on the existing assign callback. `op` records
 version-pinned restore hint is available. With the flag off, there is no block.
 
 ## What usually lies
+
+- **Symptom:** A helper's family note is not visible to another helper.
+  **Cause:** Role families are off by default or remote memory is configured.
+  **Fix:** Set `memory.role_family.enabled=true` on the local memory owner and
+  use the same family for both helpers; remote memory resolves its own registry.
 
 - **Symptom:** A script-run terminal reads memory that its manifest does not contain. **Cause:**
   A provider can read a project file left by another terminal when the legacy
