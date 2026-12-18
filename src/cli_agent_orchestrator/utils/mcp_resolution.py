@@ -279,36 +279,86 @@ def is_bundled_cao_server(config: dict) -> bool:
 
 # Options of the launchers below that take a value in the next argument, so
 # that argument is not the program they run (`uvx --from <pkg> cao-mcp-server`,
-# `pipx run --spec <pkg> cao-mcp-server`).
-_LAUNCHER_VALUE_OPTIONS = frozenset(
+# `pipx run --spec <pkg> cao-mcp-server`). Taken from the help of uv 0.13.17
+# (`uv --help`, `uv run --help`, `uv tool run --help`) and pipx 1.21.8
+# (`pipx run --help`). The `--name=value` form needs no entry.
+_UV_VALUE_OPTIONS = frozenset(
     {
+        "--allow-insecure-host",
+        "--build-constraints",
+        "--cache-dir",
+        "--color",
+        "--config-file",
+        "--config-setting",
+        "--config-settings-package",
+        "--constraints",
+        "--default-index",
+        "--directory",
+        "--env-file",
+        "--exclude-newer",
+        "--exclude-newer-package",
+        "--extra",
+        "--extra-index-url",
+        "--find-links",
+        "--fork-strategy",
         "--from",
+        "--group",
+        "--index",
+        "--index-strategy",
+        "--index-url",
+        "--keyring-provider",
+        "--link-mode",
+        "--no-binary-package",
+        "--no-build-isolation-package",
+        "--no-build-package",
+        "--no-editable-package",
+        "--no-extra",
+        "--no-group",
+        "--no-sources-package",
+        "--only-group",
+        "--overrides",
+        "--package",
+        "--prerelease",
+        "--prerelease-package",
+        "--project",
+        "--python",
+        "--python-platform",
+        "--refresh-package",
+        "--reinstall-package",
+        "--resolution",
+        "--tls-ca-store",
+        "--torch-backend",
+        "--upgrade-group",
+        "--upgrade-package",
         "--with",
         "--with-editable",
         "--with-requirements",
-        "-w",
-        "--python",
-        "-p",
-        "--index",
-        "--index-url",
-        "-i",
-        "--extra-index-url",
-        "--default-index",
-        "--find-links",
+        "-C",
+        "-P",
+        "-b",
+        "-c",
         "-f",
-        "--spec",
+        "-i",
+        "-p",
+        "-w",
+    }
+)
+_PIPX_VALUE_OPTIONS = frozenset(
+    {
+        "--backend",
+        "--cooldown",
+        "--fetch-python",
+        "--index-url",
         "--pip-args",
-        "--directory",
-        "--project",
-        "--package",
-        "--env-file",
-        "--cache-dir",
-        "--config-file",
+        "--python",
+        "--python-args",
+        "--spec",
+        "--with",
     }
 )
 
 # Python's own options that take a value in the next argument
-# (`python -X utf8 -m <module>`). Kept apart from the launcher table: `-i`,
+# (`python -X utf8 -m <module>`). Kept apart from the launcher tables: `-i`,
 # `-p`, `-f` and `-w` take a value there but not for Python.
 _PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
 
@@ -318,7 +368,7 @@ def _program_name(value: str) -> str:
     return name[: -len(".exe")] if name.endswith(".exe") else name
 
 
-def _positionals(args: list) -> list[str]:
+def _positionals(args: list, value_options: frozenset[str]) -> list[str]:
     """The arguments that are not options or option values, in order."""
     out: list[str] = []
     skip = False
@@ -328,7 +378,7 @@ def _positionals(args: list) -> list[str]:
         elif not isinstance(arg, str):
             return out
         elif arg.startswith("-"):
-            skip = arg in _LAUNCHER_VALUE_OPTIONS
+            skip = arg in value_options
         else:
             out.append(arg)
     return out
@@ -367,7 +417,7 @@ def launches_bundled_cao_server(cfg: dict) -> bool:
             else:
                 return False
         return False
-    positionals = _positionals(args)
+    positionals = _positionals(args, _PIPX_VALUE_OPTIONS if name == "pipx" else _UV_VALUE_OPTIONS)
     if name == "uvx":
         program = positionals[:1]
     elif name in ("uv", "pipx") and positionals[:1] == ["run"]:

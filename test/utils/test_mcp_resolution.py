@@ -7,6 +7,8 @@ from unittest.mock import patch
 import pytest
 
 from cli_agent_orchestrator.utils.mcp_resolution import (
+    _PIPX_VALUE_OPTIONS,
+    _UV_VALUE_OPTIONS,
     CAO_MCP_SERVER_MODULE,
     cao_server_env,
     forward_local_token_ref,
@@ -725,6 +727,57 @@ class TestLaunchesBundledCaoServer:
     )
     def test_malformed_or_url_entries(self, entry):
         assert not launches_bundled_cao_server(entry)
+
+    @pytest.mark.parametrize(
+        "launcher, option",
+        [(["uvx"], o) for o in sorted(_UV_VALUE_OPTIONS)]
+        + [(["uv", "run"], o) for o in sorted(_UV_VALUE_OPTIONS)]
+        + [(["uv", "tool", "run"], o) for o in sorted(_UV_VALUE_OPTIONS)]
+        + [(["pipx", "run"], o) for o in sorted(_PIPX_VALUE_OPTIONS)],
+    )
+    def test_a_launcher_option_value_is_not_the_program(self, launcher, option):
+        """Every value option of uv and pipx consumes its argument, both ways:
+        the server after the value counts, and a value naming the server does
+        not make the next program count."""
+        command, *head = launcher
+        server = {
+            "command": command,
+            "args": [*head, option, "cli-agent-orchestrator", "cao-mcp-server"],
+        }
+        other = {"command": command, "args": [*head, option, "cao-mcp-server", "some-tool"]}
+        assert launches_bundled_cao_server(server)
+        assert not launches_bundled_cao_server(other)
+
+    @pytest.mark.parametrize(
+        "entry, expected",
+        [
+            (
+                {
+                    "command": "uvx",
+                    "args": ["--refresh-package", "cli-agent-orchestrator", "cao-mcp-server"],
+                },
+                True,
+            ),
+            ({"command": "uvx", "args": ["--exclude-newer", "2026-01-01", "cao-mcp-server"]}, True),
+            ({"command": "uvx", "args": ["--prerelease", "allow", "cao-mcp-server"]}, True),
+            (
+                {
+                    "command": "uv",
+                    "args": ["run", "--extra", "mcp", "--group", "dev", "cao-mcp-server"],
+                },
+                True,
+            ),
+            ({"command": "uvx", "args": ["--refresh", "--offline", "-q", "cao-mcp-server"]}, True),
+            ({"command": "uv", "args": ["--directory", "/src/cao", "run", "cao-mcp-server"]}, True),
+            ({"command": "pipx", "args": ["run", "--backend", "uv", "cao-mcp-server"]}, True),
+            (
+                {"command": "uvx", "args": ["--upgrade-package", "cao-mcp-server", "some-tool"]},
+                False,
+            ),
+        ],
+    )
+    def test_uv_and_pipx_options_from_their_help(self, entry, expected):
+        assert launches_bundled_cao_server(entry) is expected
 
     def test_the_resolver_fallback_counts_whatever_the_interpreter_is_called(self, monkeypatch):
         """resolve_cao_mcp_command falls back to ``sys.executable -m <module>``.
