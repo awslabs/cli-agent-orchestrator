@@ -95,7 +95,7 @@ omitted/redacted.
 | `hermes_composer_draft.txt` | 100x40 / 120x40 (per-file size not recorded) | 37 | Fresh composer holding a typed draft. |
 | `hermes_composer_multiline.txt` | 100x40 / 120x40 (per-file size not recorded) | 36 | Continuation rows at column 0 (no indent). The second row did not wrap at the capture width, despite its wording. |
 | `hermes_composer_blank_line.txt` | 100x40 / 120x40 (per-file size not recorded) | 36 | A blank row inside a pasted multi-line draft. |
-| `hermes_composer_wrapped.txt` | 60x40 | 8 (trimmed) | One long draft line soft-wraps onto a column-0 row. The status bar below it carries no `\u2502` at that width. |
+| `hermes_composer_wrapped.txt` | 60x40 | 8 (trimmed) | One long draft line soft-wraps onto a column-0 row. The status bar below it carries no `│` at that width. |
 
 In the 100/120-column excerpts the blank viewport padding between the
 composer and the status bar is kept, because the reader has to cross it.
@@ -106,7 +106,7 @@ The `wrapped` excerpt is trimmed to 8 rows. Within the excerpt, the status
 bar is row 5, followed by 3 blank rows. The rest of the 40-row pane was not
 kept. Where exactly the status bar sat in the original 60x40 pane was not
 recorded. So the 60-column layout around the status bar is unknown. This
-excerpt tests only the soft wrap and the status bar without `\u2502`. It
+excerpt tests only the soft wrap and the status bar without `│`. It
 does not test the gap between composer and status bar in a full pane. The
 model name in its status bar is redacted like the session ids above.
 
