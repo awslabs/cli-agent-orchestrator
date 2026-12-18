@@ -106,6 +106,46 @@ DDL = (
 )
 
 
+ATTEMPTS_COMPONENT = "attempts"
+# This binary's own component version. 2b moves it to 2 when it adds backlog_conductors.
+ATTEMPTS_VERSION = 1
+ATTEMPTS_DDL = (
+    """CREATE TABLE IF NOT EXISTS backlog_component_schema (
+        component TEXT PRIMARY KEY, version INTEGER NOT NULL
+    )""",
+    # worker_launch_id and conductor_launch_id carry no FK: launch rows are not backlog-owned.
+    """CREATE TABLE IF NOT EXISTS backlog_attempts (
+        workplace TEXT NOT NULL, attempt_id TEXT NOT NULL, item_id TEXT NOT NULL,
+        request_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('task','external')),
+        status TEXT NOT NULL CHECK (status IN
+            ('reserved','active','unverified','stale','delivered','closed')),
+        opened_by TEXT NOT NULL CHECK (opened_by IN ('start','late_assignment','external')),
+        weight TEXT NOT NULL, actor TEXT NOT NULL, trust TEXT NOT NULL,
+        task_id TEXT, task_check_hash TEXT, assignment_id TEXT, assigned_at INTEGER,
+        worker_launch_id INTEGER, verified_launch INTEGER NOT NULL DEFAULT 0,
+        conductor_launch_id INTEGER, source_key TEXT, external_ref TEXT, source_generation INTEGER,
+        opened_at INTEGER NOT NULL, reserved_until INTEGER, activated_at INTEGER,
+        observed_at INTEGER, expires_at INTEGER, closed_at INTEGER, status_reason TEXT,
+        close_reason TEXT, ready_since_at_open INTEGER, episode_id_at_open TEXT,
+        version INTEGER NOT NULL,
+        PRIMARY KEY (workplace, attempt_id),
+        FOREIGN KEY (workplace,item_id) REFERENCES backlog_items(workplace,item_id),
+        FOREIGN KEY (workplace,request_id) REFERENCES backlog_requests(workplace,request_id),
+        CHECK ((status = 'closed') = (closed_at IS NOT NULL))
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS backlog_attempts_live_item
+        ON backlog_attempts (workplace, item_id) WHERE closed_at IS NULL""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS backlog_attempts_live_task
+        ON backlog_attempts (workplace, task_id) WHERE closed_at IS NULL""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS backlog_attempts_assignment
+        ON backlog_attempts (workplace, task_id, assignment_id) WHERE assignment_id IS NOT NULL""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS backlog_attempts_live_ref
+        ON backlog_attempts (workplace, source_key, external_ref) WHERE closed_at IS NULL""",
+    """CREATE INDEX IF NOT EXISTS backlog_attempts_weight
+        ON backlog_attempts (workplace, status, weight)""",
+)
+
+
 @contextmanager
 def connect(
     database: Path, transaction: Literal["read", "write"] | None = None
@@ -129,18 +169,61 @@ def _schema(connection: sqlite3.Connection) -> dict[str, str]:
     }
 
 
+def _expected(statements: tuple[str, ...]) -> dict[str, str]:
+    with closing_transaction(sqlite3.connect(":memory:")) as expected:
+        expected.row_factory = sqlite3.Row
+        for statement in (*DDL, *statements):
+            expected.execute(statement)
+        return _schema(expected)
+
+
+def _compatible(connection: sqlite3.Connection, statements: tuple[str, ...], names: set) -> bool:
+    actual = _schema(connection)
+    expected = _expected(statements)
+    return all(actual.get(name) == expected[name] for name in names)
+
+
 def migrate(database: Path) -> None:
     with connect(database, "write") as connection:
         for statement in DDL:
             connection.execute(statement)
-        with closing_transaction(sqlite3.connect(":memory:")) as expected:
-            expected.row_factory = sqlite3.Row
-            for statement in DDL:
-                expected.execute(statement)
-            actual = _schema(connection)
-            if any(actual.get(name) != sql for name, sql in _schema(expected).items()):
-                raise sqlite3.DatabaseError("incompatible backlog schema")
+        if not _compatible(connection, (), set(_expected(()))):
+            raise sqlite3.DatabaseError("incompatible backlog schema")
         connection.execute("INSERT OR IGNORE INTO backlog_schema VALUES (1, 1)")
         row = connection.execute("SELECT version FROM backlog_schema WHERE id=1").fetchone()
         if row[0] != 1:
             raise sqlite3.DatabaseError("unsupported backlog schema version")
+
+
+def migrate_attempts(database: Path) -> None:
+    """Create or check the attempts component. Run only when attempts are active."""
+    names = set(_expected(ATTEMPTS_DDL)) - set(_expected(()))
+    with connect(database, "write") as connection:
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='backlog_component_schema'"
+        ).fetchone()
+        stored = None
+        if exists is not None:
+            row = connection.execute(
+                "SELECT version FROM backlog_component_schema WHERE component=?",
+                (ATTEMPTS_COMPONENT,),
+            ).fetchone()
+            stored = row[0] if row is not None else None
+        # A newer component version is a step down: check only this binary's own objects.
+        if stored is None or stored <= ATTEMPTS_VERSION:
+            for statement in ATTEMPTS_DDL:
+                try:
+                    connection.execute(statement)
+                except sqlite3.OperationalError as exc:
+                    # An index over a mismatched table fails here. Refuse it, never repair it.
+                    if "no such column" not in str(exc):
+                        raise
+                    raise sqlite3.DatabaseError("incompatible backlog attempts schema") from None
+        if not _compatible(connection, ATTEMPTS_DDL, names):
+            raise sqlite3.DatabaseError("incompatible backlog attempts schema")
+        if stored is None or stored < ATTEMPTS_VERSION:
+            connection.execute(
+                """INSERT INTO backlog_component_schema VALUES (?, ?)
+                   ON CONFLICT (component) DO UPDATE SET version=excluded.version""",
+                (ATTEMPTS_COMPONENT, ATTEMPTS_VERSION),
+            )
