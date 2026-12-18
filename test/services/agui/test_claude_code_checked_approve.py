@@ -8,10 +8,11 @@ dialog the status rule reads as waiting:
 * the workspace trust prompt is approved on its trust row;
 * any other ``permission_request`` is approved only while a numbered row that is exactly
   ``Yes`` carries the cursor, read from a live screen, twice, under the delivery lock;
-* the one exception is a dialog whose footer ``main`` recognises (the old
-  ``↑/↓ to navigate``, ``Enter to confirm ·`` and ``Esc to cancel · Tab to amend``): it keeps
-  the bare Enter ``main`` sends for that dialog, also on a screen ``main``'s narrower read
-  missed, which is the stated known limit;
+* the one exception is a dialog with a legacy footer (the four footers CAO recognised before
+  this change: ``↑/↓ to navigate``, ``Enter to confirm ·``, ``Esc to cancel · Tab to amend``
+  and the AskUserQuestion page's ``Enter to select · <keys> to navigate``): it keeps the bare
+  Enter it had before, also on a raw screen where a legacy footer followed by blank rows used
+  to be missed, which is the stated known limit;
 * everything else is deny only, and with no screen to read the three checked approves are not
   offered.
 
@@ -47,9 +48,10 @@ PLAN = "claude-code:plan_approval"
 TRUST_REASON = "claude-code:trust_prompt"
 PERMISSION = "claude-code:permission_request"
 
-# The waiting pattern as ``main`` had it, copied here so the oracle does not depend on the code
-# under test. ``main`` read a screen as waiting when this matched in its last 25 rows.
-MAIN_PATTERN = re.compile(
+# The legacy waiting pattern (the legacy footers), copied here so the oracle does not depend on
+# the code under test. Before this change a screen was read as waiting when this matched in its
+# last 25 rows.
+LEGACY_PATTERN = re.compile(
     r"↑/↓ to navigate|Enter to confirm[ \t]*·|Esc to cancel[ \t]*·[ \t]*Tab to amend"
     r"|Enter to select[ \t]*·[ \t]*(?:Tab/Arrow keys|[Aa]rrow keys|[Aa]rrows|↑↓) to navigate"
 )
@@ -284,10 +286,10 @@ def _mutated(fixture: str, mutation: str) -> str:
     return mutated
 
 
-def _main_answers(screen: str) -> bool:
-    """Would ``main`` have read this screen as waiting? Its rule, over the last 25 rows."""
+def _legacy_answers(screen: str) -> bool:
+    """Would the rule before this change have read this screen as waiting? Over the last 25 rows."""
     rows = [r for r in screen.split("\n") if r.strip()][-25:]
-    return MAIN_PATTERN.search("\n".join(rows)) is not None
+    return LEGACY_PATTERN.search("\n".join(rows)) is not None
 
 
 class Outcome:
@@ -347,8 +349,8 @@ def _check_invariant(out: Outcome) -> None:
         assert out.selected == SAFE, out.selected
     elif out.reason == TRUST_REASON:
         assert out.selected == TRUST, out.selected
-    elif _main_answers(out.shown):
-        # The known limit: a footer main already answered keeps its bare Enter.
+    elif _legacy_answers(out.shown):
+        # The known limit: a legacy footer keeps its bare Enter.
         assert out.reason == PERMISSION, out.reason
     else:
         assert out.reason == PERMISSION, out.reason
@@ -376,7 +378,7 @@ def test_the_table_has_positive_and_negative_controls():
                 seen["plan"].add(fixture)
             elif out.reason == TRUST_REASON:
                 seen["trust"].add(fixture)
-            elif _main_answers(out.shown):
+            elif _legacy_answers(out.shown):
                 seen["legacy"].add(fixture)
             else:
                 seen["yes"].add(fixture)

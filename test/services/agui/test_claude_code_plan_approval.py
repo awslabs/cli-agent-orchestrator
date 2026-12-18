@@ -47,14 +47,13 @@ SAFE = "Yes, manually approve edits"
 AUTO = "Yes, and use auto mode"
 
 
-_REAL_POLL_SECONDS = getattr(handoff_approval, "_CURSOR_POLL_SECONDS", 0.2)
+_REAL_POLL_SECONDS = handoff_approval._CURSOR_POLL_SECONDS
 
 
 @pytest.fixture(autouse=True)
 def _fast_redraw_polls(monkeypatch):
     """The wait for the redraw is real in production (about a second at most); tests poll at once."""
     monkeypatch.setattr(handoff_approval, "_CURSOR_POLL_SECONDS", 0.0, raising=False)
-    monkeypatch.setattr(handoff_approval, "_PLAN_CURSOR_POLL_SECONDS", 0.0, raising=False)
 
 
 def _plan_rows() -> List[str]:
