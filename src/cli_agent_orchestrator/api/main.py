@@ -6508,7 +6508,9 @@ async def get_terminal_output(
         # terminal and the route both resolved -- only the response marker was
         # missing from the scrollback -- so this is a server-side extraction
         # failure, not a bad terminal reference. Keep it a 500, not a 404
-        # (issue #570), and a plain-string detail like the run-step arm.
+        # (issue #570), with a plain-string detail. Unlike run-step, which since
+        # issue #1261 sends a structured ``extraction_failed`` detail, this route
+        # has no worker to name.
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
