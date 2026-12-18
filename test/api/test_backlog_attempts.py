@@ -292,7 +292,7 @@ def test_idp_and_caller_id_writes_are_refused_with_zero_rows(
             )
             headers["Authorization"] = "Bearer stub"
         else:
-            url += "?caller_id=abcd1234"
+            url += "?caller_id=worker-x"
         response = api.post(url, json=intent, headers=headers)
         assert response.status_code == 403, response.text
     assert rows(database, "SELECT COUNT(*) FROM backlog_requests") == before
@@ -498,7 +498,7 @@ def test_attempts_off_and_invalid_settings_serve_slice_one(isolated, tmp_path, a
         workplace_status = api.get("/backlog/status", params={"workplace": "demo"}).json()
         assert not {"live_attempts", "heavy_live"} & set(workplace_status)
         response = api.post(
-            f"{WORKPLACE}/requests?caller_id=abcd1234",
+            f"{WORKPLACE}/requests?caller_id=worker-x",
             json={"kind": "add", "key": "two", "title": "Two"},
             headers={"Idempotency-Key": "ignored-caller"},
         )
@@ -700,7 +700,7 @@ def test_cli_leaves_follow_the_attempts_predicate(isolated, tmp_path, monkeypatc
         assert shown.exit_code == 0, shown.output
         assert json.loads(shown.output)["attempts"][0]["attempt_id"] == opened["request_id"]
         command = ["backlog", "close-attempt", "one", opened["request_id"], "--workplace", "demo"]
-        monkeypatch.setenv("CAO_TERMINAL_ID", "abcd1234")
+        monkeypatch.setenv("CAO_TERMINAL_ID", "worker-x")
         refused = runner.invoke(cli, command)
         assert refused.exit_code != 0 and "terminal" in refused.output.lower()
         monkeypatch.delenv("CAO_TERMINAL_ID")

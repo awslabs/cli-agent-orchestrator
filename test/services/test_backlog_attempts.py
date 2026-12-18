@@ -1,6 +1,7 @@
 """Attempt schema, activation rule and component-version steps (#1648 slice 2a)."""
 
 import sqlite3
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -310,7 +311,7 @@ def test_widened_event_model_still_validates_slice_one_payloads():
     from cli_agent_orchestrator.services.backlog.history import BacklogEvent
 
     slice_one = {
-        "history_id": "00000000-0000-0000-0000-000000000000",
+        "history_id": str(uuid4()),
         "previous": "ready",
         "state": "waiting",
         "rule": "active_hold",
