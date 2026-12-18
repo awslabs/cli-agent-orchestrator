@@ -1,0 +1,47 @@
+kiro-cli chat --agent-engine v2 --trust-
+all-tools
+
+[37m(00-00-00 0:00:00) <0> [~/.kiro/crew/scr
+atch/user/project]  [39m
+[36mhost %[39m kiro-cli chat
+ --agent-engine v2 --trust-all-tools
+
+[95m●[39m [1mUsing developer agent[0m
+  Change with
+  [95mkiro-cli settings chat.defaultAgent[39m
+  [95m<agent-name>[39m
+  (default: kiro_default)
+────────────────────────────────────────
+  ›Run: echo SLEEP-MARK && sleep 5. Then
+   reply NARROW42.
+
+[35m▸[39m ran 1 command                     6.1s
+
+[38;2;95;215;255m•[39m NARROW42
+
+  turn 0.53 credits · session 0.53
+  credits · 7s
+
+────────────────────────────────────────
+ [33mTrust All Tools active, confirmations[39m
+ [33mare off[39m · /quit to exit
+────────────────────────────────────────
+[38;2;95;215;255mdeveloper[39m · auto · [32m◔[39m [32m16%[39m · [32mAuth:[39m
+[95m/home/user/project
+[39m
+
+›  ask a question or describe a task ↵
+
+
+
+
+
+
+
+
+
+
+
+
+
+
