@@ -6742,9 +6742,9 @@ async def run_step(
       usable answer could be read from it) -> 500 with the structured detail
       ``{"message": str, "kind": "extraction_failed", "terminal_id": str|None}``
       (issue #1261). ``terminal_id`` names that worker.
-    - A bad terminal reference -> 404; any other failure -> 500 (plain-string
-      detail, no ``kind``, no worker known — these are not step-execution
-      outcomes). A client never reads a terminal id out of a 5xx message.
+    - A bad terminal reference -> 404; any other unclassified failure (the
+      catch-all) -> 500 (plain-string detail, no ``kind``, no worker known —
+      these are not step-execution outcomes). A client never reads a terminal id out of a 5xx message.
 
     The plugin registry is threaded so teardown's ``post_kill_terminal`` hooks
     fire (parity with the DELETE endpoint).

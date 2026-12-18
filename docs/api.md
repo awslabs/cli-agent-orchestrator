@@ -573,8 +573,8 @@ to new inputs and edits; existing rows and stored fingerprints are not migrated.
   detail `{message, kind, terminal_id}`: a crashed worker or a provider error is 502 (`kind`
   `error` or `provider_error`), a step that ran long is 504 (`timeout`), and a step whose
   answer could not be read from the worker is 500 with `kind: "extraction_failed"`. A bad
-  terminal reference is 404, and any other failure is 500 with a plain-string detail, no
-  `kind` and no worker. Clients read `terminal_id` from the field. `assign` and `handoff`
+  terminal reference is 404, and any other unclassified failure (the catch-all) is 500 with a
+  plain-string detail, no `kind` and no worker. Clients read `terminal_id` from the field. `assign` and `handoff`
   never take a terminal id from the text of a 5xx, so a plain-string 5xx (the catch-all 500,
   or a proxy in front of a remote node) names no worker and no remote terminal is deleted
   for it.
