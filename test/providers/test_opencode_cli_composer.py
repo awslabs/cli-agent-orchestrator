@@ -1,0 +1,110 @@
+"""OpenCode composer reader (#1747) against real tmux captures.
+
+Captures: fixtures/COMPOSER_FIXTURES.md (OpenCode 1.19.6 TUI and 2.5.1 Mini).
+"""
+
+from pathlib import Path
+
+import pytest
+
+from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
+from cli_agent_orchestrator.services.terminal_service import (
+    _CURRENT_COMPOSER_PROBE_MAX_CHARS,
+    _normalized_box_text,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures"
+PONG = "Reply with exactly PONG. Do not use tools."
+MIGRATION = "Run the migration once.\nThen report the row counts.\nDo not retry on failure."
+MSG2 = (
+    "MSG2: write tests for module B covering the retry policy, the backoff schedule, "
+    "the jitter bounds, the max-attempts ceiling, the circuit breaker reset, and the "
+    "metrics emitted on every attempt so the dashboard can show failures per minute"
+)
+
+
+def _provider(major: int) -> OpenCodeCliProvider:
+    provider = OpenCodeCliProvider.__new__(OpenCodeCliProvider)
+    provider._cli_major = major
+    return provider
+
+
+def _capture(major: int, name: str) -> str:
+    return (FIXTURES / f"opencode_v{major}_composer_{name}.txt").read_text()
+
+
+def _read(major: int, name: str):
+    return _provider(major).extract_current_composer(_capture(major, name))
+
+
+def _probe_found(composer: str, message: str) -> bool:
+    probe = _normalized_box_text(message)[-_CURRENT_COMPOSER_PROBE_MAX_CHARS:]
+    return probe in _normalized_box_text(composer)
+
+
+class TestMiniComposer:
+    def test_fresh_placeholder_reads_empty(self):
+        assert _read(2, "empty") == ""
+
+    def test_draft(self):
+        assert _read(2, "draft") == PONG
+
+    def test_transcript_echo_is_not_the_composer(self):
+        assert _read(2, "transcript_only") == ""
+
+    def test_same_text_in_transcript_and_composer(self):
+        assert _read(2, "transcript_and_draft") == PONG
+
+    def test_multi_line_paste(self):
+        assert _read(2, "multiline") == MIGRATION
+
+    def test_wrapped_paste_still_matches_the_message(self):
+        composer = _read(2, "wrapped")
+        assert composer.startswith("MSG2:")
+        assert _probe_found(composer, MSG2)
+
+    def test_no_footer_means_no_composer(self):
+        assert _provider(2).extract_current_composer("PONG\n\n┃ half drawn") is None
+
+
+class TestTuiComposer:
+    def test_fresh_placeholder_reads_empty(self):
+        assert _read(1, "empty") == ""
+
+    def test_draft(self):
+        assert _read(1, "draft") == PONG
+
+    def test_sidebar_rows_are_not_read(self):
+        assert _read(1, "transcript_only") == ""
+
+    def test_same_text_in_transcript_and_composer(self):
+        composer = _read(1, "transcript_and_draft")
+        assert composer == PONG
+        assert _probe_found(composer, PONG)
+
+    @pytest.mark.parametrize("name", ["multiline", "wrapped"])
+    def test_paste_token_is_unknown_not_empty(self, name):
+        assert "[Pasted ~" in _capture(1, name)
+        assert _read(1, name) is None
+
+    def test_no_box_means_no_composer(self):
+        assert _provider(1).extract_current_composer("PONG\n") is None
+
+
+@pytest.mark.parametrize("name", ["empty", "draft", "transcript_and_draft"])
+def test_each_reader_rejects_the_other_generation(name):
+    assert _provider(1).extract_current_composer(_capture(2, name)) is None
+    assert _provider(2).extract_current_composer(_capture(1, name)) is None
+
+
+def test_v1_legacy_splash_placeholder_reads_as_empty():
+    """opencode 1.14.19 (opencode_cli_idle_splash.txt) writes the placeholder
+    with three dots instead of an ellipsis; it is still an empty composer."""
+    from pathlib import Path
+
+    from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
+
+    provider = OpenCodeCliProvider.__new__(OpenCodeCliProvider)
+    provider._cli_major = 1
+    screen = (Path(__file__).parent / "fixtures" / "opencode_cli_idle_splash.txt").read_text()
+    assert provider.extract_current_composer(screen) == ""

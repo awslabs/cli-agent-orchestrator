@@ -257,10 +257,10 @@ If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery r
 
 | Provider can... | Recovery |
 |-----------------|----------|
-| read its composer and the text is still there (antigravity_cli, codex, claude_code, cursor_cli, kiro_cli, qwen_cli) | bare Enter |
+| read its composer and the text is still there (antigravity_cli, codex, claude_code, cursor_cli, kiro_cli, opencode_cli, qwen_cli) | bare Enter |
 | match the entire draft in [OMP's band or box](omp-cli.md#inbox-recovery) or [Kimi Code's box](#unconfirmed-kimi-code-messages) | bare Enter |
 | read its composer holding only one collapsed paste, of exactly the size of the text, after several messages were [typed together](#messages-typed-together) | bare Enter, once |
-| read its composer as exactly empty, and it has a direct status probe without requiring a whole-draft match (no current provider) | full re-send |
+| read its composer as exactly empty, and it has a direct status probe without requiring a whole-draft match (opencode_cli) | full re-send |
 | read its composer holding anything else, such as another collapsed paste (`[Pasted text #4 +299 lines]`) or other text | nothing is sent; the drop is logged |
 | not read its composer (all other providers) | nothing is sent; the drop is logged |
 
@@ -270,9 +270,9 @@ A full re-send is never attempted unless the composer reads as exactly empty: ot
 
 A new worker's first task (`assign`, `handoff`) is never pasted again onto a box that reads as holding something, or that was seen holding something on an earlier attempt. A box holding one collapsed paste at least as large as the task gets one bare Enter on the first attempt, behind the same dialog guard as the other bare Enter. If the task still does not start, it is reported as `task_not_started`: the report says the box held something, and asks the caller to clear it when the worker is kept. A provider that is gone by then (ERROR, or its pane back at the shell) is reported as `provider_exited_after_dispatch` instead: the task's effect is unknown. Of these two signs, only the pane back at the shell refuses the bare Enter. On ERROR it is still sent, because a live CLI can read ERROR after a lost Enter (issue #2166). Known limit: a box that cannot be read keeps the first task's full re-send, because stopping it would lose recoveries that work today. It may paste a second copy when only the Enter was lost.
 
-A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent.
+A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent. kimi_cli and opencode_cli have both a probe and a composer reader, but Kimi requires a whole-draft match, so opencode_cli is the only shipped provider that reaches the full re-send row: a composer read as empty after the wait means the paste never landed, and the message is sent again. OpenCode 1.x shows a long paste as a `[Pasted ~N lines]` placeholder whose text it cannot read; the reader reports unknown there, so the inbox sends nothing and no second copy is pasted.
 
-The providers with no composer reader are copilot_cli, grok_cli, hermes, mcode, mock_cli, opencode_cli and vibe. `TestInboxRecoveryCoverageByProvider` in `test/services/test_inbox_service.py` pins that list (`NO_RECOVERY`), and issue #1494 tracks adding composer readers.
+The providers with no composer reader are copilot_cli, grok_cli, hermes, mcode, mock_cli and vibe. `TestInboxRecoveryCoverageByProvider` in `test/services/test_inbox_service.py` pins that list (`NO_RECOVERY`), and issue #1494 tracks adding composer readers.
 
 The `WAITING_USER_ANSWER` guard protects dialogs from both recovery paths (issue #896). A full re-send uses the guard in `dispatch_input`. The bare-Enter path checks the same guard before sending Enter, and on herdr the pane check under Standard Delivery too. It skips the key when the receiver is waiting on a prompt and the provider sets `blocks_orchestrated_input_while_waiting_user_answer`. No composer is read on the recorded dialog captures for Antigravity CLI, Claude Code, Codex, OMP, and Qwen Code. The guard also covers a dialog that leaves the composer visible. Cursor CLI does not set that property, so its composer reader protects dialogs instead: it reads no composer on the recorded trust dialog and pickers, or below an approval prompt that CAO recognizes.
 
