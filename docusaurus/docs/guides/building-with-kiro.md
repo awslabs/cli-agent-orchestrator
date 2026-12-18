@@ -56,7 +56,7 @@ Kiro CLI supports two UI modes, and CAO auto-detects which is active:
 The latest Kiro CLI uses a rich terminal UI with:
 - Agent name and model displayed in a header bar
 - `ask a question, or describe a task` idle prompt
-- `Credits:` completion markers
+- A credits line that ends each turn: `▸ Credits: …` before 3.10.3, `turn N credits · session N credits · Ns` from 3.10.3
 - Progress indicators and credit tracking
 
 ### Legacy UI

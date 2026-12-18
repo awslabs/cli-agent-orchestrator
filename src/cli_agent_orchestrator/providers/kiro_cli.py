@@ -1783,7 +1783,8 @@ class KiroCliProvider(BaseProvider):
 
         # Check 5: TUI completion — Credits marker + idle prompt after it.
         # In pure TUI mode, there are no green arrows. Completion is indicated
-        # by "▸ Credits:" followed by the idle prompt.
+        # by a credits line (TUI_CREDITS_PATTERN: "▸ Credits: …", or from 3.10.3
+        # "turn N credits · session …") followed by the idle prompt.
         credits_matches = list(re.finditer(TUI_CREDITS_PATTERN, clean_output))
         if credits_matches:
             last_credits_pos = credits_matches[-1].end()

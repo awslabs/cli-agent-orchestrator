@@ -2711,6 +2711,8 @@ class TestKiroCli310Footer:
 
     @patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
     def test_finished_first_turn_is_completed(self, mock_tmux):
+        """Pins existing behavior: on the base this frame already reads COMPLETED
+        through the Check 6 separator fallback, not through the credits line."""
         provider = KiroCliProvider("test1234", "test-session", "window-0", "developer")
         assert provider.get_status(load_fixture("kiro_cli_tui_3_12_1_first_turn_stream.txt")) == (
             TerminalStatus.COMPLETED
@@ -2727,7 +2729,10 @@ class TestKiroCli310Footer:
 
     @patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
     def test_running_tool_after_a_finished_turn_is_processing(self, mock_tmux):
-        """The first turn's footer is still in the buffer; it must not end the second."""
+        """Pins existing behavior: Check 2 ("Kiro is working" with no idle prompt
+        after it) returns PROCESSING before the credits check runs, on the base too.
+        Kept so that the new footer, still in the buffer from the first turn,
+        never ends the second."""
         provider = KiroCliProvider("test1234", "test-session", "window-0", "developer")
         assert provider.get_status(load_fixture("kiro_cli_tui_3_12_1_tool_working_stream.txt")) == (
             TerminalStatus.PROCESSING
