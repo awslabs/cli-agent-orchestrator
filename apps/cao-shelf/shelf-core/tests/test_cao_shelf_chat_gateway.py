@@ -1,7 +1,16 @@
-"""``ChatGateway`` interface: a minimal fake drives ``Relays`` through every transition.
+"""``ChatGateway`` interface: a minimal fake drives ``Relays`` through most transitions.
 
 The fake implements the five abstract methods with in-memory dicts. No Kiro Crew
 env vars, no opener, no HTTP — proving that ``Relays`` depends only on the interface.
+
+Transitions covered: attach, end (with message, with delete, chat gone), take over,
+orphaned (session gone), chat gone (slot_rows not_found), create_slot failure rollback,
+set_mode failure rollback, post_message failure at attach rollback, conductor change
+(needs_reattach), and persistence across restart.
+
+Not reachable through the ``ChatGateway`` interface alone: ``_conductor_moved`` (the
+static row-comparison path at relays.py ~771-784, which only fires when the check
+*thread* reads the CAO session independently of the gateway calls).
 """
 
 from __future__ import annotations
@@ -213,12 +222,67 @@ def test_chat_gone_marks_relay_ended(rig: FakeGatewayRig) -> None:
     assert rec["end_reason"] == "chat_gone"
 
 
+# ------------------------------------------------------------------ conductor change (needs_reattach)
+def test_conductor_change_triggers_needs_reattach(rig: FakeGatewayRig) -> None:
+    out = rig.attach()
+    assert out["state"] == "active"
+    new_conductor = "deadbeef"
+    sess_name = f"cao-{RELAY_SESSION}"
+    when = clock_of("busy").strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+    rig.cao.sessions[sess_name]["terminals"] = [
+        {
+            "id": new_conductor,
+            "tmux_session": sess_name,
+            "tmux_window": "conductor",
+            "provider": "mock_cli",
+            "agent_profile": "supervisor",
+            "last_active": when,
+            "pending_inbox_count": 0,
+            "status": "idle",
+        },
+    ]
+    rig.cao.terminals[new_conductor] = dict(
+        rig.cao.sessions[sess_name]["terminals"][0],
+        caller_id=None,
+        name="conductor",
+        session_name=sess_name,
+    )
+    rig.cao.terminals.pop(RELAY_CONDUCTOR, None)
+    rig.cao.terminals.pop(RELAY_HELPER, None)
+    rig.warm(1)
+    rig.relays.check(force=True)
+    rec = rig.relays.list()["relays"][0]
+    assert rec["relay_id"] == out["relay_id"]
+    assert rec["state"] == "needs_reattach"
+    assert rec["end_reason"] == "conductor_changed"
+
+
+# ------------------------------------------------------------------ post_message failure at attach
+def test_post_message_failure_at_attach_rolls_back(rig: FakeGatewayRig) -> None:
+    rig.gw.fail["post_message"] = 1
+    with pytest.raises(ShelfError) as err:
+        rig.attach()
+    assert err.value.code == "gateway_refused"
+    assert rig.gw.slots == {}, "slot should be deleted on rollback"
+    records = rig.relays._records
+    assert not any(
+        r["session"] == RELAY_SESSION for r in records
+    ), "attaching record should be removed on post_message failure"
+
+
 # ------------------------------------------------------------------ create_slot failure cleanup
 def test_create_slot_failure_leaves_no_record(rig: FakeGatewayRig) -> None:
     rig.gw.fail["create_slot"] = 1
     with pytest.raises(ShelfError):
         rig.attach()
-    assert rig.gw.slots == {}
+    # The fake raises before storing, so slots is empty — but the real check is that
+    # no attaching record leaked into _records (list() hides attaching records).
+    assert not any(
+        r["state"] == "attaching" for r in rig.relays._records
+    ), "leaked attaching record after create_slot failure"
+    assert not any(
+        r["session"] == RELAY_SESSION for r in rig.relays._records
+    ), "any record for the session should be removed on create_slot failure"
     assert rig.relays.list()["relays"] == []
 
 
@@ -226,7 +290,14 @@ def test_set_mode_failure_deletes_slot_and_leaves_no_record(rig: FakeGatewayRig)
     rig.gw.fail["set_mode"] = 1
     with pytest.raises(ShelfError):
         rig.attach()
-    assert rig.gw.slots == {}
+    assert rig.gw.slots == {}, "slot should be deleted on set_mode rollback"
+    # Assert on _records: list() hides attaching records, so it cannot catch a leaked one.
+    assert not any(
+        r["state"] == "attaching" for r in rig.relays._records
+    ), "leaked attaching record after set_mode failure"
+    assert not any(
+        r["session"] == RELAY_SESSION for r in rig.relays._records
+    ), "any record for the session should be removed on set_mode failure"
     assert rig.relays.list()["relays"] == []
 
 
