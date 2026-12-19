@@ -230,6 +230,10 @@ ALLOWED: Dict[str, str] = {
     "services/vault/reader.py::_resolve_injection_policy": READS_OWN_IDENTITY,
     "utils/orchestration.py::_current_terminal_id": READS_OWN_IDENTITY,
     # -- removal of an identity from a session's inherited env --------------
+    "clients/tmux.py::_forwarded_server_env": (
+        "names the key only to keep the server's own id out of the env every new "
+        "session is given; writes no id"
+    ),
     "services/terminal_service.py::_keep_terminal_id_out_of_session": (
         "names the key only to take the first terminal's id back out of the new "
         "session's env, so a window opened later does not inherit it; writes no id"
@@ -255,6 +259,7 @@ ALLOWED_OCCURRENCES: Dict[str, int] = {
     "backends/herdr_app_backend.py::_env": 1,
     "backends/herdr_backend.py::_build_env_args": 1,
     "services/terminal_service.py::_keep_terminal_id_out_of_session": 1,
+    "clients/tmux.py::_forwarded_server_env": 1,
     "cli/commands/workflow.py::_attach_terminal_caller": 1,
     "utils/terminal.py::lineage_terminal_id_from_env": 1,
     "clients/tmux.py::create_pane": 1,

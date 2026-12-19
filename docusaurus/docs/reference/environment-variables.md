@@ -77,7 +77,7 @@ These are set by CAO on each terminal's environment and used for routing/identif
 
 | Env Var | Purpose |
 |---------|---------|
-| `CAO_TERMINAL_ID` | Unique 8-char hex ID for this terminal (set in each terminal's own window or pane environment, not in the tmux session env) |
+| `CAO_TERMINAL_ID` | Unique 8-char hex ID for this terminal (set in each terminal's own window or pane environment, not in the tmux session env; a session created by an older CAO still holds it there, so unset it in a window you open in such a session before running `cao launch`, or recreate the session) |
 | `CAO_SESSION_NAME` | Name of the parent CAO session (herdr backend only; the default tmux backend sets just `CAO_TERMINAL_ID`) |
 | `CAO_WORKFLOW_RUN_ID` | Workflow run identifier (when executing a workflow) |
 | `CAO_WORKFLOW_STEP_ID` | Current workflow step identifier |
