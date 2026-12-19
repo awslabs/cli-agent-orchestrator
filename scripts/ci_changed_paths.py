@@ -128,6 +128,35 @@ def changed_revisions(event_name: str, event: dict) -> tuple[str, str]:
     raise ValueError(f"unsupported event: {event_name}")
 
 
+def merge_base_side(base: str, head: str, event: dict) -> str:
+    """The base side of GitHub's PR merge commit, or `base` if `head` is not that commit.
+
+    `pull_request.base.sha` is the base branch as of the PR's last update. GitHub
+    builds the merge commit on the base branch as it is now, so when main has
+    moved, diffing from `base.sha` also counts everything main gained since,
+    and a docs PR that is a day behind main runs every job (#1726). The merge
+    commit's first parent is the base it was actually built on. Trust it only
+    when the second parent is the PR head, so a plain checkout of the PR head
+    never makes its own previous commit the base.
+    """
+    pr_head = event.get("pull_request", {}).get("head", {}).get("sha")
+    if not pr_head:
+        return base
+    try:
+        parents = subprocess.run(
+            ["git", "rev-list", "--parents", "-n", "1", head],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.split()
+    except (subprocess.CalledProcessError, OSError):
+        return base
+    # rev-list prints the commit, then its parents: a merge has exactly two.
+    if len(parents) == 3 and parents[2] == pr_head:
+        return parents[1]
+    return base
+
+
 def matching_filters(paths: list[str]) -> dict[str, bool]:
     # `git diff -z` ends with a NUL, so the split leaves an empty name. It must
     # not count as a changed path: no exclude pattern matches "", so it would
@@ -157,6 +186,7 @@ def main() -> None:
         base, head = changed_revisions(event_name, event)
         if not base or not head or base == "0" * 40:
             raise ValueError("no valid change range; refusing to skip jobs")
+        base = merge_base_side(base, head, event)
         changes = (
             subprocess.check_output(
                 ["git", "diff", "--name-only", "--no-renames", "-z", base, head]
