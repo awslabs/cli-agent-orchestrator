@@ -461,3 +461,8 @@ def test_unit_tests_always_run_and_drop_only_the_3_11_leg_for_non_python_changes
         "matrix.python-version == '3.12'"
     )
     assert steps["Upload coverage ratchet report"]["if"] == "matrix.python-version == '3.12'"
+
+
+def test_changed_paths_is_bounded_because_unit_tests_and_filtered_jobs_wait_on_it():
+    timeout = _ci_jobs()["changed-paths"].get("timeout-minutes")
+    assert isinstance(timeout, int) and 0 < timeout <= 10, timeout
