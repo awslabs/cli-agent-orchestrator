@@ -325,6 +325,37 @@ class TestPaths:
         assert _edge_of(child.id)["parent_source"] == "caller"
 
     @pytest.mark.asyncio
+    async def test_1_cao_launch_caller_id_is_bounded_by_the_callers_ceiling(self, replay):
+        from cli_agent_orchestrator.utils.delegation import DelegationCeilingError
+
+        narrow = (
+            await replay(
+                {
+                    "new_session": True,
+                    "spawn_primitive": "operator_launch",
+                    "allowed_tools": ["fs_read"],
+                }
+            )
+        ).id
+        with pytest.raises(DelegationCeilingError, match="execute_bash"):
+            await replay(
+                {"new_session": True, "caller_id": narrow, "allowed_tools": ["execute_bash"]}
+            )
+
+    @pytest.mark.asyncio
+    async def test_1_cao_launch_caller_id_without_a_row_is_refused(self, replay):
+        from cli_agent_orchestrator.utils.delegation import DelegationCeilingError
+
+        with pytest.raises(DelegationCeilingError, match="no registered row"):
+            await replay({"new_session": True, "caller_id": "deadbeef"})
+
+    @pytest.mark.asyncio
+    async def test_1_cao_launch_caller_id_with_caller_ceiling_is_refused(self, replay):
+        sup = await _supervisor(replay)
+        with pytest.raises(ValueError, match="caller_ceiling is only accepted"):
+            await replay({"new_session": True, "caller_id": sup, "caller_ceiling": ["fs_read"]})
+
+    @pytest.mark.asyncio
     async def test_1_cao_launch_without_caller_id_records_no_creator(self, replay, api_client):
         kwargs = _post_sessions_capture(api_client)
         assert "caller_id" not in kwargs

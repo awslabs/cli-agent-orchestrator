@@ -136,8 +136,10 @@ See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
   terminal with `replayed: true`.
 - `POST /sessions/{session}/terminals` launches it with `agent_profile`, `caller_id`, `provider`
   and optional `claim_id` query parameters. Claims are 32 lowercase hexadecimal characters.
-  `POST /sessions` has no caller or claim parameter and refuses a created, pending ephemeral
-  name with `not_owner`. Collected names get `ephemeral_expired` (409); never-created names get
+  `POST /sessions` has no claim parameter. Its optional `caller_id` (sent by `cao launch` inside
+  a terminal) lets the owner launch its own pending ephemeral name without a claim, as the
+  in-session route does without `claim_id`. Any other caller, or none, is refused with
+  `not_owner`. Collected names get `ephemeral_expired` (409); never-created names get
   `unknown_ephemeral` (404), including on `POST /sessions`.
 - `POST /terminals/run-step` accepts `claim_id` for a newly created terminal; combining it with
   `reuse_terminal_id` gives 422. Policy refusals use `{kind: "ephemeral_policy", rule, message}`.

@@ -663,8 +663,10 @@ A matching launched retry returns `terminal_id` and `replayed: true`, without re
 
 Launch through `POST /sessions/{session}/terminals`, with `agent_profile=<name>`,
 `caller_id=<creator-terminal-id>`, the returned `claim_id`, and the stored `provider`.
-The claim identifier is 32 lowercase hexadecimal characters. `POST /sessions` has no caller
-or claim parameter and refuses a created, pending ephemeral name with `not_owner`; passing an unknown
+The claim identifier is 32 lowercase hexadecimal characters. `POST /sessions` has no claim
+parameter. Its optional `caller_id` (sent by `cao launch` inside a terminal) lets the owner
+launch its own pending ephemeral name without a claim, as the in-session route does without
+`claim_id`; any other caller, or none, is refused with `not_owner`. Passing an unknown
 `claim_id` query parameter there does not authorize a launch. Run-step also accepts `claim_id`
 for a newly created terminal, but refuses it together with `reuse_terminal_id`. Collected names
 get structured `ephemeral_expired` (409); never-created names get structured `unknown_ephemeral`

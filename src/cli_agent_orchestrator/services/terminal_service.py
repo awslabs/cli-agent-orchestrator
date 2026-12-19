@@ -2476,11 +2476,11 @@ async def create_terminal(
                point the two requests are the same request by every property
                the server can observe, and reuse is the defensible answer.
                This is a REAL case rather than a hypothetical one, and
-               specifically on the fresh-session path: ``caller_id`` is a
-               caller parameter on ``POST /sessions/{name}/terminals`` ONLY --
-               ``POST /sessions`` does not expose it -- so every keyed
-               fresh-session create arrives with ``caller_id=None`` and this
-               residual is the norm there, not the exception.
+               specifically on the fresh-session path: ``POST /sessions``
+               takes an optional ``caller_id`` only from ``cao launch`` run
+               inside a CAO terminal, so every keyed operator launch arrives
+               with ``caller_id=None`` and this residual is the norm there,
+               not the exception.
             2. The DELIVERED PROMPT is not hashed, so two same-shape requests
                carrying different messages reuse one terminal. This is
                deliberate and must not be "fixed" by adding the prompt -- a
