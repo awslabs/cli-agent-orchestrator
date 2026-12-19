@@ -325,10 +325,12 @@ CAO uses APScheduler weekday numbering, where `0` is Monday. The flow therefore
 uses `0 9 * * 0` for Monday at 09:00 in the server's local timezone. The
 `cao-server` process must remain running for scheduled flows to execute.
 
-The guard derives `as_of` from the **UTC** date, not the server's local date,
-because the scoring rules compare it against GitHub's UTC timestamps. A
-local-date `as_of` would shift the 7/14/21-day threshold crossings by a day for
-runs scheduled near midnight.
+The guard checks the 14 day schedule against the server's **local** date.
+For example, Monday 09:00 at UTC+10 is still Sunday in UTC.
+
+The guard derives `as_of` from the **UTC** date to match GitHub's UTC
+timestamps. Using the local date could shift the 7/14/21 day scoring
+thresholds by a day.
 
 Manage the schedule with:
 

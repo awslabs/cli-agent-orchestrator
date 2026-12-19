@@ -1537,10 +1537,11 @@ async def run_script_workflow(
     admitted_memory = await asyncio.to_thread(frozen_run_memory.resolve_at_admission, root)
     memory_digest = frozen_run_memory.digest(admitted_memory)
     manifest_json = frozen.manifest_json
-    approval_gate.ensure_plan_approved(
+    await approval_gate.ensure_plan_approved_recorded(
         tier="script",
         manifest_json=manifest_json,
         unavailable_reason=frozen.unavailable_reason or "internal",
+        workflow_name=spec.name,
     )
     if capture_error is not None:
         raise capture_error
@@ -1821,14 +1822,20 @@ async def resume_script_run(
         #   * BEFORE ``apply_decisions`` below and BEFORE the generation bump further down. The bump
         #     fences out any still-live process for this run, so bumping and then refusing would kill
         #     a possibly-healthy run on behalf of a resume that was itself rejected — two losses from
-        #     one refusal. ``apply_decisions`` writes, and a refused resume must leave nothing behind.
+        #     one refusal. ``apply_decisions`` writes, and a refused resume must leave nothing behind
+        #     OF THE RUN: the run row and its generation stay exactly as they were.
+        #   * ONE DELIBERATE EXCEPTION (issue #1669). A refusal for a plan that has no approval is
+        #     remembered in ``workflow_plan_request`` (a row per plan, not per run) so ``GET
+        #     /needs-you`` can list the plan until someone approves it. That row is written by
+        #     ``ensure_plan_approved_recorded`` and touches neither the run row nor the generation.
         # ``plan_id`` comes from the manifest ALREADY on the row and is never recomputed: recomputing
         # would re-read the script from disk, so an edit between start and resume would refuse a run
         # whose approval is perfectly valid for what it actually froze.
-        approval_gate.ensure_plan_approved(
+        await approval_gate.ensure_plan_approved_recorded(
             tier=row.tier,
             manifest_json=row.manifest_json,
             unavailable_reason="no_recorded_identity",
+            workflow_name=row.workflow_name,
         )
 
         # --- Gate 7: the working-directory root is still the one that was approved -> 409

@@ -116,4 +116,6 @@ manually. Declining SSH cleanup leaves the registration in place.
 If the SSH config cannot be read, removal still unregisters the box and warns
 you to inspect those SSH artifacts manually. `remove` exits zero after
 unregistering, one when SSH cleanup is declined or fails (the registration
-stays), and two for an invalid or unregistered name.
+stays), and two for an invalid or unregistered name or when the registration
+file cannot be removed. That last exit two can come after the managed SSH
+entries were already removed.
