@@ -643,8 +643,9 @@ class VibeCliProvider(BaseProvider):
         :raises ValueError: The manifest's ``first_sequence`` is not a record number, or the
             named segment does not hold the records from it on without a gap; a record has no
             type or one that Vibe 3.2.0 does not write; a projection record's watermark is below
-            the snapshot's or the last applied record's, or the record has an op that
-            :func:`_apply_delta` rejects; or an assistant entry's ``outcome`` is not an object.
+            the snapshot's or the last applied record's, its delta is not a list, or it has an
+            op that :func:`_apply_delta` rejects; or an assistant entry's ``outcome`` is not an
+            object.
         """
         session_dir, manifest = self._root_session()
         projection = manifest["projection_state"]
@@ -684,6 +685,11 @@ class VibeCliProvider(BaseProvider):
                 if kind == "projection_advanced":
                     # A whole projection, which Vibe 3.2.0 still reads but no longer writes.
                     entries = list(payload["snapshot"]["history"]["entries"])
+                elif not isinstance(payload["delta"], list):
+                    # Vibe's models need a list; a null or false one would pass for an empty delta.
+                    raise ValueError(
+                        f"projection delta is not a list: {type(payload['delta']).__name__}"
+                    )
                 elif payload["delta"]:
                     for op in payload["delta"]:
                         _apply_delta(entries, op)

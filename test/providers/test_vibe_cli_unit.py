@@ -1708,6 +1708,28 @@ def test_a_record_with_an_empty_delta_keeps_the_watermark(cao_home, kind):
     assert make_provider().extract_last_message_from_script("pane text") == "hello-from-probe"
 
 
+@pytest.mark.parametrize("delta", [None, False, 0], ids=["null", "false", "zero"])
+@pytest.mark.parametrize("kind", ["projection_delta", "session_relocated"])
+def test_a_delta_that_is_not_a_list_is_an_extraction_error(cao_home, kind, delta):
+    """A ``delta`` that is not a list fails the read, also when it is falsy.
+
+    Vibe's models need a tuple of ops (``ProjectionDelta``, ``vibe/_storage.py:1804``), which
+    the journal holds as a list. Read as an empty delta, a null, false or zero one would keep
+    the answer before it. An empty list stays valid
+    (:func:`test_a_record_with_an_empty_delta_keeps_the_watermark`).
+
+    :param cao_home: Temporary CAO home.
+    :param kind: Type of the projection record.
+    :param delta: The value in place of the list.
+    """
+    record = {"type": kind, "payload": {"watermark": JOURNAL_WATERMARK + 1, "delta": delta}}
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    install_journal(cao_home, [*lines, json.dumps(record) + "\n"])
+    with pytest.raises(OutputExtractionError, match="delta is not a list") as exc_info:
+        make_provider().extract_last_message_from_script("pane text")
+    assert isinstance(exc_info.value.__cause__, ValueError)
+
+
 # -- Capabilities and lifecycle ----------------------------------------------
 
 
