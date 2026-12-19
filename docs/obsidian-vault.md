@@ -17,6 +17,10 @@ as `memory.vault.enabled` are rejected so the configuration is validated as
 one unit. After saving, run `cao memory vault status` to check the
 configuration.
 
+Replace every path and identifier in the examples below with values for
+your own environment — the paths are placeholders. Create the vault `root`
+directory and the `managed_folder` inside it before enabling the vault.
+
 The CLI argument is the inner vault object only — without the
 `{"memory": {"vault": ...}}` wrapper used in `settings.json`:
 
@@ -40,8 +44,7 @@ The stored copy replaces any previous `memory.vault` object wholesale (it is
 not merged), with schema defaults filled in and each vault `root` resolved to
 its real path.
 
-Replace every path and identifier in this example with values for your own
-environment. The paths below are placeholders.
+The same object in `settings.json`, with the full field set:
 
 ```json
 {

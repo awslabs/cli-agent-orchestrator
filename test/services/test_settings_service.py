@@ -784,6 +784,69 @@ def test_vault_malformed_json_string_reports_parse_error(settings_file):
     assert not settings_file.exists()
 
 
+def test_vault_valid_json_string_is_parsed_and_stored(settings_file, tmp_path):
+    # Leading whitespace keeps the CLI _coerce from parsing the value, so the
+    # setter receives the raw string and must parse it itself.
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+
+    result = settings_service.set_memory_setting(
+        "vault", " " + json.dumps(_valid_vault_object(vault_root))
+    )
+
+    stored = json.loads(settings_file.read_text())["memory"]["vault"]
+    assert result["vault"] == stored
+    assert stored["enabled"] is True
+    assert stored["vaults"][0]["root"] == str(vault_root)
+
+
+def _vault_object_with_project_mappings(root):
+    obj = _valid_vault_object(root)
+    obj["vaults"][0]["mappings"] += [
+        {"folder": "Projects/a", "scope": "project", "scope_id": "alias-a"},
+        {"folder": "Projects/b", "scope": "project", "scope_id": "alias-b"},
+    ]
+    return obj
+
+
+def test_vault_set_rejects_mappings_that_alias_to_one_project(settings_file, tmp_path, monkeypatch):
+    # The load path refuses mappings that canonicalize onto one
+    # (scope, scope_id); the setter must refuse them too instead of echoing
+    # success for a config no load will accept.
+    from cli_agent_orchestrator.services.vault import binding
+
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    monkeypatch.setattr(binding, "get_project_id_by_alias", lambda *_a, **_k: "same-project")
+
+    with pytest.raises(ValueError, match="same \(scope, scope_id\)"):
+        settings_service.set_memory_setting(
+            "vault", _vault_object_with_project_mappings(vault_root)
+        )
+    assert not settings_file.exists()
+
+
+def test_vault_set_proceeds_when_alias_table_unavailable(settings_file, tmp_path, monkeypatch):
+    # Fresh home, no database yet: authoring must not be blocked; the load
+    # path still fails closed if the alias table stays unavailable.
+    from cli_agent_orchestrator.clients.database import (
+        ProjectAliasLookupUnavailableError,
+    )
+    from cli_agent_orchestrator.services.vault import binding
+
+    def _unavailable(*_a, **_k):
+        raise ProjectAliasLookupUnavailableError("no database")
+
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    monkeypatch.setattr(binding, "get_project_id_by_alias", _unavailable)
+
+    result = settings_service.set_memory_setting(
+        "vault", _vault_object_with_project_mappings(vault_root)
+    )
+    assert result["vault"]["enabled"] is True
+
+
 def test_vault_set_log_redacts_object(settings_file, tmp_path, caplog):
     vault_root = tmp_path / "vault"
     (vault_root / "CAO").mkdir(parents=True)

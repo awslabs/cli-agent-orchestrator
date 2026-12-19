@@ -1698,9 +1698,26 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 raise ValueError(f"vault value is not valid JSON: {exc}") from exc
         if not isinstance(value, dict):
             raise ValueError(f"vault must be an object, got {type(value).__name__}")
+        from cli_agent_orchestrator.clients.database import (
+            ProjectAliasLookupUnavailableError,
+        )
+        from cli_agent_orchestrator.services.vault.binding import (
+            canonicalize_vault_config,
+        )
         from cli_agent_orchestrator.services.vault.config import VaultConfig
 
-        coerced = VaultConfig.model_validate(value).model_dump(mode="json")
+        config = VaultConfig.model_validate(value)
+        # The load path also canonicalizes project mapping ids through the
+        # alias table and refuses mappings that collapse onto one identity;
+        # run that check here too so the setter never echoes success for a
+        # config every load would refuse. Best-effort only: with no database
+        # yet (fresh home) the alias lookup is unavailable and the load path
+        # still fails closed later, so do not block authoring on it.
+        try:
+            canonicalize_vault_config(config)
+        except ProjectAliasLookupUnavailableError:
+            pass
+        coerced = config.model_dump(mode="json")
     elif key.startswith("vault."):
         raise ValueError(
             "memory.vault subkeys cannot be set individually. Set the whole object with "
