@@ -465,18 +465,18 @@ def require_vibe(require_cao_server: CaoServer):
     The files of ``_VIBE_HOME_FILES`` are linked, never copied, from the developer's Vibe
     home (``VIBE_HOME``, else ``~/.vibe``) into the server's ``HOME/.vibe``. No credential
     bytes land in the test home, and the developer's ``hooks.toml`` and ``AGENTS.md`` stay
-    out, so none of their hooks runs in an e2e turn. An exported ``VIBE_HOME`` reaches the
-    server too, and Vibe then uses that home as it is, hooks included. The assign example
-    profiles are copied into the server's agent store.
+    out, so none of their hooks runs in an e2e turn. CAO forwards ``HOME`` to the panes it
+    creates but neither ``VIBE_HOME`` nor ``MISTRAL_API_KEY``
+    (``TmuxClient._forwarded_server_env``), so the setup check looks only for a login file
+    (``.env`` or ``auth_mechanism.json``) that the links make visible in ``HOME/.vibe``.
+    The assign example profiles are copied into the server's agent store.
     """
     if not _cli_available("vibe"):
         pytest.skip("Mistral Vibe not installed; see docs/vibe-cli.md for installation")
 
     configured = os.environ.get("VIBE_HOME", "").strip()
     source_home = Path(configured).expanduser() if configured else Path.home() / ".vibe"
-    if not os.environ.get("MISTRAL_API_KEY") and not any(
-        (source_home / name).is_file() for name in (".env", "auth_mechanism.json")
-    ):
+    if not any((source_home / name).is_file() for name in (".env", "auth_mechanism.json")):
         pytest.skip("Mistral Vibe is installed but not set up; run `vibe --setup`")
 
     isolated_home = require_cao_server.home_dir / ".vibe"

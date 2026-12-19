@@ -115,7 +115,10 @@ Vibe loads a server, it normalizes the name: it changes each character other
 than `A-Z`, `a-z`, `0-9`, `_` and `-` to `_`, and it removes `_` and `-` at
 the start and end. For example, `db.prod` becomes `db_prod`. Give the
 profile's servers names that your own configuration does not use, also after
-this normalization.
+this normalization. A profile server whose normalized name is empty or the same
+as another profile server's stops the launch with a `ProviderError`, while an
+agent-plugin server whose normalized name is empty or already taken is left out
+with a warning.
 
 MCP servers of installed [agent plugins](agent-plugins.md) are added at launch
 time, like the profile's own, even when the profile's `allowedTools` does not

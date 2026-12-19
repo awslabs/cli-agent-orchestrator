@@ -14,7 +14,9 @@ and the `vibe` entries, which were checked against commit
 session-store retention facts, which were checked against commits
 `b43039570884627cfa0aedae5a2eb2480cbfda14` (the retention sweep) and
 `5ef8121a8cf0640c7e8969c29945c21326fda41a` (a store with an unreadable
-subdirectory is kept).
+subdirectory is kept), and the swallowed-submit and `mode=last` failure facts,
+which were checked against commits `370181e5a886fa379fa128f08f6fb8c33de98a4a`
+(the status) and `cbb22f4853acd07abd99d0f7af72e03ee73d3fd1` (the answer).
 
 ## What exists
 
@@ -256,13 +258,21 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   the pane shows "Requested turn revision" (also in
   `logs/terminal/<terminal-id>.log`) and the status stays `processing` until Vibe
   reports `done` for the revised answer.
+- **A message that starts no Vibe turn reads `error` after 15 seconds.** When CAO
+  sends a message while no turn runs and Vibe reports no `working`, `blocked` or
+  `error` within 15 seconds (a swallowed Enter), `VibeCliProvider.get_status`
+  returns `error` until Vibe reports a turn or CAO sends another message, so the
+  previous turn's answer is never read as this message's. A message sent during a
+  running turn keeps that turn's status ([vibe-cli.md](../vibe-cli.md#status)).
 - **`mode=last` reads the Vibe session journal, not the pane.** `mode=full` has
   only Vibe's visible rows. The journal is under `logs/vibe/<terminal-id>/sessions/` in the
   CAO home. It stays when the terminal is deleted; `cleanup_old_data()` at `cao-server`
   start deletes `logs/vibe/<terminal-id>/` once the terminal record is gone and nothing
   in the directory changed for 14 days (`RETENTION_DAYS`, `services/cleanup_service.py`).
   After a hook retry, `mode=last` can hold two answers with an empty line between them
-  (`VibeCliProvider.extract_last_message_from_script`).
+  (`VibeCliProvider.extract_last_message_from_script`). When the journal has no answer
+  or cannot be read, `mode=last` fails with HTTP 500; it never falls back to the pane
+  rows (`VibeCliProvider.allow_raw_transcript_fallback`).
 - **A synchronous `handoff` from a Vibe supervisor cannot outlast 60 seconds.**
   Vibe 3.2 runs MCP tool calls inside `run_typescript`, whose budget is fixed at
   60 seconds (`max_elapsed_ms=60_000`). A longer `handoff`, worker start included,

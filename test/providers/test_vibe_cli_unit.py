@@ -16,6 +16,7 @@ import threading
 import tomllib
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1171,6 +1172,33 @@ def test_mode_last_fails_instead_of_returning_pane_rows(cao_home, monkeypatch):
     with pytest.raises(OutputExtractionError, match="could not extract a publishable response"):
         terminal_service.get_output("term-1", terminal_service.OutputMode.LAST)
     assert provider.allow_raw_transcript_fallback is False
+
+
+def test_e2e_vibe_fixture_needs_a_login_file_that_the_pane_finds(tmp_path, monkeypatch):
+    """The e2e ``require_vibe`` fixture skips unless the Vibe home holds a login file.
+
+    CAO forwards ``HOME`` to the panes it creates but not ``MISTRAL_API_KEY``
+    (``TmuxClient._forwarded_server_env``), so an exported key alone does not log the e2e
+    Vibe in. The fixture body is called directly, as in ``test_ephemeral_e2e_environment.py``.
+
+    :param tmp_path: Temporary directory.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    from test.e2e import conftest as e2e
+
+    source_home = tmp_path / "vibe-home"
+    source_home.mkdir()
+    server = SimpleNamespace(home_dir=tmp_path / "server-home")
+    server.home_dir.mkdir()
+    monkeypatch.setattr(e2e, "_cli_available", lambda command: True)
+    monkeypatch.setenv("MISTRAL_API_KEY", "placeholder")
+    monkeypatch.setenv("VIBE_HOME", str(source_home))
+    with pytest.raises(pytest.skip.Exception, match="not set up"):
+        e2e.require_vibe.__wrapped__(server)
+
+    (source_home / ".env").touch()
+    e2e.require_vibe.__wrapped__(server)
+    assert (server.home_dir / ".vibe" / ".env").readlink() == source_home / ".env"
 
 
 def test_cleanup_keeps_the_session_and_removes_the_rest(cao_home):
