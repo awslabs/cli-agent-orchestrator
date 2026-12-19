@@ -1,4 +1,4 @@
-"""``ChatGateway`` interface: a minimal fake drives ``Relays`` through every transition.
+"""``ChatGateway`` interface: a minimal fake drives ``Relays`` through the transitions below.
 
 The fake implements the five abstract methods with in-memory dicts. No Kiro Crew
 env vars, no opener, no HTTP — proving that ``Relays`` depends only on the interface.
@@ -379,4 +379,4 @@ def test_app_posted_turn_is_never_counted(rig: FakeGatewayRig) -> None:
     setup_rows = [r for r in rows if r.get("meta", {}).get("turnActor") == "app"]
     assert len(setup_rows) >= 1, "post_message should store turnActor=app"
     seen = analyse_rows(rows)
-    assert seen.not_relayed == 1, "only the non-app owner turn without an ops call counts"
+    assert seen.not_relayed == 1, "r2 counts; r3 is not settled; the app setup turn never counts"
