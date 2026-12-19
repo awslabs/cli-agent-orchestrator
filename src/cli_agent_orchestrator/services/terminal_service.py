@@ -2204,6 +2204,20 @@ def _keep_kiro_home_out_of_session(session_name: str, kiro_launch: Optional[Kiro
         )
 
 
+def _keep_terminal_id_out_of_session(session_name: str, terminal_id: str) -> None:
+    """Keep the first terminal's ``CAO_TERMINAL_ID`` out of the session it creates.
+
+    tmux's ``new-session -e`` makes the first window's env the session's own, so
+    every window a person later opens in the session would start with the first
+    terminal's id. Every CLI that reads ``CAO_TERMINAL_ID`` would then act as
+    that terminal there: ``cao launch`` would record it as the creator of what
+    it launches and bound the launch by its ceiling. CAO's own windows set their
+    id explicitly, so none relies on the inherited value. Called inside the
+    create's rollback guard, like ``_keep_kiro_home_out_of_session``.
+    """
+    get_backend().restore_session_env(session_name, "CAO_TERMINAL_ID", terminal_id)
+
+
 def _role_labels(agent_profile: str, caller_id: Optional[str]) -> dict[str, str]:
     """Labels written with a terminal: its profile and, for a worker, its caller.
 
@@ -2476,11 +2490,11 @@ async def create_terminal(
                point the two requests are the same request by every property
                the server can observe, and reuse is the defensible answer.
                This is a REAL case rather than a hypothetical one, and
-               specifically on the fresh-session path: ``caller_id`` is a
-               caller parameter on ``POST /sessions/{name}/terminals`` ONLY --
-               ``POST /sessions`` does not expose it -- so every keyed
-               fresh-session create arrives with ``caller_id=None`` and this
-               residual is the norm there, not the exception.
+               specifically on the fresh-session path: ``POST /sessions``
+               takes an optional ``caller_id`` only from ``cao launch`` run
+               inside a CAO terminal, so every keyed operator launch arrives
+               with ``caller_id=None`` and this residual is the norm there,
+               not the exception.
             2. The DELIVERED PROMPT is not hashed, so two same-shape requests
                carrying different messages reuse one terminal. This is
                deliberate and must not be "fixed" by adding the prompt -- a
@@ -3637,6 +3651,7 @@ async def _create_terminal_unguarded(
                 try:
                     if created_session:
                         _keep_kiro_home_out_of_session(session_name, kiro_launch)
+                        _keep_terminal_id_out_of_session(session_name, terminal_id)
                         # Drop rows a previous incarnation of this session name
                         # left behind. Inside the lock, so it can never race the
                         # row write of a concurrent create for the same name.
