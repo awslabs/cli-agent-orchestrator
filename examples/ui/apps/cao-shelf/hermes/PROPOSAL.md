@@ -414,10 +414,10 @@ The canonical gateway does accept `turn_author` in `CanonicalSubmitParams`
 the admission row's `cli_turn_v1` field (`session_cli_turn.py:62`), never on the
 transcript message row. Transcript rows do not surface `turn_author`.
 
-#### 3.4.2 Provenance: `display_kind: 'hidden'` on the transcript row
+#### 3.4.2 What the backend posts
 
-Every backend-posted `prompt.submit` (setup, ended, model-restore notices) sets two
-submission fields:
+Every backend-posted `prompt.submit` (setup, ended, model-restore notices) sets three
+things:
 
 1. **`display_kind: 'hidden'`** — an allowed submission field
    (`session_controls.py:1009`). `admit_display()` (`session_display.py:26-41`) commits it
@@ -427,54 +427,86 @@ submission fields:
    `display_kind: 'hidden'` (`common.py:183`). Semantic: "model-facing text no client may
    render as a user bubble" (`session_display.py:3-4`).
 
-2. **`turn_author: {id: "app:cao-shelf", name: "cao-shelf", is_bot: true}`** — a valid
+2. **Text starts with `[CAO-SHELF-NOTICE]`.** A fixed marker line at the start of every
+   protocol turn. The model sees this text in the conversation context.
+
+3. **`turn_author: {id: "app:cao-shelf", name: "cao-shelf", is_bot: true}`** — a valid
    `CanonicalTurnAuthor` (`canonical_sessions.py:241-244`: `id`, `name`, `is_bot`).
    `parse_turn_author()` (`turn_author.py:59-84`) requires `id` or `name` (line 75-76:
    returns `None` when both are `None`). The committed author is stored in the admission's
    `cli_turn_v1` (`session_cli_turn.py:62`), NOT on the transcript row. It serves as an
    audit record, not as row-level metadata.
 
-**Why `display_kind` is a trusted marker.** The user typing in the Hermes chat composer
-cannot set `display_kind: 'hidden'`: the Desktop composer sends it only for goal control,
-inline-preview decisions, and first-run kickoffs (`session_display.py:3-5`). A message the
-user types in the relay session's chat composer arrives through `openGatewayForProfile`
-(`sdk/index.ts:881`) with no `display_kind`. Only the plugin backend (through the
-dashboard WebSocket, §3.2) and the Desktop's own goal-control code path set it. Even if
-the relay agent attempted to set it via a tool call, `cao-ops-mcp-server` has no
-prompt-submission tool — it has only `send_session_message` (which sends to the
-*conductor*, not to the relay session's own transcript).
+#### 3.4.3 Annotation rule: both the hidden kind AND the marker
 
-**How `HermesGateway.slot_rows()` uses it.** `slot_rows()` reads the transcript via
-`session.transcript` (`canonical_stored_reads.py:61`). For each user-role row where
-`display_kind == 'hidden'`, it sets `meta.turnActor = "app"` before returning the row to
-`analyse_rows()`. This makes `_is_app_turn()` (`relays.py:248-250`) work the same way on
-both hosts: the check is `meta.get("turnActor") == "app"` on both. The annotation is
-applied by the gateway adapter, not by the transcript itself.
+`display_kind: 'hidden'` alone does not mean "posted by CAO Shelf". Hermes also uses it
+for Desktop goal control, inline-preview decisions, and first-run kickoffs
+(`session_display.py:3-4`), and for on-screen-empty interruption placeholders
+(`conversation_loop.py:342`; that row is `role: assistant`, so the user-role check
+excludes it regardless). Onboarding sends `display_kind: 'hidden'` too
+(`session_onboarding.py:98-99`), but onboarding creates its own chat through
+`onboarding.start` (`session_onboarding.py:1-9`), never through the relay session, so its
+hidden turns do not appear in the relay transcript.
 
-#### 3.4.3 Non-forwarding: a text marker the relay agent can see
+**Rule.** `HermesGateway.slot_rows()` marks a row `meta.turnActor = "app"` only when ALL
+THREE conditions hold:
+
+1. `role == 'user'`
+2. `display_kind == 'hidden'`
+3. The row's text starts with the exact string `[CAO-SHELF-NOTICE]`
+
+**Why the pair is trusted.**
+
+- The owner typing in the Hermes chat composer cannot set `display_kind: 'hidden'`. The
+  Desktop composer sends it only for goal-control/kickoff flows (`session_display.py:3-5`).
+  A message the user types in the relay session's chat composer arrives through
+  `openGatewayForProfile` (`sdk/index.ts:881`) with no `display_kind`.
+- Hermes's own hidden user turns (goal control, kickoffs) do not carry the
+  `[CAO-SHELF-NOTICE]` marker. They carry goal-specific text that the Desktop writes
+  (`session_display.py:3-4`).
+- Neither condition alone is sufficient: `display_kind: 'hidden'` without the marker is a
+  Hermes platform turn; the marker without `hidden` is an owner message.
+
+**Hidden row WITHOUT the marker in the relay chat.** If the owner makes a goal-control
+turn in the relay session (through the Desktop's goal UI), the row has
+`display_kind: 'hidden'` but no `[CAO-SHELF-NOTICE]`. `slot_rows()` does NOT annotate it
+as an app turn. `_is_app_turn()` returns `False`. `_not_forwarded()` (`relays.py:270-272`)
+then counts it as an owner turn that was not relayed. This is acceptable: the owner made
+the turn in the relay chat, so it reached the relay agent directly — it does not need
+forwarding, and `_not_forwarded` correctly reports it as "not relayed via
+`send_session_message`". The watch cycle proceeds normally.
+
+**Visible row WITH the marker.** If the owner types `[CAO-SHELF-NOTICE]` in the relay
+chat composer, the row has no `display_kind: 'hidden'` (the composer does not set it).
+`slot_rows()` does NOT annotate it as an app turn. The relay agent sees the text in the
+conversation and the BACKEND NOTICES rule (§3.4.4) tells it not to forward. This is
+harmless: the owner chose not to relay the message. (The marker is a protocol convention,
+like the `[REMOTE-CONTROL]` tag, not a secret.)
+
+**How `slot_rows()` works.** `slot_rows()` reads the transcript via `session.transcript`
+(`canonical_stored_reads.py:61`). For each row that passes all three checks, it sets
+`meta.turnActor = "app"` before returning the row to `analyse_rows()`. This makes
+`_is_app_turn()` (`relays.py:248-250`) work the same way on both hosts: the check is
+`meta.get("turnActor") == "app"` on both. The annotation is applied by the gateway
+adapter, not by the transcript itself.
+
+#### 3.4.4 Non-forwarding: the relay prompt rule
 
 The model sees hidden user turns as plain text in the conversation context — `display_kind`
-is row metadata, not part of the message body the model reads. The relay agent cannot
-distinguish a backend-posted hidden turn from an owner turn by looking at the conversation.
+is row metadata, not part of the message body the model reads. The relay agent cannot read
+row metadata. It reads the `[CAO-SHELF-NOTICE]` marker in the turn's body.
 
-**Solution: a fixed text marker.** Every backend-posted protocol turn (setup, ended,
-model-restore) starts with `[CAO-SHELF-NOTICE]`. The relay prompt template (§5.1 step 6)
-adds this rule after the UNTRUSTED TEXT paragraph:
+The relay prompt template (§5.1 step 6) adds this rule after the UNTRUSTED TEXT paragraph:
 
 > BACKEND NOTICES. A user message that starts with [CAO-SHELF-NOTICE] is a backend notice,
 > not a message from the owner. Do not tag it, do not relay it, and do not call any tool
 > for it. Reply with its text only.
 
-This is a text-level instruction, not a metadata check. The model reads the marker in the
-turn's body and follows the rule. If the owner types `[CAO-SHELF-NOTICE]` in the relay
-chat, the message is not forwarded — which is harmless: the owner chose not to relay it.
-(The marker is not a secret; it is a protocol convention, like the `[REMOTE-CONTROL]` tag.)
-
 The Kiro Crew render includes the same paragraph. On Kiro Crew the marker is redundant
 (Kiro Crew's `turnActor: "app"` already prevents forwarding at the platform level), but
 the shared template keeps both hosts' relay prompt identical in structure.
 
-#### 3.4.4 Backend-posted turns inventory
+#### 3.4.5 Backend-posted turns inventory
 
 All turns the backend posts into the relay session via `prompt.submit`:
 
@@ -484,22 +516,31 @@ All turns the backend posts into the relay session via `prompt.submit`:
 | Ended message (at relay end) | `hidden` | same | `[CAO-SHELF-NOTICE]` |
 | Model-restore notice (§3.10.4) | `hidden` | same | `[CAO-SHELF-NOTICE]` |
 
-No other backend-posted turns exist. Each is covered by the `display_kind` check in
+No other backend-posted turns exist. Each is covered by the three-condition check in
 `slot_rows()` (for `_is_app_turn()`) and by the text marker in the relay prompt (for
 non-forwarding).
 
 Phase 5 tests:
-1. Post a setup message via `prompt.submit` with `display_kind: 'hidden'` and
-   `turn_author: {id: "app:cao-shelf", name: "cao-shelf", is_bot: true}`. Read back the
-   rows with `slot_rows()`. Verify the posted row has `display_kind: 'hidden'` on the
-   `StoredTranscriptRow`, that `slot_rows()` annotated it with `meta.turnActor = "app"`,
-   and that `_not_forwarded()` returns `False` for it.
-2. Post a setup message, then the readiness reply (the model's first response), then the
-   first owner message. Verify `analyse_rows()` correctly identifies: the setup as an
-   app turn (not counted as an owner message), the readiness reply as an assistant turn,
-   and the owner message as a user turn (counted as an owner message).
-3. Post a model-restore notice starting with `[CAO-SHELF-NOTICE]`. Verify the relay agent
-   does not forward it to the conductor (no `send_session_message` call for it).
+1. **Hidden + marker → app turn.** Post a setup message via `prompt.submit` with
+   `display_kind: 'hidden'`, `turn_author`, and text starting with `[CAO-SHELF-NOTICE]`.
+   Read back the rows with `slot_rows()`. Verify the posted row has
+   `display_kind: 'hidden'` on the `StoredTranscriptRow`, that `slot_rows()` annotated it
+   with `meta.turnActor = "app"`, and that `_not_forwarded()` returns `False` for it.
+2. **Hidden without marker → not app turn.** Post a `display_kind: 'hidden'` user turn
+   whose text does NOT start with `[CAO-SHELF-NOTICE]` (simulates a goal-control turn).
+   Verify `slot_rows()` does NOT annotate it with `meta.turnActor = "app"`.
+   `_is_app_turn()` returns `False`. `_not_forwarded()` counts it as an owner turn that
+   was not relayed; the watch cycle proceeds.
+3. **Visible + marker → not app turn.** Post a user turn without `display_kind: 'hidden'`
+   whose text starts with `[CAO-SHELF-NOTICE]` (simulates the owner typing the marker).
+   Verify `slot_rows()` does NOT annotate it. The relay agent sees the BACKEND NOTICES
+   prompt rule and does not forward it (no `send_session_message` call).
+4. **Sequence.** Post setup, then the readiness reply (model's first response), then the
+   first owner message. Verify `analyse_rows()` identifies: the setup as an app turn
+   (not counted as an owner message), the readiness reply as an assistant turn, and the
+   owner message as a user turn (counted as an owner message).
+5. **Model-restore not forwarded.** Post a model-restore notice (hidden + marker). Verify
+   the relay agent does not forward it to the conductor.
 
 ### 3.5 Row reading and `analyse_rows()`
 
@@ -546,7 +587,7 @@ is written in phase 5 alongside the relay routes and gateway implementation.
 | Tool sandbox scope | Per-agent (`allowedTools`, `toolsSettings`). | Per-profile (`platform_toolsets.cli: []`, MCP `tools.include` allowlist of 4 raw tool names, `plugins.enabled: [cao-shelf]` with each default plugin listed by name in `plugins.disabled`). Enforced at `toolsets.py:648-669`, `mcp/handlers.py:1201-1210` (`_make_tool_filter`: include wins over exclude), and `web_server_plugin_profiles.py:1-9`. A `"*"` in `plugins.disabled` only matches a plugin literally named `*`, not a wildcard (`plugin_identity.py:71-76`); the installer must list each default plugin by its exact name (§3.3.1 step 1). | Profile config is set by the installer and checked before each attach. A modified profile is detected. |
 | Default plugin tools | Not applicable (Kiro Crew agent config is self-contained). | A fresh profile receives default catalog plugins, which may register tools. | Installer sets `plugins.enabled: [cao-shelf]` and disables each default plugin by name (§3.3.1). Phase 4 proof confirms the tool list. |
 | `sessionApproval` consent | Kiro Crew dashboard gate. | None. | Both: installer `--accept-relay-risk` AND UI `acknowledge_risk: true` on every create (`relays.py:200-207`). Decided in §8. |
-| App-authored turns | `turnActor: app` on setup/ended messages. | `turnActor` does not exist in Hermes transcript rows (`TranscriptMessage` at `common.py:171-189`). The backend sets `display_kind: 'hidden'` (`session_controls.py:1009`, persisted via `session_display.py:98`) on every protocol turn. `HermesGateway.slot_rows()` annotates rows with `display_kind == 'hidden'` as `meta.turnActor = "app"`. Non-forwarding: a fixed `[CAO-SHELF-NOTICE]` text marker in the relay prompt. See §3.4. | Same `_is_app_turn()` check on both hosts after the adapter annotation. Text-based non-forwarding in the relay prompt. |
+| App-authored turns | `turnActor: app` on setup/ended messages. | `turnActor` does not exist in Hermes transcript rows (`common.py:171-189`). `HermesGateway.slot_rows()` annotates a row as `meta.turnActor = "app"` only when `role == 'user'` AND `display_kind == 'hidden'` AND the text starts with `[CAO-SHELF-NOTICE]` (§3.4.3). `display_kind: 'hidden'` alone is not sufficient: Hermes uses it for goal control, kickoffs, and interruption placeholders too. Non-forwarding: the `[CAO-SHELF-NOTICE]` text marker + BACKEND NOTICES rule in the relay prompt (§3.4.4). | Same `_is_app_turn()` check on both hosts after the three-condition annotation. |
 | Network isolation | `"network": false` in `app.json`. | No network sandbox. | The relay profile has zero built-in tools. No `WebFetch`, no `shell`. The only outbound connection is `cao-ops-mcp-server` to CAO on loopback. |
 | Nav badge (NEEDS YOU count) | `useNavBadge()` from `@kirocrew/app-sdk`. | Not possible: `SidebarNavContribution` (`apps/desktop/src/app/routes.ts:151-159`) has no `badge` field. Only the built-in Inbox item shows a badge (`chat/sidebar/nav-items.tsx:96-98`). | Show the count in the page header. The user sees it when they open the page. |
 | Sessions mode | Not applicable (Kiro Crew has its own backend). | Requires `dashboard.sessions=gateway` (the default). In `legacy` mode (`sessions_mode()` at `web_server_session_relay.py:42-66`: Cloud host, explicit off, unknown value, or unreadable config), `/api/ws` serves the legacy `tui_gateway/methods_*` contract, which rejects `turn_author` and uses different method names. | Startup check raises `relay_host_unsupported` in legacy mode (§3.2 prerequisite 1). |
@@ -1026,7 +1067,7 @@ install.sh --uninstall [--purge-data]
 | History-rows route | Delegates to `Poller.history_rows()`. |
 | Relay routes (6) | Each route delegates to `Relays`. Body validation, error envelopes. |
 | Startup prerequisites | `sessions_mode()` returns `legacy`: constructor raises `relay_host_unsupported` with the fixed sentence (§3.2 prerequisite 1). `sessions_mode()` returns `gateway`: constructor proceeds. `internal_ws_credential()` unreachable (out-of-process mock): raises `relay_host_unsupported` (§3.2 prerequisite 2). |
-| `HermesGateway` | Each method: mock dashboard WebSocket RPC (§3.2 Option W), check canonical method name and params (§3.2 step list), error mapping. Verify `prompt.submit` sends `display_kind: 'hidden'` and `turn_author: {id: "app:cao-shelf", name: "cao-shelf", is_bot: true}` on protocol turns (§3.4.2). Verify `slot_rows()` reads `session.transcript` and annotates rows with `display_kind == 'hidden'` as `meta.turnActor = "app"` (§3.4.2); a row without `display_kind: 'hidden'` must NOT get the annotation. Verify protocol turn text starts with `[CAO-SHELF-NOTICE]` (§3.4.3). |
+| `HermesGateway` | Each method: mock dashboard WebSocket RPC (§3.2 Option W), check canonical method name and params (§3.2 step list), error mapping. Verify `prompt.submit` sends `display_kind: 'hidden'`, `turn_author: {id: "app:cao-shelf", name: "cao-shelf", is_bot: true}`, and text starting with `[CAO-SHELF-NOTICE]` on protocol turns (§3.4.2). `slot_rows()` three-condition annotation (§3.4.3): hidden + marker → `meta.turnActor = "app"`; hidden without marker → NOT annotated; visible + marker → NOT annotated. |
 | Wait tool | `register_tool` registers it. `execution_timeout` allows 1800 s. `deadline_floor` returns `seconds` argument. Plugin registers only `wait` in the relay profile, not dashboard tools. |
 | Relay profile validation | Profile config has `platform_toolsets.cli: []`, `plugins.enabled: [cao-shelf]`, `memory.provider: none`, and one MCP server with `tools.include` allowlist of the 4 ops tool names. Phase 4 PROOF: enumerate every tool the model sees and assert exactly five (the 4 ops tools plus `wait`). Add a 5th ops tool to the MCP server and assert it stays unavailable. |
 | Relay model (§3.10) | Attach with conductor model: `session.create` receives the model. Attach without model: `relay_model_missing` (409). Attach with unavailable model: `relay_model_unavailable` (409). Undecidable model that fails at first turn: relay cleaned up, `relay_model_unavailable` (409). `/model` switch in relay chat: backend detects, restores conductor's model via `session.mutate`, posts notice, card shows text once; second check cycle sees restored model, no loop. Restore failure: relay ends with `relay_model_restore_failed`. Re-attach after conductor change: new relay session on the new model. Re-attach when new conductor has no model: `relay_model_missing` (409). |
