@@ -32,7 +32,10 @@ from cli_agent_orchestrator.providers.vibe_cli import (
     ProviderError,
     VibeCliProvider,
 )
-from cli_agent_orchestrator.services import terminal_service
+from cli_agent_orchestrator.services import agent_step, inbox_service, terminal_service
+from cli_agent_orchestrator.services.agent_step import StepExecutionError
+from cli_agent_orchestrator.services.inbox_service import InboxService
+from cli_agent_orchestrator.services.status_monitor import StatusMonitor
 
 MODULE = "cli_agent_orchestrator.providers.vibe_cli"
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -44,6 +47,7 @@ SIZES = [37, 333, 4096]
 
 PROCESSING = TerminalStatus.PROCESSING
 COMPLETED = TerminalStatus.COMPLETED
+UNKNOWN = TerminalStatus.UNKNOWN
 
 
 def load_fixture(name: str) -> str:
@@ -194,15 +198,17 @@ def test_hook_retry_turn_completes_only_at_done(size):
     provider = make_provider()
     provider.record_status_chunk(stream[:idle], epoch=0)
     provider.mark_input_received()
-    assert replay(provider, stream[idle:first_done], size) == [PROCESSING, COMPLETED]
+    assert replay(provider, stream[idle:first_done], size) == [UNKNOWN, PROCESSING, COMPLETED]
 
     provider.mark_input_received()
     # The first turn's ``done`` is still the last report: no verdict on the new message.
-    assert provider.get_status("") == PROCESSING
+    assert provider.get_status("") == UNKNOWN
     second = stream[first_done:]
     done_start = second.index("\x1b]7501;state=done")
     assert "Requested turn revision" in second[:done_start]
-    assert replay(provider, second[:done_start], size) == [PROCESSING]
+    # A chunk that ends before the turn's ``working`` report gives no verdict.
+    before = [UNKNOWN] if size < report_end(second, "working") else []
+    assert replay(provider, second[:done_start], size) == [*before, PROCESSING]
     assert replay(provider, second[done_start:], size)[-1] == COMPLETED
 
 
@@ -214,6 +220,7 @@ def test_permission_dialog_reads_waiting_user_answer(size):
     provider.record_status_chunk(startup[: report_end(startup, "idle")], epoch=0)
     provider.mark_input_received()
     assert replay(provider, load_fixture("vibe_approval_turn.raw.txt"), size) == [
+        UNKNOWN,
         PROCESSING,
         TerminalStatus.WAITING_USER_ANSWER,
         PROCESSING,
@@ -229,7 +236,9 @@ def test_failed_turn_reads_error(size):
     provider = make_provider()
     provider.record_status_chunk(stream[:idle], epoch=0)
     provider.mark_input_received()
-    assert replay(provider, stream[idle:], size) == [PROCESSING, TerminalStatus.ERROR]
+    # A chunk that ends before the turn's ``working`` report gives no verdict.
+    before = [UNKNOWN] if size < report_end(stream, "working") - idle else []
+    assert replay(provider, stream[idle:], size) == [*before, PROCESSING, TerminalStatus.ERROR]
 
 
 def test_report_split_at_any_character_is_read():
@@ -289,12 +298,14 @@ def test_restored_provider_seeds_state_from_terminal_log(cao_home):
 
 @pytest.mark.parametrize("last_report", ["idle", "done"])
 def test_swallowed_submit_reads_error_until_a_new_message_or_a_late_turn(monkeypatch, last_report):
-    """A message sent with no turn running reads ERROR once 15 s pass without a turn report.
+    """A message sent with no turn running has no verdict, then ERROR after 15 s with no report.
 
-    The last report is Vibe's startup ``idle`` or the earlier turn's ``done``. Read as
-    COMPLETED, it would make the caller take that turn's answer as the answer to this message,
-    and an IDLE after PROCESSING settles the caller the same way. A new message, or a turn that
-    starts late, ends the ERROR.
+    Until Vibe reports the new turn, the last report is its startup ``idle`` or the earlier
+    turn's ``done``. Read as COMPLETED, it would make the caller take that turn's answer as the
+    answer to this message, and an IDLE after PROCESSING settles the caller the same way;
+    StatusMonitor keeps its dispatch PROCESSING meanwhile. A turn that starts late ends the
+    ERROR, and so does a new message, although ``dispatch_input`` sends none to a terminal in
+    ERROR.
 
     :param monkeypatch: Pytest monkeypatch fixture.
     :param last_report: Vibe's last report before the message.
@@ -304,12 +315,12 @@ def test_swallowed_submit_reads_error_until_a_new_message_or_a_late_turn(monkeyp
     provider = make_provider()
     provider.record_status_chunk(f"\x1b]7501;state={last_report}:app=vibe\x1b\\", epoch=0)
     provider.mark_input_received()
-    assert provider.get_status("") == PROCESSING
+    assert provider.get_status("") == UNKNOWN
     clock[0] += 20.0
     assert provider.get_status("") == TerminalStatus.ERROR
 
     provider.mark_input_received()
-    assert provider.get_status("") == PROCESSING
+    assert provider.get_status("") == UNKNOWN
     clock[0] += 20.0
     assert provider.get_status("") == TerminalStatus.ERROR
     provider.record_status_chunk("\x1b]7501;state=working:app=vibe\x1b\\", epoch=1)
@@ -437,6 +448,101 @@ def test_provider_rebuilt_inside_a_long_turn_completes_at_the_live_done(cao_home
     provider = make_provider()
     assert provider.get_status("") == TerminalStatus.UNKNOWN
     assert replay(provider, stream[done_start:], size)[-1] == COMPLETED
+
+
+@pytest.fixture
+def dispatch_world(cao_home, monkeypatch):
+    """Wire terminal ``term-1`` into a real StatusMonitor and ``terminal_service.dispatch_input``.
+
+    The pane is a mock. Output reaches the monitor through ``_process_chunk``, as the pipe-pane
+    reader feeds it, and ``agent_step`` and ``inbox_service`` read the same monitor. Vibe
+    starts, gets a first message and finishes its turn.
+
+    :param cao_home: Temporary CAO home, so that the provider reads no real terminal log.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    :returns: The monitor, and the clock as a one-item list that a test can advance.
+    """
+    clock = [100.0]
+    monkeypatch.setattr(f"{MODULE}.time.monotonic", lambda: clock[0])
+    monitor = StatusMonitor()
+    provider = make_provider()
+    backend = MagicMock()
+    backend.supports_event_inbox.return_value = False
+    monkeypatch.setattr("cli_agent_orchestrator.backends.registry._backend", backend)
+    monkeypatch.setattr(terminal_service.provider_manager, "get_provider", lambda _id: provider)
+    for module in (terminal_service, agent_step, inbox_service):
+        monkeypatch.setattr(module, "status_monitor", monitor)
+    monkeypatch.setattr(
+        terminal_service,
+        "get_terminal_metadata",
+        lambda _id: {"tmux_session": "cao-session", "tmux_window": "window-0"},
+    )
+    monkeypatch.setattr(terminal_service, "inject_memory_context", lambda message, *_: message)
+    monkeypatch.setattr(terminal_service, "update_last_active", lambda _id: None)
+    monitor._process_chunk("term-1", "\x1b]7501;state=idle:app=vibe\x1b\\")
+    terminal_service.dispatch_input("term-1", "first task")
+    monitor._process_chunk("term-1", "\x1b]7501;state=working:app=vibe\x1b\\")
+    monitor._process_chunk("term-1", "\x1b]7501;state=done:app=vibe\x1b\\")
+    assert monitor.get_status("term-1") == COMPLETED
+    return monitor, clock
+
+
+def test_message_after_a_turn_reads_processing_then_error_on_a_silent_pane(dispatch_world):
+    """A message after a finished turn reads PROCESSING at once, and ERROR after 15 s of silence.
+
+    Without the dispatch latch, the finished turn's COMPLETED stayed cached until Vibe's next
+    report, and ``agent_step`` took that turn's answer as the answer to this message. When the
+    Enter is swallowed the pane stays silent, so the buffer that ``dispatch_input`` cleared
+    stays empty: only a re-check on the empty buffer lets the wait for a turn report expire.
+
+    :param dispatch_world: The monitor and clock of a terminal whose first turn has finished.
+    """
+    monitor, clock = dispatch_world
+    terminal_service.dispatch_input("term-1", "second task")
+    assert monitor.get_status("term-1") == PROCESSING
+    with pytest.raises(StepExecutionError) as waited:
+        asyncio.run(agent_step._wait_for_completion("term-1", timeout=0))
+    assert waited.value.kind == "timeout"
+
+    clock[0] += 15.0
+    assert monitor.get_buffer("term-1") == ""
+    assert monitor.get_status("term-1") == TerminalStatus.ERROR
+    with pytest.raises(StepExecutionError) as waited:
+        asyncio.run(agent_step._wait_for_completion("term-1", timeout=0))
+    assert waited.value.kind == "error"
+
+
+def test_paste_echo_is_no_evidence_that_vibe_started_the_turn(dispatch_world, monkeypatch):
+    """Paste echo confirms no delivery; Vibe's ``working`` report confirms it.
+
+    The pane echoes the pasted text also when Vibe swallows the Enter. Read as PROCESSING, the
+    echo stamped a started turn past the dispatch boundary, and ``assign`` and the inbox took
+    the message as delivered.
+
+    :param dispatch_world: The monitor and clock of a terminal whose first turn has finished.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    monitor, _ = dispatch_world
+    monkeypatch.setattr(inbox_service, "INBOX_SUBMIT_CONFIRM_TIMEOUT", 0)
+    boundary = terminal_service.dispatch_input("term-1", "second task")
+
+    def confirmed() -> list:
+        """Return what the monitor, the ``assign`` wait and the inbox wait say about the start."""
+        return [
+            monitor.started_on_last_input("term-1"),
+            asyncio.run(terminal_service._wait_for_post_dispatch_start("term-1", boundary, 0)),
+            InboxService()._wait_for_pickup("term-1", boundary),
+        ]
+
+    monitor._process_chunk("term-1", "\x1b[2K> second task")
+    assert monitor.output_generation("term-1") > boundary
+    assert monitor.get_status("term-1") == PROCESSING
+    assert monitor.status_observation("term-1").output_generation <= boundary
+    assert confirmed() == [False, False, False]
+
+    monitor._process_chunk("term-1", "\x1b]7501;state=working:app=vibe\x1b\\")
+    assert monitor.status_observation("term-1").output_generation > boundary
+    assert confirmed() == [True, True, True]
 
 
 # -- Launch command ----------------------------------------------------------
@@ -750,7 +856,7 @@ def test_two_consecutive_hook_retries_keep_both_discarded_answers(cao_home):
                 "type": "message",
                 "role": "assistant",
                 "content": [{"type": "text", "text": text}],
-                "outcome": {"cause": "retry"},
+                "outcome": {"type": "discarded", "cause": "retry"},
             },
         }
         return journal_record(op)
@@ -828,6 +934,73 @@ def test_a_removed_answer_is_not_returned(cao_home):
     remove = {"op": "remove_entry", "id": final_answer_op()["entry"]["id"]}
     install_journal(cao_home, [*lines, journal_record(remove)])
     assert make_provider().extract_last_message_from_script("pane text") == "hello-from-probe"
+
+
+def recorded_user_message() -> list:
+    """Return the lines of the recorded journal up to and including the user message."""
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    return lines[: next(i for i, line in enumerate(lines) if '"role":"user"' in line) + 1]
+
+
+def discarded_answer(text: str, outcome) -> str:
+    """Return a journal line that appends an assistant message with ``text`` and ``outcome``.
+
+    :param text: Text of the message.
+    :param outcome: Its ``outcome``; Vibe writes ``{"type": "discarded", "cause": ...}``.
+    :returns: The journal line.
+    """
+    op = final_answer_op()
+    op["entry"].update(
+        id="assistant-discarded", content=[{"type": "text", "text": text}], outcome=outcome
+    )
+    return journal_record(op)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        {"type": "discarded", "cause": "failure"},
+        {"type": "discarded", "cause": "interrupt"},
+        {"type": "discarded", "cause": "steer"},
+        "discarded",
+    ],
+    ids=["failure", "interrupt", "steer", "outcome-not-an-object"],
+)
+def test_text_that_vibe_discarded_is_no_answer(cao_home, outcome):
+    """Text that Vibe discarded after a failure, an interrupt or a steer is not the answer.
+
+    Only a hook retry keeps a discarded answer (see the retry tests). An outcome that is not an
+    object is a malformed record.
+
+    :param cao_home: Temporary CAO home.
+    :param outcome: The ``outcome`` of the only assistant message.
+    """
+    install_journal(cao_home, [*recorded_user_message(), discarded_answer("partial", outcome)])
+    match = "no answer" if isinstance(outcome, dict) else "entry outcome is not an object"
+    with pytest.raises(OutputExtractionError, match=match):
+        make_provider().extract_last_message_from_script("pane text")
+
+
+@pytest.mark.parametrize(
+    "discarded_first", [True, False], ids=["discarded-then-answer", "answer-then-discarded"]
+)
+def test_a_discarded_message_next_to_the_answer_is_left_out(cao_home, discarded_first):
+    """Only the answer comes back when Vibe discarded a message before or after it.
+
+    An interrupt discards the message that Vibe was writing; an answer before it in the turn
+    stays the answer.
+
+    :param cao_home: Temporary CAO home.
+    :param discarded_first: Whether the discarded message comes before the answer.
+    """
+    pair = [
+        discarded_answer("partial", {"type": "discarded", "cause": "interrupt"}),
+        later_answer("final-answer"),
+    ]
+    if not discarded_first:
+        pair.reverse()
+    install_journal(cao_home, [*recorded_user_message(), *pair])
+    assert make_provider().extract_last_message_from_script("pane text") == "final-answer"
 
 
 def test_turn_without_an_answer_is_an_extraction_error(cao_home):
@@ -1137,6 +1310,42 @@ def test_malformed_journal_record_is_an_extraction_error(cao_home, record, cause
     ) as exc_info:
         make_provider().extract_last_message_from_script("pane text")
     assert isinstance(exc_info.value.__cause__, cause)
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        {"entry": message("user-2", "user", "next task")},
+        {"op": "append_message", "entry": message("user-2", "user", "next task")},
+        {"op": "set_envelope", "state": None},
+    ],
+    ids=["no-op", "unknown-op", "envelope-without-state"],
+)
+def test_a_delta_op_that_vibe_does_not_write_is_an_extraction_error(cao_home, op):
+    """An op that is missing, unknown, or an envelope without its state stops the read.
+
+    Vibe writes five ops. Skipped, a malformed op after an answer can be the next user message,
+    and the answer before it would come back as the answer to that message.
+
+    :param cao_home: Temporary CAO home.
+    :param op: The malformed op, after the recorded turn's answer.
+    """
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    install_journal(cao_home, [*lines, journal_record(op)])
+    with pytest.raises(
+        OutputExtractionError, match="Failed to read Vibe session journal"
+    ) as exc_info:
+        make_provider().extract_last_message_from_script("pane text")
+    assert isinstance(exc_info.value.__cause__, ValueError)
+
+
+def test_an_envelope_op_keeps_the_answer(cao_home):
+    """``set_envelope`` sets the session fields around the history, so the answer stays."""
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    envelope = {"op": "set_envelope", "state": {"history": {"entries": []}}}
+    install_journal(cao_home, [*lines, journal_record(envelope)])
+    answer = make_provider().extract_last_message_from_script("pane text")
+    assert answer == "hello-from-probe\n\nSKIPPED"
 
 
 # -- Capabilities and lifecycle ----------------------------------------------

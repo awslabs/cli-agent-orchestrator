@@ -6230,10 +6230,11 @@ def _schedule_deferred_init(
                 # issued so a poller's evidence was now downstream of the send. It
                 # isn't. dispatch_input only calls status_monitor.notify_input_sent(),
                 # which ARMS the next transition without changing the cached
-                # status, and no current provider enables
-                # assume_processing_on_dispatch. The status a poller reads right
-                # after this line is therefore still the pre-send IDLE, and stays
-                # that way until the agent's first output chunk is detected. The
+                # status (a provider with assume_processing_on_dispatch, such as
+                # Vibe, gets an optimistic PROCESSING that is no evidence either).
+                # The status a poller reads right after this line is therefore
+                # still the pre-send IDLE, and stays that way until the agent's
+                # first output chunk is detected. The
                 # reviewer measured ~1.4s of it against a real worker; the
                 # regression test here reproduced 0.93s. Either way it is far
                 # longer than idle_stable_polls samples, so releasing at this line

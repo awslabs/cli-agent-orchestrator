@@ -85,12 +85,14 @@ def _apply_delta(entries: List[dict], op: dict) -> None:
 
     Entry ids are not unique, so this follows ``apply_projection_delta`` (``_storage.py``):
     an append always adds, a replace changes the first entry with the id, a remove drops every
-    entry with it, and ``set_history_entries`` replaces the whole list.
+    entry with it, and ``set_history_entries`` replaces the whole list. ``set_envelope`` sets
+    the session fields around the history and leaves the entries.
 
     :param entries: The history in order; changed in place.
     :param op: One op of a ``projection_delta`` record.
     :raises ValueError: The op replaces or removes an entry that is not there, which Vibe
-        rejects too.
+        rejects too; it is not one of the five ops that Vibe writes; or it is a
+        ``set_envelope`` without its state object.
     """
     kind = op.get("op")
     if kind == "append_entry":
@@ -107,6 +109,13 @@ def _apply_delta(entries: List[dict], op: dict) -> None:
         entries[:] = kept
     elif kind == "set_history_entries":
         entries[:] = op["entries"]
+    elif kind == "set_envelope":
+        if not isinstance(op.get("state"), dict):
+            raise ValueError("set_envelope has no state object")
+    else:
+        # Skipped, an op that Vibe does not write could be the next user message, and the
+        # answer before it would pass for the answer to it.
+        raise ValueError(f"unknown projection delta op: {kind!r}")
 
 
 def _vibe_mcp_name(name: str) -> str:
@@ -145,6 +154,9 @@ class ProviderError(Exception):
 
 class VibeCliProvider(BaseProvider):
     """Run an interactive Mistral Vibe session in a CAO terminal."""
+
+    # get_status() reads OSC 7501 reports and a deadline, not the buffer.
+    status_recheck_on_empty_buffer = True
 
     @classmethod
     def honors_model(
@@ -210,6 +222,17 @@ class VibeCliProvider(BaseProvider):
     @property
     def blocks_orchestrated_input_while_waiting_user_answer(self) -> bool:
         """Return True: an Enter in Vibe's permission dialog would allow the tool call."""
+        return True
+
+    @property
+    def assume_processing_on_dispatch(self) -> bool:
+        """Return True: Vibe reports nothing for a message until it starts the turn.
+
+        Until then the last report is an earlier turn's ``done``, and the caller would take
+        that turn's COMPLETED as the answer to this message. :meth:`get_status` gives no
+        verdict meanwhile, so the dispatch PROCESSING holds until Vibe reports the turn or
+        the wait for it expires.
+        """
         return True
 
     @property
@@ -502,7 +525,13 @@ class VibeCliProvider(BaseProvider):
             self._task_dispatched = True
 
     def get_status(self, buffer: str) -> TerminalStatus:
-        """Return the status from Vibe's latest OSC 7501 report; the screen text is not read."""
+        """Return the status from Vibe's latest OSC 7501 report; the screen text is not read.
+
+        After a message, a turn that ran at dispatch keeps its status. Otherwise there is no
+        verdict (UNKNOWN) until Vibe reports the new turn, so StatusMonitor keeps its dispatch
+        PROCESSING and paste echo does not pass for a started turn; after 15 s without a
+        report, the status is ERROR.
+        """
         native = self._resolve_native_status(buffer)
         if native is not None:
             return native
@@ -520,8 +549,11 @@ class VibeCliProvider(BaseProvider):
                 self._awaiting_turn_since is None
                 or time.monotonic() - self._awaiting_turn_since < _AWAITING_TURN_TIMEOUT_S
             ):
-                # Until Vibe reports ``working``, the last report is from an earlier turn.
-                return TerminalStatus.PROCESSING
+                # Vibe reports no new turn for a message sent during a turn, so that turn's
+                # status counts. Otherwise the last report is from an earlier turn.
+                if self._turn_active_at_dispatch:
+                    return _STATE_STATUS.get(self._state, TerminalStatus.UNKNOWN)
+                return TerminalStatus.UNKNOWN
             # No turn report came. Vibe reports none for a message sent during a turn, so that
             # turn's status counts. Any other message started no turn (a swallowed Enter), and
             # the last report would pass the earlier turn's answer off as the answer to it.
@@ -537,7 +569,7 @@ class VibeCliProvider(BaseProvider):
         return _STATE_STATUS.get(self._state, TerminalStatus.UNKNOWN)
 
     def mark_input_received(self) -> None:
-        """Hold the status at PROCESSING until Vibe starts the turn for this message.
+        """Start the wait for the turn report of this message; see :meth:`get_status`.
 
         Notes whether a turn runs: a message sent during a turn starts no new turn report. A
         provider rebuilt after a restart can get a message before its first status read, so
@@ -563,7 +595,8 @@ class VibeCliProvider(BaseProvider):
         When a ``post_agent`` hook sends a turn back, Vibe marks the answer it
         replaces as discarded for a retry. The answer of each such attempt comes
         before the final one, because a reply to a hook can say nothing about the task.
-        An answer that only repeats the answer before it is given once.
+        An answer that only repeats the answer before it is given once. Text that Vibe
+        discarded for another cause (a failure, an interrupt or a steer) is no answer.
 
         :param script_output: The pane text, not read (see above).
         :returns: The answer to the last message.
@@ -622,11 +655,23 @@ class VibeCliProvider(BaseProvider):
             if entry.get("role") == "user":
                 answers, retried = [], False
                 continue
+            if entry.get("role") != "assistant":
+                continue
+            outcome = entry.get("outcome")
+            if outcome is not None and not isinstance(outcome, dict):
+                raise ValueError(f"entry outcome is not an object: {outcome!r}")
+            # Vibe keeps a discarded message in the history; only a retry's is an answer.
+            if (
+                isinstance(outcome, dict)
+                and outcome.get("type") == "discarded"
+                and outcome.get("cause") != "retry"
+            ):
+                continue
             parts = entry.get("content") or []
             text = "".join(p.get("text", "") for p in parts if p.get("type") == "text").strip()
-            if entry.get("role") != "assistant" or not text:
+            if not text:
                 continue
-            is_retried = (entry.get("outcome") or {}).get("cause") == "retry"
+            is_retried = isinstance(outcome, dict) and outcome.get("cause") == "retry"
             # Only the last message of an attempt counts; one after a retried message starts the next.
             if answers and not retried:
                 answers[-1] = text
