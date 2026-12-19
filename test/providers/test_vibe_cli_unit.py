@@ -41,6 +41,8 @@ MODULE = "cli_agent_orchestrator.providers.vibe_cli"
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 TWO_TURNS = "vibe_two_turns_hook_retry.raw.txt"
 JOURNAL = "vibe_hook_retry.journal.jsonl"
+# The watermark of the last projection record in JOURNAL; a record after it may not go below.
+JOURNAL_WATERMARK = 32
 REPEATED_ANSWER_JOURNAL = "vibe_multi_tool_hook_retry.journal.jsonl"
 REPORT = re.compile(r"\x1b\]7501;state=([a-z]+)[^\x07\x1b]*\x1b\\")
 SIZES = [37, 333, 4096]
@@ -854,7 +856,7 @@ def session_dir(cao_home: Path) -> Path:
     return cao_home / "logs" / "vibe" / "term-1" / "sessions" / "unified" / "74301e7c"
 
 
-def install_journal(cao_home: Path, lines: list, tail: str = "") -> Path:
+def install_journal(cao_home: Path, lines: list, tail: str = "", watermark: int = 0) -> Path:
     """Write ``lines`` as the segment that the current generation of ``term-1`` names.
 
     The generation's snapshot is empty. Vibe numbers every journal record and reads a segment
@@ -865,11 +867,12 @@ def install_journal(cao_home: Path, lines: list, tail: str = "") -> Path:
     :param cao_home: Temporary CAO home.
     :param lines: Complete journal lines, each ending in a newline.
     :param tail: The start of a line that Vibe is still writing.
+    :param watermark: Watermark of the snapshot.
     :returns: Path of the segment.
     """
     records = [json.loads(line) for line in lines]
     first = records[0].get("sequence", 1)
-    segment = install_generation(session_dir(cao_home), first - 1, [])
+    segment = install_generation(session_dir(cao_home), first - 1, [], watermark=watermark)
     numbered = [
         json.dumps({**record, "sequence": first + index}) + "\n"
         for index, record in enumerate(records)
@@ -894,7 +897,31 @@ def message(entry_id: str, role: str, text: str) -> dict:
     }
 
 
-def install_generation(session: Path, sequence: int, entries: list, parent=None) -> Path:
+def write_projection_state(generation_dir: Path, sequence: int, watermark: int = 0) -> None:
+    """Write a generation's ``projection-state.json`` as Vibe 3.2.0 writes it for a new session.
+
+    The history lies in the chunks, so the document's own is empty. The bytes are those that
+    Vibe's own ``_detach_projection_history`` and ``_write_document`` give
+    (``vibe/_storage.py:6681``, ``:7082``), printed with its models, not recorded.
+
+    :param generation_dir: Directory of the generation.
+    :param sequence: Snapshot sequence of the generation.
+    :param watermark: Watermark of the snapshot.
+    """
+    state = {
+        "projection_state_version": 1,
+        "session_id": "74301e7c",
+        "snapshot": new_session_envelope()["state"],
+        "snapshot_sequence": sequence,
+        "watermark": watermark,
+    }
+    document = json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n"
+    (generation_dir / "projection-state.json").write_text(document, encoding="utf-8")
+
+
+def install_generation(
+    session: Path, sequence: int, entries: list, parent=None, watermark: int = 0
+) -> Path:
     """Write a compacted generation that ``CURRENT`` names, laid out as Vibe 3.2.0 does.
 
     The snapshot is one chunk, the runtime state records the parent session, and the manifest
@@ -904,6 +931,7 @@ def install_generation(session: Path, sequence: int, entries: list, parent=None)
     :param sequence: Snapshot sequence of the generation.
     :param entries: History entries of the snapshot.
     :param parent: Id of the parent session; None for a root session.
+    :param watermark: Watermark of the snapshot.
     :returns: Path of the named recovery segment, which this does not write.
     """
     generation = f"{sequence:016d}"
@@ -922,6 +950,7 @@ def install_generation(session: Path, sequence: int, entries: list, parent=None)
     (generation_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     runtime = {"session_metadata": {"parent_session_id": parent}}
     (generation_dir / "runtime-state.json").write_text(json.dumps(runtime), encoding="utf-8")
+    write_projection_state(generation_dir, sequence, watermark)
     (session / "CURRENT").write_text(json.dumps({"generation": generation}), encoding="utf-8")
     return session / segment
 
@@ -934,8 +963,16 @@ def test_hook_retry_keeps_the_answer_it_replaced(cao_home):
 
 
 def test_an_answer_that_the_final_answer_repeats_comes_once(cao_home):
-    """A final answer that only repeats the answer the hook sent back is not given twice."""
-    lines = load_fixture(REPEATED_ANSWER_JOURNAL).splitlines(keepends=True)
+    """A final answer that only repeats the answer the hook sent back is not given twice.
+
+    The recording keeps no watermarks (``fixtures/VIBE_FIXTURES.md``); Vibe reads a projection
+    record only with one, so the records get rising ones.
+    """
+    records = [json.loads(line) for line in load_fixture(REPEATED_ANSWER_JOURNAL).splitlines()]
+    lines = [
+        json.dumps({**record, "payload": {**record["payload"], "watermark": index}}) + "\n"
+        for index, record in enumerate(records)
+    ]
     install_journal(cao_home, lines)
     assert make_provider().extract_last_message_from_script("pane text") == "FILES 9"
 
@@ -1036,8 +1073,14 @@ def final_answer_op() -> dict:
 
 
 def journal_record(op: dict, sequence: int | None = None) -> str:
-    """Return one journal line that applies ``op``, numbered ``sequence`` when it is given."""
-    record: dict = {"type": "projection_delta", "payload": {"delta": [op]}}
+    """Return one journal line that applies ``op``, numbered ``sequence`` when it is given.
+
+    The record keeps the watermark of the last record in ``JOURNAL``, which Vibe allows.
+    """
+    record: dict = {
+        "type": "projection_delta",
+        "payload": {"watermark": JOURNAL_WATERMARK, "delta": [op]},
+    }
     if sequence is not None:
         record["sequence"] = sequence
     return json.dumps(record) + "\n"
@@ -1300,9 +1343,9 @@ def test_entries_that_share_an_id_are_all_kept(cao_home, source):
         make_provider().extract_last_message_from_script("pane text")
 
 
-@pytest.mark.parametrize("gone", ["named-segment", "current-manifest"])
+@pytest.mark.parametrize("gone", ["named-segment", "current-manifest", "projection-state"])
 def test_a_gone_generation_record_is_an_extraction_error(cao_home, gone):
-    """A manifest that ``CURRENT`` names, or the segment that it names, being gone fails the read.
+    """A manifest that ``CURRENT`` names, or its segment or projection state, being gone fails.
 
     Vibe keeps the generation and the segment before them. Reading those instead would give
     the answer before the last one as the last one, with no error to retry on.
@@ -1319,6 +1362,9 @@ def test_a_gone_generation_record_is_an_extraction_error(cao_home, gone):
         named_segment.write_text("", encoding="utf-8")
         current = {"generation": "0000000000000030"}
         (session / "CURRENT").write_text(json.dumps(current), encoding="utf-8")
+    if gone == "projection-state":
+        named_segment.write_text("", encoding="utf-8")
+        (session / "generations" / f"{20:016d}" / "projection-state.json").unlink()
     with pytest.raises(
         OutputExtractionError, match="Failed to read Vibe session journal"
     ) as exc_info:
@@ -1339,7 +1385,8 @@ def test_compacted_generation_projection_chunks_are_extracted(cao_home):
         json.dumps({"generation": "0000000000000101"}), encoding="utf-8"
     )
     manifest = {
-        "projection_state": {"chunks": ["chunk-a"]},
+        "generation": "0000000000000101",
+        "projection_state": {"path": "projection-state.json", "chunks": ["chunk-a"]},
         "runtime_state": {"path": "runtime-state.json"},
         "recovery_journal_segment": {
             "path": "/elsewhere/journal/0000000000000101.jsonl",
@@ -1352,6 +1399,7 @@ def test_compacted_generation_projection_chunks_are_extracted(cao_home):
     (session / "generations" / "0000000000000101" / "runtime-state.json").write_text(
         json.dumps({"session_metadata": {"parent_session_id": None}}), encoding="utf-8"
     )
+    write_projection_state(session / "generations" / "0000000000000101", 100)
     chunk_entries = [
         {
             "id": "u1",
@@ -1396,34 +1444,39 @@ def test_missing_compacted_chunk_is_an_extraction_error(cao_home):
     ("record", "cause"),
     [
         ({"type": "projection_delta"}, KeyError),
-        ({"type": "projection_delta", "payload": {}}, KeyError),
+        ({"type": "projection_delta", "payload": {"delta": []}}, KeyError),
+        ({"type": "projection_delta", "payload": {"watermark": 0}}, KeyError),
         ({"type": "projection_delta", "payload": None}, TypeError),
         (
             {
                 "type": "projection_delta",
-                "payload": {"delta": [{"op": "append_entry", "entry": "text"}]},
+                "payload": {"watermark": 0, "delta": [{"op": "append_entry", "entry": "text"}]},
             },
             AttributeError,
         ),
         (
             {
                 "type": "projection_delta",
-                "payload": {"delta": [{"op": "replace_entry", "id": "a1", "entry": {}}]},
+                "payload": {
+                    "watermark": 0,
+                    "delta": [{"op": "replace_entry", "id": "a1", "entry": {}}],
+                },
             },
             ValueError,
         ),
         (
             {
                 "type": "projection_delta",
-                "payload": {"delta": [{"op": "remove_entry", "id": "a1"}]},
+                "payload": {"watermark": 0, "delta": [{"op": "remove_entry", "id": "a1"}]},
             },
             ValueError,
         ),
-        ({"type": "session_relocated", "payload": {}}, KeyError),
-        ({"type": "projection_advanced", "payload": {"snapshot": {}}}, KeyError),
+        ({"type": "session_relocated", "payload": {"watermark": 0}}, KeyError),
+        ({"type": "projection_advanced", "payload": {"watermark": 0, "snapshot": {}}}, KeyError),
     ],
     ids=[
         "no-payload",
+        "no-watermark",
         "no-delta",
         "null-payload",
         "entry-not-an-object",
@@ -1436,9 +1489,9 @@ def test_missing_compacted_chunk_is_an_extraction_error(cao_home):
 def test_malformed_journal_record_is_an_extraction_error(cao_home, record, cause):
     """A malformed projection record is an extraction error chained to its cause.
 
-    The record lacks its ``payload``, ``delta`` or snapshot history, puts a value that is not
-    an object in place of an entry, or replaces or removes an entry that is not there (Vibe
-    rejects that too).
+    The record lacks its ``payload``, ``watermark``, ``delta`` or snapshot history (Vibe's
+    models need each), puts a value that is not an object in place of an entry, or replaces
+    or removes an entry that is not there (Vibe rejects that too).
 
     :param cao_home: Temporary CAO home.
     :param record: The malformed journal record.
@@ -1560,6 +1613,7 @@ def test_a_projection_advanced_record_replaces_the_history(cao_home):
     Vibe 3.2.0 replays it so (``vibe/_storage.py:6177``) but writes none:
     ``advance_projection`` (``_storage.py:4962``) has no caller. The payload is a
     ``ProjectionAdvancedPayloadV1`` (``_storage.py:2263``), whose snapshot is a whole state.
+    Its watermark is above the recorded last one.
 
     :param cao_home: Temporary CAO home.
     """
@@ -1568,7 +1622,8 @@ def test_a_projection_advanced_record_replaces_the_history(cao_home):
         message("user-2", "user", "next task"),
         message("assistant-2", "assistant", "advanced-answer"),
     ]
-    advanced = {"type": "projection_advanced", "payload": {"watermark": 1, "snapshot": snapshot}}
+    payload = {"watermark": JOURNAL_WATERMARK + 1, "snapshot": snapshot}
+    advanced = {"type": "projection_advanced", "payload": payload}
     lines = load_fixture(JOURNAL).splitlines(keepends=True)
     install_journal(cao_home, [*lines, json.dumps(advanced) + "\n"])
     assert make_provider().extract_last_message_from_script("pane text") == "advanced-answer"
@@ -1578,17 +1633,78 @@ def test_a_session_relocated_record_applies_its_history_delta(cao_home):
     """``session_relocated`` changes the history with its delta, as ``projection_delta`` does.
 
     Vibe writes it when the session moves to another workspace or its metadata changes
-    (``vibe/_storage.py:4995-5032``) and replays its delta (``_storage.py:6213``).
+    (``vibe/_storage.py:4995-5032``) and replays its delta (``_storage.py:6213``). Its
+    watermark is above the recorded last one.
 
     :param cao_home: Temporary CAO home.
     """
     remove = {"op": "remove_entry", "id": final_answer_op()["entry"]["id"]}
     relocated = {
         "type": "session_relocated",
-        "payload": {"metadata": {}, "plugin_lock": {}, "watermark": 1, "delta": [remove]},
+        "payload": {
+            "metadata": {},
+            "plugin_lock": {},
+            "watermark": JOURNAL_WATERMARK + 1,
+            "delta": [remove],
+        },
     }
     lines = load_fixture(JOURNAL).splitlines(keepends=True)
     install_journal(cao_home, [*lines, json.dumps(relocated) + "\n"])
+    assert make_provider().extract_last_message_from_script("pane text") == "hello-from-probe"
+
+
+@pytest.mark.parametrize("kind", ["projection_delta", "session_relocated", "projection_advanced"])
+def test_a_projection_record_whose_watermark_goes_back_is_an_extraction_error(cao_home, kind):
+    """A projection record below the watermark of the last one applied fails the read.
+
+    Vibe rejects it too (``vibe/_storage.py:6178``, ``:6188``, ``:6214``): it holds an
+    older history. Here the record at watermark 1, after the recorded 32, would give the
+    answer that the hook retry discarded, or a stale one.
+
+    :param cao_home: Temporary CAO home.
+    :param kind: Type of the projection record.
+    """
+    remove = {"op": "remove_entry", "id": final_answer_op()["entry"]["id"]}
+    payload: dict = {"watermark": 1, "delta": [remove]}
+    if kind == "projection_advanced":
+        snapshot = new_session_envelope()["state"]
+        snapshot["history"]["entries"] = [message("assistant-1", "assistant", "stale-answer")]
+        payload = {"watermark": 1, "snapshot": snapshot}
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    install_journal(cao_home, [*lines, json.dumps({"type": kind, "payload": payload}) + "\n"])
+    with pytest.raises(OutputExtractionError, match="watermark went back: 1 after 32") as exc_info:
+        make_provider().extract_last_message_from_script("pane text")
+    assert isinstance(exc_info.value.__cause__, ValueError)
+
+
+def test_a_record_below_the_snapshot_watermark_is_an_extraction_error(cao_home):
+    """The first record of the segment may not go below the watermark of the snapshot.
+
+    Vibe starts its replay at the watermark in the generation's ``projection-state.json``
+    (``vibe/_storage.py:6178-6232``). The recorded segment starts at 11; this snapshot has 12.
+
+    :param cao_home: Temporary CAO home.
+    """
+    install_journal(cao_home, load_fixture(JOURNAL).splitlines(keepends=True), watermark=12)
+    with pytest.raises(OutputExtractionError, match="watermark went back: 11 after 12"):
+        make_provider().extract_last_message_from_script("pane text")
+
+
+@pytest.mark.parametrize("kind", ["projection_delta", "session_relocated"])
+def test_a_record_with_an_empty_delta_keeps_the_watermark(cao_home, kind):
+    """A record with an empty delta does not raise the watermark that the next record needs.
+
+    It changes only facts or the session's place, and Vibe then keeps the watermark
+    (``vibe/_storage.py:6190``, ``:6220``): a later record may lie between the two.
+
+    :param cao_home: Temporary CAO home.
+    :param kind: Type of the record with the empty delta.
+    """
+    empty = {"type": kind, "payload": {"watermark": 40, "delta": []}}
+    remove = {"op": "remove_entry", "id": final_answer_op()["entry"]["id"]}
+    later = {"type": "projection_delta", "payload": {"watermark": 33, "delta": [remove]}}
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    install_journal(cao_home, [*lines, json.dumps(empty) + "\n", json.dumps(later) + "\n"])
     assert make_provider().extract_last_message_from_script("pane text") == "hello-from-probe"
 
 

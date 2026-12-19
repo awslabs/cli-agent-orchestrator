@@ -622,8 +622,9 @@ class VibeCliProvider(BaseProvider):
         :returns: The answer to the last message.
         :raises OutputExtractionError: There is no root session store with ``CURRENT``, no
             answer after the last message, or a journal file or record cannot be read (Vibe
-            removed it, or it is malformed). A manifest or journal segment that the current
-            generation names counts as removed, and so does a record missing from the segment.
+            removed it, or it is malformed). A manifest, projection state or journal segment
+            that the current generation names counts as removed, and so does a record missing
+            from the segment.
         """
         try:
             return self._read_last_message()
@@ -641,14 +642,21 @@ class VibeCliProvider(BaseProvider):
             last message.
         :raises ValueError: The manifest's ``first_sequence`` is not a record number, or the
             named segment does not hold the records from it on without a gap; a record has no
-            type or one that Vibe 3.2.0 does not write; a projection record has an op that
+            type or one that Vibe 3.2.0 does not write; a projection record's watermark is below
+            the snapshot's or the last applied record's, or the record has an op that
             :func:`_apply_delta` rejects; or an assistant entry's ``outcome`` is not an object.
         """
         session_dir, manifest = self._root_session()
+        projection = manifest["projection_state"]
         entries: List[dict] = []
-        for chunk_id in (manifest.get("projection_state") or {}).get("chunks") or ():
+        for chunk_id in projection.get("chunks") or ():
             chunk_path = session_dir / "chunks" / f"{chunk_id}.json"
             entries.extend(json.loads(chunk_path.read_text(encoding="utf-8")))
+        # Vibe replays a projection record only when its watermark is not below the snapshot's
+        # or that of the last record it applied (``_storage.py:6178-6232``): one below it holds
+        # an older history.
+        state_path = session_dir / "generations" / manifest["generation"] / projection["path"]
+        watermark = json.loads(state_path.read_text(encoding="utf-8"))["watermark"]
         # Only the segment that the manifest names continues this snapshot. Vibe keeps the
         # one before it too, which would give an earlier answer if the named one is gone.
         segment = manifest["recovery_journal_segment"]
@@ -667,12 +675,22 @@ class VibeCliProvider(BaseProvider):
                 raise ValueError(f"sequence gap: expected {expected}, got {sequence!r}")
             expected += 1
             kind = record.get("type")
-            if kind in ("projection_delta", "session_relocated"):
-                for op in record["payload"]["delta"]:
-                    _apply_delta(entries, op)
-            elif kind == "projection_advanced":
-                # A whole projection, which Vibe 3.2.0 still reads but no longer writes.
-                entries = list(record["payload"]["snapshot"]["history"]["entries"])
+            if kind in ("projection_delta", "session_relocated", "projection_advanced"):
+                payload = record["payload"]
+                if payload["watermark"] < watermark:
+                    raise ValueError(
+                        f"projection watermark went back: {payload['watermark']} after {watermark}"
+                    )
+                if kind == "projection_advanced":
+                    # A whole projection, which Vibe 3.2.0 still reads but no longer writes.
+                    entries = list(payload["snapshot"]["history"]["entries"])
+                elif payload["delta"]:
+                    for op in payload["delta"]:
+                        _apply_delta(entries, op)
+                else:
+                    # Only facts or the session's place changed; Vibe keeps the watermark then.
+                    continue
+                watermark = payload["watermark"]
             elif kind not in _HISTORY_NEUTRAL_RECORDS:
                 # Skipped, a record that Vibe does not write could carry the next user message,
                 # and the answer before it would pass for the answer to it.

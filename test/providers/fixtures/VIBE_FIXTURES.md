@@ -37,5 +37,9 @@ Sanitizing:
   Vibe's own models, not recorded (`new_session_envelope` in
   `test_vibe_cli_unit.py`; `SetEnvelopeOp`, `vibe/_storage.py:1767`).
 - The multi-tool journal keeps only the operations on `message` entries and the
-  `post_agent` hook notices. Tool effects (commands and their output) and
-  reasoning entries are dropped.
+  `post_agent` hook notices. Tool effects (commands and their output),
+  reasoning entries and the watermarks are dropped; the test that reads it gives
+  the records rising watermarks.
+- No generation was recorded: the tests write each generation's
+  `projection-state.json` as Vibe 3.2.0 writes it for a new session, printed by
+  Vibe's own code (`write_projection_state` in `test_vibe_cli_unit.py`).
