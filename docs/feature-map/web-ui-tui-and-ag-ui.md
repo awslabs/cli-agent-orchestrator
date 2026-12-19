@@ -26,13 +26,13 @@
 - `status_generation` versions the terminal status, but two different prompts
   can share a generation. The phone sends the digest of the server's recent
   output and output generation, plus the server run ID from `/answer-options`.
+  `/answer` requires the digest and the run ID for keys and answers; missing
+  or stale bindings, server restarts, and repeated answers receive 409
+  (`src/cli_agent_orchestrator/api/main.py:6186`,
+  `src/cli_agent_orchestrator/api/main.py:6270`).
   For a provider read from the screen, the output generation counts only output that
   changes the screen, so the terminal-mode codes an idle agent repeats do not change
   the digest. For a provider read from raw output, every chunk counts, so they do.
-  `/answer` requires both for keys and answers; missing or stale bindings,
-  server restarts, and repeated answers receive 409
-  (`src/cli_agent_orchestrator/api/main.py:6186`,
-  `src/cli_agent_orchestrator/api/main.py:6270`).
 - Quick replies are one-tap answers for recognized prompts: Hermes once approval
   and Codex's verified approval modal. Hermes numbered prompts, Claude Code menus,
   and unknown prompts have no mapped quick replies; use the available navigation
