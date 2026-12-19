@@ -456,7 +456,7 @@ operator. `provider: "auto"` lets a decider choose between equivalent providers 
 Tools are restricted to `fs_read`, `fs_list`, `fs_write`, `execute_bash`, and `web_fetch`,
 within the creator's effective allowlist. `@cao-mcp-server` is required in the creator's
 list (or `*`) and appended to every creator-owned child. Script-declared children
-do not receive `@cao-mcp-server`. With tools omitted, creation requests `fs_read`
+do not receive `@cao-mcp-server`, except on Kiro, where the per-launch agent file grants it. With tools omitted, creation requests `fs_read`
 and `fs_list`. Briefs are normalized to LF, with control characters removed except LF
 and TAB, then checked for byte size and secrets before anything is written.
 
@@ -570,9 +570,9 @@ a Claude Code helper's `--disallowedTools` always names `Agent`, `Task`, `Monito
 `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`, whatever its grant. A helper is a
 one-shot worker: the end of its turn is its answer. So it may not start subagents or
 watchers that keep working after that, at a model and effort CAO did not choose, and it may
-not open a dialog that waits for a person, because nobody reads its pane. A helper with a
+not open a dialog that waits for a person, because nobody reads its pane. A creator-owned helper with a
 question asks its creator with `send_message`, and CAO skills stay reachable through
-`load_skill`. The launch's `bound` archive event records the full list as
+`load_skill`; a Claude Code step helper has neither tool. The launch's `bound` archive event records the full list as
 `disallowed_tools`. Installed Claude Code profiles are unchanged: `Agent`, `Task` and
 `Monitor` still follow `execute_bash`, and they keep `Skill`, `AskUserQuestion` and plan mode.
 
@@ -770,7 +770,7 @@ marked ephemeral and the existing delegation denial stays effective.
 
 ## Honesty statement
 
-> A creator-owned ephemeral child's CAO-recorded allowlist is a subset of its creator's effective allowlist at creation time. A script-declared child's allowlist is bounded by the operator's workflow ceiling, the run owner's recorded ceiling and any supplied caller allowlist. The generated profile declares only the CAO MCP server (none for a script-declared child), no hooks or native agents, and `skills: []` so no skill catalog is inherited; named skills remain callable through `load_skill` when the child has `@cao-mcp-server`; installed agent plugins' MCP servers are not added at launch; and CAO will not launch it with a wider list. Script-declared children do not receive `@cao-mcp-server`. An ephemeral child cannot create ephemerals. It cannot delegate or start or cancel workflows through CAO's MCP tools unless the operator sets `child_may_delegate`. That is all this guarantees. It does not guarantee:
+> A creator-owned ephemeral child's CAO-recorded allowlist is a subset of its creator's effective allowlist at creation time. A script-declared child's allowlist is bounded by the operator's workflow ceiling, the run owner's recorded ceiling and any supplied caller allowlist. The generated profile declares only the CAO MCP server (none for a script-declared child), no hooks or native agents, and `skills: []` so no skill catalog is inherited; named skills remain callable through `load_skill` when the child has `@cao-mcp-server`; installed agent plugins' MCP servers are not added at launch; and CAO will not launch it with a wider list. Script-declared children do not receive `@cao-mcp-server`, except on Kiro, where the per-launch agent file grants it. An ephemeral child cannot create ephemerals. It cannot delegate or start or cancel workflows through CAO's MCP tools unless the operator sets `child_may_delegate`. That is all this guarantees. It does not guarantee:
 > 1. **Enforcement on every provider.** On Claude Code the native-tool ceiling is Hard. A Claude Code child also lacks Claude Code's own subagents (`Agent`/`Task`), `Monitor`, native skills (`Skill`), `AskUserQuestion` and plan mode, whatever its grant, as well as the [Claude Code built-ins CAO always removes](tool-restrictions.md#claude-code-built-ins-cao-always-removes). With `execute_bash`, though, its shell can still start any program, `claude` included, and run commands in the background. The operator's user-level Claude Code configuration still loads (`~/.claude/CLAUDE.md`, rules, and the hooks in its settings), as do the working directory's `CLAUDE.md` files and its `.claude/` settings, rules and hooks. On Codex, an operator opt-in, `tools` is advisory: the child runs `--yolo` with a shell, and the MCP servers in the user's `~/.codex/config.toml` load. On Kiro, an operator opt-in, the child runs on the v3 engine from a per-launch agent file in a CAO-owned `KIRO_HOME`: Kiro exposes only the tools that file selects and does not exclude, and the file denies every capability outside the grant. Before each task, CAO checks that the header names the agent, and that `/tools` and `/mcp list` show only what the file grants and `cao-mcp-server`; it refuses the launch when it cannot read them. The child runs its tools without approval prompts (`--trust-all-tools`). A Kiro child has no OS sandbox: with `fs_read` it reads any file you can; with `execute_bash` it has an unbounded shell and subagents; with `fs_write` it can write anywhere you can. CAO makes its agent file read-only and records whether it changed. Workspace steering and `AGENTS.md` in the working directory load. CAO does not certify Kiro Crew's own state under `~/.kiro/crew/`. By default, Kiro helpers run only on the kiro-cli versions in [Supported kiro-cli versions](kiro-cli.md#supported-kiro-cli-versions); a version still pending operator verification runs only when the operator opts in with `kiro.v3_allow_unverified_versions`.
 > With `kiro.v3_admission: "observed"`, a helper can run on an unlisted kiro-cli
 > version with a borrowed schema; CAO then relies on `/tools` and `/mcp list` and
