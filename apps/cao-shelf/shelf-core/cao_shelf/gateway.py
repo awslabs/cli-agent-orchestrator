@@ -82,23 +82,44 @@ class ChatGateway(abc.ABC):
 
     @abc.abstractmethod
     def create_slot(self, name: str, title: str) -> str:
-        """Create a chat slot. Returns its key."""
+        """Create a chat slot.  Returns its key.
+
+        Raises ``ShelfError``: ``gateway_unavailable``, ``gateway_refused``.
+        """
 
     @abc.abstractmethod
     def set_mode(self, slot: str, mode: str) -> None:
-        """Set the chat's trust mode."""
+        """Set the chat's trust mode.
+
+        Raises ``ShelfError``: ``invalid_request`` (bad mode),
+        ``gateway_unavailable``, ``gateway_refused``.
+        """
 
     @abc.abstractmethod
     def post_message(self, slot: str, text: str) -> None:
-        """Post one turn into a chat slot."""
+        """Post one turn into a chat slot.
+
+        Raises ``ShelfError``: ``gateway_unavailable``, ``gateway_refused``.
+        """
 
     @abc.abstractmethod
     def delete_slot(self, slot: str) -> bool:
-        """Delete a chat slot. Returns False when it was already gone."""
+        """Delete a chat slot.  Returns False when it was already gone.
+
+        Raises ``ShelfError``: ``gateway_unavailable``, ``gateway_refused``.
+        """
 
     @abc.abstractmethod
     def slot_rows(self, slot: str, limit: int = SLOT_ROWS_LIMIT) -> List[Dict[str, Any]]:
-        """The newest rows of a chat slot."""
+        """The newest rows of a chat slot.
+
+        Each row dict has at least ``role`` (str) and ``content`` (str).
+        ``meta`` is a dict with optional keys ``mid`` (row id, str),
+        ``turnActor`` (str, e.g. ``"app"``), and ``resolved`` (bool).
+
+        Raises ``ShelfError``: ``not_found``, ``gateway_unavailable``,
+        ``gateway_refused``.
+        """
 
 
 class GatewayClient(ChatGateway):
