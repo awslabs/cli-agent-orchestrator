@@ -9,7 +9,9 @@ rollback, set_mode failure rollback, post_message failure at attach rollback, co
 change (needs_reattach via ``_conductor_moved`` at relays.py:772-784, reached through
 ``reconcile_views`` → ``_tell_relays`` when the poller ticks), startup cleanup (drop
 attaching records and their slots, today's drop-on-failure characterised), gateway_unavailable stop
-(``_check_slots`` breaks, later relays unchecked), and persistence across restart.
+(``_check_slots`` breaks, later relays unchecked), persistence across restart, and
+``not_relayed`` propagation through ``Relays.check()`` (row-contract tests call
+``analyse_rows`` directly; this test drives the full path via ``_check_slots``).
 """
 
 from __future__ import annotations
@@ -382,6 +384,23 @@ def test_app_posted_turn_is_never_counted(rig: FakeGatewayRig) -> None:
     assert len(setup_rows) >= 1, "post_message should store turnActor=app"
     seen = analyse_rows(rows)
     assert seen.not_relayed == 1, "r2 counts; r3 is not settled; the app setup turn never counts"
+
+
+def test_unforwarded_turn_reaches_relay_summary_through_check(rig: FakeGatewayRig) -> None:
+    """Drive ``not_relayed`` through ``Relays`` (not just ``analyse_rows``)."""
+    out = rig.attach()
+    slot = out["slot_key"]
+    rig.gw.add_rows(
+        slot,
+        _assistant("Remote control is ready"),
+        _owner("what is 2+2?", mid="r2"),
+        _assistant("4"),
+        _owner("done", mid="r3"),
+    )
+    rig.relays.check(force=True)
+    listed = rig.relays.list()["relays"]
+    rec = next(r for r in listed if r["relay_id"] == out["relay_id"])
+    assert rec["not_relayed"] >= 1, "unforwarded turn should reach the relay summary"
 
 
 # ------------------------------------------------------------------ startup cleanup (F4)

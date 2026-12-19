@@ -124,13 +124,24 @@ class ChatGateway(abc.ABC):
         row in the list is the still-open turn and is never judged.
 
         Each returned dict has at least ``role`` (``"user"``, ``"assistant"``,
-        ``"tool"``, ``"permission"``, ...) and ``content`` (str).  ``meta`` is
-        a dict with optional keys ``mid`` (row id, str), ``turnActor`` (str,
-        ``"app"`` for host-posted turns), and ``resolved`` (bool, permission
-        rows).  The module function ``analyse_rows`` reads these three ``meta``
-        keys.  Tool and permission rows must carry the called tool's name in
+        ``"tool"``, ``"permission"``, ...) and ``content`` (str).
+
+        ``analyse_rows`` reads three keys from the merged meta produced by
+        ``_meta_of`` (``relays.py``).  ``_meta_of`` builds its dict from two
+        sources: a ``meta`` dict on the row, and a ``cls`` JSON string
+        (``row["cls"]``; Kiro Crew stores extra fields there as a JSON object).
+        It copies every key from both into one flat dict (``cls`` keys can
+        shadow ``meta`` keys).  The three keys ``analyse_rows`` reads:
+
+        * ``mid`` (str) — row id.
+        * ``turnActor`` (str) — ``"app"`` for host-posted turns.
+        * ``resolved`` (truthy value, permission rows) — Kiro Crew stores it
+          in ``cls`` as a string such as ``"approved"``; ``analyse_rows``
+          tests truthiness, not ``isinstance(…, bool)``.
+
+        Tool and permission rows must carry the called tool's name in
         ``content`` or ``meta`` so that ``_names_forward_tool()``
-        (``relays.py:242-245``), which searches ``json.dumps([content, meta])``,
+        (``relays.py``), which searches ``json.dumps([content, meta])``,
         can find it.  On Hermes, where the tool name lives in a separate field,
         ``slot_rows()`` copies it into ``meta.name`` (see PROPOSAL.md §3.5).
 
