@@ -634,6 +634,66 @@ def test_home_directory_root_is_task_refused_and_closes_the_attempt(cao, tmp_pat
         assert rule(api) == ("ready", "eligible")
 
 
+def test_a_same_key_replay_of_a_refused_start_is_409_with_the_close_reason(
+    cao, tmp_path, monkeypatch
+):
+    # A conductor that lost the first 409 must learn the start was refused, not get a 2xx.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with client() as api:
+        conducted(api, tmp_path)
+        first = start(api, request_key="refused-once")
+        assert first.status_code == 409, first.text
+        assert first.json()["reason"] == "task_refused"
+        replay = start(api, request_key="refused-once")
+        assert replay.status_code == 409, replay.text
+        body = replay.json()
+        assert body["reason"] == "task_refused"
+        assert body["request_id"] == first.json()["request_id"]
+        assert body["detail"]
+
+
+def test_an_attempt_closed_by_a_refresh_during_task_creation_is_409_not_201(
+    cao, tmp_path, monkeypatch, clock
+):
+    from cli_agent_orchestrator.services import task_service
+
+    database, settings, engines = cao
+    configure(settings, reservation=60)
+    create = task_service.create
+
+    def expire_then_create(*args, **kwargs):
+        # A refresh between task creation and the link closes the reserved attempt.
+        clock[0] += 61_000
+        engines[-1].refresh("demo")
+        return create(*args, **kwargs)
+
+    with client() as api:
+        conducted(api, tmp_path)
+        monkeypatch.setattr(task_service, "create", expire_then_create)
+        response = start(api, request_key="closed-mid-create")
+        assert response.status_code == 409, response.text
+        body = response.json()
+        assert body["reason"] == "reservation_expired"
+        assert body["detail"]
+        assert attempt(api, body["request_id"])["close_reason"] == "reservation_expired"
+        monkeypatch.setattr(task_service, "create", create)
+        replay = start(api, request_key="closed-mid-create")
+        assert replay.status_code == 409, replay.text
+        assert replay.json()["reason"] == "reservation_expired"
+
+
+def test_a_replay_of_a_linked_start_still_answers_200_with_its_task(cao, tmp_path):
+    with client() as api:
+        conducted(api, tmp_path)
+        first = start(api, request_key="linked")
+        assert first.status_code == 201, first.text
+        replay = start(api, request_key="linked")
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["task_id"] == first.json()["task_id"]
+        assert replay.json()["status"] == "reserved"
+        assert "reason" not in replay.json()
+
+
 def test_derived_task_check_drops_person_leaves():
     from cli_agent_orchestrator.services.backlog.tasks import derived_check
 

@@ -708,7 +708,7 @@ class RefreshCoordinator:
                 ).fetchone()
             )
         if row["task_id"] is not None or row["closed_at"] is not None:
-            return code, self._start_body(row)
+            return self._start_result(row, code)
         try:
             task = task_service.create(
                 item.title, expected_output, actor=caller_id, working_directory=record.root
@@ -747,7 +747,7 @@ class RefreshCoordinator:
                     task_id=task["id"],
                 )
             row = self._attempt_row(connection, slug, attempt_id)
-        return code, self._start_body(row)
+        return self._start_result(row, code)
 
     def _attempt_row(self, connection: sqlite3.Connection, slug: str, attempt_id: str):
         row = connection.execute(
@@ -757,6 +757,17 @@ class RefreshCoordinator:
         if row is None:
             raise store.NotFound
         return row
+
+    @classmethod
+    def _start_result(cls, row: sqlite3.Row, code: int) -> tuple[int, dict]:
+        """A start whose attempt closed before it had a task is a refusal, never a success."""
+        if row["closed_at"] is not None and row["task_id"] is None:
+            return 409, {
+                "reason": row["close_reason"],
+                "detail": "start refused: the attempt was closed before it had a task",
+                "request_id": row["request_id"],
+            }
+        return code, cls._start_body(row)
 
     @staticmethod
     def _start_body(row: sqlite3.Row) -> dict:
@@ -826,7 +837,7 @@ class RefreshCoordinator:
             with connect(self.database) as connection:
                 row = self._attempt_row(connection, slug, request_id)
             if row["task_id"] is not None or row["closed_at"] is not None:
-                return 200, self._start_body(row)
+                return self._start_result(row, 200)
             # Reserved with no task: only after a restart between steps 3 and 6.
             return self._create_and_link(slug, request_id, expected_output, caller_id, 200)
         finally:
