@@ -7,7 +7,7 @@ pointed at. Prompts arrived as CAO sends them: a bracketed paste, a 0.3 s
 pause, then one Enter (the approval and error prompts were typed).
 
 ```sh
-tmux new-session -d -s vibe-fix -x 200 -y 50 -c /tmp/vibe-live
+tmux new-session -d -s vibe-fix -x 200 -y 50 -c <scratch dir>/vibe-live
 tmux pipe-pane -o -t vibe-fix 'cat >> raw-fixture.log'
 VIBE_SESSION_LOGGING__SAVE_DIR=/tmp/vibe-store vibe --trust --auto-approve
 # approval stream: vibe --trust   (default approval policy, accept-edits)
@@ -26,12 +26,16 @@ Sanitizing:
 
 - The raw streams start at the first OSC 7501 report (the approval stream at the
   pipe-pane attach) and end 2000 characters after the last report the tests use.
-- The workspace path is replaced by `/tmp/vibe-live`, padded to the same width.
-  Differential redraws split the path, so the user name and uid in the pieces
-  are replaced by words of the same length.
+- The workspace was a scratch directory. The streams show it as
+  `/tmp/cao-test-01/-home-user/<session id>/scratchpad/vibe-live`: the user name
+  and uid are replaced by words of the same length, also in the pieces of the
+  path that differential redraws split.
 - The journal keeps only `projection_delta` and `receipt_succeeded` records
   (the other records carry full hook outputs) and drops the `set_envelope`
-  operations, which repeat the session header on every delta.
+  operations, which repeat the session header on every delta. The tests that
+  need one use the op that Vibe 3.2.0 writes for a new session, printed by
+  Vibe's own models, not recorded (`new_session_envelope` in
+  `test_vibe_cli_unit.py`; `SetEnvelopeOp`, `vibe/_storage.py:1767`).
 - The multi-tool journal keeps only the operations on `message` entries and the
   `post_agent` hook notices. Tool effects (commands and their output) and
   reasoning entries are dropped.

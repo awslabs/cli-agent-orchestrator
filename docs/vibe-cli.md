@@ -192,8 +192,10 @@ what ran when CAO sent the message:
 
 CAO sends no input to a terminal in `ERROR`. To recover, attach to the
 terminal's tmux session (see the [tmux guide](tmux.md)) and submit the message
-in Vibe's input box, or start another turn there. The status then follows
-Vibe's next report (`working`, `blocked`, `error` or `done`).
+in Vibe's input box, or start another turn there. The status stays `ERROR`
+while that turn works, because a `working` report does not replace it (see
+[Known limitations](#known-limitations)); Vibe's `blocked`, `error` or `done`
+report does.
 
 After a `cao-server` restart, a rebuilt provider seeds its state from the last
 OSC 7501 report in the last 64 KiB (65,536 bytes) of
@@ -245,8 +247,22 @@ Vibe discarded after a failure, an interrupt or a steer is not an answer.
   report. Send one turn with
   `POST /terminals/<terminal-id>/input?message=<text>` so Vibe emits a new
   report.
+- **A turn that CAO did not send keeps the status before it.** CAO lets a
+  `working` report replace `IDLE`, `COMPLETED`, `WAITING_USER_ANSWER` or
+  `ERROR` only after it sends a message. A turn started in the tmux pane, for
+  example after Vibe starts or to recover from `ERROR`, reads the earlier
+  status until Vibe reports `blocked`, `error` or `done`. In that time CAO
+  can deliver an inbox message into the running turn.
+- **A first task whose Enter is swallowed can arrive twice.** When CAO starts a
+  Vibe worker with a task (`assign`, `handoff`) and Vibe reports no turn within
+  8 seconds, CAO pastes the whole task again, up to 3 times. CAO cannot read
+  Vibe's input box, so it cannot see whether the first paste is still there. If
+  only the Enter was swallowed, the copies join and Vibe gets the task twice in
+  one message. Inbox messages are not pasted again: that path re-sends only
+  when it can read the input box.
 - **The herdr backends are not tested.** If a backend passes no terminal output,
-  no report arrives and the status stays `UNKNOWN`.
+  no report arrives: the status stays `UNKNOWN`, and a message reads `ERROR`
+  after 15 seconds.
 - **HTTP MCP servers are not supported yet.** A profile entry with a `url` and
   no `command` stops the launch with a `ProviderError`. An agent-plugin HTTP or
   SSE server is skipped (`mcp.transport_unsupported`), and the terminal starts

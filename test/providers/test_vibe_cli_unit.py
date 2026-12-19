@@ -477,12 +477,12 @@ def test_provider_rebuilt_inside_a_long_turn_completes_at_the_live_done(cao_home
 
 
 @pytest.fixture
-def dispatch_world(cao_home, monkeypatch):
+def vibe_world(cao_home, monkeypatch):
     """Wire terminal ``term-1`` into a real StatusMonitor and ``terminal_service.dispatch_input``.
 
     The pane is a mock. Output reaches the monitor through ``_process_chunk``, as the pipe-pane
-    reader feeds it, and ``agent_step`` and ``inbox_service`` read the same monitor. Vibe
-    starts, gets a first message and finishes its turn.
+    reader feeds it, and ``agent_step`` and ``inbox_service`` read the same monitor. Vibe has
+    started and reported ``idle``.
 
     :param cao_home: Temporary CAO home, so that the provider reads no real terminal log.
     :param monkeypatch: Pytest monkeypatch fixture.
@@ -506,6 +506,17 @@ def dispatch_world(cao_home, monkeypatch):
     monkeypatch.setattr(terminal_service, "inject_memory_context", lambda message, *_: message)
     monkeypatch.setattr(terminal_service, "update_last_active", lambda _id: None)
     monitor._process_chunk("term-1", "\x1b]7501;state=idle:app=vibe\x1b\\")
+    return monitor, clock
+
+
+@pytest.fixture
+def dispatch_world(vibe_world):
+    """Run a first turn in :func:`vibe_world`: a message, then Vibe's ``working`` and ``done``.
+
+    :param vibe_world: The monitor and clock of a terminal whose Vibe has started.
+    :returns: The monitor and the clock, after the first turn.
+    """
+    monitor, clock = vibe_world
     terminal_service.dispatch_input("term-1", "first task")
     monitor._process_chunk("term-1", "\x1b]7501;state=working:app=vibe\x1b\\")
     monitor._process_chunk("term-1", "\x1b]7501;state=done:app=vibe\x1b\\")
@@ -596,6 +607,39 @@ def test_a_status_poll_during_dispatch_does_not_read_the_last_turn(dispatch_worl
     with pytest.raises(StepExecutionError) as waited:
         asyncio.run(agent_step._wait_for_completion("term-1", timeout=0))
     assert waited.value.kind == "timeout"
+
+
+def test_a_first_task_with_no_turn_report_in_8_s_is_pasted_again(vibe_world, monkeypatch):
+    """A worker's first task that Vibe does not report within 8 s is pasted again in full.
+
+    ``assign`` and ``handoff`` confirm the first task with
+    ``_confirm_worker_started_or_resubmit``. Vibe has no composer reader, so CAO cannot see
+    whether the first paste still sits in Vibe's input box, and that path re-sends the whole
+    task (``redeliver_dropped_message_with_boundary``). When only the Enter was swallowed,
+    the two copies join: the known limit in ``docs/vibe-cli.md``.
+
+    :param vibe_world: The monitor and clock of a terminal whose Vibe has started.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(terminal_service, "_DEFERRED_SUBMIT_CONFIRM_TIMEOUT", 0)
+    monkeypatch.setattr(terminal_service, "_DEFERRED_SUBMIT_MAX_RESUBMITS", 1)
+    task = "first task of the new worker"
+    boundary = terminal_service.dispatch_input("term-1", task)
+    started = asyncio.run(
+        terminal_service._confirm_worker_started_or_resubmit(
+            "term-1",
+            task,
+            None,
+            None,
+            None,
+            dispatch_generation=boundary,
+            pre_dispatch_status=TerminalStatus.IDLE,
+        )
+    )
+    backend = terminal_service.get_backend()
+    assert started is False
+    assert [call.args[2] for call in backend.send_keys.call_args_list] == [task, task]
+    backend.send_special_key.assert_not_called()
 
 
 # -- Launch command ----------------------------------------------------------
@@ -1436,10 +1480,16 @@ def test_a_delta_op_that_vibe_does_not_write_is_an_extraction_error(cao_home, op
 
 
 def test_an_envelope_op_keeps_the_answer(cao_home):
-    """``set_envelope`` sets the session fields around the history, so the answer stays."""
+    """``set_envelope`` sets the session fields around the history, so the answer stays.
+
+    The recorded journals drop these ops (``fixtures/VIBE_FIXTURES.md``), so the op is the one
+    that Vibe 3.2.0 writes for a new session: ``SetEnvelopeOp`` (``vibe/_storage.py:1767``),
+    serialized as ``_storage.py:4205`` does (:func:`new_session_envelope`).
+
+    :param cao_home: Temporary CAO home.
+    """
     lines = load_fixture(JOURNAL).splitlines(keepends=True)
-    envelope = {"op": "set_envelope", "state": {"history": {"entries": []}}}
-    install_journal(cao_home, [*lines, journal_record(envelope)])
+    install_journal(cao_home, [*lines, journal_record(new_session_envelope())])
     answer = make_provider().extract_last_message_from_script("pane text")
     assert answer == "hello-from-probe\n\nSKIPPED"
 

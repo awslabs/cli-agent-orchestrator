@@ -311,7 +311,7 @@ provider: claude_code
 ---
 ```
 
-有效值包括：`kiro_cli`、`claude_code`、`codex`、`antigravity_cli`、`hermes`、`kimi_cli`、`mcode`、`vibe`、`copilot_cli`、`opencode_cli`、`omp`、`cursor_cli`。初始会话始终以 `cao launch --provider` 参数为准。详见 [`examples/basics/cross-provider/`](examples/basics/cross-provider/)。
+有效值包括：`kiro_cli`、`claude_code`、`codex`、`antigravity_cli`、`hermes`、`kimi_cli`、`mcode`、`vibe`、`copilot_cli`、`opencode_cli`、`omp`、`cursor_cli`、`qwen_cli`、`grok_cli`。初始会话始终以 `cao launch --provider` 参数为准。详见 [`examples/basics/cross-provider/`](examples/basics/cross-provider/)。
 
 ### Tool Restrictions
 

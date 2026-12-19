@@ -14,8 +14,8 @@ and the `vibe` entries, which were checked against commit
 session-store retention facts, which were checked against commits
 `b43039570884627cfa0aedae5a2eb2480cbfda14` (the retention sweep) and
 `5ef8121a8cf0640c7e8969c29945c21326fda41a` (a store with an unreadable
-subdirectory is kept), and the dispatch-status and `mode=last` failure facts,
-which were checked against commit `683ebfb89af7e636c18653450fc5fa98bcc3c0e3`.
+subdirectory is kept), and the dispatch-status, `mode=full` and `mode=last` facts,
+which were checked against commit `c3e0a7ece847e46e948aa577f8c950b0cfa96b61`.
 
 ## What exists
 
@@ -266,17 +266,26 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   `error`, also on a silent pane (`status_recheck_on_empty_buffer`), so the previous
   turn's answer is never read as this message's. CAO sends no input to a terminal in
   `error`: submit the message or start a turn in the tmux pane
-  ([tmux.md](../tmux.md)), so that Vibe emits a new report. A message sent during a
-  running turn keeps that turn's status ([vibe-cli.md](../vibe-cli.md#status)).
-- **`mode=last` reads the Vibe session journal, not the pane.** `mode=full` has
-  only Vibe's visible rows. The journal is under `logs/vibe/<terminal-id>/sessions/` in the
-  CAO home. It stays when the terminal is deleted; `cleanup_old_data()` at `cao-server`
+  ([tmux.md](../tmux.md)); that turn reads `error` until Vibe reports `blocked`,
+  `error` or `done` (next entry). A message sent during a running turn keeps that
+  turn's status ([vibe-cli.md](../vibe-cli.md#status)).
+- **A Vibe turn that CAO did not send keeps the status before it.** Until CAO sends a
+  message, `StatusMonitor._apply_detection_locked` does not let a `working` report
+  replace a sticky `idle`, `completed`, `waiting_user_answer` or `error`
+  (`_STICKY_READY_STATUSES`). A turn started in the tmux pane, after Vibe starts or to
+  recover from `error`, reads the earlier status until its `blocked`, `error` or `done`
+  ([vibe-cli.md](../vibe-cli.md#known-limitations)).
+- **`mode=last` reads the Vibe session journal, not the pane.** `mode=full` returns
+  the rolling buffer of raw pane output, and captures the pane, which holds only Vibe's
+  visible rows, only when that buffer is empty (`terminal_service.get_output`). The
+  journal is under `logs/vibe/<terminal-id>/sessions/` in the CAO home. It stays when the terminal is deleted; `cleanup_old_data()` at `cao-server`
   start deletes `logs/vibe/<terminal-id>/` once the terminal record is gone and nothing
   in the directory changed for 14 days (`RETENTION_DAYS`, `services/cleanup_service.py`).
   After a hook retry, `mode=last` can hold two answers with an empty line between them
   (`VibeCliProvider.extract_last_message_from_script`); a message that Vibe discarded
-  after a failure, an interrupt or a steer is never returned. When the journal has no answer
-  or cannot be read, `mode=last` fails with HTTP 500; it never falls back to the pane
+  after a failure, an interrupt or a steer is never returned. When the journal has no answer,
+  cannot be read, or holds a record or op that Vibe 3.2.0 does not write, `mode=last`
+  fails with HTTP 500; it never falls back to the pane
   rows (`VibeCliProvider.allow_raw_transcript_fallback`).
 - **A synchronous `handoff` from a Vibe supervisor cannot outlast 60 seconds.**
   Vibe 3.2 runs MCP tool calls inside `run_typescript`, whose budget is fixed at
