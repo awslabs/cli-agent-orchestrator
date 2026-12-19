@@ -675,7 +675,7 @@ def launch(
                 if (
                     caller_terminal_id
                     and "Failed to poll terminal delivery state" in exc.message
-                    and "404" in exc.message
+                    and "404 Client Error" in exc.message
                 ):
                     exc.message += (
                         " A launch made from a terminal is removed when its start fails, "

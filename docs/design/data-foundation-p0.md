@@ -168,7 +168,7 @@ Section 12.2 names the test that drives each path on the PR1 head.
 
 | # | Path | Entry | Reaches `create_terminal` at | Parent resolved by | Row (`primitive`, parent) | Verified |
 |---|---|---|---|---|---|---|
-| 1 | `cao launch` | `cli/commands/launch.py:227` -> `POST /sessions` (`api/main.py:4888`) | `services/session_service.py:154` | step 4 (new `launched_from_terminal_id`), else 5 | `operator_launch`; the launching terminal as `caller` (since `caller_id` on `POST /sessions`), shell terminal or root `operator` | R (`session_service.py:154`), T (CLI) |
+| 1 | `cao launch` | `cli/commands/launch.py:227` -> `POST /sessions` (`api/main.py:4888`) | `services/session_service.py:154` | step 1 (`caller_id` from a CAO terminal), else 4 (`launched_from_terminal_id`), else 5 | `operator_launch`; the launching terminal as `caller` (since `caller_id` on `POST /sessions`), shell terminal or root `operator` | R (`session_service.py:154`), T (CLI) |
 | 1b | Memory sidecar (`cao launch --memory`) | `api/main.py:5092` | `api/main.py:5148` (`delegating_terminal_id=result.id`) | step 2 | `sidecar`; parent = primary terminal | R |
 | 1c | TUI / Web UI "new session" | `web/src/api.ts:1222`, `tui/src/server.rs:1141` -> `POST /sessions` | `session_service.py:154` | step 5 (the UI has no shell id) | `operator_launch`; root `operator` | T |
 | 2 | Web UI "Add Agent" | `web/src/api.ts:1283` -> `api/main.py:5673` | `api/main.py:5762` (no caller keys, comment `:5759-5761`) | step 5 | `operator_add`; root `operator` | R |

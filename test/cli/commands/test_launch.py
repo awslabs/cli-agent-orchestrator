@@ -2072,7 +2072,10 @@ def test_launch_403_from_an_operator_shell_has_no_remedy_text(monkeypatch):
 
 
 def test_launch_headless_failed_start_from_a_terminal_names_the_inbox(monkeypatch):
-    boom = click.ClickException("Failed to poll terminal delivery state: 404 Not Found")
+    boom = click.ClickException(
+        "Failed to poll terminal delivery state: 404 Client Error: Not Found for url: "
+        "http://localhost:9889/terminals/t"
+    )
     result, _ = _launch_in_terminal(
         monkeypatch, "abcd1234", ["--headless", "--yolo", "do it"], wait_side_effect=boom
     )
@@ -2081,7 +2084,10 @@ def test_launch_headless_failed_start_from_a_terminal_names_the_inbox(monkeypatc
 
 
 def test_launch_headless_failed_start_from_an_operator_shell_is_unchanged(monkeypatch):
-    boom = click.ClickException("Failed to poll terminal delivery state: 404 Not Found")
+    boom = click.ClickException(
+        "Failed to poll terminal delivery state: 404 Client Error: Not Found for url: "
+        "http://localhost:9889/terminals/t"
+    )
     result, _ = _launch_in_terminal(
         monkeypatch, None, ["--headless", "--yolo", "do it"], wait_side_effect=boom
     )
@@ -2112,7 +2118,11 @@ def test_launch_ceiling_403_from_a_terminal_gives_no_unset_remedy(monkeypatch):
 
 
 def test_launch_headless_auth_failure_from_a_terminal_is_not_called_a_failed_start(monkeypatch):
-    boom = click.ClickException("Failed to poll terminal delivery state: 401 Unauthorized")
+    # A 401 whose URL happens to contain "404" is still not a removed terminal.
+    boom = click.ClickException(
+        "Failed to poll terminal delivery state: 401 Client Error: Unauthorized for url: "
+        "http://localhost:9889/terminals/a4041234"
+    )
     result, _ = _launch_in_terminal(
         monkeypatch, "abcd1234", ["--headless", "--yolo", "do it"], wait_side_effect=boom
     )
