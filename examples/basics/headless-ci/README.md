@@ -6,7 +6,7 @@ This example shows how to drive a single CAO agent from a CI runner — non-inte
 
 - Spawning an agent with `cao launch --headless --async`.
 - Polling `cao session status --workers --json` until the conductor and every delegated worker settle. The JSON lists the conductor first and then `workers`; the runner keeps polling while any worker is still `processing` (or in another non-terminal state) and fails on a worker `error` or `waiting_user_answer`, so delegated work cannot exit 0 under it.
-- Mapping CAO terminal states to shell exit codes (`0` for success, `1` for error or unanswered prompt, `124` for timeout — matches GNU `timeout`).
+- Mapping CAO terminal states to shell exit codes (`0` for success, `1` for error, unanswered prompt, or three consecutive `cao session status` failures, `124` for timeout — matches GNU `timeout`).
 - Cleaning up the tmux session on exit (success or failure).
 
 ```mermaid
@@ -60,7 +60,7 @@ CAO_CI_TIMEOUT=60 ./examples/basics/headless-ci/run.sh "Quick task"
 | Code | Meaning |
 |------|---------|
 | `0` | Conductor reached `idle` or `completed`, and no delegated worker is still running. |
-| `1` | The conductor or a delegated worker reached `error`, or stalled at `waiting_user_answer` (CI cannot answer). |
+| `1` | The conductor or a delegated worker reached `error`, stalled at `waiting_user_answer` (CI cannot answer), or `cao session status` failed three consecutive polls (for example the server is down or the session was deleted); a single failed poll is tolerated. |
 | `124` | Polling exceeded `CAO_CI_TIMEOUT` seconds (default 600). |
 
 ## Use in GitHub Actions

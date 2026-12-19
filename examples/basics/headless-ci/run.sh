@@ -7,7 +7,9 @@
 # exits with a code that CI can act on:
 #
 #   0 — agent reached idle/completed and no delegated worker is still running
-#   1 — agent or a delegated worker reached error/waiting_user_answer
+#   1 — agent or a delegated worker reached error/waiting_user_answer, or
+#       cao session status failed three consecutive polls (server down,
+#       auth refusal, or deleted session)
 # 124 — timed out (CAO_CI_TIMEOUT seconds, default 600)
 #
 # Usage:
@@ -24,6 +26,9 @@ SESSION_NAME="ci-$$"
 PREFIXED="cao-${SESSION_NAME}"
 TIMEOUT="${CAO_CI_TIMEOUT:-600}"
 POLL_INTERVAL="${CAO_CI_POLL_INTERVAL:-5}"
+# Tolerate a one-off status-poll failure (for example a restarting server), but
+# do not poll a dead server or a deleted session until the timeout.
+MAX_FAILED_POLLS=3
 
 cleanup() {
     local code=$?
@@ -40,8 +45,19 @@ cao launch --agents ci_developer \
     "${PROMPT}"
 
 START=$(date +%s)
+FAILED_POLLS=0
 while true; do
-    STATUS_JSON=$(cao session status "${PREFIXED}" --workers --json 2>/dev/null || echo "")
+    if STATUS_JSON=$(cao session status "${PREFIXED}" --workers --json 2>/dev/null); then
+        FAILED_POLLS=0
+    else
+        FAILED_POLLS=$((FAILED_POLLS + 1))
+        STATUS_JSON=""
+        if [ "${FAILED_POLLS}" -ge "${MAX_FAILED_POLLS}" ]; then
+            echo "[ci] cao session status failed ${FAILED_POLLS} consecutive polls — failing" >&2
+            cao session status "${PREFIXED}" --workers || true
+            exit 1
+        fi
+    fi
     STATUS=$(echo "${STATUS_JSON}" | grep -oE '"status":[[:space:]]*"[a-zA-Z_]+"' | head -1 | sed -E 's/.*"([a-zA-Z_]+)"/\1/' || true)
     # The JSON puts the conductor first and then "workers". Collapse the
     # pretty-printed document to one line and drop everything through the
