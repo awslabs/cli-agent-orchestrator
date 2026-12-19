@@ -321,8 +321,10 @@ CAO then:
 The reservation lasts `backlog.attempts.reservation_seconds` (default 900).
 Assigning the task to a worker before it ends makes the attempt `active`;
 otherwise it closes as `reservation_expired` and the item is ready again. A
-retry with the same key returns 200 with the same attempt. `start` refuses with
-409 and records the refusal, checking in this order:
+retry with the same key returns 200 with the same attempt, unless the attempt
+closed before it had a task: then the retry answers 409 with the attempt's close
+reason as `reason`. `start` refuses with 409 and records the refusal, checking
+in this order:
 
 - `conductor_changed`: the binding moved, or its conductor is no longer live,
   between the caller check and the reservation;
@@ -336,7 +338,10 @@ A caller that isn't the bound conductor's current launch gets 403, and no row
 is written. Two 409s are retryable and record nothing: `busy` (the workplace
 stayed busy through one retry) and `in_progress` (a same-key replay waited 10
 seconds for the first call to link its task). A task the task service refuses,
-at creation or approval, closes the attempt as `task_refused`.
+at creation or approval, closes the attempt as `task_refused`. If a refresh
+closes the attempt while its task is being created, for example as
+`reservation_expired`, the start answers 409 with that close reason and the task
+it created is left unlinked.
 
 While the attempt is open, each refresh follows the task and its worker:
 
