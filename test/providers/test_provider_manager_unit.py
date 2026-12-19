@@ -490,6 +490,30 @@ def test_cleanup_provider_retains_restored_grok_metadata_when_cleanup_is_deferre
         assert manager.cleanup_provider("restored-grok") is False
 
 
+def test_cleanup_provider_retains_restored_vibe_metadata_when_cleanup_is_deferred():
+    """After a restart, a Vibe directory that cannot be deleted keeps the DB row for a retry."""
+
+    manager = ProviderManager()
+    cleanup_only_provider = MagicMock()
+    cleanup_only_provider.cleanup.return_value = False
+    with (
+        patch(
+            "cli_agent_orchestrator.providers.manager.get_terminal_metadata",
+            return_value={
+                "provider": ProviderType.VIBE.value,
+                "tmux_session": "s1",
+                "tmux_window": "w1",
+                "agent_profile": "developer",
+            },
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.manager.VibeCliProvider",
+            return_value=cleanup_only_provider,
+        ),
+    ):
+        assert manager.cleanup_provider("restored-vibe") is False
+
+
 def test_list_providers():
     """Test list_providers returns correct mapping."""
 

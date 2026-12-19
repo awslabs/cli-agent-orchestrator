@@ -971,6 +971,28 @@ def test_cleanup_keeps_the_session_and_removes_the_rest(cao_home):
     assert (cao_home / "logs" / "vibe" / "term-1" / "sessions").is_dir()
 
 
+def test_cleanup_reports_whether_the_launch_files_are_gone(cao_home, caplog):
+    """Cleanup returns False while the directory cannot be deleted, so the caller can retry.
+
+    :param cao_home: Temporary CAO home.
+    :param caplog: Captured log records.
+    """
+    provider = make_provider(agent_profile="developer_vibe")
+    launch(provider, make_profile(system_prompt="Body"))
+    root = cao_home / "tmp" / "vibe" / "term-1"
+    with (
+        patch(f"{MODULE}.shutil.rmtree", side_effect=PermissionError(13, "Permission denied")),
+        caplog.at_level(logging.WARNING, logger=MODULE),
+    ):
+        assert provider.cleanup() is False
+    assert root.is_dir()
+    [warning] = vibe_warnings(caplog)
+    assert str(root) in warning
+    assert provider.cleanup() is True
+    assert not root.exists()
+    assert provider.cleanup() is True
+
+
 def test_initialize_waits_for_mcp_server_registration(cao_home):
     """``initialize()`` waits for declared MCP servers to publish or touch descriptors.
 

@@ -428,12 +428,15 @@ class ProviderManager:
                 )
             elif metadata and metadata.get("provider") == ProviderType.VIBE.value:
                 # The agent file and the MCP overlay, which holds the servers' env.
-                VibeCliProvider(
+                restored_vibe_provider = VibeCliProvider(
                     terminal_id,
                     metadata["tmux_session"],
                     metadata["tmux_window"],
                     metadata.get("agent_profile"),
-                ).cleanup()
+                )
+                if restored_vibe_provider.cleanup() is False:
+                    logger.warning("Cleanup deferred for restored Vibe provider: %s", terminal_id)
+                    return False
                 logger.info("Cleaned up restored Vibe provider for terminal: %s", terminal_id)
             elif metadata and metadata.get("provider") == ProviderType.KIMI_CLI.value:
                 # Kimi Code copies the operator's credentials, MCP configuration

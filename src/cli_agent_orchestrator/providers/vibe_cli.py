@@ -635,12 +635,18 @@ class VibeCliProvider(BaseProvider):
         """Return Vibe's exit command."""
         return "/exit"
 
-    def cleanup(self) -> None:
-        """Delete this terminal's agent file and MCP overlay; the session store stays."""
+    def cleanup(self) -> bool:
+        """Delete this terminal's agent file and MCP overlay; the session store stays.
+
+        :returns: True once the directory is gone, False when it could not be deleted: the
+            caller then keeps the terminal's record, so a later cleanup can try again.
+        """
+        self._initialized = False
         try:
             shutil.rmtree(self._root)
         except FileNotFoundError:
             pass
         except OSError as exc:
             logger.warning("Vibe cleanup failed for %s: %s", self._root, exc)
-        self._initialized = False
+            return False
+        return True
