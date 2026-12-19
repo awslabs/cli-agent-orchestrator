@@ -3,6 +3,7 @@
 import logging
 import os
 import shutil
+import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
@@ -112,6 +113,26 @@ def _newest_mtime(root: Path) -> float:
     return newest
 
 
+def _make_dirs_owner_writable(root: Path) -> None:
+    """Give the owner full access to ``root`` and to every directory below it.
+
+    Vibe 3.2 keeps copies of its own plugin packages under ``sessions/plugins/packages/``
+    with the read-only modes of their pinned checkout, and :func:`shutil.rmtree` cannot
+    unlink an entry of a directory that the owner cannot write. File modes stay as they are:
+    unlinking a file needs write access on its directory only, and a file can be a hard
+    link whose mode is shared with a path outside ``root``. The walk does not follow
+    symlinks, so no directory outside ``root`` changes.
+
+    :param root: The directory about to be deleted.
+    :raises OSError: A directory could not be listed, or its mode could not be read or
+        changed.
+    """
+    for dirpath, _, _ in os.walk(root, topdown=True, onerror=_raise_walk_error, followlinks=False):
+        mode = stat.S_IMODE(os.lstat(dirpath).st_mode)
+        if (mode & stat.S_IRWXU) != stat.S_IRWXU:
+            os.chmod(dirpath, mode | stat.S_IRWXU)
+
+
 def _cleanup_old_vibe_dirs(
     vibe_root: Path, cutoff_ts: float, terminal_service_mod: ModuleType
 ) -> int:
@@ -162,6 +183,7 @@ def _cleanup_old_vibe_dirs(
             continue
         # Caught per entry: an escaping error would skip the rest of cleanup_old_data.
         try:
+            _make_dirs_owner_writable(entry)
             shutil.rmtree(entry)
         except OSError as exc:
             logger.warning("Could not delete Vibe session directory %s: %s", entry, exc)

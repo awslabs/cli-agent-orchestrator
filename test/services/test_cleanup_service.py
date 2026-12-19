@@ -3,6 +3,7 @@
 import logging
 import os
 import shutil
+import stat
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -862,3 +863,60 @@ class TestVibeSessionRetention:
         [warning] = [w for w in _warnings(caplog) if "Vibe session directory" in w]
         assert str(failed) in warning
         mock_handoff.assert_called_once()
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permission bits")
+    def test_read_only_plugin_package_copies_are_deleted(self, tmp_path, caplog):
+        """A store holding Vibe's read-only copies of its plugin packages is deleted whole.
+
+        Vibe 3.2 copies its own plugin packages under ``sessions/plugins/packages/`` with the
+        read-only modes of their pinned checkout (``0o555`` directories, ``0o444`` files),
+        and ``shutil.rmtree`` cannot unlink an entry of a directory without write access.
+        The sweep gives the owner write access to each directory of the store first. It
+        does not follow the symlink to a read-only directory outside the store, and it
+        leaves file modes alone: the hard-linked file shares its mode with its path outside
+        the store.
+
+        :param tmp_path: Temporary directory.
+        :param caplog: Captured log records.
+        """
+        vibe_root = tmp_path / "vibe"
+        dead = _make_vibe_dir(vibe_root, "dead-term")
+        packages = dead / "sessions" / "plugins" / "packages"
+        package = packages / "pkg"
+        package.mkdir(parents=True)
+        (package / "plugin.toml").write_text("name = 'pkg'\n")
+        outside_file = tmp_path / "outside.toml"
+        outside_file.write_text("x\n")
+        os.link(outside_file, package / "linked.toml")
+        outside_dir = tmp_path / "outside-dir"
+        outside_dir.mkdir()
+        link = package / "outside-dir"
+        link.symlink_to(outside_dir, target_is_directory=True)
+        _age_tree(dead, days=10)
+        old = (datetime.now() - timedelta(days=10)).timestamp()
+        os.utime(link, (old, old), follow_symlinks=False)
+        terminal_service = MagicMock()
+        terminal_service.get_terminal_metadata.return_value = None
+        cutoff_ts = (datetime.now() - timedelta(days=7)).timestamp()
+
+        for path, mode in (
+            (package / "plugin.toml", 0o444),
+            (outside_file, 0o444),
+            (outside_dir, 0o555),
+            (package, 0o555),
+            (packages, 0o555),
+        ):
+            path.chmod(mode)
+        try:
+            with caplog.at_level(logging.WARNING, logger=_CLEANUP_LOGGER):
+                deleted = _cleanup_old_vibe_dirs(vibe_root, cutoff_ts, terminal_service)
+        finally:
+            for path in (packages, package):
+                if path.exists():
+                    path.chmod(0o700)
+
+        assert deleted == 1
+        assert not dead.exists()
+        assert _warnings(caplog) == []
+        assert stat.S_IMODE(outside_file.stat().st_mode) == 0o444
+        assert stat.S_IMODE(outside_dir.stat().st_mode) == 0o555
