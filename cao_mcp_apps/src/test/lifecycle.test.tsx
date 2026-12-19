@@ -172,6 +172,57 @@ describe("EventStreamView — live SSE subscription", () => {
     view.unmount();
   });
 
+  it("still subscribes to the live feed, and shows the error, when the history fetch fails", async () => {
+    const liveEvent: CaoEvent = {
+      id: "live-after-failure",
+      kind: "completion",
+      terminal_id: "t1",
+      session_name: "cao-x",
+      timestamp: "2026-01-01T00:00:09Z",
+      detail: {},
+    };
+    let push: ((ev: { data: string }) => void) | undefined;
+    const factory = (): EventSourceLike => ({
+      addEventListener: (_type, listener) => {
+        push = listener;
+      },
+      close: () => {},
+    });
+    const host = buildHost({
+      tools: {
+        cao_fetch_history: () => {
+          throw new Error("history timed out");
+        },
+        subscribe_events: () => ({
+          sse_url: "/events",
+          base_url: "http://127.0.0.1:54321",
+        }),
+      },
+    });
+    const app = makeApp(host);
+    const view = render(
+      <EventStreamView app={app} eventSourceFactory={factory} />,
+    );
+
+    // The failure is shown, not swallowed.
+    const alert = await screen.findByTestId("history-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toContain("history timed out");
+
+    // The subscribe step ran anyway, and a live frame still reaches the ticker.
+    await waitFor(() =>
+      expect(host.toolCalls.map((c) => c.name)).toContain("subscribe_events"),
+    );
+    await waitFor(() => expect(push).toBeTypeOf("function"));
+    push!({ data: JSON.stringify(liveEvent) });
+    await waitFor(() =>
+      expect(screen.getAllByTestId("event-row")).toHaveLength(1),
+    );
+
+    app.disconnect();
+    view.unmount();
+  });
+
   it("takes an absolute stream URL from the host as given", async () => {
     const urls: string[] = [];
     const factory = (url: string): EventSourceLike => {

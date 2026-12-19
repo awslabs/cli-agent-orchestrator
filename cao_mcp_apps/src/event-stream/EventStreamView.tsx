@@ -60,6 +60,7 @@ export function EventStreamView({
   eventSourceFactory,
 }: EventStreamViewProps): React.JSX.Element {
   const [events, setEvents] = useState<CaoEvent[]>(initialEvents ?? []);
+  const [historyError, setHistoryError] = useState<string | undefined>();
   const seen = useRef<Set<string>>(
     new Set((initialEvents ?? []).map((e) => e.id)),
   );
@@ -77,9 +78,21 @@ export function EventStreamView({
     let cancelled = false;
 
     app.connect().then(async () => {
-      // 1) Hydrate from history (re-mount safe).
-      const history = await app.fetchHistory(HISTORY_LIMIT);
-      if (!cancelled) ingest(history);
+      // 1) Hydrate from history (re-mount safe). A failed or slow history call
+      //    must not stop the live stream, so show the error and carry on.
+      try {
+        const history = await app.fetchHistory(HISTORY_LIMIT);
+        if (!cancelled) {
+          setHistoryError(undefined);
+          ingest(history);
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setHistoryError(
+            e instanceof Error && e.message ? e.message : "history unavailable",
+          );
+        }
+      }
 
       // 2) Subscribe to the live SSE feed via the descriptor.
       try {
@@ -113,6 +126,16 @@ export function EventStreamView({
   return (
     <div className="cao-root">
       <HeaderBar title="Governance Stream" />
+      {historyError && (
+        <div
+          className="cao-taskcontrol-error"
+          role="alert"
+          data-testid="history-error"
+        >
+          Could not load event history: {historyError}. Showing live events
+          only.
+        </div>
+      )}
       <EventStream events={events} emptyLabel="No fleet events yet" />
     </div>
   );
