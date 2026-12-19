@@ -474,7 +474,12 @@ class VibeCliProvider(BaseProvider):
             self._osc_carry = "\x1b" if data.endswith("\x1b") else ""
 
     def _seed_state_from_log(self) -> None:
-        """Seed ``_state`` once from ``logs/terminal/<id>.log`` after a server restart."""
+        """Seed the status once from ``logs/terminal/<id>.log``, before the first status read.
+
+        This restores a provider rebuilt after a server restart. A live report that came first
+        stays the state. Any turn report in the log means that a message was dispatched before
+        the restart, so a later ``done`` reads as COMPLETED.
+        """
         self._log_seeded = True
         log_path = LOG_DIR / "terminal" / f"{self.terminal_id}.log"
         try:
@@ -485,10 +490,10 @@ class VibeCliProvider(BaseProvider):
         except OSError:
             return
         states = _PROGRAM_STATUS_PATTERN.findall(tail)
-        if states:
+        if states and self._state is None:
             self._state = states[-1]
-            if self._state == "done":
-                self._task_dispatched = True
+        if any(state in ("working", "blocked", "error", "done") for state in states):
+            self._task_dispatched = True
 
     def get_status(self, buffer: str) -> TerminalStatus:
         """Return the status from Vibe's latest OSC 7501 report; the screen text is not read."""
@@ -499,7 +504,7 @@ class VibeCliProvider(BaseProvider):
             command = get_backend().get_pane_current_command(self.session_name, self.window_name)
             if command == self.shell_baseline:
                 return TerminalStatus.ERROR
-        if self._state is None and not self._log_seeded:
+        if not self._log_seeded:
             self._seed_state_from_log()
         if self._state is None:
             # No report yet: Vibe has not started, or the backend passes no output (herdr).
@@ -509,10 +514,13 @@ class VibeCliProvider(BaseProvider):
                 self._awaiting_turn_since is not None
                 and time.monotonic() - self._awaiting_turn_since >= _AWAITING_TURN_TIMEOUT_S
             ):
-                # Do not leave a swallowed submit wedged in PROCESSING or stale COMPLETED.
-                return TerminalStatus.IDLE
-            # Until Vibe reports ``working``, the last report is from an earlier turn.
-            return TerminalStatus.PROCESSING
+                # No ``working`` came: the message started no turn (a swallowed Enter), or it
+                # came during a turn, which Vibe does not report again. The last report counts.
+                self._awaiting_turn = False
+                self._awaiting_turn_since = None
+            else:
+                # Until Vibe reports ``working``, the last report is from an earlier turn.
+                return TerminalStatus.PROCESSING
         if self._state in ("idle", "done"):
             return TerminalStatus.COMPLETED if self._task_dispatched else TerminalStatus.IDLE
         return _STATE_STATUS.get(self._state, TerminalStatus.UNKNOWN)

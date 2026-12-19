@@ -280,8 +280,13 @@ def test_restored_provider_seeds_state_from_terminal_log(cao_home):
     assert missing.get_status("") == TerminalStatus.UNKNOWN
 
 
-def test_awaiting_turn_latch_expires_to_idle_when_no_turn_starts(monkeypatch):
-    """A swallowed submit drops the PROCESSING latch back to IDLE after the confirm timeout."""
+def test_awaiting_turn_latch_expires_to_the_last_report_when_no_turn_starts(monkeypatch):
+    """A swallowed submit drops the PROCESSING latch after the confirm timeout.
+
+    No turn started, so the last report counts again: the earlier turn's ``done``.
+
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
     clock = [100.0]
     monkeypatch.setattr(f"{MODULE}.time.monotonic", lambda: clock[0])
 
@@ -292,12 +297,66 @@ def test_awaiting_turn_latch_expires_to_idle_when_no_turn_starts(monkeypatch):
     assert provider.get_status("") == PROCESSING
 
     clock[0] += 20.0
-    assert provider.get_status("") == TerminalStatus.IDLE
+    assert provider.get_status("") == COMPLETED
 
     provider.mark_input_received()
     assert provider.get_status("") == PROCESSING
     provider.record_status_chunk("\x1b]7501;state=error:app=vibe\x1b\\", epoch=1)
     assert provider.get_status("") == TerminalStatus.ERROR
+
+
+def test_latch_expiry_during_a_turn_keeps_the_turn_status(monkeypatch):
+    """A message sent while a turn runs reads as that turn once its latch expires.
+
+    Vibe reports no second ``working`` for such a message, so the latch expires while the turn
+    still runs: PROCESSING until ``done``, then COMPLETED.
+
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    clock = [100.0]
+    monkeypatch.setattr(f"{MODULE}.time.monotonic", lambda: clock[0])
+    provider = make_provider()
+    provider.record_status_chunk("\x1b]7501;state=idle:app=vibe\x1b\\", epoch=0)
+    provider.mark_input_received()
+    provider.record_status_chunk("\x1b]7501;state=working:app=vibe\x1b\\", epoch=0)
+    provider.mark_input_received()
+    clock[0] += 20.0
+    assert provider.get_status("") == PROCESSING
+    provider.record_status_chunk("\x1b]7501;state=done:app=vibe\x1b\\", epoch=0)
+    assert provider.get_status("") == COMPLETED
+
+
+@pytest.mark.parametrize("live_first", [False, True], ids=["status-read-first", "live-done-first"])
+@pytest.mark.parametrize(
+    ("seeded", "seeded_status"),
+    [("working", PROCESSING), ("blocked", TerminalStatus.WAITING_USER_ANSWER)],
+    ids=["working", "blocked"],
+)
+def test_provider_rebuilt_during_a_turn_completes_at_the_live_done(
+    cao_home, seeded, seeded_status, live_first
+):
+    """A provider rebuilt while a turn runs reads that turn's live ``done`` as COMPLETED.
+
+    The turn report in the terminal log shows that a message was dispatched before the
+    restart. The log is read before the first status, also when a live report comes first,
+    and that live report stays the state.
+
+    :param cao_home: Temporary CAO home.
+    :param seeded: The last state in the terminal log.
+    :param seeded_status: The status that ``seeded`` reads as.
+    :param live_first: Whether the live ``done`` comes before the first status read.
+    """
+    log_dir = cao_home / "logs" / "terminal"
+    log_dir.mkdir(parents=True)
+    (log_dir / "term-1.log").write_text(
+        f"\x1b]7501;state=idle:app=vibe\x1b\\\x1b]7501;state={seeded}:app=vibe\x1b\\",
+        encoding="utf-8",
+    )
+    provider = make_provider()
+    if not live_first:
+        assert provider.get_status("") == seeded_status
+    provider.record_status_chunk("\x1b]7501;state=done:app=vibe\x1b\\", epoch=1)
+    assert provider.get_status("") == COMPLETED
 
 
 # -- Launch command ----------------------------------------------------------
