@@ -71,6 +71,20 @@ def _reject_non_json_constant(name: str) -> None:
     raise ValueError(f"{name} is not JSON")
 
 
+def _parse_json_int(text: str) -> Any:
+    """``parse_int`` hook: an integer past Python's digit limit is valid JSON.
+
+    From Python 3.11 ``int()`` raises ``ValueError`` for more than 4300 digits, so
+    ``json.load`` would call a valid file "not valid JSON". Claude Code reads such a
+    number, so it is the same case as ``1e400``: return infinity, which loads fine and
+    later fails the ``allow_nan=False`` write-back, leaving the file as it is.
+    """
+    try:
+        return int(text)
+    except ValueError:
+        return float("inf")
+
+
 # Sentinel so _build_claude_command can tell "caller passed no profile, load it"
 # from "caller explicitly passed None" (native/missing profile). initialize()
 # loads the profile once and passes it in; direct callers omit it and get a
@@ -1180,8 +1194,9 @@ class ClaudeCodeProvider(BaseProvider):
         * A read-only file is left alone too: one with no write bit in its mode (root
           included), or one the user running CAO cannot write.
         * A file holding a number that cannot be written back as JSON, such as ``1e400``
-          (Python reads it as infinity), is left alone too. Claude Code reads that
-          number fine, so it shows no error (``claude_code_complains=False``).
+          (Python reads it as infinity) or an integer of more than 4300 digits (Python
+          refuses to convert it), is left alone too. Claude Code reads those numbers
+          fine, so it shows no error (``claude_code_complains=False``).
         * A symlink (a dotfiles manager's) is followed: the target is replaced
           and the link stays.
         * The file is read and written as UTF-8 whatever the locale says, and
@@ -1242,7 +1257,9 @@ class ClaudeCodeProvider(BaseProvider):
             try:
                 existing_mode = stat.S_IMODE(os.stat(link_path).st_mode)
                 with open(link_path, encoding="utf-8") as f:
-                    loaded = json.load(f, parse_constant=_reject_non_json_constant)
+                    loaded = json.load(
+                        f, parse_constant=_reject_non_json_constant, parse_int=_parse_json_int
+                    )
             except FileNotFoundError:
                 # Absent (or a link to nothing): nothing to lose, start empty.
                 existing_mode = None

@@ -517,8 +517,10 @@ Before the first Claude launch that uses the flag or `--permission-mode bypassPe
 with the user's OK, capture only the prior state of `skipDangerousModePermissionPrompt`
 into a private file. The record never prints values. A file that isn't valid JSON, or
 isn't a JSON object, makes the capture stop: stop and ask the user before launching,
-because the launch waits at Claude Code's "Settings Error" dialog until the file is
-fixed. CAO leaves such a file as it is, so there is nothing to undo. Do not overwrite
+because the launch waits at Claude Code's "Settings Error" dialog until a person
+answers it (the options are listed under
+[Permission Bypass](../claude-code.md#permission-bypass)). CAO leaves such a file as
+it is, so there is nothing to undo. Do not overwrite
 an earlier record.
 If `~/.claude` does not exist, complete the provider's first run (step 3) before
 capturing the key state; if it is still missing, stop and ask rather than creating

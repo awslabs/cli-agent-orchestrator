@@ -173,16 +173,16 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   (`services/inbox_service.py:370-384`; [claude-code.md](../claude-code.md#eager-inbox-delivery)).
 - **A slow start that "times out" may still be running.** CAO answers the bypass and
   folder-trust dialogs and declines the Bedrock model-upgrade nudge
-  (`providers/claude_code.py:1245-1268`). A dialog it doesn't know waits out
+  (`providers/claude_code.py:1262-1285`). A dialog it doesn't know waits out
   `provider_init_timeout` (60 s). A supervisor already working when the wait ends can
   still count as started ([claude-code.md](../claude-code.md#how-cao-knows-claude-code-has-started)).
 - **A Claude Code launch can add one key to your own `~/.claude/settings.json`.** CAO adds
   `skipDangerousModePermissionPrompt: true` only for a launch with
   `--dangerously-skip-permissions`, and never over an existing value or a file it can't
-  use (`providers/claude_code.py:1093-1243`). It answers Claude Code's bypass dialog only
+  use (`providers/claude_code.py:1107-1260`). It answers Claude Code's bypass dialog only
   when the launch asked for bypass mode and the dialog is on the visible screen, not
-  merely in the history (`_handle_startup_prompts`, `providers/claude_code.py:1356-1418`;
-  the shape helpers are at `981-1092`). Which launches write, when Claude Code writes
+  merely in the history (`_handle_startup_prompts`, `providers/claude_code.py:1373-1435`;
+  the shape helpers are at `995-1106`). Which launches write, when Claude Code writes
   `true` itself, and the unanswered Settings Error dialog:
   [claude-code.md](../claude-code.md#permission-bypass).
 

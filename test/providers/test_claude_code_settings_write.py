@@ -435,6 +435,10 @@ _OVERFLOWING_NUMBERS = [
     '{"a": -1e400}',
     '{"a": 1E+999}',
     '{"env": {"x": 1}, "list": [1, {"deep": 1e400}]}',
+    # A valid integer past Python's 4300-digit limit: json.load raises ValueError
+    # for it, but Claude Code reads it, so it is the same case as 1e400.
+    '{"a": ' + "9" * 5000 + "}",
+    '{"env": {"x": 1}, "list": [1, {"deep": -' + "9" * 5000 + "}]}",
 ]
 
 
@@ -497,6 +501,27 @@ class TestANumberJsonCannotWriteIsNeverRewritten:
 
             assert len(_warnings(caplog)) == 1
             assert _SECRET not in caplog.text
+
+    def test_a_huge_integer_in_a_file_that_already_has_the_key_is_silent(self, home, caplog):
+        content = '{"skipDangerousModePermissionPrompt": false, "a": ' + "9" * 5000 + "}"
+        path = _put(home, content)
+
+        with caplog.at_level(logging.WARNING, logger=_CC):
+            _run_initialize()
+
+        assert path.read_text() == content
+        assert _warnings(caplog) == []
+
+    def test_an_integer_at_the_digit_limit_still_round_trips(self, home):
+        before = '{"a": ' + "9" * 4300 + "}"
+        path = _put(home, before)
+
+        launch = _run_initialize()
+
+        assert launch.result is True
+        after = json.loads(path.read_text())
+        assert after.pop(_KEY) is True
+        assert after == {"a": int("9" * 4300)}
 
     def test_large_but_finite_numbers_still_round_trip(self, home):
         before = (

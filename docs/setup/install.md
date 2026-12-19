@@ -398,7 +398,8 @@ For `claude_code`, get the user's OK **before** recording the prior key state or
 launching. Follow [the key-only capture procedure](providers.md#claude-settings-undo)
 before launch. If the file isn't valid JSON, or isn't a JSON object, the capture stops
 on it: stop and ask the user before launching, because the launch waits at Claude
-Code's Settings Error dialog until the file is fixed. CAO leaves such a file as it is,
+Code's Settings Error dialog until a person answers it (the options are listed under
+[Permission Bypass](../claude-code.md#permission-bypass)). CAO leaves such a file as it is,
 so there is nothing to undo.
 The file can also end with `true` that CAO did not write, because Claude Code records it
 when its bypass dialog is accepted. The rules are in
