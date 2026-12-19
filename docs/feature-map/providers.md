@@ -7,8 +7,10 @@ never came", so this file is mostly about which signals to trust.
 
 Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`,
 except the `providers/claude_code.py` line numbers in the `claude_code` entries, which were checked
-against the change that last edited them (pull request #1786), and the
-`opencode_cli` startup facts, which were checked against commit `c864393fa465da00f31bd4b2c9d77874b8714907`.
+against the change that last edited them (pull request #1786), the
+`opencode_cli` startup facts, which were checked against commit `c864393fa465da00f31bd4b2c9d77874b8714907`,
+and the `vibe` entries, which were checked against commit
+`7bd7e684e1766916e21403cea4794bdc1d20d348` and Mistral Vibe 3.2.0.
 
 ## What exists
 
@@ -242,7 +244,9 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   `VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS=true`.
 - **After a `cao-server` restart, a rebuilt Vibe provider seeds its state from the tail of `logs/terminal/<terminal-id>.log`.**
   `VibeCliProvider._seed_state_from_log` reads only the last 64 KiB (65,536
-  bytes) of that log and stays `unknown` when the tail has no OSC 7501 report
+  bytes) of that log and stays `unknown` when the tail has no OSC 7501 report.
+  To recover, send one turn with `POST /terminals/<terminal-id>/input?message=<text>`
+  (`api/main.py`, `send_terminal_input`), so Vibe emits a new report
   ([vibe-cli.md](../vibe-cli.md#known-limitations)).
 - **A hook retry is not a completion.** When a `post_agent` hook sends a turn back,
   the pane shows "Requested turn revision" (also in

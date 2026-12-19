@@ -16,9 +16,17 @@ CAO does not install Vibe and does not change `~/.vibe`.
 
 ## Quick start
 
+In one terminal, install the profile and start the server. `uv run cao-server`
+runs in the foreground, so leave it running:
+
 ```bash
 cao install developer --provider vibe
 uv run cao-server
+```
+
+In a second terminal, launch the agent:
+
+```bash
 cao launch --agents developer --provider vibe
 ```
 
@@ -87,19 +95,31 @@ run for CAO workers.
 ## MCP servers and terminal identity
 
 Each stdio server of the profile becomes a Vibe `mcp_servers` entry with
-`command`, `args`, `env` and `cwd`. CAO resolves the command and adds
-`CAO_TERMINAL_ID` and the address of the CAO server (`CAO_API_*`,
-`CAO_HOME_DIR`), so the CAO MCP server calls back the server that started the
-worker.
+`command`, `args`, `env` and `cwd`. CAO sets `CAO_TERMINAL_ID` in the `env` of
+every entry to the terminal's own id, replacing any value the profile gives it.
+Only an entry that launches the bundled `cao-mcp-server` (judged by its command
+and arguments, not by its name) also gets the address of the CAO server. For
+such an entry, CAO adds each of `CAO_API_HOST`, `CAO_API_PORT` and
+`CAO_HOME_DIR` that is set on `cao-server`, keeping any value the entry's own
+`env` already sets, and resolves a bare `cao-mcp-server` command to the server
+of the running CAO. So the CAO MCP server calls back the server that started
+the worker.
 
 Vibe merges this list with the servers in your `config.toml` by `name`. Give
 the profile's servers names that your own configuration does not use.
 
 MCP servers of installed [agent plugins](agent-plugins.md) are added at launch
-time, like the profile's own. Vibe's stdio entry has a `cwd` key, so an
-agent-plugin server's working directory is passed as is.
+time, like the profile's own, even when the profile's `allowedTools` does not
+name them (see [Tool restrictions](#tool-restrictions-and-approvals)). Vibe's
+stdio entry has a `cwd` key, so an agent-plugin server's working directory is
+passed as is.
 
-A server with a `url` (HTTP) stops the launch with an error in this version.
+Vibe gets stdio servers only. A profile `mcpServers` entry with a `url` and no
+`command` stops the launch with a `ProviderError`. An agent-plugin `mcp.json`
+entry with an HTTP or SSE transport is skipped with the finding
+`mcp.transport_unsupported`, and the terminal still starts with the other
+servers.
+
 When a profile declares MCP servers, `initialize()` waits for Vibe to write
 or touch their tool descriptors under `logs/vibe/<terminal-id>/mcp-descriptors/`
 before sending the first message, avoiding Vibe's 2.5-second cold-discovery
@@ -113,6 +133,10 @@ Vibe has no flag that takes CAO's tool vocabulary, so restrictions are
 **prompt-only** for `vibe`. A restricted profile gets CAO's security prompt and
 its allowed tools in the agent instructions, and Vibe runs every tool call
 without a prompt. Do not use `vibe` for security-critical restricted work.
+
+The same holds for the MCP servers of installed agent plugins: their stdio
+servers are in `VIBE_MCP_SERVERS` even when `allowedTools` does not name them,
+and `allowedTools` restricts them only through the prompt instructions.
 
 If your configuration still makes Vibe show a permission dialog, the terminal
 reads `WAITING_USER_ANSWER`. CAO holds inbox messages until you answer the
@@ -177,11 +201,15 @@ An answer that only repeats the answer before it is given once.
   The rebuilt provider scans only the last 64 KiB (65,536 bytes) of
   `logs/terminal/<terminal-id>.log`. The status is `UNKNOWN` if that log was
   pruned, has no report yet, or has more than 64 KiB of output after its last
-  report. Send one turn via `POST /terminals/<terminal-id>/input` so Vibe emits
-  a new report.
+  report. Send one turn with
+  `POST /terminals/<terminal-id>/input?message=<text>` so Vibe emits a new
+  report.
 - **The herdr backends are not tested.** If a backend passes no terminal output,
   no report arrives and the status stays `UNKNOWN`.
-- **HTTP MCP servers are not supported yet.**
+- **HTTP MCP servers are not supported yet.** A profile entry with a `url` and
+  no `command` stops the launch with a `ProviderError`. An agent-plugin HTTP or
+  SSE server is skipped (`mcp.transport_unsupported`), and the terminal starts
+  without it.
 - **No resume.** Each CAO terminal starts a new Vibe session.
 
 ## Troubleshooting

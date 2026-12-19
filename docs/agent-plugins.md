@@ -250,23 +250,40 @@ citing the specification clause it enforces:
 | `fatal` | The plugin is rejected. Nothing is installed. |
 | `skipped` | One skill, component type, or server entry was dropped. The rest still load. |
 
-**A plugin never widens an agent's tool allowlist.** A plugin-provided MCP server
-reaches an agent only if that agent's profile names it — `"*"`, an explicit
-`@server-name`, or a matching glob in `allowedTools`. A glob is matched
+**A plugin never widens an agent's tool allowlist.** Delivering a plugin's MCP
+server and granting it are separate steps. CAO merges each mapped
+plugin-provided server into the agent profile's `mcpServers` at install time or
+at launch time, depending on the provider, whether or not the profile grants it.
+CAO never grants one on its own: it does not append `@<server>` for a
+plugin-provided server to any `allowedTools` list, and the server is granted
+only if that agent's profile names it — `"*"`, an explicit `@server-name`, or a
+matching glob in `allowedTools`. A glob is matched
 **case-sensitively** against the servers actually delivered to that agent, so
 `@plugin-*` grants a delivered `plugin-tools`, `@PLUGIN-*` grants nothing, and a
-pattern matching nothing delivered grants nothing. Servers you declare in the
-profile yourself are still granted automatically; only plugin-provided ones are
-excluded.
+pattern matching nothing delivered grants nothing. CAO still appends
+`@<server>` for a server you declare in the profile yourself, but only to an
+allowlist it chose for you (a role default, or the developer default when the
+profile sets neither `role` nor `allowedTools`), never to an explicit
+`allowedTools`.
+
+Whether an ungranted server's tools can still run depends on how the provider
+enforces `allowedTools` (see
+[Provider Enforcement](tool-restrictions.md#provider-enforcement)). Kiro CLI
+leaves the server out of the agent's grant (a v3-enabled install does not
+configure an ungranted server at all), OpenCode CLI denies its tools by default
+and grants them per agent, and Grok Build CLI's deny-by-default mode gives it no
+`MCPTool` allow rule. A prompt-only provider such as `vibe`, which runs with
+`--auto-approve`, still receives and starts the delivered server; only CAO's
+security prompt tells the agent not to call its tools.
 
 This is deliberate and fail-closed. Role defaults enumerate what they trust by
 name, and a plugin appears in no role default — so a `supervisor`
 (`@cao-mcp-server`, `fs_read`, `fs_list`, with no `fs_write` and no
 `execute_bash`, precisely so it must delegate) and a `reviewer` (read-only) keep
-exactly their designed posture when you install a plugin. Plugin servers obey the
-same rule every other tool obeys: appear in the allowlist or do not run.
+exactly their designed allowlists when you install a plugin. Plugin servers obey
+the same rule every other tool obeys: appear in the allowlist or stay ungranted.
 
-The cost is that a freshly installed plugin is **inert until you name its
+The cost is that a freshly installed plugin stays **ungranted until you name its
 server**. That is the intended trade: you are present at the install, whereas the
 silent widening it replaces was not visible at all. To grant one:
 
