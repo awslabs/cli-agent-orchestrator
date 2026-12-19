@@ -478,10 +478,14 @@ def test_only_the_3_12_unit_leg_measures_coverage():
         assert upload.get("if") == "matrix.python-version == '3.12'", name
 
 
+# Bare names too: `from sys import version_info`, `platform.python_version_tuple()`.
+_READS_PYTHON_VERSION = re.compile(r"\b(?:version_info|hexversion|python_version(?:_tuple)?)\b")
+
+
 def test_no_source_module_branches_on_the_python_version():
     """The 3.11 leg skips coverage because it would cover the same lines as 3.12.
     A version check in src/ would make 3.11-only lines invisible to the floor."""
-    pattern = re.compile(r"sys\.version_info|sys\.hexversion|python_version\(")
+    pattern = _READS_PYTHON_VERSION
     src = Path(__file__).resolve().parents[1] / "src"
     hits = [
         str(path.relative_to(src))
@@ -492,3 +496,17 @@ def test_no_source_module_branches_on_the_python_version():
         f"{hits} branch on the Python version: measure coverage on 3.11 again "
         "(drop PYTEST_ADDOPTS=--no-cov in ci.yml) or keep the check out of src/"
     )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sys\nif sys.version_info >= (3, 12): pass\n",
+        "from sys import version_info\n",
+        "import sys\nNEW = sys.hexversion > 0x030C0000\n",
+        "import platform\nV = platform.python_version_tuple()\n",
+        "from platform import python_version\n",
+    ],
+)
+def test_the_version_guard_catches_each_way_to_read_the_python_version(source: str):
+    assert _READS_PYTHON_VERSION.search(source)
