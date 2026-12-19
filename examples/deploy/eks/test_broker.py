@@ -765,6 +765,67 @@ with TestClient(broker.app) as c:
         str(r.status_code),
     )
 
+    for route in ("related", "map"):
+        read_upstream = Mock(
+            status_code=200,
+            content=b'{"nodes":[],"edges":[]}',
+            headers={"content-type": "application/json"},
+        )
+        with patch.object(broker.requests, "post", return_value=read_upstream) as post:
+            r = c.post(
+                f"/internal/memory/{route}",
+                json={
+                    "scope": "project",
+                    "terminal_context": {"terminal_id": "ffffffff", "session_name": "cao-other"},
+                },
+                headers=gateway_headers,
+            )
+        check(f"authenticated memory {route} is forwarded", r.status_code == 200, r.text[:200])
+        check(
+            f"memory {route} forwards only to the fixed supervisor route",
+            post.call_args.args[0] == f"http://cao-supervisor:9889/internal/memory/{route}",
+            str(post.call_args),
+        )
+        check(
+            f"memory {route} identity is derived from the authenticated lease",
+            post.call_args.kwargs["json"]["terminal_context"]["terminal_id"] == wid
+            and post.call_args.kwargs["json"]["terminal_context"]["session_name"]
+            == f"cao-worker-{wid}",
+            str(post.call_args),
+        )
+        with patch.object(broker.requests, "post", return_value=read_upstream) as post:
+            r = c.post(f"/internal/memory/{route}", json={"scope": "project"})
+        check(
+            f"unauthenticated memory {route} is refused",
+            r.status_code in (401, 403) and not post.called,
+            str(r.status_code),
+        )
+        with patch.object(broker.requests, "post", return_value=read_upstream) as post:
+            r = c.post(
+                f"/internal/memory/{route}",
+                json={"scope": "project"},
+                headers={"X-CAO-Worker-ID": wid, "X-CAO-Release-Token": "wrong"},
+            )
+        check(
+            f"memory {route} with a wrong release token is refused",
+            r.status_code == 401 and not post.called,
+            str(r.status_code),
+        )
+
+    not_found_body = b'{"detail":"entity not found","error_kind":"not_found"}'
+    not_found_upstream = Mock(
+        status_code=404,
+        content=not_found_body,
+        headers={"content-type": "application/json"},
+    )
+    with patch.object(broker.requests, "post", return_value=not_found_upstream):
+        r = c.post("/internal/memory/map", json={"entity_id": "missing"}, headers=gateway_headers)
+    check(
+        "memory map passes a supervisor not_found answer through unchanged",
+        r.status_code == 404 and r.content == not_found_body,
+        f"{r.status_code} {r.text[:200]}",
+    )
+
     r = c.post("/sessions", headers=gateway_headers)
     check("gateway exposes no supervisor session route", r.status_code == 404, r.text[:200])
 

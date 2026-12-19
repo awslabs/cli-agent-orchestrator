@@ -1168,6 +1168,24 @@ def gateway_memory_recall(
     return _gateway_memory("/internal/memory/recall", body, x_cao_worker_id, x_cao_release_token)
 
 
+@app.post("/internal/memory/related")
+def gateway_memory_related(
+    body: dict[str, Any],
+    x_cao_worker_id: Optional[str] = Header(default=None),
+    x_cao_release_token: Optional[str] = Header(default=None),
+) -> Response:
+    return _gateway_memory("/internal/memory/related", body, x_cao_worker_id, x_cao_release_token)
+
+
+@app.post("/internal/memory/map")
+def gateway_memory_map(
+    body: dict[str, Any],
+    x_cao_worker_id: Optional[str] = Header(default=None),
+    x_cao_release_token: Optional[str] = Header(default=None),
+) -> Response:
+    return _gateway_memory("/internal/memory/map", body, x_cao_worker_id, x_cao_release_token)
+
+
 @app.post("/internal/memory/forget")
 def gateway_memory_forget(
     body: dict[str, Any],
