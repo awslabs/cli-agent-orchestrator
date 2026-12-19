@@ -28,8 +28,8 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 | 9 | Tier toggles | `ui/src/components/TierToggles.tsx:1-52` | Only a stale toggle (`plugin.js:86-87`). | Per-tier toggles missing. |
 | 10 | Nav badge | `App.tsx:245-248`, `useNavBadge()` | Registered at `plugin.js:675-679`, no badge. | `SidebarNavContribution` has no badge field (see §4.5). |
 | 11 | Stale dimming | `App.tsx:117-134` | Missing. | CSS + snapshot logic missing. |
-| 12 | Remote control | `agents/cao-remote-control.json`, `relays.py:330-860`, `gateway.py:73-258`, `http.py:210-220` | Missing entirely. `plugin_api.py:48-53` imports neither `relays` nor `gateway`. | Largest gap. See §3. |
-| 13 | Remote-control agent | `agents/cao-remote-control.json:6-11` (5 tools, bash/fs deny) | No agent. | A locked-down profile replaces it. See §3. |
+| 12 | Remote control | `agents/cao-remote-control.json`, `relays.py:330-860`, `gateway.py:73-258`, `http.py:210-220` | Missing entirely. `plugin_api.py:48-53` imports neither `relays` nor `gateway`. | Largest gap. Desktop SDK transport (§3.2), not api_server REST. |
+| 13 | Remote-control agent | `agents/cao-remote-control.json:6-11` (5 tools, bash/fs deny) | No agent. | A locked-down profile replaces it (§3.3). |
 | 14 | Relay risk disclosure | `relays.py:87-115` | Missing. | Same text, word for word. |
 | 15 | Relay state machine | `relays.py:330-860` | Missing. | shelf-core owns the machine. See §2.4. |
 | 16 | Proxy signature auth | `auth.py:77-127`, `http.py:279-302` | Hermes `auth_middleware` (`plugin_api.py:1-17` docstring). | No gap: host-provided auth. |
@@ -113,70 +113,184 @@ with its own signature verification; FastAPI is ASGI. The Hermes adapter (`plugi
 | Trust mode `normal` | `GatewayClient.set_mode` (`gateway.py:217-225`), requires `sessionApproval`. |
 | Loopback only | `app.json:23`: `"network": false`. |
 
-### 3.2 The Hermes equivalent: a locked-down relay profile
+### 3.2 Transport choice: desktop SDK, not the api_server
+
+Three transports were evaluated. The desktop SDK is the recommended transport.
+
+**Option R (REST api_server) — rejected.** The api_server platform starts only when a usable
+`API_SERVER_KEY` (≥16 characters) is configured (`gateway/config.py:653-662`,
+`api_server.py:3836-3865`). It is OFF by default. The `/p/<profile>/` prefix routes to named
+profiles (`api_server.py:3901-3905`), but every route is also registered unprefixed:
+
+```
+for method, path, handler in self._http_route_table():
+    self._app.router.add_route(method, path, handler)
+    self._app.router.add_route(method, f"/p/{{profile}}{path}", handler)
+```
+(`api_server.py:3903-3905`)
+
+A request to `/v1/chat/completions`, `/api/sessions`, or `/v1/runs` WITHOUT a `/p/<profile>/`
+prefix is dispatched to the **default profile** (`api_server.py:1-6`,
+`api_server_profile_prefix.py:56-83`). The key is shared: `_expected_api_key()` at
+`api_server.py:1387-1402` returns `self._api_key` (the launch profile's key) for the default
+profile. Per-profile keys exist only for `/p/<profile>/` paths: a secondary profile fails
+closed with 401 if it has no scoped `API_SERVER_KEY` (`api_server.py:1414-1424`).
+
+Enabling the api_server so the CAO Shelf plugin can drive relay sessions therefore exposes
+every endpoint on the default profile — `POST /v1/chat/completions` (tool execution),
+`POST /api/sessions` (session creation), `POST /v1/runs` (agent runs) — to any process on the
+machine that knows the key. The Kiro Crew App adds no equivalent local attack surface: its
+proxy signature auth (`auth.py:77-127`) is per-request and never unlocks the host's own tools.
+
+**Option I (in-process gateway calls) — insufficient.** `PluginContext` runs in the gateway
+process and offers `inject_message()` (`plugins_context.py:433-440`) and `dispatch_tool()`
+(`plugins_context.py:574-583`). However, `inject_message` queues into sessions of the
+**plugin's own profile** (`plugins_injection.py:57-67`): the manager's immutable home is the
+plugin's profile. It cannot create or manage sessions on a different profile (like
+`cao-relay`). The plugin backend has no cross-profile session-create or prompt-submit API.
+The state machine runs on the dashboard backend (§3.6) and must survive a closed page — the
+backend Python process keeps the `Relays` poller alive, but it cannot drive the relay agent's
+sessions through in-process calls alone.
+
+**Option D (desktop SDK) — recommended.** The desktop plugin has
+`host.requestProfile(route, method, params)` (`sdk/profile-request.ts:26-82`,
+`sdk/index.ts:1262-1268`), which sends a JSON-RPC call to any served profile's gateway through
+the live WebSocket, with no separate API key. The relay profile's gateway is dialed on demand:
+`host.ensureAgent(connectionId, 'cao-relay')` (`sdk/index.ts:742-743`) cold-spawns it if
+needed. `host.retainProfile(route)` (`sdk/index.ts:1293-1303`) holds the socket open across
+the multi-RPC relay sequence, so the gateway does not reap the session between calls.
+
+The desktop plugin drives the relay attach with:
+
+1. `host.requestProfile('cao-relay', 'session.create', {title, source: "cao-shelf-relay"})` →
+   creates a session on the relay profile. Returns the session ID as the slot key.
+2. `host.requestProfile('cao-relay', 'prompt.submit', {sessionKey, text})` → posts the setup
+   message. Blocks until the agent's turn ends.
+3. `host.requestProfile('cao-relay', 'session.messages', {sessionKey})` → reads transcript
+   rows for `analyse_rows()`.
+4. `host.requestProfile('cao-relay', 'session.delete', {sessionKey})` → ends the session.
+
+No api_server, no key on disk, no default-profile exposure. The desktop WebSocket is the
+existing, authenticated transport the Hermes desktop already uses for every session.
+
+**Limitation.** The desktop page must be open for relay RPCs. The dashboard backend
+(`plugin_api.py`) runs the `Relays` state machine (shelf-core): it polls CAO, tracks state,
+and decides when to attach/detach/reconcile. But the actual `create_slot`/`post_message`/
+`slot_rows`/`delete_slot` calls go through the desktop plugin's `host.requestProfile`. When
+the page is closed, RPCs cannot reach the relay profile's gateway.
+
+Events that need the page open:
+
+| Event | Needs page open | Why |
+|---|---|---|
+| Attach (create session + post setup) | Yes | `host.requestProfile` RPC. |
+| Post relay message (ask/answer forwarding) | Yes | Same. |
+| Read transcript rows | Yes | Same. |
+| End relay (delete session) | Yes | Same. |
+| Poller detects CAO state changes | No | Backend `Relays` poller runs in the dashboard Python process. |
+| Transition to `orphaned` / `needs_reattach` | No | Backend state machine, no gateway RPC needed. |
+
+The dashboard backend queues RPCs that arrive while the page is closed. When the page reopens,
+the desktop plugin reconnects and drains the queue. A relay whose conductor session ended
+while the page was closed transitions to `orphaned` on the next poll — no RPC needed.
+
+### 3.3 The Hermes equivalent: a locked-down relay profile
 
 Hermes restricts tools at the profile level, enforced at session creation time. The function
 `_load_enabled_toolsets()` (`tui_gateway/agent_factory.py:412-463`) reads
 `platform_toolsets.cli` from the profile's `config.yaml`. An explicitly saved empty list `[]`
 is a fail-closed zero-tool state: the model sees no built-in tools
-(`agent_factory.py:457-458`). `_select_tool_names()`
-(`tools/toolsets.py:648-669`) assembles the final tool set. `agent.disabled_toolsets` subtracts
-names last (`toolsets.py:665-667`).
+(`agent_factory.py:452-459`, comment: "An explicitly saved list that resolves to nothing…is
+an explicit zero-tool state, not 'no filter': fail closed with [] instead of None").
+`_select_tool_names()` (`tools/toolsets.py:648-669`) assembles the final tool set.
+`agent.disabled_toolsets` subtracts names last (`toolsets.py:665-667`).
 
 Per-MCP-server tool filtering is enforced by `_make_tool_filter()` at
 `tools/mcp/handlers.py:1201-1210`: the `tools.exclude` field on a server declaration is a
 blacklist of exact names or fnmatch globs, applied before registration
 (`handlers.py:1236-1249`).
 
-A profile with `platform_toolsets.cli: []` and no MCP servers except one configured server
-gives the model exactly that server's filtered tools. Plugin tools registered from the
-default profile do not appear, because plugin tools are scoped to their registering profile
-(`tools/registry.py:564-571`, `801-805`).
+#### 3.3.1 What a fresh relay profile gets
+
+`hermes profile create cao-relay --no-skills --isolated-auth` creates a fresh profile
+(`profile_provision.py:225-310`). The provisioning flow:
+
+1. **Core create.** `profiles.create_profile()` (`profiles.py:1341`) creates the directory
+   under `~/.hermes/profiles/cao-relay/`.
+2. **Bundled skills.** `seed_profile_skills()` runs, but `--no-skills` writes a
+   `.no-bundled-skills` marker (`profiles.py:1354-1361`, `1460`). Only essential skills are
+   seeded; the rest are skipped.
+3. **Default plugins.** `ensure_defaults(homes=[path])` (`profile_provision.py:258-269`)
+   installs catalog plugins marked `default: true` in the official/verified tier
+   (`default_plugins.py:97-100`). These may include a **memory provider** and **platform
+   plugins** (models, tools, hooks). Each default plugin that registers tools adds those tools
+   to the profile's scope.
+
+**This is the gap.** A fresh profile receives every default catalog plugin. If any default
+plugin registers tools, those tools appear in the relay profile's model context even though
+`platform_toolsets.cli: []` removes all built-in tools. Plugin tools are merged independently
+of `platform_toolsets`: `register_tool()` (`plugins_context.py:302-345`) writes to the
+profile's scoped slot in the registry (`registry.py:564-586`), and the merged tool set
+(`registry.py:579: entries = {**self._tools, **self._scoped_tools[…]}`) includes them.
+
+The installer must therefore:
+
+1. **Disable every default plugin in the relay profile** except `cao-shelf`:
+   ```yaml
+   # ~/.hermes/profiles/cao-relay/config.yaml
+   plugins:
+     enabled: [cao-shelf]
+     disabled: ["*"]
+   ```
+   The `plugins.enabled` / `plugins.disabled` gate
+   (`web_server_plugin_profiles.py:1-9`) controls which plugins are discovered for a served
+   profile. A wildcard `"*"` in `disabled` with an explicit `enabled` list gives the relay
+   profile only the named plugin.
+
+2. **Confirm the cao-shelf plugin registers exactly one tool (`wait`) in the relay profile.**
+   The plugin's `register()` function must check whether it is running in the relay profile
+   (by reading the profile name or a config flag) and register only the `wait` tool there,
+   not the full dashboard tool set.
+
+3. **Disable the memory provider** in the relay profile:
+   ```yaml
+   memory:
+     provider: none
+   ```
+   A memory provider may register its own tools (search, save, etc.).
+
+#### 3.3.2 Tool lock enforcement
 
 | Constraint | How to enforce | Evidence |
 |---|---|---|
-| Only 4 ops tools | `platform_toolsets.cli: []` (zero built-in tools). One MCP server: `cao-ops-mcp-server` with the 14 disabled tools in `tools.exclude`. | `agent_factory.py:457-458`, `mcp/handlers.py:1201-1249`. |
+| Zero built-in tools | `platform_toolsets.cli: []` in relay profile config. | `agent_factory.py:452-459`. |
+| Only 4 ops MCP tools | One MCP server: `cao-ops-mcp-server` with the 14 disabled tools in `tools.exclude`. | `mcp/handlers.py:1201-1249`. |
+| No other MCP servers | Relay profile has no `mcp.json` and no other server declarations. `--isolated-auth` copies logins once instead of sharing (`profile_provision.py:71`, `536-559`), so no ambient MCP servers leak from the default profile. | Profile isolation by directory. |
+| Only `cao-shelf` plugin | `plugins.enabled: [cao-shelf]`, `plugins.disabled: ["*"]`. | `web_server_plugin_profiles.py:1-9`. |
+| Plugin registers only `wait` | The plugin's `register()` detects the relay profile and registers only the wait tool, not dashboard routes or other tools. | Design requirement (§3.3.1 step 2). |
+| No memory tools | `memory.provider: none` in relay profile config. | Prevents memory-provider tool registration. |
 | No bash, files, web | `platform_toolsets.cli: []` removes all built-ins. | `toolsets.py:648-669`. |
-| No user MCP servers | Relay profile created with `--isolated-auth --no-skills`. No other servers declared. | `hermes profile create --help` confirmed `--isolated-auth` and `--no-skills` flags. |
-| Wait tool | The cao-shelf plugin registers its own `wait` tool via `PluginContext.register_tool()` (`plugins_context.py:302-307`). The tool's handler calls `time.sleep(seconds)`. `execution_timeout` on the `ToolEntry` (`tools/registry.py:168`) allows blocking for up to 1800 s. `deadline_floor` (`registry.py:176-179`) lets the tool declare its own floor. The wait tool is scoped to the relay profile (`registry.py:564-571`, `801-805`). | Plugin tools DO work in a zero-built-in profile: they are merged independently of `platform_toolsets`. |
 
-### 3.3 How a relay session is created
+**Target tool list:** `send_session_message`, `get_terminal_status`, `read_session_output`,
+`get_session_info` (from `cao-ops-mcp-server`), plus `wait` (from the cao-shelf plugin).
+Five tools total.
 
-The plugin backend (`plugin_api.py`) calls the Hermes api_server REST API on loopback.
-The api_server listens on `127.0.0.1:8642` by default
-(`gateway/platforms/api_server.py:171-172`), configurable via `platforms.api_server.port` in
-`config.yaml` or env `API_SERVER_PORT` (`api_server.py:176-186`). Multi-profile support:
-`/p/<profile>/` prefix routes to a named profile (`api_server.py:5`, `29-40`, `44-46`).
+#### 3.3.3 Tool lock proof status
 
-**Relay attach sequence:**
-
-1. `HermesGateway.create_slot(name, title)` → `POST /p/cao-relay/api/sessions`
-   (`api_server.py:1557`, `2568-2618`) with `{"title": title, "source": "cao-shelf-relay",
-   "id": name}`. Returns the session ID as the slot key.
-2. `HermesGateway.set_mode(slot, "normal")` → no-op. Hermes has no trust-mode gate. The
-   `acknowledge_risk: true` check in the shelf-core API (`relays.py:200-207`) is the consent.
-3. `HermesGateway.post_message(slot, text)` → `POST /p/cao-relay/api/sessions/{id}/chat`
-   (`api_server.py:1564`, `2999-3045`) with `{"message": text}`. This call blocks until the
-   agent's turn ends (up to 600 s). The setup message is not marked as app-authored: Hermes
-   rejects `_turn_author` from external callers with error 4124
-   (`tui_gateway/methods_prompt.py:886-888`). The relay agent prompt already identifies setup
-   messages by their format (`relays.py:61-68`).
-4. `HermesGateway.slot_rows(slot)` → `GET /p/cao-relay/api/sessions/{id}/messages`
-   (`api_server.py:1561`, `2711-2714`). Returns transcript rows with `role`, `content`, and an
-   `id` field usable as the row ID for `analyse_rows()`.
-5. `HermesGateway.delete_slot(slot)` → `DELETE /p/cao-relay/api/sessions/{id}`
-   (`api_server.py:2673`).
-
-**Authentication.** The api_server requires a Bearer token (`API_SERVER_KEY`, configured in the
-profile or env). The plugin backend reads this key from the relay profile's config. The
-loopback connection never leaves the machine.
+The tool lock was NOT proven by running Hermes. Setting `HERMES_HOME` to a temp dir does not
+fully isolate a process: profile enumeration reads the platform default root
+(`profiles.py:293-303`, `hermes_constants.py:357-369`), and without
+`HERMES_GATEWAY_LOCK_DIR` set to an isolated dir, the process discovers the live gateway's
+lock file (`gateway/status.py:320-336`). See §6.5 for the isolation method required. A proof
+run must wait until the desktop rig infrastructure (§6.5) is in place.
 
 ### 3.4 App-authored turns
 
 Hermes rejects `_turn_author` from REST clients: the `prompt.submit` handler at
 `methods_prompt.py:886-888` returns error 4124 ("turn author is stamped by the gateway, never
 by a client"). Only in-process gateway code (bot relay handlers at
-`tui_gateway/methods_bot_relay.py`) can set it.
+`tui_gateway/methods_bot_relay.py`) can set it. `host.requestProfile` sends JSON-RPC through
+the WebSocket, which is an external caller — the same restriction applies.
 
 **Consequence.** Setup and ended messages appear as user-authored turns in the relay session.
 The relay agent identifies them by their fixed format text (`SETUP_TEMPLATE` at
@@ -185,10 +299,10 @@ which costs slightly more context but does not break the protocol.
 
 ### 3.5 Row reading and `analyse_rows()`
 
-`GET /api/sessions/{id}/messages` (`api_server.py:2711-2714`) returns transcript rows. Each row
-carries an `id` field (the message row ID). `analyse_rows()` (`relays.py:287-326`) uses
-`meta.mid` for Kiro Crew rows; `HermesGateway.slot_rows()` maps the Hermes `id` field into
-the same position so `analyse_rows` can track `judged_through`.
+`host.requestProfile('cao-relay', 'session.messages', {sessionKey})` returns transcript rows.
+Each row carries an `id` field (the message row ID). `analyse_rows()` (`relays.py:287-326`)
+uses `meta.mid` for Kiro Crew rows; `HermesGateway.slot_rows()` maps the Hermes `id` field
+into the same position so `analyse_rows` can track `judged_through`.
 
 ### 3.6 State machine
 
@@ -197,7 +311,7 @@ The state machine in `Relays` (`relays.py:330-860`) is host-agnostic except for 
 
 | Transition | shelf-core code | Hermes difference |
 |---|---|---|
-| Attach (`attaching` → `active`) | `relays.py:538-628` | `HermesGateway.create_slot` calls `POST /p/cao-relay/api/sessions`. `set_mode` is a no-op. |
+| Attach (`attaching` → `active`) | `relays.py:538-628` | `HermesGateway.create_slot` calls `session.create` via desktop SDK. `set_mode` is a no-op. |
 | End relay (`active` → `ended`) | `relays.py:677-698` | Same: delete session or post ended text. |
 | Take over | `relays.py:700-718` | Same logic, different gateway. |
 | Orphaned | `relays.py:762-769` | Same: poller detects CAO `not_found`. |
@@ -215,11 +329,35 @@ tools reach the model. This profile has no shell, file, web or browser tools."
 
 | Guarantee | Kiro Crew | Hermes | Mitigation |
 |---|---|---|---|
-| Tool sandbox scope | Per-agent (`allowedTools`, `toolsSettings`). | Per-profile (`platform_toolsets.cli: []`, MCP `tools.exclude`). Enforced at `toolsets.py:648-669` and `mcp/handlers.py:1236-1249`. | Profile config is set by the installer and checked before each attach. A modified profile is detected. |
+| Tool sandbox scope | Per-agent (`allowedTools`, `toolsSettings`). | Per-profile (`platform_toolsets.cli: []`, MCP `tools.exclude`, `plugins.disabled: ["*"]`). Enforced at `toolsets.py:648-669`, `mcp/handlers.py:1236-1249`, and `web_server_plugin_profiles.py:1-9`. | Profile config is set by the installer and checked before each attach. A modified profile is detected. |
+| Default plugin tools | Not applicable (Kiro Crew agent config is self-contained). | A fresh profile receives default catalog plugins, which may register tools. | Installer sets `plugins.enabled: [cao-shelf]`, `plugins.disabled: ["*"]`, and `memory.provider: none` (§3.3.1). |
 | `sessionApproval` consent | Kiro Crew dashboard gate. | None. | The `acknowledge_risk: true` check (`relays.py:200-207`) fires on every create. The UI shows the full risk disclosure. |
 | App-authored turns | `turnActor: app` on setup/ended messages. | Not supported: Hermes error 4124 (`methods_prompt.py:886-888`). Messages appear as user turns. | The relay agent prompt identifies them by their format. No protocol break. |
 | Network isolation | `"network": false` in `app.json`. | No network sandbox. | The relay profile has zero built-in tools. No `WebFetch`, no `shell`. The only outbound connection is `cao-ops-mcp-server` to CAO on loopback. |
 | Nav badge (NEEDS YOU count) | `useNavBadge()` from `@kirocrew/app-sdk`. | Not possible: `SidebarNavContribution` (`apps/desktop/src/app/routes.ts:151-159`) has no `badge` field. Only the built-in Inbox item shows a badge (`chat/sidebar/nav-items.tsx:96-98`). | Show the count in the page header. The user sees it when they open the page. |
+| Transport | In-process proxy signature auth (Kiro Crew App's own process). | Desktop SDK WebSocket (`host.requestProfile`). No new listener, no stored key. | Relay RPCs need the desktop page open. See §3.2. |
+| Page-closed relay | Kiro Crew App runs its own process; relay survives a closed page. | Relay RPCs are queued; the backend drains them when the page reopens. | A relay whose conductor session ended while the page was closed transitions to `orphaned` on the next poll. |
+
+### 3.9 How the user chats with the relay agent
+
+In Kiro Crew, the user types into the relay chat in the Kiro Crew chat UI.
+
+On Hermes, the desktop plugin opens the relay session in the Hermes chat UI:
+
+```typescript
+host.openSession(relaySessionId, {
+  profile: 'cao-relay',
+  workspaceMode: 'bots'
+})
+```
+(`sdk/index.ts:767-838`)
+
+`host.openSession` navigates without switching the app's chrome context
+(`keepAllProfilesScope` defaults `true`, `sdk/index.ts:760-766`): the relay profile's
+gateway is dialed in the background while the sidebar and REST endpoint stay on the launch
+(default) profile. The user sees the relay agent's session in the main chat composer and types
+there. Messages reach the relay profile's gateway through the WebSocket dialed by
+`openGatewayForProfile` (`sdk/index.ts:881`).
 
 ---
 
@@ -351,14 +489,35 @@ Confirmed by running `hermes profile create --help` and `hermes --version`:
    Flags confirmed: `hermes profile create --help` shows `--no-skills` ("Create an empty profile
    with no bundled skills") and `--isolated-auth` ("Copy the logins once instead of sharing
    the default profile's").
-   Then configure `~/.hermes/profiles/cao-relay/config.yaml`:
-   * `platform_toolsets.cli: []`
-   * `mcp_servers.cao-ops: {command: <abs-path>, args: [], env: {CAO_API_HOST, CAO_API_PORT},
-     tools: {exclude: [<14 names>]}}`
-5. **Link the plugin.** `ln -sfn ... ~/.hermes/plugins/cao-shelf`
-6. **Link the desktop plugin.** `ln -sfn ... ~/.hermes/desktop-plugins/cao-shelf/plugin.js`
-7. **Enable.** `hermes plugins enable cao-shelf`
-8. **Print next steps.** Reload desktop plugins in the Hermes app (Ctrl+K → "Reload desktop
+5. **Lock down the relay profile.** Write to `~/.hermes/profiles/cao-relay/config.yaml`:
+   ```yaml
+   platform_toolsets:
+     cli: []
+   plugins:
+     enabled: [cao-shelf]
+     disabled: ["*"]
+   memory:
+     provider: none
+   ```
+   And write `~/.hermes/profiles/cao-relay/mcp.json`:
+   ```json
+   {
+     "mcpServers": {
+       "cao-ops": {
+         "command": "<abs-path-to-cao-ops-mcp-server>",
+         "args": [],
+         "env": {"CAO_API_HOST": "127.0.0.1", "CAO_API_PORT": "9889"},
+         "tools": {"exclude": ["<14 disabled tool names>"]}
+       }
+     }
+   }
+   ```
+   This gives the relay profile exactly five tools (§3.3.2). No api_server config is needed:
+   the desktop SDK transport (§3.2) uses the existing WebSocket, not a REST key.
+6. **Link the plugin.** `ln -sfn ... ~/.hermes/plugins/cao-shelf`
+7. **Link the desktop plugin.** `ln -sfn ... ~/.hermes/desktop-plugins/cao-shelf/plugin.js`
+8. **Enable.** `hermes plugins enable cao-shelf`
+9. **Print next steps.** Reload desktop plugins in the Hermes app (Ctrl+K → "Reload desktop
    plugins"). Desktop plugins do not auto-reload: the reconcile endpoint
    (`web_routers/desktop_plugins.py`) must be triggered by the user or on app launch.
 
@@ -402,9 +561,10 @@ install.sh --uninstall [--purge-data]
 | All-history route | Delegates to `Poller.history_all()`. |
 | History-rows route | Delegates to `Poller.history_rows()`. |
 | Relay routes (6) | Each route delegates to `Relays`. Body validation, error envelopes. |
-| `HermesGateway` | Each method: mock api_server, check URL, auth header, body, error mapping. |
-| Wait tool | `register_tool` registers it. `execution_timeout` allows 1800 s. `deadline_floor` returns `seconds` argument. |
-| Relay profile validation | Profile config has `platform_toolsets.cli: []` and one MCP server with the 14 excluded tools. |
+| `HermesGateway` | Each method: mock `host.requestProfile` RPC, check method name, params, error mapping. |
+| Wait tool | `register_tool` registers it. `execution_timeout` allows 1800 s. `deadline_floor` returns `seconds` argument. Plugin registers only `wait` in the relay profile, not dashboard tools. |
+| Relay profile validation | Profile config has `platform_toolsets.cli: []`, `plugins.disabled: ["*"]`, `plugins.enabled: [cao-shelf]`, `memory.provider: none`, and one MCP server with the 14 excluded tools. |
+| RPC queue (page-closed) | RPCs queued while desktop is disconnected are drained on reconnect. |
 
 ### 6.2 shelf-core tests (unchanged)
 
@@ -417,21 +577,80 @@ jsdom + React tests for `desktop/plugin.js`. Same 10 journeys listed in the feat
 
 ### 6.4 End-to-end
 
-Rig modelled on the Kiro Crew e2e rig. Confirmed by `hermes dashboard --help`:
+Rig modelled on the Kiro Crew e2e rig, using the Hermes desktop rig isolation method.
 
+#### 6.4.1 Why `HERMES_HOME` alone is not enough
+
+Setting only `HERMES_HOME` to a temp dir does NOT isolate a process. Profile enumeration calls
+`_get_profiles_root()` → `_get_default_hermes_home()` → `get_default_hermes_root()`
+(`profiles.py:293-303`, `hermes_constants.py:357-369`). When HERMES_HOME points to a path
+under `~/.hermes` (the platform default), the root stays `~/.hermes` and profiles are read
+from `~/.hermes/profiles`. Even when HERMES_HOME points elsewhere, the gateway lock directory
+defaults to `~/.local/state/hermes/gateway-locks/` (`gateway/status.py:320-336`), so an
+isolated process discovers the live gateway's lock file and can connect to it.
+
+Confirmed: `HERMES_HOME=<temp dir> hermes profile list` listed the user's live profiles
+(`default`, `janet-remote`, both "running"), proving it connected to the live gateway.
+
+#### 6.5 Isolation method: the desktop rig
+
+The Hermes desktop rig (`scripts/desktop_rig/`) provides full isolation by setting **six**
+environment variables, not one. `seed.py:34-41` creates per-process directories:
+
+```python
+def home_dirs(root: Path) -> dict[str, Path]:
+    dirs = {"home": root / "home", "hermes_home": root / "home" / ".hermes",
+            "xdg_config": root / "xdg", "xdg_state": root / "state",
+            "xdg_runtime": root / "run", "locks": root / "locks"}
 ```
-export HERMES_HOME=$(mktemp -d)
+
+`isolated_env()` (`seed.py:44-51`) builds the env:
+
+| Variable | Isolated value | What it prevents |
+|---|---|---|
+| `HOME` | `<root>/home` | Subprocess credential leaks. |
+| `HERMES_HOME` | `<root>/home/.hermes` | Config and data isolation. |
+| `XDG_CONFIG_HOME` | `<root>/xdg` | Config cache isolation. |
+| `XDG_STATE_HOME` | `<root>/state` | Gateway PID discovery path isolation. |
+| `XDG_RUNTIME_DIR` | `<root>/run` | Runtime socket isolation. |
+| `HERMES_GATEWAY_LOCK_DIR` | `<root>/locks` | Prevents discovering the live gateway's lock file (`gateway/status.py:329-336`). |
+
+`HERMES_RUNTIME_DIR` stays the real one so the fake home does not re-download node/uv/python
+(`seed.py:49`). `seed_home()` (`seed.py:54-55`) writes `config.yaml` with a fake model
+provider that answers `done` to every turn (zero spend). `link_install_record()` (`seed.py:73-86`)
+symlinks the tree's install record so `hermes --version` succeeds inside the fake home.
+
+Processes are tracked by `DESKTOP_RIG_RUN=<run id>` in their env (`procs.py:1-7`). Teardown
+signals only tagged PIDs (`procs.py:63-77`), never the user's live gateway.
+
+#### 6.5.1 CAO Shelf e2e rig design
+
+The CAO Shelf e2e rig builds on the desktop rig's isolation:
+
+1. **Create the isolated environment** using `seed.home_dirs()` and `seed.isolated_env()`.
+2. **Seed the fake home** with `seed.seed_home()` (writes `config.yaml` with the fake model
+   provider) and `seed.link_install_record()`.
+3. **Start a scratch CAO** (`cao-server`) under the same `DESKTOP_RIG_RUN` tag.
+4. **Run the installer** (`install.sh --accept-relay-risk`) inside the isolated env. This
+   creates the `cao-relay` profile, links the plugin, and writes the locked-down config.
+5. **Start the Hermes dashboard** (`hermes dashboard --port 0 --host 127.0.0.1 --skip-build`)
+   inside the isolated env. The `--port 0` picks a free port.
+6. **Playwright** loads the dashboard URL and navigates to `/cao-shelf`.
+
+**Fake provider, no model spend.** The fake model (`seed.model_config()`) answers `done` to
+every turn (`fake_provider.py`). The relay agent sees `done` and stops. The e2e tests verify
+the state machine transitions, not the model's reasoning.
+
+**Safety invariant.** After every rig run, verify that the user's live install is unchanged:
+```bash
+# These must match the before-state snapshot:
+ls ~/.hermes/profiles/
+ls ~/.hermes/plugins/
+ls ~/.hermes/desktop-plugins/
+md5sum ~/.hermes/config.yaml
 ```
-
-`hermes dashboard` supports `--port PORT` (default 9119, `0` for auto) and `--host HOST`
-(default `127.0.0.1`). Confirmed: `hermes dashboard --help` shows these flags.
-
-The rig starts a scratch CAO and an isolated Hermes dashboard. `--skip-build` skips the web UI
-build step for headless CI. Playwright loads the dashboard URL and navigates to `/cao-shelf`.
 
 **Journeys:** H1-H9, mapping to Kiro Crew J1-J9 (see §1 table).
-
-**Safety:** `HERMES_HOME` is under `$TMPDIR`. The rig never touches `~/.hermes`.
 
 ---
 
@@ -441,10 +660,10 @@ build step for headless CI. Playwright loads the dashboard URL and navigates to 
 |---|---|---|---|
 | 0 | shelf-core: gateway interface | Changes A, D (§2.4). | Existing shelf-core + Kiro Crew tests pass. |
 | 1 | shelf-core: `ops_target` + shared UI | Change B. Create `shelf-core/ui/` with extracted modules (§4.2). | New unit test. Kiro Crew `make check` (bundle-drift, e2e). |
-| 2 | Hermes backend: missing routes | Add `/history`, history rows, relay routes to `plugin_api.py`. Wire `HermesGateway` and `Relays`. Register `wait` tool. | New route + gateway + wait-tool tests. |
-| 3 | Hermes UI: parity | History drawer, All history, Settings, Tier toggles, stale dimming, live region, remote control dialog. Import shared modules from `shelf-core/ui/`. | Page tests (jsdom). |
-| 4 | Hermes installer | `install.sh`: find hermes, create relay profile, link, enable, uninstall. | `shellcheck`. Install test on isolated `HERMES_HOME`. |
-| 5 | E2E rig and journeys | Isolated rig, seed data, Playwright H1-H9. | E2E suite green. |
+| 2 | Hermes backend: missing routes + desktop SDK transport | Add `/history`, history rows, relay routes to `plugin_api.py`. Wire `HermesGateway` with desktop SDK transport (§3.2). Wire `Relays`. Register `wait` tool (relay profile only). | New route + gateway + wait-tool tests. |
+| 3 | Hermes UI: parity | History drawer, All history, Settings, Tier toggles, stale dimming, live region, remote control dialog with relay chat open (§3.9). Import shared modules from `shelf-core/ui/`. | Page tests (jsdom). |
+| 4 | Hermes installer | `install.sh`: find hermes, create relay profile with full lockdown (§5.1 steps 4-5), link, enable, uninstall. | `shellcheck`. Install test using desktop rig isolation (§6.5). |
+| 5 | E2E rig and journeys | Desktop rig-based isolation (§6.5), fake provider, Playwright H1-H9. Prove relay tool list (§3.3.3). | E2E suite green. Live install unchanged. |
 | 6 | Docs | Update README to match Kiro Crew depth. Update feature-map. | Review. |
 
 ---
@@ -458,3 +677,4 @@ These are product or risk choices, not fact questions.
 | 1 | **Consent step for remote control.** Kiro Crew requires `sessionApproval` in the dashboard. Hermes has no equivalent gate. Should the installer require `--accept-relay-risk`, or should the UI show the risk on first relay creation? | Both. The installer prints the risk and requires `--accept-relay-risk` to create the relay profile. The UI shows the risk again on each relay creation (`acknowledge_risk: true` in the API, `relays.py:200-207`). | Without a flag, a user who runs `install.sh` without reading creates a relay profile they did not intend. With both gates, the user sees the risk twice: once at install, once at first use. |
 | 2 | **Relay model default.** Kiro Crew uses `"model": "auto"`. Should Hermes default to the same, or to a cheaper model (for example `claude-haiku-4.5`)? | Default to `auto`, with `--relay-model` override. This matches Kiro Crew. The user can pass `--relay-model claude-haiku-4.5` to save cost. | `auto` may cost more than necessary for a relay that only forwards messages. |
 | 3 | **Show all three `RISK_DETAIL` paragraphs, or only the Hermes-applicable one?** The first paragraph is about the kas backend, which Hermes does not have. The second is about the claude backend. The third is about host plugins (applies to both). | Show all three, plus a Hermes-specific fourth paragraph (§3.7). The user may switch hosts; seeing all risks lets them compare. | Longer disclosure dialog. |
+| 4 | **Page-closed relay behaviour.** The desktop SDK transport requires the page to be open for relay RPCs (§3.2). Should the plugin (a) queue RPCs and drain on page reopen (recommended), (b) warn the user the relay is paused when the page closes, or (c) fall back to the api_server when the page is closed (adds the attack surface §3.2 rejects)? | (a) + (b). Queue RPCs, show a warning on page reopen that lists relay events that occurred while the page was closed. | A relay that needs an attach while the page is closed waits until the user reopens the page. The conductor session's terminal prompt is not answered until then. |
