@@ -1,4 +1,9 @@
-"""The calls CAO Shelf makes to its own Kiro Crew gateway, for remote-control relay chats.
+"""Chat gateway: the abstract interface and the Kiro Crew implementation.
+
+``ChatGateway`` defines the six calls ``Relays`` makes to manage relay chat slots.
+``GatewayClient`` is the Kiro Crew implementation.
+
+Kiro Crew specifics:
 
 * The gateway's address is ``KIROCREW_GATEWAY_ORIGIN`` (set by Kiro Crew) and must be ``http`` on
   127.0.0.1 or ::1 with a port. When Kiro Crew also sets ``KIROCREW_GATEWAY_ORIGIN_PROOF`` it must
@@ -17,6 +22,7 @@ The calls: create a chat slot on the ``cao-remote-control`` agent, set its trust
 
 from __future__ import annotations
 
+import abc
 import hashlib
 import hmac
 import ipaddress
@@ -70,7 +76,35 @@ def _loopback_origin(origin: str) -> Optional[str]:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-class GatewayClient:
+class ChatGateway(abc.ABC):
+    """The six calls ``Relays`` makes to manage relay chat slots."""
+
+    @abc.abstractmethod
+    def available(self) -> bool:
+        """True when the gateway can be reached."""
+
+    @abc.abstractmethod
+    def create_slot(self, name: str, title: str) -> str:
+        """Create a chat slot. Returns its key."""
+
+    @abc.abstractmethod
+    def set_mode(self, slot: str, mode: str) -> None:
+        """Set the chat's trust mode."""
+
+    @abc.abstractmethod
+    def post_message(self, slot: str, text: str) -> None:
+        """Post one turn into a chat slot."""
+
+    @abc.abstractmethod
+    def delete_slot(self, slot: str) -> bool:
+        """Delete a chat slot. Returns False when it was already gone."""
+
+    @abc.abstractmethod
+    def slot_rows(self, slot: str, limit: int = SLOT_ROWS_LIMIT) -> List[Dict[str, Any]]:
+        """The newest rows of a chat slot."""
+
+
+class GatewayClient(ChatGateway):
     """Kiro Crew chat calls as this App. ``opener`` is anything with ``open(request, timeout)``."""
 
     def __init__(self, environ: Mapping[str, str], *, opener: Optional[Any] = None) -> None:
