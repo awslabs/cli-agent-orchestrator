@@ -49,6 +49,7 @@ start with **basics**, end with **showcases**.
 - [`obsidian-vault-demo/`](integrations/obsidian-vault-demo/README.md): an Obsidian vault as memory
 - [`plugins/`](integrations/plugins/README.md): server event plugins (Discord)
 - [`agent-plugins/`](integrations/agent-plugins/README.md): agent plugin install, bench and dog-food
+- [`battle-training-arena/`](integrations/battle-training-arena/README.md): read-only battle.training MCP arena scout and briefing script
 
 ### [UI](ui/README.md)
 
