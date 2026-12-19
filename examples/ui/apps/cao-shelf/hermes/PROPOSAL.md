@@ -110,906 +110,184 @@ The relay chat's restrictions depend on the Kiro Crew backend.
 
 | Restriction | Kiro Crew enforcement | Backend scope |
 |---|---|---|
-| 4 CAO + 1 wait tool | `allowedTools` in `cao-remote-control.json:13-18`. | **kas backend only.** On the claude backend the chat also has the owner's Claude Code plugins, user-level MCP servers, and other Claude Code built-ins (Read, WebFetch, sub-agents, scheduled tasks, worktrees) (`relays.py:101-110`). |
+| 4 CAO + 1 wait tool | `allowedTools` in `cao-remote-control.json:13-18`. | **kas backend only.** On the claude backend the chat also has the owner's Claude Code plugins, user-level MCP servers, and other Claude Code built-ins (`relays.py:101-110`). |
 | 14 ops tools disabled | `disabledTools` in `cao-remote-control.json:44-58`. | Both backends. |
-| No bash | `toolsSettings.execute_bash.denyByDefault: true` (line 27-30). | Both backends; on the claude backend, if the Claude Code sandbox is enabled and `sandbox.autoAllowBashIfSandboxed` is true, sandboxed shell commands run despite this refusal (`relays.py:105-107`). |
+| No bash | `toolsSettings.execute_bash.denyByDefault: true` (line 27-30). | Both backends; on the claude backend, if the sandbox is enabled and `sandbox.autoAllowBashIfSandboxed` is true, sandboxed shell commands run despite this refusal (`relays.py:105-107`). |
 | No file writes | `toolsSettings.fs_write.fallbackAction: deny` (line 31-34). | Both backends. |
-| No user MCP servers | `includeMcpJson: false` (line 25). | **kas backend only.** On the claude backend, user MCP servers are reachable (`relays.py:102-103`). On both backends, a host plugin can add an MCP server to every agent (for example a credentials server) (`relays.py:111-114`). |
-| Trust mode `normal` | `GatewayClient.set_mode` (`gateway.py:277-285`), requires `sessionApproval`. | Both backends. |
+| No user MCP servers | `includeMcpJson: false` (line 25). | **kas backend only.** On the claude backend, user MCP servers are reachable (`relays.py:102-103`). On both, a host plugin can add an MCP server to every agent (`relays.py:111-114`). |
+| Trust mode `normal` | `GatewayClient.set_mode` (`gateway.py:298-306`), requires `sessionApproval`. | Both backends. |
 | Loopback only | `app.json:23`: `"network": false`. | Both backends. |
 
 ### 3.2 Transport choice: dashboard WebSocket, not the api_server
 
-Four transports were evaluated. The dashboard WebSocket is the chosen transport.
+**Option R (REST api_server) — rejected.** Enabling it exposes every endpoint on the default profile to any local process that knows the key (`api_server.py:3903-3905`).
 
-**Option R (REST api_server) — rejected.** The api_server platform starts only when a usable
-`API_SERVER_KEY` (≥16 characters) is configured (`gateway/config.py:653-662`,
-`api_server.py:3836-3865`). It is OFF by default. The `/p/<profile>/` prefix routes to named
-profiles (`api_server.py:3901-3905`), but every route is also registered unprefixed:
+**Option I (in-process gateway) — insufficient.** `inject_message` queues into the plugin's own profile only (`plugins_injection.py:57-67`); no cross-profile session-create API exists.
 
-```
-for method, path, handler in self._http_route_table():
-    self._app.router.add_route(method, path, handler)
-    self._app.router.add_route(method, f"/p/{{profile}}{path}", handler)
-```
-(`api_server.py:3903-3905`)
+**Option D (desktop SDK) — rejected.** `host.requestProfile` runs in the desktop page; RPCs stop when the page closes.
 
-A request to `/v1/chat/completions`, `/api/sessions`, or `/v1/runs` WITHOUT a `/p/<profile>/`
-prefix is dispatched to the **default profile** (`api_server.py:1-6`,
-`api_server_profile_prefix.py:56-83`). The key is shared: `_expected_api_key()` at
-`api_server.py:1387-1402` returns `self._api_key` (the launch profile's key) for the default
-profile. Per-profile keys exist only for `/p/<profile>/` paths: a secondary profile fails
-closed with 401 if it has no scoped `API_SERVER_KEY` (`api_server.py:1414-1424`).
+**Option W (dashboard WebSocket) — chosen.** The plugin backend connects to its own process's `/api/ws` (`chat_ws.py:669-741`) with an internal credential (`ws_tickets.py:74-81`). The credential carries `profile_scope: 'host'` (lines 707-710), so `?profile=cao-relay` selects the relay profile. `SessionRelay` runs for the process lifetime (`web_server_app.py:170-179`), independent of the desktop page.
 
-Enabling the api_server so the CAO Shelf plugin can drive relay sessions therefore exposes
-every endpoint on the default profile — `POST /v1/chat/completions` (tool execution),
-`POST /api/sessions` (session creation), `POST /v1/runs` (agent runs) — to any process on the
-machine that knows the key. The Kiro Crew App adds no equivalent local attack surface: its
-proxy signature auth (`auth.py:77-127`) is per-request and never unlocks the host's own tools.
+**Prerequisite 1: gateway sessions mode.** `sessions_mode()` (`web_server_session_relay.py:42-66`) must return `gateway` (the default). In `legacy` mode the WebSocket serves a different JSON-RPC contract that rejects `turn_author` (error 4124, `methods_prompt.py:886-888`). At startup, `HermesGateway.__init__` raises `relay_host_unsupported` when the mode is `legacy`.
 
-**Option I (in-process gateway calls) — insufficient.** `PluginContext` runs in the gateway
-process and offers `inject_message()` (`plugins_context.py:433-440`) and `dispatch_tool()`
-(`plugins_context.py:574-583`). However, `inject_message` queues into sessions of the
-**plugin's own profile** (`plugins_injection.py:57-67`): the manager's immutable home is the
-plugin's profile. It cannot create or manage sessions on a different profile (like
-`cao-relay`). The plugin backend has no cross-profile session-create or prompt-submit API.
-The state machine runs on the dashboard backend (§3.6) and must survive a closed page — the
-backend Python process keeps the `Relays` poller alive, but it cannot drive the relay agent's
-sessions through in-process calls alone.
+**Prerequisite 2: in-process plugin.** `isolation_mode()` (`plugin_isolation.py:107-117`) must return `ISOLATION_IN_PROCESS` (`plugin_isolation.py:36`). A hosted plugin process (`ISOLATION_HOST`) cannot use the process-local credential. `HermesGateway.__init__` refuses with `relay_host_unsupported` when the check fails.
 
-**Option D (desktop SDK) — rejected.** The desktop plugin has
-`host.requestProfile(route, method, params)` (`sdk/profile-request.ts:26-82`,
-`sdk/index.ts:1262-1268`), which sends a JSON-RPC call to any served profile's gateway through
-the live WebSocket. No api_server, no key on disk. But `host.requestProfile` runs in the
-desktop page — when the page is closed, RPCs cannot reach the relay profile's gateway. The
-shelf-core `ChatGateway` interface is synchronous: `Relays._attach` needs the slot key from
-`create_slot` inline under `_op_lock`, and the watch thread calls `slot_rows` in-band. A
-queued call cannot return a key or rows. Option D does not fit the interface.
+**Session lifecycle (9 RPCs).** The plugin drives the relay through these calls:
 
-**Option W (dashboard WebSocket) — chosen.** The dashboard web server
-(`hermes_cli/web_server.py`) serves the gateway JSON-RPC at `/api/ws`
-(`web_routers/chat_ws.py:669-741`). It runs in the same process that mounts the plugin's
-`dashboard/plugin_api.py`. The connection accepts an internal credential
-(`_close_unless_sidecar_allowed(ws, allow_internal=True, ...)`, line 671) or a session token
-(`_ws_auth_reason`, `web_server_chat.py:204-367`). The internal credential is a
-process-lifetime token (`dashboard_auth/ws_tickets.py:74-81`) that never reaches the browser
-(`ws_tickets.py:7-10`). The identity carries `profile_scope: 'host'` (lines 707-710: "The
-dashboard gate authorizes the whole host…so its socket may select any served sibling too"),
-so a `?profile=cao-relay` query parameter selects the relay profile
-(`web_server_session_relay.py:502-513`).
+1. **Connect** to `ws://127.0.0.1:<port>/api/ws?profile=cao-relay&internal=<credential>`.
+1b. **`session.resume`** — resubscribe persisted sessions after reconnect (`session_controls.py:1003-1006`).
+2. **`session.create`** — create a relay session. Returns the session id as the slot key.
+3. **`prompt.submit`** — post a message. Returns an `AdmissionReceipt`.
+4. **`prompt.receipt`** — poll until terminal status. Returns `result` and `usage`.
+5. **`session.transcript`** — read transcript rows for `analyse_rows()`.
+6. **`session.detach`** — drop the WebSocket subscription (session stays).
+7. **`session.mutate operation=delete`** — delete session and data. Fenced by `expected_generation` (`_mutation.py:56`).
+8. **`session.mutate operation=model`** — restore the conductor's model (§3.10.4).
+9. **`session.info`** — read the session's current model for switch detection.
 
-With `dashboard.sessions=gateway` (the default; `web_server_session_relay.py:11-12, 42-66`),
-the relay routes each `/api/ws` socket to the target profile's gateway through a bidirectional
-pipe (`web_server_session_relay.py:605-689`). Calls are synchronous request/response:
-`prompt.submit` returns an `AdmissionReceipt` (`session_contract.py:54-62`) once the
-   submission is admitted; `prompt.receipt` (`canonical.py:45-60`) with
-   `include_result: true` polls until the admission reaches a terminal status and returns
-   the turn result. The bidirectional pipe relays each RPC synchronously (line 667-680).
-`SessionRelay` starts a keeper task at lifespan entry (`web_server_app.py:170-179`) and runs
-for the entire lifetime of the `hermes serve` / `hermes dashboard` process, independent of
-whether the desktop page is open.
+**Exposure.** No new listener, no new key. The internal credential grants the same rights the in-process plugin already has. It never leaves the process. Proved in phase 5 by: source grep that the credential variable never appears in log/write/response paths.
 
-**Prerequisite 1: gateway sessions mode.** `sessions_mode()`
-(`web_server_session_relay.py:42-66`) returns `gateway` or `legacy`. When absent or null,
-the default is `gateway` — EXCEPT on a Hermes Cloud host (`hosted_by_nous_cloud()` →
-`legacy`). An explicit `off`/`false`/`no`/`0`, an unknown value, or an unreadable config
-all resolve to `legacy`. In legacy mode `/api/ws` is served by the in-process legacy
-dispatcher (`chat_ws.py:683-741`), which uses the `tui_gateway/methods_*` contract — a
-different JSON-RPC contract that rejects `turn_author` (error 4124,
-`methods_prompt.py:886-888`) and uses different method names. Supporting both contracts
-doubles the test surface for no user benefit: legacy mode is a Cloud/migration fallback.
-At startup, `HermesGateway.__init__` calls `sessions_mode()` and raises
-`relay_host_unsupported` when the result is `legacy`: *"Remote control requires
-dashboard.sessions=gateway (the default). The current mode is legacy."* The rest of the
-page keeps working.
-
-**Prerequisite 2: in-process plugin.** The credential is a process-lifetime token; only
-code that runs inside the dashboard process can call `internal_ws_credential()`. A hosted
-plugin process (`plugins.isolation: host`) sets `HERMES_PLUGIN_HOST_PROCESS=1`
-(`plugin_host.py:179-180`); `isolation_mode()` (`plugin_isolation.py:107-117`) reads
-that env var and returns `ISOLATION_IN_PROCESS` or `ISOLATION_HOST`. A callability
-check on `internal_ws_credential()` alone is not sufficient: in a hosted process the
-function may be importable but the token it mints is process-local and the dashboard
-rejects it. At startup, `HermesGateway.__init__` checks `isolation_mode()` and refuses
-when the result is not `ISOLATION_IN_PROCESS` (`plugin_isolation.py:36`). This covers
-the hosted-process case and the secondary-profile case
-(`web_server_plugin_profiles.py:71-82`, which loads the plugin in a child process).
-When the check fails it raises `relay_host_unsupported`: *"Remote control requires
-the cao-shelf plugin to run in the launch profile's dashboard process
-(plugins.isolation: in_process)."* The rest of the page (shelf, ask, answer, history,
-settings) keeps working. The installer documents this requirement: cao-shelf must be
-installed in the launch (default) profile with the default `in_process` isolation mode.
-
-The plugin backend drives the relay through this WebSocket:
-
-1. Connect to `ws://127.0.0.1:<port>/api/ws?profile=cao-relay&internal=<credential>`.
-   The plugin's Python process already knows the port (the web server it runs inside) and
-   the internal credential (`ws_tickets.py:74-81`). Each connection starts with an empty
-   subscription map (`gateway/session_controls.py:198`).
-1b. **Resume persisted relay sessions.** `prompt.submit` refuses an unsubscribed session
-   with `permission_denied` (`session_controls.py:1003-1006`). `session.create` subscribes
-   the new session internally (it calls `self.resume(ref, {})` at
-   `session_controls.py:641`), but after a reconnect or a dashboard restart the backend
-   must call `session.resume` for every persisted relay session (active, `needs_reattach`,
-   and `cleanup_pending` records that hold a session id) before it posts or reads.
-   Params: `CanonicalResumeParams` (`canonical_sessions.py:63-73`):
-   `{session_id}`. Result: `CanonicalSnapshot` (`canonical_sessions.py:157-178`).
-   Registered at `canonical_sessions.py:385`. If `session.resume` returns `not_found`, the
-   session is gone — treat as chat gone (the existing `_check_slots` path). Other errors:
-   retry on the next `check()` pass.
-2. `session.create` → creates a session on the relay profile. Returns the session ID as the
-   slot key. Synchronous.
-3. `prompt.submit` → posts a message. Returns an `AdmissionReceipt`
-   (`session_contract.py:54-62`) with `admission_id` and `status`. The receipt confirms
-   admission, not a completed turn. Params: `CanonicalSubmitParams`
-   (`canonical_sessions.py:257-286`). Result: `CanonicalSubmitResult`
-   (`canonical_sessions.py:296-299`), which is `AdmissionStatus | CanonicalVoiceStopped`.
-   Registered at `canonical_sessions.py:391`.
-4. `prompt.receipt` → observes the admitted turn until it reaches a terminal status.
-   Params: `PromptReceiptParams` (`canonical.py:45-48`): `{session_id, admission_id,
-   include_result: true}`. Result: `PromptReceiptResult` (`canonical.py:51-56`): extends
-   `AdmissionStatus` with `result` and `usage`. Registered at `canonical.py:59`.
-5. `session.transcript` → reads transcript rows for `analyse_rows()`. Params:
-   `StoredTranscriptParams` (`canonical_stored_reads.py:15-24`): `{session_id, cursor,
-   limit, order}`. Result: `StoredTranscriptResult` (`canonical_stored_reads.py:39-58`):
-   `{session_id, rows: StoredTranscriptRow[], next_cursor, reset}`. Registered at
-   `canonical_stored_reads.py:61`.
-6. `session.detach` → drops the WebSocket subscription only; the stored session stays.
-   Params: `SessionDetachParams` (`canonical.py:390-393`): `{session_id,
-   subscription_id, end_reason}`. Result: `SessionDetachResult` (`canonical.py:396-399`):
-   `{session_id, subscription_id, detached}`. A stale `subscription_id` answers
-   `detached=false`. Used to unsubscribe from events, NOT to delete the session.
-7. `session.mutate operation=delete` → deletes the session and its data. Params:
-   `SessionMutateParams` (`canonical.py:86-99`): `{session_id, request_id,
-   expected_revision, operation: 'delete', payload: {}, expected_generation}`.
-   `expected_generation` is required for delete
-   (`persistence/sqlite/authority/_mutation.py:56`:
-   `operation in {'delete', …} and expected_generation is None → invalid_params`).
-   The store compares `expected_generation` with the row's `runtime_generation`
-   (`persistence/sqlite/authority/_mutation.py:81`), which the snapshot exposes as
-   `execution_generation` (`canonical_sessions.py:172`,
-   `gateway/session_controls.py:1049`). The backend reads `expected_revision` and
-   `expected_generation` from the creation snapshot (`CanonicalSnapshot.revision`,
-   `.execution_generation`). The gateway calls
-   `ending_run_on_delete()` (`session_mutations.py:322-324`) before the commit, then
-   `emit_session_deleted()` and `collect_retired_media()` after. The fencing fields
-   guard against a concurrent mutation — if the session changed since the backend last
-   read it, the delete fails with a revision mismatch and the backend retries with a
-   fresh read. Used to remove the relay session at relay end, at first-turn failure
-   cleanup (§3.10.3), and at model-restore failure (§3.10.4).
-8. `session.mutate operation=model` → restores the conductor's model (§3.10.4). Params:
-   `SessionMutateParams` (`canonical.py:86-99`): `{session_id, request_id,
-   expected_revision, operation: 'model', payload: {model: <conductor_model>},
-   expected_generation}`. `expected_generation` is required for model
-   (`persistence/sqlite/authority/_mutation.py:56`; also `session_mutations.py:176`:
-   `operation in _POLICY → expected_generation required`). The backend reads both
-   fencing fields from the last snapshot (`CanonicalSnapshot.revision`,
-   `.execution_generation`). Result: `SessionMutateResult` (`canonical.py:102-109`).
-9. `session.info` → reads the relay session's current model for switch detection
-   (§3.10.4). Params: `CanonicalSessionInfoParams` (`canonical.py:159-160`):
-   `{session_id}`. Result: `CanonicalSessionInfo` (`canonical.py:198-231`), which
-   includes `model: str | None` (line 202). Registered at `canonical.py:233`.
-
-**Exposure.** No new listener, no new key. The dashboard gate the plugin already runs behind
-protects the WebSocket. The internal credential authenticates as `server-internal`
-(`ws_tickets.py:28-29`), not as a user. The relay profile's gateway enforces its own tool lock
-(§3.3). The only new surface is the WebSocket connection from the plugin backend to itself,
-on the same loopback port the plugin's REST routes already use.
-
-The plugin's Python code already runs in the same process as the credential
-(`internal_ws_credential()` at `ws_tickets.py:74-81`; upgrade auth at
-`web_server_chat.py:273-294`, called by the server itself at `web_server_chat.py:621-623`).
-It gains nothing it could not already do — the credential grants the same rights the plugin
-backend already has by being in-process. The credential never leaves the process: the plugin
-must not log it, store it on disk, or return it over REST. A contract test (phase 5) greps
-the plugin's source for the credential variable name and asserts it appears only in the
-adapter import and the WebSocket connect call, never in a `log.*`, `json.dumps`, file write,
-or HTTP response body.
-
-**Coupling risk.** `internal_ws_credential()`, `consume_internal_credential()`, and
-`_ws_auth_reason` (`web_server_chat.py:204-367`) are the three private Hermes names the
-adapter imports. The `?internal=` upgrade-auth query parameter (`web_server_chat.py:288-298`)
-is the protocol detail that carries the credential on the WebSocket URL. None of these are
-part of the plugin SDK. The docstring says the credential is "only passed to a spawned child
-via its environment" (`ws_tickets.py:76`). A Hermes update can rename or remove them. Read at
-Hermes commit `851cb2d820`.
-
-Mitigation: one adapter module (`hermes_gateway_adapter.py`) owns every internal import. At
-startup it checks the three names it needs (`internal_ws_credential`,
-`consume_internal_credential`, `_ws_auth_reason`). A contract test imports the adapter in an
-isolated process and asserts the names resolve. When any name is missing (import fails or
-attribute absent), `HermesGateway.create_slot` and every other method raise
-`relay_host_unsupported` (a new `ShelfError` code). The relay card shows *"Remote control is
-not available: this Hermes version does not expose the internal gateway API the plugin
-needs."* The rest of the page (shelf, ask, answer, history, settings) keeps working. See §8
-decision 5 for the upstream ask.
-
-**Result.** The backend owns every relay call synchronously. `ChatGateway` stays synchronous.
-The desktop page does not need to be open for any relay operation. The only event that still
-needs the page open is the user chatting with the relay agent (§3.9): `host.openSession`
-navigates the UI.
+**Coupling risk.** Three private Hermes internals: `internal_ws_credential`, `consume_internal_credential`, `_ws_auth_reason` (read at `851cb2d820`). One adapter module (`hermes_gateway_adapter.py`) owns every import. Missing names raise `relay_host_unsupported`; remote control is disabled while the page keeps working. See §8 decision 5.
 
 ### 3.3 The Hermes equivalent: a locked-down relay profile
 
-Hermes restricts tools at the profile level, enforced at session creation time. The function
-`_load_enabled_toolsets()` (`tui_gateway/agent_factory.py:412-463`) reads
-`platform_toolsets.cli` from the profile's `config.yaml`. An explicitly saved empty list `[]`
-is a fail-closed zero-tool state: the model sees no built-in tools
-(`agent_factory.py:452-459`, comment: "An explicitly saved list that resolves to nothing…is
-an explicit zero-tool state, not 'no filter': fail closed with [] instead of None").
-`_select_tool_names()` (`tools/toolsets.py:648-669`) assembles the final tool set.
-`agent.disabled_toolsets` subtracts names last (`toolsets.py:665-667`).
+Hermes restricts tools at the profile level. `_load_enabled_toolsets()` (`agent_factory.py:412-463`) reads `platform_toolsets.cli`; an explicit `[]` is a fail-closed zero-tool state. Per-MCP-server filtering uses `_make_tool_filter()` (`handlers.py:1201-1210`): `tools.include` is an allowlist that wins over `exclude`.
 
-Per-MCP-server tool filtering is enforced by `_make_tool_filter()` at
-`tools/mcp/handlers.py:1201-1210`. Both `tools.include` (allowlist) and `tools.exclude`
-(blocklist) accept exact names or fnmatch globs. When `tools.include` is set, only
-matching tools are registered; `include` takes precedence over `exclude`
-(`handlers.py:1236-1249`). The relay profile uses `tools.include` with the four allowed
-tool names — an allowlist that stays correct if `cao-ops-mcp-server` adds tools later.
+A fresh profile receives default catalog plugins (`default_plugins.py:97-100`) which may register tools. The installer disables them (§5.1).
 
-#### 3.3.1 What a fresh relay profile gets
-
-`hermes profile create cao-relay --no-skills --isolated-auth` creates a fresh profile
-(`profile_provision.py:225-310`). The provisioning flow:
-
-1. **Core create.** `profiles.create_profile()` (`profiles.py:1341`) creates the directory
-   under `~/.hermes/profiles/cao-relay/`.
-2. **Bundled skills.** `seed_profile_skills()` runs, but `--no-skills` writes a
-   `.no-bundled-skills` marker (`profiles.py:1354-1361`, `1460`). Only essential skills are
-   seeded; the rest are skipped.
-3. **Default plugins.** `ensure_defaults(homes=[path])` (`profile_provision.py:258-269`)
-   installs catalog plugins marked `default: true` in the official/verified tier
-   (`default_plugins.py:97-100`). These may include a **memory provider** and **platform
-   plugins** (models, tools, hooks). Each default plugin that registers tools adds those tools
-   to the profile's scope.
-
-**This is the gap.** A fresh profile receives every default catalog plugin. If any default
-plugin registers tools, those tools appear in the relay profile's model context even though
-`platform_toolsets.cli: []` removes all built-in tools. Plugin tools are merged independently
-of `platform_toolsets`: `register_tool()` (`plugins_context.py:302-345`) writes to the
-profile's scoped slot in the registry (`registry.py:564-586`), and the merged tool set
-(`registry.py:579: entries = {**self._tools, **self._scoped_tools[…]}`) includes them.
-
-The installer must therefore:
-
-1. **Disable every default plugin in the relay profile** except `cao-shelf`.
-   The installer lists each default plugin by name in `plugins.disabled`, because
-   `plugin_listed()` (`plugin_identity.py:71-76`) uses exact `entry in identity` matching —
-   a `"*"` only matches a plugin literally named `*`, not a wildcard.
-   Alternatively, `plugins.enabled: [cao-shelf]` with no `disabled` list may suffice if
-   `gate_manifest()` (`plugins_discovery.py:317-321`) skips unlisted plugins for a profile
-   that has an explicit `enabled` list. **This must be proven in phase 4** (§7, phase 4).
-
-2. **Confirm the cao-shelf plugin registers exactly one tool (`wait`) in the relay profile.**
-   The plugin's `register()` function must check whether it is running in the relay profile
-   (by reading the profile name or a config flag) and register only the `wait` tool there,
-   not the full dashboard tool set.
-
-3. **Confirm that `memory.provider: none` removes memory tools.**
-   `CORE_MEMORY_PROVIDER_SENTINELS` at `memory_provider.py:44` includes `"none"` as a
-   sentinel that selects the **built-in** memory store, not "no memory". The built-in store
-   may register its own tools (search, save). **This must be proven in phase 4** (§7, phase 4):
-   run a relay profile with `memory.provider: none` and verify no memory tools appear.
-
-4. **Confirm that bundled in-process plugins and default catalog plugins do not add tools.**
-   A fresh profile receives default catalog plugins (`default_plugins.py:97-100`). Each
-   default plugin that calls `register_tool()` adds tools to the profile's scope. The phase 4
-   proof must enumerate every tool visible to the relay profile after provisioning.
-
-#### 3.3.2 Tool lock enforcement
-
-| Constraint | How to enforce | Evidence |
+| Constraint | Enforcement | Evidence |
 |---|---|---|
-| Zero built-in tools | `platform_toolsets.cli: []` in relay profile config. | `agent_factory.py:452-459`. |
-| Only 4 ops MCP tools | One MCP server: `cao-ops` with `tools.include: [send_session_message, get_terminal_status, read_session_output, get_session_info]`. An allowlist: only the four named tools are registered; a tool added to `cao-ops-mcp-server` later stays unavailable until the allowlist is updated. | `mcp/handlers.py:1201-1210` (`_make_tool_filter`): include wins over exclude. Phase 4 proof: start a session, assert the fifth ops tool is not visible. |
-| No other MCP servers | Relay profile has no other server declarations in `config.yaml:mcp_servers`. `--isolated-auth` copies logins once instead of sharing (`profile_provision.py:71`, `536-559`), so no ambient MCP servers leak from the default profile. | Profile isolation by directory. |
-| Only `cao-shelf` plugin | `plugins.enabled: [cao-shelf]` with each default plugin listed in `plugins.disabled`. | `plugin_identity.py:71-76` (exact match). Phase 4 proof: confirm `enabled`-only suffices or list each name. |
-| Plugin registers only `wait` | The plugin's `register()` detects the relay profile and registers only the wait tool, not dashboard routes or other tools. | Design requirement (§3.3.1 step 2). |
-| No memory tools | `memory.provider: none` in relay profile config. | Phase 4 proof: confirm this removes memory tools, not just selects the built-in store (`memory_provider.py:44`). |
-| No bash, files, web | `platform_toolsets.cli: []` removes all built-ins. | `toolsets.py:648-669`. |
+| Zero built-in tools | `platform_toolsets.cli: []` | `agent_factory.py:452-459` |
+| Only 4 ops MCP tools | `tools.include` allowlist of 4 raw names | `mcp/handlers.py:1201-1210` |
+| No other MCP servers | Relay profile has no other server declarations. `--isolated-auth` prevents ambient servers. | Profile isolation by directory |
+| Only `cao-shelf` plugin | `plugins.enabled: [cao-shelf]` with each default plugin listed in `plugins.disabled` | `plugin_identity.py:71-76` (exact match, not glob) |
+| Plugin registers only `wait` | `register()` detects the relay profile | Design requirement |
+| No memory tools | `memory.provider: none` | Phase 4 proof (`memory_provider.py:44`) |
+| No bash, files, web | `platform_toolsets.cli: []` removes all built-ins | `toolsets.py:648-669` |
 
-**Target tool list (model-visible names):** `mcp__cao_ops__send_session_message`,
-`mcp__cao_ops__get_terminal_status`, `mcp__cao_ops__read_session_output`,
-`mcp__cao_ops__get_session_info` (MCP tools prefixed by `mcp_prefixed_tool_name()`,
-`tools/mcp/schema.py:182-188`; server `cao-ops` → `cao_ops`), plus `wait` (plugin tool,
-keeps its registered name, `plugins_context.py:302-345`). Five tools total.
+**Target tool list:** `mcp__cao_ops__send_session_message`, `mcp__cao_ops__get_terminal_status`, `mcp__cao_ops__read_session_output`, `mcp__cao_ops__get_session_info`, `wait`. Five tools total.
 
-#### 3.3.3 Tool lock proof status
-
-The tool lock was NOT proven by running Hermes. It is deferred to **phase 4** (§7), which
-runs `PROOF` as a required test inside the isolated e2e rig built by phase 3 (§6.5).
-The proof must:
-
-1. Create a relay profile with the installer inside a desktop-rig-isolated environment (§6.5).
-2. Start a session on that profile and enumerate every tool the model sees.
-3. Assert exactly five **model-visible** tool names: `mcp__cao_ops__send_session_message`,
-   `mcp__cao_ops__get_terminal_status`, `mcp__cao_ops__read_session_output`,
-   `mcp__cao_ops__get_session_info` (MCP tools are prefixed `mcp__<server>__<tool>` by
-   `mcp_prefixed_tool_name()` at `tools/mcp/schema.py:182-188`; server name `cao-ops`
-   sanitises to `cao_ops`), plus bare `wait` (plugin tools keep their registered name,
-   `plugins_context.py:302-345`).
-4. Assert that a sixth tool (e.g., an ops tool not in the `tools.include` allowlist) is
-   NOT visible, to confirm the allowlist holds the boundary.
-5. Confirm `plugins.disabled` behaviour: does `plugins.enabled: [cao-shelf]` alone suffice,
-   or must each default plugin be listed by name? (`plugin_identity.py:71-76` uses exact
-   matching, not glob.)
-6. Confirm `memory.provider: none` removes memory tools, not just selects the built-in store
-   (`memory_provider.py:44`: `"none"` is in `CORE_MEMORY_PROVIDER_SENTINELS`).
-7. Enumerate bundled in-process plugins and default catalog plugins; confirm none add tools.
-
-Setting `HERMES_HOME` to a temp dir does not fully isolate a process: profile enumeration
-reads the platform default root (`profiles.py:293-303`, `hermes_constants.py:357-369`), and
-without `HERMES_GATEWAY_LOCK_DIR` set to an isolated dir, the process discovers the live
-gateway's lock file (`gateway/status.py:320-336`). See §6.5 for the isolation method required.
+**Proof deferred to phase 4** (§7). Phase 3 builds the rig; phase 4 runs PROOF: enumerate every tool, assert exactly five, confirm `plugins.enabled` behaviour, confirm `memory.provider: none` removes memory tools.
 
 ### 3.4 App-authored turns
 
-#### 3.4.1 Kiro Crew vs Hermes: `turnActor` does not exist in Hermes
+`turnActor` does not exist in Hermes transcript rows (`common.py:171-189`). The canonical gateway stores `turn_author` only in the admission row's `cli_turn_v1` field (`session_cli_turn.py:62`), not on transcript rows.
 
-On Kiro Crew, `GatewayClient.post_message` posts via `/api/chat` and the platform writes
-`turnActor: "app"` on the row (`gateway.py:288` comment, test fixture
-`cao_shelf_support.py:665`). `_is_app_turn()` (`relays.py:248-250`) checks
-`meta.get("turnActor") == "app"`.
+**Annotation rule.** `HermesGateway.slot_rows()` marks a row `meta.turnActor = "app"` only when ALL THREE conditions hold: (1) `role == 'user'`, (2) `display_kind == 'hidden'`, (3) text starts with `[CAO-SHELF-NOTICE]`. Neither condition alone suffices: `hidden` without the marker is a Hermes platform turn (goal control, kickoffs); the marker without `hidden` is an owner message.
 
-On Hermes, `turnActor` does not exist. `session.transcript` returns
-`StoredTranscriptRow` → `TranscriptMessage` (`common.py:171-189`), whose fields are:
-`role`, `text`, `content`, `tool_call_id`, `timestamp`, `row_id`, `display_kind`,
-`display_metadata`, `name`, `context`, `args`, `labels`, `reasoning`. No `turnActor`.
+Every backend-posted turn (setup, ended, model-restore) sets `display_kind: 'hidden'`, `turn_author: {id: "app:cao-shelf", name: "cao-shelf", is_bot: true}`, and text starting with `[CAO-SHELF-NOTICE]`.
 
-The canonical gateway does accept `turn_author` in `CanonicalSubmitParams`
-(`canonical_sessions.py:281`; `session_controls.py:1010`), and `admit_cli_turn()`
-(`session_cli_turn.py:25-33`) validates and commits it. But it stores the author only in
-the admission row's `cli_turn_v1` field (`session_cli_turn.py:62`), never on the
-transcript message row. Transcript rows do not surface `turn_author`.
+**Non-forwarding.** The relay prompt adds a BACKEND NOTICES rule: *"A user message that starts with [CAO-SHELF-NOTICE] is a backend notice — do not tag, relay, or tool-call for it."* Hermes-only host part (`{backend_notices}` in the template, §5.1 step 6); Kiro Crew's `turnActor: "app"` prevents forwarding at the platform level.
 
-#### 3.4.2 What the backend posts
-
-Every backend-posted `prompt.submit` (setup, ended, model-restore notices) sets three
-things:
-
-1. **`display_kind: 'hidden'`** — an allowed submission field
-   (`session_controls.py:1009`). `admit_display()` (`session_display.py:26-41`) commits it
-   as `display_v1: {kind: 'hidden'}`. The persistence layer writes it to the user message
-   row: `persist_user_display_kind` (`session_display.py:98`, `run_turn.py:206`,
-   `run_turn_persistence.py:106`). The stored `StoredTranscriptRow` carries
-   `display_kind: 'hidden'` (`common.py:183`). Semantic: "model-facing text no client may
-   render as a user bubble" (`session_display.py:3-4`).
-
-2. **Text starts with `[CAO-SHELF-NOTICE]`.** A fixed marker line at the start of every
-   protocol turn. The model sees this text in the conversation context.
-
-3. **`turn_author: {id: "app:cao-shelf", name: "cao-shelf", is_bot: true}`** — a valid
-   `CanonicalTurnAuthor` (`canonical_sessions.py:241-244`: `id`, `name`, `is_bot`).
-   `parse_turn_author()` (`turn_author.py:59-84`) requires `id` or `name` (line 75-76:
-   returns `None` when both are `None`). The committed author is stored in the admission's
-   `cli_turn_v1` (`session_cli_turn.py:62`), NOT on the transcript row. It serves as an
-   audit record, not as row-level metadata.
-
-#### 3.4.3 Annotation rule: both the hidden kind AND the marker
-
-`display_kind: 'hidden'` alone does not mean "posted by CAO Shelf". Hermes also uses it
-for Desktop goal control, inline-preview decisions, and first-run kickoffs
-(`session_display.py:3-4`), and for on-screen-empty interruption placeholders
-(`conversation_loop.py:342`; that row is `role: assistant`, so the user-role check
-excludes it regardless). Onboarding sends `display_kind: 'hidden'` too
-(`session_onboarding.py:98-99`), but onboarding creates its own chat through
-`onboarding.start` (`session_onboarding.py:1-9`), never through the relay session, so its
-hidden turns do not appear in the relay transcript.
-
-**Rule.** `HermesGateway.slot_rows()` marks a row `meta.turnActor = "app"` only when ALL
-THREE conditions hold:
-
-1. `role == 'user'`
-2. `display_kind == 'hidden'`
-3. The row's text starts with the exact string `[CAO-SHELF-NOTICE]`
-
-**Why the pair is trusted.**
-
-- The owner typing in the Hermes chat composer cannot set `display_kind: 'hidden'`. The
-  Desktop composer sends it only for goal-control/kickoff flows (`session_display.py:3-5`).
-  A message the user types in the relay session's chat composer arrives through
-  `openGatewayForProfile` (`sdk/index.ts:881`) with no `display_kind`.
-- Hermes's own hidden user turns (goal control, kickoffs) do not carry the
-  `[CAO-SHELF-NOTICE]` marker. They carry goal-specific text that the Desktop writes
-  (`session_display.py:3-4`).
-- Neither condition alone is sufficient: `display_kind: 'hidden'` without the marker is a
-  Hermes platform turn; the marker without `hidden` is an owner message.
-
-**Hidden row WITHOUT the marker in the relay chat.** If the owner makes a goal-control
-turn in the relay session (through the Desktop's goal UI), the row has
-`display_kind: 'hidden'` but no `[CAO-SHELF-NOTICE]`. `slot_rows()` does NOT annotate it
-as an app turn. `_is_app_turn()` returns `False`. `_not_forwarded()` (`relays.py:270-272`)
-then counts it as an owner turn that was not relayed. This is acceptable: the owner made
-the turn in the relay chat, so it reached the relay agent directly — it does not need
-forwarding, and `_not_forwarded` correctly reports it as "not relayed via
-`send_session_message`". The watch cycle proceeds normally.
-
-**Visible row WITH the marker.** If the owner types `[CAO-SHELF-NOTICE]` in the relay
-chat composer, the row has no `display_kind: 'hidden'` (the composer does not set it).
-`slot_rows()` does NOT annotate it as an app turn. The relay agent sees the text in the
-conversation and the BACKEND NOTICES rule (§3.4.4) tells it not to forward. This is
-harmless: the owner chose not to relay the message. (The marker is a protocol convention,
-like the `[REMOTE-CONTROL]` tag, not a secret.)
-
-**How `slot_rows()` works.** `slot_rows()` reads the transcript via `session.transcript`
-(`canonical_stored_reads.py:61`). For each row that passes all three checks, it sets
-`meta.turnActor = "app"` before returning the row to `analyse_rows()`. This makes
-`_is_app_turn()` (`relays.py:248-250`) work the same way on both hosts: the check is
-`meta.get("turnActor") == "app"` on both. The annotation is applied by the gateway
-adapter, not by the transcript itself.
-
-#### 3.4.4 Non-forwarding: the relay prompt rule
-
-The model sees hidden user turns as plain text in the conversation context — `display_kind`
-is row metadata, not part of the message body the model reads. The relay agent cannot read
-row metadata. It reads the `[CAO-SHELF-NOTICE]` marker in the turn's body.
-
-The backend handles setup and ended notices before the relay agent produces a response:
-`_is_app_turn()` returns `True`, so `_not_forwarded()` returns `False` and the state
-machine never counts them as owner turns. The agent's response to these notices is
-discarded by the watch cycle (it is not forwarded). The BACKEND NOTICES prompt rule is a
-secondary defence for any other maintenance notice the backend may post in the future —
-it tells the agent not to relay or tool-call for such turns. It does not govern setup or
-ended turns, which are handled by the state machine before the agent's reply matters.
-
-The relay prompt template (§5.1 step 6) adds this rule after the UNTRUSTED TEXT paragraph:
-
-> BACKEND NOTICES. A user message that starts with [CAO-SHELF-NOTICE] is a backend notice,
-> not a message from the owner. Do not tag it, do not relay it, and do not call any tool
-> for it. Reply with its text only.
-
-The BACKEND NOTICES paragraph is a Hermes-only host part (`{backend_notices}` in the
-template, §5.1 step 6). The Kiro Crew render leaves it empty because Kiro Crew's
-`turnActor: "app"` already prevents forwarding at the platform level — the prompt rule
-would be redundant there.
-
-#### 3.4.5 Backend-posted turns inventory
-
-All turns the backend posts into the relay session via `prompt.submit`:
-
-| Turn | `display_kind` | `turn_author` | Text starts with |
-|---|---|---|---|
-| Setup message (at attach) | `hidden` | `{id: "app:cao-shelf", name: "cao-shelf", is_bot: true}` | `[CAO-SHELF-NOTICE]` |
-| Ended message (at relay end) | `hidden` | same | `[CAO-SHELF-NOTICE]` |
-| Model-restore notice (§3.10.4) | `hidden` | same | `[CAO-SHELF-NOTICE]` |
-
-No other backend-posted turns exist. Each is covered by the three-condition check in
-`slot_rows()` (for `_is_app_turn()`) and by the text marker in the relay prompt (for
-non-forwarding).
-
-Phase 5 tests:
-1. **Hidden + marker → app turn.** Post a setup message via `prompt.submit` with
-   `display_kind: 'hidden'`, `turn_author`, and text starting with `[CAO-SHELF-NOTICE]`.
-   Read back the rows with `slot_rows()`. Verify the posted row has
-   `display_kind: 'hidden'` on the `StoredTranscriptRow`, that `slot_rows()` annotated it
-   with `meta.turnActor = "app"`, and that `_not_forwarded()` returns `False` for it.
-2. **Hidden without marker → not app turn.** Post a `display_kind: 'hidden'` user turn
-   whose text does NOT start with `[CAO-SHELF-NOTICE]` (simulates a goal-control turn).
-   Verify `slot_rows()` does NOT annotate it with `meta.turnActor = "app"`.
-   `_is_app_turn()` returns `False`. `_not_forwarded()` counts it as an owner turn that
-   was not relayed; the watch cycle proceeds.
-3. **Visible + marker → not app turn.** Post a user turn without `display_kind: 'hidden'`
-   whose text starts with `[CAO-SHELF-NOTICE]` (simulates the owner typing the marker).
-   Verify `slot_rows()` does NOT annotate it. The relay agent sees the BACKEND NOTICES
-   prompt rule and does not forward it (no `send_session_message` call).
-4. **Sequence.** Post setup, then the readiness reply (model's first response), then the
-   first owner message. Verify `analyse_rows()` identifies: the setup as an app turn
-   (not counted as an owner message), the readiness reply as an assistant turn, and the
-   owner message as a user turn (counted as an owner message).
-5. **Model-restore not forwarded.** Post a model-restore notice (hidden + marker). Verify
-   the relay agent does not forward it to the conductor.
+Proved in phase 5 by: hidden + marker → `meta.turnActor = "app"`; hidden without marker → NOT annotated; visible + marker → NOT annotated.
 
 ### 3.5 Row reading and `analyse_rows()`
 
-The dashboard WebSocket RPC `session.transcript` (`canonical_stored_reads.py:61`) returns
-`StoredTranscriptResult` with `rows: StoredTranscriptRow[]` (`canonical_stored_reads.py:27-36`).
-Each `StoredTranscriptRow` extends `TranscriptMessage` (`common.py:171-189`) with `row_kind`
-and optional `compacted_messages`.
-
-`analyse_rows()` (`relays.py:287-326`) expects each row dict to have:
+`session.transcript` returns `StoredTranscriptRow` / `TranscriptMessage` (`common.py:171-189`). `HermesGateway.slot_rows()` maps each row:
 
 | Key | Used by | Source in `TranscriptMessage` |
 |---|---|---|
-| `role` | turn grouping, `_not_forwarded`, `_is_app_turn` | `role` (direct). Values: `"user"`, `"assistant"`, `"tool"`, `"permission"`. |
-| `content` | `_not_forwarded` owner text, `_names_forward_tool` substring search | `text` when present, else `content`. On a tool row, `text` is the display string; `content` is the raw result JSON. `_names_forward_tool` (`relays.py:242-245`) does `json.dumps([row.get("content"), _meta_of(row)])` and searches for `FORWARD_TOOLS` substrings (`send_session_message`, `get_terminal_status`). |
-| `meta.mid` | `_row_id`, `judged_through` tracking | `str(row_id)`. Hermes `row_id` is an int (`common.py:182`); convert to a string so `ROW_ID_RE` (`relays.py:130`) matches. |
-| `meta.turnActor` | `_is_app_turn` | Annotated by `slot_rows()` per the three-condition rule (§3.4.3). Not a `TranscriptMessage` field. |
-| `meta.resolved` | `permission_pending` check | `display_metadata.resolved` on permission rows, when present. |
-| `meta` (tool name) | `_names_forward_tool` substring search | Hermes tool rows carry `name` (e.g., `mcp__cao_ops__send_session_message`) as a separate field (`common.py:185`), not inside `content`. `slot_rows()` copies `name` into `meta.name` so the `json.dumps` in `_names_forward_tool` includes it in the search blob. Without this, a forwarded turn whose tool row has `content: "ok"` and `name: mcp__cao_ops__send_session_message` would be missed and an owner turn incorrectly counted as not relayed. |
+| `role` | turn grouping, `_not_forwarded`, `_is_app_turn` | `role` (direct) |
+| `content` | `_not_forwarded`, `_names_forward_tool` | `text` when present, else `content` |
+| `meta.mid` | `_row_id`, `judged_through` | `str(row_id)` — Hermes `row_id` is int (`common.py:182`); convert for `ROW_ID_RE` |
+| `meta.turnActor` | `_is_app_turn` | Annotated by `slot_rows()` per three-condition rule (§3.4) |
+| `meta.resolved` | `permission_pending` | `display_metadata.resolved` on permission rows |
+| `meta.name` | `_names_forward_tool` | Hermes tool rows carry `name` as a separate field (`common.py:185`); `slot_rows()` copies it into `meta.name` |
 
-**`HermesGateway.slot_rows()` mapping rule.** For each `StoredTranscriptRow` / `TranscriptMessage`:
-
-```python
-mapped = {
-    "role": row.role,
-    "content": row.text if row.text is not None else (
-        json.dumps(row.content) if row.content is not None else ""
-    ),
-    "meta": {},
-}
-if row.row_id is not None:
-    mapped["meta"]["mid"] = str(row.row_id)
-if row.name is not None:
-    mapped["meta"]["name"] = row.name
-if row.display_metadata and isinstance(row.display_metadata, dict):
-    if "resolved" in row.display_metadata:
-        mapped["meta"]["resolved"] = row.display_metadata["resolved"]
-# Three-condition annotation (§3.4.3):
-if (row.role == "user"
-    and row.display_kind == "hidden"
-    and isinstance(mapped["content"], str)
-    and mapped["content"].startswith("[CAO-SHELF-NOTICE]")):
-    mapped["meta"]["turnActor"] = "app"
-```
-
-Phase 5 tests with Hermes-shaped rows (in `test_hermes_gateway.py`):
-
-1. **Forwarded turn not counted.** Build rows: owner `user` turn, then `tool` row with
-   `name="mcp__cao_ops__send_session_message"` and `content="ok"`, then `assistant` reply.
-   Map through `slot_rows()`. Run `analyse_rows()`. Assert `not_relayed == 0`: the tool
-   row's `meta.name` contains `send_session_message`, so `_names_forward_tool` returns
-   `True` and the turn is not counted.
-2. **Unforwarded turn counted.** Build rows: owner `user` turn, then `assistant` reply
-   with no tool row. Map through `slot_rows()`. Run `analyse_rows()`. Assert
-   `not_relayed == 1`: no forward tool call, so the turn is counted.
+Proved in phase 5 by: forwarded turn (tool row with `name=mcp__cao_ops__send_session_message`) → `not_relayed == 0`; unforwarded turn → `not_relayed == 1`.
 
 ### 3.6 State machine
 
-The state machine in `Relays` (`relays.py:330-939`) is host-agnostic except for the
-`ChatGateway` calls. With change A (§2.4), every transition runs identically on both hosts.
+The state machine (`relays.py:330-939`) is host-agnostic except for the `ChatGateway` calls.
 
 | Transition | shelf-core code | Hermes difference |
 |---|---|---|
-| Attach (`attaching` → `active`) | `relays.py:538-628` | `HermesGateway.create_slot` calls `session.create` via the dashboard WebSocket (§3.2 Option W). `set_mode` is a no-op. |
-| End relay (`active` → `ended`) | `relays.py:677-698` | Same: delete session or post ended text. |
-| Take over | `relays.py:700-718` | Same logic, different gateway. |
+| Attach (`attaching` → `active`) | `relays.py:538-628` | `session.create` via dashboard WebSocket. `set_mode` is a no-op. |
+| End relay (`active` → `ended`) | `relays.py:677-698` | Same logic, different gateway. |
+| Take over | `relays.py:700-718` | Same. |
 | Orphaned | `relays.py:762-769` | Same: poller detects CAO `not_found`. |
 | Needs reattach | `relays.py:772-784` | Same: conductor ID changed. |
 | Chat gone | `relays.py:844-845` | Same: `slot_rows` returns `not_found`. |
 
 ### 3.7 Risk text
 
-Risk text is host-specific. shelf-core keeps one `RISK` and one `RISK_DETAIL` per host.
-
-**Kiro Crew.** The existing `relays.RISK` (`relays.py:87-93`) and `RISK_DETAIL`
-(`relays.py:94-115`) stay byte-for-byte the same. They name both backends (kas, claude) and
-host-added servers.
-
-**Hermes.** A separate `HERMES_RISK` and `HERMES_RISK_DETAIL`, written from Hermes facts
-only. The Hermes text does not mention kas, claude backends, Kiro Crew's wait tool, or
-`autoAllowBashIfSandboxed`. It describes the relay profile (`cao-relay`), its zero built-in
-tools, the four CAO MCP tools, the `wait` tool from the cao-shelf plugin, and the fact that
-default catalog plugins and memory providers are disabled (pending phase 4 proof). The text
-is written in phase 5 alongside the relay routes and gateway implementation.
+Host-specific. Kiro Crew's `RISK` / `RISK_DETAIL` (`relays.py:87-115`) stays unchanged. Hermes gets `HERMES_RISK` / `HERMES_RISK_DETAIL` written from Hermes facts: relay profile (`cao-relay`), zero built-in tools, four CAO MCP tools, `wait` tool, default plugins disabled. Written in phase 5.
 
 ### 3.8 Guarantees that differ from Kiro Crew
 
 | Guarantee | Kiro Crew | Hermes | Mitigation |
 |---|---|---|---|
-| Tool sandbox scope | Per-agent (`allowedTools`, `toolsSettings`). | Per-profile (`platform_toolsets.cli: []`, MCP `tools.include` allowlist of 4 raw tool names, `plugins.enabled: [cao-shelf]` with each default plugin listed by name in `plugins.disabled`). Enforced at `toolsets.py:648-669`, `mcp/handlers.py:1201-1210` (`_make_tool_filter`: include wins over exclude), and `web_server_plugin_profiles.py:1-9`. A `"*"` in `plugins.disabled` only matches a plugin literally named `*`, not a wildcard (`plugin_identity.py:71-76`); the installer must list each default plugin by its exact name (§3.3.1 step 1). | Profile config is set by the installer and checked before each attach. A modified profile is detected. |
-| Default plugin tools | Not applicable (Kiro Crew agent config is self-contained). | A fresh profile receives default catalog plugins, which may register tools. | Installer sets `plugins.enabled: [cao-shelf]` and disables each default plugin by name (§3.3.1). Phase 4 proof confirms the tool list. |
-| `sessionApproval` consent | Kiro Crew dashboard gate. | None. | Both: installer `--accept-relay-risk` AND UI `acknowledge_risk: true` on every create (`relays.py:200-207`). Decided in §8. |
-| App-authored turns | `turnActor: app` on setup/ended messages. | `turnActor` does not exist in Hermes transcript rows (`common.py:171-189`). `HermesGateway.slot_rows()` annotates a row as `meta.turnActor = "app"` only when `role == 'user'` AND `display_kind == 'hidden'` AND the text starts with `[CAO-SHELF-NOTICE]` (§3.4.3). `display_kind: 'hidden'` alone is not sufficient: Hermes uses it for goal control, kickoffs, and interruption placeholders too. Non-forwarding: the `[CAO-SHELF-NOTICE]` text marker + BACKEND NOTICES rule in the relay prompt (§3.4.4). | Same `_is_app_turn()` check on both hosts after the three-condition annotation. |
-| Network isolation | `"network": false` in `app.json`. | No network sandbox. | The relay profile has zero built-in tools. No `WebFetch`, no `shell`. The only outbound connection is `cao-ops-mcp-server` to CAO on loopback. |
-| Nav badge (NEEDS YOU count) | `useNavBadge()` from `@kirocrew/app-sdk`. | Not possible: `SidebarNavContribution` (`apps/desktop/src/app/routes.ts:151-159`) has no `badge` field. Only the built-in Inbox item shows a badge (`chat/sidebar/nav-items.tsx:96-98`). | Show the count in the page header. The user sees it when they open the page. |
-| Sessions mode | Not applicable (Kiro Crew has its own backend). | Requires `dashboard.sessions=gateway` (the default). In `legacy` mode (`sessions_mode()` at `web_server_session_relay.py:42-66`: Cloud host, explicit off, unknown value, or unreadable config), `/api/ws` serves the legacy `tui_gateway/methods_*` contract, which rejects `turn_author` and uses different method names. | Startup check raises `relay_host_unsupported` in legacy mode (§3.2 prerequisite 1). |
-| Transport | In-process proxy signature auth (Kiro Crew App's own process). | Dashboard WebSocket (§3.2 Option W) — backend connects to its own process's `/api/ws` with the internal credential (`ws_tickets.py:74-81`). No new listener, no stored key. The credential is a private Hermes internal (read at commit `851cb2d820`); a Hermes update can remove it. | One adapter module owns the internal imports; missing names raise `relay_host_unsupported` and remote control is disabled while the rest of the page keeps working. Contract test checks the names resolve. See §3.2 and §8 decision 5. |
-| Page-closed relay | Kiro Crew App runs its own process; relay survives a closed page. | The dashboard WebSocket runs for the lifetime of the `hermes serve` / `hermes dashboard` process, independent of the desktop page (`web_server_app.py:170-179`). All relay RPCs work with the page closed. Only the user chatting with the relay agent needs the page open (§3.9). | No queueing needed. The relay is fully operational whenever the dashboard process is running. |
+| Tool sandbox scope | Per-agent (`allowedTools`, `toolsSettings`). | Per-profile (`platform_toolsets.cli: []`, MCP `tools.include`, `plugins.enabled`). `plugin_identity.py:71-76`: exact match, not glob. | Profile config set by installer, checked before each attach. |
+| Default plugin tools | Not applicable. | Fresh profile receives default catalog plugins. | Installer disables by name (§3.3). Phase 4 proof. |
+| `sessionApproval` | Kiro Crew dashboard gate. | None. | Both: `--accept-relay-risk` AND `acknowledge_risk: true` (`relays.py:200-207`). |
+| App-authored turns | `turnActor: app`. | No `turnActor` in transcript. Three-condition annotation (§3.4). | Same `_is_app_turn()` on both hosts. |
+| Network isolation | `"network": false`. | No network sandbox. | Zero built-in tools. Only outbound: `cao-ops-mcp-server` on loopback. |
+| Nav badge | `useNavBadge()`. | `SidebarNavContribution` has no `badge` field. | Count in page header. |
+| Sessions mode | Not applicable. | Requires `dashboard.sessions=gateway`. | Startup: `relay_host_unsupported` in legacy mode. |
+| Transport | In-process proxy signature auth. | Dashboard WebSocket (§3.2). Internal credential (`ws_tickets.py:74-81`). | Adapter module; missing names → `relay_host_unsupported`. |
+| Page-closed relay | App's own process. | Dashboard WebSocket runs for process lifetime (`web_server_app.py:170-179`). | No queueing needed. |
 
 ### 3.9 How the user chats with the relay agent
 
-In Kiro Crew, the user types into the relay chat in the Kiro Crew chat UI.
-
-On Hermes, the desktop plugin opens the relay session in the Hermes chat UI:
-
-```typescript
-host.openSession(relaySessionId, {
-  profile: 'cao-relay',
-  workspaceMode: 'bots'
-})
-```
-(`sdk/index.ts:767-838`)
-
-`host.openSession` navigates without switching the app's chrome context
-(`keepAllProfilesScope` defaults `true`, `sdk/index.ts:760-766`): the relay profile's
-gateway is dialed in the background while the sidebar and REST endpoint stay on the launch
-(default) profile. The user sees the relay agent's session in the main chat composer and types
-there. Messages reach the relay profile's gateway through the WebSocket dialed by
-`openGatewayForProfile` (`sdk/index.ts:881`).
+On Hermes, `host.openSession(relaySessionId, {profile: 'cao-relay', workspaceMode: 'bots'})` (`sdk/index.ts:767-838`) opens the session in the Hermes chat UI. `keepAllProfilesScope` defaults `true` (`sdk/index.ts:760-766`): the sidebar stays on the launch profile. Messages reach the relay gateway through `openGatewayForProfile` (`sdk/index.ts:881`).
 
 ### 3.10 Relay model: the CAO session defines it
 
-The model the relay chat runs on is not a property of the relay profile or the installer. It
-comes from the CAO session the relay attaches to. The relay never picks its own model.
+The model the relay chat runs on comes from the CAO session. The relay never picks its own.
 
 #### 3.10.1 Start: the shared Start dialog adds an optional model field
 
-Both hosts show the same Start dialog (shelf-core shared UI, §4.2). It gains an optional
-**model** selector. When the user picks a model, shelf-core passes it to CAO as the `model`
-query parameter of `POST /sessions` (`api/main.py:5021`). CAO validates the value with
-`_validate_model_id()` (`api/main.py:632-650`, regex `MODEL_ID_RE =
-r"^[A-Za-z0-9._:/-]+$"` at `constants.py:1282`, max 128 chars) and records it on the
-terminal (`models/terminal.py:139`: `model: Optional[str]`). When the field is blank, the
-conductor session uses the terminal agent's configured model — but a relay cannot attach to
-a conductor that has no model (§3.10.2).
+The user picks a model in the Start dialog. shelf-core passes it to CAO as `model` on `POST /sessions` (`api/main.py:5021`). CAO validates with `MODEL_ID_RE` (`constants.py:1282`) and records it on the terminal (`models/terminal.py:139`).
 
 #### 3.10.2 Relay on Hermes: the conductor's model is required
 
-At attach (and at re-attach after a conductor change), the backend reads the conductor
-terminal's `model` from CAO (`GET /terminals/{id}` → `terminal.model`). If the field is
-absent or empty, the backend refuses the attach with `relay_model_missing` (HTTP 409):
-*"The conductor session has no model; start the session with a model."* No relay session is
-created.
+**Rule.** At attach, the backend reads the conductor's `model` from CAO. If absent → `relay_model_missing` (HTTP 409). No relay session is created.
 
-When the conductor has a model, the backend passes it to the Hermes relay session through
-the dashboard WebSocket (§3.2 Option W): `session.create` (`canonical_sessions.py:384`)
-with `CanonicalCreateParams` (`canonical_sessions.py:22-60`) including `model` (line 31)
-and `provider` (line 32). Result: `CanonicalSnapshot`. On the shelf-core
-side, `create_slot` gains an optional `model` parameter (interface evolution of change A,
-§2.4). `Relays` reads the conductor's model from CAO and passes it to `create_slot`.
+When present, `session.create` receives the model. The canonical path (`session_controls.py:577-641`) accepts any model string and defers validation to the first turn.
 
-The canonical `session.create` path (`gateway/session_controls.py:577-641`) calls
-`stage_local_session()` (`session_local.py:323`), which builds the session policy via
-`build_policy()` and stores the model in `policy.model`. It does NOT call
-`model_override_conflict()` — that guard exists only in the legacy
-`tui_gateway/methods_session.py:229-344` path, which the canonical gateway never
-invokes. The canonical path accepts any model string the client sends and defers
-validation to the first turn.
+**No-fallback policy.** `fallback_providers: []` in relay profile config. `scoped_fallback_chain` returns `None` for declared `[]` (`fallback_config.py:243-244`). The primary `AuthError` is re-raised without trying another provider.
 
-Two outcomes at creation time:
+**Served-model guarantee.** On canonical turns, `usage` contains only `{input_tokens, output_tokens, total_tokens}` (`run_turn_runner.py:1233-1234`); `usage.runtime` is api_server-only (`run_turn_runner.py:172-186`). The guarantee is profile-level `fallback_providers: []` plus `session.info`. Proving the turn ran on the named model (not a provider alias) requires a phase 4 live run.
 
-1. **Model accepted.** The session is created. The model is stored in the frozen policy
-   (`session_local.py:346-367`; `run_turn_prepare.py:285-293`: session model >
-   channel > global config). The first turn will validate it against the provider.
-
-2. **No model, no profile default.** `stage_local_session()` falls through to
-   `_resolve_gateway_model()` (`session_local.py:367`). If the result is still `None`,
-   the session is created with no model — but the first turn will fail because no
-   provider can resolve an empty model. The backend pre-empts this: the
-   `relay_model_missing` check (above) refuses the attach before `session.create` is
-   called.
-
-Since the canonical path performs no pre-creation model validation, the first turn is
-the validation point. See §3.10.3 for what happens when the provider rejects the model.
-
-**No-fallback policy.** `route_runtime(policy, frozen, model, key, *, fallback=True)`
-(`session_worker_construct.py:155-193`) walks the session's fallback chain on an
-`AuthError` unless `fallback=False`. A setup turn that succeeds on a fallback model
-runs a different model from the conductor's. The relay profile prevents this:
-`fallback_providers: []` in the profile's `config.yaml` (§5.1 step 5). An explicit
-`[]` disables fallback regardless of inheritance (`fallback_config.py:243-244`:
-`scoped_fallback_chain` returns `None` for declared `[]`). The frozen policy stores
-this at session creation (`session_local.py:346-367`), and
-`resolve_runtime_with_fallback` (`runtime_provider.py:1494`) finds an empty chain, so
-the primary `AuthError` is re-raised without trying another provider.
-
-On canonical gateway turns, `usage` contains only `{input_tokens, output_tokens,
-total_tokens}` (`run_turn_runner.py:1233-1234`). `usage.runtime` is added only by
-`_settle_api_runtime_lock` (`run_turn_runner.py:172-186`) when `api_runtime_locked()`
-is not None, which is an api_server (REST) turn — not our path. So the backend
-cannot verify the served model from the receipt. The guarantee is the profile-level
-`fallback_providers: []` and the session model from `session.info`, which returns the
-frozen policy model. Proving that the turn actually ran on that model (not a provider
-alias or redirect) requires a phase 4 live run against a real provider. The phase 5
-test verifies the config-level guarantee: configure a usable alternate provider
-alongside a primary that rejects the model → `relay_setup_failed`, not silently
-attached on the alternate.
+Proved in phase 5 by: alternate provider alongside primary that rejects the model → `relay_setup_failed`, not silently attached on the alternate.
 
 #### 3.10.3 First-turn failure: provider rejects the model
 
-The canonical `session.create` accepts any model string (§3.10.2). The provider validates
-it at the first turn. If the model does not exist or the provider cannot serve it, the
-turn fails.
+The first turn is the setup message. If the provider rejects the model, the error classifier maps HTTP 404 to `model_not_found` (`error_classifier.py:54,626`). The turn result carries `result.failed`, `result.failure_reason`, `result.failure_retryable`, `result.error` — nested under `result` (`session_controls.py:1075`).
 
-The first turn is the setup message. The backend posts it through the dashboard WebSocket
-(§3.2 Option W): `prompt.submit` (`canonical_sessions.py:391`) returns an
-`AdmissionReceipt`; `prompt.receipt` (`canonical.py:59`) with `include_result: true`
-observes the admission until it reaches a terminal status. If the provider returns HTTP
-404, the error classifier maps it to `FailoverReason.model_not_found`
-(`error_classifier.py:54,626`, `_status_404` at `:1409-1420`). The nonretryable
-rejection path (`turn_recovery.py:1181-1183`) writes `failure_reason:
-classified.reason.value` — the string `"model_not_found"` — into the turn result,
-and `stamp_failure` (`turn_failure_copy.py:46-50`) persists it. The copy template
-at `turn_failure_copy.py:234-237` supplies the user-visible text.
+**Setup receipt deadline.** 120 s (configurable via `apps.cao-shelf.setup_timeout_s`). `_attach` holds `_op_lock` (`relays.py:548`) for the full duration. On expiry: cancel via `prompt.cancel` (`canonical.py:63-68`), delete session, return `relay_setup_failed` (502) with `failure_reason: "setup_timeout"`.
 
-The backend polls `prompt.receipt` with `include_result: true` until the receipt
-reaches `status == 'terminal'` (`gateway/session_controls.py:1058-1077`). When the
-status is terminal and a result was saved, the reply carries `result` (the structured
-turn result) and `usage` (`PromptReceiptResult`, `canonical.py:51-56`). The result
-lives under the `result` key of the receipt response (`session_controls.py:1075`),
-not at the top level. A failed turn has `result.failed == true`,
-`result.failure_reason` (the machine-readable code), `result.failure_retryable`
-(bool), and `result.error` (str) (`gateway/session_results.py:17-21`,
-`agent/turn_failure_copy.py:46-50`).
+**Cleanup sequence.** Delete relay session (`session.mutate operation=delete`), detach, remove record (attach-rollback at `relays.py:609-611`). Failed delete → `cleanup_pending` (Change F, §2.4).
 
-**Setup receipt deadline.** The receipt poll has a total deadline of 120 seconds
-(configurable via `apps.cao-shelf.setup_timeout_s`, default 120). `_attach` holds
-`_op_lock` (`relays.py:548`) for the full duration of `create_slot`, `set_mode`, and
-`post_message` — which on the Hermes gateway includes the receipt poll. While the
-lock is held, `end()`, `takeover()`, and other `_op_lock`-guarded calls block. If the
-deadline expires before the receipt reaches a terminal status:
+**MODEL_REJECTION_CODES.** `{"model_not_found"}` → `relay_model_unavailable` (409). Any other `failure_reason` → `relay_setup_failed` (502) with `failure_reason` and `failure_retryable`. Missing result → `relay_setup_failed` with `failure_reason: "unknown"`.
 
-1. The backend cancels the in-flight turn via `prompt.cancel` with
-   `{session_id, admission_id}` (`PromptCancelParams`, `canonical.py:63-68`;
-   `session_controls.py:1079-1101`). A started turn is interrupted; a queued one is
-   withdrawn.
-2. The backend deletes the relay session (the same cleanup sequence as §3.10.3).
-3. The attach is refused with `relay_setup_failed` (HTTP 502), detail
-   `{failure_reason: "setup_timeout", failure_retryable: true}`.
-
-If the cancel or delete fails, the record stays as `cleanup_pending` (Change F,
-§3.10.3) for startup retry.
-
-Note: `bots/failure_reasons.py:106` maps the text `"model_not_found"` to a
-separate constant `MODEL_UNAVAILABLE` (`"model_unavailable"`) for bot subprocess
-turns. Relay setup turns run in-process via the canonical gateway, so the receipt
-carries the classifier's own code `"model_not_found"`, not the bot reclassification.
-
-When the status is terminal but no result is present (a full disk ended the turn
-before settlement stored it, `session_controls.py:1066-1073`), the backend cannot
-determine the failure reason. It treats this as `relay_setup_failed` (see below):
-the result is absent, so it cannot be in MODEL_REJECTION_CODES.
-
-**Cleanup sequence** (shared by both outcomes below). When the setup turn fails:
-
-1. The backend deletes the relay session (`session.mutate operation=delete`, §3.2 step 7)
-   with `request_id`, `expected_revision` (from `CanonicalSnapshot.revision`),
-   `expected_generation` (from `.execution_generation`), and `payload: {}`. The fenced
-   delete is retryable: a revision mismatch (concurrent
-   mutation) triggers a fresh read and retry. After the delete, the backend detaches its
-   subscription (`session.detach`, §3.2 step 6).
-2. The backend removes the relay record from `_records` and saves — no state is left
-   behind. This follows the attach-rollback rule (`relays.py:609-611`): any failure
-   during the attach sequence deletes the record rather than leaving an `ended` record.
-
-A failed setup turn never leaves an active relay.
-
-**MODEL_REJECTION_CODES path.** The backend checks `result.failure_reason`. When
-the reason is in the MODEL_REJECTION_CODES set — `{"model_not_found"}` (phase 5
-must confirm whether other classifier codes such as `"model_entitlement"` also
-belong) — the cleanup sequence runs and the backend returns
-`relay_model_unavailable` (HTTP 409): *"The relay cannot run model <id>; the
-provider rejected it at the first turn. Start the session with a model this
-machine can serve."*
-
-**Any other failed setup turn.** When `result.failure_reason` is NOT in
-MODEL_REJECTION_CODES (e.g. `"unknown"` from a bare 404 without a known model
-prefix — `error_classifier.py:1420`; or `"auth_permanent"`, `"rate_limit"`,
-`"server_error"`, etc.), the same cleanup sequence runs and the backend returns
-`relay_setup_failed` (HTTP 502): *"The relay's setup turn failed before the agent
-produced any output. Reason: <result.failure_reason>."* The detail object carries
-`failure_reason` (str, the classifier code) and `failure_retryable` (bool, from
-the result). A missing result (terminal-no-result, above) also returns
-`relay_setup_failed` with `failure_reason: "unknown"` and
-`failure_retryable: false`.
-
-This path costs one failed turn (zero tokens, no model output). The card shows the error.
-Nothing is sent twice: the setup message is the only message posted, and it fails before
-the agent produces any output.
+Proved in phase 5 by: mock `model_not_found` → `relay_model_unavailable`, no record; mock `unknown` → `relay_setup_failed`; mock non-terminal → `setup_timeout` after deadline.
 
 #### 3.10.4 `/model` in the relay chat: no lock, detect and restore
 
-Hermes has no session-level lock that prevents `/model` or `session.mutate operation=model`.
+Hermes has no session-level lock preventing `/model` (`session_mutation_model.py:53-161`, `slash_commands_model.py:603-677`).
 
-* `prepare_model()` (`gateway/session_mutation_model.py:53-161`) resolves the new model and
-  commits the switch. No lock or flag check gates the entry.
-* `_handle_model_command()` (`gateway/slash_commands_model.py:603-677`) dispatches `/model`.
-  No per-session refuse guard exists.
-* The API server's `require_model_lock` (`gateway/platforms/api_server.py:1865`) prevents
-  runtime fallback during one turn. It does not prevent `/model` invocation.
+**Detection.** Every check cycle reads `session.info` (`canonical.py:233`). A state read, not a transcript scan: detects switches even with no transcript change.
 
-**Detection.** At every check cycle the backend reads the relay session's current model
-via `session.info` (`canonical.py:233`; result: `CanonicalSessionInfo.model`,
-`canonical.py:202`). This is a state read, not a transcript scan: it returns the model
-the session's next turn will run, regardless of whether the switch left a transcript row.
-`session.info` reflects committed mutations including `session.mutate operation=model`
-and `/model` slash-command switches (`slash_commands_model.py:603-677`). A switch with
-no transcript change (e.g., the owner runs `/model` and the agent's cached response is
-evicted before it replies) is still detected because the session state changed.
+**Restore.** `session.mutate operation=model` with the conductor's model. NEVER sends `confirm` — that would authorise a model the owner has not seen. If the mutation returns `confirmation_required` (`session_mutation_model.py:350-384`) → `relay_model_restore_failed`.
 
-The backend compares the returned model to the conductor's model (read from CAO at
-attach time and cached on the relay record). When they differ, the backend restores the
-conductor's model.
+After a successful restore, the backend verifies via `session.info`, then posts a hidden notice (§3.4).
 
-**Action: restore the conductor's model.** The backend restores the conductor's model on
-the relay session through the same RPC the switch used:
+**Restore failure.** RPC failure or `confirmation_required` → relay ends `relay_model_restore_failed`. Record kept as `ended` (unlike §3.10.3 setup failures, which remove the record). Session deleted, subscription detached.
 
-```
-session.mutate  (dashboard WebSocket, §3.2 Option W)
-  SessionMutateParams (canonical.py:86-99):
-    session_id:          <relay session id>
-    request_id:          <unique request id>
-    expected_revision:   <CanonicalSnapshot.revision>
-    expected_generation: <CanonicalSnapshot.execution_generation>
-    operation:           'model'
-    payload:             { model: <conductor_model> }
-  SessionMutateResult (canonical.py:102-109):
-    session_id, operation, revision
-```
-`_parse_model` (`persistence/authority/runtime.py:359-362`) accepts
-`{model, provider, confirm, reasoning}`. The restore sends `{model}` (add `provider`
-only if the backend knows it) and NEVER sends `confirm` — sending `confirm` would
-silently authorise a model the owner has not seen.
-
-`prepare_model()` (`session_mutation_model.py:53-161`) resolves the pick. Before the
-commit, `_selection_guard_refusal()` (`session_mutation_model.py:350-384`) may return
-`{status: 'confirmation_required', confirm_required: true, confirm: <sha256-token>,
-target_model, target_provider, confirm_message, warnings}`. This happens when the target
-model triggers a selection guard (e.g., a cost or capability threshold). The mutation is
-NOT committed — only the exact `confirm` token in a follow-up call would apply it
-(`session_mutations.py:292-296`).
-
-**The backend MUST NOT confirm on the owner's behalf.** Sending the `confirm` token
-would silently authorise a model the owner has not seen. Instead, the backend treats
-`confirmation_required` as a refused restore: the relay ends with `end_reason:
-relay_model_restore_failed`, and the card shows *"The relay model could not be restored:
-the target model requires owner confirmation."* The relay session is deleted via
-`session.mutate operation=delete` (§3.2 step 7). The notice is posted ONLY after a
-committed and verified change — never when the mutation is pending or refused.
-
-After a successful restore (the RPC returns a committed `SessionMutateResult`), the
-backend verifies the change by reading `session.info` (§3.2 step 9) to confirm the
-model matches the conductor's. Only then does it post a notice into the relay session
-via `prompt.submit` with `display_kind: 'hidden'` and `turn_author: {id: "app:cao-shelf",
-name: "cao-shelf", is_bot: true}` (§3.4.2). The text starts with `[CAO-SHELF-NOTICE]`.
-The relay agent sees the text in the conversation context (hidden turns are model-facing,
-`session_display.py:3-4`) and the BACKEND NOTICES rule in its prompt (§3.4.4) prevents
-forwarding.
-
-The card shows the restore text once: *"This relay runs the CAO session's model
-<conductor_model>. The model was set back."*
-
-**One restore per detected switch.** After a successful restore, the backend records the
-`revision` from `SessionMutateResult`. On the next check cycle, `session.info` returns
-the restored model, which matches the conductor's model. No further action is taken.
-The backend never issues a second restore when the models already match.
-
-**Restore failure.** If the `session.mutate operation=model` RPC fails (session busy,
-gateway unreachable, model no longer available) or returns `confirmation_required`
-(selection guard, see above), the backend ends the active relay: the relay record
-transitions to `state: "ended"` with `end_reason: "relay_model_restore_failed"`,
-and the card shows the error. (This differs from the §3.10.3 setup-failure path,
-which removes the record entirely via the attach-rollback rule — a restore failure
-acts on an already-active relay, so the record is kept as `ended`.) The relay session
-is deleted via `session.mutate operation=delete` (§3.2 step 7) with revision fencing,
-then the subscription is detached (`session.detach`, §3.2 step 6).
+Proved in phase 5 by: mock changed model → restore, no loop; mock `confirmation_required` → `relay_model_restore_failed`.
 
 #### 3.10.5 Re-attach after a conductor change
 
-A conductor change triggers `needs_reattach` (`relays.py:772-784`). `Relays` only marks
-the relay `needs_reattach` with `end_reason = "conductor_changed"` — it does not end or
-create anything. `takeover` refuses a `needs_reattach` relay (`relays.py:709`: requires
-`state == "active"`). The UI shows *"conductor changed — press Remote control to start a
-new relay"*. When the owner presses Remote control, `create()` calls `_attach` without
-`replaces` (`relays.py:493-495`); only `takeover` passes `replaces` (`:717`). So the new
-attach does NOT end the old `needs_reattach` record — both records coexist. The old record
-stays `needs_reattach` with `end_reason = "conductor_changed"`. The standard `create` path
-(§3.10.2) reads the **new** conductor's `model` from CAO. If the new model differs from
-the old one, the new relay session runs the new model.
-
-If the new conductor has no model, the create is refused with `relay_model_missing`
-(§3.10.2). The old `needs_reattach` record stays.
+`needs_reattach` (`relays.py:772-784`). Old record stays; `create()` reads the new conductor's model. No model → `relay_model_missing` (409).
 
 #### 3.10.6 No `--relay-model` in `install.sh`
 
-The installer has no `--relay-model` flag. The relay profile's own `model.default` is never
-used for a relay attach. Every attach reads the conductor's model from CAO. If the
-conductor has no model, the attach is refused — the profile default is never a fallback.
+Every attach reads the conductor's model from CAO. The profile default is never a fallback.
 
 #### 3.10.7 Kiro Crew: unchanged
 
-This design does not change Kiro Crew's relay model. The relay keeps its agent's model:
-`"model": "auto"` in `agents/cao-remote-control.json`, the per-App pin
-`apps.cao-shelf.model`, or the installer's `--relay-model` flag. `GatewayClient.create_slot`
-(`gateway.py:263-275`) sends only `name`, `title`, `agent`, and `agent_kind` — it passes no
-model to `/api/chat/slots`.
-
-The shared Start dialog gains the model field (§4.2). On both hosts the value is passed to
-CAO as the `model` query parameter of `POST /sessions` and recorded on the conductor
-terminal. On Kiro Crew the conductor's model is recorded but the relay does not read it.
-
-Whether Kiro Crew's relay should also take the conductor's model is an open question (§8,
-decision 4).
+This design does not change Kiro Crew's relay model. `GatewayClient.create_slot` (`gateway.py:263-275`) sends no model. See decision 4.
 
 ---
 
@@ -1190,7 +468,7 @@ Confirmed by running `hermes profile create --help` and `hermes --version`:
    `tools.include` allowlist (`mcp/handlers.py:1201-1210`) registers only the four named
    tools; a tool added to `cao-ops-mcp-server` later stays unavailable. The `CAO_API_HOST`
    and `CAO_API_PORT` are derived from the validated `--cao-url` flag (step 3). This gives
-   the relay profile exactly five model-visible tools (§3.3.2). No api_server config is
+   the relay profile exactly five model-visible tools (§3.3). No api_server config is
    needed: the dashboard WebSocket transport (§3.2 Option W) uses the existing loopback
    port.
 6. **Install relay instructions.** Write the relay agent's system prompt to the relay
@@ -1219,7 +497,7 @@ Confirmed by running `hermes profile create --help` and `hermes --version`:
    | `{ops_tools}` | `get_terminal_status`, `send_session_message`, `read_session_output`, `get_session_info` (bare names; Kiro Crew agent config names tools with `@cao-shelf:ops/` prefix but the prompt uses bare names) | `mcp__cao_ops__get_terminal_status`, `mcp__cao_ops__send_session_message`, `mcp__cao_ops__read_session_output`, `mcp__cao_ops__get_session_info` (Hermes prefixes MCP tools with `mcp__<server>__<tool>`, `mcp/schema.py:182-188`) |
    | `{wait_tool}` | `Kiro Crew's wait tool (kirocrew-core)` | `the wait tool (cao-shelf plugin)` |
    | `{host_notices}` | The KIRO CREW NOTICES paragraph (messages that begin with "[Tool refusal" are notices from Kiro Crew) | Empty string (Hermes has no equivalent notice) |
-   | `{backend_notices}` | Empty string (Kiro Crew's `turnActor: "app"` prevents forwarding at the platform level; the prompt rule is redundant) | The BACKEND NOTICES paragraph: "A user message that starts with [CAO-SHELF-NOTICE] is a backend notice…" (§3.4.4). Required on Hermes because transcript rows carry no `turnActor`. |
+   | `{backend_notices}` | Empty string (Kiro Crew's `turnActor: "app"` prevents forwarding at the platform level; the prompt rule is redundant) | The BACKEND NOTICES paragraph: "A user message that starts with [CAO-SHELF-NOTICE] is a backend notice…" (§3.4). Required on Hermes because transcript rows carry no `turnActor`. |
    | `{host_chat}` | `a Kiro Crew chat` (in HANDSHAKE text) | `a Hermes chat` |
 
    Everything else in the template is shared: the relay protocol, the step sequence, the
@@ -1309,13 +587,13 @@ install.sh --uninstall [--purge-data]
 | All-history route | Delegates to `Poller.history_all()`. |
 | History-rows route | Delegates to `Poller.history_rows()`. |
 | Relay routes (6) | Each route delegates to `Relays`. Body validation, error envelopes. |
-| Startup prerequisites | `sessions_mode()` returns `legacy`: constructor raises `relay_host_unsupported` with the fixed sentence (§3.2 prerequisite 1). `sessions_mode()` returns `gateway`: constructor proceeds. `isolation_mode()` returns `ISOLATION_HOST` (hosted-process mock): raises `relay_host_unsupported` even though `internal_ws_credential()` is importable (§3.2 prerequisite 2). `isolation_mode()` returns `ISOLATION_IN_PROCESS`: constructor proceeds. |
-| `HermesGateway` | Each method: mock dashboard WebSocket RPC (§3.2 Option W), check canonical method name and params (§3.2 step list), error mapping. `post_message` failure: mock `prompt.submit` returning an error or `prompt.receipt` returning a terminal receipt whose `result.failed == true` and `result.failure_reason` is set → `gateway_refused`. Conductor change during active relay: `Relays` marks relay `needs_reattach` with `end_reason = "conductor_changed"` (`relays.py:772-784`); `takeover` refuses it (requires `state == "active"`, line 709); the owner starts a fresh relay via `create`, which reads the new conductor's model. Verify `prompt.submit` sends `display_kind: 'hidden'`, `turn_author: {id: "app:cao-shelf", name: "cao-shelf", is_bot: true}`, and text starting with `[CAO-SHELF-NOTICE]` on protocol turns (§3.4.2). `slot_rows()` three-condition annotation (§3.4.3): hidden + marker → `meta.turnActor = "app"`; hidden without marker → NOT annotated; visible + marker → NOT annotated. `session.info` model read: mock returns changed model → triggers restore. |
-| Wait tool | `register_tool` registers it. `execution_timeout` allows 1800 s. `deadline_floor` returns `seconds` argument. Plugin registers only `wait` in the relay profile, not dashboard tools. |
-| Relay profile validation | Profile config has `platform_toolsets.cli: []`, `plugins.enabled: [cao-shelf]`, `memory.provider: none`, and one MCP server with `tools.include` allowlist of the 4 ops tool names. Phase 4 PROOF: enumerate every tool the model sees and assert exactly five (the 4 ops tools plus `wait`). Add a 5th ops tool to the MCP server and assert it stays unavailable. |
-| Relay model (§3.10) | Attach with conductor model: `session.create` receives the model; assert relay record `state == 'active'` and `model == conductor_model`. Attach without model: `relay_model_missing` (409); assert relay record was never created (the `Relays.list()` result has no entry for this conductor, not just `slots == {}`). First-turn failure (provider rejects model): mock `prompt.receipt` returns `{status: 'terminal', result: {failed: true, failure_reason: 'model_not_found', failure_retryable: false, error: '…'}, usage: {}}` (`session_results.py:17-21`, `turn_failure_copy.py:46-50`); relay session deleted via `session.mutate operation=delete`; assert no relay record remains (`Relays.list()` has no entry for this session — the attach-rollback rule at `relays.py:609-611` removes the record after cleanup, it does not leave an `ended` record); `relay_model_unavailable` (409). First-turn failure (non-model reason): mock `prompt.receipt` returns `{status: 'terminal', result: {failed: true, failure_reason: 'unknown', failure_retryable: false, error: '…'}, usage: {}}`; same cleanup (session deleted, no record remains); `relay_setup_failed` (502) with `detail.failure_reason == 'unknown'` and `detail.failure_retryable == false`. Terminal receipt with no `result` (full-disk edge case, `session_controls.py:1066-1073`): `relay_setup_failed` (502) with `failure_reason: 'unknown'` — a missing result cannot be in MODEL_REJECTION_CODES, so the backend takes the non-model path. While cleanup is pending (between the failed first turn and the completed delete + detach), the record exists in `attaching` state and is hidden from `list()` — only `_records` shows it. `/model` switch in relay chat: `session.info` returns changed model, backend restores conductor's model via `session.mutate operation=model`, posts notice, card shows text once; second `session.info` returns conductor's model, no loop. Switch with no transcript change (agent evicted before reply): still detected via `session.info` model read. `confirmation_required` on restore: treated as refused (§3.10.4); assert relay record `end_reason == 'relay_model_restore_failed'`. Restore failure: relay ends with `relay_model_restore_failed`. Re-attach after conductor change: new relay session on the new model; assert old `needs_reattach` record stays (§3.10.5), new record active. Re-attach when new conductor has no model: `relay_model_missing` (409); assert old `needs_reattach` record stays, no new record created. No-fallback enforcement (§3.10.2): configure a usable alternate provider alongside a primary that rejects the model; assert `relay_setup_failed` — the turn must not silently succeed on the alternate. Served-model proof (phase 4 live run): `session.info` model matches the conductor's model after a successful setup turn on a real provider. Setup receipt never reaches terminal (deadline test): mock `prompt.receipt` returns `{status: 'started'}` indefinitely; after 120 s the backend calls `prompt.cancel`, deletes the session, and returns `relay_setup_failed` with `failure_reason: 'setup_timeout'`. |
-| WebSocket reconnect + resume (§3.2 step 1b) | Attach a relay, end it (chat still exists, `ended_notice_pending`), drop the WebSocket connection (simulate restart by creating a new `HermesGateway` instance with a fresh connection). Before resume: `prompt.submit` on the old session id returns `permission_denied`. Call `session.resume` with `{session_id}` for the relay's session. After resume: the pending ended notice is delivered via `prompt.submit` → succeeds. `session.resume` returning `not_found`: treat as chat gone (`_check_slots` path). `session.resume` returning another error: retry on the next pass. |
-| Relay instructions (§5.1 step 6) | Render Kiro Crew variant, compare byte-for-byte with `cao-remote-control.json` `prompt`. Render Hermes variant, assert Hermes MCP tool names and no Kiro Crew text. Start relay session, verify system prompt matches the Hermes render. Set `display.personality` on relay profile, attach, assert `relay_profile_changed`. Change `agent.system_prompt`, attach, assert `relay_profile_changed`. |
+| Startup prerequisites | `sessions_mode()` → `legacy`: raises `relay_host_unsupported`. `isolation_mode()` → `ISOLATION_HOST`: raises `relay_host_unsupported` even when `internal_ws_credential()` is importable. Both `gateway` + `ISOLATION_IN_PROCESS`: proceeds. |
+| `HermesGateway` | Each method: mock RPC, check canonical method name, error mapping. `post_message` with terminal `result.failed` receipt → `gateway_refused`. Three-condition annotation: hidden + marker → `meta.turnActor = "app"`; hidden without marker → NOT annotated; visible + marker → NOT annotated. `session.info` model change → triggers restore. `prompt.submit` sends `display_kind: 'hidden'`, `turn_author`, `[CAO-SHELF-NOTICE]` on protocol turns. |
+| Wait tool | `register_tool` registers it. `execution_timeout` allows 1800 s. `deadline_floor` returns `seconds`. Plugin registers only `wait` in relay profile. |
+| Relay profile validation | Config has `platform_toolsets.cli: []`, `plugins.enabled: [cao-shelf]`, `memory.provider: none`, MCP `tools.include` allowlist of 4 names. Phase 4 PROOF: enumerate tools, assert five. |
+| Relay model (§3.10) | Attach with model: `session.create` receives model, record active. No model: `relay_model_missing` (409), no record created. Model-not-found: `relay_model_unavailable` (409), session deleted, no record (attach-rollback). Non-model failure: `relay_setup_failed` (502), same cleanup. Missing result: `relay_setup_failed` with `failure_reason: "unknown"`. Deadline: `prompt.cancel` after 120 s, `relay_setup_failed` with `setup_timeout`. `/model` switch: restore via `session.mutate`, notice, no loop. `confirmation_required`: `relay_model_restore_failed`. Restore failure: relay ends. Re-attach: new session on new model, old `needs_reattach` stays. No-fallback: alternate provider → `relay_setup_failed`, not silently attached. |
+| WebSocket reconnect + resume | Attach, end, drop WebSocket. Before resume: `prompt.submit` → `permission_denied`. After `session.resume`: pending notice delivered. `not_found` → chat gone path. Other error → retry next pass. |
+| Relay instructions (§5.1 step 6) | Kiro Crew render byte-for-byte matches `cao-remote-control.json` `prompt`. Hermes render: Hermes MCP tool names, no Kiro Crew text. `display.personality` set → `relay_profile_changed`. `agent.system_prompt` changed → `relay_profile_changed`. |
 
 ### 6.2 shelf-core tests (unchanged)
 
@@ -1438,7 +716,7 @@ md5sum ~/.hermes/config.yaml
 | 1 | shelf-core: shared UI + inputs_hash | Create `shelf-core/ui/` with extracted host-neutral modules (§4.2). Kiro Crew Start dialog gains the model selector (shared component). Extend `inputs_hash.py` to include `shelf-core/ui/` sources (§4.4); add regression test for edits in sibling shared source. | Kiro Crew bundle-drift, e2e. |
 | 2 | Hermes backend: non-relay routes + UI without remote control | Add `/history`, history rows routes to `plugin_api.py`. History drawer, All history, Settings, Tier toggles, stale dimming, live region. Import shared modules from `shelf-core/ui/`. | New route tests. Page tests (jsdom). |
 | 3 | Isolated e2e rig + installer without relay | Desktop rig-based isolation (§6.5). `install.sh` without `--accept-relay-risk`: find hermes, link plugin, enable. No relay profile yet. | `shellcheck`. Install test using desktop rig isolation. |
-| 4 | Relay profile lockdown + wait tool + PROOF as required test | Create relay profile with full lockdown (§5.1 steps 4-6). Register `wait` tool (relay profile only). **PROOF** (§3.3.3): enumerate every tool the model sees and assert exactly five. Confirm: `plugins.disabled` exact-match behaviour, `memory.provider: none` effect on memory tools, bundled in-process plugins, default catalog plugins. | Phase's own docs. |
+| 4 | Relay profile lockdown + wait tool + PROOF as required test | Create relay profile with full lockdown (§5.1 steps 4-6). Register `wait` tool (relay profile only). **PROOF** (§3.3): enumerate every tool the model sees and assert exactly five. Confirm: `plugins.disabled` exact-match behaviour, `memory.provider: none` effect on memory tools, bundled in-process plugins, default catalog plugins. | Phase's own docs. |
 | 5 | Relay routes + gateway + remote control UI + Hermes risk text + relay prompt template + startup cleanup fix | Add relay routes to `plugin_api.py`. Change F (§2.4): `startup()` retries failed cleanup (`cleanup_pending` state). Create `hermes_gateway_adapter.py` — one module that owns every Hermes internal import (`internal_ws_credential`, `consume_internal_credential`, `_ws_auth_reason`); startup checks: (a) `sessions_mode()` must be `gateway`, not `legacy` (§3.2 prerequisite 1); (b) every internal name must resolve (§3.2 prerequisite 2); either failure raises `relay_host_unsupported`. Contract test: import the adapter, assert names resolve; source grep: credential variable never appears in log/write/response paths. Wire `HermesGateway` with dashboard WebSocket transport (§3.2 Option W). Wire `Relays`. Create `shelf-core/relay_prompt_template.py` with named host parts (§5.1 step 6); Kiro Crew render must be byte-for-byte identical to `cao-remote-control.json` `prompt`; Hermes render uses `mcp__cao_ops__<tool>` names and plugin `wait`. Profile-integrity check at attach: refuse with `relay_profile_changed` when `display.personality` is set or `agent.system_prompt` differs from the expected render. Relay attach reads conductor's `model` from CAO and passes it to `session.create` (§3.10). `relay_model_missing`, `relay_model_unavailable`, and `relay_setup_failed` errors. First-turn-failure cleanup (§3.10.3). `/model` switch detection via `session.info` model read (§3.10.4), restore via `session.mutate`, notice and card text; restore failure ends relay (§3.10.4). Re-attach reads new conductor's model (§3.10.5). Remote control dialog with relay chat open (§3.9). Write `HERMES_RISK` and `HERMES_RISK_DETAIL` from Hermes facts (§3.7). Installer gains `--accept-relay-risk`. Tests: relay attach with model, attach without model (`relay_model_missing`), attach with unavailable model (`relay_model_unavailable`), non-model first-turn failure (`relay_setup_failed`), `/model` switch detection (restore succeeds: model back, notice posted, no loop on second cycle), `/model` restore failure (relay ends with `relay_model_restore_failed`), re-attach with new model, re-attach with no model, relay prompt template byte-for-byte test, profile-integrity tests (`relay_profile_changed`). | New route + gateway tests. E2E journeys H1-H9. |
 | 6 | Docs | Update README to match Kiro Crew depth. Update feature-map. Each earlier phase updated its own docs. | Review. |
 
