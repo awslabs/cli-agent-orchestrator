@@ -410,7 +410,7 @@ def test_unforwarded_turn_reaches_relay_summary_through_check(rig: FakeGatewayRi
 
 # ------------------------------------------------------------------ startup cleanup (F4)
 def test_startup_drops_half_made_relay(rig: FakeGatewayRig) -> None:
-    """``startup()`` drops attaching records and deletes their slot (relays.py:873-886)."""
+    """``Relays.startup`` drops attaching records and deletes their slot."""
     import json
 
     out = rig.attach()
@@ -435,8 +435,8 @@ def test_startup_drops_half_made_relay(rig: FakeGatewayRig) -> None:
 
 
 def test_startup_drops_record_when_delete_fails_today(rig: FakeGatewayRig) -> None:
-    """Today ``startup()`` drops the attaching record even when ``delete_slot`` fails
-    (relays.py:877 removes it before the delete attempt at 879-883).  Change F
+    """Today ``Relays.startup`` drops the attaching record even when ``delete_slot`` fails
+    (it removes the record before attempting the delete).  Change F
     (PROPOSAL.md §2.4) will move the record to ``cleanup_pending`` instead, and this
     assertion must change to ``r['state'] == 'cleanup_pending'``."""
     import json
@@ -466,8 +466,7 @@ def test_startup_drops_record_when_delete_fails_today(rig: FakeGatewayRig) -> No
 
 # ------------------------------------------------------------------ end: delete_chat failure (F4)
 def test_end_with_delete_chat_failure_returns_unreachable(rig: FakeGatewayRig) -> None:
-    """``end(delete_chat=True)`` returns ``chat='unreachable'`` when delete_slot fails
-    (relays.py:688-690)."""
+    """``Relays.end(delete_chat=True)`` returns ``chat='unreachable'`` when delete_slot fails."""
     out = rig.attach()
     rig.gw.fail["delete_slot"] = 1
     res = rig.relays.end(out["relay_id"], {"delete_chat": True})
@@ -479,8 +478,7 @@ def test_end_with_delete_chat_failure_returns_unreachable(rig: FakeGatewayRig) -
 
 # ------------------------------------------------------------------ check_slots: gateway_unavailable (F4)
 def test_check_slots_stops_on_gateway_unavailable(rig: FakeGatewayRig) -> None:
-    """``_check_slots`` breaks on ``gateway_unavailable``, leaving later relays unchecked
-    (relays.py:846-847)."""
+    """``Relays._check_slots`` breaks on ``gateway_unavailable``, leaving later relays unchecked."""
     # Create two relays for different sessions
     when = clock_of("busy").strftime("%Y-%m-%dT%H:%M:%S.000000Z")
     rig.cao.add_session("rc-second", [("beef0001", "idle", when, None)])
