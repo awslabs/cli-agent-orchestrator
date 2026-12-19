@@ -728,6 +728,43 @@ with TestClient(broker.app) as c:
         str(post.call_args),
     )
 
+    restore_upstream = Mock(
+        status_code=200,
+        content=b'{"success":true,"restored":"previous_version"}',
+        headers={"content-type": "application/json"},
+    )
+    with patch.object(broker.requests, "post", return_value=restore_upstream) as post:
+        r = c.post(
+            "/internal/memory/restore",
+            json={
+                "key": "relay",
+                "scope": "session",
+                "version": "2026-01-01T00:00:00Z#0:0123456789ab",
+                "terminal_context": {"terminal_id": "ffffffff", "session_name": "cao-other"},
+            },
+            headers=gateway_headers,
+        )
+    check("authenticated memory restore is forwarded", r.status_code == 200, r.text[:200])
+    check(
+        "memory restore forwards only to the fixed supervisor route",
+        post.call_args.args[0] == "http://cao-supervisor:9889/internal/memory/restore",
+        str(post.call_args),
+    )
+    check(
+        "memory restore identity is derived from the authenticated lease",
+        post.call_args.kwargs["json"]["terminal_context"]["terminal_id"] == wid
+        and post.call_args.kwargs["json"]["terminal_context"]["session_name"]
+        == f"cao-worker-{wid}",
+        str(post.call_args),
+    )
+    with patch.object(broker.requests, "post", return_value=restore_upstream) as post:
+        r = c.post("/internal/memory/restore", json={"key": "relay"})
+    check(
+        "unauthenticated memory restore is refused",
+        r.status_code in (401, 403) and not post.called,
+        str(r.status_code),
+    )
+
     r = c.post("/sessions", headers=gateway_headers)
     check("gateway exposes no supervisor session route", r.status_code == 404, r.text[:200])
 
