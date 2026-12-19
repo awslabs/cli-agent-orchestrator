@@ -1,8 +1,10 @@
 """Cleanup service for old terminals, messages, and logs."""
 
 import logging
+import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import ModuleType
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -78,6 +80,66 @@ def stale_terminal_runtime_is_live(terminal: TerminalModel) -> bool:
             result.detail,
         )
     return True
+
+
+def _cleanup_old_vibe_dirs(
+    vibe_root: Path, cutoff_ts: float, terminal_service_mod: ModuleType
+) -> int:
+    """Delete the Mistral Vibe session stores of gone terminals that aged out.
+
+    ``VibeCliProvider.cleanup`` keeps ``logs/vibe/<terminal-id>/`` (the session store,
+    which is the agent's chat, and the MCP descriptor cache) when the terminal is deleted,
+    so nothing else ever removes it. A directory is deleted only when no path in it was
+    modified since ``cutoff_ts`` AND its terminal row is gone.
+
+    Fails CLOSED: a path whose age cannot be read, or an unanswerable row lookup, keeps
+    the directory, because a wrong "gone" deletes the chat for good whereas a wrong "keep"
+    only defers the deletion to the next sweep. A row that still exists keeps it too,
+    which covers a live terminal and a retained deferred-init tombstone alike.
+    ``Path.rglob`` skips a subdirectory it cannot list without raising, so the ages of
+    the paths inside such a subdirectory are not seen.
+
+    :param vibe_root: ``LOG_DIR / "vibe"``, with one child directory per terminal id.
+    :param cutoff_ts: POSIX timestamp; a directory with a path modified at or after it
+        is kept.
+    :param terminal_service_mod: The ``terminal_service`` module, passed in because
+        :func:`cleanup_old_data` imports it lazily.
+    :returns: The number of directories deleted.
+    """
+    if not vibe_root.is_dir() or vibe_root.is_symlink():
+        return 0
+    deleted = 0
+    for entry in vibe_root.iterdir():
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            # A directory's own st_mtime moves only when its direct entries change,
+            # while Vibe writes each turn under sessions/unified/<sid>/journal/.
+            newest_mtime = max(path.lstat().st_mtime for path in (entry, *entry.rglob("*")))
+        except OSError as exc:
+            logger.warning("Could not read the age of %s; retaining it: %s", entry, exc)
+            continue
+        if newest_mtime >= cutoff_ts:
+            continue
+        try:
+            if terminal_service_mod.get_terminal_metadata(entry.name) is not None:
+                continue
+        except Exception as exc:  # noqa: BLE001 — an unanswerable lookup fails closed
+            logger.warning(
+                "Could not look up terminal %s; retaining its Vibe session directory: %s",
+                entry.name,
+                exc,
+            )
+            continue
+        # Caught per entry: an escaping error would skip the rest of cleanup_old_data.
+        try:
+            shutil.rmtree(entry)
+        except OSError as exc:
+            logger.warning("Could not delete Vibe session directory %s: %s", entry, exc)
+            continue
+        deleted += 1
+    logger.info(f"Deleted {deleted} old Vibe session directories")
+    return deleted
 
 
 def cleanup_old_data():
@@ -198,6 +260,7 @@ def cleanup_old_data():
                 if log_file.stat().st_mtime < cutoff_date.timestamp():
                     log_file.unlink()
                     server_logs_deleted += 1
+            _cleanup_old_vibe_dirs(LOG_DIR / "vibe", cutoff_date.timestamp(), terminal_service)
         logger.info(f"Deleted {server_logs_deleted} old server log files")
 
         # Clean up old handoff result records (issue #447).

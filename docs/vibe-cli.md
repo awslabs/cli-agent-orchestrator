@@ -89,8 +89,8 @@ run for CAO workers.
 | --- | --- | --- |
 | `tmp/vibe/<terminal-id>/agents/cao-<terminal-id>.toml` | Agent instructions (mode `0600`) | Deleted |
 | `tmp/vibe/<terminal-id>/mcp.json` | MCP servers with their `env` (mode `0600`) | Deleted |
-| `logs/vibe/<terminal-id>/sessions/` | Vibe session store, the agent's chat (mode `0700`) | Kept (not pruned by CAO log retention; remove old `logs/vibe/<terminal-id>/` directories manually) |
-| `logs/vibe/<terminal-id>/mcp-descriptors/` | Vibe's cache of MCP tool descriptions for this terminal (no server `env`) | Kept |
+| `logs/vibe/<terminal-id>/sessions/` | Vibe session store, the agent's chat (mode `0700`) | Kept. CAO's retention sweep at `cao-server` start deletes `logs/vibe/<terminal-id>/` once the terminal record is gone and nothing in the directory changed for 14 days (`RETENTION_DAYS`) |
+| `logs/vibe/<terminal-id>/mcp-descriptors/` | Vibe's cache of MCP tool descriptions for this terminal (no server `env`) | Kept; deleted with the session store by the same sweep |
 
 ## MCP servers and terminal identity
 

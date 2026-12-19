@@ -1,10 +1,12 @@
 """Tests for cleanup service."""
 
+import os
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -16,6 +18,7 @@ from cli_agent_orchestrator.clients.database import (
     upsert_handoff_result,
 )
 from cli_agent_orchestrator.services.cleanup_service import (
+    _cleanup_old_vibe_dirs,
     cleanup_old_data,
     stale_terminal_runtime_is_live,
 )
@@ -573,3 +576,131 @@ class TestHandoffResultRetention:
 
         assert get_handoff_result("aged") is None
         assert get_handoff_result("fresh") is not None
+
+
+def _age_tree(root: Path, days: int) -> None:
+    """Set the access and modification times of ``root`` and of every path below it.
+
+    Creating a child bumps its parent directory's mtime, so call this only after the
+    whole tree is built.
+
+    :param root: Top of the tree to age.
+    :param days: How many days in the past the new times are.
+    """
+    old = (datetime.now() - timedelta(days=days)).timestamp()
+    for path in (root, *root.rglob("*")):
+        os.utime(path, (old, old))
+
+
+def _make_vibe_dir(vibe_root: Path, terminal_id: str, days: int = 10) -> Path:
+    """Create a Vibe session store with one journal segment, all of it ``days`` old.
+
+    :param vibe_root: The ``LOG_DIR / "vibe"`` directory to create it in.
+    :param terminal_id: Name of the per-terminal directory.
+    :param days: Age of every path in the store.
+    :returns: The per-terminal directory.
+    """
+    entry = vibe_root / terminal_id
+    journal = entry / "sessions" / "unified" / "s1" / "journal" / "001.jsonl"
+    journal.parent.mkdir(parents=True)
+    journal.write_text("{}\n")
+    _age_tree(entry, days=days)
+    return entry
+
+
+class TestVibeSessionRetention:
+    """Retention of the Mistral Vibe session stores under ``LOG_DIR / "vibe"``.
+
+    ``VibeCliProvider.cleanup`` keeps ``logs/vibe/<terminal-id>/`` when the terminal is
+    deleted, so the retention sweep is the only thing that removes one.
+    """
+
+    @patch(
+        "cli_agent_orchestrator.services.terminal_service.get_terminal_metadata",
+        return_value=None,
+    )
+    @patch("cli_agent_orchestrator.services.cleanup_service.SessionLocal")
+    @patch("cli_agent_orchestrator.services.cleanup_service.RETENTION_DAYS", 7)
+    def test_cleanup_old_data_deletes_aged_out_vibe_dir_of_a_deleted_terminal(
+        self, mock_session_local, mock_get_meta, tmp_path, monkeypatch
+    ):
+        """An aged-out ``logs/vibe/<terminal-id>/`` whose terminal row is gone is deleted.
+
+        Driven through :func:`cleanup_old_data` with a real ``LOG_DIR``, so it also proves
+        the call site. With ``RETENTION_DAYS`` at 7, a 10-day-old store goes and a 5-day-old
+        one stays, which pins the cutoff passed in.
+        """
+        mock_db = MagicMock()
+        mock_session_local.return_value.__enter__.return_value = mock_db
+        mock_db.query.return_value.filter.return_value.delete.return_value = 0
+        log_dir = tmp_path / "logs"
+        dead = _make_vibe_dir(log_dir / "vibe", "dead-term")
+        recent = _make_vibe_dir(log_dir / "vibe", "recent-term", days=5)
+        monkeypatch.setattr("cli_agent_orchestrator.services.cleanup_service.LOG_DIR", log_dir)
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.cleanup_service.TERMINAL_LOG_DIR", tmp_path / "none"
+        )
+
+        cleanup_old_data()
+
+        assert not dead.exists()
+        assert recent.exists()
+        mock_get_meta.assert_called_once_with("dead-term")
+
+    def test_recent_nested_journal_write_keeps_an_old_vibe_dir(self, tmp_path):
+        """A recent turn in ``sessions/unified/<sid>/journal/`` keeps the whole directory.
+
+        A POSIX directory's own ``st_mtime`` moves only when its direct entries change, so
+        the top-level ``st_mtime`` of a store in use can be as old as its creation. Both
+        rows are gone, so only the age decides; the deleted sibling proves the sweep ran.
+        """
+        vibe_root = tmp_path / "vibe"
+        active = _make_vibe_dir(vibe_root, "active-term")
+        os.utime(active / "sessions" / "unified" / "s1" / "journal" / "001.jsonl")
+        dead = _make_vibe_dir(vibe_root, "dead-term")
+        terminal_service = MagicMock()
+        terminal_service.get_terminal_metadata.return_value = None
+        cutoff_ts = (datetime.now() - timedelta(days=7)).timestamp()
+
+        deleted = _cleanup_old_vibe_dirs(vibe_root, cutoff_ts, terminal_service)
+
+        assert deleted == 1
+        assert active.exists()
+        assert not dead.exists()
+
+    @pytest.mark.parametrize(
+        "kept_row",
+        [{"id": "kept-term"}, RuntimeError("database is locked")],
+        ids=["terminal-row-exists", "lookup-raises"],
+    )
+    def test_aged_out_vibe_dir_is_kept_while_its_row_exists_or_is_unknowable(
+        self, tmp_path, kept_row
+    ):
+        """An aged-out directory is deleted only on proof that its terminal row is gone.
+
+        A row that still exists keeps the directory, and so does a lookup that raises.
+        Called directly, because :func:`cleanup_old_data` swallows every exception and
+        would hide a lookup error that escapes the helper. The sibling with no row is
+        deleted in the same call, so a helper that deletes nothing cannot pass.
+        """
+        vibe_root = tmp_path / "vibe"
+        kept = _make_vibe_dir(vibe_root, "kept-term")
+        dead = _make_vibe_dir(vibe_root, "dead-term")
+
+        def get_terminal_metadata(terminal_id):
+            """Report no row for ``dead-term``; return or raise ``kept_row`` otherwise."""
+            if terminal_id == "dead-term":
+                return None
+            if isinstance(kept_row, Exception):
+                raise kept_row
+            return kept_row
+
+        terminal_service = MagicMock()
+        terminal_service.get_terminal_metadata.side_effect = get_terminal_metadata
+        cutoff_ts = (datetime.now() - timedelta(days=7)).timestamp()
+
+        deleted = _cleanup_old_vibe_dirs(vibe_root, cutoff_ts, terminal_service)
+
+        assert deleted == 1
+        assert kept.exists()
+        assert not dead.exists()
