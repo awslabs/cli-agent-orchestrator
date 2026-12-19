@@ -1,8 +1,9 @@
 """Guard test: the MCP boundary must stay HTTP-only.
 
 Every module under ``src/cli_agent_orchestrator/mcp_server/`` reaches Backplane
-state exclusively through the FastAPI REST/SSE surface over HTTP (the one in-process exception is the pinned
-dual-mode memory fallback below; pure projection helpers such as
+state exclusively through the FastAPI REST/SSE surface over HTTP (the
+in-process exceptions are the names pinned in DUAL_MODE_ALLOWLIST below, such
+as the dual-mode memory fallback; pure projection helpers such as
 ``ui_state_service`` hold no state). It must never import the state clients
 ``clients.tmux`` or ``clients.database`` directly. This test AST-scans every
 ``mcp_server`` module and fails if any forbidden import is present, locking the
