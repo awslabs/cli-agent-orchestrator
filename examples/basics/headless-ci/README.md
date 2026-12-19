@@ -5,8 +5,8 @@ This example shows how to drive a single CAO agent from a CI runner — non-inte
 ## What this demonstrates
 
 - Spawning an agent with `cao launch --headless --async`.
-- Polling `cao session status --workers --json` until the agent reaches a terminal state.
-- Mapping CAO terminal states to shell exit codes (`0` for success, `1` for error or unanswered prompt, `124` for timeout — matches GNU `timeout`).
+- Polling `cao session status --workers --json` until the conductor and every delegated worker settle. The JSON lists the conductor first and then `workers`; the runner keeps polling while any worker is still `processing` (or in another non-terminal state) and fails on a worker `error` or `waiting_user_answer`. The runner does not exit 0 while a listed worker is still processing: it exits 0 only after two consecutive polls show the conductor `idle` or `completed` and no worker busy, because a worker's status stays latched at `idle` until it starts a new task and a conductor can read `idle` before a worker's result reaches it. Two polls narrow that window but do not close it: a worker that takes longer than one poll interval to start its next task can still read as settled.
+- Mapping CAO terminal states to shell exit codes (`0` for success, `1` for error, unanswered prompt, or three consecutive `cao session status` failures, `124` for timeout — matches GNU `timeout`).
 - Cleaning up the tmux session on exit (success or failure).
 
 ```mermaid
@@ -21,7 +21,7 @@ sequenceDiagram
         CI->>CAO: cao session status --workers --json
         CAO-->>CI: status JSON
     end
-    Note over Agent: works, then becomes idle/completed
+    Note over Agent: works, then conductor and workers settle
     CI->>CAO: cao session status (final)
     CI->>CAO: cao shutdown --session (cleanup)
     CI->>CI: exit 0
@@ -59,8 +59,8 @@ CAO_CI_TIMEOUT=60 ./examples/basics/headless-ci/run.sh "Quick task"
 
 | Code | Meaning |
 |------|---------|
-| `0` | Agent reached `idle` or `completed`. |
-| `1` | Agent reached `error`, or stalled at `waiting_user_answer` (CI cannot answer). |
+| `0` | Conductor reached `idle` or `completed`, and no delegated worker is still running, on two consecutive polls. |
+| `1` | The conductor or a delegated worker reached `error`, stalled at `waiting_user_answer` (CI cannot answer), or `cao session status` failed three consecutive polls (for example the server is down or the session was deleted); a single failed poll is tolerated. |
 | `124` | Polling exceeded `CAO_CI_TIMEOUT` seconds (default 600). |
 
 ## Use in GitHub Actions
