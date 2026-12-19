@@ -6,7 +6,8 @@
 # workers it delegated to until they settle, prints the captured output, and
 # exits with a code that CI can act on:
 #
-#   0 — agent reached idle/completed and no delegated worker is still running
+#   0 — agent reached idle/completed with no delegated worker still running,
+#       on SETTLED_POLLS_REQUIRED consecutive polls
 #   1 — agent or a delegated worker reached error/waiting_user_answer, or
 #       cao session status failed three consecutive polls (server down,
 #       auth refusal, or deleted session)
@@ -29,6 +30,11 @@ POLL_INTERVAL="${CAO_CI_POLL_INTERVAL:-5}"
 # Tolerate a one-off status-poll failure (for example a restarting server), but
 # do not poll a dead server or a deleted session until the timeout.
 MAX_FAILED_POLLS=3
+# A worker's status stays latched at idle/completed until it shows work on a
+# new task, and a conductor can read idle while a worker's result is still
+# being forwarded to it. One settled poll is not proof the work is done, so
+# require this many settled polls in a row, one poll interval apart.
+SETTLED_POLLS_REQUIRED=2
 
 cleanup() {
     local code=$?
@@ -46,6 +52,7 @@ cao launch --agents ci_developer \
 
 START=$(date +%s)
 FAILED_POLLS=0
+SETTLED_POLLS=0
 while true; do
     if STATUS_JSON=$(cao session status "${PREFIXED}" --workers --json 2>/dev/null); then
         FAILED_POLLS=0
@@ -86,11 +93,15 @@ while true; do
     case "${STATUS}" in
         idle|completed)
             if [ -n "${WORKER_BUSY}" ]; then
+                SETTLED_POLLS=0
                 echo "[ci] conductor reached ${STATUS}; waiting for delegated worker(s)" >&2
             else
-                echo "[ci] agent reached ${STATUS}" >&2
-                cao session status "${PREFIXED}" --workers
-                exit 0
+                SETTLED_POLLS=$((SETTLED_POLLS + 1))
+                if [ "${SETTLED_POLLS}" -ge "${SETTLED_POLLS_REQUIRED}" ]; then
+                    echo "[ci] agent reached ${STATUS}" >&2
+                    cao session status "${PREFIXED}" --workers
+                    exit 0
+                fi
             fi
             ;;
         error)
@@ -103,6 +114,7 @@ while true; do
             cao session status "${PREFIXED}" --workers
             exit 1
             ;;
+        *) SETTLED_POLLS=0 ;;
     esac
 
     NOW=$(date +%s)

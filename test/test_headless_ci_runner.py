@@ -83,17 +83,24 @@ def _run_runner(
 @pytest.mark.parametrize(
     ("polls", "expected_code", "caller_locale", "expected_polls", "expected_stderr"),
     [
-        ([("idle", ())], 0, None, 1, "agent reached idle"),
+        # Exit 0 needs two settled polls in a row, so success cases end on a pair.
+        ([("idle", ()), ("idle", ())], 0, None, 2, "agent reached idle"),
         ([("error", ())], 1, None, 1, "agent reached error"),
         ([("waiting_user_answer", ())], 1, None, 1, "agent is waiting for input"),
-        ([("", ()), ("completed", ())], 0, None, 2, "agent reached completed"),
-        ([("processing", ()), ("completed", ())], 0, None, 2, "agent reached completed"),
-        ([("idle", ("error",))], 1, None, 1, "delegated worker reached error"),
+        ([("", ()), ("completed", ()), ("completed", ())], 0, None, 3, "agent reached completed"),
         (
-            [("idle", ("processing",)), ("idle", ("completed",))],
+            [("processing", ()), ("completed", ()), ("completed", ())],
             0,
             None,
-            2,
+            3,
+            "agent reached completed",
+        ),
+        ([("idle", ("error",))], 1, None, 1, "delegated worker reached error"),
+        (
+            [("idle", ("processing",)), ("idle", ("completed",)), ("idle", ("completed",))],
+            0,
+            None,
+            3,
             "agent reached idle",
         ),
         (
@@ -110,7 +117,7 @@ def _run_runner(
             1,
             "delegated worker reached waiting_user_answer",
         ),
-        ([("idle", ())], 0, "tr_TR.ISO8859-9", 1, "agent reached idle"),
+        ([("idle", ()), ("idle", ())], 0, "tr_TR.ISO8859-9", 2, "agent reached idle"),
     ],
 )
 def test_headless_runner_handles_conductor_and_worker_states(
@@ -154,7 +161,7 @@ def test_headless_runner_handles_conductor_and_worker_states(
             [EXIT_WITHOUT_JSON, _status_payload("completed", ())],
             None,
             0,
-            2,
+            3,
             "agent reached completed",
         ),
         # Successful polls reset the count, so failures separated by a success
@@ -170,7 +177,7 @@ def test_headless_runner_handles_conductor_and_worker_states(
             ],
             None,
             0,
-            6,
+            7,
             "agent reached completed",
         ),
     ],
@@ -192,5 +199,52 @@ def test_headless_runner_counts_consecutive_failed_polls(
     )
     result = _run_runner(tmp_path, timeout=600)
     assert result.returncode == expected_code, result.stderr
+    assert expected_stderr in result.stderr
+    assert calls.read_text().strip() == str(expected_polls)
+
+
+@pytest.mark.parametrize(
+    ("polls", "expected_polls", "expected_stderr"),
+    [
+        # A worker reads idle before it shows work on its new task (the status
+        # stays latched at the previous turn), then turns busy: one settled poll
+        # must not exit 0.
+        (
+            [
+                ("idle", ("idle",)),
+                ("idle", ("processing",)),
+                ("idle", ("completed",)),
+                ("idle", ("completed",)),
+            ],
+            4,
+            "agent reached idle",
+        ),
+        # The conductor reads idle while a worker's result is still being
+        # forwarded to it, then picks the result up.
+        (
+            [
+                ("idle", ("completed",)),
+                ("processing", ("completed",)),
+                ("completed", ("completed",)),
+                ("completed", ("completed",)),
+            ],
+            4,
+            "agent reached completed",
+        ),
+    ],
+)
+def test_headless_runner_waits_for_consecutive_settled_polls(
+    tmp_path: Path,
+    polls: list[tuple[str, tuple[str, ...]]],
+    expected_polls: int,
+    expected_stderr: str,
+):
+    calls = tmp_path / "calls"
+    _write_fake_cao(tmp_path, calls)
+    for index, (conductor_status, worker_statuses) in enumerate(polls, 1):
+        (tmp_path / f"poll_{index}").write_text(_status_payload(conductor_status, worker_statuses))
+    (tmp_path / "poll_default").write_text(_status_payload("processing", ()))
+    result = _run_runner(tmp_path, timeout=3)
+    assert result.returncode == 0, result.stderr
     assert expected_stderr in result.stderr
     assert calls.read_text().strip() == str(expected_polls)
