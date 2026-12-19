@@ -10,6 +10,7 @@ import re
 import shlex
 import stat
 import subprocess
+import threading
 import tomllib
 from contextlib import contextmanager
 from pathlib import Path
@@ -313,6 +314,23 @@ def test_launch_scopes_cao_additions_to_the_terminal(cao_home):
         assert stat.S_IMODE(private.stat().st_mode) == 0o700
     for private in (agent_file, root / "mcp.json"):
         assert stat.S_IMODE(private.stat().st_mode) == 0o600
+
+
+def test_launch_tightens_existing_private_directories(cao_home):
+    """Private directories that exist before the launch with a looser mode end at ``0o700``.
+
+    :param cao_home: Temporary CAO home.
+    """
+    private = [
+        cao_home / "tmp" / "vibe" / "term-1",
+        cao_home / "logs" / "vibe" / "term-1",
+        cao_home / "logs" / "vibe" / "term-1" / "sessions",
+    ]
+    for directory in private:
+        directory.mkdir(parents=True)
+        directory.chmod(0o755)
+    launch(make_provider())
+    assert [oct(stat.S_IMODE(directory.stat().st_mode)) for directory in private] == ["0o700"] * 3
 
 
 def test_launch_without_profile_adds_no_agent_or_servers(cao_home):
@@ -643,6 +661,8 @@ def test_cleanup_keeps_the_session_and_removes_the_rest(cao_home):
 def test_initialize_waits_for_mcp_server_registration(cao_home):
     """``initialize()`` waits for declared MCP servers to publish or touch descriptors.
 
+    Each descriptor scan, the baseline and every poll, runs off the event loop's thread.
+
     :param cao_home: Temporary CAO home.
     """
     profile = make_profile(mcpServers={"cao-mcp-server": {"command": "cao-mcp"}})
@@ -661,12 +681,29 @@ def test_initialize_waits_for_mcp_server_registration(cao_home):
     )
     events: list[str] = []
 
-    async def run_success():
-        """Start ``term-1`` while its descriptor record is written in the background."""
+    async def run_success(backend: MagicMock) -> None:
+        """Start ``term-1``; Vibe writes its descriptor record once the launch line is typed.
+
+        :param backend: The fake backend that the launch line is typed into.
+        """
         provider = make_provider(agent_profile="developer_vibe")
+        launched = asyncio.Event()
+        # initialize() reads the descriptor baseline before it types the launch line.
+        backend.send_keys.side_effect = lambda *args: launched.set()
+        read_stamps = provider._read_mcp_descriptor_stamps
+        scan_threads: list[int] = []
+
+        def record_scan_thread() -> dict:
+            """Record the thread of a descriptor scan, then scan.
+
+            :returns: The stamps that the real scan returns.
+            """
+            scan_threads.append(threading.get_ident())
+            return read_stamps()
 
         async def write_registration():
-            await asyncio.sleep(0.02)
+            """Write the descriptor record of ``cao-mcp-server`` after the launch line is typed."""
+            await launched.wait()
             payload = {
                 "sourceName": "cao-mcp-server",
                 "lastUsedAt": "2026-12-18T11:27:12.432732Z",
@@ -679,12 +716,16 @@ def test_initialize_waits_for_mcp_server_registration(cao_home):
             (cache_dir / "12bee.json").write_text(json.dumps(payload), encoding="utf-8")
 
         writer = asyncio.create_task(write_registration())
-        assert await provider.initialize() is True
+        with patch.object(provider, "_read_mcp_descriptor_stamps", record_scan_thread):
+            assert await provider.initialize() is True
         events.append("initialized")
         await writer
+        # The baseline and at least one poll, none of them on this event-loop thread.
+        assert len(scan_threads) >= 2
+        assert threading.get_ident() not in scan_threads
 
-    with fake_vibe(profile):
-        asyncio.run(run_success())
+    with fake_vibe(profile) as backend:
+        asyncio.run(run_success(backend))
     assert events == ["discovered", "initialized"]
 
     timeout_provider = VibeCliProvider(

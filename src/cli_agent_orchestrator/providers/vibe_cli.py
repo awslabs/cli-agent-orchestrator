@@ -266,9 +266,10 @@ class VibeCliProvider(BaseProvider):
         if not shutil.which("vibe"):
             raise ProviderError("Mistral Vibe not found: 'vibe' is not on $PATH")
         profile = self._load_profile()
-        # mkdir(parents=True) gives only the last directory the mode, so make each one in turn.
+        # mkdir applies the mode only to the last directory, and only when it creates it.
         for private in (self._root, self._sessions.parent, self._sessions):
             private.mkdir(parents=True, exist_ok=True, mode=0o700)
+            private.chmod(0o700)
         env = {
             # The status comes only from these reports; a user config can turn them off.
             "VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS": "true",
