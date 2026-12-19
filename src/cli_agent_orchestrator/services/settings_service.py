@@ -1698,12 +1698,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 raise ValueError(f"vault value is not valid JSON: {exc}") from exc
         if not isinstance(value, dict):
             raise ValueError(f"vault must be an object, got {type(value).__name__}")
-        from cli_agent_orchestrator.clients.database import (
-            ProjectAliasLookupUnavailableError,
-        )
-        from cli_agent_orchestrator.services.vault.binding import (
-            canonicalize_vault_config,
-        )
+        # Import through binding, not clients.database directly: this module
+        # must stay importable by the MCP server under the HTTP-only boundary
+        # guard, which reclassifies any module opening clients.database as
+        # state (see test/test_http_only_boundary.py).
+        from cli_agent_orchestrator.services.vault import binding
         from cli_agent_orchestrator.services.vault.config import VaultConfig
 
         config = VaultConfig.model_validate(value)
@@ -1714,8 +1713,8 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         # yet (fresh home) the alias lookup is unavailable and the load path
         # still fails closed later, so do not block authoring on it.
         try:
-            canonicalize_vault_config(config)
-        except ProjectAliasLookupUnavailableError:
+            binding.canonicalize_vault_config(config)
+        except binding.ProjectAliasLookupUnavailableError:
             pass
         coerced = config.model_dump(mode="json")
     elif key.startswith("vault."):
