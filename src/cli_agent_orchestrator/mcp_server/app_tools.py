@@ -29,6 +29,7 @@ UX gate; the FastAPI ``Depends(get_current_scopes)`` boundary is the real
 enforcement point.
 """
 
+import asyncio
 import json
 import logging
 from typing import Any, Dict, List, Optional
@@ -677,7 +678,9 @@ def register_app_tools(mcp: Any) -> bool:
         limit: int = 500, kinds: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         """Replay recent fleet events (six-primitive vocabulary, newest-last)."""
-        return _cao_fetch_history_impl(limit=limit, kinds=kinds)
+        # The impl makes a blocking requests.get; run it off the event loop so a
+        # slow cao-server does not stall other tool calls on this stdio server.
+        return await asyncio.to_thread(_cao_fetch_history_impl, limit=limit, kinds=kinds)
 
     async def subscribe_events() -> Dict[str, Any]:
         """Return the SSE endpoint descriptor for live events."""

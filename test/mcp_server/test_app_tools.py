@@ -5,6 +5,7 @@ Covers ``render_dashboard`` building a snapshot from HTTP data, correct
 and the Phase II ``submit_command`` skeleton (classification + scope pre-check).
 """
 
+import threading
 from typing import Any, Dict, List
 from unittest.mock import MagicMock, patch
 
@@ -928,6 +929,34 @@ async def test_async_tool_wrappers_delegate_to_impls(monkeypatch: pytest.MonkeyP
     with patch.object(app_tools, "_submit_command_impl", return_value={"success": True}) as m:
         assert await reg["submit_command"]("send_message", {"x": 1}) == {"success": True}
         m.assert_called_once_with("send_message", {"x": 1})
+
+
+@pytest.mark.asyncio
+async def test_cao_fetch_history_http_call_runs_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The blocking GET /events/history must not run on the MCP event loop thread."""
+
+    monkeypatch.setenv("CAO_MCP_APPS_ENABLED", "true")
+    fake = _FakeMCP()
+    assert app_tools.register_app_tools(fake) is True
+    tool = fake.registered["cao_fetch_history"]["fn"]
+
+    loop_thread = threading.get_ident()
+    call_threads: List[int] = []
+
+    def _record_thread(url: str, params=None, headers=None, timeout=None):
+        call_threads.append(threading.get_ident())
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"events": []}
+        return resp
+
+    with patch.object(app_tools.requests, "get", _record_thread):
+        assert await tool(limit=5) == {"events": []}
+
+    assert len(call_threads) == 1
+    assert call_threads[0] != loop_thread, "requests.get ran on the event loop thread"
 
 
 # ---------------------------------------------------------------------------
