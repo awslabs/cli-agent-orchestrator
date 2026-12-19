@@ -462,11 +462,12 @@ Some entries are rejected, always with a report and never silently:
   | `/bin/sh` wrapper | `grok_cli`, `mcode`, `kiro_cli`, `claude_code`, `cursor_cli`, `copilot_cli`, `omp` | The format has **no** working-directory key, so the command becomes `/bin/sh -c 'cd -- "$1" && shift && exec "$@"' cao-cwd-shim <cwd> <command> <args…>`. `exec` replaces the shell, the environment passes through, and argument boundaries survive because each argument stays a separate argv element. |
   | Nothing to carry | `hermes`, `mock_cli` | These build no MCP configuration at all and already report `mcp.provider_unsupported` per server. |
 
-  Each row was checked against that vendor's own MCP documentation on
-  2026-09-16. The table is exhaustive over CAO's providers and a test asserts
-  that, so a newly added provider cannot silently inherit a policy. Only
-  agent-plugin entries are wrapped — a `cwd` you wrote in a profile yourself is
-  passed through untouched.
+  The table's original entries were checked against each vendor's own MCP
+  documentation or schema on 2026-09-16; the `vibe` entry comes from Vibe
+  3.2.0's `MCPStdio.cwd` config schema, checked on 2026-12-19. The table is
+  exhaustive over CAO's providers and a test asserts that, so a newly added
+  provider cannot silently inherit a policy. Only agent-plugin entries are
+  wrapped — a `cwd` you wrote in a profile yourself is passed through untouched.
 - **A working directory this host cannot honour is reported, not ignored.** On a
   host with no `/bin/sh`, a wrapper provider's stdio servers are skipped with
   `mcp.cwd_unsupported` rather than started in the wrong directory; remote
@@ -903,7 +904,7 @@ corpus case is a directory under `fixtures/corpus/`, and
 
 | # | Requirement | Spec | Status | CAO code | Proven by |
 |---|---|---|---|---|---|
-| 11 | Support at least one of stdio and Streamable HTTP | §7.2.1 (Transport support) | Implemented, per provider. Eight providers carry stdio, Streamable HTTP and SSE; `opencode_cli`, `codex`, `antigravity_cli` and `qwen_cli` carry stdio only; `hermes` and `mock_cli` have no MCP path, which is reported as `mcp.provider_unsupported` | `PROVIDER_TRANSPORTS` (`mcp_mapping.py:103`) | `test_mcp_launch_delivery.py::TestEveryDeliveringProviderIsCovered::test_every_provider_type_has_a_transport_row`; `test_mcp_mapping.py::TestTransportMatrix::test_http_transports_map_for_providers_that_carry_them`, `::test_a_provider_with_no_mcp_path_reports_provider_unsupported` |
+| 11 | Support at least one of stdio and Streamable HTTP | §7.2.1 (Transport support) | Implemented, per provider. Eight providers carry stdio, Streamable HTTP and SSE; `opencode_cli`, `codex`, `antigravity_cli`, `qwen_cli` and `vibe` carry stdio only; `hermes` and `mock_cli` have no MCP path, which is reported as `mcp.provider_unsupported` | `PROVIDER_TRANSPORTS` (`mcp_mapping.py:103`) | `test_mcp_launch_delivery.py::TestEveryDeliveringProviderIsCovered::test_every_provider_type_has_a_transport_row`; `test_mcp_mapping.py::TestTransportMatrix::test_http_transports_map_for_providers_that_carry_them`, `::test_a_provider_with_no_mcp_path_reports_provider_unsupported` |
 | 12 | Use each entry's declared transport for the initial connection attempt | §7.2.1 (Transport support) | Delegated. CAO never substitutes a transport: an unsupported one is skipped with `mcp.transport_unsupported` (`mcp_mapping.py:771`, §7.2.2 rule 4). The connection attempt is the provider CLI's | `_map_entry` (`mcp_mapping.py:719`) | CAO's half: `test_mcp_mapping.py::TestTransportMatrix::test_an_unsupported_transport_is_skipped_not_substituted`; `test_mcp_launch_delivery.py::TestKimiCarriesTheDeclaredTransport::test_an_sse_plugin_server_reaches_kimi_as_transport_sse` |
 | 13 | Validate the closed top-level `mcp.json` and each server entry independently | §7.2.1, §7.2.2 | Implemented | `_document_errors` (`mcp_mapping.py:626`); `_server_errors` (`:646`) | corpus `mcp-invalid`; `test_mcp_mapping.py::TestTheDocumentEntryBoundary::test_one_invalid_server_does_not_drop_its_valid_siblings`; `::TestDocumentLevelFailures::test_an_unknown_top_level_key_still_disables_mcp` |
 | 14a | Keep a stdio `command` as one token, never split or placeholder-expanded, and resolve a `./` command against the plugin root | §7.2.1 (stdio) | Implemented | `_map_stdio` (`mcp_mapping.py:816`); `mcp.command_invalid` (`:835`); `mcp.command_escapes_root` (`:849`) | `test_mcp_mapping.py::TestCommandIsOneToken::test_a_command_with_spaces_is_not_split`, `::test_a_command_is_never_placeholder_expanded`, `::test_a_dot_rooted_command_is_resolved_inside_the_plugin`, `::test_a_dot_rooted_command_escaping_the_root_is_skipped` |

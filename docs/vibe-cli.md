@@ -51,7 +51,7 @@ The launch line has this form:
 ```bash
 VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS=true \
 VIBE_SESSION_LOGGING__ENABLED=true \
-VIBE_SESSION_LOGGING__SAVE_DIR=<CAO_HOME_DIR>/logs/vibe/<terminal-id> \
+VIBE_SESSION_LOGGING__SAVE_DIR=<CAO_HOME_DIR>/logs/vibe/<terminal-id>/sessions \
 VIBE_AGENT_PATHS='["<CAO_HOME_DIR>/tmp/vibe/<terminal-id>/agents"]' \
 VIBE_MCP_SERVERS="$(cat <CAO_HOME_DIR>/tmp/vibe/<terminal-id>/mcp.json)" \
 vibe --trust --auto-approve [--model <alias>] [--thinking <level>] --agent cao-<terminal-id>
@@ -81,8 +81,8 @@ run for CAO workers.
 | --- | --- | --- |
 | `tmp/vibe/<terminal-id>/agents/cao-<terminal-id>.toml` | Agent instructions (mode `0600`) | Deleted |
 | `tmp/vibe/<terminal-id>/mcp.json` | MCP servers with their `env` (mode `0600`) | Deleted |
-| `logs/vibe/<terminal-id>/` | Vibe session store, the agent's chat (mode `0700`) | Kept (not pruned by CAO log retention; remove old directories manually) |
-| `logs/vibe/mcp-descriptors/` | Vibe's cache of MCP tool descriptions (no server `env`) | Kept |
+| `logs/vibe/<terminal-id>/sessions/` | Vibe session store, the agent's chat (mode `0700`) | Kept (not pruned by CAO log retention; remove old `logs/vibe/<terminal-id>/` directories manually) |
+| `logs/vibe/<terminal-id>/mcp-descriptors/` | Vibe's cache of MCP tool descriptions for this terminal (no server `env`) | Kept |
 
 ## MCP servers and terminal identity
 
@@ -101,9 +101,11 @@ agent-plugin server's working directory is passed as is.
 
 A server with a `url` (HTTP) stops the launch with an error in this version.
 When a profile declares MCP servers, `initialize()` waits for Vibe to write
-or touch their tool descriptors under `logs/vibe/mcp-descriptors/` before
-sending the first message, avoiding Vibe's 2.5-second cold-discovery timeout on
-the first turn.
+or touch their tool descriptors under `logs/vibe/<terminal-id>/mcp-descriptors/`
+before sending the first message, avoiding Vibe's 2.5-second cold-discovery
+timeout on the first turn. Each terminal has its own descriptor cache, so
+discovery starts cold in every terminal and a parallel launch cannot end
+another terminal's wait.
 
 ## Tool restrictions and approvals
 
@@ -133,9 +135,10 @@ text is not read.
 After CAO sends a message, the status stays `PROCESSING` until Vibe reports
 `working` (falling back to `IDLE` after 15 seconds if no turn starts), because
 the last report belongs to the previous turn. After a `cao-server` restart, a
-rebuilt provider seeds its state from the last OSC 7501 report in
-`logs/terminal/<terminal-id>.log`. If the pane is back at the shell, the status
-is `ERROR`.
+rebuilt provider seeds its state from the last OSC 7501 report in the last
+64 KiB (65,536 bytes) of `logs/terminal/<terminal-id>.log` (see
+[Known limitations](#known-limitations)). If the pane is back at the shell, the
+status is `ERROR`.
 
 Vibe reports `done` only when the whole turn has ended. When a `post_agent`
 hook sends the turn back for a revision (the pane shows "Requested turn
@@ -145,7 +148,7 @@ revision"), the turn continues and the status stays `PROCESSING`. CAO reports
 ## Output
 
 The answer comes from the session store under
-`logs/vibe/<terminal-id>/unified/<session-id>/`, using compacted
+`logs/vibe/<terminal-id>/sessions/unified/<session-id>/`, using compacted
 `generations/*/manifest.json` snapshot chunks plus recovery `journal/*.jsonl`
 segments, not from the pane. Vibe draws in the alternate screen, so the pane history holds only the visible
 rows. `GET /terminals/<terminal-id>/output?mode=last` returns the last assistant
@@ -158,10 +161,24 @@ An answer that only repeats the answer before it is given once.
 
 ## Known limitations
 
-- **After a `cao-server` restart with no OSC 7501 report in `logs/terminal/<terminal-id>.log`, a terminal reads `UNKNOWN`.**
-  Normally the rebuilt provider seeds its state from the terminal log tail;
-  if that log has been pruned or has no report yet, send one turn via
-  `POST /terminals/<terminal-id>/input` so Vibe emits a new report.
+- **A Vibe supervisor cannot wait more than 60 seconds for a `handoff`.**
+  Vibe 3.2's Unified runtime runs MCP tool calls inside `run_typescript`, which
+  has a fixed 60-second budget (`max_elapsed_ms=60_000`; Vibe 3.2.0 has no
+  setting for it). A synchronous `handoff` succeeds only if the whole call
+  (worker start, task and reply) ends within 60 seconds. Otherwise Vibe cancels
+  the call at 60 seconds and the supervisor gets an error instead of the answer,
+  while the worker terminal keeps running on `cao-server`. For work that can
+  take longer, use `assign` and let the worker send its result with
+  `send_message`. For a short blocking `handoff`, give the worker a fast model
+  or a low [thinking level](#model-and-thinking-level). The limit applies only
+  when Vibe makes the call; a Vibe worker under another provider's supervisor
+  is not affected.
+- **After a `cao-server` restart, a terminal reads `UNKNOWN` when the tail of its log has no OSC 7501 report.**
+  The rebuilt provider scans only the last 64 KiB (65,536 bytes) of
+  `logs/terminal/<terminal-id>.log`. The status is `UNKNOWN` if that log was
+  pruned, has no report yet, or has more than 64 KiB of output after its last
+  report. Send one turn via `POST /terminals/<terminal-id>/input` so Vibe emits
+  a new report.
 - **The herdr backends are not tested.** If a backend passes no terminal output,
   no report arrives and the status stays `UNKNOWN`.
 - **HTTP MCP servers are not supported yet.**
@@ -179,7 +196,7 @@ restart, see [Known limitations](#known-limitations).
 **No answer** (`GET /terminals/<terminal-id>/output?mode=last` returns
 `[NO RESPONSE ...]` or `[PARTIAL RESPONSE ...]` with raw pane rows): extraction
 errors from the session journal are logged at `DEBUG`. Look for the journal
-under `logs/vibe/<terminal-id>/unified/`.
+under `logs/vibe/<terminal-id>/sessions/unified/`.
 
 ## Testing
 

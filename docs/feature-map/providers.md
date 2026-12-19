@@ -240,19 +240,24 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   With no report yet the status is `unknown` (`providers/vibe_cli.py`,
   `VibeCliProvider.get_status`). The launch line turns the reports on with
   `VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS=true`.
-- **After a `cao-server` restart, a rebuilt Vibe provider seeds its state from `logs/terminal/<terminal-id>.log`.**
-  It reads the last OSC 7501 report from the terminal log tail
-  (`VibeCliProvider._seed_state_from_log`), remaining `unknown` only when that
-  log has no report ([vibe-cli.md](../vibe-cli.md#known-limitations)).
+- **After a `cao-server` restart, a rebuilt Vibe provider seeds its state from the tail of `logs/terminal/<terminal-id>.log`.**
+  `VibeCliProvider._seed_state_from_log` reads only the last 64 KiB (65,536
+  bytes) of that log and stays `unknown` when the tail has no OSC 7501 report
+  ([vibe-cli.md](../vibe-cli.md#known-limitations)).
 - **A hook retry is not a completion.** When a `post_agent` hook sends a turn back,
   the pane shows "Requested turn revision" (also in
   `logs/terminal/<terminal-id>.log`) and the status stays `processing` until Vibe
   reports `done` for the revised answer.
 - **`mode=last` reads the Vibe session journal, not the pane.** `mode=full` has
-  only Vibe's visible rows. The journal is under `logs/vibe/<terminal-id>/` in the
+  only Vibe's visible rows. The journal is under `logs/vibe/<terminal-id>/sessions/` in the
   CAO home and stays after the terminal is deleted. After a hook retry, `mode=last`
   can hold two answers with an empty line between them
   (`VibeCliProvider.extract_last_message_from_script`).
+- **A synchronous `handoff` from a Vibe supervisor cannot outlast 60 seconds.**
+  Vibe 3.2 runs MCP tool calls inside `run_typescript`, whose budget is fixed at
+  60 seconds (`max_elapsed_ms=60_000`). A longer `handoff`, worker start included,
+  fails at the caller while the worker runs on. Use `assign` and `send_message`
+  for longer work ([vibe-cli.md](../vibe-cli.md#known-limitations)).
 - **Tool restrictions are prompt-only.** CAO starts Vibe with `--auto-approve`
   (`utils/enforcement.py`; [tool-restrictions.md](../tool-restrictions.md#provider-enforcement)).
 
