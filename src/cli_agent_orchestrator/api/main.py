@@ -6508,7 +6508,9 @@ async def get_terminal_output(
         # terminal and the route both resolved -- only the response marker was
         # missing from the scrollback -- so this is a server-side extraction
         # failure, not a bad terminal reference. Keep it a 500, not a 404
-        # (issue #570), and a plain-string detail like the run-step arm.
+        # (issue #570), with a plain-string detail. Unlike run-step, which since
+        # issue #1261 sends a structured ``extraction_failed`` detail, this route
+        # has no worker to name.
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
@@ -6736,8 +6738,14 @@ async def run_step(
       status code.
     - ``terminal_id`` names the live terminal the step ran on (when known) so a
       caller can report/clean it up without regex-scraping ``message``.
-    - A bad terminal reference -> 404; any other failure -> 500 (plain-string
-      detail, no ``kind`` — these are not step-execution outcomes).
+    - An output-extraction failure (the step ran on a known worker, but no
+      usable answer could be read from it) -> 500 with the structured detail
+      ``{"message": str, "kind": "extraction_failed", "terminal_id": str|None}``
+      (issue #1261). ``terminal_id`` names that worker.
+    - A bad terminal reference -> 404; any other unclassified failure (the
+      catch-all) -> 500 (plain-string detail, no ``kind``, no worker known —
+      these are not step-execution outcomes). A client never reads a terminal
+      id out of a 5xx message.
 
     The plugin registry is threaded so teardown's ``post_kill_terminal`` hooks
     fire (parity with the DELETE endpoint).
@@ -7383,12 +7391,24 @@ async def run_step(
     except OutputExtractionError as e:
         # Also ordered before the ValueError arm it subclasses. The terminal and
         # the route both resolved and the step ran -- only the response marker
-        # was missing -- so this is not a bad terminal reference. 500 per this
-        # endpoint's documented contract above ("any other failure -> 500",
-        # plain-string detail, no ``kind``), not 404 (issue #570).
-        _settle_step(None, str(e))
-        await _record_job_state(job_id, "error", error_message=str(e))
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        # was missing -- so this is not a bad terminal reference: 500, not 404
+        # (issue #570). The detail is structured like the 502/504 arms, so the
+        # worker run_agent_step set on the error is a field the client reads, not
+        # an id it scrapes out of the message (issue #1261). The worker is also
+        # persisted, as the StepExecutionError arm does, so a caller that reads the
+        # job after a transport timeout learns which worker failed.
+        raw_worker_id = getattr(e, "terminal_id", None)
+        worker_id = raw_worker_id if isinstance(raw_worker_id, str) and raw_worker_id else None
+        _settle_step(worker_id, str(e))
+        await _record_job_state(job_id, "error", terminal_id=worker_id, error_message=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "message": str(e),
+                "kind": "extraction_failed",
+                "terminal_id": worker_id,
+            },
+        )
     except TerminalLimitError as e:
         # The node is at its tracked-terminal cap (CAO_MAX_TERMINALS) — surfaced
         # as 429 so a step scheduler can retry on a different node instead of
