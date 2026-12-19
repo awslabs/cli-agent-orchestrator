@@ -6,6 +6,7 @@ tests read a recorded session-journal segment. See ``fixtures/VIBE_FIXTURES.md``
 
 import asyncio
 import json
+import logging
 import re
 import shlex
 import stat
@@ -18,11 +19,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from cli_agent_orchestrator.agent_plugins.mcp_delivery import McpDeliveryResult
 from cli_agent_orchestrator.constants import SECURITY_PROMPT
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import OutputExtractionError
-from cli_agent_orchestrator.providers.vibe_cli import ProviderError, VibeCliProvider
+from cli_agent_orchestrator.providers.vibe_cli import _OSC_CARRY_MAX, ProviderError, VibeCliProvider
 
 MODULE = "cli_agent_orchestrator.providers.vibe_cli"
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -68,19 +70,27 @@ def replay(provider: VibeCliProvider, stream: str, size: int) -> list:
 
 
 @contextmanager
-def fake_vibe(profile=None, registers=None, which="/usr/bin/vibe"):
-    """Patch the pane, readiness waits and profile lookup so that ``initialize()`` runs offline.
+def fake_vibe(profile=None, registers=None, which="/usr/bin/vibe", plugin_servers=()):
+    """Patch the pane, waits, profile lookup and agent plugins so ``initialize()`` runs offline.
 
     A launch line typed into a window stands for Vibe starting there: for each MCP server that
     ``registers`` lists for the window, a descriptor record appears where Vibe 3.2.0 keeps its
     cache, ``Path(save_dir).parent / "mcp-descriptors" / "unified"`` (``app_server/_runtime.py``).
 
-    :param profile: Profile that ``load_agent_profile`` returns.
+    Each profile lookup returns a new copy, as the real loader parses the file again: the
+    agent-plugin merge rewrites the profile that it is given.
+
+    :param profile: Profile that ``load_agent_profile`` returns a copy of.
     :param registers: ``{window_name: [server_name, ...]}``, the servers that register at launch.
     :param which: What ``shutil.which("vibe")`` returns.
+    :param plugin_servers: Names of the stdio MCP servers that installed agent plugins deliver.
     :returns: A context manager that yields the fake backend.
     """
     registers = registers or {}
+    plugins = McpDeliveryResult(
+        servers={name: {"type": "stdio", "command": name} for name in plugin_servers},
+        owners={name: "toolbox" for name in plugin_servers},
+    )
 
     def start_vibe(session: str, window: str, command: str) -> None:
         """Act as Vibe starting in ``window``: write the records of the servers that register.
@@ -105,7 +115,14 @@ def fake_vibe(profile=None, registers=None, which="/usr/bin/vibe"):
         patch(f"{MODULE}.get_backend", return_value=backend),
         patch(f"{MODULE}.wait_for_shell", AsyncMock(return_value=True)),
         patch(f"{MODULE}.wait_until_status", AsyncMock(return_value=True)),
-        patch(f"{MODULE}.load_agent_profile", return_value=profile),
+        patch(
+            f"{MODULE}.load_agent_profile",
+            side_effect=lambda _name: None if profile is None else profile.model_copy(deep=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.agent_plugins.mcp_delivery.collect_plugin_mcp_servers",
+            return_value=plugins,
+        ),
         patch(f"{MODULE}.shutil.which", return_value=which),
         patch(f"{MODULE}._MCP_WAIT_POLL_S", 0.01),
     ):
@@ -216,6 +233,22 @@ def test_report_split_at_any_character_is_read():
         provider.record_status_chunk("output" + report[:cut], epoch=1)
         provider.record_status_chunk(report[cut:], epoch=1)
         assert provider.get_status("") == TerminalStatus.WAITING_USER_ANSWER, cut
+
+
+def test_unterminated_osc_fragment_carry_is_bounded():
+    """An unterminated OSC fragment longer than the carry cap is cut; the next report is read.
+
+    The fragment comes as a chunk of its own, so the carry is cut before the report arrives.
+    """
+    provider = make_provider()
+    provider.record_status_chunk("\x1b]7501;state=idle\x07", epoch=1)
+    provider.record_status_chunk("\x1b]0;" + "x" * (_OSC_CARRY_MAX + 1000), epoch=1)
+    assert len(provider._osc_carry) <= _OSC_CARRY_MAX
+    assert provider.get_status("") == TerminalStatus.IDLE
+
+    provider.record_status_chunk("\x1b]7501;state=working\x07", epoch=1)
+    assert provider.get_status("") == PROCESSING
+    assert provider._osc_carry == ""
 
 
 def test_shell_prompt_after_vibe_exits_reads_error(cao_home):
@@ -787,3 +820,84 @@ def test_mcp_timeout_lists_only_unregistered_servers(cao_home):
     ):
         asyncio.run(provider.initialize())
     assert "cao-mcp-server" not in str(exc_info.value)
+
+
+def vibe_warnings(caplog: pytest.LogCaptureFixture) -> list:
+    """Return the messages that the Vibe provider logged at ``WARNING`` or above.
+
+    :param caplog: Captured log records.
+    :returns: The formatted messages, oldest first.
+    """
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == MODULE and record.levelno >= logging.WARNING
+    ]
+
+
+def test_unregistered_plugin_mcp_server_is_a_warning_not_a_wait(cao_home, caplog):
+    """A merged agent-plugin server that never registers does not hold up the start.
+
+    The profile's own server registers and the plugin's never does: ``initialize()`` returns
+    long before its 60 s deadline and logs a warning that names the terminal and the plugin server.
+
+    :param cao_home: Temporary CAO home.
+    :param caplog: Captured log records.
+    """
+    profile = make_profile(mcpServers={"cao-mcp-server": {"command": "cao-mcp"}})
+    provider = make_provider(agent_profile="developer_vibe")
+    with (
+        fake_vibe(
+            profile, registers={"window-0": ["cao-mcp-server"]}, plugin_servers=["plugin-tools"]
+        ),
+        patch.object(provider, "get_init_timeout", return_value=60),
+        caplog.at_level(logging.WARNING, logger=MODULE),
+    ):
+        assert asyncio.run(asyncio.wait_for(provider.initialize(), timeout=10)) is True
+    [warning] = vibe_warnings(caplog)
+    assert "term-1" in warning
+    assert "plugin-tools" in warning
+    assert "cao-mcp-server" not in warning
+
+
+def test_plugin_mcp_server_alone_is_not_waited_for(cao_home, caplog):
+    """A profile without MCP servers of its own starts although its plugin server never registers.
+
+    :param cao_home: Temporary CAO home.
+    :param caplog: Captured log records.
+    """
+    provider = make_provider(agent_profile="developer_vibe")
+    with (
+        fake_vibe(make_profile(), plugin_servers=["plugin-tools"]),
+        patch.object(provider, "get_init_timeout", return_value=60),
+        caplog.at_level(logging.WARNING, logger=MODULE),
+    ):
+        assert asyncio.run(asyncio.wait_for(provider.initialize(), timeout=10)) is True
+    [warning] = vibe_warnings(caplog)
+    assert "term-1" in warning
+    assert "plugin-tools" in warning
+
+
+@pytest.mark.parametrize(
+    "plugin_servers",
+    [["plugin-tools"], ["plugin-tools", "cao-mcp-server"]],
+    ids=["other-name", "same-name-as-profile-server"],
+)
+def test_mcp_timeout_names_only_profile_servers(cao_home, plugin_servers):
+    """A profile server that never registers fails the start; the plugin server is not named.
+
+    A plugin server with the name of a profile server is not delivered (the profile wins), so
+    the wait for that name stays a hard one.
+
+    :param cao_home: Temporary CAO home.
+    :param plugin_servers: The servers that installed agent plugins deliver.
+    """
+    profile = make_profile(mcpServers={"cao-mcp-server": {"command": "cao-mcp"}})
+    provider = make_provider(agent_profile="developer_vibe")
+    with (
+        fake_vibe(profile, registers={"window-0": ["plugin-tools"]}, plugin_servers=plugin_servers),
+        patch.object(provider, "get_init_timeout", return_value=0.2),
+        pytest.raises(TimeoutError, match="cao-mcp-server") as exc_info,
+    ):
+        asyncio.run(provider.initialize())
+    assert "plugin-tools" not in str(exc_info.value)

@@ -21,11 +21,11 @@ import shlex
 import shutil
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Tuple
 
 import tomlkit
 
-from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as _with_plugin_mcp
+from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR, LOG_DIR, SECURITY_PROMPT
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
@@ -98,6 +98,23 @@ def _apply_delta(entries: Dict[str, dict], op: dict) -> None:
         entries.pop(op["id"], None)
 
 
+def _with_plugin_mcp(profile: AgentProfile, provider: str) -> Tuple[AgentProfile, FrozenSet[str]]:
+    """Return ``profile`` with the installed plugins' MCP servers merged in, and its own names.
+
+    It keeps the name that the launch-delivery guard checks (``test_mcp_launch_delivery.py``),
+    so each profile load here still goes through :func:`with_plugin_mcp`. That merge rewrites
+    ``mcpServers`` in place and keeps no record of the names it added, so the profile's own names
+    are read first: startup waits only for those, and a plugin server that does not start leaves
+    the terminal degraded, not broken.
+
+    :param profile: The profile that ``load_agent_profile`` returned.
+    :param provider: Provider key for the plugin transport matrix.
+    :returns: The merged profile and the MCP server names that the profile declares itself.
+    """
+    declared = frozenset(profile.mcpServers or {})
+    return with_plugin_mcp(profile, provider), declared
+
+
 class ProviderError(Exception):
     """Raised when CAO cannot build a Vibe launch."""
 
@@ -152,7 +169,9 @@ class VibeCliProvider(BaseProvider):
         self._awaiting_turn_since: Optional[float] = None
         self._log_seeded = False
         self._osc_carry = ""
+        # Startup waits for the profile's own MCP servers; a plugin server only gets a warning.
         self._expected_mcp_servers: Tuple[str, ...] = ()
+        self._plugin_mcp_servers: Tuple[str, ...] = ()
 
     @property
     def paste_enter_count(self) -> int:
@@ -167,11 +186,15 @@ class VibeCliProvider(BaseProvider):
     async def initialize(self) -> bool:
         """Start Vibe in the terminal and wait for its first ``idle`` report and MCP setup.
 
-        :returns: True once Vibe and its declared MCP servers are ready.
-        :raises TimeoutError: The shell, Vibe, or declared MCP servers did not become ready in
-            time; an MCP timeout names the servers that did not register.
+        Only the MCP servers that the profile declares itself are waited for. An agent-plugin
+        server that has not registered by then is logged as a warning, and Vibe starts without it.
+
+        :returns: True once Vibe and the profile's own MCP servers are ready.
+        :raises TimeoutError: The shell, Vibe, or the profile's own MCP servers did not become
+            ready in time; an MCP timeout names the profile servers that did not register.
         """
-        timeout = self.get_init_timeout(self._load_profile())
+        profile, _ = self._load_profile()
+        timeout = self.get_init_timeout(profile)
         deadline = time.monotonic() + timeout
         if not await wait_for_shell(self.terminal_id, timeout=timeout):
             raise TimeoutError(f"Shell initialization timed out after {timeout}s")
@@ -180,7 +203,7 @@ class VibeCliProvider(BaseProvider):
         command = self._build_command()
         mcp_baseline = (
             await asyncio.to_thread(self._read_mcp_descriptor_stamps)
-            if self._expected_mcp_servers
+            if self._expected_mcp_servers or self._plugin_mcp_servers
             else {}
         )
         backend.send_keys(self.session_name, self.window_name, command)
@@ -194,6 +217,17 @@ class VibeCliProvider(BaseProvider):
             if missing:
                 raise TimeoutError(
                     f"Vibe MCP servers failed to register after {timeout}s: {', '.join(missing)}"
+                )
+        if self._plugin_mcp_servers:
+            missing = await asyncio.to_thread(
+                self._missing_mcp_servers, mcp_baseline, self._plugin_mcp_servers
+            )
+            if missing:
+                logger.warning(
+                    "Vibe terminal %s: agent-plugin MCP servers not registered at startup, "
+                    "not waited for: %s",
+                    self.terminal_id,
+                    ", ".join(missing),
                 )
         self._initialized = True
         return True
@@ -219,23 +253,26 @@ class VibeCliProvider(BaseProvider):
                 stamps[path] = (source, used_at)
         return stamps
 
-    def _missing_mcp_servers(self, baseline: Dict[Path, Tuple[str, str]]) -> Tuple[str, ...]:
-        """Return the declared MCP servers that have no new or updated descriptor stamp.
+    def _missing_mcp_servers(
+        self, baseline: Dict[Path, Tuple[str, str]], names: Tuple[str, ...]
+    ) -> Tuple[str, ...]:
+        """Return the MCP servers in ``names`` that have no new or updated descriptor stamp.
 
         :param baseline: Descriptor stamps read before Vibe started.
-        :returns: The missing server names in declared order; empty once all have registered.
+        :param names: The server names to look for.
+        :returns: The missing names in the order of ``names``; empty once all have registered.
         """
         seen = {
             source
             for path, (source, used_at) in self._read_mcp_descriptor_stamps().items()
             if baseline.get(path) != (source, used_at)
         }
-        return tuple(name for name in self._expected_mcp_servers if name not in seen)
+        return tuple(name for name in names if name not in seen)
 
     async def _wait_for_mcp_servers(
         self, baseline: Dict[Path, Tuple[str, str]], timeout: float
     ) -> Tuple[str, ...]:
-        """Poll Vibe's MCP descriptor store until declared servers are discovered or touched.
+        """Poll Vibe's MCP descriptor store until the profile's own servers register.
 
         Each scan runs in a worker thread, so file I/O does not block the event loop.
 
@@ -245,16 +282,22 @@ class VibeCliProvider(BaseProvider):
         """
         deadline = time.monotonic() + timeout
         while True:
-            missing = await asyncio.to_thread(self._missing_mcp_servers, baseline)
+            missing = await asyncio.to_thread(
+                self._missing_mcp_servers, baseline, self._expected_mcp_servers
+            )
             remaining = deadline - time.monotonic()
             if not missing or remaining <= 0:
                 return missing
             await asyncio.sleep(min(_MCP_WAIT_POLL_S, remaining))
 
-    def _load_profile(self) -> Optional[AgentProfile]:
-        """Return the agent profile with the installed plugins' MCP servers merged in."""
+    def _load_profile(self) -> Tuple[Optional[AgentProfile], FrozenSet[str]]:
+        """Return the agent profile with the installed plugins' MCP servers merged in.
+
+        :returns: The merged profile, or None without a profile name, and the MCP server names
+            that the profile declares itself.
+        """
         if self._agent_profile is None:
-            return None
+            return None, frozenset()
         return _with_plugin_mcp(load_agent_profile(self._agent_profile), ProviderType.VIBE.value)
 
     def _build_command(self) -> str:
@@ -265,7 +308,7 @@ class VibeCliProvider(BaseProvider):
         """
         if not shutil.which("vibe"):
             raise ProviderError("Mistral Vibe not found: 'vibe' is not on $PATH")
-        profile = self._load_profile()
+        profile, declared = self._load_profile()
         # mkdir applies the mode only to the last directory, and only when it creates it.
         for private in (self._root, self._sessions.parent, self._sessions):
             private.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -294,7 +337,9 @@ class VibeCliProvider(BaseProvider):
             args += ["--agent", name]
         line = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
         servers = self._mcp_servers(profile)
-        self._expected_mcp_servers = tuple(server["name"] for server in servers)
+        names = [server["name"] for server in servers]
+        self._expected_mcp_servers = tuple(name for name in names if name in declared)
+        self._plugin_mcp_servers = tuple(name for name in names if name not in declared)
         if servers:
             path = self._root / "mcp.json"
             self._write_private(path, json.dumps(servers))
