@@ -7,6 +7,7 @@ tests read a recorded session-journal segment. See ``fixtures/VIBE_FIXTURES.md``
 import asyncio
 import json
 import logging
+import os
 import re
 import shlex
 import stat
@@ -435,6 +436,54 @@ def install_journal(cao_home: Path, lines: list, tail: str = "") -> None:
     (journal / "0000000000000075.jsonl").write_text("", encoding="utf-8")
 
 
+def message(entry_id: str, role: str, text: str) -> dict:
+    """Return a history entry for a message with one text part.
+
+    :param entry_id: Entry id.
+    :param role: ``user`` or ``assistant``.
+    :param text: Text of the message.
+    :returns: The entry as Vibe stores it.
+    """
+    return {
+        "id": entry_id,
+        "type": "message",
+        "role": role,
+        "content": [{"type": "text", "text": text}],
+    }
+
+
+def install_generation(session: Path, sequence: int, entries: list, parent=None) -> Path:
+    """Write a compacted generation that ``CURRENT`` names, laid out as Vibe 3.2.0 does.
+
+    The snapshot is one chunk, the runtime state records the parent session, and the manifest
+    names the recovery segment that starts right after the snapshot.
+
+    :param session: The session store, ``sessions/unified/<session-id>``.
+    :param sequence: Snapshot sequence of the generation.
+    :param entries: History entries of the snapshot.
+    :param parent: Id of the parent session; None for a root session.
+    :returns: Path of the named recovery segment, which this does not write.
+    """
+    generation = f"{sequence:016d}"
+    generation_dir = session / "generations" / generation
+    generation_dir.mkdir(parents=True)
+    for directory in ("chunks", "journal"):
+        (session / directory).mkdir(exist_ok=True)
+    (session / "chunks" / f"{generation}.json").write_text(json.dumps(entries), encoding="utf-8")
+    segment = f"journal/{sequence + 1:016d}.jsonl"
+    manifest = {
+        "generation": generation,
+        "projection_state": {"path": "projection-state.json", "chunks": [generation]},
+        "runtime_state": {"path": "runtime-state.json"},
+        "recovery_journal_segment": {"path": segment, "first_sequence": sequence + 1},
+    }
+    (generation_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    runtime = {"session_metadata": {"parent_session_id": parent}}
+    (generation_dir / "runtime-state.json").write_text(json.dumps(runtime), encoding="utf-8")
+    (session / "CURRENT").write_text(json.dumps({"generation": generation}), encoding="utf-8")
+    return session / segment
+
+
 def test_hook_retry_keeps_the_answer_it_replaced(cao_home):
     """After a hook retry, the answer that Vibe discarded comes first, then the final one."""
     install_journal(cao_home, load_fixture(JOURNAL).splitlines(keepends=True))
@@ -571,6 +620,83 @@ def test_missing_journal_is_an_extraction_error(cao_home):
         make_provider().extract_last_message_from_script("pane text")
 
 
+def test_a_newer_subagent_session_does_not_supply_the_answer(cao_home):
+    """The answer comes from the root session, also when a subagent's session wrote later.
+
+    Vibe stores a subagent's session next to the root's and records the parent in it.
+
+    :param cao_home: Temporary CAO home.
+    """
+    unified = session_dir(cao_home).parent
+    root_segment = install_generation(
+        unified / "root-session",
+        10,
+        [message("u1", "user", "task"), message("a1", "assistant", "root-answer")],
+    )
+    child_segment = install_generation(
+        unified / "child-session",
+        10,
+        [message("u2", "user", "subtask"), message("a2", "assistant", "child-answer")],
+        parent="root-session",
+    )
+    root_segment.write_text("", encoding="utf-8")
+    child_segment.write_text("", encoding="utf-8")
+    child_mtime = child_segment.stat().st_mtime
+    os.utime(root_segment, (child_mtime - 60, child_mtime - 60))
+    assert make_provider().extract_last_message_from_script("pane text") == "root-answer"
+
+
+@pytest.mark.parametrize("source", ["set-history-entries", "snapshot"])
+def test_entries_that_share_an_id_are_all_kept(cao_home, source):
+    """Entries that share an id all stay, in order: a repeated user message leaves no answer.
+
+    Vibe repeats a user message under its id on the subagent catch-up path and then writes the
+    whole history as one ``set_history_entries`` op; a snapshot keeps both copies too.
+
+    :param cao_home: Temporary CAO home.
+    :param source: Where the history with the repeated message comes from.
+    """
+    history = [
+        message("u1", "user", "task"),
+        message("a1", "assistant", "answer"),
+        message("u1", "user", "task"),
+    ]
+    if source == "set-history-entries":
+        lines = load_fixture(JOURNAL).splitlines(keepends=True)
+        replace = {"op": "set_history_entries", "entries": history}
+        install_journal(cao_home, [*lines, journal_record(replace)])
+    else:
+        install_generation(session_dir(cao_home), 10, history).write_text("", encoding="utf-8")
+    with pytest.raises(OutputExtractionError, match="^Vibe has written no answer"):
+        make_provider().extract_last_message_from_script("pane text")
+
+
+@pytest.mark.parametrize("gone", ["named-segment", "current-manifest"])
+def test_a_gone_generation_record_is_an_extraction_error(cao_home, gone):
+    """A manifest that ``CURRENT`` names, or the segment that it names, being gone fails the read.
+
+    Vibe keeps the generation and the segment before them. Reading those instead would give
+    the answer before the last one as the last one, with no error to retry on.
+
+    :param cao_home: Temporary CAO home.
+    :param gone: The record that is missing.
+    """
+    session = session_dir(cao_home)
+    previous = [message("u1", "user", "task"), message("a1", "assistant", "previous-answer")]
+    named_segment = install_generation(session, 20, previous)
+    # The segment of the generation before, which Vibe keeps.
+    (session / "journal" / "0000000000000011.jsonl").write_text("", encoding="utf-8")
+    if gone == "current-manifest":
+        named_segment.write_text("", encoding="utf-8")
+        current = {"generation": "0000000000000030"}
+        (session / "CURRENT").write_text(json.dumps(current), encoding="utf-8")
+    with pytest.raises(
+        OutputExtractionError, match="Failed to read Vibe session journal"
+    ) as exc_info:
+        make_provider().extract_last_message_from_script("pane text")
+    assert isinstance(exc_info.value.__cause__, FileNotFoundError)
+
+
 def test_compacted_generation_projection_chunks_are_extracted(cao_home):
     """Compacted ``CURRENT`` generation chunks supply history before recovery journal segments.
 
@@ -585,10 +711,14 @@ def test_compacted_generation_projection_chunks_are_extracted(cao_home):
     )
     manifest = {
         "projection_state": {"chunks": ["chunk-a"]},
+        "runtime_state": {"path": "runtime-state.json"},
         "recovery_journal_segment": {"path": "/elsewhere/journal/0000000000000101.jsonl"},
     }
     (session / "generations" / "0000000000000101" / "manifest.json").write_text(
         json.dumps(manifest), encoding="utf-8"
+    )
+    (session / "generations" / "0000000000000101" / "runtime-state.json").write_text(
+        json.dumps({"session_metadata": {"parent_session_id": None}}), encoding="utf-8"
     )
     chunk_entries = [
         {
@@ -620,11 +750,9 @@ def test_missing_compacted_chunk_is_an_extraction_error(cao_home):
 
     :param cao_home: Temporary CAO home.
     """
-    install_journal(cao_home, [])
-    generation = session_dir(cao_home) / "generations" / "0000000000000101"
-    generation.mkdir(parents=True)
-    manifest = {"projection_state": {"chunks": ["chunk-a"]}}
-    (generation / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    session = session_dir(cao_home)
+    install_generation(session, 100, []).write_text("", encoding="utf-8")
+    (session / "chunks" / "0000000000000100.json").unlink()
     with pytest.raises(
         OutputExtractionError, match="Failed to read Vibe session journal"
     ) as exc_info:
@@ -641,18 +769,39 @@ def test_missing_compacted_chunk_is_an_extraction_error(cao_home):
         (
             {
                 "type": "projection_delta",
-                "payload": {"delta": [{"op": "replace_entry", "id": "a1", "entry": "text"}]},
+                "payload": {"delta": [{"op": "append_entry", "entry": "text"}]},
             },
             AttributeError,
         ),
+        (
+            {
+                "type": "projection_delta",
+                "payload": {"delta": [{"op": "replace_entry", "id": "a1", "entry": {}}]},
+            },
+            ValueError,
+        ),
+        (
+            {
+                "type": "projection_delta",
+                "payload": {"delta": [{"op": "remove_entry", "id": "a1"}]},
+            },
+            ValueError,
+        ),
     ],
-    ids=["no-payload", "no-delta", "null-payload", "entry-not-an-object"],
+    ids=[
+        "no-payload",
+        "no-delta",
+        "null-payload",
+        "entry-not-an-object",
+        "replace-of-an-absent-entry",
+        "remove-of-an-absent-entry",
+    ],
 )
 def test_malformed_journal_record_is_an_extraction_error(cao_home, record, cause):
     """A malformed ``projection_delta`` record is an extraction error chained to its cause.
 
-    The record lacks its ``payload`` or ``delta``, or puts a value that is not an object
-    in place of an entry.
+    The record lacks its ``payload`` or ``delta``, puts a value that is not an object in
+    place of an entry, or replaces or removes an entry that is not there (Vibe rejects that too).
 
     :param cao_home: Temporary CAO home.
     :param record: The malformed journal record.
