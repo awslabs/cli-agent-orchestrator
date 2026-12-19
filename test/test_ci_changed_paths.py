@@ -452,7 +452,7 @@ def _run_main(monkeypatch: pytest.MonkeyPatch, case: dict[str, str], event: dict
 
 
 def test_a_pr_behind_main_is_judged_by_its_own_change(
-    stale_base_pr: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    stale_base_pr: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ):
     event = {
         "pull_request": {
@@ -461,6 +461,9 @@ def test_a_pr_behind_main_is_judged_by_its_own_change(
         }
     }
     output = _run_main(monkeypatch, stale_base_pr, event)
+    log = capsys.readouterr().out
+    assert f"diff {stale_base_pr['main']}..{stale_base_pr['merge']}" in log
+    assert "(base: merge commit's first parent)" in log
     assert (
         ci_changed_paths.merge_base_side(stale_base_pr["stale"], stale_base_pr["merge"], event)
         == stale_base_pr["main"]
@@ -471,7 +474,10 @@ def test_a_pr_behind_main_is_judged_by_its_own_change(
 
 @pytest.mark.parametrize("head", [None, "0" * 40])
 def test_without_a_matching_pr_head_the_payload_base_is_kept(
-    stale_base_pr: dict[str, str], monkeypatch: pytest.MonkeyPatch, head: str | None
+    stale_base_pr: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    head: str | None,
 ):
     """No head sha, or one that is not the merge's second parent: fall back to base.sha,
     which can only select more jobs, never fewer."""
@@ -479,6 +485,7 @@ def test_without_a_matching_pr_head_the_payload_base_is_kept(
     if head:
         pull_request["head"] = {"sha": head}
     output = _run_main(monkeypatch, stale_base_pr, {"pull_request": pull_request})
+    assert "(base: pull_request.base.sha)" in capsys.readouterr().out
     assert "python=true\n" in output
     assert "codex=true\n" in output
 

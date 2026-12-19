@@ -186,7 +186,10 @@ def main() -> None:
         base, head = changed_revisions(event_name, event)
         if not base or not head or base == "0" * 40:
             raise ValueError("no valid change range; refusing to skip jobs")
+        payload_base = base
         base = merge_base_side(base, head, event)
+        source = "pull_request.base.sha" if base == payload_base else "merge commit's first parent"
+        print(f"diff {base}..{head} (base: {source})")
         changes = (
             subprocess.check_output(
                 ["git", "diff", "--name-only", "--no-renames", "-z", base, head]
