@@ -1070,6 +1070,7 @@ def _create_terminal(
     lookup_only: bool = False,
     claim: Optional[EphemeralClaim] = None,
     description: Optional[str] = None,
+    task_id: Optional[str] = None,
     *,
     delegation_message: Optional[str] = None,
     delegation_kind: Optional[str] = None,
@@ -1242,6 +1243,8 @@ def _create_terminal(
         json_body: Dict[str, Any] = {
             "description": normalize_description(description, truncate=True)
         }
+        if task_id is not None:
+            json_body["task_id"] = task_id
         if memory_pack is not None:
             json_body["memory_pack"] = memory_pack
         if defer_init:
@@ -2987,6 +2990,7 @@ def _assign_impl(
     delegation_message: Optional[str] = None,
     expect_callback: bool = True,
     memory: Optional[Dict[str, Any]] = None,
+    task_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Implementation of assign logic.
 
@@ -3015,6 +3019,12 @@ def _assign_impl(
             memory = check_memory_pack(memory, target_host=target_host)
         except ValueError as exc:
             return {"success": False, "terminal_id": None, "message": str(exc)}
+    if task_id is not None and target_host is not None:
+        return {
+            "success": False,
+            "terminal_id": None,
+            "message": "task_id is only supported for local assignments",
+        }
     refusal = _remote_ephemeral_refusal(agent_profile, target_host)
     if refusal:
         return {"success": False, "terminal_id": None, "message": refusal}
@@ -3089,6 +3099,8 @@ def _assign_impl(
         # background task on the server. The call typically returns
         # in under 2 seconds regardless of how long init takes.
         claim_kwargs: Dict[str, Any] = {"claim": claim} if claim is not None else {}
+        if task_id is not None:
+            claim_kwargs["task_id"] = task_id
         terminal_id, _ = _create_terminal(
             agent_profile,
             working_directory,

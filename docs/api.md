@@ -126,6 +126,86 @@ unaffected.
 
 See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
 
+### Task records (opt-in)
+
+With `tasks.enabled: true`, task routes include:
+
+- `GET /tasks` lists tasks; `POST /tasks?caller_id=ID` creates a draft with
+  `title`, `expected_output`, `working_directory`, optional `depends_on` and
+  optional `correlation` (short workflow/session identifiers).
+- `GET /tasks/{task_id}` reads one task.
+- `POST /tasks/{task_id}/approve` (`check`, optional `version`),
+  `/dependencies` (`depends_on`, optional `version`), `/check-change` (`check`),
+  `/hold` and `/cancel` require the owner.
+- `POST /tasks/{task_id}/evaluate` allows the owner or assignee.
+- `POST /tasks/{task_id}/status` allows the assignee and takes `worker_status`,
+  optional `evidence` and `version`.
+
+The `/hold`, `/cancel` and `/evaluate` routes take no state override; requests
+carrying `state` (including `done`) are rejected with 422.
+`POST /sessions/{name}/terminals` takes an optional `task_id` in the JSON body;
+linking requires a ready task owned by its `caller_id`. Tools `task_create`,
+`task_get`, `task_report_status`, and optional `task_id` on `assign` appear only
+when enabled at MCP startup. There is intentionally no route or tool for
+acceptance or directly setting `done`; use `cao task accept` from a local CLI.
+Task actors are taken from the HTTP `caller_id` query parameter and checked
+only for a live terminal, as with existing delegation. Until #774 binds the
+caller, an adversarial local caller may act as any live terminal. Task creation
+requires a workdir inside the creating terminal's workdir; `/` and the OS home
+directory are refused. A keyed assign retry returns the existing linked worker.
+
+### Manual backlog (opt-in)
+
+The backlog requires `backlog.enabled: true` and `tasks.enabled: true` at
+server start. With only backlog enabled, only the scoped diagnostic status
+route is mounted. See [manual backlog](backlog.md) for authorization, request
+shapes, and projection rules.
+
+In this table, `WPATH` is `/backlog/workplaces/{workplace}`.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `/backlog/status` | Activation or `?workplace=SLUG` refresh status |
+| POST | `/backlog/workplaces` | Register the supplied `slug` and `root` |
+| GET | `WPATH` | Workplace registration |
+| GET | `WPATH/items` | Projected items, with optional `key`, `state`, `after`, and `limit` |
+| GET | `WPATH/items/{item_id}` | One item and its check receipt |
+| GET | `WPATH/items/{item_id}/history` | Item metadata events with an `after` cursor and `limit` |
+| POST | `WPATH/requests` | Append typed intent using `Idempotency-Key` |
+| GET | `WPATH/requests/{request_id}` | Inspect the durable request outcome |
+| POST | `WPATH/items/{item_id}/accept` | Submit acceptance with `check_hash` and `Idempotency-Key` |
+| POST | `WPATH/refresh` | Run a server-side refresh and return its receipt |
+
+With `backlog.attempts.enabled` active (see [external attempts](backlog.md#external-attempts)),
+two read routes are added, and `POST WPATH/requests` also takes the operator-only
+`observe_attempt` and `close_attempt` kinds. Item lists then accept `state=working`.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `WPATH/items/{item_id}/attempts` | The item's attempts, newest first, with an `after` attempt ID cursor and `limit` |
+| GET | `WPATH/attempts/{attempt_id}` | One attempt: kind, status, reasons, times, reference and generation |
+
+Attempts also add the [conductor and start](backlog.md#conductor) routes:
+
+| Method | Path | Result |
+|---|---|---|
+| POST | `WPATH/items/{item_id}/start?caller_id=` | The bound conductor starts a task-linked attempt: 201, 200 on replay, 409 refusal, 403 |
+| GET | `WPATH/conductor` | The binding, its `conductor` state, `untagged_workers` and `orphan_tasks` |
+| GET | `WPATH/conductor/candidates` | Up to 50 live root terminals with `total`, for the local operator only |
+| PUT | `WPATH/conductor` | Bind by `session` or `terminal_id`: 202 pending, 409 with the terminal list |
+| DELETE | `WPATH/conductor` | Clear the binding: 202 pending |
+
+With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
+`read_only`), and workplace status adds `live_attempts` and `heavy_live`. An
+out-of-range setting reports `"attempts": "invalid_settings"` and otherwise
+behaves as attempts off.
+
+The item routes use opaque item UUIDs. Resolve display keys with the exact
+`key` list filter. The `park` request takes `key` and a reason up to 160 characters.
+The `unpark` request takes `key`. New requests return 202 pending. A terminal replay returns
+200 with its existing outcome. An incompatible replay or stale refresh
+returns 409.
+
 ### Profiles, providers, and settings
 
 - `POST /ephemeral-agents` creates and stores an opt-in, [ephemeral agent](ephemeral-agents.md).

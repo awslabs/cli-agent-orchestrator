@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import click
+import pytest
 from click.testing import CliRunner
 
 from cli_agent_orchestrator.cli import main as cli_main
@@ -99,6 +100,13 @@ class TestFooter:
 
 
 class TestCommandTable:
+    @pytest.fixture(autouse=True)
+    def enabled_task_catalog(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CAO_HOME_DIR", str(tmp_path))
+        (tmp_path / "settings.json").write_text(
+            '{"tasks":{"enabled":true},"backlog":{"enabled":true,"attempts":{"enabled":true}}}'
+        )
+
     def test_table_matches_real_commands(self):
         for name, module, attr, short_help, hidden in cli_main._COMMANDS:
             cmd = cli.get_command(None, name)
