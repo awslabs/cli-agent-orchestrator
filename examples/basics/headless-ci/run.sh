@@ -2,12 +2,12 @@
 #
 # Headless CI runner for a single CAO agent.
 #
-# Spawns one agent in async mode, polls its terminal status until it reaches
-# a terminal state, prints the captured output, and exits with a code that
-# CI can act on:
+# Spawns one agent in async mode, polls its terminal status and those of any
+# workers it delegated to until they settle, prints the captured output, and
+# exits with a code that CI can act on:
 #
-#   0 — agent reached idle/completed
-#   1 — agent reached error/waiting_user_answer
+#   0 — agent reached idle/completed and no delegated worker is still running
+#   1 — agent or a delegated worker reached error/waiting_user_answer
 # 124 — timed out (CAO_CI_TIMEOUT seconds, default 600)
 #
 # Usage:
@@ -43,12 +43,39 @@ START=$(date +%s)
 while true; do
     STATUS_JSON=$(cao session status "${PREFIXED}" --workers --json 2>/dev/null || echo "")
     STATUS=$(echo "${STATUS_JSON}" | grep -oE '"status":[[:space:]]*"[a-zA-Z_]+"' | head -1 | sed -E 's/.*"([a-zA-Z_]+)"/\1/' || true)
+    # The JSON puts the conductor first and then "workers". Collapse the
+    # pretty-printed document to one line and drop everything through the
+    # "workers" key so status-like text in an agent's own output cannot be
+    # mistaken for a worker's state.
+    STATUS_ONE_LINE="${STATUS_JSON//$'\n'/}"
+    WORKER_STATUSES=$(printf '%s' "${STATUS_ONE_LINE}" | sed -n 's/.*"workers":[[:space:]]*\[//p' | grep -oE '"status":[[:space:]]*"[a-zA-Z_]+"' | sed -E 's/.*"([a-zA-Z_]+)"/\1/' || true)
+
+    WORKER_BUSY=""
+    WORKER_FAILED=""
+    while IFS= read -r worker_status; do
+        [ -n "${worker_status}" ] || continue
+        case "${worker_status}" in
+            error|waiting_user_answer) WORKER_FAILED="${worker_status}" ;;
+            idle|completed) ;;
+            *) WORKER_BUSY=1 ;;
+        esac
+    done <<< "${WORKER_STATUSES}"
+
+    if [ -n "${WORKER_FAILED}" ]; then
+        echo "[ci] delegated worker reached ${WORKER_FAILED} — failing" >&2
+        cao session status "${PREFIXED}" --workers || true
+        exit 1
+    fi
 
     case "${STATUS}" in
         idle|completed)
-            echo "[ci] agent reached ${STATUS}" >&2
-            cao session status "${PREFIXED}" --workers
-            exit 0
+            if [ -n "${WORKER_BUSY}" ]; then
+                echo "[ci] conductor reached ${STATUS}; waiting for delegated worker(s)" >&2
+            else
+                echo "[ci] agent reached ${STATUS}" >&2
+                cao session status "${PREFIXED}" --workers
+                exit 0
+            fi
             ;;
         error)
             echo "[ci] agent reached error" >&2
