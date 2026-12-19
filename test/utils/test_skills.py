@@ -1,6 +1,7 @@
 """Tests for skill utilities."""
 
 import logging
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -398,6 +399,29 @@ class TestDefaultBundledSkills:
         assert "assign" in worker_content
         assert "handoff" in worker_content
         assert "send_message" in worker_content
+
+    def test_supervisor_skill_keeps_the_comprehension_gate_contract(self):
+        """Pins the supervisor side of the cao-code-coach gate as whole lines.
+
+        Each report word in those lines must be one that the coach skill uses, so that a
+        renamed report field or status fails here as well.
+        """
+        supervisor = self.bundled_skills_dir / "cao-supervisor-protocols" / "SKILL.md"
+        coach = (self.bundled_skills_dir / "cao-code-coach" / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        gate_rules = (
+            "Some workflows pause after each Reviewer report until the user understands the slice. For this gate, assign a worker that loads the `cao-code-coach` skill:",
+            "1. In the assign message, give the slice (a diff file, or files with line ranges), the Reviewer report, and your own terminal ID.",
+            "2. `COACH_READY` only means that the gate opened; it is not the result. Unlike step 4 of the Practical Workflow, do not synthesize and continue: end the turn and keep waiting.",
+            "3. The final report closes the gate. It starts with `GATE_STATUS`, and its status is `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL`, or `STOPPED_BEFORE_MASTERY`.",
+            "4. On `STOPPED_BEFORE_MASTERY`, route nothing yet and do not continue as if the user were certified. Ask the user whether to waive the gate or to resume it; to resume, assign the gate again.",
+            "5. After `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL`, or a stop that the user waived, send `ACCEPTED_EDITS` to the developer and the `REJECTED_FINDINGS` reasons to the Reviewer. Send `UNDECIDED_FINDINGS` to the user or the developer, as your workflow decides.",
+        )
+        lines = supervisor.read_text(encoding="utf-8").splitlines()
+        assert [rule for rule in gate_rules if rule not in lines] == []
+        words = re.findall(r"`([A-Z][A-Z_]+)`", "\n".join(gate_rules))
+        assert words and [word for word in words if word not in coach] == []
 
     def test_memory_skill_covers_core_memory_tools(self):
         memory_content = (self.bundled_skills_dir / "cao-memory" / "SKILL.md").read_text()

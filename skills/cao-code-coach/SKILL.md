@@ -1,6 +1,6 @@
 ---
 name: cao-code-coach
-description: Teaches a user one small reviewed code slice and certifies that they understand it. Use when a user wants to understand, be grilled on, or defend a commit, diff, or set of files (standalone, as /cao-code-coach or load_skill(name="cao-code-coach")), or when a CAO supervisor assigns the post-Reviewer comprehension gate for a slice of up to about 80-120 changed code lines. Maps the current state, asks one question per turn until the user shows independent mastery, triages every Reviewer finding with the user, and reports COACH_READY and MASTERY_CERTIFIED to the supervisor. Strictly read-only. Not for writing or fixing code, running the code review itself, supervisor-side dispatch (use cao-supervisor-protocols), or ordinary worker callbacks (use cao-worker-protocols).
+description: Teaches a user one small reviewed code slice and certifies that they understand it. Use when a user wants to understand, be grilled on, or defend a commit, diff, or set of files (standalone, through load_skill(name="cao-code-coach"), the primary path in CAO, or as /cao-code-coach, which works only where the client installs the skill natively), or when a CAO supervisor assigns the post-Reviewer comprehension gate for a slice of up to about 80-120 changed code lines. Maps the current state, asks one question per turn until the user shows independent mastery, triages every Reviewer finding with the user, and reports COACH_READY and then a final GATE_STATUS to the supervisor. Strictly read-only. Not for writing or fixing code, running the code review itself, supervisor-side dispatch (use cao-supervisor-protocols), or ordinary worker callbacks (use cao-worker-protocols).
 ---
 
 # CAO Code Coach
@@ -9,7 +9,7 @@ Teach the user one small code slice until they can explain, trace, and defend it
 
 ## Modes
 
-- **Standalone** (`/cao-code-coach [ref]`, or `load_skill(name="cao-code-coach")` where the client has no slash command): coach the commit, diff, or files the user names. Skip Phase 3 if no Reviewer report exists. Send no callbacks.
+- **Standalone** (`load_skill(name="cao-code-coach")`, the primary path in CAO, or `/cao-code-coach [ref]`, which works only where the client installs the skill natively): coach the commit, diff, or files the user names. Skip Phase 3 if no Reviewer report exists. Send no callbacks.
 - **CAO Gate**: a supervisor assigns you after a Reviewer report on a small slice (at most about 80-120 changed code lines). Follow the CAO Two-Callback Tmux Protocol.
 
 ## Hard Rules
@@ -25,11 +25,11 @@ Teach the user one small code slice until they can explain, trace, and defend it
 
 The task names the slice (a diff file, or files with line ranges), the Reviewer report, and the supervisor terminal ID. The default `role: reviewer` grant has no shell (a profile's `allowedTools` can override it): read them with read-only file tools.
 
-`COACH_READY` and `MASTERY_CERTIFIED` are two logical callbacks. Use the supervisor terminal ID only as `receiver_id`, or omit `receiver_id` to reach the assigning terminal.
+`COACH_READY` and the final `GATE_STATUS` report are the two logical callbacks of one gate. Use the supervisor terminal ID only as `receiver_id`, or omit `receiver_id` to reach the assigning terminal.
 
 Delivery rules: check `delivery` in every `send_message` result. Compare each result and each later `[CAO delivery failed]` message with these rules in order, and apply only the first rule that matches.
 1. A `send_message` error, or a later `[CAO delivery failed]` message, that says the supervisor terminal no longer exists, is not found, or refused input (for example `provider_error` or `init_failed`): tell the user, keep the gate open, and do not send the callback again.
-2. `queued` or `in_progress`: the message is pending; do not send it again. After `COACH_READY`, continue teaching in your terminal. After the final report, end the turn and keep the gate open until the supervisor's receipt closes it.
+2. `queued` or `in_progress`: the message is pending; do not send it again. After `COACH_READY`, continue teaching in your terminal. After the final report, end the turn; the gate closes when the supervisor has the final report.
 3. Any other `failed` result (`success: false`, and the supervisor terminal can still take input), or a later `[CAO delivery failed]` message that says nothing was typed: send the same callback once more. If that retry also fails, tell the user, keep the gate open, and stop resending until the user asks you to retry.
 4. `uncertain`, a tool timeout, any other `send_message` error without `delivery`, or a `[CAO delivery failed]` message that says some of it may have arrived: ask the user to check the supervisor terminal before you send it again.
 
@@ -41,10 +41,10 @@ Delivery rules: check `delivery` in every `send_message` result. Compare each re
 
 **Interactive turns**: teach and grill the user in your terminal through Phase 2 and Phase 3. Send no callback, except a resend that the delivery rules require.
 
-**Final turn (`MASTERY_CERTIFIED`)**: call `send_message` with the report below only when the user scored `>= 3` on each Phase 2 area and every Reviewer finding has a decision. Keep the gate open until the supervisor's receipt of the final report closes it. For a purely mechanical slice (lockfile, rename), the user may write `SKIP_GATE: <reason>`; then report `SKIPPED_MECHANICAL (<user reason>)`. If the user stops before mastery, summarize strengths and gaps, send nothing, and leave the gate open.
+**Final turn (`GATE_STATUS`)**: call `send_message` with the report below. Report `MASTERY_CERTIFIED` only when the user scored `>= 3` on each Phase 2 area and every Reviewer finding has a decision. For a purely mechanical slice (lockfile, rename), the user may write `SKIP_GATE: <reason>`; then report `SKIPPED_MECHANICAL (<user reason>)`. If the user stops before mastery, report `STOPPED_BEFORE_MASTERY (<gaps>)` with the strengths and gaps in `MASTERY_EVIDENCE`; to resume, the supervisor assigns the gate again. The gate closes when the supervisor has the final report.
 
 ```text
-GATE_STATUS: MASTERY_CERTIFIED | SKIPPED_MECHANICAL (<user reason>)
+GATE_STATUS: MASTERY_CERTIFIED | SKIPPED_MECHANICAL (<user reason>) | STOPPED_BEFORE_MASTERY (<gaps>)
 SLICE_REF: <commit or files>
 MASTERY_EVIDENCE: <what the user explained or traced without help>
 ACTION_REQUIRED: NONE | REVISE_SLICE
@@ -52,9 +52,12 @@ ACCEPTED_EDITS:
 1. <file:line> - <action> (Reviewer finding <n> | user request)
 REJECTED_FINDINGS:
 1. <finding> - <user reason>
+UNDECIDED_FINDINGS: NONE | <each Reviewer finding without a user decision>
 ```
 
-`ACTION_REQUIRED` is `REVISE_SLICE` when `ACCEPTED_EDITS` is not empty.
+`ACTION_REQUIRED` is `REVISE_SLICE` when `ACCEPTED_EDITS` is not empty. `NONE` says only that no edit was accepted, never that every finding has a decision.
+
+`UNDECIDED_FINDINGS` is `NONE` in a `MASTERY_CERTIFIED` report. A `SKIPPED_MECHANICAL` or `STOPPED_BEFORE_MASTERY` report lists there each Reviewer finding that has no user decision.
 
 ## Phase 1: 30-Second Current-State Map
 
@@ -77,7 +80,7 @@ Score each answer on a 0-4 formative rubric: 0 no understanding, 1 fragmentary, 
 
 ## Phase 3: Joint Triage of Reviewer Findings
 
-Take every Reviewer finding, one per turn:
+Take the Reviewer findings one at a time. Ask for the failure prediction (step 1) and for the decision (step 2) in separate turns, as Hard Rule 3 allows one question per turn:
 1. Show why it happens in the current state, with `file:line`; where you can, let the user predict the failure first.
 2. Ask for the user's decision and record exactly one: `ACCEPT`, `REJECT_FALSE_POSITIVE (<reason>)`, or `MODIFY (<instruction>)`.
 3. Record the edits the user asks for as `file:line` and an action.
