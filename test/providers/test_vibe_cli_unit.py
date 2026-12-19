@@ -11,6 +11,7 @@ import shlex
 import stat
 import subprocess
 import tomllib
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -65,22 +66,62 @@ def replay(provider: VibeCliProvider, stream: str, size: int) -> list:
     return statuses
 
 
-def launch(provider: VibeCliProvider, profile=None, which="/usr/bin/vibe", wait_mcp: bool = True) -> str:
-    """Run ``initialize()`` against a fake pane; return the command typed into it."""
+@contextmanager
+def fake_vibe(profile=None, registers=None, which="/usr/bin/vibe"):
+    """Patch the pane, readiness waits and profile lookup so that ``initialize()`` runs offline.
+
+    A launch line typed into a window stands for Vibe starting there: for each MCP server that
+    ``registers`` lists for the window, a descriptor record appears where Vibe 3.2.0 keeps its
+    cache, ``Path(save_dir).parent / "mcp-descriptors" / "unified"`` (``app_server/_runtime.py``).
+
+    :param profile: Profile that ``load_agent_profile`` returns.
+    :param registers: ``{window_name: [server_name, ...]}``, the servers that register at launch.
+    :param which: What ``shutil.which("vibe")`` returns.
+    :returns: A context manager that yields the fake backend.
+    """
+    registers = registers or {}
+
+    def start_vibe(session: str, window: str, command: str) -> None:
+        """Act as Vibe starting in ``window``: write the records of the servers that register.
+
+        :param session: Tmux session of the pane (unused).
+        :param window: Window of the pane.
+        :param command: The typed launch line.
+        """
+        if not registers.get(window):
+            return
+        save_dir = Path(launch_env(command)["VIBE_SESSION_LOGGING__SAVE_DIR"])
+        cache = save_dir.parent / "mcp-descriptors" / "unified" / "v2"
+        cache.mkdir(parents=True, exist_ok=True)
+        for name in registers[window]:
+            record = {"sourceName": name, "lastUsedAt": "2026-12-18T11:27:12Z", "descriptors": []}
+            (cache / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
+
     backend = MagicMock()
     backend.get_pane_current_command.return_value = "zsh"
-    wait_mcp_patch = (
-        patch.object(provider, "_wait_for_mcp_servers", AsyncMock(return_value=True), create=True)
-        if wait_mcp
-        else patch(f"{MODULE}._MCP_WAIT_POLL_S", 0.01, create=True)
-    )
+    backend.send_keys.side_effect = start_vibe
     with (
         patch(f"{MODULE}.get_backend", return_value=backend),
         patch(f"{MODULE}.wait_for_shell", AsyncMock(return_value=True)),
         patch(f"{MODULE}.wait_until_status", AsyncMock(return_value=True)),
         patch(f"{MODULE}.load_agent_profile", return_value=profile),
         patch(f"{MODULE}.shutil.which", return_value=which),
-        wait_mcp_patch,
+        patch(f"{MODULE}._MCP_WAIT_POLL_S", 0.01),
+    ):
+        yield backend
+
+
+def launch(provider: VibeCliProvider, profile=None, which="/usr/bin/vibe") -> str:
+    """Run ``initialize()`` against a fake pane, without the MCP wait.
+
+    :param provider: Provider to start.
+    :param profile: Profile that ``load_agent_profile`` returns.
+    :param which: What ``shutil.which("vibe")`` returns.
+    :returns: The command typed into the pane.
+    """
+    with (
+        fake_vibe(profile, which=which) as backend,
+        patch.object(provider, "_wait_for_mcp_servers", AsyncMock(return_value=())),
     ):
         assert asyncio.run(provider.initialize()) is True
     return backend.send_keys.call_args.args[2]
@@ -228,7 +269,10 @@ def test_awaiting_turn_latch_expires_to_idle_when_no_turn_starts(monkeypatch):
 
 
 def test_launch_scopes_cao_additions_to_the_terminal(cao_home):
-    """Agent file and MCP overlay live in the terminal's directory, the session next to its logs."""
+    """Agent file and MCP overlay live in the terminal's directory, the session next to its logs.
+
+    :param cao_home: Temporary CAO home.
+    """
     profile = make_profile(
         system_prompt="You are the developer.",
         mcpServers={"cao-mcp-server": {"type": "stdio", "command": "cao-mcp-server", "args": []}},
@@ -250,7 +294,7 @@ def test_launch_scopes_cao_additions_to_the_terminal(cao_home):
     env = launch_env(command)
     assert env["VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS"] == "true"
     assert env["VIBE_SESSION_LOGGING__ENABLED"] == "true"
-    sessions = cao_home / "logs" / "vibe" / "term-1"
+    sessions = cao_home / "logs" / "vibe" / "term-1" / "sessions"
     assert env["VIBE_SESSION_LOGGING__SAVE_DIR"] == str(sessions)
     assert json.loads(env["VIBE_AGENT_PATHS"]) == [str(root / "agents")]
 
@@ -265,7 +309,7 @@ def test_launch_scopes_cao_additions_to_the_terminal(cao_home):
     assert server["env"]["CAO_TERMINAL_ID"] == "term-1"
     # The server entry reaches Vibe through a private file, not the typed command.
     assert "CAO_TERMINAL_ID" not in command
-    for private in (root, sessions):
+    for private in (root, sessions.parent, sessions):
         assert stat.S_IMODE(private.stat().st_mode) == 0o700
     for private in (agent_file, root / "mcp.json"):
         assert stat.S_IMODE(private.stat().st_mode) == 0o600
@@ -281,7 +325,9 @@ def test_launch_without_profile_adds_no_agent_or_servers(cao_home):
 
 def test_profile_model_is_used_when_no_launch_model_is_given(cao_home):
     """The profile's ``model`` goes to ``vibe --model`` when no launch override is set."""
-    command = launch(make_provider(agent_profile="developer_vibe"), make_profile(model="devstral-small"))
+    command = launch(
+        make_provider(agent_profile="developer_vibe"), make_profile(model="devstral-small")
+    )
     args = shlex.split(command.split(" vibe ", 1)[1])
     idx = args.index("--model")
     assert args[idx + 1] == "devstral-small"
@@ -315,12 +361,23 @@ def test_missing_binary_is_a_provider_error(cao_home):
 # -- Answer extraction -------------------------------------------------------
 
 
+def session_dir(cao_home: Path) -> Path:
+    """Return the directory of the recorded Vibe session of terminal ``term-1``.
+
+    :param cao_home: Temporary CAO home.
+    :returns: ``logs/vibe/term-1/sessions/unified/<session-id>`` under ``cao_home``.
+    """
+    return cao_home / "logs" / "vibe" / "term-1" / "sessions" / "unified" / "74301e7c"
+
+
 def install_journal(cao_home: Path, lines: list, tail: str = "") -> None:
     """Write ``lines`` as the session journal of terminal ``term-1``, as Vibe lays it out.
 
-    ``tail`` is the start of a line that Vibe is still writing.
+    :param cao_home: Temporary CAO home.
+    :param lines: Complete journal lines, each ending in a newline.
+    :param tail: The start of a line that Vibe is still writing.
     """
-    journal = cao_home / "logs" / "vibe" / "term-1" / "unified" / "74301e7c" / "journal"
+    journal = session_dir(cao_home) / "journal"
     journal.mkdir(parents=True)
     (journal / "0000000000000022.jsonl").write_text("".join(lines) + tail, encoding="utf-8")
     # Vibe opens the next, empty segment when the turn ends.
@@ -360,7 +417,9 @@ def test_two_consecutive_hook_retries_keep_both_discarded_answers(cao_home):
         return journal_record(op)
 
     final_op = final_answer_op()
-    final_op["entry"].update(id="assistant-final", content=[{"type": "text", "text": "final-answer"}])
+    final_op["entry"].update(
+        id="assistant-final", content=[{"type": "text", "text": "final-answer"}]
+    )
     lines = [
         *base_lines[: user_idx + 1],
         _retry_msg("retry-1", "first-attempt"),
@@ -375,13 +434,19 @@ def test_two_consecutive_hook_retries_keep_both_discarded_answers(cao_home):
 
 
 def test_partial_multibyte_utf8_at_journal_tail_is_ignored(cao_home):
-    """An incomplete UTF-8 character at the unfinished journal tail does not fail extraction."""
+    """An incomplete UTF-8 character at the unfinished journal tail does not fail extraction.
+
+    :param cao_home: Temporary CAO home.
+    """
     raw_lines = "".join(load_fixture(JOURNAL).splitlines(keepends=True)).encode("utf-8")
-    journal = cao_home / "logs" / "vibe" / "term-1" / "unified" / "74301e7c" / "journal"
+    journal = session_dir(cao_home) / "journal"
     journal.mkdir(parents=True)
     partial_tail = b'{"type":"projection_delta","payload":"' + "…".encode("utf-8")[:2]
     (journal / "0000000000000022.jsonl").write_bytes(raw_lines + partial_tail)
-    assert make_provider().extract_last_message_from_script("pane text") == "hello-from-probe\n\nSKIPPED"
+    assert (
+        make_provider().extract_last_message_from_script("pane text")
+        == "hello-from-probe\n\nSKIPPED"
+    )
 
 
 def final_answer_op() -> dict:
@@ -450,12 +515,17 @@ def test_missing_journal_is_an_extraction_error(cao_home):
 
 
 def test_compacted_generation_projection_chunks_are_extracted(cao_home):
-    """Compacted ``CURRENT`` generation chunks supply history before recovery journal segments."""
-    session = cao_home / "logs" / "vibe" / "term-1" / "unified" / "74301e7c"
+    """Compacted ``CURRENT`` generation chunks supply history before recovery journal segments.
+
+    :param cao_home: Temporary CAO home.
+    """
+    session = session_dir(cao_home)
     (session / "generations" / "0000000000000101").mkdir(parents=True)
     (session / "chunks").mkdir()
     (session / "journal").mkdir()
-    (session / "CURRENT").write_text(json.dumps({"generation": "0000000000000101"}), encoding="utf-8")
+    (session / "CURRENT").write_text(
+        json.dumps({"generation": "0000000000000101"}), encoding="utf-8"
+    )
     manifest = {
         "projection_state": {"chunks": ["chunk-a"]},
         "recovery_journal_segment": {"path": "/elsewhere/journal/0000000000000101.jsonl"},
@@ -464,7 +534,12 @@ def test_compacted_generation_projection_chunks_are_extracted(cao_home):
         json.dumps(manifest), encoding="utf-8"
     )
     chunk_entries = [
-        {"id": "u1", "type": "message", "role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {
+            "id": "u1",
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "text", "text": "hi"}],
+        },
         {
             "id": "a1",
             "type": "message",
@@ -497,18 +572,24 @@ def test_capabilities():
 
 
 def test_cleanup_keeps_the_session_and_removes_the_rest(cao_home):
-    """Cleanup deletes the agent file and MCP overlay; the session, the agent's chat, stays."""
+    """Cleanup deletes the agent file and MCP overlay; the session, the agent's chat, stays.
+
+    :param cao_home: Temporary CAO home.
+    """
     provider = make_provider(agent_profile="developer_vibe")
     launch(provider, make_profile(system_prompt="Body"))
     provider.cleanup()
     assert not (cao_home / "tmp" / "vibe" / "term-1").exists()
-    assert (cao_home / "logs" / "vibe" / "term-1").is_dir()
+    assert (cao_home / "logs" / "vibe" / "term-1" / "sessions").is_dir()
 
 
 def test_initialize_waits_for_mcp_server_registration(cao_home):
-    """``initialize()`` waits for declared MCP servers to publish or touch descriptors."""
+    """``initialize()`` waits for declared MCP servers to publish or touch descriptors.
+
+    :param cao_home: Temporary CAO home.
+    """
     profile = make_profile(mcpServers={"cao-mcp-server": {"command": "cao-mcp"}})
-    cache_dir = cao_home / "logs" / "vibe" / "mcp-descriptors" / "unified" / "v2"
+    cache_dir = cao_home / "logs" / "vibe" / "term-1" / "mcp-descriptors" / "unified" / "v2"
     cache_dir.mkdir(parents=True)
     # A pre-existing untouched descriptor from another fingerprint must not count.
     (cache_dir / "stale.json").write_text(
@@ -524,9 +605,8 @@ def test_initialize_waits_for_mcp_server_registration(cao_home):
     events: list[str] = []
 
     async def run_success():
+        """Start ``term-1`` while its descriptor record is written in the background."""
         provider = make_provider(agent_profile="developer_vibe")
-        backend = MagicMock()
-        backend.get_pane_current_command.return_value = "zsh"
 
         async def write_registration():
             await asyncio.sleep(0.02)
@@ -541,31 +621,71 @@ def test_initialize_waits_for_mcp_server_registration(cao_home):
             events.append("discovered")
             (cache_dir / "12bee.json").write_text(json.dumps(payload), encoding="utf-8")
 
-        with (
-            patch(f"{MODULE}.get_backend", return_value=backend),
-            patch(f"{MODULE}.wait_for_shell", AsyncMock(return_value=True)),
-            patch(f"{MODULE}.wait_until_status", AsyncMock(return_value=True)),
-            patch(f"{MODULE}.load_agent_profile", return_value=profile),
-            patch(f"{MODULE}.shutil.which", return_value="/usr/bin/vibe"),
-            patch(f"{MODULE}._MCP_WAIT_POLL_S", 0.01),
-        ):
-            writer = asyncio.create_task(write_registration())
-            assert await provider.initialize() is True
-            events.append("initialized")
-            await writer
+        writer = asyncio.create_task(write_registration())
+        assert await provider.initialize() is True
+        events.append("initialized")
+        await writer
 
-    asyncio.run(run_success())
+    with fake_vibe(profile):
+        asyncio.run(run_success())
     assert events == ["discovered", "initialized"]
 
-    timeout_provider = VibeCliProvider("term-2", "cao-session", "window-0", agent_profile="developer_vibe")
-    with pytest.raises(TimeoutError, match="MCP"):
-        with (
-            patch.object(timeout_provider, "get_init_timeout", return_value=0.05),
-            patch(f"{MODULE}.get_backend", return_value=MagicMock()),
-            patch(f"{MODULE}.wait_for_shell", AsyncMock(return_value=True)),
-            patch(f"{MODULE}.wait_until_status", AsyncMock(return_value=True)),
-            patch(f"{MODULE}.load_agent_profile", return_value=profile),
-            patch(f"{MODULE}.shutil.which", return_value="/usr/bin/vibe"),
-            patch(f"{MODULE}._MCP_WAIT_POLL_S", 0.01),
-        ):
-            asyncio.run(timeout_provider.initialize())
+    timeout_provider = VibeCliProvider(
+        "term-2", "cao-session", "window-0", agent_profile="developer_vibe"
+    )
+    with (
+        fake_vibe(profile),
+        patch.object(timeout_provider, "get_init_timeout", return_value=0.05),
+        pytest.raises(TimeoutError, match="MCP"),
+    ):
+        asyncio.run(timeout_provider.initialize())
+
+
+def test_parallel_terminal_mcp_descriptor_does_not_satisfy_wait(cao_home):
+    """A descriptor that Vibe writes for another terminal does not end this terminal's MCP wait.
+
+    Both terminals declare ``cao-mcp-server``. ``term-2`` is already waiting when Vibe in
+    ``term-1`` registers it: ``term-1`` starts, ``term-2`` still times out.
+
+    :param cao_home: Temporary CAO home.
+    """
+    profile = make_profile(mcpServers={"cao-mcp-server": {"command": "cao-mcp"}})
+    first = make_provider(agent_profile="developer_vibe")
+    second = VibeCliProvider("term-2", "cao-session", "window-1", agent_profile="developer_vibe")
+
+    async def start_second_then_first(backend: MagicMock) -> None:
+        """Start ``term-2``; once it has typed its launch line, start ``term-1``.
+
+        :param backend: The fake backend that both terminals type into.
+        """
+        waiting = asyncio.create_task(second.initialize())
+        # term-2 reads its descriptor baseline before it types the launch line.
+        while not backend.send_keys.called and not waiting.done():
+            await asyncio.sleep(0.01)
+        assert await first.initialize() is True
+        with pytest.raises(TimeoutError, match="cao-mcp-server"):
+            await waiting
+
+    with (
+        fake_vibe(profile, registers={"window-0": ["cao-mcp-server"]}) as backend,
+        patch.object(second, "get_init_timeout", return_value=0.5),
+    ):
+        asyncio.run(start_second_then_first(backend))
+
+
+def test_mcp_timeout_lists_only_unregistered_servers(cao_home):
+    """The MCP timeout names the declared servers that did not register, and only those.
+
+    :param cao_home: Temporary CAO home.
+    """
+    profile = make_profile(
+        mcpServers={"cao-mcp-server": {"command": "cao-mcp"}, "slow-mcp": {"command": "slow-mcp"}}
+    )
+    provider = make_provider(agent_profile="developer_vibe")
+    with (
+        fake_vibe(profile, registers={"window-0": ["cao-mcp-server"]}),
+        patch.object(provider, "get_init_timeout", return_value=0.2),
+        pytest.raises(TimeoutError, match="slow-mcp") as exc_info,
+    ):
+        asyncio.run(provider.initialize())
+    assert "cao-mcp-server" not in str(exc_info.value)

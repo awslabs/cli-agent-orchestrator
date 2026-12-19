@@ -143,7 +143,9 @@ class VibeCliProvider(BaseProvider):
         self._effort = effort
         self._root = CAO_HOME_DIR / "tmp" / "vibe" / terminal_id
         # The session is the agent's chat: it stays, next to the terminal logs, after cleanup.
-        self._sessions = LOG_DIR / "vibe" / terminal_id
+        # Vibe puts its MCP descriptor cache in the parent of the session store, so that parent
+        # must belong to this terminal alone: else another terminal's records end the MCP wait.
+        self._sessions = LOG_DIR / "vibe" / terminal_id / "sessions"
         self._initialized = False
         self._state: Optional[str] = None
         self._awaiting_turn = False
@@ -165,7 +167,9 @@ class VibeCliProvider(BaseProvider):
     async def initialize(self) -> bool:
         """Start Vibe in the terminal and wait for its first ``idle`` report and MCP setup.
 
-        :raises TimeoutError: The shell, Vibe, or declared MCP servers did not become ready in time.
+        :returns: True once Vibe and its declared MCP servers are ready.
+        :raises TimeoutError: The shell, Vibe, or declared MCP servers did not become ready in
+            time; an MCP timeout names the servers that did not register.
         """
         timeout = self.get_init_timeout(self._load_profile())
         deadline = time.monotonic() + timeout
@@ -174,16 +178,23 @@ class VibeCliProvider(BaseProvider):
         backend = get_backend()
         self.shell_baseline = backend.get_pane_current_command(self.session_name, self.window_name)
         command = self._build_command()
-        mcp_baseline = self._read_mcp_descriptor_stamps() if self._expected_mcp_servers else {}
+        mcp_baseline = (
+            await asyncio.to_thread(self._read_mcp_descriptor_stamps)
+            if self._expected_mcp_servers
+            else {}
+        )
         backend.send_keys(self.session_name, self.window_name, command)
         remaining = max(1.0, deadline - time.monotonic())
         if not await wait_until_status(self.terminal_id, {TerminalStatus.IDLE}, timeout=remaining):
             raise TimeoutError(f"Vibe initialization timed out after {timeout}s")
-        if self._expected_mcp_servers and not await self._wait_for_mcp_servers(
-            mcp_baseline, max(0.0, deadline - time.monotonic())
-        ):
-            missing = ", ".join(self._expected_mcp_servers)
-            raise TimeoutError(f"Vibe MCP servers failed to register after {timeout}s: {missing}")
+        if self._expected_mcp_servers:
+            missing = await self._wait_for_mcp_servers(
+                mcp_baseline, max(0.0, deadline - time.monotonic())
+            )
+            if missing:
+                raise TimeoutError(
+                    f"Vibe MCP servers failed to register after {timeout}s: {', '.join(missing)}"
+                )
         self._initialized = True
         return True
 
@@ -208,26 +219,36 @@ class VibeCliProvider(BaseProvider):
                 stamps[path] = (source, used_at)
         return stamps
 
-    def _mcp_servers_registered(self, baseline: Dict[Path, Tuple[str, str]]) -> bool:
-        """Return True once every declared MCP server has a new or updated descriptor stamp."""
+    def _missing_mcp_servers(self, baseline: Dict[Path, Tuple[str, str]]) -> Tuple[str, ...]:
+        """Return the declared MCP servers that have no new or updated descriptor stamp.
+
+        :param baseline: Descriptor stamps read before Vibe started.
+        :returns: The missing server names in declared order; empty once all have registered.
+        """
         seen = {
             source
             for path, (source, used_at) in self._read_mcp_descriptor_stamps().items()
             if baseline.get(path) != (source, used_at)
         }
-        return set(self._expected_mcp_servers) <= seen
+        return tuple(name for name in self._expected_mcp_servers if name not in seen)
 
     async def _wait_for_mcp_servers(
         self, baseline: Dict[Path, Tuple[str, str]], timeout: float
-    ) -> bool:
-        """Poll Vibe's MCP descriptor store until declared servers are discovered or touched."""
+    ) -> Tuple[str, ...]:
+        """Poll Vibe's MCP descriptor store until declared servers are discovered or touched.
+
+        Each scan runs in a worker thread, so file I/O does not block the event loop.
+
+        :param baseline: Descriptor stamps read before Vibe started.
+        :param timeout: Seconds to wait.
+        :returns: The servers still missing at the deadline; empty once all have registered.
+        """
         deadline = time.monotonic() + timeout
         while True:
-            if self._mcp_servers_registered(baseline):
-                return True
+            missing = await asyncio.to_thread(self._missing_mcp_servers, baseline)
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False
+            if not missing or remaining <= 0:
+                return missing
             await asyncio.sleep(min(_MCP_WAIT_POLL_S, remaining))
 
     def _load_profile(self) -> Optional[AgentProfile]:
@@ -239,13 +260,15 @@ class VibeCliProvider(BaseProvider):
     def _build_command(self) -> str:
         """Return the launch line and write the files it names under this terminal's directory.
 
+        :returns: The shell line that starts Vibe.
         :raises ProviderError: ``vibe`` is not on ``PATH``, or an MCP server is not stdio.
         """
         if not shutil.which("vibe"):
             raise ProviderError("Mistral Vibe not found: 'vibe' is not on $PATH")
         profile = self._load_profile()
-        self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self._sessions.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # mkdir(parents=True) gives only the last directory the mode, so make each one in turn.
+        for private in (self._root, self._sessions.parent, self._sessions):
+            private.mkdir(parents=True, exist_ok=True, mode=0o700)
         env = {
             # The status comes only from these reports; a user config can turn them off.
             "VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS": "true",
