@@ -174,7 +174,7 @@ cao launch --agents code_supervisor --yolo
 1. Sets `allowedTools: ["*"]` — the agent can use ALL tools
 2. Skips the confirmation prompt — launches immediately after showing a warning
 
-**Use `--yolo` when you want zero restrictions.** This overrides everything — role, allowedTools, CLI flags. The agent can execute any command: `aws`, `rm -rf`, `curl`, read credentials, anything.
+**Use `--yolo` when you want zero restrictions.** This overrides everything — role, allowedTools, CLI flags. The agent can execute any command: `aws`, `rm -rf`, `curl`, read credentials, anything. Run inside a CAO terminal, the launch is still bounded by that terminal's delegation ceiling, so `--yolo` there is refused with 403 unless that terminal may delegate every tool.
 
 A warning is still displayed so you know what's happening:
 

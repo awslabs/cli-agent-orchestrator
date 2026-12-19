@@ -2054,7 +2054,10 @@ def _refuse_403(response):
     import requests
 
     response.status_code = 403
-    response.json.return_value = {"detail": "Delegation refused: no registered row"}
+    from cli_agent_orchestrator.cli.commands.launch import NO_CALLER_ROW_MARKER
+
+    # The marker the real refusal carries (pinned in test_spawn_edges_paths).
+    response.json.return_value = {"detail": f"Delegation refused: caller {NO_CALLER_ROW_MARKER}"}
     response.raise_for_status.side_effect = requests.HTTPError("403", response=response)
 
 

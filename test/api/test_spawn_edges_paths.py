@@ -344,9 +344,10 @@ class TestPaths:
 
     @pytest.mark.asyncio
     async def test_1_cao_launch_caller_id_without_a_row_is_refused(self, replay):
+        from cli_agent_orchestrator.cli.commands.launch import NO_CALLER_ROW_MARKER
         from cli_agent_orchestrator.utils.delegation import DelegationCeilingError
 
-        with pytest.raises(DelegationCeilingError, match="no registered row"):
+        with pytest.raises(DelegationCeilingError, match=NO_CALLER_ROW_MARKER):
             await replay({"new_session": True, "caller_id": "deadbeef"})
 
     @pytest.mark.asyncio

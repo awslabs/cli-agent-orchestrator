@@ -154,6 +154,12 @@ def _parse_env_pairs(pairs):
         raise click.ClickException(f"--{exc}") from exc
 
 
+#: The part of the server's refusal for a caller with no terminal row on the node
+#: (``terminal_service.create_terminal``). Only that refusal gets the stale-id
+#: remedy; ``test_spawn_edges_paths`` pins that the real message contains it.
+NO_CALLER_ROW_MARKER = "has no registered row"
+
+
 @click.command()
 @click.argument("message", required=False, default=None)
 @click.option("--agents", required=True, help="Agent profile to launch")
@@ -561,7 +567,11 @@ def launch(
             # failure: show its reason (a 400's ``detail``, e.g. an unavailable
             # Kiro engine) instead of the generic "Failed to connect" arm below.
             detail = _extract_error_detail(response, str(exc))
-            if response.status_code == 403 and caller_terminal_id and "no registered row" in detail:
+            if (
+                response.status_code == 403
+                and caller_terminal_id
+                and NO_CALLER_ROW_MARKER in detail
+            ):
                 detail += (
                     f" This launch was made from terminal {caller_terminal_id}. If that "
                     "terminal no longer exists, unset CAO_TERMINAL_ID to launch as an operator."
