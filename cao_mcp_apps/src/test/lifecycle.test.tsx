@@ -223,6 +223,180 @@ describe("EventStreamView — live SSE subscription", () => {
     view.unmount();
   });
 
+  it("falls back to a generic message when the history error carries no message", async () => {
+    const host = buildHost({
+      tools: {
+        cao_fetch_history: () => {
+          throw new Error("");
+        },
+        subscribe_events: () => ({
+          sse_url: "/events",
+          base_url: "http://127.0.0.1:54321",
+        }),
+      },
+    });
+    const app = makeApp(host);
+    const view = render(
+      <EventStreamView
+        app={app}
+        eventSourceFactory={() => ({
+          addEventListener: () => {},
+          close: () => {},
+        })}
+      />,
+    );
+    const alert = await screen.findByTestId("history-error");
+    expect(alert.textContent).toContain("history unavailable");
+    app.disconnect();
+    view.unmount();
+  });
+
+  it("does not claim live events when the history fetch and the subscription both fail", async () => {
+    const factory = vi.fn();
+    const host = buildHost({
+      tools: {
+        cao_fetch_history: () => {
+          throw new Error("history timed out");
+        },
+        subscribe_events: () => {
+          throw new Error("subscribe refused");
+        },
+      },
+    });
+    const app = makeApp(host);
+    const view = render(
+      <EventStreamView app={app} eventSourceFactory={factory} />,
+    );
+    const alert = await screen.findByTestId("history-error");
+    expect(alert.textContent).toContain("history timed out");
+    // Wait for the failed subscribe to settle, then check the wording.
+    await waitFor(() =>
+      expect(host.toolCalls.map((c) => c.name)).toContain("subscribe_events"),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("history-error").textContent).toContain(
+        "Live events are unavailable",
+      ),
+    );
+    expect(screen.getByTestId("history-error").textContent).not.toContain(
+      "Showing live events only",
+    );
+    expect(factory).not.toHaveBeenCalled();
+    app.disconnect();
+    view.unmount();
+  });
+
+  it("does not claim live events when the host gives no stream address", async () => {
+    const host = buildHost({
+      tools: {
+        cao_fetch_history: () => {
+          throw new Error("history timed out");
+        },
+        subscribe_events: () => ({ sse_url: "/events" }),
+      },
+    });
+    const app = makeApp(host);
+    const view = render(<EventStreamView app={app} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("history-error").textContent).toContain(
+        "Live events are unavailable",
+      ),
+    );
+    expect(screen.getByTestId("history-error").textContent).not.toContain(
+      "Showing live events only",
+    );
+    app.disconnect();
+    view.unmount();
+  });
+
+  it("clears the history error when a later run of the effect succeeds", async () => {
+    const failing = makeApp(
+      buildHost({
+        tools: {
+          cao_fetch_history: () => {
+            throw new Error("history timed out");
+          },
+          subscribe_events: () => ({ sse_url: "/events" }),
+        },
+      }),
+    );
+    const view = render(<EventStreamView app={failing} />);
+    await screen.findByTestId("history-error");
+
+    const recovered = makeApp(
+      buildHost({
+        tools: {
+          cao_fetch_history: () => ({ events: [] }),
+          subscribe_events: () => ({ sse_url: "/events" }),
+        },
+      }),
+    );
+    view.rerender(<EventStreamView app={recovered} />);
+    await waitFor(() =>
+      expect(screen.queryByTestId("history-error")).toBeNull(),
+    );
+
+    failing.disconnect();
+    recovered.disconnect();
+    view.unmount();
+  });
+
+  it("clears a stale history error as soon as the effect re-runs, before the new fetch settles", async () => {
+    const failing = makeApp(
+      buildHost({
+        tools: {
+          cao_fetch_history: () => {
+            throw new Error("history timed out");
+          },
+          subscribe_events: () => ({ sse_url: "/events" }),
+        },
+      }),
+    );
+    const view = render(<EventStreamView app={failing} />);
+    await screen.findByTestId("history-error");
+
+    // The new app's history call never settles.
+    const hanging = makeApp(
+      buildHost({
+        tools: {
+          cao_fetch_history: () => new Promise(() => {}),
+          subscribe_events: () => ({ sse_url: "/events" }),
+        },
+      }),
+    );
+    view.rerender(<EventStreamView app={hanging} />);
+    await waitFor(() =>
+      expect(screen.queryByTestId("history-error")).toBeNull(),
+    );
+
+    failing.disconnect();
+    hanging.disconnect();
+    view.unmount();
+  });
+
+  it("clears the history error when the app goes away", async () => {
+    const failing = makeApp(
+      buildHost({
+        tools: {
+          cao_fetch_history: () => {
+            throw new Error("history timed out");
+          },
+          subscribe_events: () => ({ sse_url: "/events" }),
+        },
+      }),
+    );
+    const view = render(<EventStreamView app={failing} />);
+    await screen.findByTestId("history-error");
+
+    view.rerender(<EventStreamView app={undefined} />);
+    await waitFor(() =>
+      expect(screen.queryByTestId("history-error")).toBeNull(),
+    );
+
+    failing.disconnect();
+    view.unmount();
+  });
+
   it("takes an absolute stream URL from the host as given", async () => {
     const urls: string[] = [];
     const factory = (url: string): EventSourceLike => {

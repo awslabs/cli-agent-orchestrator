@@ -61,6 +61,11 @@ export function EventStreamView({
 }: EventStreamViewProps): React.JSX.Element {
   const [events, setEvents] = useState<CaoEvent[]>(initialEvents ?? []);
   const [historyError, setHistoryError] = useState<string | undefined>();
+  // Whether the live feed actually started: undefined while unknown, true once
+  // the EventSource exists, false when the subscribe step failed or the host
+  // gave no address. The history-error banner only mentions live events when
+  // this is known.
+  const [liveStarted, setLiveStarted] = useState<boolean | undefined>();
   const seen = useRef<Set<string>>(
     new Set((initialEvents ?? []).map((e) => e.id)),
   );
@@ -73,6 +78,10 @@ export function EventStreamView({
   }
 
   useEffect(() => {
+    // A new run starts clean: an error from a previous app must not outlive it,
+    // whether this run's fetch is still pending or there is no app at all.
+    setHistoryError(undefined);
+    setLiveStarted(undefined);
     if (!app) return;
     let source: EventSourceLike | undefined;
     let cancelled = false;
@@ -98,7 +107,11 @@ export function EventStreamView({
       try {
         const desc = await app.callServerTool("subscribe_events");
         const sseUrl = resolveStreamUrl(desc, backplaneBaseUrl);
-        if (!sseUrl) return; // the host gave no address: history only
+        if (!sseUrl) {
+          // The host gave no address: history only.
+          if (!cancelled) setLiveStarted(false);
+          return;
+        }
         const factory =
           eventSourceFactory ??
           ((url: string) => new EventSource(url) as unknown as EventSourceLike);
@@ -111,8 +124,10 @@ export function EventStreamView({
             // ignore malformed SSE frames
           }
         });
+        if (!cancelled) setLiveStarted(true);
       } catch {
         // SSE optional; history already hydrated the ticker.
+        if (!cancelled) setLiveStarted(false);
       }
     });
 
@@ -132,8 +147,9 @@ export function EventStreamView({
           role="alert"
           data-testid="history-error"
         >
-          Could not load event history: {historyError}. Showing live events
-          only.
+          Could not load event history: {historyError}.
+          {liveStarted === true && " Showing live events only."}
+          {liveStarted === false && " Live events are unavailable too."}
         </div>
       )}
       <EventStream events={events} emptyLabel="No fleet events yet" />
