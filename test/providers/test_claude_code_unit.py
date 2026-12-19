@@ -8,7 +8,8 @@ import stat
 import threading
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, mock_open, patch
+from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
+from unittest.mock import MagicMock, patch
 
 import pyte
 import pytest
@@ -2459,14 +2460,10 @@ class TestClaudeCodeProviderStartupPrompts:
     async def test_handle_bypass_prompt_detected_and_accepted(self, mock_tmux):
         """Test that bypass permissions prompt is detected and auto-accepted."""
         # First poll: bypass prompt; second poll: welcome banner (after dismissal)
-        mock_tmux.get_history.side_effect = [
-            "WARNING: Claude Code running in Bypass Permissions mode\n"
-            "❯ 1. No, exit\n  2. Yes, I accept\n",
-            "Welcome to Claude Code v2.1.74",
-        ]
+        mock_tmux.get_history.side_effect = frames(DIALOG, "Welcome to Claude Code v2.1.74")
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
-        await provider._handle_startup_prompts(idle_gap=5.0)
+        await provider._handle_startup_prompts(idle_gap=5.0, command=ASKS_FOR_BYPASS)
 
         # Verify the menu receives real tmux key names, not pasted escape bytes.
         assert [call.args[2] for call in mock_tmux.send_special_key.call_args_list] == [
@@ -2481,14 +2478,14 @@ class TestClaudeCodeProviderStartupPrompts:
         # Poll 1: bypass prompt; Poll 2: trust prompt (after bypass dismissed);
         # Poll 3: banner, which is now what ends the loop — accepting trust only
         # continues it, since the model-upgrade nudge may render next.
-        mock_tmux.get_history.side_effect = [
-            "WARNING: Bypass Permissions mode\n❯ 1. No, exit\n  2. Yes, I accept\n",
+        mock_tmux.get_history.side_effect = frames(
+            DIALOG,
             "❯ 1. Yes, I trust this folder\n  2. No",
             "Welcome to Claude Code v2.1.235",
-        ]
+        )
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
-        await provider._handle_startup_prompts(idle_gap=5.0)
+        await provider._handle_startup_prompts(idle_gap=5.0, command=ASKS_FOR_BYPASS)
 
         # Bypass: Down + Enter. Trust (older layout): Enter.
         assert [call.args[2] for call in mock_tmux.send_special_key.call_args_list] == [
@@ -2690,27 +2687,22 @@ class TestClaudeCodeProviderStartupPrompts:
 class TestClaudeCodeProviderSettings:
     """Tests for Claude Code settings management."""
 
-    @patch("cli_agent_orchestrator.providers.claude_code.Path")
-    def test_ensure_skip_bypass_prompt_already_set(self, mock_path_cls):
-        """Test no-op when setting is already present."""
-        mock_settings_path = MagicMock()
-        mock_settings_path.exists.return_value = True
-        mock_path_cls.home.return_value.__truediv__ = MagicMock(
-            side_effect=lambda _: mock_settings_path
-        )
-        # Chain .home() / ".claude" / "settings.json"
-        mock_home = MagicMock()
-        mock_claude_dir = MagicMock()
-        mock_path_cls.home.return_value = mock_home
-        mock_home.__truediv__ = MagicMock(return_value=mock_claude_dir)
-        mock_claude_dir.__truediv__ = MagicMock(return_value=mock_settings_path)
+    def test_ensure_skip_bypass_prompt_already_set(self, tmp_path, monkeypatch):
+        """No-op when the key is already present: the file is not replaced or touched."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        settings_file = tmp_path / ".claude" / "settings.json"
+        settings_file.parent.mkdir()
+        settings_file.write_text(json.dumps({"skipDangerousModePermissionPrompt": True}))
+        before = settings_file.read_bytes()
+        mtime = settings_file.stat().st_mtime_ns
 
-        existing = json.dumps({"skipDangerousModePermissionPrompt": True})
-        with patch("builtins.open", mock_open(read_data=existing)):
+        with patch("cli_agent_orchestrator.providers.claude_code.os.replace") as mock_replace:
             ClaudeCodeProvider._ensure_skip_bypass_prompt_setting()
 
-        # Should not write (file handle's write not called)
-        mock_settings_path.parent.mkdir.assert_not_called()
+        mock_replace.assert_not_called()
+        assert settings_file.read_bytes() == before
+        assert settings_file.stat().st_mtime_ns == mtime
+        assert [p.name for p in settings_file.parent.iterdir()] == ["settings.json"]
 
     def test_ensure_skip_bypass_prompt_writes_setting(self, tmp_path):
         """Test that setting is written when missing."""

@@ -145,7 +145,10 @@ def _stdin_is_terminal() -> bool:
 @click.option(
     "--rekey",
     is_flag=True,
-    help="Replace a changed pinned host key after confirmation in a terminal, even with --yes.",
+    help=(
+        "Replace a changed, invalid or duplicate pinned host key after confirmation in a "
+        "terminal, even with --yes."
+    ),
 )
 def connect_cmd(box: str, no_attach: bool, yes: bool, rekey: bool) -> None:
     """Set up an experimental Remote CAO connection after confirmation."""
