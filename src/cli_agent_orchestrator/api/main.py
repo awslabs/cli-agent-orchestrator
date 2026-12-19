@@ -2113,9 +2113,10 @@ async def lifespan(app: FastAPI):
             # path so approve/deny/edit actually reach the terminal (not just
             # mark the interrupt resolved).
             answer_delivery=TerminalServiceAnswerDelivery(),
-            # The rendered screen now. Approving a Claude Code plan walks the cursor to
-            # the one option that keeps the permission mode, which needs the row the
-            # cursor is on when the operator answers.
+            # The rendered screen now. Three Claude Code approves read the row the cursor
+            # is on when the operator answers: the plan walk to "Yes, manually approve
+            # edits", the trust Enter on "Yes, I trust this folder" and the Enter on a
+            # row that is exactly "Yes". Without it those dialogs are deny only.
             get_screen_fn=status_monitor.get_screen_text,
         )
         approval_bridge = ApprovalBridge(construct=approval_construct)

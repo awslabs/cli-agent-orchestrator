@@ -654,9 +654,11 @@ class AgentHandoffWithApproval(AguiConstruct):
         """Create the construct.
 
         ``get_screen_fn(terminal_id)`` returns the rendered screen text now. It is needed by
-        one answer only: approving a Claude Code plan walks the cursor to one option, which
-        needs the row the cursor is on at the moment of the answer. Without it that approve
-        is not offered and is refused.
+        three Claude Code approves, each of which reads the row the cursor is on at the
+        moment of the answer: the plan approve (a walk to "Yes, manually approve edits"), the
+        trust approve (an Enter on "Yes, I trust this folder") and the exact-"Yes" approve
+        (an Enter on a numbered row that is exactly "Yes"). Without it none of the three is
+        offered and each is refused, so those dialogs become deny only.
         """
         super().__init__(emitter)
         self._answer_delivery = answer_delivery
@@ -680,14 +682,6 @@ class AgentHandoffWithApproval(AguiConstruct):
         # contrary retry must continue the original terminal selection rather
         # than applying a new decision to the already-moved selector.
         self._delivery_decisions: Dict[str, ApprovalDecision] = {}
-        # The key sequence of a "keys" action, kept while part of it is delivered. Only a
-        # "keys" action is kept, and the only one is the OMP deny, the fixed sequence Down,
-        # Enter (see _translate_decision), which reads no screen. So this cache pins that
-        # fixed sequence across a retry; nothing is recomputed from a screen either way. A
-        # plan walk is not kept here: it reads the screen and checks the cursor before its
-        # Enter every time, so nothing it sent needs pinning, and a later decision (a deny)
-        # is never turned into an approve.
-        self._delivery_actions: Dict[str, Dict[str, Any]] = {}
         # Per-terminal delivery locks. A delivery worker OUTLIVES its interrupt's
         # registry state (a status flap can expire interrupt A and open a new
         # interrupt B on the SAME terminal while A's worker is still pasting), and
@@ -886,24 +880,16 @@ class AgentHandoffWithApproval(AguiConstruct):
 
                 terminal_id = interrupt.metadata.get("terminal_id")
                 provider = interrupt.metadata.get("provider", "")
-                # Part of a key sequence already on the terminal is finished, not rebuilt.
-                kept = (
-                    self._delivery_actions.get(interrupt_id)
-                    if self._delivery_progress.get(interrupt_id, 0) > 0
-                    else None
+                # A retry after part of a key sequence was delivered is pinned to the
+                # original decision above, so this rebuilds the same fixed sequence and
+                # the delivery resumes at the first unsent key (_delivery_progress).
+                action = _translate_decision(
+                    provider,
+                    decision,
+                    edited_text,
+                    reason=interrupt.reason,
+                    needs_yes=interrupt.approve_needs_yes,
                 )
-                if kept is not None:
-                    action = kept
-                else:
-                    action = _translate_decision(
-                        provider,
-                        decision,
-                        edited_text,
-                        reason=interrupt.reason,
-                        needs_yes=interrupt.approve_needs_yes,
-                    )
-                    if action["type"] == "keys":
-                        self._delivery_actions[interrupt_id] = action
 
                 task = asyncio.ensure_future(
                     self._deliver_and_commit(interrupt, decision, terminal_id, provider, action)
@@ -1033,7 +1019,6 @@ class AgentHandoffWithApproval(AguiConstruct):
                         # answer (an approve or a deny) starts from the screen as it is then.
                         self._delivery_progress.pop(interrupt_id, None)
                         self._delivery_decisions.pop(interrupt_id, None)
-                        self._delivery_actions.pop(interrupt_id, None)
                         if interrupt.resolved:
                             return interrupt
                         raise
@@ -1045,7 +1030,6 @@ class AgentHandoffWithApproval(AguiConstruct):
                         if interrupt.resolved:
                             self._delivery_progress.pop(interrupt_id, None)
                             self._delivery_decisions.pop(interrupt_id, None)
-                            self._delivery_actions.pop(interrupt_id, None)
                             logger.info(
                                 "delivery failed but interrupt %s expired mid-flight;"
                                 " honoring expiry",
@@ -1086,7 +1070,6 @@ class AgentHandoffWithApproval(AguiConstruct):
         self._resolved_at[interrupt_id] = time.monotonic()
         self._delivery_progress.pop(interrupt_id, None)
         self._delivery_decisions.pop(interrupt_id, None)
-        self._delivery_actions.pop(interrupt_id, None)
         if terminal_id and self._terminal_to_interrupt.get(terminal_id) == interrupt_id:
             del self._terminal_to_interrupt[terminal_id]
 
@@ -1232,7 +1215,6 @@ class AgentHandoffWithApproval(AguiConstruct):
         self._resolved_at[interrupt_id] = time.monotonic()
         self._delivery_progress.pop(interrupt_id, None)
         self._delivery_decisions.pop(interrupt_id, None)
-        self._delivery_actions.pop(interrupt_id, None)
 
         # Remove from terminal map
         del self._terminal_to_interrupt[terminal_id]

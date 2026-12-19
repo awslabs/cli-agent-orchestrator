@@ -764,9 +764,13 @@ Claude Code dialogs that Enter would answer wrongly have their own reasons, beca
 selects the row under the cursor. The **legacy footers** are the three footers CAO recognised
 before this change: `↑/↓ to navigate` (AskUserQuestion), `Enter to confirm ·`, and
 `Esc to cancel · Tab to amend` (Claude Code 2.1.310), in that exact case. **The rule: an
-approve on a Claude Code dialog with a legacy footer is a bare Enter, as it was before this
-change. On any other Claude Code dialog, approve sends Enter only on a verified row, and
-everything else on such a dialog is deny only.** The rows that can be approved are:
+approve on a `claude-code:permission_request` dialog with a legacy footer (AskUserQuestion is
+one) is a bare Enter, as it was before this change. Every other Claude Code approve sends
+Enter only on a verified row, and everything else is deny only.** The plan, trust, bypass and
+model-upgrade dialogs keep their own reasons whatever their footer. A plan dialog with a
+legacy footer is still walked to its row, the trust prompt no longer gets a bare Enter, the
+bypass-mode warning is deny only and the model-upgrade prompt has no action. The rows that
+can be approved are:
 
 - the plan dialog's "Yes, manually approve edits", reached by moving the cursor to it;
 - the workspace trust prompt's "Yes, I trust this folder";
@@ -785,7 +789,7 @@ the pane, including CAO's own last key. What is left is a key pressed after CAO'
 or a redraw slower than the bounded wait, which fails closed (no Enter). The bypass and
 model-upgrade prompts never get an Enter from an answer.
 
-**Known limit: a dialog with a legacy footer keeps the bare Enter.** Approve there is an
+**Known limit: a permission dialog with a legacy footer keeps the bare Enter.** Approve there is an
 Enter on the row under the cursor, which on every recorded capture of a permission dialog is
 the single-use "Yes", and on AskUserQuestion is its first answer. This also holds on the raw
 path (`CAO_PYTE_STATUS=false`). Before this change that path read the last six lines with
@@ -821,7 +825,7 @@ rule newly reads as waiting reaches it.
   on a numbered row that is exactly "Yes"; when the operator answers, CAO takes the delivery
   lock and sends one Enter only if the cursor is on such a row in two reads 0.2 seconds apart
   (at most 0.2 seconds added). Otherwise the card offers deny only, or the answer is refused
-  with no key sent. A dialog with a legacy footer keeps the bare Enter (the known limit
+  with no key sent. A permission dialog with a legacy footer keeps the bare Enter (the known limit
   above). `edit` is never offered.
 - `claude-code:bypass_prompt` offers deny only. CAO answers this startup dialog itself, and
   Enter on it selects "No, exit". Deny sends Escape, the dialog's own "esc to cancel", which
