@@ -44,6 +44,7 @@ from typing import List
 SHIPPED_SKILLS: List[str] = [
     "agui-author",
     "cao-agent-routing",
+    "cao-ephemeral-delegation",
     "cao-mcp-apps",
     "mcp-apps-builder",
     "cao-session-management",

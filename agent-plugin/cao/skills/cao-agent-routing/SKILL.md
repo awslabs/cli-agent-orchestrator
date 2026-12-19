@@ -51,5 +51,8 @@ discipline and search separately for each part.
 - Do not choose solely by profile name or role when a better capability match exists.
 - If no credible result appears, retry once with broader synonyms. If there is still
   no match, report that no suitable installed profile was found; never invent a name.
+  When `create_ephemeral_agent` is among your tools and the task is narrow and
+  self-contained, see `cao-ephemeral-delegation`, if installed, before reporting.
+  When that tool is not available, report as above.
 - Profile discovery is read-only. It does not delegate work until `assign` or
   `handoff` is called.
