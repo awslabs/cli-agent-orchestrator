@@ -31,6 +31,7 @@ from cli_agent_orchestrator.providers.vibe_cli import (
     ProviderError,
     VibeCliProvider,
 )
+from cli_agent_orchestrator.services import terminal_service
 
 MODULE = "cli_agent_orchestrator.providers.vibe_cli"
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -573,8 +574,12 @@ def test_mcp_server_with_an_empty_command_is_refused(cao_home):
             "'db_prod' becomes 'db_prod' in Vibe, as 'db.prod' does",
         ),
         ({"...": {"command": "a"}}, "'...' has no letter or digit"),
+        (
+            {"a" * 255: {"command": "a"}, "a" * 255 + ".b": {"command": "b"}},
+            f"'{'a' * 255}.b' becomes '{'a' * 255}' in Vibe, as '{'a' * 255}' does",
+        ),
     ],
-    ids=["two-servers-one-vibe-name", "no-vibe-name"],
+    ids=["two-servers-one-vibe-name", "no-vibe-name", "cut-at-256-characters"],
 )
 def test_profile_mcp_server_without_a_vibe_name_of_its_own_is_refused(cao_home, servers, message):
     """A profile server whose Vibe name is empty or another profile server's fails the launch.
@@ -593,6 +598,20 @@ def test_profile_mcp_server_without_a_vibe_name_of_its_own_is_refused(cao_home, 
     ):
         asyncio.run(provider.initialize())
     backend.send_keys.assert_not_called()
+
+
+def test_mcp_name_cut_at_256_characters_ends_as_vibe_reads_it_back(cao_home):
+    """A Vibe name cut at 256 characters loses the ``_`` or ``-`` that the cut leaves at its end.
+
+    Vibe normalizes the names in ``mcp.json`` once more, so with that character the server
+    would register under another name than the one that CAO waits for.
+
+    :param cao_home: Temporary CAO home.
+    """
+    name = "a" * 255 + ".b"
+    profile = make_profile(mcpServers={name: {"command": "server"}})
+    [(own, entry)] = make_provider()._mcp_servers(profile, frozenset({name}))
+    assert (own, entry["name"]) == (True, "a" * 255)
 
 
 def test_profile_mcp_server_keeps_its_vibe_name_whatever_the_merge_order(cao_home, caplog):
@@ -631,18 +650,28 @@ def session_dir(cao_home: Path) -> Path:
     return cao_home / "logs" / "vibe" / "term-1" / "sessions" / "unified" / "74301e7c"
 
 
-def install_journal(cao_home: Path, lines: list, tail: str = "") -> None:
-    """Write ``lines`` as the session journal of terminal ``term-1``, as Vibe lays it out.
+def install_journal(cao_home: Path, lines: list, tail: str = "") -> Path:
+    """Write ``lines`` as the segment that the current generation of ``term-1`` names.
+
+    The generation's snapshot is empty. Vibe numbers every journal record and reads a segment
+    only when the numbers run on from the manifest's ``first_sequence``. The recorded
+    segments keep only some records (``fixtures/VIBE_FIXTURES.md``), so their numbers have
+    gaps: the lines are numbered again, on from the first line's ``sequence`` (1 without one).
 
     :param cao_home: Temporary CAO home.
     :param lines: Complete journal lines, each ending in a newline.
     :param tail: The start of a line that Vibe is still writing.
+    :returns: Path of the segment.
     """
-    journal = session_dir(cao_home) / "journal"
-    journal.mkdir(parents=True)
-    (journal / "0000000000000022.jsonl").write_text("".join(lines) + tail, encoding="utf-8")
-    # Vibe opens the next, empty segment when the turn ends.
-    (journal / "0000000000000075.jsonl").write_text("", encoding="utf-8")
+    records = [json.loads(line) for line in lines]
+    first = records[0].get("sequence", 1)
+    segment = install_generation(session_dir(cao_home), first - 1, [])
+    numbered = [
+        json.dumps({**record, "sequence": first + index}) + "\n"
+        for index, record in enumerate(records)
+    ]
+    segment.write_text("".join(numbered) + tail, encoding="utf-8")
+    return segment
 
 
 def message(entry_id: str, role: str, text: str) -> dict:
@@ -747,11 +776,9 @@ def test_partial_multibyte_utf8_at_journal_tail_is_ignored(cao_home):
 
     :param cao_home: Temporary CAO home.
     """
-    raw_lines = "".join(load_fixture(JOURNAL).splitlines(keepends=True)).encode("utf-8")
-    journal = session_dir(cao_home) / "journal"
-    journal.mkdir(parents=True)
-    partial_tail = b'{"type":"projection_delta","payload":"' + "…".encode("utf-8")[:2]
-    (journal / "0000000000000022.jsonl").write_bytes(raw_lines + partial_tail)
+    segment = install_journal(cao_home, load_fixture(JOURNAL).splitlines(keepends=True))
+    with segment.open("ab") as handle:
+        handle.write(b'{"type":"projection_delta","payload":"' + "…".encode("utf-8")[:2])
     assert (
         make_provider().extract_last_message_from_script("pane text")
         == "hello-from-probe\n\nSKIPPED"
@@ -765,9 +792,12 @@ def final_answer_op() -> dict:
     return next(op for op in delta if (op.get("entry") or {}).get("role") == "assistant")
 
 
-def journal_record(op: dict) -> str:
-    """Return one journal line that applies ``op``."""
-    return json.dumps({"type": "projection_delta", "payload": {"delta": [op]}}) + "\n"
+def journal_record(op: dict, sequence: int | None = None) -> str:
+    """Return one journal line that applies ``op``, numbered ``sequence`` when it is given."""
+    record: dict = {"type": "projection_delta", "payload": {"delta": [op]}}
+    if sequence is not None:
+        record["sequence"] = sequence
+    return json.dumps(record) + "\n"
 
 
 def later_answer(text: str) -> str:
@@ -820,13 +850,93 @@ def test_new_message_after_an_answer_has_no_answer_yet(cao_home):
         make_provider().extract_last_message_from_script("pane text")
 
 
-def test_missing_journal_is_an_extraction_error(cao_home):
-    """Before Vibe writes a journal there is nothing to return.
+@pytest.mark.parametrize("journal", [False, True], ids=["no-journal", "no-current"])
+def test_missing_journal_is_an_extraction_error(cao_home, journal):
+    """Before Vibe publishes a session store's ``CURRENT``, there is nothing to return.
+
+    Vibe opens a store only through ``CURRENT`` (``UnifiedSessionStore.exists``), so a store
+    without it is no session yet, whatever its journal holds.
+
+    :param cao_home: Temporary CAO home.
+    :param journal: Whether a store without ``CURRENT`` has a journal with an answer.
+    """
+    if journal:
+        segment = session_dir(cao_home) / "journal" / "0000000000000026.jsonl"
+        segment.parent.mkdir(parents=True)
+        segment.write_text("".join(load_fixture(JOURNAL).splitlines(keepends=True)), "utf-8")
+    with pytest.raises(OutputExtractionError, match="^No Vibe root session under "):
+        make_provider().extract_last_message_from_script("pane text")
+
+
+def test_a_newer_store_without_current_does_not_hide_the_root_session(cao_home):
+    """A newer session store without ``CURRENT``, such as a subagent's, is not read.
+
+    Without ``CURRENT`` the store has no generation that could tell its parent session.
 
     :param cao_home: Temporary CAO home.
     """
-    with pytest.raises(OutputExtractionError, match="^No Vibe session journal under "):
+    unified = session_dir(cao_home).parent
+    root_segment = install_generation(
+        unified / "root-session",
+        10,
+        [message("u1", "user", "task"), message("a1", "assistant", "root-answer")],
+    )
+    root_segment.write_text("", encoding="utf-8")
+    child_segment = unified / "child-session" / "journal" / "0000000000000001.jsonl"
+    child_segment.parent.mkdir(parents=True)
+    child_segment.write_text(
+        journal_record({"op": "append_entry", "entry": message("u2", "user", "subtask")}, 1)
+        + journal_record({"op": "append_entry", "entry": message("a2", "assistant", "child")}, 2),
+        encoding="utf-8",
+    )
+    child_mtime = child_segment.stat().st_mtime
+    os.utime(root_segment, (child_mtime - 60, child_mtime - 60))
+    assert make_provider().extract_last_message_from_script("pane text") == "root-answer"
+
+
+@pytest.mark.parametrize(
+    ("first_sequence", "sequences", "error"),
+    [
+        (21, [22, 23], "sequence gap: expected 21, got 22"),
+        (21, [21, 23], "sequence gap: expected 22, got 23"),
+        (True, [1, 2], "first_sequence is not a record number: True"),
+        (0, [0, 1], "first_sequence is not a record number: 0"),
+        (1, [True, 2], "sequence gap: expected 1, got True"),
+    ],
+    ids=[
+        "first-record-lost",
+        "record-lost-inside",
+        "first-sequence-true",
+        "first-sequence-zero",
+        "record-sequence-true",
+    ],
+)
+def test_a_segment_whose_records_do_not_run_on_is_an_extraction_error(
+    cao_home, first_sequence, sequences, error
+):
+    """A gap in the record numbers of the named segment fails the read.
+
+    Vibe numbers every record from the manifest's ``first_sequence`` (at least 1) on and reads
+    a segment only without a gap (``_read_journal``). A lost record can be the new user
+    message, and the snapshot's answer would then pass for the answer to it.
+
+    :param cao_home: Temporary CAO home.
+    :param first_sequence: The manifest's ``first_sequence``.
+    :param sequences: Numbers of the records in the segment.
+    :param error: Part of the error.
+    """
+    session = session_dir(cao_home)
+    previous = [message("u1", "user", "task"), message("a1", "assistant", "previous-answer")]
+    segment = install_generation(session, 20, previous)
+    manifest_path = session / "generations" / f"{20:016d}" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["recovery_journal_segment"]["first_sequence"] = first_sequence
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    notice = {"op": "append_entry", "entry": {"id": "hook-notice", "type": "notice"}}
+    segment.write_text("".join(journal_record(notice, n) for n in sequences), encoding="utf-8")
+    with pytest.raises(OutputExtractionError, match=re.escape(error)) as exc_info:
         make_provider().extract_last_message_from_script("pane text")
+    assert isinstance(exc_info.value.__cause__, ValueError)
 
 
 def test_a_newer_subagent_session_does_not_supply_the_answer(cao_home):
@@ -921,7 +1031,10 @@ def test_compacted_generation_projection_chunks_are_extracted(cao_home):
     manifest = {
         "projection_state": {"chunks": ["chunk-a"]},
         "runtime_state": {"path": "runtime-state.json"},
-        "recovery_journal_segment": {"path": "/elsewhere/journal/0000000000000101.jsonl"},
+        "recovery_journal_segment": {
+            "path": "/elsewhere/journal/0000000000000101.jsonl",
+            "first_sequence": 101,
+        },
     }
     (session / "generations" / "0000000000000101" / "manifest.json").write_text(
         json.dumps(manifest), encoding="utf-8"
@@ -949,7 +1062,8 @@ def test_compacted_generation_projection_chunks_are_extracted(cao_home):
         journal_record({"op": "remove_entry", "id": "a1"}), encoding="utf-8"
     )
     (session / "journal" / "0000000000000101.jsonl").write_text(
-        json.dumps({"type": "set_envelope", "payload": {}}) + "\n", encoding="utf-8"
+        json.dumps({"sequence": 101, "type": "set_envelope", "payload": {}}) + "\n",
+        encoding="utf-8",
     )
     assert make_provider().extract_last_message_from_script("pane text") == "compacted-answer"
 
@@ -1035,6 +1149,28 @@ def test_capabilities():
     assert provider.paste_enter_count == 1
     assert provider.blocks_orchestrated_input_while_waiting_user_answer is True
     assert provider.exit_cli() == "/exit"
+
+
+def test_mode_last_fails_instead_of_returning_pane_rows(cao_home, monkeypatch):
+    """With no answer in the session store, ``mode=last`` fails; pane rows are never the answer.
+
+    Vibe draws in the alternate screen, so the pane holds only rows of its TUI, which the raw
+    fallback of ``get_output`` would return as the agent's answer.
+
+    :param cao_home: Temporary CAO home.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    provider = make_provider()
+    backend = MagicMock(max_history_lines=50000)
+    backend.get_history.return_value = "Vibe TUI rows"
+    metadata = {"tmux_session": "cao-session", "tmux_window": "window-0"}
+    monkeypatch.setattr(terminal_service, "get_terminal_metadata", lambda _id: metadata)
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(terminal_service.status_monitor, "get_buffer", lambda _id: "Vibe TUI rows")
+    monkeypatch.setattr(terminal_service.provider_manager, "get_provider", lambda _id: provider)
+    with pytest.raises(OutputExtractionError, match="could not extract a publishable response"):
+        terminal_service.get_output("term-1", terminal_service.OutputMode.LAST)
+    assert provider.allow_raw_transcript_fallback is False
 
 
 def test_cleanup_keeps_the_session_and_removes_the_rest(cao_home):

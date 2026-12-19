@@ -61,43 +61,23 @@ _MCP_STDIO_KEYS = ("command", "args", "env", "cwd")
 _MCP_WAIT_POLL_S = 0.1
 
 
-def _current_generation(session_dir: Path) -> Optional[Tuple[Path, dict]]:
-    """Return the directory and manifest of the generation that ``CURRENT`` names.
+def _current_generation(session_dir: Path) -> Tuple[dict, dict]:
+    """Return the manifest and runtime state of the generation that ``CURRENT`` names.
 
     Vibe 3.2 opens a session only through ``CURRENT`` and keeps the generation before it
-    as well (``_storage.py``), so a named manifest that is gone is an error, never a reason
+    as well (``_storage.py``), so a named record that is gone is an error, never a reason
     to read the older one.
 
-    :param session_dir: The session store, ``sessions/unified/<session-id>``.
-    :returns: None for a store without ``CURRENT``, whose journal holds the whole session.
-    :raises OSError: The manifest that ``CURRENT`` names is gone or cannot be read.
+    :param session_dir: A session store with ``CURRENT``, ``sessions/unified/<session-id>``.
+    :returns: The manifest and the runtime state.
+    :raises OSError: ``CURRENT``, or the manifest or runtime state of its generation, is gone
+        or cannot be read.
     """
-    current = session_dir / "CURRENT"
-    if not current.is_file():
-        return None
-    generation_dir = (
-        session_dir / "generations" / json.loads(current.read_text(encoding="utf-8"))["generation"]
-    )
-    return generation_dir, json.loads(
-        (generation_dir / "manifest.json").read_text(encoding="utf-8")
-    )
-
-
-def _is_root_session(generation: Optional[Tuple[Path, dict]]) -> bool:
-    """Return whether a session store belongs to a root session, not to a subagent or a fork.
-
-    Vibe writes the store of a child session next to its root's and records the parent in
-    the child's runtime state (``_host.py``). A store without ``CURRENT`` records none.
-
-    :param generation: What :func:`_current_generation` returned for the store.
-    :returns: True when the store records no parent session.
-    """
-    if generation is None:
-        return True
-    generation_dir, manifest = generation
+    current = json.loads((session_dir / "CURRENT").read_text(encoding="utf-8"))
+    generation_dir = session_dir / "generations" / current["generation"]
+    manifest = json.loads((generation_dir / "manifest.json").read_text(encoding="utf-8"))
     runtime_path = generation_dir / manifest["runtime_state"]["path"]
-    runtime = json.loads(runtime_path.read_text(encoding="utf-8"))
-    return runtime["session_metadata"].get("parent_session_id") is None
+    return manifest, json.loads(runtime_path.read_text(encoding="utf-8"))
 
 
 def _apply_delta(entries: List[dict], op: dict) -> None:
@@ -132,12 +112,14 @@ def _apply_delta(entries: List[dict], op: dict) -> None:
 def _vibe_mcp_name(name: str) -> str:
     """Return the name that Vibe 3.2 gives an MCP server (``normalize_mcp_server_name``).
 
-    Vibe keeps the server, and the descriptor records of its tools, under this name.
+    Vibe keeps the server, and the descriptor records of its tools, under this name. The cut at
+    256 characters can leave a ``_`` or ``-`` at the end, which Vibe strips when it reads the
+    name back from ``mcp.json``, so it is stripped here too.
 
     :param name: The configured server name.
     :returns: The Vibe name; empty when ``name`` has no letter or digit.
     """
-    return re.sub(r"[^a-zA-Z0-9_-]", "_", name).strip("_-")[:256]
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", name).strip("_-")[:256].strip("_-")
 
 
 def _with_plugin_mcp(profile: AgentProfile, provider: str) -> Tuple[AgentProfile, FrozenSet[str]]:
@@ -229,6 +211,15 @@ class VibeCliProvider(BaseProvider):
     def blocks_orchestrated_input_while_waiting_user_answer(self) -> bool:
         """Return True: an Enter in Vibe's permission dialog would allow the tool call."""
         return True
+
+    @property
+    def allow_raw_transcript_fallback(self) -> bool:
+        """Return False: Vibe draws in the alternate screen, so the pane has only TUI rows.
+
+        Without this, ``get_output`` would return those rows as the answer when the session
+        store has none.
+        """
+        return False
 
     async def initialize(self) -> bool:
         """Start Vibe in the terminal and wait for its first ``idle`` report and MCP setup.
@@ -576,9 +567,10 @@ class VibeCliProvider(BaseProvider):
 
         :param script_output: The pane text, not read (see above).
         :returns: The answer to the last message.
-        :raises OutputExtractionError: There is no journal, no answer after the last message, or
-            a journal file or record cannot be read (Vibe removed it, or it is malformed). A
-            manifest or journal segment that the current generation names counts as removed.
+        :raises OutputExtractionError: There is no root session store with ``CURRENT``, no
+            answer after the last message, or a journal file or record cannot be read (Vibe
+            removed it, or it is malformed). A manifest or journal segment that the current
+            generation names counts as removed, and so does a record missing from the segment.
         """
         try:
             return self._read_last_message()
@@ -592,30 +584,36 @@ class VibeCliProvider(BaseProvider):
         """Return the answer to the last message; see :meth:`extract_last_message_from_script`.
 
         :returns: The answer to the last message.
-        :raises OutputExtractionError: There is no root session journal, or no answer after the
+        :raises OutputExtractionError: There is no root session store, or no answer after the
             last message.
+        :raises ValueError: The named segment does not hold the records from the manifest's
+            ``first_sequence`` on without a gap.
         """
-        session_dir, generation = self._root_session()
+        session_dir, manifest = self._root_session()
         entries: List[dict] = []
-        if generation is None:
-            segments = sorted((session_dir / "journal").glob("*.jsonl"))
-        else:
-            _, manifest = generation
-            for chunk_id in (manifest.get("projection_state") or {}).get("chunks") or ():
-                chunk_path = session_dir / "chunks" / f"{chunk_id}.json"
-                entries.extend(json.loads(chunk_path.read_text(encoding="utf-8")))
-            # Only the segment that the manifest names continues this snapshot. Vibe keeps the
-            # one before it too, which would give an earlier answer if the named one is gone.
-            segment = Path(manifest["recovery_journal_segment"]["path"]).name
-            segments = [session_dir / "journal" / segment]
-        for path in segments:
-            # The bytes after the last newline are a line that Vibe is still writing; split in
-            # bytes so a partial multi-byte UTF-8 sequence at the tail never fails decoding.
-            for raw_line in path.read_bytes().split(b"\n")[:-1]:
-                record = json.loads(raw_line.decode("utf-8"))
-                if record.get("type") == "projection_delta":
-                    for op in record["payload"]["delta"]:
-                        _apply_delta(entries, op)
+        for chunk_id in (manifest.get("projection_state") or {}).get("chunks") or ():
+            chunk_path = session_dir / "chunks" / f"{chunk_id}.json"
+            entries.extend(json.loads(chunk_path.read_text(encoding="utf-8")))
+        # Only the segment that the manifest names continues this snapshot. Vibe keeps the
+        # one before it too, which would give an earlier answer if the named one is gone.
+        segment = manifest["recovery_journal_segment"]
+        expected = segment["first_sequence"]
+        if isinstance(expected, bool) or not isinstance(expected, int) or expected < 1:
+            raise ValueError(f"first_sequence is not a record number: {expected!r}")
+        path = session_dir / "journal" / Path(segment["path"]).name
+        # The bytes after the last newline are a line that Vibe is still writing; split in
+        # bytes so a partial multi-byte UTF-8 sequence at the tail never fails decoding.
+        for raw_line in path.read_bytes().split(b"\n")[:-1]:
+            record = json.loads(raw_line.decode("utf-8"))
+            # Vibe numbers every record and reads a segment only without a gap (``_read_journal``):
+            # a lost record can be the new user message, which would leave the snapshot's answer.
+            sequence = record.get("sequence")
+            if isinstance(sequence, bool) or sequence != expected:
+                raise ValueError(f"sequence gap: expected {expected}, got {sequence!r}")
+            expected += 1
+            if record.get("type") == "projection_delta":
+                for op in record["payload"]["delta"]:
+                    _apply_delta(entries, op)
         answers: List[str] = []
         retried = False
         for entry in entries:
@@ -639,15 +637,17 @@ class VibeCliProvider(BaseProvider):
             raise OutputExtractionError("Vibe has written no answer to the last message")
         return "\n\n".join(a for i, a in enumerate(answers) if i == 0 or a != answers[i - 1])
 
-    def _root_session(self) -> Tuple[Path, Optional[Tuple[Path, dict]]]:
-        """Return the store and current generation of the root session that wrote last.
+    def _root_session(self) -> Tuple[Path, dict]:
+        """Return the store and current manifest of the root session that wrote last.
 
         Vibe runs subagents by default and writes each one's session store next to the
         root's, so the newest journal can belong to a child, whose answer is not the
-        terminal's.
+        terminal's. The child's runtime state names its parent (``_host.py``). Vibe opens a
+        store only through ``CURRENT`` (``UnifiedSessionStore.exists``), so a store without it
+        is no session yet and tells no parent.
 
-        :returns: The session store, and what :func:`_current_generation` returned for it.
-        :raises OutputExtractionError: No root session has a journal yet.
+        :returns: The session store and the manifest of its current generation.
+        :raises OutputExtractionError: No root session store with a journal has ``CURRENT``.
         """
         journals = sorted(
             self._sessions.glob("unified/*/journal/*.jsonl"),
@@ -655,10 +655,12 @@ class VibeCliProvider(BaseProvider):
             reverse=True,
         )
         for session_dir in dict.fromkeys(path.parent.parent for path in journals):
-            generation = _current_generation(session_dir)
-            if _is_root_session(generation):
-                return session_dir, generation
-        raise OutputExtractionError(f"No Vibe session journal under {self._sessions}")
+            if not (session_dir / "CURRENT").is_file():
+                continue
+            manifest, runtime = _current_generation(session_dir)
+            if runtime["session_metadata"].get("parent_session_id") is None:
+                return session_dir, manifest
+        raise OutputExtractionError(f"No Vibe root session under {self._sessions}")
 
     def exit_cli(self) -> str:
         """Return Vibe's exit command."""

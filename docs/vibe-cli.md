@@ -197,10 +197,13 @@ revision"), the turn continues and the status stays `PROCESSING`. CAO reports
 ## Output
 
 The answer comes from the session store under
-`logs/vibe/<terminal-id>/sessions/unified/<session-id>/`, using compacted
-`generations/*/manifest.json` snapshot chunks plus recovery `journal/*.jsonl`
-segments, not from the pane. Vibe draws in the alternate screen, so the pane history holds only the visible
-rows. `GET /terminals/<terminal-id>/output?mode=last` returns the last assistant
+`logs/vibe/<terminal-id>/sessions/unified/<session-id>/`, not from the pane:
+Vibe draws in the alternate screen, so the pane history holds only the visible
+rows. CAO reads the store of the root session, not a subagent's, once Vibe has
+written its `CURRENT` file: the snapshot chunks of the generation that
+`CURRENT` names, then the one recovery `journal/*.jsonl` segment that the
+generation's manifest names, whose records must be numbered without a gap.
+`GET /terminals/<terminal-id>/output?mode=last` returns the last assistant
 message after the last user message.
 
 When a hook sent the turn back, the answer of each discarded attempt comes
@@ -246,10 +249,14 @@ the shell that tmux starts, then check `vibe --version`.
 log (`logs/terminal/<terminal-id>.log` in the CAO home). After a server
 restart, see [Known limitations](#known-limitations).
 
-**No answer** (`GET /terminals/<terminal-id>/output?mode=last` returns
-`[NO RESPONSE ...]` or `[PARTIAL RESPONSE ...]` with raw pane rows): extraction
-errors from the session journal are logged at `DEBUG`. Look for the journal
-under `logs/vibe/<terminal-id>/sessions/unified/`.
+**No answer** (`GET /terminals/<terminal-id>/output?mode=last` returns HTTP 500,
+`VibeCliProvider could not extract a publishable response ...`): the session
+store has no answer after the last message, or CAO could not read it. CAO does
+not fall back to the raw pane rows, which hold only Vibe's alternate-screen
+view. At `DEBUG`, `get_output` logs each failed extraction attempt. Look for
+the store under `logs/vibe/<terminal-id>/sessions/unified/`: the store with
+`CURRENT`, the manifest of the generation that it names, and the journal
+segment that the manifest names.
 
 ## Testing
 
