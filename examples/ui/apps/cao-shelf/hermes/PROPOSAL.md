@@ -245,7 +245,7 @@ The user picks a model in the Start dialog. shelf-core passes it to CAO as `mode
 
 When present, `session.create` receives the model. The canonical path (`session_controls.py:577-641`) accepts any model string and defers validation to the first turn.
 
-**No-fallback policy.** `fallback_providers: []` in relay profile config. `scoped_fallback_chain` returns `None` for declared `[]` (`fallback_config.py:243-244`). The primary `AuthError` is re-raised without trying another provider.
+**No-fallback policy.** `fallback_providers: []` in relay profile config. `scoped_fallback_chain` returns `None` for declared `[]` (`fallback_config.py:243-244`). The primary `AuthError` is re-raised without trying another provider. Before each attach, the backend reads the relay profile's `config.yaml`. If `fallback_providers` is not `[]`, it refuses with `relay_profile_changed`, the same check as for `display.personality` and `agent.system_prompt`.
 
 **Served-model guarantee.** On canonical turns, `usage` contains only `{input_tokens, output_tokens, total_tokens}` (`run_turn_runner.py:1233-1234`); `usage.runtime` is api_server-only (`run_turn_runner.py:172-186`). The guarantee is profile-level `fallback_providers: []` plus `session.info`. Proving the turn ran on the named model (not a provider alias) requires a phase 4 live run.
 
@@ -255,7 +255,7 @@ Proved in phase 5 by: alternate provider alongside primary that rejects the mode
 
 The first turn is the setup message. If the provider rejects the model, the error classifier maps HTTP 404 to `model_not_found` (`error_classifier.py:54,626`). The turn result carries `result.failed`, `result.failure_reason`, `result.failure_retryable`, `result.error` — nested under `result` (`session_controls.py:1075`).
 
-**Setup receipt deadline.** 120 s (configurable via `apps.cao-shelf.setup_timeout_s`). `_attach` holds `_op_lock` (`relays.py:548`) for the full duration. On expiry: cancel via `prompt.cancel` (`canonical.py:63-68`), delete session, return `relay_setup_failed` (502) with `failure_reason: "setup_timeout"`.
+**Setup receipt deadline.** 120 s (configurable via `apps.cao-shelf.setup_timeout_s`). `_attach` holds `_op_lock` (`relays.py:548`) for the full duration. On expiry: cancel via `prompt.cancel` (`canonical.py:63-68`), delete session, return `relay_setup_failed` (502) with `failure_reason: "setup_timeout"`. If the delete fails, the backend keeps a `cleanup_pending` record and retries it (Change F).
 
 **Cleanup sequence.** Delete relay session (`session.mutate operation=delete`), detach, remove record (attach-rollback at `relays.py:609-611`). Failed delete → `cleanup_pending` (Change F, §2.4).
 
@@ -593,7 +593,7 @@ install.sh --uninstall [--purge-data]
 | Relay profile validation | Config has `platform_toolsets.cli: []`, `plugins.enabled: [cao-shelf]`, `memory.provider: none`, MCP `tools.include` allowlist of 4 names. Phase 4 PROOF: enumerate tools, assert five. |
 | Relay model (§3.10) | Attach with model: `session.create` receives model, record active. No model: `relay_model_missing` (409), no record created. Model-not-found: `relay_model_unavailable` (409), session deleted, no record (attach-rollback). Non-model failure: `relay_setup_failed` (502), same cleanup. Missing result: `relay_setup_failed` with `failure_reason: "unknown"`. Deadline: `prompt.cancel` after 120 s, `relay_setup_failed` with `setup_timeout`. `/model` switch: restore via `session.mutate`, notice, no loop. `confirmation_required`: `relay_model_restore_failed`. Restore failure: relay ends. Re-attach: new session on new model, old `needs_reattach` stays. No-fallback: alternate provider → `relay_setup_failed`, not silently attached. |
 | WebSocket reconnect + resume | Attach, end, drop WebSocket. Before resume: `prompt.submit` → `permission_denied`. After `session.resume`: pending notice delivered. `not_found` → chat gone path. Other error → retry next pass. |
-| Relay instructions (§5.1 step 6) | Kiro Crew render byte-for-byte matches `cao-remote-control.json` `prompt`. Hermes render: Hermes MCP tool names, no Kiro Crew text. `display.personality` set → `relay_profile_changed`. `agent.system_prompt` changed → `relay_profile_changed`. |
+| Relay instructions (§5.1 step 6) | Kiro Crew render byte-for-byte matches `cao-remote-control.json` `prompt`. Hermes render: Hermes MCP tool names, no Kiro Crew text. `display.personality` set → `relay_profile_changed`. `agent.system_prompt` changed → `relay_profile_changed`. `fallback_providers` not `[]` → `relay_profile_changed`. |
 
 ### 6.2 shelf-core tests (unchanged)
 
