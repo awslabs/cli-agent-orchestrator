@@ -85,7 +85,7 @@ class ChatGateway(abc.ABC):
         """Create a chat slot.  Returns its key.
 
         Raises ``ShelfError``: ``invalid_request`` (bad name),
-        ``not_found`` (``_call`` maps any HTTP 404 to ``not_found``),
+        ``not_found`` (the host reports the chat, slot, or agent missing),
         ``gateway_unavailable``, ``gateway_refused``.
         """
 
