@@ -810,8 +810,9 @@ Options per reason:
   capture and a narrow pane can wrap it away.) It is checked before the generic waiting
   footer, so a footer such as `Enter to confirm · esc to cancel` under it does not turn it
   into a permission request. Approve is offered only while the dialog on screen has a row with the text "Yes,
-  manually approve edits", that row is not the last one, and a screen can be read now
-  (`get_screen_fn`, which the server sets). When the operator answers, CAO takes the
+  manually approve edits", that row is not the last one, the cursor is on exactly one option
+  row that is not the last row, and a screen can be read now (`get_screen_fn`, which the
+  server sets). When the operator answers, CAO takes the
   terminal's delivery lock, reads the screen, sends Down or Up once per row, waits 0.2 seconds
   so its own key can be drawn, and then sends Enter only if the cursor is on that row in two
   reads in a row, 0.2 seconds apart. A read that shows another row, or no dialog, starts the
