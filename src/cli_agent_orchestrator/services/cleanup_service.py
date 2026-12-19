@@ -1,10 +1,12 @@
 """Cleanup service for old terminals, messages, and logs."""
 
 import logging
+import os
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
+from typing import NoReturn
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -82,6 +84,34 @@ def stale_terminal_runtime_is_live(terminal: TerminalModel) -> bool:
     return True
 
 
+def _raise_walk_error(error: OSError) -> NoReturn:
+    """Raise an error that :func:`os.walk` reports, so a directory it cannot list stops it.
+
+    :param error: The error from listing a directory.
+    :raises OSError: Always: ``error`` itself.
+    """
+    raise error
+
+
+def _newest_mtime(root: Path) -> float:
+    """Return the newest ``lstat().st_mtime`` of ``root`` and of every path below it.
+
+    The walk does not follow symlinks.
+
+    :param root: The directory to walk.
+    :returns: The newest modification time, as a POSIX timestamp.
+    :raises OSError: A directory could not be listed, or the age of a path could not be read.
+    """
+    newest = 0.0
+    for dirpath, dirnames, filenames in os.walk(
+        root, topdown=True, onerror=_raise_walk_error, followlinks=False
+    ):
+        base = Path(dirpath)
+        for path in (base, *(base / name for name in (*dirnames, *filenames))):
+            newest = max(newest, path.lstat().st_mtime)
+    return newest
+
+
 def _cleanup_old_vibe_dirs(
     vibe_root: Path, cutoff_ts: float, terminal_service_mod: ModuleType
 ) -> int:
@@ -92,12 +122,11 @@ def _cleanup_old_vibe_dirs(
     so nothing else ever removes it. A directory is deleted only when no path in it was
     modified since ``cutoff_ts`` AND its terminal row is gone.
 
-    Fails CLOSED: a path whose age cannot be read, or an unanswerable row lookup, keeps
-    the directory, because a wrong "gone" deletes the chat for good whereas a wrong "keep"
-    only defers the deletion to the next sweep. A row that still exists keeps it too,
-    which covers a live terminal and a retained deferred-init tombstone alike.
-    ``Path.rglob`` skips a subdirectory it cannot list without raising, so the ages of
-    the paths inside such a subdirectory are not seen.
+    Fails CLOSED: a path whose age cannot be read, a subdirectory that cannot be listed, or
+    an unanswerable row lookup keeps the directory, because a wrong "gone" deletes the chat
+    for good whereas a wrong "keep" only defers the deletion to the next sweep. A row that
+    still exists keeps it too, which covers a live terminal and a retained deferred-init
+    tombstone alike.
 
     :param vibe_root: ``LOG_DIR / "vibe"``, with one child directory per terminal id.
     :param cutoff_ts: POSIX timestamp; a directory with a path modified at or after it
@@ -115,7 +144,7 @@ def _cleanup_old_vibe_dirs(
         try:
             # A directory's own st_mtime moves only when its direct entries change,
             # while Vibe writes each turn under sessions/unified/<sid>/journal/.
-            newest_mtime = max(path.lstat().st_mtime for path in (entry, *entry.rglob("*")))
+            newest_mtime = _newest_mtime(entry)
         except OSError as exc:
             logger.warning("Could not read the age of %s; retaining it: %s", entry, exc)
             continue

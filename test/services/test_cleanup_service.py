@@ -1,6 +1,8 @@
 """Tests for cleanup service."""
 
+import logging
 import os
+import shutil
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -578,6 +580,22 @@ class TestHandoffResultRetention:
         assert get_handoff_result("fresh") is not None
 
 
+_CLEANUP_LOGGER = "cli_agent_orchestrator.services.cleanup_service"
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Return the messages that the cleanup service logged at ``WARNING`` or above.
+
+    :param caplog: Captured log records.
+    :returns: The formatted messages, oldest first.
+    """
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == _CLEANUP_LOGGER and record.levelno >= logging.WARNING
+    ]
+
+
 def _age_tree(root: Path, days: int) -> None:
     """Set the access and modification times of ``root`` and of every path below it.
 
@@ -704,3 +722,143 @@ class TestVibeSessionRetention:
         assert deleted == 1
         assert kept.exists()
         assert not dead.exists()
+
+    def test_a_file_and_a_symlink_in_the_vibe_root_are_skipped(self, tmp_path, caplog):
+        """A regular file and a symlink in ``logs/vibe/`` are left alone; an aged sibling goes.
+
+        Only a real directory can be a terminal's store, so neither is aged, looked up or
+        deleted, and neither logs a warning. Both are old themselves, and the symlink points
+        at an old store outside the root, so only the skip keeps them.
+
+        :param tmp_path: Temporary directory.
+        :param caplog: Captured log records.
+        """
+        vibe_root = tmp_path / "vibe"
+        dead = _make_vibe_dir(vibe_root, "dead-term")
+        target = _make_vibe_dir(tmp_path / "elsewhere", "linked-term")
+        stray = vibe_root / "stray.log"
+        stray.write_text("x\n")
+        link = vibe_root / "linked-term"
+        link.symlink_to(target, target_is_directory=True)
+        old = (datetime.now() - timedelta(days=10)).timestamp()
+        for path in (stray, link):
+            os.utime(path, (old, old), follow_symlinks=False)
+        terminal_service = MagicMock()
+        terminal_service.get_terminal_metadata.return_value = None
+        cutoff_ts = (datetime.now() - timedelta(days=7)).timestamp()
+
+        with caplog.at_level(logging.WARNING, logger=_CLEANUP_LOGGER):
+            deleted = _cleanup_old_vibe_dirs(vibe_root, cutoff_ts, terminal_service)
+
+        assert deleted == 1
+        assert not dead.exists()
+        assert stray.read_text() == "x\n"
+        assert link.is_symlink()
+        assert (target / "sessions" / "unified" / "s1" / "journal" / "001.jsonl").exists()
+        terminal_service.get_terminal_metadata.assert_called_once_with("dead-term")
+        assert _warnings(caplog) == []
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permission bits")
+    @pytest.mark.parametrize(
+        "mode", [0o000, 0o400], ids=["unlistable-subdirectory", "unreadable-child-age"]
+    )
+    def test_a_subdirectory_that_cannot_be_read_keeps_the_vibe_dir(self, tmp_path, caplog, mode):
+        """A store with a subdirectory whose contents have no readable age is kept untouched.
+
+        With mode ``0o000`` the walk cannot list the subdirectory; with ``0o400`` it lists
+        it, but the ``lstat`` of the file in it fails. Either way the age is unknown, so the
+        sweep fails closed: ``shutil.rmtree`` runs only for the aged sibling, the readable
+        journal stays, and a warning names the kept store.
+
+        :param tmp_path: Temporary directory.
+        :param caplog: Captured log records.
+        :param mode: Permission bits of the subdirectory during the sweep.
+        """
+        vibe_root = tmp_path / "vibe"
+        kept = _make_vibe_dir(vibe_root, "kept-term")
+        locked = kept / "mcp-descriptors"
+        locked.mkdir()
+        (locked / "cache.json").write_text("{}\n")
+        _age_tree(kept, days=10)
+        dead = _make_vibe_dir(vibe_root, "dead-term")
+        terminal_service = MagicMock()
+        terminal_service.get_terminal_metadata.return_value = None
+        cutoff_ts = (datetime.now() - timedelta(days=7)).timestamp()
+
+        locked.chmod(mode)
+        try:
+            with (
+                patch(
+                    "cli_agent_orchestrator.services.cleanup_service.shutil.rmtree",
+                    wraps=shutil.rmtree,
+                ) as rmtree,
+                caplog.at_level(logging.WARNING, logger=_CLEANUP_LOGGER),
+            ):
+                deleted = _cleanup_old_vibe_dirs(vibe_root, cutoff_ts, terminal_service)
+        finally:
+            locked.chmod(0o700)
+
+        assert deleted == 1
+        assert not dead.exists()
+        rmtree.assert_called_once_with(dead)
+        assert (kept / "sessions" / "unified" / "s1" / "journal" / "001.jsonl").exists()
+        [warning] = _warnings(caplog)
+        assert str(kept) in warning
+
+    @patch(
+        "cli_agent_orchestrator.services.cleanup_service.delete_old_handoff_results",
+        return_value=0,
+    )
+    @patch(
+        "cli_agent_orchestrator.services.terminal_service.get_terminal_metadata",
+        return_value=None,
+    )
+    @patch("cli_agent_orchestrator.services.cleanup_service.SessionLocal")
+    @patch("cli_agent_orchestrator.services.cleanup_service.RETENTION_DAYS", 7)
+    def test_a_failed_delete_is_logged_and_the_sweep_goes_on(
+        self, mock_session_local, mock_get_meta, mock_handoff, tmp_path, monkeypatch, caplog
+    ):
+        """A store that ``shutil.rmtree`` cannot delete is logged, and the sweep goes on.
+
+        The first deletion fails, whichever store ``iterdir`` gives first. The other aged
+        store is still deleted, and :func:`cleanup_old_data` still runs its later steps.
+
+        :param mock_session_local: Patched database session factory.
+        :param mock_get_meta: Patched terminal row lookup; no store has a row.
+        :param mock_handoff: Patched handoff-result sweep that runs after the Vibe sweep.
+        :param tmp_path: Temporary directory.
+        :param monkeypatch: Pytest monkeypatch fixture.
+        :param caplog: Captured log records.
+        """
+        mock_db = MagicMock()
+        mock_session_local.return_value.__enter__.return_value = mock_db
+        mock_db.query.return_value.filter.return_value.delete.return_value = 0
+        log_dir = tmp_path / "logs"
+        stores = {_make_vibe_dir(log_dir / "vibe", name) for name in ("a-term", "b-term")}
+        monkeypatch.setattr("cli_agent_orchestrator.services.cleanup_service.LOG_DIR", log_dir)
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.cleanup_service.TERMINAL_LOG_DIR", tmp_path / "none"
+        )
+        real_rmtree = shutil.rmtree
+        attempts: list[Path] = []
+
+        def rmtree(path, *args, **kwargs):
+            """Fail the first deletion; delete the later ones as ``shutil.rmtree`` does."""
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise PermissionError(13, "Permission denied", str(path))
+            real_rmtree(path, *args, **kwargs)
+
+        with (
+            patch("cli_agent_orchestrator.services.cleanup_service.shutil.rmtree", rmtree),
+            caplog.at_level(logging.WARNING, logger=_CLEANUP_LOGGER),
+        ):
+            cleanup_old_data()
+
+        failed, removed = attempts
+        assert {failed, removed} == stores
+        assert failed.exists()
+        assert not removed.exists()
+        [warning] = [w for w in _warnings(caplog) if "Vibe session directory" in w]
+        assert str(failed) in warning
+        mock_handoff.assert_called_once()
