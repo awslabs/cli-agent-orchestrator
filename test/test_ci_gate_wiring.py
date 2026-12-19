@@ -516,3 +516,33 @@ def test_the_pinned_claude_version_lives_only_in_the_install_action():
     version = action["runs"]["steps"][0]["env"]["CLAUDE_CODE_VERSION"]
     for relpath in (".github/workflows/ci.yml", "DEVELOPMENT.md"):
         assert version not in (root / relpath).read_text(), relpath
+
+
+def test_only_the_3_12_unit_leg_measures_coverage():
+    """#1726: 3.11 runs every test without coverage; 3.12 keeps the gate and the uploads."""
+    steps = _ci_jobs()["test"]["steps"]
+    run = next(step for step in steps if step.get("name") == "Run unit tests with coverage")
+    assert run["env"]["PYTEST_ADDOPTS"] == (
+        "${{ matrix.python-version == '3.11' && '--no-cov' || '' }}"
+    )
+    assert "--no-cov" not in run["run"], "3.12 must keep measuring coverage"
+    assert "--cov-fail-under=80" in run["run"]
+    for name in ("Upload coverage to Codecov", "Upload coverage ratchet report"):
+        upload = next(step for step in steps if step.get("name") == name)
+        assert upload.get("if") == "matrix.python-version == '3.12'", name
+
+
+def test_no_source_module_branches_on_the_python_version():
+    """The 3.11 leg skips coverage because it would cover the same lines as 3.12.
+    A version check in src/ would make 3.11-only lines invisible to the floor."""
+    pattern = re.compile(r"sys\.version_info|sys\.hexversion|python_version\(")
+    src = Path(__file__).resolve().parents[1] / "src"
+    hits = [
+        str(path.relative_to(src))
+        for path in sorted(src.rglob("*.py"))
+        if pattern.search(path.read_text(encoding="utf-8"))
+    ]
+    assert not hits, (
+        f"{hits} branch on the Python version: measure coverage on 3.11 again "
+        "(drop PYTEST_ADDOPTS=--no-cov in ci.yml) or keep the check out of src/"
+    )
