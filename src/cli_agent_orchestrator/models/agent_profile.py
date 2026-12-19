@@ -1,6 +1,7 @@
 """Agent profile models."""
 
 import logging
+import math
 import re
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
@@ -325,6 +326,34 @@ class ProfileParamDecl(BaseModel):
         return data
 
 
+def _first_non_finite_number(value: Any, path: str, seen: set[int]) -> Optional[str]:
+    """Return the key path of the first non-finite float in ``value``, or ``None``.
+
+    Walks nested dicts, lists, and tuples. A container already visited is skipped, which
+    bounds the walk on a YAML document whose anchors alias one structure many times
+    or make it contain itself.
+    """
+    if isinstance(value, float):
+        return None if math.isfinite(value) else path
+    if isinstance(value, dict):
+        if id(value) in seen:
+            return None
+        seen.add(id(value))
+        for key, item in value.items():
+            found = _first_non_finite_number(item, f"{path}.{key}", seen)
+            if found is not None:
+                return found
+    elif isinstance(value, (list, tuple)):
+        if id(value) in seen:
+            return None
+        seen.add(id(value))
+        for index, item in enumerate(value):
+            found = _first_non_finite_number(item, f"{path}[{index}]", seen)
+            if found is not None:
+                return found
+    return None
+
+
 class AgentProfile(BaseModel):
     """Agent profile configuration with Q CLI agent fields."""
 
@@ -410,6 +439,34 @@ class AgentProfile(BaseModel):
     model: Optional[str] = None
     permissionMode: Optional[PermissionMode] = None
     native_agent: Optional[str] = None  # Claude Code native agent name (thin-wrapper mode)
+
+    @field_validator("mcpServers", mode="after")
+    @classmethod
+    def _reject_non_finite_numbers(
+        cls, value: Optional[Dict[str, Any]], info: ValidationInfo
+    ) -> Optional[Dict[str, Any]]:
+        """Refuse a non-finite number in ``mcpServers``, once, when the profile loads.
+
+        YAML reads ``.inf``, ``-.inf``, ``.nan`` and an overflowing float such as
+        ``1.0e+400`` as non-finite floats. Providers write ``mcpServers`` out with
+        ``json.dumps``, which turns them into ``Infinity`` or ``NaN``. Neither is JSON,
+        so the CLI that reads the file starts without its MCP servers. Checking here
+        covers every provider, and runs before any provider writes a file.
+        """
+        if value is None:
+            return None
+        bad_path = _first_non_finite_number(value, "mcpServers", set())
+        if bad_path is not None:
+            name = info.data.get("name")
+            subject = (
+                f"agent profile '{name}'" if isinstance(name, str) and name else "agent profile"
+            )
+            raise ValueError(
+                f"{subject} has a non-finite number (inf or nan) at {bad_path}. "
+                "JSON cannot hold it, so no provider can pass it to its CLI. "
+                "Fix the profile: use a finite number or a quoted string."
+            )
+        return value
 
     # Codex-only. Names a $CODEX_HOME/<name>.config.toml file (by default
     # ~/.codex/<name>.config.toml), which codex layers on top of the base user
