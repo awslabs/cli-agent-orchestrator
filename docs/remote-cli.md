@@ -98,6 +98,18 @@ If you keep `ssm:SendCommand` off that profile, connect stops at its first Run
 Command; set up that box by hand instead, as in
 [step 4 of the guide](remote.md#4-connect-ssh-inside-ssm), and read the host
 key with a profile that has the permission.
+
+Only `connect` uses Run Command; everyday SSH goes through Session Manager
+(`aws ssm start-session`). So once a connect has pinned the host key and
+installed the public key, you may take `ssm:SendCommand` off the registered
+profile, along with `ssm:GetCommandInvocation` and `ssm:CancelCommand`. A later
+connect with a valid pin and no `--rekey` reads no host key. Without the
+permission, these stop at their Run Command and connect exits one: `--rekey`, a
+connect with no pin yet, and the public-key install, which connect offers when
+SSH refuses the key (for example after it creates a new key). To run one of
+them, add the permission back for that connect, or do that step by hand as in
+[step 4 of the guide](remote.md#4-connect-ssh-inside-ssm).
+
 Managed SSH hosts disable `UpdateHostKeys` so OpenSSH cannot add other keys
 under the single pinned host-key alias.
 
