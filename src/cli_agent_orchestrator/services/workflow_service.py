@@ -1631,6 +1631,19 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
         if target is not None:
             on_path.add(target)
 
+    async def _halt_and_skip(from_index: int) -> None:
+        """Halt the run: stamp the settling marker, then skip its successors.
+
+        ``finished_at`` is the marker ``cancel_run`` checks, so a cancel that lands in
+        this teardown is refused with 409 ``finishing`` instead of promising a cancel
+        the halt then discards. The skip reason is stated here, never read off
+        ``record.cancelled``, so a racing cancel cannot relabel the successors.
+        """
+        nonlocal halted
+        halted = True
+        record.finished_at = _now()
+        await _skip_remaining(record, order, from_index=from_index, reason="upstream_halt")
+
     try:
         for index, step in enumerate(order):
             if record.cancelled:  # B3-BR-7 — cancel observed at a step boundary
@@ -1649,11 +1662,7 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
                 ok, target, reason = _choose_next(record, step)
                 if not ok:
                     await _fail_decision(record, step, reason)
-                    halted = True
-                    record.finished_at = _now()
-                    await _skip_remaining(
-                        record, order, from_index=index + 1, reason="upstream_halt"
-                    )
+                    await _halt_and_skip(index + 1)
                     break
                 _follow(target)
                 continue
@@ -1671,11 +1680,7 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
                     st.error = reason
                     st.error_kind = "condition"
                     if await _settle_step_failed(record, step, "condition"):  # halt
-                        halted = True
-                        record.finished_at = _now()
-                        await _skip_remaining(
-                            record, order, from_index=index + 1, reason="upstream_halt"
-                        )
+                        await _halt_and_skip(index + 1)
                         break
                     _follow(_plain_next(step))
                     continue
@@ -1687,18 +1692,12 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
                 ok, target, reason = _choose_next(record, step)
                 if not ok:
                     await _fail_decision(record, step, reason)
-                    halted = True
-                    record.finished_at = _now()
-                    await _skip_remaining(
-                        record, order, from_index=index + 1, reason="upstream_halt"
-                    )
+                    await _halt_and_skip(index + 1)
                     break
                 _follow(target)
                 continue
-            halted = await _run_step(record, step)
-            if halted:  # halt (B3-BR-4 on_failure=halt)
-                record.finished_at = _now()
-                await _skip_remaining(record, order, from_index=index + 1, reason="upstream_halt")
+            if await _run_step(record, step):  # halt (B3-BR-4 on_failure=halt)
+                await _halt_and_skip(index + 1)
                 break
             if record.cancelled:
                 # A cancel interrupted the step (#409b): it settled SKIPPED with no
@@ -1712,9 +1711,7 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
             ok, target, reason = _choose_next(record, step)
             if not ok:
                 await _fail_decision(record, step, reason)
-                halted = True
-                record.finished_at = _now()
-                await _skip_remaining(record, order, from_index=index + 1, reason="upstream_halt")
+                await _halt_and_skip(index + 1)
                 break
             _follow(target)
     except WorkflowEngineError:
