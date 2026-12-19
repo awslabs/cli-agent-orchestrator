@@ -407,6 +407,52 @@ def test_cao_fetch_history_accepts_empty_events_list() -> None:
     assert result == {"events": []}
 
 
+def test_cao_fetch_history_round_trips_through_the_real_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tool's request is served by the real ``/events/history`` route and ring."""
+
+    from urllib.parse import urlsplit
+
+    from fastapi.testclient import TestClient
+
+    from cli_agent_orchestrator.api.main import app
+    from cli_agent_orchestrator.plugins import PluginRegistry
+    from cli_agent_orchestrator.services.event_log_service import get_event_log, reset_event_log
+
+    monkeypatch.setenv("CAO_MCP_APPS_ENABLED", "true")
+    app.state.plugin_registry = PluginRegistry()
+    client = TestClient(app, base_url="http://localhost")
+
+    def _route_get(url: str, params=None, headers=None, timeout=None):
+        return client.get(urlsplit(url).path, params=params, headers=headers)
+
+    reset_event_log()
+    try:
+        log = get_event_log()
+        seeded = [
+            log.append("launch", "aaaa1111", "cao-a", {"event_type": "post_create_terminal"}),
+            log.append("handoff", "bbbb2222", "cao-a", {"event_type": "post_send_message"}),
+            log.append("completion", "bbbb2222", "cao-a", {"event_type": "post_kill_terminal"}),
+            log.append("launch", "cccc3333", "cao-b", {"event_type": "post_create_terminal"}),
+        ]
+        with patch.object(app_tools.requests, "get", _route_get):
+            everything = app_tools._cao_fetch_history_impl()
+            newest_two = app_tools._cao_fetch_history_impl(limit=2)
+            launches = app_tools._cao_fetch_history_impl(kinds=["launch"])
+            launches_and_completions = app_tools._cao_fetch_history_impl(
+                limit=2, kinds=["launch", "completion"]
+            )
+    finally:
+        reset_event_log()
+
+    ids = [e["id"] for e in seeded]
+    assert [e["id"] for e in everything["events"]] == ids
+    assert [e["id"] for e in newest_two["events"]] == ids[2:]
+    assert [e["id"] for e in launches["events"]] == [ids[0], ids[3]]
+    assert [e["id"] for e in launches_and_completions["events"]] == [ids[2], ids[3]]
+
+
 def test_subscribe_events_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
     """subscribe_events returns the SSE descriptor the iframe connects to."""
 
