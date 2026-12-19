@@ -19,6 +19,7 @@ see [Keep finished agents](#keep-finished-agents-for-workshops-and-debugging).
 | `cao shutdown --session <name>` | Yes |
 | `cao shutdown --all` | Yes |
 | A kept agent reaped after its idle window, or to make room ([below](#keep-finished-agents-for-workshops-and-debugging)) | Yes, taken *before* the exit command |
+| A child agent closed after `terminal.idle_timeout` ([below](#close-idle-agents)) | Yes |
 | A flow's next run recycling the previous run's session | No |
 | Process crash | No |
 
@@ -161,9 +162,9 @@ A closed agent goes the normal delete way: CAO saves its scrollback and
 
 The server log says how each pass went when it closed something, deferred a close or
 hit an error, for example
-`idle sweep: {'busy': 2, 'pending_inbox': 1, 'closed': 1}`. `unknown` counts terminals
-whose status could not be read, separately from `busy`, so an unanswered question never
-reads as an agent at work.
+`idle sweep: {'busy': 2, 'pending_inbox': 1, 'closed': 1}`. `busy` includes agents
+waiting on your answer and agents in `error`. `unknown` counts terminals whose status
+CAO could not read.
 
 ## Keep finished agents (for workshops and debugging)
 

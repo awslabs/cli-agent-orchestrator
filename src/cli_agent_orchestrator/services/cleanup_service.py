@@ -335,8 +335,10 @@ def sweep_idle_terminals(registry: Any = None) -> Dict[str, int]:
 
     The close goes through ``terminal_service.delete_terminal`` with
     ``end_reason="idle_timeout"``, like any other delete (``closed``, or ``deferred``
-    when the teardown could not finish). The delivery lock is released first, because a
-    delete delivers a notice to the caller under the caller's own lock.
+    when the teardown could not finish). The terminal's delivery lock is held from the
+    decision to the end of the delete, so no message can be typed into a terminal that is
+    about to be killed. The delete never takes that lock: its notice to the caller is
+    delivered in the background, under the caller's own lock.
     """
     counts: Counter[str] = Counter()
     try:
@@ -359,18 +361,20 @@ def sweep_idle_terminals(registry: Any = None) -> Dict[str, int]:
                     continue
                 # The cached status settles most terminals without a further read.
                 reason = _status_outcome(row.get("status"))
-                if reason is None:
-                    with inbox_service.hold_delivery_if_idle(terminal_id) as held:
-                        reason = _why_not_idle(terminal_id, cutoff) if held else "busy"
                 if reason is not None:
                     counts[reason] += 1
-                elif terminal_service.delete_terminal(
-                    terminal_id, registry, end_reason="idle_timeout"
-                ):
-                    counts["closed"] += 1
-                    logger.info("Closed idle agent %s", terminal_id)
-                else:
-                    counts["deferred"] += 1
+                    continue
+                with inbox_service.hold_delivery_if_idle(terminal_id) as held:
+                    reason = _why_not_idle(terminal_id, cutoff) if held else "busy"
+                    if reason is not None:
+                        counts[reason] += 1
+                    elif terminal_service.delete_terminal(
+                        terminal_id, registry, end_reason="idle_timeout"
+                    ):
+                        counts["closed"] += 1
+                        logger.info("Closed idle agent %s", terminal_id)
+                    else:
+                        counts["deferred"] += 1
             except Exception as exc:  # noqa: BLE001 — one terminal must not stop the pass
                 logger.warning("idle sweep: terminal %s: %s", terminal_id, exc)
                 counts["errors"] += 1

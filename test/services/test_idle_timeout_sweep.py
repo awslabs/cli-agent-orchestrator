@@ -44,6 +44,7 @@ class _World:
     def __init__(self, monkeypatch):
         self.monkeypatch = monkeypatch
         self.deleted = []
+        self.delivery_blocked = []  # per delete: was the delivery lock held?
         self.delete_result = True
         self.native = {}  # what the Herdr provider answers, by terminal
         self.swarm = set()
@@ -96,10 +97,10 @@ def world(tmp_path, monkeypatch):
     )
 
     def delete(tid, registry=None, *, end_reason):
-        # A delete delivers to the caller under the caller's lock, so the sweep must not
-        # still hold this terminal's.
+        # No delivery may start between the decision and the kill: its message would be
+        # marked DELIVERED and typed into a terminal that is about to go.
         with inbox_service.hold_delivery_if_idle(tid) as free:
-            assert free
+            w.delivery_blocked.append(not free)
         w.deleted.append((tid, end_reason))
         return w.delete_result
 
@@ -223,6 +224,14 @@ def test_a_message_being_delivered_keeps_it_open(world):
         assert held
         assert world.sweep() == {"busy": 1}
     assert world.deleted == []
+
+
+def test_no_delivery_can_start_while_the_terminal_is_closed(any_backend):
+    any_backend.add()
+    assert any_backend.sweep() == {"closed": 1}
+    assert any_backend.delivery_blocked == [True]
+    with inbox_service.hold_delivery_if_idle(CHILD) as free:
+        assert free
 
 
 def test_a_kept_child_belongs_to_the_keep_reaper(world):
