@@ -131,7 +131,8 @@ installation. Only continue with this instance.
 ## 2. Find the server's Python and probe the build
 
 Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep
-`CAO_PY` and the non-secret `ps` line for the restart comparison. Then probe:
+`CAO_PY` and the listener PID for the restart comparison, and keep the
+`ps -o args=` line local, as that section says. Then probe:
 
 ```bash
 "$(dirname "$CAO_PY")/cao-server" --help
