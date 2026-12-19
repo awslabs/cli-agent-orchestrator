@@ -72,6 +72,10 @@ portable and make profile listings useful.
   [examples/integrations/deed-page-publisher](../examples/integrations/deed-page-publisher/README.md); for
   a worker that provisions resources and reports back to a supervisor, see
   [examples/integrations/cohesivity-backend](../examples/integrations/cohesivity-backend/README.md).
+  A number in `mcpServers` must be finite: a profile holding `.inf`, `-.inf`,
+  `.nan` or an overflowing float such as `1.0e+400` fails to load, with an error
+  that names the key path (for example `mcpServers.foo.env.TIMEOUT`), because
+  JSON cannot hold it.
 - `tools` (array), `toolAliases` (object), and `toolsSettings` (object):
   provider tool configuration. `tools` is the provider's own tool catalog and
   is passed through to it; it is not the CAO allowlist and does not restrict
