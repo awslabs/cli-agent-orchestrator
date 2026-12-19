@@ -85,6 +85,7 @@ class ChatGateway(abc.ABC):
         """Create a chat slot.  Returns its key.
 
         Raises ``ShelfError``: ``invalid_request`` (bad name),
+        ``not_found`` (``_call`` maps any HTTP 404 to ``not_found``),
         ``gateway_unavailable``, ``gateway_refused``.
         """
 
@@ -116,13 +117,18 @@ class ChatGateway(abc.ABC):
 
     @abc.abstractmethod
     def slot_rows(self, slot: str, limit: int = SLOT_ROWS_LIMIT) -> List[Dict[str, Any]]:
-        """The newest rows of a chat slot.
+        """The newest rows of a chat slot, returned oldest-first.
+
+        The window is the last ``limit`` rows in conversation order (oldest to
+        newest).  ``analyse_rows`` iterates them in that order: the last user
+        row in the list is the still-open turn and is never judged.
 
         Each returned dict has at least ``role`` (``"user"``, ``"assistant"``,
         ``"tool"``, ``"permission"``, ...) and ``content`` (str).  ``meta`` is
         a dict with optional keys ``mid`` (row id, str), ``turnActor`` (str,
         ``"app"`` for host-posted turns), and ``resolved`` (bool, permission
-        rows).  ``Relays.analyse_rows`` reads these three ``meta`` keys.
+        rows).  The module function ``analyse_rows`` reads these three ``meta``
+        keys.
 
         Raises ``ShelfError``: ``invalid_request`` (bad slot key),
         ``not_found`` (chat gone; ``Relays._check_slots`` branches on this),

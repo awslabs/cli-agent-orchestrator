@@ -3,12 +3,13 @@
 The fake implements the five abstract methods with in-memory dicts. No Kiro Crew
 env vars, no opener, no HTTP — proving that ``Relays`` depends only on the interface.
 
-Transitions covered: attach, end (with message, with delete, chat gone), take over,
-orphaned (session gone), chat gone (slot_rows not_found), create_slot failure rollback,
-set_mode failure rollback, post_message failure at attach rollback, conductor change
-(needs_reattach via ``_conductor_moved`` at relays.py:772-784, reached through
-``reconcile_views`` → ``_tell_relays`` when the poller ticks), and persistence across
-restart.
+Transitions covered: attach, end (with message, with delete, chat gone, delete failure),
+take over, orphaned (session gone), chat gone (slot_rows not_found), create_slot failure
+rollback, set_mode failure rollback, post_message failure at attach rollback, conductor
+change (needs_reattach via ``_conductor_moved`` at relays.py:772-784, reached through
+``reconcile_views`` → ``_tell_relays`` when the poller ticks), startup cleanup (drop
+attaching records and their slots, today's drop-on-failure characterised), gateway_unavailable stop
+(``_check_slots`` breaks, later relays unchecked), and persistence across restart.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ class FakeChatGateway(ChatGateway):
         self.slots: Dict[str, Dict[str, Any]] = {}
         self.calls: List[str] = []
         self.fail: Dict[str, int] = {}
+        self.fail_code: Dict[str, str] = {}
         self._mid_counter = 0
 
     def create_slot(self, name: str, title: str) -> str:
@@ -78,7 +80,7 @@ class FakeChatGateway(ChatGateway):
     def slot_rows(self, slot: str, limit: int = SLOT_ROWS_LIMIT) -> List[Dict[str, Any]]:
         self.calls.append(f"slot_rows:{slot}")
         if "slot_rows" in self.fail:
-            raise ShelfError("gateway_refused", "refused")
+            raise ShelfError(self.fail_code.get("slot_rows", "gateway_refused"), "refused")
         if slot not in self.slots:
             raise ShelfError("not_found", "no such slot")
         return list(self.slots[slot]["messages"][-limit:])
@@ -380,3 +382,95 @@ def test_app_posted_turn_is_never_counted(rig: FakeGatewayRig) -> None:
     assert len(setup_rows) >= 1, "post_message should store turnActor=app"
     seen = analyse_rows(rows)
     assert seen.not_relayed == 1, "r2 counts; r3 is not settled; the app setup turn never counts"
+
+
+# ------------------------------------------------------------------ startup cleanup (F4)
+def test_startup_drops_half_made_relay(rig: FakeGatewayRig) -> None:
+    """``startup()`` drops attaching records and deletes their slot (relays.py:873-886)."""
+    import json
+
+    out = rig.attach()
+
+    relays_path = rig.data / "relays.json"
+    doc = json.loads(relays_path.read_text())
+    half = dict(doc["relays"][0], state="attaching", relay_id="rc-aa00000000")
+    half_slot = "half-slot"
+    rig.gw.slots[half_slot] = {"title": "half", "mode": None, "messages": []}
+    half["slot_key"] = half_slot
+    doc["relays"].append(half)
+    relays_path.write_text(json.dumps(doc))
+    # Reload and call startup
+    again = rig._make_relays()
+    again.startup()
+    # The attaching record should be gone and its slot deleted
+    assert not any(r["state"] == "attaching" for r in again._records)
+    assert half_slot not in rig.gw.slots, "startup should delete the half-made slot"
+    # The active relay is still there
+    listed = again.list()["relays"]
+    assert any(r["relay_id"] == out["relay_id"] and r["state"] == "active" for r in listed)
+
+
+def test_startup_drops_record_when_delete_fails_today(rig: FakeGatewayRig) -> None:
+    """Today ``startup()`` drops the attaching record even when ``delete_slot`` fails
+    (relays.py:877 removes it before the delete attempt at 879-883).  Change F
+    (PROPOSAL.md §2.4) will move the record to ``cleanup_pending`` instead, and this
+    assertion must change to ``r['state'] == 'cleanup_pending'``."""
+    import json
+
+    out = rig.attach()
+    relays_path = rig.data / "relays.json"
+    doc = json.loads(relays_path.read_text())
+    half = dict(doc["relays"][0], state="attaching", relay_id="rc-bb00000000")
+    half["slot_key"] = "doomed-slot"
+    rig.gw.slots["doomed-slot"] = {"title": "doomed", "mode": None, "messages": []}
+    doc["relays"].append(half)
+    relays_path.write_text(json.dumps(doc))
+    # Make delete_slot fail
+    rig.gw.fail["delete_slot"] = 1
+    again = rig._make_relays()
+    again.startup()
+    # The attaching record is gone even though delete_slot failed
+    assert not any(r["state"] == "attaching" for r in again._records)
+    # The slot was NOT deleted (because delete_slot failed)
+    assert "doomed-slot" in rig.gw.slots, "slot survives when delete_slot fails"
+    # The active relay is unaffected
+    listed = again.list()["relays"]
+    assert any(r["relay_id"] == out["relay_id"] for r in listed)
+
+
+# ------------------------------------------------------------------ end: delete_chat failure (F4)
+def test_end_with_delete_chat_failure_returns_unreachable(rig: FakeGatewayRig) -> None:
+    """``end(delete_chat=True)`` returns ``chat='unreachable'`` when delete_slot fails
+    (relays.py:688-690)."""
+    out = rig.attach()
+    rig.gw.fail["delete_slot"] = 1
+    res = rig.relays.end(out["relay_id"], {"delete_chat": True})
+    assert res["chat"] == "unreachable"
+    assert res["relay"]["state"] == "ended"
+    # The slot still exists because delete failed
+    assert out["slot_key"] in rig.gw.slots
+
+
+# ------------------------------------------------------------------ check_slots: gateway_unavailable (F4)
+def test_check_slots_stops_on_gateway_unavailable(rig: FakeGatewayRig) -> None:
+    """``_check_slots`` breaks on ``gateway_unavailable``, leaving later relays unchecked
+    (relays.py:846-847)."""
+    # Create two relays for different sessions
+    when = clock_of("busy").strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+    rig.cao.add_session("rc-second", [("beef0001", "idle", when, None)])
+    out1 = rig.attach(session=RELAY_SESSION)
+    out2 = rig.relays.create({"session": "rc-second", "acknowledge_risk": True})
+    assert out2["state"] == "active"
+    rig.gw.fail["slot_rows"] = 1
+    rig.gw.fail_code["slot_rows"] = "gateway_unavailable"
+    rig.gw.calls.clear()
+    rig.relays.check()
+    # Only one slot_rows call should have been made (break on gateway_unavailable)
+    slot_rows_calls = [c for c in rig.gw.calls if c.startswith("slot_rows:")]
+    assert (
+        len(slot_rows_calls) == 1
+    ), f"gateway_unavailable should stop checking; got {len(slot_rows_calls)} slot_rows calls"
+    # Both relays should still be active (not ended)
+    states = {r["relay_id"]: r["state"] for r in rig.relays.list()["relays"]}
+    assert states[out1["relay_id"]] == "active"
+    assert states[out2["relay_id"]] == "active"
