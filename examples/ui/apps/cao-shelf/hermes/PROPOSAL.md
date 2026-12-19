@@ -89,7 +89,7 @@ sync (`http.py:314-319`).
 | **B. `ops_target` flexibility.** `relays.py:36` reads `app.json`. Hermes has no `app.json`. Accept a plain string. | On Hermes the MCP server address is set at profile creation, not in an `app.json`. | New unit test; no existing test touches this path. |
 | **C. Text constants stay in shelf-core.** `RISK` / `RISK_DETAIL` (`relays.py:87-115`) are the Kiro Crew text. Hermes gets its own `HERMES_RISK` / `HERMES_RISK_DETAIL` written from Hermes facts (§3.7, phase 5). `HANDSHAKE` (`relays.py:51-59`), templates, `CHOICE_REPLIES` (`relays.py:120-128`) are shared. | Each host shows its own risk text; protocol texts are shared. | `test_cao_shelf_agent_prompt.py` checks the shared texts word for word. |
 | **D. `Relays.__init__` accepts `ChatGateway`, not `GatewayClient`.** | Hermes passes `HermesGateway`. | Type-compatible; same test objects. |
-| **E. `START` gains optional `model`.** Add `"model": Field("str", nullable=True, max_len=128, pattern=MODEL_ID_PATTERN)` to `actions.py:203-211` and to `schemas/actions.schema.json:158-197`. `CaoWriter.create_session()` (`actions.py:139-162`) passes `model` as a query parameter to `POST /sessions`. CAO validates it with `_validate_model_id()` (`api/main.py:632-650`, regex `MODEL_ID_RE` at `constants.py:1282`) and records it on the terminal (`models/terminal.py:139`). | The Start dialog (shared UI, both hosts) exposes the field. The relay reads the conductor's model from CAO at attach time (§3.10). | New unit test. Kiro Crew Start dialog and e2e gain the field in phase 1. |
+| **E. `START` gains optional `model`.** Add `"model": Field("str", nullable=True, max_len=128, pattern=MODEL_ID_PATTERN)` to `actions.py:203-211` and to `schemas/actions.schema.json:158-197`. `CaoWriter.create_session()` (`actions.py:139-162`) passes `model` as a query parameter to `POST /sessions`. CAO validates it with `_validate_model_id()` (`api/main.py:632-650`, regex `MODEL_ID_RE` at `constants.py:1282`) and records it on the terminal (`models/terminal.py:139`). | The Start dialog (shared UI, both hosts) exposes the field. The Hermes relay reads the conductor's model from CAO at attach time (§3.10). Kiro Crew's relay model is unchanged (§3.10.7). | New unit test. Kiro Crew Start dialog and e2e gain the field in phase 1. |
 
 ### 2.5 Do not mount `cao_shelf.http` in FastAPI
 
@@ -455,7 +455,7 @@ This path costs one failed turn (zero tokens, no model output). The card shows t
 Nothing is sent twice: the setup message is the only message posted, and it fails before
 the agent produces any output.
 
-#### 3.10.4 `/model` in the relay chat: no lock, detection, warning
+#### 3.10.4 `/model` in the relay chat: no lock, detect and restore
 
 Hermes has no session-level lock that prevents `/model` or `session.mutate operation=model`.
 
@@ -469,19 +469,40 @@ Hermes has no session-level lock that prevents `/model` or `session.mutate opera
 **Detection.** `analyse_rows()` (`relays.py:287-326`) already reads the relay session's
 transcript rows at every check cycle. After a `/model` switch, `_record_model_switch()`
 (`slash_commands_model.py:213-303`) writes a note into the next user message and evicts the
-cached agent. The confirmation reply is an assistant turn produced by
-`_model_switch_confirmation()` (`slash_commands_model.py:305-363`). The backend detects
-these confirmation rows in the transcript.
+cached agent. The confirmation reply is an assistant turn that
+`_model_switch_confirmation()` (`slash_commands_model.py:305-363`) produces. The backend
+detects these confirmation rows in the transcript.
 
-**Action.** When the backend detects a model switch, the relay card shows a warning:
-*"The relay model was changed from <conductor_model> to <new_model> in the chat."*
-The relay posts a fixed notice into the relay chat with the same text. The relay does NOT
-end.
+**Action: restore the conductor's model.** When the backend detects that the relay
+session's model no longer matches the conductor's, it restores the conductor's model on the
+relay session through the same RPC the switch used:
 
-**Why not end.** The user deliberately typed `/model`. Ending the relay destroys context
-and forces a re-attach. A warning gives the user the information and the choice: switch
-back with `/model`, or accept the drift. If the relay owner considers the drift
-unacceptable, they end the relay from the card.
+```
+host.requestProfile('cao-relay', 'session.mutate', {
+  session_id, request_id, expected_revision,
+  operation: 'model',
+  payload: { model: <conductor_model> },
+  expected_generation
+})
+```
+(`tui_gateway/contracts/canonical.py:86-100`, `SessionMutateParams`). `prepare_model()`
+(`gateway/session_mutation_model.py:53-161`) resolves the pick, and the committed switch
+lands at the next turn boundary.
+
+After the restore RPC, the backend posts a fixed notice into the relay chat: *"This relay
+runs the CAO session's model <conductor_model>. The model was set back."* The card shows
+the same text once.
+
+**One restore per detected switch.** The backend records the transcript row ID of the
+switch it restored. On the next check cycle, `analyse_rows()` sees the restore's own
+confirmation row (another `/model` switch) and compares the new model to the conductor's.
+If they match, no further action is taken. The backend never issues a second restore for
+the same detected switch.
+
+**Restore failure.** If the `session.mutate` RPC fails (session busy, gateway
+unreachable, or the model is no longer available), the relay transitions to the same state
+as `relay_model_unavailable`: the relay record is marked with `end_reason:
+relay_model_restore_failed`, and the card shows the error. The relay session is deleted.
 
 #### 3.10.5 Re-attach after a conductor change
 
@@ -501,17 +522,20 @@ The installer has no `--relay-model` flag. The relay profile's own `model.defaul
 used for a relay attach. Every attach reads the conductor's model from CAO. If the
 conductor has no model, the attach is refused — the profile default is never a fallback.
 
-#### 3.10.7 Kiro Crew
+#### 3.10.7 Kiro Crew: unchanged
 
-Kiro Crew's relay also reads the conductor's model from CAO at attach time.
-`GatewayClient.create_slot` (`gateway.py:237-249`) passes the model in the
-`/api/chat/slots` body so the relay chat runs the conductor's model, not the agent's
-default. When the conductor has no model, the attach is refused with `relay_model_missing`.
-The Kiro Crew installer has no `--relay-model` flag.
+This design does not change Kiro Crew's relay model. The relay keeps its agent's model:
+`"model": "auto"` in `agents/cao-remote-control.json`, the per-App pin
+`apps.cao-shelf.model`, or the installer's `--relay-model` flag. `GatewayClient.create_slot`
+(`gateway.py:237-245`) sends only `name`, `title`, `agent`, and `agent_kind` — it passes no
+model to `/api/chat/slots`.
 
-The Start dialog on both hosts gains the model field (shared component, §4.2). On Kiro Crew
-the value is passed to CAO as the `model` query parameter of `POST /sessions` and recorded
-on the conductor terminal.
+The shared Start dialog gains the model field (§4.2). On both hosts the value is passed to
+CAO as the `model` query parameter of `POST /sessions` and recorded on the conductor
+terminal. On Kiro Crew the conductor's model is recorded but the relay does not read it.
+
+Whether Kiro Crew's relay should also take the conductor's model is an open question (§8,
+decision 4).
 
 ---
 
@@ -720,7 +744,7 @@ install.sh --uninstall [--purge-data]
 | `HermesGateway` | Each method: mock `host.requestProfile` RPC, check method name, params, error mapping. |
 | Wait tool | `register_tool` registers it. `execution_timeout` allows 1800 s. `deadline_floor` returns `seconds` argument. Plugin registers only `wait` in the relay profile, not dashboard tools. |
 | Relay profile validation | Profile config has `platform_toolsets.cli: []`, `plugins.enabled: [cao-shelf]`, `memory.provider: none`, and one MCP server with the 14 excluded tools. Phase 4 PROOF: enumerate every tool the model sees and assert exactly five. |
-| Relay model (§3.10) | Attach with conductor model: `session.create` receives the model. Attach without model: `relay_model_missing` (409). Attach with unavailable model: `relay_model_unavailable` (409). Undecidable model that fails at first turn: relay cleaned up, `relay_model_unavailable` (409). `/model` switch in relay chat: backend detects, card warns, relay posts notice, relay does not end. Re-attach after conductor change: new relay session on the new model. Re-attach when new conductor has no model: `relay_model_missing` (409). |
+| Relay model (§3.10) | Attach with conductor model: `session.create` receives the model. Attach without model: `relay_model_missing` (409). Attach with unavailable model: `relay_model_unavailable` (409). Undecidable model that fails at first turn: relay cleaned up, `relay_model_unavailable` (409). `/model` switch in relay chat: backend detects, restores conductor's model via `session.mutate`, posts notice, card shows text once; second check cycle sees restored model, no loop. Restore failure: relay ends with `relay_model_restore_failed`. Re-attach after conductor change: new relay session on the new model. Re-attach when new conductor has no model: `relay_model_missing` (409). |
 | RPC queue (page-closed) | RPCs queued while desktop is disconnected are drained on reconnect. |
 
 ### 6.2 shelf-core tests (unchanged)
@@ -821,7 +845,7 @@ md5sum ~/.hermes/config.yaml
 | 2 | Hermes backend: non-relay routes + UI without remote control | Add `/history`, history rows routes to `plugin_api.py`. Change B (`ops_target` flexibility). History drawer, All history, Settings, Tier toggles, stale dimming, live region. Import shared modules from `shelf-core/ui/`. | New route tests. Page tests (jsdom). |
 | 3 | Isolated e2e rig + installer without relay | Desktop rig-based isolation (§6.5). `install.sh` without `--accept-relay-risk`: find hermes, link plugin, enable. No relay profile yet. | `shellcheck`. Install test using desktop rig isolation. |
 | 4 | Relay profile lockdown + wait tool + PROOF as required test | Create relay profile with full lockdown (§5.1 steps 4-5). Register `wait` tool (relay profile only). **PROOF** (§3.3.3): enumerate every tool the model sees and assert exactly five. Confirm: `plugins.disabled` exact-match behaviour, `memory.provider: none` effect on memory tools, bundled in-process plugins, default catalog plugins. | Phase's own docs. |
-| 5 | Relay routes + gateway + remote control UI + Hermes risk text | Add relay routes to `plugin_api.py`. Wire `HermesGateway` with desktop SDK transport (§3.2). Wire `Relays`. Relay attach reads conductor's `model` from CAO and passes it to `session.create` (§3.10). `relay_model_missing` and `relay_model_unavailable` errors. Undecidable-model first-turn-failure cleanup (§3.10.3). `/model` switch detection, card warning, relay notice (§3.10.4). Re-attach reads new conductor's model (§3.10.5). Remote control dialog with relay chat open (§3.9). Write `HERMES_RISK` and `HERMES_RISK_DETAIL` from Hermes facts (§3.7). Installer gains `--accept-relay-risk`. Tests: relay attach with model, attach without model (`relay_model_missing`), attach with unavailable model (`relay_model_unavailable`), undecidable model first-turn failure (cleanup and error), `/model` switch detection (warning and notice, relay stays active), re-attach with new model, re-attach with no model. | New route + gateway tests. E2E journeys H1-H9. |
+| 5 | Relay routes + gateway + remote control UI + Hermes risk text | Add relay routes to `plugin_api.py`. Wire `HermesGateway` with desktop SDK transport (§3.2). Wire `Relays`. Relay attach reads conductor's `model` from CAO and passes it to `session.create` (§3.10). `relay_model_missing` and `relay_model_unavailable` errors. Undecidable-model first-turn-failure cleanup (§3.10.3). `/model` switch detection, restore via `session.mutate`, notice and card text; restore failure ends relay (§3.10.4). Re-attach reads new conductor's model (§3.10.5). Remote control dialog with relay chat open (§3.9). Write `HERMES_RISK` and `HERMES_RISK_DETAIL` from Hermes facts (§3.7). Installer gains `--accept-relay-risk`. Tests: relay attach with model, attach without model (`relay_model_missing`), attach with unavailable model (`relay_model_unavailable`), undecidable model first-turn failure (cleanup and error), `/model` switch detection (restore succeeds: model back, notice posted, no loop on second cycle), `/model` restore failure (relay ends with `relay_model_restore_failed`), re-attach with new model, re-attach with no model. | New route + gateway tests. E2E journeys H1-H9. |
 | 6 | Docs | Update README to match Kiro Crew depth. Update feature-map. Each earlier phase updated its own docs. | Review. |
 
 ---
@@ -831,5 +855,6 @@ md5sum ~/.hermes/config.yaml
 | # | Decision | Status | Decided |
 |---|----------|--------|---------|
 | 1 | **Consent step for remote control.** | **Decided.** Both gates: the installer prints the risk and requires `--accept-relay-risk` to create the relay profile. The UI shows the risk again on each relay creation (`acknowledge_risk: true` in the API, `relays.py:200-207`). | Without a flag, a user who runs `install.sh` without reading creates a relay profile they did not intend. With both gates, the user sees the risk twice: once at install, once at first use. |
-| 2 | **Relay model.** | **Decided.** The CAO session defines the model; the relay never picks its own. The conductor must have a model — no model, no attach (`relay_model_missing`). At attach, the backend reads the conductor terminal's `model` from CAO and passes it to `session.create`. No `--relay-model`, no profile-default fallback. An undecidable model that passes `session.create` but fails at the first turn is cleaned up. A `/model` switch in the relay chat produces a card warning; the relay stays active. | The model follows the work, not the relay profile. A session started with `claude-haiku-4.5` gets a cheap relay; one started with `claude-sonnet-4.5` gets a capable one. The user picks the model once, in the Start dialog. |
+| 2 | **Relay model (Hermes).** | **Decided.** The CAO session defines the model; the Hermes relay never picks its own. The conductor must have a model — no model, no attach (`relay_model_missing`). At attach, the backend reads the conductor terminal's `model` from CAO and passes it to `session.create`. No `--relay-model`, no profile-default fallback. An undecidable model that passes `session.create` but fails at the first turn is cleaned up. A `/model` switch in the relay chat is restored to the conductor's model automatically (§3.10.4); restore failure ends the relay. Kiro Crew's relay model is unchanged (§3.10.7, decision 4). | The model follows the work, not the relay profile. A session started with `claude-haiku-4.5` gets a cheap relay; one started with `claude-sonnet-4.5` gets a capable one. The user picks the model once, in the Start dialog. |
 | 3 | **Page-closed relay behaviour.** | **Decided.** The backend queues setup, end, and takeover notices. It drains them when the page reopens. The relay chat itself keeps working while the page is closed: the agent's session on the relay profile is a backend process, independent of the desktop page. Only the shelf plugin's RPCs (create session, post setup message, read transcript, delete session) need the page. | A relay that needs an attach while the page is closed waits until the user reopens the page. The conductor session's terminal prompt is not answered until then. |
+| 4 | **Kiro Crew relay model.** | **Open.** Should Kiro Crew's relay also take the conductor's model from CAO? Today the relay uses the agent's model (`"model": "auto"` in `cao-remote-control.json`, `--relay-model`, `apps.cao-shelf.model`). Changing it needs: (a) confirm that Kiro Crew's `/api/chat/slots` accepts a model field (unverified — `GatewayClient.create_slot` at `gateway.py:237-245` sends only `name`, `title`, `agent`, `agent_kind`); (b) remove the documented `--relay-model` installer flag. This design does not change Kiro Crew's relay model (§3.10.7). | A unified rule ("the CAO session always defines the relay model") is simpler. But it requires a Kiro Crew slot API change and removes a flag users may rely on. |
