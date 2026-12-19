@@ -561,7 +561,7 @@ def launch(
             # failure: show its reason (a 400's ``detail``, e.g. an unavailable
             # Kiro engine) instead of the generic "Failed to connect" arm below.
             detail = _extract_error_detail(response, str(exc))
-            if response.status_code == 403 and caller_terminal_id:
+            if response.status_code == 403 and caller_terminal_id and "no registered row" in detail:
                 detail += (
                     f" This launch was made from terminal {caller_terminal_id}. If that "
                     "terminal no longer exists, unset CAO_TERMINAL_ID to launch as an operator."
@@ -672,10 +672,15 @@ def launch(
             try:
                 wait_for_initial_delivery(terminal["id"], timeout=_init_allowance(agents, settings))
             except click.ClickException as exc:
-                if caller_terminal_id and "Failed to poll terminal delivery state" in exc.message:
+                if (
+                    caller_terminal_id
+                    and "Failed to poll terminal delivery state" in exc.message
+                    and "404" in exc.message
+                ):
                     exc.message += (
-                        " A launch made from a terminal is removed when its start fails; "
-                        f"the failure reason was sent to the inbox of terminal {caller_terminal_id}."
+                        " A launch made from a terminal is removed when its start fails, "
+                        f"and CAO sends the failure reason to the inbox of terminal "
+                        f"{caller_terminal_id}."
                     )
                 raise
             if is_async:

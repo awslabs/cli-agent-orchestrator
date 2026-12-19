@@ -2094,3 +2094,27 @@ def test_launch_prompt_says_the_ceiling_is_capped_by_the_launching_terminal(monk
     assert "(capped by the ceiling of terminal abcd1234)" in result.output
     result, _ = _launch_in_terminal(monkeypatch, None, [], post_setup=None)
     assert "capped by the ceiling" not in result.output
+
+
+def test_launch_ceiling_403_from_a_terminal_gives_no_unset_remedy(monkeypatch):
+    import requests
+
+    def refuse(response):
+        response.status_code = 403
+        response.json.return_value = {
+            "detail": "Delegation refused: terminal abcd1234 may not launch with execute_bash."
+        }
+        response.raise_for_status.side_effect = requests.HTTPError("403", response=response)
+
+    result, _ = _launch_in_terminal(monkeypatch, "abcd1234", ["--yolo"], post_setup=refuse)
+    assert result.exit_code != 0
+    assert "unset CAO_TERMINAL_ID" not in result.output
+
+
+def test_launch_headless_auth_failure_from_a_terminal_is_not_called_a_failed_start(monkeypatch):
+    boom = click.ClickException("Failed to poll terminal delivery state: 401 Unauthorized")
+    result, _ = _launch_in_terminal(
+        monkeypatch, "abcd1234", ["--headless", "--yolo", "do it"], wait_side_effect=boom
+    )
+    assert result.exit_code != 0
+    assert "inbox of terminal" not in result.output
