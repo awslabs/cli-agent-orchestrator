@@ -6,7 +6,7 @@ with no API key so only unauthenticated read-only tools are exercised.
 
 Usage:
     uv run python examples/integrations/battle-training-arena/run.py --limit 5
-    uv run --with mcp python examples/integrations/battle-training-arena/run.py --json
+    uv run --with mcp python path/to/run.py --json
 """
 
 from __future__ import annotations
@@ -45,6 +45,16 @@ def _expect_dict_list(value: Any, label: str) -> list[dict[str, Any]]:
     return value
 
 
+def _extract_expected_list(raw: Any, key: str, tool_name: str) -> Any:
+    if isinstance(raw, dict):
+        if key not in raw:
+            raise RuntimeError(
+                f"{tool_name} response dict missing expected {key!r} key: {sorted(raw)}"
+            )
+        return raw[key]
+    return raw
+
+
 def parse_tool_result(result: CallToolResult) -> Any:
     """Extract structured or JSON text content from an MCP tool result."""
     text = "\n".join(b.text for b in result.content if isinstance(b, TextContent))
@@ -77,14 +87,8 @@ async def fetch_briefing_from_session(
     leaderboard_raw = parse_tool_result(
         await session.call_tool("get_ladder", {"limit": limit})
     )
-    ladders_val = (
-        ladders_raw.get("ladders", []) if isinstance(ladders_raw, dict) else ladders_raw
-    )
-    entries_val = (
-        leaderboard_raw.get("entries", [])
-        if isinstance(leaderboard_raw, dict)
-        else leaderboard_raw
-    )
+    ladders_val = _extract_expected_list(ladders_raw, "ladders", "list_ladders")
+    entries_val = _extract_expected_list(leaderboard_raw, "entries", "get_ladder")
     ladders = _expect_dict_list(ladders_val, "ladders")
     top_bots = _expect_dict_list(entries_val, "top_bots")[:limit]
     return {

@@ -110,9 +110,9 @@ class TestFetchBriefing:
             ),
             leaderboard_result=_text_result(
                 '{"entries": ['
-                '{"bot_name": "alpha", "rating": 1450},'
-                '{"bot_name": "beta", "rating": 1410},'
-                '{"bot_name": "gamma", "rating": 1390}'
+                '{"bot": "alpha", "rating": 1450},'
+                '{"bot": "beta", "rating": 1410},'
+                '{"bot": "gamma", "rating": 1390}'
                 "]}"
             ),
         )
@@ -122,7 +122,7 @@ class TestFetchBriefing:
         assert briefing["endpoint"] == "https://example.test/mcp"
         assert briefing["tool_count"] == 3
         assert len(briefing["ladders"]) == 1
-        assert [b["bot_name"] for b in briefing["top_bots"]] == ["alpha", "beta"]
+        assert [b["bot"] for b in briefing["top_bots"]] == ["alpha", "beta"]
         assert session.calls == [
             ("list_ladders", {}),
             ("get_ladder", {"limit": 2}),
@@ -149,6 +149,29 @@ class TestFetchBriefing:
             asyncio.run(
                 run.fetch_briefing_from_session(
                     bad_entries_session, "https://example.test/mcp", limit=2
+                )
+            )
+
+    def test_rejects_dict_missing_expected_keys(self) -> None:
+        missing_ladders = FakeBattleTrainingSession(
+            ladders_result=_text_result('{"error": "maintenance"}'),
+            leaderboard_result=_text_result('{"entries": []}'),
+        )
+        with pytest.raises(RuntimeError, match="missing expected 'ladders' key"):
+            asyncio.run(
+                run.fetch_briefing_from_session(
+                    missing_ladders, "https://example.test/mcp", limit=2
+                )
+            )
+
+        missing_entries = FakeBattleTrainingSession(
+            ladders_result=_text_result('{"ladders": []}'),
+            leaderboard_result=_text_result('{"status": "unavailable"}'),
+        )
+        with pytest.raises(RuntimeError, match="missing expected 'entries' key"):
+            asyncio.run(
+                run.fetch_briefing_from_session(
+                    missing_entries, "https://example.test/mcp", limit=2
                 )
             )
 
