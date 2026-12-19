@@ -429,8 +429,10 @@ def test_startup_drops_record_when_delete_fails_today(rig: FakeGatewayRig) -> No
     rig.gw.fail["delete_slot"] = 1
     again = rig._make_relays()
     again.startup()
-    # The attaching record is gone even though delete_slot failed
-    assert not any(r["state"] == "attaching" for r in again._records)
+    # The record for this specific relay id is gone (not just state != attaching)
+    assert not any(
+        r["relay_id"] == "rc-bb00000000" for r in again._records
+    ), "relay rc-bb00000000 should be absent from _records"
     # The slot was NOT deleted (because delete_slot failed)
     assert "doomed-slot" in rig.gw.slots, "slot survives when delete_slot fails"
     # The active relay is unaffected

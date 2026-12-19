@@ -128,7 +128,11 @@ class ChatGateway(abc.ABC):
         a dict with optional keys ``mid`` (row id, str), ``turnActor`` (str,
         ``"app"`` for host-posted turns), and ``resolved`` (bool, permission
         rows).  The module function ``analyse_rows`` reads these three ``meta``
-        keys.
+        keys.  Tool and permission rows must carry the called tool's name in
+        ``content`` or ``meta`` so that ``_names_forward_tool()``
+        (``relays.py:242-245``), which searches ``json.dumps([content, meta])``,
+        can find it.  On Hermes, where the tool name lives in a separate field,
+        ``slot_rows()`` copies it into ``meta.name`` (see PROPOSAL.md §3.5).
 
         Raises ``ShelfError``: ``invalid_request`` (bad slot key),
         ``not_found`` (chat gone; ``Relays._check_slots`` branches on this),
