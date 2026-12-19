@@ -1,7 +1,8 @@
 """Chat gateway: the abstract interface and the Kiro Crew implementation.
 
-``ChatGateway`` defines the six calls ``Relays`` makes to manage relay chat slots.
-``GatewayClient`` is the Kiro Crew implementation.
+``ChatGateway`` defines the five calls ``Relays`` makes to manage relay chat slots.
+``GatewayClient`` is the Kiro Crew implementation (and adds ``available()``, which only
+its own transport uses).
 
 Kiro Crew specifics:
 
@@ -77,11 +78,7 @@ def _loopback_origin(origin: str) -> Optional[str]:
 
 
 class ChatGateway(abc.ABC):
-    """The six calls ``Relays`` makes to manage relay chat slots."""
-
-    @abc.abstractmethod
-    def available(self) -> bool:
-        """True when the gateway can be reached."""
+    """The five calls ``Relays`` makes to manage relay chat slots."""
 
     @abc.abstractmethod
     def create_slot(self, name: str, title: str) -> str:

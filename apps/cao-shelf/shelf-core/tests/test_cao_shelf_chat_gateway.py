@@ -1,6 +1,6 @@
 """``ChatGateway`` interface: a minimal fake drives ``Relays`` through every transition.
 
-The fake implements the six abstract methods with in-memory dicts. No Kiro Crew
+The fake implements the five abstract methods with in-memory dicts. No Kiro Crew
 env vars, no opener, no HTTP — proving that ``Relays`` depends only on the interface.
 """
 
@@ -28,17 +28,10 @@ class FakeChatGateway(ChatGateway):
     def __init__(self) -> None:
         self.slots: Dict[str, Dict[str, Any]] = {}
         self.calls: List[str] = []
-        self._available = True
         self.fail: Dict[str, int] = {}
-
-    def available(self) -> bool:
-        self.calls.append("available")
-        return self._available
 
     def create_slot(self, name: str, title: str) -> str:
         self.calls.append(f"create_slot:{name}")
-        if not self._available:
-            raise ShelfError("gateway_unavailable", "unavailable")
         if "create_slot" in self.fail:
             raise ShelfError("gateway_refused", "refused")
         key = name
@@ -145,11 +138,10 @@ def test_attach_through_chat_gateway_creates_slot_and_posts_setup(rig: FakeGatew
 
 def test_attach_calls_create_set_mode_post_in_order(rig: FakeGatewayRig) -> None:
     rig.attach()
-    ops = [c for c in rig.gw.calls if not c.startswith("available")]
-    assert len(ops) == 3
-    assert ops[0].startswith("create_slot:")
-    assert ops[1].startswith("set_mode:") and ":normal" in ops[1]
-    assert ops[2].startswith("post_message:")
+    assert len(rig.gw.calls) == 3
+    assert rig.gw.calls[0].startswith("create_slot:")
+    assert rig.gw.calls[1].startswith("set_mode:") and ":normal" in rig.gw.calls[1]
+    assert rig.gw.calls[2].startswith("post_message:")
 
 
 def test_second_attach_is_refused(rig: FakeGatewayRig) -> None:
@@ -235,15 +227,6 @@ def test_set_mode_failure_deletes_slot_and_leaves_no_record(rig: FakeGatewayRig)
     with pytest.raises(ShelfError):
         rig.attach()
     assert rig.gw.slots == {}
-    assert rig.relays.list()["relays"] == []
-
-
-# ------------------------------------------------------------------ unavailable gateway
-def test_unavailable_gateway_refuses_attach(rig: FakeGatewayRig) -> None:
-    rig.gw._available = False
-    with pytest.raises(ShelfError) as err:
-        rig.attach()
-    assert err.value.code == "gateway_unavailable"
     assert rig.relays.list()["relays"] == []
 
 
