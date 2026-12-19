@@ -163,17 +163,26 @@ text is not read.
 
 | Vibe `state` | CAO status |
 | --- | --- |
-| `idle` / `done` | `IDLE` before the first task, then `COMPLETED` |
+| `idle` | `IDLE` |
 | `working` | `PROCESSING` |
 | `blocked` | `WAITING_USER_ANSWER` |
 | `error` | `ERROR` |
+| `done` | `COMPLETED` |
 | no report yet | `UNKNOWN` |
 
 After CAO sends a message, the status stays `PROCESSING` until Vibe reports
 `working`, `blocked` or `error`, because the last report belongs to the
-previous turn. If no such report arrives within 15 seconds, the status falls
-back to the last reported Vibe state, mapped as in the table: `IDLE` if no turn
-has started yet, else the status of the turn that is running or finished.
+previous turn. If no such report arrives within 15 seconds, the status depends
+on what ran when CAO sent the message:
+
+- A message sent while a turn was already `working` or `blocked` gets no turn
+  report of its own. It keeps that turn's status, and the turn's `done` reads
+  `COMPLETED`, also within the 15 seconds.
+- A message sent when no turn was running started no turn, for example because
+  its Enter was swallowed. The status is `ERROR` until Vibe reports `working`,
+  `blocked`, `error` or `done`, or CAO sends another message, so the previous
+  turn's answer is never read as the answer to this message.
+
 After a `cao-server` restart, a rebuilt provider seeds its state from the last
 OSC 7501 report in the last 64 KiB (65,536 bytes) of
 `logs/terminal/<terminal-id>.log` (see

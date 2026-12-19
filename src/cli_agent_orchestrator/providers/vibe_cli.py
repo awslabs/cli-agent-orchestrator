@@ -52,6 +52,7 @@ _AWAITING_TURN_TIMEOUT_S = 15.0
 # Tail of logs/terminal/<id>.log scanned once to seed status on a provider rebuilt after restart.
 _RESTORE_LOG_TAIL_BYTES = 65536
 _STATE_STATUS = {
+    "idle": TerminalStatus.IDLE,
     "working": TerminalStatus.PROCESSING,
     "blocked": TerminalStatus.WAITING_USER_ANSWER,
     "error": TerminalStatus.ERROR,
@@ -208,6 +209,10 @@ class VibeCliProvider(BaseProvider):
         self._state: Optional[str] = None
         self._awaiting_turn = False
         self._awaiting_turn_since: Optional[float] = None
+        # Whether a turn ran when the awaited message was sent: Vibe reports no new turn for it.
+        self._turn_active_at_dispatch = False
+        # A message sent with no turn running started none in time (a swallowed Enter).
+        self._turn_overdue = False
         self._log_seeded = False
         self._osc_carry = ""
         # Vibe names of the MCP servers: startup waits for the profile's own, a plugin server
@@ -458,14 +463,24 @@ class VibeCliProvider(BaseProvider):
         path.write_text(content, encoding="utf-8")
 
     def record_status_chunk(self, chunk: str, epoch: int) -> None:
-        """Keep Vibe's latest OSC 7501 state; called for each chunk under the monitor lock."""
+        """Keep Vibe's latest OSC 7501 state; called for each chunk under the monitor lock.
+
+        A turn report ends the wait for a new turn and shows that a message was dispatched,
+        also to a provider rebuilt after a restart whose log tail held no report. A ``done``
+        while a message sent outside a turn waits belongs to an earlier turn and ends nothing.
+        """
         data = self._osc_carry + chunk
         states = _PROGRAM_STATUS_PATTERN.findall(data)
         if states:
             self._state = states[-1]
-            if any(s in ("working", "blocked", "error") for s in states):
+            if any(s in ("working", "blocked", "error") for s in states) or (
+                "done" in states and (not self._awaiting_turn or self._turn_active_at_dispatch)
+            ):
                 self._awaiting_turn = False
                 self._awaiting_turn_since = None
+                self._turn_active_at_dispatch = False
+                self._turn_overdue = False
+                self._task_dispatched = True
         # A read can end inside a report; keep its start for the next chunk.
         start = data.rfind(_OSC_START)
         if start != -1 and not _OSC_TERMINATOR_RE.search(data, start + 2):
@@ -474,11 +489,11 @@ class VibeCliProvider(BaseProvider):
             self._osc_carry = "\x1b" if data.endswith("\x1b") else ""
 
     def _seed_state_from_log(self) -> None:
-        """Seed the status once from ``logs/terminal/<id>.log``, before the first status read.
+        """Seed the status from ``logs/terminal/<id>.log`` before the first status read or message.
 
         This restores a provider rebuilt after a server restart. A live report that came first
         stays the state. Any turn report in the log means that a message was dispatched before
-        the restart, so a later ``done`` reads as COMPLETED.
+        the restart.
         """
         self._log_seeded = True
         log_path = LOG_DIR / "terminal" / f"{self.terminal_id}.log"
@@ -511,25 +526,39 @@ class VibeCliProvider(BaseProvider):
             return TerminalStatus.UNKNOWN
         if self._awaiting_turn:
             if (
-                self._awaiting_turn_since is not None
-                and time.monotonic() - self._awaiting_turn_since >= _AWAITING_TURN_TIMEOUT_S
+                self._awaiting_turn_since is None
+                or time.monotonic() - self._awaiting_turn_since < _AWAITING_TURN_TIMEOUT_S
             ):
-                # No ``working`` came: the message started no turn (a swallowed Enter), or it
-                # came during a turn, which Vibe does not report again. The last report counts.
-                self._awaiting_turn = False
-                self._awaiting_turn_since = None
-            else:
                 # Until Vibe reports ``working``, the last report is from an earlier turn.
                 return TerminalStatus.PROCESSING
-        if self._state in ("idle", "done"):
+            # No turn report came. Vibe reports none for a message sent during a turn, so that
+            # turn's status counts. Any other message started no turn (a swallowed Enter), and
+            # the last report would pass the earlier turn's answer off as the answer to it.
+            self._awaiting_turn = False
+            self._awaiting_turn_since = None
+            self._turn_overdue = not self._turn_active_at_dispatch
+            self._turn_active_at_dispatch = False
+        if self._turn_overdue:
+            return TerminalStatus.ERROR
+        if self._state == "done":
+            # A dispatch is known from a message, a live turn report or one in the log.
             return TerminalStatus.COMPLETED if self._task_dispatched else TerminalStatus.IDLE
         return _STATE_STATUS.get(self._state, TerminalStatus.UNKNOWN)
 
     def mark_input_received(self) -> None:
-        """Hold the status at PROCESSING until Vibe starts the turn for this message."""
+        """Hold the status at PROCESSING until Vibe starts the turn for this message.
+
+        Notes whether a turn runs: a message sent during a turn starts no new turn report. A
+        provider rebuilt after a restart can get a message before its first status read, so
+        the log is read first.
+        """
+        if not self._log_seeded:
+            self._seed_state_from_log()
         super().mark_input_received()
         self._awaiting_turn = True
         self._awaiting_turn_since = time.monotonic()
+        self._turn_active_at_dispatch = self._state in ("working", "blocked")
+        self._turn_overdue = False
 
     def extract_last_message_from_script(self, script_output: str) -> str:
         """Return the answer to the last message, read from Vibe's session journal.

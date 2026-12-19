@@ -25,7 +25,12 @@ from cli_agent_orchestrator.constants import SECURITY_PROMPT
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import OutputExtractionError
-from cli_agent_orchestrator.providers.vibe_cli import _OSC_CARRY_MAX, ProviderError, VibeCliProvider
+from cli_agent_orchestrator.providers.vibe_cli import (
+    _OSC_CARRY_MAX,
+    _RESTORE_LOG_TAIL_BYTES,
+    ProviderError,
+    VibeCliProvider,
+)
 
 MODULE = "cli_agent_orchestrator.providers.vibe_cli"
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -280,38 +285,59 @@ def test_restored_provider_seeds_state_from_terminal_log(cao_home):
     assert missing.get_status("") == TerminalStatus.UNKNOWN
 
 
-def test_awaiting_turn_latch_expires_to_the_last_report_when_no_turn_starts(monkeypatch):
-    """A swallowed submit drops the PROCESSING latch after the confirm timeout.
+@pytest.mark.parametrize("last_report", ["idle", "done"])
+def test_swallowed_submit_reads_error_until_a_new_message_or_a_late_turn(monkeypatch, last_report):
+    """A message sent with no turn running reads ERROR once 15 s pass without a turn report.
 
-    No turn started, so the last report counts again: the earlier turn's ``done``.
+    The last report is Vibe's startup ``idle`` or the earlier turn's ``done``. Read as
+    COMPLETED, it would make the caller take that turn's answer as the answer to this message,
+    and an IDLE after PROCESSING settles the caller the same way. A new message, or a turn that
+    starts late, ends the ERROR.
 
     :param monkeypatch: Pytest monkeypatch fixture.
+    :param last_report: Vibe's last report before the message.
     """
     clock = [100.0]
     monkeypatch.setattr(f"{MODULE}.time.monotonic", lambda: clock[0])
-
-    stream = load_fixture(TWO_TURNS)
     provider = make_provider()
-    provider.record_status_chunk(stream[: report_end(stream, "done", 1)], epoch=0)
+    provider.record_status_chunk(f"\x1b]7501;state={last_report}:app=vibe\x1b\\", epoch=0)
     provider.mark_input_received()
     assert provider.get_status("") == PROCESSING
-
     clock[0] += 20.0
-    assert provider.get_status("") == COMPLETED
-
-    provider.mark_input_received()
-    assert provider.get_status("") == PROCESSING
-    provider.record_status_chunk("\x1b]7501;state=error:app=vibe\x1b\\", epoch=1)
     assert provider.get_status("") == TerminalStatus.ERROR
 
+    provider.mark_input_received()
+    assert provider.get_status("") == PROCESSING
+    clock[0] += 20.0
+    assert provider.get_status("") == TerminalStatus.ERROR
+    provider.record_status_chunk("\x1b]7501;state=working:app=vibe\x1b\\", epoch=1)
+    assert provider.get_status("") == PROCESSING
+    provider.record_status_chunk("\x1b]7501;state=done:app=vibe\x1b\\", epoch=1)
+    assert provider.get_status("") == COMPLETED
 
-def test_latch_expiry_during_a_turn_keeps_the_turn_status(monkeypatch):
-    """A message sent while a turn runs reads as that turn once its latch expires.
+
+def test_an_idle_report_after_a_turn_reads_idle():
+    """``idle`` reads IDLE also after a turn; only ``done``, the end of a turn, reads COMPLETED."""
+    provider = make_provider()
+    provider.record_status_chunk("\x1b]7501;state=idle:app=vibe\x1b\\", epoch=0)
+    provider.mark_input_received()
+    provider.record_status_chunk(
+        "\x1b]7501;state=working:app=vibe\x1b\\\x1b]7501;state=done:app=vibe\x1b\\", epoch=0
+    )
+    assert provider.get_status("") == COMPLETED
+    provider.record_status_chunk("\x1b]7501;state=idle:app=vibe\x1b\\", epoch=0)
+    assert provider.get_status("") == TerminalStatus.IDLE
+
+
+@pytest.mark.parametrize("expired", [True, False], ids=["latch-expired", "done-before-expiry"])
+def test_latch_expiry_during_a_turn_keeps_the_turn_status(monkeypatch, expired):
+    """A message sent while a turn runs reads as that turn: PROCESSING, then COMPLETED at ``done``.
 
     Vibe reports no second ``working`` for such a message, so the latch expires while the turn
-    still runs: PROCESSING until ``done``, then COMPLETED.
+    still runs, or the turn's ``done`` comes before the latch expires.
 
     :param monkeypatch: Pytest monkeypatch fixture.
+    :param expired: Whether the latch expires before the turn's ``done``.
     """
     clock = [100.0]
     monkeypatch.setattr(f"{MODULE}.time.monotonic", lambda: clock[0])
@@ -320,7 +346,8 @@ def test_latch_expiry_during_a_turn_keeps_the_turn_status(monkeypatch):
     provider.mark_input_received()
     provider.record_status_chunk("\x1b]7501;state=working:app=vibe\x1b\\", epoch=0)
     provider.mark_input_received()
-    clock[0] += 20.0
+    if expired:
+        clock[0] += 20.0
     assert provider.get_status("") == PROCESSING
     provider.record_status_chunk("\x1b]7501;state=done:app=vibe\x1b\\", epoch=0)
     assert provider.get_status("") == COMPLETED
@@ -357,6 +384,57 @@ def test_provider_rebuilt_during_a_turn_completes_at_the_live_done(
         assert provider.get_status("") == seeded_status
     provider.record_status_chunk("\x1b]7501;state=done:app=vibe\x1b\\", epoch=1)
     assert provider.get_status("") == COMPLETED
+
+
+def test_message_to_a_rebuilt_provider_before_its_first_status_read_keeps_the_turn(
+    cao_home, monkeypatch
+):
+    """A message that reaches a rebuilt provider before any status read sees the running turn.
+
+    After a restart, input can arrive before the first output chunk makes the status monitor
+    read the status. The log tail shows a running turn, which reports no new ``working`` for
+    the message: its status counts after the latch, and its ``done`` reads as COMPLETED.
+
+    :param cao_home: Temporary CAO home.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    clock = [100.0]
+    monkeypatch.setattr(f"{MODULE}.time.monotonic", lambda: clock[0])
+    log_dir = cao_home / "logs" / "terminal"
+    log_dir.mkdir(parents=True)
+    (log_dir / "term-1.log").write_text(
+        "\x1b]7501;state=idle:app=vibe\x1b\\\x1b]7501;state=working:app=vibe\x1b\\",
+        encoding="utf-8",
+    )
+    provider = make_provider()
+    provider.mark_input_received()
+    clock[0] += 20.0
+    assert provider.get_status("") == PROCESSING
+    provider.record_status_chunk("\x1b]7501;state=done:app=vibe\x1b\\", epoch=1)
+    assert provider.get_status("") == COMPLETED
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_provider_rebuilt_inside_a_long_turn_completes_at_the_live_done(cao_home, size):
+    """A provider rebuilt when the log tail holds no report reads the live ``done`` as COMPLETED.
+
+    The recorded second turn writes 111,114 bytes between its ``working`` and its ``done``,
+    more than the tail of the terminal log that a rebuilt provider reads. Rebuilt before that
+    ``done``, the provider finds no report and no sign of a dispatch.
+
+    :param cao_home: Temporary CAO home.
+    :param size: Characters per chunk of the live output.
+    """
+    stream = load_fixture(TWO_TURNS)
+    working_end = report_end(stream, "working", 2)
+    done_start = stream.index("\x1b]7501;state=done", working_end)
+    assert len(stream[working_end:done_start].encode("utf-8")) > _RESTORE_LOG_TAIL_BYTES
+    log_dir = cao_home / "logs" / "terminal"
+    log_dir.mkdir(parents=True)
+    (log_dir / "term-1.log").write_text(stream[:done_start], encoding="utf-8")
+    provider = make_provider()
+    assert provider.get_status("") == TerminalStatus.UNKNOWN
+    assert replay(provider, stream[done_start:], size)[-1] == COMPLETED
 
 
 # -- Launch command ----------------------------------------------------------
