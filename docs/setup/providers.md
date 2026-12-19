@@ -540,7 +540,15 @@ def reject(constant):
     raise SystemExit("settings is not valid JSON: stop and ask")
 
 
-data = json.loads(settings.read_text(), parse_constant=reject) if settings.exists() else {}
+def big_int(text):
+    # Valid JSON, but Python refuses an integer of more than 4300 digits.
+    try:
+        return int(text)
+    except ValueError:
+        return float("inf")
+
+
+data = json.loads(settings.read_text(), parse_constant=reject, parse_int=big_int) if settings.exists() else {}
 if not isinstance(data, dict):
     raise SystemExit("settings is not a JSON object: stop and ask")
 state = {"file_existed": settings.exists(),
@@ -578,8 +586,16 @@ def reject(constant):
     raise SystemExit("settings is not valid JSON: stop and ask")
 
 
+def big_int(text):
+    # Valid JSON, but Python refuses an integer of more than 4300 digits.
+    try:
+        return int(text)
+    except ValueError:
+        return float("inf")
+
+
 state = json.loads(record.read_text())
-data = json.loads(settings.read_text(), parse_constant=reject)
+data = json.loads(settings.read_text(), parse_constant=reject, parse_int=big_int)
 key = "skipDangerousModePermissionPrompt"
 if not isinstance(data, dict) or data.get(key) is not True:
     raise SystemExit("key changed or settings invalid: leave unchanged and ask")
