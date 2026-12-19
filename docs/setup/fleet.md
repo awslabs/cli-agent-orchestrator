@@ -439,14 +439,18 @@ Skip this unless the user wants the panel to survive a reboot (Linux only).
 from the unit:
 
 ```bash
-systemctl is-active fleet-panel.service
-journalctl -u fleet-panel.service -n 20 --no-pager
+systemctl show -p ActiveState,SubState,NRestarts fleet-panel.service
+sleep 10
+systemctl show -p ActiveState,SubState,NRestarts fleet-panel.service
 ```
 
-`active`, and a journal with `Uvicorn running on` and no `address already in use` or
-restart lines, mean the service itself is running. Then step 7's 401 check passes on the
-unit's host and port. A bind error means the step 7 panel still runs: ask the user to stop
-it.
+It passes only if both reads show `ActiveState=active`, `SubState=running` and the same
+`NRestarts` value (systemd counts each automatic restart there), so the unit is not
+crash-looping. Then step 7's 401 check passes on the unit's host and port.
+
+If it fails, look for the cause in `journalctl -u fleet-panel.service -n 20 --no-pager`.
+That may need the `adm` or `systemd-journal` group or `sudo`, and an empty journal is not
+a pass. A bind error means the step 7 panel still runs: ask the user to stop it.
 
 ## 9. Optional: the AI conductor
 
