@@ -72,11 +72,11 @@ noise. `test/test_cao_contributing_skill_accuracy.py` fails if this table drifts
 
 | Job | Runs | Blocking? |
 |-----|------|-----------|
-| **Unit Tests** (3.11 / 3.12) | `uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ --ignore=test/providers/test_kiro_cli_integration.py --ignore=test/e2e -m "not e2e" --cov=src/cli_agent_orchestrator --cov-branch --cov-fail-under=80 --cov-report=term-missing --cov-report=json -n auto --dist loadgroup` | **Yes** |
-| ↳ step: **Validate Markdown links** | `uv run python scripts/validate_markdown_links.py` — every relative link in every tracked `.md`, including `skills/` | **Yes** |
-| ↳ step: **Check links inside each built agent plugin package** | `make check-agent-plugin-links` — builds each `agent-plugin/` package on its own and checks its links, including the generated `README.md` and `CHANGELOG.md` | **Yes** |
+| **Unit Tests** (3.11 / 3.12; 3.12 only when the `python` filter below is false) | `uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ --ignore=test/providers/test_kiro_cli_integration.py --ignore=test/e2e -m "not e2e" --cov=src/cli_agent_orchestrator --cov-branch --cov-fail-under=80 --cov-report=term-missing --cov-report=json -n logical --dist loadgroup` | **Yes** |
 | **E2E (mock_cli)** | keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner with real tmux; mock_cli cannot call MCP tools | **Yes** |
 | **Code Quality** | black `--check`, isort `--check-only`, `uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/`, then `uv run python scripts/mypy_ratchet.py` | **Yes** (all four; the mypy step's `continue-on-error` was removed in issue #1005) |
+| ↳ step: **Validate Markdown links** | `uv run python scripts/validate_markdown_links.py` — every relative link in every tracked `.md`, including `skills/` | **Yes** |
+| ↳ step: **Check links inside each built agent plugin package** | `make check-agent-plugin-links` — builds each `agent-plugin/` package on its own and checks its links, including the generated `README.md` and `CHANGELOG.md` | **Yes** |
 | **AG-UI demo (shift-left recording)** | boots a `CAO_AGUI_ENABLED` server, drives the viewer, records a GIF artifact | **Yes** |
 | **AG-UI construct demos (shift-left recordings)** | same pattern for the L2 construct library | **Yes** |
 | **AG-UI stock-client live (AC3)** | drives a real third-party AG-UI client against the surface | **Yes** |
@@ -92,7 +92,7 @@ noise. `test/test_cao_contributing_skill_accuracy.py` fails if this table drifts
 | **CodeQL** | GitHub Actions, JavaScript/TypeScript, Python, and Rust analysis and upload in the same CI run, including forks after required workflow approval | **Yes** — no project build; the hosted scan/status rules remain as documented in `SECURITY.md` |
 | **Dependency Security** | Full locked npm, Bun, uv, and Cargo inventories, including development dependencies and unfixed advisories, classified against a shipped set measured from the builds; independent clean-install mitigation checks | **Yes** — every HIGH/CRITICAL finding in the shipped set (wheel runtime closure, bundled web/MCP App/docs packages, TUI crates, the decision-model-host CDK app's runtime packages, the CAO Shelf Kiro Crew page bundle and the Hermes page's imports), a malware advisory anywhere, a toolchain HIGH/CRITICAL with a fix that the PR adds or changes, or any scan, completeness or shipped-set error, fails; other toolchain-only findings are listed and do not block; locally, build the bundles first, then `scripts/security-scan.sh dependencies` with Trivy installed |
 | **Dependency Review** | `actions/dependency-review-action` over the PR's dependency delta: `fail-on-severity: high` plus denied licences `GPL-3.0`/`AGPL-3.0` | **Yes** — CI-only; there is nothing to run locally, and it is skipped on forks (`if: github.repository == 'awslabs/cli-agent-orchestrator'`), so a green run on your fork has not exercised it |
-| **Changed paths for filtered jobs** | PRs compare base with tested head and fail closed if the diff cannot be read; pushes to `main` and merge queue entries select every filtered job | **Yes** |
+| **Changed paths for filtered jobs** | PRs compare base with tested head and fail closed if the diff cannot be read; pushes to `main` and merge queue entries select every filtered job. Its `python` output also sizes the Unit Tests matrix: a PR that changes only Markdown, images, `web/`, `tui/`, `cao_mcp_apps/` or `changelog.d/` runs Unit Tests on 3.12 only, never zero versions. The cao-workflow skill, `docs/workflows.md` and the skills example fixture still select it: unit tests parse their Python blocks | **Yes** |
 | **Antigravity provider tests** | provider tests (3.11 / 3.12), path-selected | **Yes** when selected |
 | **Antigravity provider lint** | black and isort block when selected; mypy is advisory (`continue-on-error`) | **Yes** when selected |
 | **Claude provider tests** | provider tests (3.11 / 3.12), path-selected | **Yes** when selected |
@@ -272,7 +272,7 @@ digest together:
    with `--update` and commit `mypy-baseline.json`.
 4. `uv run pytest <targeted files>` green; add/keep tests for changed behavior.
 5. If you touched **any** `.md`, run `uv run python scripts/validate_markdown_links.py` —
-   a dead relative link fails the Unit Tests job, and `skills/` is in scope. Root
+   a dead relative link fails the Code Quality job, and `skills/` is in scope. Root
    `AGENTS.md` points to `docs/feature-map/` for area checks; `CODEBASE.md` maps the source tree.
 6. If you touched `pyproject.toml` or a uv lockfile, follow
    [Dependency and lockfile changes](#dependency-and-lockfile-changes) first. For npm, Bun or
@@ -283,7 +283,7 @@ digest together:
    ships in a plugin package under `agent-plugin/` has a *third* copy: rebuild it with
    `make agent-plugin-keep-pin` (`build_agent_plugin.py --keep-committed-pin`), commit
    `agent-plugin/`, and finish with `make check-agent-plugin` and
-   `make check-agent-plugin-links`, or the Unit Tests job's steps of those names go red
+   `make check-agent-plugin-links`, or the Code Quality job's steps of those names go red
    (the second step is named "Check links inside each built agent plugin package"). It rebuilds at the version the committed packages already pin,
    because the release workflow's `regenerate-agent-plugin` job moves that pin after
    publishing and a contributor PR should not; it contacts no PyPI, and it refuses with the

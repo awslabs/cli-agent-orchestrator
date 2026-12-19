@@ -46,6 +46,7 @@ jobs:
       hermes_shelf: ${{ steps.paths.outputs.hermes_shelf }}
       cao_shelf: ${{ steps.paths.outputs.cao_shelf }}
       remote_ec2_cdk: ${{ steps.paths.outputs.remote_ec2_cdk }}
+      python: ${{ steps.paths.outputs.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,9 +107,16 @@ jobs:
     # slower leg), so 60 is 1.5x the slowest recent run. Unbounded, a hang held
     # the runner for GitHub's default of 360 min.
     timeout-minutes: 60
+    # Not a filtered job: the suite always runs, because many of its tests read
+    # docs, skills and workflows. A PR that changes only files no Python code
+    # executes (the `python` filter in scripts/ci_changed_paths.py) runs it on
+    # 3.12 alone; pushes to main and merge-queue entries always run both (#1726).
+    # A list, not the string "changed-paths": the string marks a job that
+    # filtered-gate may count as skipped, and this one never is.
+    needs: [changed-paths]
     strategy:
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ${{ fromJSON(needs.changed-paths.outputs.python == 'true' && '["3.11", "3.12"]' || '["3.12"]') }}
 
     steps:
       - name: Checkout code
@@ -121,7 +129,11 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
+        # Through env, not `${{ }}` in the script: the matrix now comes from a
+        # job output, which zizmor's template-injection audit treats as untrusted.
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: uv python install "$PYTHON_VERSION"
 
       - name: Install dependencies
         run: uv sync --locked --all-extras --dev
@@ -137,8 +149,9 @@ jobs:
         # installs Trivy, so only the 3.12 leg claims the "unit" gate.
         env:
           CAO_MUST_RUN: ${{ matrix.python-version == '3.12' && 'unit' || '' }}
+          PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
-          if [ "${{ matrix.python-version }}" = "3.12" ]; then
+          if [ "$PYTHON_VERSION" = "3.12" ]; then
             trivy --version
           fi
           # CI intentionally includes integration-marked tests except for the Kiro
@@ -155,11 +168,14 @@ jobs:
             --cov-report=json \
             --cov-fail-under=80 \
             --cov-report=term-missing \
-            -n auto --dist loadgroup \
+            -n logical --dist loadgroup \
             --durations=25 \
             -v
-        # `-n auto --dist loadgroup` (#1408): pytest-xdist runs the suite on one
-        # worker per runner CPU. No test carries an `xdist_group` mark today;
+        # `-n logical --dist loadgroup` (#1408, #1726): pytest-xdist runs the suite
+        # on one worker per LOGICAL CPU. `-n auto` counts physical cores when psutil
+        # is installed (CAO depends on it), so on the 4-vCPU public ubuntu-latest
+        # runner it started only 2 workers (`created: 2/2 workers` in the log);
+        # `logical` starts 4. No test carries an `xdist_group` mark today;
         # `--dist loadgroup` is kept so a mark can be added for a test that shares
         # a process-global resource (with no marks it behaves as `load`).
         # pytest-cov combines the workers' data, so `--cov-fail-under`, the
@@ -175,26 +191,6 @@ jobs:
         # (.coverage-baseline.json, python.floor_pct = 87.0) in the coverage-ratchet
         # job below. If the blend lands under 80 on a first run, lower THIS
         # number -- do not drop the branch data, and do not touch the line floor.
-
-      - name: Validate Markdown links
-        run: uv run python scripts/validate_markdown_links.py
-
-      # Agent Plugins 1.0.0 conformance guards. #573 requires the schemas
-      # validate on every PR; both steps are the same `make` targets a
-      # developer runs locally, so CI and pre-push execute identical code.
-      - name: Check Agent Plugins schema pin
-        run: make check-agent-plugins-schemas
-
-      # Also the on-every-PR validation of CAO's own manifests against the
-      # pinned schemas: the drift check runs the real validator over both
-      # committed packages.
-      - name: Check CAO agent plugin packages
-        run: make check-agent-plugin
-
-      # Per built package, not the source tree (#1384): a link that resolves in the
-      # repository but escapes the installed package fails here.
-      - name: Check links inside each built agent plugin package
-        run: make check-agent-plugin-links
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -669,6 +665,11 @@ jobs:
   lint:
     name: Code Quality
     runs-on: ubuntu-latest
+    # The job takes about 1 min. Unbounded, a hang would hold the runner for
+    # GitHub's 360-min default; the checks moved here from `Unit Tests` were
+    # bounded by its 60 (#1726). 30, not less: one uv sync took 15.5 min on
+    # 2026-11-17 (see cao-mcp-apps), so the sync step gets its own 20.
+    timeout-minutes: 30
 
     steps:
       - name: Checkout code
@@ -684,6 +685,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
+        timeout-minutes: 20
         run: uv sync --locked --all-extras --dev
 
       - name: Check code formatting with black
@@ -726,6 +728,30 @@ jobs:
 
       - name: Check agent setup guides
         run: make check-setup-guides
+
+      # Moved here from `Unit Tests` (#1726). They read the repository's files, not
+      # the test run, so they ran once per Python version for nothing, and a path
+      # filter on the unit job would have skipped the link check on exactly the
+      # docs-only PRs that need it. This job runs once on every PR.
+      - name: Validate Markdown links
+        run: uv run python scripts/validate_markdown_links.py
+
+      # Agent Plugins 1.0.0 conformance guards. #573 requires the schemas
+      # validate on every PR; both steps are the same `make` targets a
+      # developer runs locally, so CI and pre-push execute identical code.
+      - name: Check Agent Plugins schema pin
+        run: make check-agent-plugins-schemas
+
+      # Also the on-every-PR validation of CAO's own manifests against the
+      # pinned schemas: the drift check runs the real validator over both
+      # committed packages.
+      - name: Check CAO agent plugin packages
+        run: make check-agent-plugin
+
+      # Per built package, not the source tree (#1384): a link that resolves in the
+      # repository but escapes the installed package fails here.
+      - name: Check links inside each built agent plugin package
+        run: make check-agent-plugin-links
 
   ag-ui-demo:
     name: AG-UI demo (shift-left recording)

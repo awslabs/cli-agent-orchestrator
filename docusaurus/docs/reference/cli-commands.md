@@ -219,8 +219,12 @@ Manage agent profiles. Profiles define agent behavior, tools, and configuration.
 List all installed profiles.
 
 ```bash
-cao profile list
+cao profile list [--json]
 ```
+
+| Option | Description |
+|--------|-------------|
+| `--json` | Output in JSON format: a list of objects with `name`, `source`, and `description` fields, sorted by name. Prints `[]` when no profiles are installed. |
 
 ### cao profile show
 

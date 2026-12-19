@@ -5,6 +5,7 @@ and the workspace-trust handling in _handle_startup_prompts (including the
 regression where the echoed launch command false-matched the idle prompt).
 """
 
+from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -55,11 +56,9 @@ class TestHandleStartupPromptsBranches:
     @patch("cli_agent_orchestrator.backends.registry._backend")
     async def test_bypass_permissions_prompt(self, mock_backend, mock_sleep, provider):
         """Detects bypass permissions prompt and sends Down arrow + Enter via backend."""
-        mock_backend.get_history.return_value = (
-            "⚠ Bypass Permissions mode\n" "1. No, exit\n" "2. Yes, I accept\n"
-        )
+        mock_backend.get_history.return_value = DIALOG
 
-        await provider._handle_startup_prompts(idle_gap=1.0)
+        await provider._handle_startup_prompts(idle_gap=1.0, command=ASKS_FOR_BYPASS)
 
         assert [call.args[2] for call in mock_backend.send_special_key.call_args_list] == [
             "Down",

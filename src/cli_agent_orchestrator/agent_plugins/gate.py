@@ -2,7 +2,7 @@
 
 Requirement 16.5 said the management surface SHALL NOT ship to end users while
 decision M1 (the naming question) was open. M1 is now recorded as Option A by the
-issue author in #573, and shipping waits on graduation (#1244). Omitting the Click
+issue author in #573, and shipping waits on graduation (#1393). Omitting the Click
 group from ``cao --help`` satisfied "not advertised" but not "does not execute" —
 Click's ``hidden=True`` suppresses help text only, and the HTTP routes were
 unconditional.
@@ -22,7 +22,7 @@ call time rather than import time so tests (and an operator exporting the
 variable into an already-running shell) see the current value.
 
 This gate carries no opinion about the verb or the route paths — graduation
-(#1244) is a separate change that flips the default here and drops the guard.
+(#1393) is a separate change that flips the default here and drops the guard.
 """
 
 from __future__ import annotations

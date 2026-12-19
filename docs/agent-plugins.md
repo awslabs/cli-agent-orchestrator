@@ -595,7 +595,8 @@ want to *change CAO*. Keeping them separate means each package's skills all
 serve one story, rather than every foreign agent carrying repo-development
 instructions it will never act on.
 
-Both packages are generated from CAO's canonical `skills/` tree by
+All four packages (`cao`, `cao-contributor`, `cao-agent-plugin-lifecycle` and
+`cao-ag-ui-builder`) are generated from CAO's canonical `skills/` tree by
 `scripts/build_agent_plugin.py` and committed, with `make check-agent-plugin`
 failing CI on any drift.
 

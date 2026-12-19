@@ -101,6 +101,8 @@ For what <feature> is, see [<feature doc>](<link>). This page only covers gettin
 
 ### Rules for the agent
 
+The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
+
 1. **Stop at the first failed check** and report it. Don't guess past a refusal.
 2. **Ask for the user's explicit OK before** <installs into the server's environment, writes
    to settings.json, restarts, anything that costs money>: steps <list>.
@@ -129,12 +131,13 @@ link, a price). Check it against the vendor's current docs first.
 
 ## 1. Back up
 
-Follow [Back up `settings.json`](snippets.md#back-up-settingsjson). Keep the backup path for
-the undo step.
+Follow [Back up `settings.json`](snippets.md#back-up-settingsjson). Keep the printed backup or
+absence marker path for Undo.
 
 ## 2. Preflight
 
-Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep the `ps` line.
+Follow [Find the server's Python](snippets.md#find-the-servers-python). The operator inspects
+the process line locally; the agent keeps only the verification result.
 
 Probe the build for what this guide uses:
 
@@ -188,9 +191,10 @@ Both must agree before you call the setup done.
 Each of these writes settings or restarts the server, so get the user's OK.
 
 1. <reverse each change, newest first>.
-2. Follow [Restore `settings.json`](snippets.md#back-up-settingsjson) to restore the step 1
-   backup. Remove a file only if step 1 printed that same path as missing and the current
-   `cao config path` still matches it.
+2. Record the [restart plan](snippets.md#restart-the-server-and-wait-for-health) and obtain the
+   user's approval before stopping the server. After the approved stop, follow
+   [Restore `settings.json`](snippets.md#back-up-settingsjson) with step 1's printed artifact path.
+   Remove settings only for a recorded absence.
 
 These are **the user's** steps: <revoke consent, delete keys, uninstall>.
 
