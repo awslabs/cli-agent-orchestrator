@@ -6,8 +6,8 @@ env vars, no opener, no HTTP — proving that ``Relays`` depends only on the int
 Transitions covered: attach, end (with message, with delete, chat gone, delete failure),
 take over, orphaned (session gone), chat gone (slot_rows not_found), create_slot failure
 rollback, set_mode failure rollback, post_message failure at attach rollback, conductor
-change (needs_reattach via ``_conductor_moved`` at relays.py:772-784, reached through
-``reconcile_views`` → ``_tell_relays`` when the poller ticks), startup cleanup (drop
+change (needs_reattach via ``reconcile_views`` → ``_conductor_moved``, reached through
+``warm(1)`` which calls ``poller.tick()`` → ``_tell_relays``), startup cleanup (drop
 attaching records and their slots, today's drop-on-failure characterised), gateway_unavailable stop
 (``_check_slots`` breaks, later relays unchecked), persistence across restart, and
 ``not_relayed`` propagation through ``Relays.check()`` (row-contract tests call
@@ -234,6 +234,12 @@ def test_chat_gone_marks_relay_ended(rig: FakeGatewayRig) -> None:
 
 # ------------------------------------------------------------------ conductor change (needs_reattach)
 def test_conductor_change_triggers_needs_reattach(rig: FakeGatewayRig) -> None:
+    """Exercises ``reconcile_views`` → ``_conductor_moved`` (the poller tick path).
+
+    The transition must happen in ``warm(1)`` alone, NOT through ``check()``.
+    ``check()`` has its own ``_check_cao`` path that also detects conductor
+    changes; calling both would mask a broken ``_conductor_moved``.
+    """
     out = rig.attach()
     assert out["state"] == "active"
     new_conductor = "deadbeef"
@@ -260,7 +266,6 @@ def test_conductor_change_triggers_needs_reattach(rig: FakeGatewayRig) -> None:
     rig.cao.terminals.pop(RELAY_CONDUCTOR, None)
     rig.cao.terminals.pop(RELAY_HELPER, None)
     rig.warm(1)
-    rig.relays.check(force=True)
     rec = rig.relays.list()["relays"][0]
     assert rec["relay_id"] == out["relay_id"]
     assert rec["state"] == "needs_reattach"
@@ -400,7 +405,7 @@ def test_unforwarded_turn_reaches_relay_summary_through_check(rig: FakeGatewayRi
     rig.relays.check(force=True)
     listed = rig.relays.list()["relays"]
     rec = next(r for r in listed if r["relay_id"] == out["relay_id"])
-    assert rec["not_relayed"] >= 1, "unforwarded turn should reach the relay summary"
+    assert rec["not_relayed"] == 1, "unforwarded turn should reach the relay summary"
 
 
 # ------------------------------------------------------------------ startup cleanup (F4)

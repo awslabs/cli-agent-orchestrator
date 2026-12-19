@@ -142,8 +142,10 @@ class ChatGateway(abc.ABC):
         Tool and permission rows must carry the called tool's name in
         ``content`` or ``meta`` so that ``_names_forward_tool()``
         (``relays.py``), which searches ``json.dumps([content, meta])``,
-        can find it.  On Hermes, where the tool name lives in a separate field,
-        ``slot_rows()`` copies it into ``meta.name`` (see PROPOSAL.md §3.5).
+        can find it.  An implementation whose host stores the tool name in
+        a separate field (not in ``content``) must copy it into
+        ``meta["name"]`` so the search blob includes it.  The planned
+        Hermes adapter does this (PROPOSAL.md §3.5).
 
         Raises ``ShelfError``: ``invalid_request`` (bad slot key),
         ``not_found`` (chat gone; ``Relays._check_slots`` branches on this),
