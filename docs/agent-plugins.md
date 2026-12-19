@@ -268,13 +268,18 @@ profile sets neither `role` nor `allowedTools`), never to an explicit
 
 Whether an ungranted server's tools can still run depends on how the provider
 enforces `allowedTools` (see
-[Provider Enforcement](tool-restrictions.md#provider-enforcement)). Kiro CLI
-leaves the server out of the agent's grant (a v3-enabled install does not
-configure an ungranted server at all), OpenCode CLI denies its tools by default
-and grants them per agent, and Grok Build CLI's deny-by-default mode gives it no
-`MCPTool` allow rule. A prompt-only provider such as `vibe`, which runs with
-`--auto-approve`, still receives and starts the delivered server; only CAO's
-security prompt tells the agent not to call its tools.
+[Provider Enforcement](tool-restrictions.md#provider-enforcement)). On Kiro
+CLI's default v2 engine, CAO derives the agent's `tools` list from
+`allowedTools`, which leaves an ungranted server out. An explicit `tools` list
+in the profile replaces that derived list, though, and CAO launches Kiro with
+`--trust-all-tools`, so the tools of a server that list names, or of every
+server when it holds `"*"`, run even when `allowedTools` does not name the
+server. A v3-enabled install ([Kiro v3](kiro-cli.md#kiro-v3-preview)) does not
+configure an ungranted server at all. OpenCode CLI denies an ungranted server's
+tools by default and grants them per agent, and Grok Build CLI's deny-by-default
+mode gives it no `MCPTool` allow rule. A prompt-only provider such as `vibe`,
+which runs with `--auto-approve`, still receives and starts the delivered
+server; only CAO's security prompt tells the agent not to call its tools.
 
 This is deliberate and fail-closed. Role defaults enumerate what they trust by
 name, and a plugin appears in no role default — so a `supervisor`
@@ -711,13 +716,15 @@ cao install developer --provider kiro_cli
 **Delivery is not authorisation, and the difference is deliberate.** A
 plugin-provided MCP server is configured into the profile, but CAO does **not**
 append `@<server>` to an `allowedTools` list that did not name it. Per issue #573
-AC7, the alternative is worse: `resolve_allowed_tools` appends `@<server>` to any
-allowlist that is not `"*"`, so an unrelated `cao plugin add` would silently widen
-every managed agent — including the roles whose defaults exist to *deny*.
-`supervisor` is `@cao-mcp-server, fs_read, fs_list` with no `fs_write` and no
-`execute_bash` precisely so that seat must delegate; `reviewer` is read-only by
-the same design. The rule is fail-closed and is not special-cased by role, because
-role defaults enumerate what they trust **by name**.
+AC7, the alternative is worse: `resolve_allowed_tools` appends `@<server>`, for
+every server it is handed, to an allowlist CAO chose — a role default, or the
+developer default when the profile sets neither `role` nor `allowedTools` — so
+handing it plugin servers would let an unrelated `cao plugin add` silently widen
+every agent on such a default, including the roles whose defaults exist to
+*deny*. `supervisor` is `@cao-mcp-server, fs_read, fs_list` with no `fs_write`
+and no `execute_bash` precisely so that seat must delegate; `reviewer` is
+read-only by the same design. The rule is fail-closed and is not special-cased
+by role, because role defaults enumerate what they trust **by name**.
 
 An operator opts in by naming the server in the profile's `allowedTools`:
 
