@@ -1955,11 +1955,12 @@ class MemoryService:
                 "error": "topic changed before restore",
             }
         except MemoryPartialWriteError as error:
-            error.reverse_undo = self._undo_hint(
-                canonical,
-                scope,
-                self._section_version(sections, len(sections) - 1, id_match.group(1)),
-            )
+            if header is not None:
+                error.reverse_undo = self._undo_hint(
+                    canonical,
+                    scope,
+                    self._section_version(sections, len(sections) - 1, id_match.group(1)),
+                )
             await self._record_supersede_history(
                 "memory_supersede_undone",
                 key=canonical,

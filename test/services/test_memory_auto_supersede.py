@@ -894,3 +894,19 @@ def test_restore_refuses_vault_mapped_scope(service, tmp_path, monkeypatch):
     monkeypatch.setattr(settings_service, "get_vault_config", lambda: SimpleNamespace(enabled=True))
     result = run(service.restore("relay", scope="global", version="2020-01-01T00:00:00Z#0"))
     assert result["error_kind"] == "vault_mapped"
+
+
+def test_partial_restore_with_malformed_header_has_no_reverse_undo(service, monkeypatch):
+    run(service.store("A.", key="relay", scope="global", memory_type="feedback"))
+    revised = run(service.store("B.", key="relay", scope="global", memory_type="project"))
+    path = Path(revised.file_path)
+    path.write_text(path.read_text().replace(" -->\n", " --> \n", 1))
+
+    def broken_upsert(**kwargs):
+        raise RuntimeError("mirror unavailable")
+
+    monkeypatch.setattr(service, "_upsert_metadata", broken_upsert)
+    with pytest.raises(MemoryPartialWriteError) as caught:
+        run(service.restore("relay", scope="global", version=version_from(revised)))
+    assert caught.value.completed_phases == ["wiki", "index"]
+    assert caught.value.reverse_undo is None
