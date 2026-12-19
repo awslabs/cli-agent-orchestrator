@@ -38,11 +38,11 @@ The box incurs cloud charges while it runs. Read the [teardown and cost instruct
 
 ## Experimental `cao remote` commands
 
-`cao remote` registers a box **on your laptop** and checks prerequisites. These commands are experimental: they do not create cloud resources, install CAO on the box, or set up SSH for you. For options, exit codes and check scope, see the [Remote CLI reference](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/remote-cli.md).
+`cao remote` registers a box **on your laptop** and checks prerequisites. These commands are experimental: they do not create cloud resources or install CAO on the box. `connect` can set up SSH after asking for consent: it writes managed entries in `~/.ssh/config`, pins the box's host key in `~/.ssh/cao_known_hosts`, and can install your public key on the box through SSM Run Command. For options, exit codes and check scope, see the [Remote CLI reference](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/remote-cli.md).
 
 With the guide's SSH alias `cao-box`, register the name `box`: `check` connects to the SSH host `cao-<box>`. Substitute your instance ID (8 or 17 hexadecimal digits after `i-`), AWS region and profile. The example region is illustrative; use the region where your box actually runs.
 
-Set up the SSH alias before checking the box; a registration alone is not an SSH configuration.
+Set up the SSH alias before checking the box, or use `connect` to configure it after registration; a registration alone is not an SSH configuration.
 
 ```bash
 cao remote add box \
@@ -52,13 +52,14 @@ cao remote add box \
 cao remote list
 cao remote check box
 cao remote check box --json
+cao remote connect box
 cao remote remove box
 ```
 
-`add` saves a local registration; it defaults to herdr mode. To register a tmux box, add `--mode tmux`; `--user` records a Linux user for display but does not change the checks. `list` shows your registered boxes, and `remove` deletes only the local registration. `check` reports laptop, AWS, SSH and box-health prerequisites; it does not perform setup. It may start an SSH connection through your SSM configuration but does not mutate the box.
+`add` saves a local registration; it defaults to herdr mode. To register a tmux box, add `--mode tmux`; `--user` selects the box's SSH login and the account where `connect` installs the public key. `list` shows your registered boxes. `remove` offers to clean up that box's managed SSH entries and host-key pin before unregistering; declining cleanup cancels removal. If SSH config cannot be read, it warns and unregisters the box. `check` reports laptop, AWS, SSH and box-health prerequisites; it does not perform setup. It may start an SSH connection through your SSM configuration but does not mutate the box.
 
-:::note[Connecting is still manual]
-`cao remote connect` is coming in [PR #1414](https://github.com/awslabs/cli-agent-orchestrator/pull/1414); it is not available on main. Use the SSH and attach steps in the full guide instead.
+:::note[Connecting an existing box]
+`cao remote connect box` checks prerequisites and asks before changing SSH files or running setup on the box. Use the SSH and attach steps in the full guide if you prefer to configure these manually.
 :::
 
 ## Attach to your agents

@@ -5,7 +5,10 @@ screen into a CAO status, and every handoff, assign and inbox delivery depends o
 status being right. Most provider bugs look like "the agent is stuck" or "the answer
 never came", so this file is mostly about which signals to trust.
 
-Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`.
+Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`,
+except the `providers/claude_code.py` line numbers in the `claude_code` entries, which were checked
+against the change that last edited them (pull request #1786), and the
+`opencode_cli` startup facts, which were checked against commit `c864393fa465da00f31bd4b2c9d77874b8714907`.
 
 ## What exists
 
@@ -162,9 +165,18 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   (`services/inbox_service.py:370-384`; [claude-code.md](../claude-code.md#eager-inbox-delivery)).
 - **A slow start that "times out" may still be running.** CAO answers the bypass and
   folder-trust dialogs and declines the Bedrock model-upgrade nudge
-  (`providers/claude_code.py:947-965`). A dialog it doesn't know waits out
+  (`providers/claude_code.py:1207-1230`). A dialog it doesn't know waits out
   `provider_init_timeout` (60 s). A supervisor already working when the wait ends can
   still count as started ([claude-code.md](../claude-code.md#how-cao-knows-claude-code-has-started)).
+- **A Claude Code launch can add one key to your own `~/.claude/settings.json`.** CAO adds
+  `skipDangerousModePermissionPrompt: true` only for a launch with
+  `--dangerously-skip-permissions`, and never over an existing value or a file it can't
+  use (`providers/claude_code.py:1069-1205`). It answers Claude Code's bypass dialog only
+  when the launch asked for bypass mode and the dialog is on the visible screen, not
+  merely in the history (`_handle_startup_prompts`, `providers/claude_code.py:1318-1380`;
+  the shape helpers are at `957-1068`). Which launches write, when Claude Code writes
+  `true` itself, and the unanswered Settings Error dialog:
+  [claude-code.md](../claude-code.md#permission-bypass).
 
 ## codex
 
@@ -228,7 +240,16 @@ No in-depth entries yet. Facts checked so far:
 - `hermes`: CAO writes no MCP config for it. Configure the CAO MCP server in the Hermes
   profile yourself ([hermes.md](../hermes.md#mcp-configuration)).
 - `opencode_cli`: inbox delivery is polled, logged as `trigger: opencode-poll`
-  (`services/inbox_service.py:1016-1027`).
+  (`services/inbox_service.py:1016-1027`). During init, `get_status` turns
+  IDLE or COMPLETED into UNKNOWN while the foreground is still the launch
+  shell, or when that read fails. The shell is an in-progress start for at most
+  3 polls (about 3 s) (`providers/opencode_cli.py:83`, `_check_startup`), and
+  only when the pane has no ready frame and no error text. A failed foreground
+  read counts as neither takeover nor a ready frame. A missing binary fails at
+  once when English bash or zsh names opencode ("opencode: command not found"
+  or "command not found: opencode"); another program's "command not found" does
+  not. `get_status_from_screen` (the pyte viewport) does not apply this gate.
+  Once CAO has seen OpenCode in front, a return to the shell fails immediately.
 - `cursor_cli`: the binary is called `agent` (see above).
 
 Entries for `kimi_cli`, `qwen_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`

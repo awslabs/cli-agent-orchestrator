@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from scripts.ci_changed_paths import FILTERS
+from scripts.ci_changed_paths import EXCLUDE_FILTERS, FILTERS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -141,6 +141,28 @@ def test_ci_gate_needs_every_other_ci_job():
     ), "Put a new top-level CI job behind an intermediate gate so ci-gate's needs stays bounded and readable."
 
 
+MOVED_TO_CODE_QUALITY = [
+    "uv run python scripts/validate_markdown_links.py",
+    "make check-agent-plugins-schemas",
+    "make check-agent-plugin",
+    "make check-agent-plugin-links",
+]
+
+
+@pytest.mark.parametrize("command", MOVED_TO_CODE_QUALITY)
+def test_the_repository_file_checks_run_once_and_unfiltered_in_code_quality(command: str):
+    """#1726 moved these out of `Unit Tests`, so a path filter on it can't skip them on docs PRs."""
+    jobs = _ci_jobs()
+    lint = jobs["lint"]
+    assert "if" not in lint and "needs" not in lint
+    steps = [step for step in lint["steps"] if step.get("run") == command]
+    assert len(steps) == 1, f"Code Quality must run {command!r} exactly once"
+    assert "if" not in steps[0] and "continue-on-error" not in steps[0]
+    for job_id, job in jobs.items():
+        if job_id != "lint":
+            assert command not in [step.get("run") for step in job.get("steps", [])], job_id
+
+
 def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
     workflow = yaml.safe_load(CI_WORKFLOW.read_text())
     jobs = _ci_jobs()
@@ -214,10 +236,11 @@ def test_every_filtered_condition_and_gate_mapping_refer_to_the_same_filter():
         "robotics-factory": "factory",
         "docs-build": "docs",
         "hermes-cao-shelf-page": "hermes_shelf",
+        "cao-shelf-apps": "cao_shelf",
     }
     assert mapping == expected
     assert set(jobs["filtered-gate"]["needs"]) == set(mapping) | {"changed-paths"}
-    assert set(jobs["changed-paths"]["outputs"]) == set(FILTERS)
+    assert set(jobs["changed-paths"]["outputs"]) == set(FILTERS) | set(EXCLUDE_FILTERS)
     for job_id, filter_name in mapping.items():
         assert jobs[job_id]["if"] == (
             "${{ needs.changed-paths.outputs." + filter_name + " == 'true' }}"
@@ -242,12 +265,86 @@ def test_all_new_jobs_hold_only_the_permissions_they_need():
         ("provider-kiro", "test/providers/test_kiro_cli_*.py"),
         ("robotics-transport", "examples/showcases/robotics/cross-zone-transport"),
         ("robotics-factory", "examples/showcases/robotics/hierarchical-factory"),
+        ("cao-shelf-apps", '"$SHELF/shelf-core/tests"'),
+        ("cao-shelf-apps", '"$SHELF/kiro-crew/tests"'),
+        ("cao-shelf-apps", '"$SHELF/hermes/tests"'),
+        ("cao-shelf-apps", "pytest -c e2e/pytest.ini e2e/rig"),
+        ("cao-shelf-apps", '"$SHELF/shelf-core/scripts/check_fixtures.py"'),
+        ("cao-shelf-apps", "npm run test:coverage"),
+        # the non-test gates (#1698 review F6): deleting one of these must fail a test
+        ("cao-shelf-apps", "uv run black --check --config pyproject.toml $PY_DIRS"),
+        ("cao-shelf-apps", "uv run isort --check-only --settings-path pyproject.toml $PY_DIRS"),
+        ("cao-shelf-apps", 'mypy --strict --config-file mypy.ini "$SHELF/shelf-core/cao_shelf"'),
+        ("cao-shelf-apps", '"$SHELF/kiro-crew/backend/server.py"'),
+        ("cao-shelf-apps", 'shellcheck --norc -x -P SCRIPTDIR "$SHELF/kiro-crew/install.sh"'),
+        ("cao-shelf-apps", 'shellcheck --norc -x -P SCRIPTDIR "$EXAMPLE"/e2e/rig/*.sh'),
+        ("cao-shelf-apps", "node scripts/gen-types.mjs --check"),
+        ("cao-shelf-apps", "npm run lint"),
+        ("cao-shelf-apps", "npm run typecheck"),
+        ("cao-shelf-apps", "python3 scripts/inputs_hash.py --check"),
+        ("cao-shelf-apps", "git diff --exit-code -- bundle/"),
+        ("cao-shelf-apps", "npm run check:bundle"),
     ],
 )
 def test_moved_jobs_keep_the_filtered_test_targets(job_id: str, target: str):
     job = _ci_jobs()[job_id]
     runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
     assert target in runs or any(step.get("working-directory") == target for step in job["steps"])
+
+
+def _shelf_steps() -> list[dict]:
+    return _ci_jobs()["cao-shelf-apps"]["steps"]
+
+
+def _shelf_step(name_start: str) -> dict:
+    (step,) = [s for s in _shelf_steps() if s.get("name", "").startswith(name_start)]
+    return step
+
+
+@pytest.mark.parametrize(
+    ("name_start", "cov_target", "floor"),
+    [
+        ("Backend tests", '--cov="$SHELF/shelf-core/cao_shelf"', 91),
+        ("Hermes plugin route tests", '--cov="$SHELF/hermes/dashboard"', 94),
+    ],
+)
+def test_the_cao_shelf_python_floors_stay_in_place(name_start: str, cov_target: str, floor: int):
+    run = _shelf_step(name_start)["run"]
+    assert cov_target in run and "--cov-branch" in run
+    assert f"--cov-fail-under={floor}" in run
+
+
+def test_the_cao_shelf_rig_runs_after_npm_ci_and_may_not_skip_for_a_missing_install():
+    names = [s.get("name", "") for s in _shelf_steps()]
+    npm_ci = names.index("Install page dependencies (exact pins, install scripts off)")
+    rig = names.index("Kiro Crew rig tests")
+    assert npm_ci < rig
+    assert _shelf_step("Kiro Crew rig tests")["env"] == {"CAO_SHELF_NO_SKIPS": "1"}
+    assert _shelf_step("Kiro Crew App tests")["env"] == {"CAO_SHELF_NO_SKIPS": "1"}
+
+
+def test_the_cao_shelf_gates_name_their_config_files():
+    """A nearer unowned pytest.ini or mypy.ini must not replace the owned ones (#1698 review F1)."""
+    assert "pytest -c e2e/pytest.ini" in _shelf_step("Kiro Crew rig tests")["run"]
+    run = _shelf_step("Backend type check")["run"]
+    assert run.count("mypy --strict --config-file mypy.ini") == 2
+    # every pytest run in the job names the root config
+    for step in _shelf_steps():
+        for line in str(step.get("run", "")).splitlines():
+            if " pytest " in f" {line} ":
+                assert "pytest -c " in line, (step.get("name"), line)
+    fmt = _shelf_step("Python format")["run"]
+    assert "black --check --config pyproject.toml" in fmt
+    assert "isort --check-only --settings-path pyproject.toml" in fmt
+
+
+def test_the_cao_shelf_suites_also_run_on_python_3_11():
+    step = _shelf_step("Backend and Hermes route tests on Python 3.11")
+    assert "uv sync --locked --all-extras --dev --python 3.11" in step["run"]
+    for suite in ("shelf-core", "kiro-crew", "hermes"):
+        assert f'"$SHELF/{suite}/tests"' in step["run"]
+    # its own environment, so the 3.12 steps before it keep theirs
+    assert step["env"]["UV_PROJECT_ENVIRONMENT"] != ".venv"
 
 
 def test_ci_gate_must_run_with_minimal_permissions_and_no_checkout():
@@ -342,3 +439,25 @@ def test_ci_gate_mutants_fail_the_gate_contract(tmp_path: Path, name: str, befor
         != _expected_exit_code(needs, event_name, repository)
     ]
     assert mismatches, f"{name} unexpectedly passed the independent rule grid"
+
+
+def test_unit_tests_always_run_and_drop_only_the_3_11_leg_for_non_python_changes():
+    """The suite reads docs, skills and workflows, so it may never be skipped."""
+    jobs = _ci_jobs()
+    job = jobs["test"]
+    assert "if" not in job
+    # A list: the string "changed-paths" would make it a filtered, skippable job.
+    assert job["needs"] == ["changed-paths"]
+    assert "test" in jobs["ci-gate"]["needs"]
+    assert "test" not in jobs["filtered-gate"]["needs"]
+    assert job["strategy"]["matrix"]["python-version"] == (
+        "${{ fromJSON(needs.changed-paths.outputs.python == 'true'"
+        ' && \'["3.11", "3.12"]\' || \'["3.12"]\') }}'
+    )
+    # The leg that claims the must-run gate, uploads the ratchet report and
+    # installs Trivy is the one that always runs.
+    steps = {step.get("name"): step for step in job["steps"]}
+    assert steps["Install Trivy for inventory regressions"]["if"] == (
+        "matrix.python-version == '3.12'"
+    )
+    assert steps["Upload coverage ratchet report"]["if"] == "matrix.python-version == '3.12'"

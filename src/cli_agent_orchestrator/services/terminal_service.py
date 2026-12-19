@@ -6640,6 +6640,36 @@ def callback_terminal_id_for_session(session_name: Optional[str]) -> Optional[st
         return None
 
 
+def status_of_row(
+    row: Dict[str, Any], read_observed: Callable[[], Optional[TerminalStatus]]
+) -> Optional[str]:
+    """The reported status of a listing row, given where the OBSERVED status comes from.
+
+    The rules ``get_terminal`` shares with every snapshot, kept in one place so a source other than
+    the monitor's cache (``GET /needs-you`` on a Herdr backend reads the latest status row) cannot
+    drift from them:
+
+    - a durable deferred-init failure marker on the row is ``error``, whatever was observed (the
+      marker is authoritative), and ``read_observed`` is then not called;
+    - no observation is ``None``;
+    - an external-owner ``error`` with no marker yet is published as ``unknown``, the non-final
+      verdict ``get_terminal`` gives in that window;
+    - otherwise the observation, masked by :func:`reported_status` while the initial message is
+      still undispatched (a completable status reads ``unknown``; waiting is never masked).
+    """
+    terminal_id = row.get("id")
+    if not isinstance(terminal_id, str) or not terminal_id:
+        return None
+    if isinstance(row.get("deferred_init_failure"), dict):
+        return TerminalStatus.ERROR.value
+    observed = read_observed()
+    if observed is None:
+        return None
+    if observed == TerminalStatus.ERROR and row.get("deferred_init_external_owner"):
+        return TerminalStatus.UNKNOWN.value
+    return reported_status(terminal_id, observed).value
+
+
 def live_status_of_row(row: Dict[str, Any]) -> Optional[str]:
     """The last applied status of a listing row, read from memory only.
 
@@ -6666,17 +6696,7 @@ def live_status_of_row(row: Dict[str, Any]) -> Optional[str]:
       needs the row again, so those two edge cases read ``unknown`` here where
       ``get_terminal`` may not.
     """
-    terminal_id = row.get("id")
-    if not isinstance(terminal_id, str) or not terminal_id:
-        return None
-    if isinstance(row.get("deferred_init_failure"), dict):
-        return TerminalStatus.ERROR.value
-    observed = status_monitor.cached_status(terminal_id)
-    if observed is None:
-        return None
-    if observed == TerminalStatus.ERROR and row.get("deferred_init_external_owner"):
-        return TerminalStatus.UNKNOWN.value
-    return reported_status(terminal_id, observed).value
+    return status_of_row(row, lambda: status_monitor.cached_status(str(row["id"])))
 
 
 def with_live_status(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

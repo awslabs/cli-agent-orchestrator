@@ -4,15 +4,11 @@ import re
 import shlex
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
 import click
-
-try:  # Python 3.11+
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10 — tomli is a declared dependency there
-    import tomli as tomllib  # type: ignore[no-redef]
 
 # The uv tool package name CAO is installed under.
 _PACKAGE = "cli-agent-orchestrator"
