@@ -1384,7 +1384,7 @@ fn entry(id: CommandId) -> Command {
 
         // ── `cao plugin *` — Agent Plugins 1.0.0 ──────────────────────────────────────────
         // HIDE for the whole group, deliberately. The surface does not ship to end users
-        // until it graduates (#1244); the verb is decision M1, recorded by the issue author
+        // until it graduates (#1393); the verb is decision M1, recorded by the issue author
         // in #573. A TUI entry is exactly such a surface. `Handoff` would not
         // satisfy that: per `Policy`'s own contract a HANDOFF row *is* offered in the TUI and
         // drives the terminal, so it ships the surface just as much as IN-APP does. Only
@@ -2572,7 +2572,7 @@ mod tests {
             42,
             "commands() must offer the 24 IN-APP plus 18 HANDOFF commands and nothing else; an \
              empty or short list would satisfy the Hidden check below while offering nothing. The \
-             four `cao plugin *` rows are HIDE pending graduation (#1244), so they are \
+             four `cao plugin *` rows are HIDE pending graduation (#1393), so they are \
              deliberately absent from navigation (requirements.md 16.5, FR-4.3)"
         );
 
@@ -2663,7 +2663,7 @@ mod tests {
             ],
             "expected exactly these 18 HANDOFF commands; without this assertion the loop above \
              passes vacuously when zero entries are HANDOFF. `cao plugin *` is deliberately NOT \
-             here: those four rows are HIDE until the surface graduates (#1244)"
+             here: those four rows are HIDE until the surface graduates (#1393)"
         );
     }
 

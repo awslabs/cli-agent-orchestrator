@@ -2,7 +2,10 @@
 
 import os
 import re
+import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -66,7 +69,8 @@ def test_install_claude_undo_describes_when_settings_file_is_removed() -> None:
 def test_kiro_directory_override_check_precedes_backup() -> None:
     guide = (SETUP / "providers.md").read_text()
     backup = guide.split("## 5. Launch under CAO", 1)[1].split("Immediately after install", 1)[0]
-    before_backup = backup.split('CAO_HOME="$(dirname "$(cao config path)")"', 1)[0]
+    before_backup, marker, _ = backup.partition('SETTINGS="$(cao config path)"')
+    assert marker
     assert "CAO_AGENTS_DIR" in before_backup
     assert "KIRO_HOME" in before_backup
     assert "ENVIRON" in before_backup
@@ -75,13 +79,61 @@ def test_kiro_directory_override_check_precedes_backup() -> None:
     assert "exit 1" in before_backup.split("ENVIRON", 1)[1]
 
 
-def test_option_a_records_server_path_not_executable_path() -> None:
+def _requests_unverified_provider_handoff(section: str) -> bool:
+    prose = " ".join(section.replace("`", "").split())
+    return bool(
+        re.search(r"\$(?:PATH\b|\{PATH\})|\bprintenv\s+['\"]?PATH\b", prose)
+        or re.search(
+            r"\b(?:paste|relay|share|send|report)\b[^.]*"
+            r"\b(?:(?-i:PATH)|initial lookup|(?:first|initial) command -v)\b",
+            prose,
+            re.I,
+        )
+        or "use the path value the user recorded" in prose.lower()
+        or re.search(r"\buse\b[^.]*\b(?-i:PATH)\b[^.]*\brecorded\b", prose, re.I)
+        or re.search(r"\buse the (?:agent's )?command -v result\b", prose, re.I)
+    )
+
+
+def test_option_a_keeps_provider_check_operator_local() -> None:
     guide = (SETUP / "install.md").read_text()
-    option_a = guide.split("**A. In a terminal", 1)[1].split("**B. In the background", 1)[0]
-    server_check = guide.split("## 7. Check", 1)[1].split("## 8.", 1)[0]
-    assert "printf '%s\\n' \"$PATH\"" in option_a
-    assert "use the `PATH` value the user recorded" in server_check
-    assert "use the `command -v` result" not in server_check
+    option_a_start = guide.index("- **A. In a terminal")
+    option_a = guide[option_a_start:].split("- **B. In the background", 1)[0]
+    server_check = guide.split("## 7. Check", 1)[1].split("## 8.", 1)[0].partition("\n")[2]
+    option_a = re.sub(r"^\s*> ?", "", option_a, flags=re.MULTILINE)
+    server_check = re.sub(r"^\s*> ?", "", server_check, flags=re.MULTILINE)
+    blocks = re.findall(r"^```bash\n(.*?)^```", option_a, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == 1
+    commands = [line.partition("#")[0].strip() for line in blocks[0].splitlines()]
+    # The provider step 4 lookup and its detached check session come before the server.
+    assert [command for command in commands if command] == [
+        "hash -r",
+        "command -v '<provider CLI>'",
+        "tmux new-session -d -s '<name>' -c '<working-directory>' -e \"PATH=$PATH\"",
+        "cao-server",
+    ]
+    report = " ".join(server_check.split())
+    assert "The operator compares" in report
+    assert "Ask only whether the two lookups agree." in report
+
+    # The pinned block passes PATH to tmux without displaying it; check only the prose.
+    option_a_prose = re.sub(r"^```bash\n.*?^```", "", option_a, flags=re.MULTILINE | re.DOTALL)
+    for section in (option_a_prose, server_check):
+        assert not _requests_unverified_provider_handoff(section)
+
+
+@pytest.mark.parametrize(
+    "handoff",
+    [
+        "Ask the user to paste the `PATH` from the server's launch terminal",
+        "Ask the user to paste the `PATH`",
+        "Use the value of `PATH` recorded by the operator",
+        "Ask the user to send the result of the first `command -v`",
+        "Use the path value the user recorded.",
+    ],
+)
+def test_install_handoff_guard_rejects_equivalent_wording(handoff: str) -> None:
+    assert _requests_unverified_provider_handoff(handoff)
 
 
 def test_install_lead_ins_follow_prerequisites() -> None:
@@ -182,3 +234,289 @@ def test_hash_block_only_previews_after_success(tmp_path: Path, scenario: str) -
             assert hash_file.read_text() == "existing\n"
         else:
             assert not hash_file.exists()
+
+
+def _bash_fence(page: str, start: str, end: str | None = None, index: int = 0) -> str:
+    """Return the index-th ```bash fence after ``start`` (and before ``end``) in a setup page."""
+    section = (SETUP / page).read_text().split(start, 1)[1]
+    if end is not None:
+        section = section.split(end, 1)[0]
+    blocks = re.findall(r"^```bash\n(.*?)^```", section, re.MULTILINE | re.DOTALL)
+    return blocks[index]
+
+
+def _drop_placeholders(block: str, *names: str) -> str:
+    """Remove ``NAME='<placeholder>'`` lines so the test passes those names in the environment."""
+    for name in names:
+        block, count = re.subn(rf"^{name}='<[^'\n]*>'\n", "", block, flags=re.MULTILINE)
+        assert count == 1, name
+    return block
+
+
+def _stub(directory: Path, name: str, body: str) -> Path:
+    path = directory / name
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+    return path
+
+
+def _settings_env(tmp_path: Path, reported: Path) -> dict[str, str]:
+    """A scratch HOME and a stub ``cao`` whose ``cao config path`` prints ``reported``."""
+    home = tmp_path / "home"
+    stubs = tmp_path / "stubs"
+    home.mkdir(exist_ok=True)
+    stubs.mkdir(exist_ok=True)
+    _stub(
+        stubs, "cao", '[ "$1 $2" = "config path" ] || exit 9\nprintf \'%s\\n\' "$STUB_SETTINGS"\n'
+    )
+    return {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": str(stubs) + os.pathsep + os.environ["PATH"],
+        "STUB_SETTINGS": str(reported),
+    }
+
+
+def _run_settings_backup(environment: dict[str, str]) -> Path:
+    block = _bash_fence("snippets.md", "## Back up `settings.json`")
+    result = subprocess.run(["bash", "-c", block], capture_output=True, text=True, env=environment)
+    assert result.returncode == 0, result.stderr
+    artifact = re.search(r"(?:backup|absence marker): (\S+)$", result.stdout.strip())
+    assert artifact
+    return Path(artifact.group(1))
+
+
+def _run_settings_undo(environment: dict[str, str], artifact: Path) -> subprocess.CompletedProcess:
+    block = _bash_fence("snippets.md", "**For Undo,**")
+    block = _drop_placeholders(
+        block.replace("(\n", '(\nARTIFACT="$TEST_ARTIFACT"\n', 1), "ARTIFACT"
+    )
+    return subprocess.run(
+        ["bash", "-c", block],
+        capture_output=True,
+        text=True,
+        env={**environment, "TEST_ARTIFACT": str(artifact)},
+    )
+
+
+@pytest.mark.parametrize("scenario", ["bak", "absent"])
+def test_settings_whole_file_undo_restores_from_the_backup_artifact(
+    tmp_path: Path, scenario: str
+) -> None:
+    settings = tmp_path / "cao" / "settings.json"
+    settings.parent.mkdir()
+    if scenario == "bak":
+        settings.write_text('{"before": true}\n')
+    environment = _settings_env(tmp_path, settings)
+    artifact = _run_settings_backup(environment)
+    assert re.fullmatch(rf"settings\.json\.{scenario}\.[A-Za-z0-9]{{8}}", artifact.name)
+    settings.write_text('{"after": true}\n')
+
+    result = _run_settings_undo(environment, artifact)
+
+    assert result.returncode == 0, result.stderr
+    if scenario == "bak":
+        assert settings.read_text() == '{"before": true}\n'
+        assert "restored settings.json at" in result.stdout
+    else:
+        assert not settings.exists()
+        assert "removed settings.json at" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["mismatched_config_path", "failed_config_path", "non_empty_marker", "unprinted_artifact"],
+)
+def test_settings_whole_file_undo_stops_when_the_record_does_not_hold(
+    tmp_path: Path, scenario: str
+) -> None:
+    settings = tmp_path / "cao" / "settings.json"
+    settings.parent.mkdir()
+    environment = _settings_env(tmp_path, settings)
+    artifact = _run_settings_backup(environment)
+    settings.write_text('{"after": true}\n')
+    if scenario == "mismatched_config_path":
+        # The shell's cao now reports another CAO home's settings.json.
+        other = tmp_path / "other" / "settings.json"
+        other.parent.mkdir()
+        environment["STUB_SETTINGS"] = str(other)
+    elif scenario == "failed_config_path":
+        _stub(tmp_path / "stubs", "cao", "exit 3\n")
+    elif scenario == "non_empty_marker":
+        artifact.write_text("not empty\n")
+    else:
+        artifact = artifact.with_name("settings.json.absent.notprint")
+
+    result = _run_settings_undo(environment, artifact)
+
+    assert result.returncode != 0
+    assert "stop" in result.stderr
+    assert settings.read_text() == '{"after": true}\n'
+
+
+def _start_fake_listener(
+    tmp_path: Path, entry_name: str, service: str
+) -> tuple[subprocess.Popen, int]:
+    """Run a loopback /health listener as ``<venv python> <tmp>/<entry_name>``."""
+    entry = tmp_path / "server" / entry_name
+    entry.parent.mkdir()
+    entry.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "class Health(BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        body = json.dumps({'status': 'ok', 'service': sys.argv[2]}).encode()\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(body)\n"
+        "    def log_message(self, *args):\n"
+        "        pass\n"
+        "server = HTTPServer(('127.0.0.1', 0), Health)\n"
+        "with open(sys.argv[1], 'w') as port_file:\n"
+        "    port_file.write(str(server.server_address[1]))\n"
+        "server.serve_forever()\n"
+    )
+    entry.chmod(0o755)
+    port_file = tmp_path / "port"
+    process = subprocess.Popen([sys.executable, str(entry), str(port_file), service])
+    for _ in range(100):
+        if port_file.exists() and port_file.read_text():
+            return process, int(port_file.read_text())
+        time.sleep(0.05)
+    process.kill()
+    pytest.fail("fake listener did not start")
+
+
+@pytest.mark.skipif(
+    shutil.which("lsof") is None or not (Path(sys.executable).parent / "cao").is_file(),
+    reason="needs lsof and the venv's cao entry point",
+)
+@pytest.mark.parametrize(
+    "scenario", ["verified", "other_cli_on_path", "not_cao_health", "not_a_cao_server_entry"]
+)
+def test_find_cao_python_confirms_the_listener_interpreter(tmp_path: Path, scenario: str) -> None:
+    block = _bash_fence("snippets.md", "## Find the server's Python")
+    listener, port = _start_fake_listener(
+        tmp_path,
+        "fake-server" if scenario == "not_a_cao_server_entry" else "cao-server",
+        "something-else" if scenario == "not_cao_health" else "cli-agent-orchestrator",
+    )
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    venv_bin = Path(sys.executable).parent
+    if scenario == "other_cli_on_path":
+        _stub(stubs, "cao", "exit 0\n")
+    else:
+        (stubs / "cao").symlink_to(venv_bin / "cao")
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("CAO_DISCOVERY")
+    }
+    environment.update(
+        HOME=str(tmp_path / "home"),
+        PATH=str(stubs) + os.pathsep + os.environ["PATH"],
+        CAO_API_PORT=str(port),
+    )
+    try:
+        result = subprocess.run(
+            ["bash", "-c", block + '\nprintf "CAO_PY=%s\\n" "${CAO_PY:-unset}"'],
+            capture_output=True,
+            text=True,
+            env=environment,
+            timeout=60,
+        )
+    finally:
+        listener.kill()
+        listener.wait()
+
+    if scenario == "verified":
+        assert f"CAO /health verified on port {port}" in result.stdout, result.stderr
+        assert f"CAO_PY={venv_bin.resolve() / Path(sys.executable).name}\n" in result.stdout
+        lines = result.stdout.splitlines()
+        assert lines[-3] == lines[-2] == str((venv_bin / "cao").resolve())
+    else:
+        assert "stop" in result.stderr
+        assert "CAO /health verified" not in result.stdout
+        assert "CAO_PY=unset" in result.stdout
+        expected = {
+            "other_cli_on_path": "could not match the cao CLI and server's Python",
+            "not_cao_health": "/health did not identify a healthy CAO server",
+            "not_a_cao_server_entry": "could not confirm the listener's cao-server entry point",
+        }[scenario]
+        assert expected in result.stderr
+
+
+PROFILE_FILES = ("agent-store/code_supervisor.md", "agent-context/code_supervisor.md")
+
+
+def _profile_run(tmp_path: Path, scenario: str) -> tuple[subprocess.CompletedProcess, Path, Path]:
+    """Run step 5's backup and hash blocks around a fake install, then step 7's Undo."""
+    cao_home = tmp_path / "cao"
+    backup = tmp_path / "backup"
+    (cao_home / "agent-store").mkdir(parents=True)
+    (cao_home / "agent-context").mkdir()
+    if scenario.startswith("existing"):
+        for name in PROFILE_FILES:
+            (cao_home / name).write_text("before\n")
+    environment = _settings_env(tmp_path, cao_home / "settings.json")
+    environment.update(BACKUP_DIR=str(backup), PROVIDER="codex", CAO_HOME=str(cao_home))
+    step5 = "## 5. Launch under CAO"
+    backup_block = _drop_placeholders(
+        _bash_fence("providers.md", step5, "Choose the provider id", index=1),
+        "BACKUP_DIR",
+        "PROVIDER",
+    )
+    hash_block = _bash_fence("providers.md", "Immediately after install")
+    undo_block = _bash_fence("providers.md", "## 7. Undo")
+
+    def run(block: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", "-c", block], capture_output=True, text=True, env=environment
+        )
+
+    if scenario != "not_backed_up_by_this_run":
+        assert run(backup_block).returncode == 0
+    else:
+        backup.mkdir(mode=0o700)
+    for name in PROFILE_FILES:
+        (cao_home / name).write_text("installed\n")
+    hashed = run(hash_block + '\ntest "$HASHES_OK" = 1')
+    assert hashed.returncode == 0, hashed.stdout
+    if scenario == "changed_after_install":
+        (cao_home / PROFILE_FILES[0]).write_text("edited by the user\n")
+    return run(undo_block), cao_home, backup
+
+
+@pytest.mark.parametrize("scenario", ["existing_profile", "new_profile"])
+def test_profile_undo_restores_or_removes_what_this_run_installed(
+    tmp_path: Path, scenario: str
+) -> None:
+    result, cao_home, backup = _profile_run(tmp_path, scenario)
+
+    assert result.returncode == 0, result.stderr
+    assert "guarded undo complete" in result.stdout
+    for name in PROFILE_FILES:
+        if scenario == "existing_profile":
+            assert (cao_home / name).read_text() == "before\n"
+        else:
+            assert not (cao_home / name).exists()
+    assert not backup.exists()
+
+
+@pytest.mark.parametrize("scenario", ["not_backed_up_by_this_run", "changed_after_install"])
+def test_profile_undo_refuses_files_it_cannot_vouch_for(tmp_path: Path, scenario: str) -> None:
+    result, cao_home, backup = _profile_run(tmp_path, scenario)
+
+    assert result.returncode != 0
+    assert "stop and ask" in result.stderr or "ask the user" in result.stderr
+    expected = {
+        "not_backed_up_by_this_run": "need a saved copy or absence record",
+        "changed_after_install": "later edits detected",
+    }[scenario]
+    assert expected in result.stderr
+    assert (cao_home / PROFILE_FILES[0]).read_text() == (
+        "edited by the user\n" if scenario == "changed_after_install" else "installed\n"
+    )
+    assert (cao_home / PROFILE_FILES[1]).read_text() == "installed\n"
+    assert any(backup.iterdir())

@@ -54,10 +54,14 @@ dependencies = [
     # trailing field a given tmux build omits) raises
     # ValueError('zip() argument 2 is shorter than argument 1') instead of
     # degrading. 0.53.0 is the last release that zips non-strict; every release
-    # from 0.53.1 through 0.62.0 has it. Verified by inspecting `libtmux/neo.py`
-    # in every wheel in that range. clients/tmux.py wraps every listing call so
-    # a parse failure is a retryable TmuxLookupError rather than a fake
-    # "session not found" — this bound is the belt to that suspenders, keeping
+    # from 0.53.1 through 0.70.0 (the newest this bound admits, and the locked
+    # one) has it. Checked by reading `libtmux/neo.py` in every wheel from 0.53.0
+    # to 0.70.0, and by passing `parse_output` a short row in 0.53.1, 0.62.0,
+    # 0.67.1, 0.69.0 and 0.70.0, which each raise that ValueError. The cap has
+    # followed the locked version: #1025 (0.62.0), #1575 (0.67.1) and #1613
+    # (0.70.0) each moved it with a dependency bump. clients/tmux.py wraps every
+    # listing call so a parse failure is a retryable TmuxLookupError rather than
+    # a fake "session not found" — this bound is the belt to that suspenders, keeping
     # the broken releases from arriving silently on another machine. Raise it
     # once upstream zips non-strict or pads short rows.
     "libtmux>=0.51.0,<0.70.1",
@@ -103,11 +107,6 @@ dependencies = [
     "pyyaml>=6.0",
     # Markdown parser used by the repository-local link validator.
     "markdown-it-py>=4.0.0",
-    # `cao update` reads uv's install receipt (TOML). tomllib is stdlib on 3.11+;
-    # on 3.10 the fallback `import tomli` runs. cli/main.py imports the update
-    # command unconditionally, so tomli must be a RUNTIME dependency on 3.10 —
-    # not just a dev dependency — or every `cao` command would fail to import.
-    "tomli>=2.0.0; python_version < '3.11'",
     "psutil>=7.0.0",
     "tomlkit>=0.13.3,<1.0.0",
 ]
@@ -417,7 +416,6 @@ dev = [
     "pytest-xdist>=3.8.0",
     "hypothesis>=6.0",
     "networkx>=3.0",
-    "tomli>=2.0.0; python_version < '3.11'",
     # JWT/JWKS test fixtures (test/fixtures/jwt_factory.py) mint RS256 tokens
     # with authlib; runtime verification needs only pyjwt[crypto].
     "authlib>=1.7.1",
