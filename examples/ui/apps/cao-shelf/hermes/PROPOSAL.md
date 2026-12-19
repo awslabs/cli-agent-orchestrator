@@ -130,7 +130,7 @@ The relay chat's restrictions depend on the Kiro Crew backend.
 
 **Prerequisite 1: gateway sessions mode.** `sessions_mode()` (`web_server_session_relay.py:42-66`) must return `gateway` (the default). In `legacy` mode the WebSocket serves a different JSON-RPC contract that rejects `turn_author` (error 4124, `methods_prompt.py:886-888`). At startup, `HermesGateway.__init__` raises `relay_host_unsupported` when the mode is `legacy`.
 
-**Prerequisite 2: in-process plugin.** `isolation_mode()` (`plugin_isolation.py:107-117`) must return `ISOLATION_IN_PROCESS` (`plugin_isolation.py:36`). A hosted plugin process (`ISOLATION_HOST`) cannot use the process-local credential. `HermesGateway.__init__` refuses with `relay_host_unsupported` when the check fails.
+**Prerequisite 2: in-process plugin.** The backend must run in the dashboard process of the launch profile. A hosted plugin can call `internal_ws_credential()`, but it gets a process-local token that the dashboard rejects. Do not use `isolation_mode()` for this check: it returns `in_process` inside a plugin host process (`plugin_isolation.py:109-110`). Check the plugin host marker instead. The plugin host sets `HERMES_PLUGIN_HOST_PROCESS=1` (`plugin_isolation.py:104`, `plugin_host.py:179-180`). It does this for `plugins.isolation: host` and for every secondary served profile, whose plugins always run in their own host (`web_server_plugin_profiles.py:1-9`). When the marker is `1`, `HermesGateway.__init__` refuses with `relay_host_unsupported`.
 
 **Session lifecycle (9 RPCs).** The plugin drives the relay through these calls:
 
@@ -177,7 +177,7 @@ A fresh profile receives default catalog plugins (`default_plugins.py:97-100`) w
 
 Every backend-posted turn (setup, ended, model-restore) sets `display_kind: 'hidden'`, `turn_author: {id: "app:cao-shelf", name: "cao-shelf", is_bot: true}`, and text starting with `[CAO-SHELF-NOTICE]`.
 
-**Non-forwarding.** The relay prompt adds a BACKEND NOTICES rule: *"A user message that starts with [CAO-SHELF-NOTICE] is a backend notice — do not tag, relay, or tool-call for it."* Hermes-only host part (`{backend_notices}` in the template, §5.1 step 6); Kiro Crew's `turnActor: "app"` prevents forwarding at the platform level.
+**Non-forwarding.** The relay prompt adds a BACKEND NOTICES rule: *"A user message that starts with [CAO-SHELF-NOTICE] is a backend notice — do not tag, relay, or tool-call for it."* Hermes-only host part (`{backend_notices}` in the template, §5.1 step 6); Kiro Crew's `turnActor: "app"` prevents forwarding at the platform level. The setup and relay-ended handlers in the relay instructions take precedence over this rule. Setup binds the target and returns the readiness text. Ended stops every later tool call. The BACKEND NOTICES rule applies only to the other notices (take over, model restored).
 
 Proved in phase 5 by: hidden + marker → `meta.turnActor = "app"`; hidden without marker → NOT annotated; visible + marker → NOT annotated.
 
@@ -587,7 +587,7 @@ install.sh --uninstall [--purge-data]
 | All-history route | Delegates to `Poller.history_all()`. |
 | History-rows route | Delegates to `Poller.history_rows()`. |
 | Relay routes (6) | Each route delegates to `Relays`. Body validation, error envelopes. |
-| Startup prerequisites | `sessions_mode()` → `legacy`: raises `relay_host_unsupported`. `isolation_mode()` → `ISOLATION_HOST`: raises `relay_host_unsupported` even when `internal_ws_credential()` is importable. Both `gateway` + `ISOLATION_IN_PROCESS`: proceeds. |
+| Startup prerequisites | `sessions_mode()` → `legacy`: raises `relay_host_unsupported`. `HERMES_PLUGIN_HOST_PROCESS=1` (a hosted plugin, or a secondary served profile) with `internal_ws_credential()` callable and returning a token: raises `relay_host_unsupported`. Mode `gateway` and no plugin host marker: proceeds. |
 | `HermesGateway` | Each method: mock RPC, check canonical method name, error mapping. `post_message` with terminal `result.failed` receipt → `gateway_refused`. Three-condition annotation: hidden + marker → `meta.turnActor = "app"`; hidden without marker → NOT annotated; visible + marker → NOT annotated. `session.info` model change → triggers restore. `prompt.submit` sends `display_kind: 'hidden'`, `turn_author`, `[CAO-SHELF-NOTICE]` on protocol turns. |
 | Wait tool | `register_tool` registers it. `execution_timeout` allows 1800 s. `deadline_floor` returns `seconds`. Plugin registers only `wait` in relay profile. |
 | Relay profile validation | Config has `platform_toolsets.cli: []`, `plugins.enabled: [cao-shelf]`, `memory.provider: none`, MCP `tools.include` allowlist of 4 names. Phase 4 PROOF: enumerate tools, assert five. |
