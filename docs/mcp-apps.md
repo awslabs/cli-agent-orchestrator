@@ -121,7 +121,9 @@ build or a missing frontend build degrades gracefully (logged, never fatal).
 - `render_graph_view` — opens the [knowledge graph](knowledge-graph-viewing.md) in the host.
 - `cao_fetch_history` — fetches normalized events from `cao-server`'s ring buffer
   over HTTP via `GET /events/history` rather than reading the MCP server process's
-  memory (app-only; used for iframe re-hydration after a re-mount).
+  memory (app-only; used for iframe re-hydration after a re-mount). Returns an
+  error if `cao-server` is unreachable, if MCP Apps is disabled (HTTP 404), or if
+  authorization is rejected (HTTP 401 or 403).
 - `subscribe_events` — returns the live SSE endpoint descriptor. Its `base_url` is
   the server's address; a wildcard bind (`CAO_API_HOST=0.0.0.0`) is reported as
   `127.0.0.1`. The view's CSP allows only `127.0.0.1:9889` and `localhost:9889`
