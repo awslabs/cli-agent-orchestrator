@@ -147,7 +147,9 @@ def _cleanup_old_vibe_dirs(
     an unanswerable row lookup keeps the directory, because a wrong "gone" deletes the chat
     for good whereas a wrong "keep" only defers the deletion to the next sweep. A row that
     still exists keeps it too, which covers a live terminal and a retained deferred-init
-    tombstone alike.
+    tombstone alike. No error leaves this function, so the later steps of
+    :func:`cleanup_old_data` still run: an unreadable ``vibe_root`` skips the sweep with a
+    warning, and an entry that cannot be inspected is kept.
 
     :param vibe_root: ``LOG_DIR / "vibe"``, with one child directory per terminal id.
     :param cutoff_ts: POSIX timestamp; a directory with a path modified at or after it
@@ -156,13 +158,19 @@ def _cleanup_old_vibe_dirs(
         :func:`cleanup_old_data` imports it lazily.
     :returns: The number of directories deleted.
     """
-    if not vibe_root.is_dir() or vibe_root.is_symlink():
+    try:
+        if not vibe_root.is_dir() or vibe_root.is_symlink():
+            return 0
+        # Listed in full here: iterdir() is lazy, and its error would surface in the loop.
+        entries = list(vibe_root.iterdir())
+    except OSError as exc:
+        logger.warning("Could not list %s; skipping the Vibe session sweep: %s", vibe_root, exc)
         return 0
     deleted = 0
-    for entry in vibe_root.iterdir():
-        if entry.is_symlink() or not entry.is_dir():
-            continue
+    for entry in entries:
         try:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
             # A directory's own st_mtime moves only when its direct entries change,
             # while Vibe writes each turn under sessions/unified/<sid>/journal/.
             newest_mtime = _newest_mtime(entry)

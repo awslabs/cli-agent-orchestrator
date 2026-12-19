@@ -920,3 +920,93 @@ class TestVibeSessionRetention:
         assert _warnings(caplog) == []
         assert stat.S_IMODE(outside_file.stat().st_mode) == 0o444
         assert stat.S_IMODE(outside_dir.stat().st_mode) == 0o555
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permission bits")
+    @patch(
+        "cli_agent_orchestrator.services.cleanup_service.delete_old_handoff_results",
+        return_value=0,
+    )
+    @patch(
+        "cli_agent_orchestrator.services.terminal_service.get_terminal_metadata",
+        return_value=None,
+    )
+    @patch("cli_agent_orchestrator.services.cleanup_service.SessionLocal")
+    @patch("cli_agent_orchestrator.services.cleanup_service.RETENTION_DAYS", 7)
+    def test_an_unlistable_vibe_root_skips_only_the_vibe_sweep(
+        self, mock_session_local, mock_get_meta, mock_handoff, tmp_path, monkeypatch, caplog
+    ):
+        """A ``logs/vibe`` that cannot be listed skips the Vibe sweep with a warning, and only it.
+
+        The listing error must not reach the outer handler of :func:`cleanup_old_data`,
+        which would skip the handoff-result sweep after it. The store inside is kept.
+
+        :param mock_session_local: Patched database session factory.
+        :param mock_get_meta: Patched terminal row lookup; no store has a row.
+        :param mock_handoff: Patched handoff-result sweep that runs after the Vibe sweep.
+        :param tmp_path: Temporary directory.
+        :param monkeypatch: Pytest monkeypatch fixture.
+        :param caplog: Captured log records.
+        """
+        mock_db = MagicMock()
+        mock_session_local.return_value.__enter__.return_value = mock_db
+        mock_db.query.return_value.filter.return_value.delete.return_value = 0
+        log_dir = tmp_path / "logs"
+        vibe_root = log_dir / "vibe"
+        store = _make_vibe_dir(vibe_root, "dead-term")
+        monkeypatch.setattr("cli_agent_orchestrator.services.cleanup_service.LOG_DIR", log_dir)
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.cleanup_service.TERMINAL_LOG_DIR", tmp_path / "none"
+        )
+
+        vibe_root.chmod(0o000)
+        try:
+            with caplog.at_level(logging.WARNING, logger=_CLEANUP_LOGGER):
+                cleanup_old_data()
+        finally:
+            vibe_root.chmod(0o700)
+
+        mock_handoff.assert_called_once()
+        assert store.exists()
+        [warning] = [w for w in _warnings(caplog) if str(vibe_root) in w]
+        assert "skipping the Vibe session sweep" in warning
+        mock_get_meta.assert_not_called()
+
+    def test_an_entry_whose_type_cannot_be_read_is_kept_and_the_sweep_goes_on(
+        self, tmp_path, caplog
+    ):
+        """An entry of ``logs/vibe`` whose type cannot be read is kept with a warning.
+
+        For an entry of a directory that can be listed but not searched (mode ``0o400``),
+        ``Path.is_symlink`` raises ``PermissionError`` on Python 3.11 and 3.12, the
+        versions CI runs; later versions return False. The patch raises for one entry on
+        every version. The aged sibling is still deleted.
+
+        :param tmp_path: Temporary directory.
+        :param caplog: Captured log records.
+        """
+        vibe_root = tmp_path / "vibe"
+        kept = _make_vibe_dir(vibe_root, "kept-term")
+        dead = _make_vibe_dir(vibe_root, "dead-term")
+        real_is_symlink = Path.is_symlink
+
+        def is_symlink(path):
+            """Raise for ``kept`` as Python 3.11 does when ``lstat`` is refused."""
+            if path == kept:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_is_symlink(path)
+
+        terminal_service = MagicMock()
+        terminal_service.get_terminal_metadata.return_value = None
+        cutoff_ts = (datetime.now() - timedelta(days=7)).timestamp()
+
+        with (
+            patch.object(type(kept), "is_symlink", is_symlink),
+            caplog.at_level(logging.WARNING, logger=_CLEANUP_LOGGER),
+        ):
+            deleted = _cleanup_old_vibe_dirs(vibe_root, cutoff_ts, terminal_service)
+
+        assert deleted == 1
+        assert kept.exists()
+        assert not dead.exists()
+        [warning] = _warnings(caplog)
+        assert str(kept) in warning
