@@ -6,8 +6,8 @@ their frontmatter.
 
 ## How It Works
 
-Each data-analysis worker profile (`data_analyst_*` and `report_generator_*`) is identical
-to its counterpart in `examples/basics/assign/` except for the added `provider` field;
+Each data-analysis worker profile (`data_analyst_*` and `report_generator_*`) is based on
+its counterpart in `examples/basics/assign/` and adds a `provider` field;
 `developer_vibe.md` is the built-in `developer` profile with `provider: vibe`. When a
 supervisor calls `assign` or `handoff` with one of these profiles, CAO reads the
 `provider` key and launches the worker on that provider — regardless of which provider the

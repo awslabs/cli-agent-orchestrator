@@ -173,18 +173,27 @@ text is not read.
 | `done` | `COMPLETED` |
 | no report yet | `UNKNOWN` |
 
-After CAO sends a message, the status stays `PROCESSING` until Vibe reports
-`working`, `blocked` or `error`, because the last report belongs to the
-previous turn. If no such report arrives within 15 seconds, the status depends
-on what ran when CAO sent the message:
+When CAO sends a message, the status reads `PROCESSING` at once
+(`assume_processing_on_dispatch`), because the last report belongs to the
+previous turn and its `done` would read `COMPLETED`. What follows depends on
+what ran when CAO sent the message:
 
 - A message sent while a turn was already `working` or `blocked` gets no turn
   report of its own. It keeps that turn's status, and the turn's `done` reads
-  `COMPLETED`, also within the 15 seconds.
-- A message sent when no turn was running started no turn, for example because
-  its Enter was swallowed. The status is `ERROR` until Vibe reports `working`,
-  `blocked`, `error` or `done`, or CAO sends another message, so the previous
-  turn's answer is never read as the answer to this message.
+  `COMPLETED`.
+- A message sent when no turn was running has no status of its own (the
+  provider returns `UNKNOWN`) until Vibe reports `working`, `blocked` or
+  `error`. CAO keeps the `PROCESSING` meanwhile, and the echo of the pasted
+  text in the pane is no proof that Vibe took the message. If no such report
+  arrives within 15 seconds, the message started no turn, for example because
+  its Enter was swallowed. The status is then `ERROR`, also when the pane shows
+  no new output (`status_recheck_on_empty_buffer`), so the previous turn's
+  answer is never read as the answer to this message.
+
+CAO sends no input to a terminal in `ERROR`. To recover, attach to the
+terminal's tmux session (see the [tmux guide](tmux.md)) and submit the message
+in Vibe's input box, or start another turn there. The status then follows
+Vibe's next report (`working`, `blocked`, `error` or `done`).
 
 After a `cao-server` restart, a rebuilt provider seeds its state from the last
 OSC 7501 report in the last 64 KiB (65,536 bytes) of
@@ -212,7 +221,8 @@ message after the last user message.
 When a hook sent the turn back, the answer of each discarded attempt comes
 first, then the final answer, with an empty line between them. A reply to the
 hook, such as a short status line, then does not hide the answer to the task.
-An answer that only repeats the answer before it is given once.
+An answer that only repeats the answer before it is given once. A message that
+Vibe discarded after a failure, an interrupt or a steer is not an answer.
 
 ## Known limitations
 
@@ -256,7 +266,8 @@ restart, see [Known limitations](#known-limitations).
 `VibeCliProvider could not extract a publishable response ...`): the session
 store has no answer after the last message, or CAO could not read it. CAO does
 not fall back to the raw pane rows, which hold only Vibe's alternate-screen
-view. At `DEBUG`, `get_output` logs each failed extraction attempt. Look for
+view. At `DEBUG`, `get_output` logs each failed tail-capture retry before the
+final full-history attempt. Look for
 the store under `logs/vibe/<terminal-id>/sessions/unified/`: the store with
 `CURRENT`, the manifest of the generation that it names, and the journal
 segment that the manifest names.

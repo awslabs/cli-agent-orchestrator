@@ -1410,6 +1410,28 @@ def test_e2e_vibe_fixture_needs_a_login_file_that_the_pane_finds(tmp_path, monke
     assert (server.home_dir / ".vibe" / ".env").readlink() == source_home / ".env"
 
 
+def test_e2e_vibe_fixture_links_a_relative_vibe_home_by_its_full_path(tmp_path, monkeypatch):
+    """A relative ``VIBE_HOME`` is linked by its full path, so the link works in the test home.
+
+    The target of a relative symlink is read from the link's own directory, not from the
+    directory that the fixture ran in.
+
+    :param tmp_path: Temporary directory.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    from test.e2e import conftest as e2e
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "rel_vibe").mkdir()
+    (tmp_path / "rel_vibe" / ".env").touch()
+    server = SimpleNamespace(home_dir=tmp_path / "server-home")
+    server.home_dir.mkdir()
+    monkeypatch.setattr(e2e, "_cli_available", lambda command: True)
+    monkeypatch.setenv("VIBE_HOME", "rel_vibe")
+    e2e.require_vibe.__wrapped__(server)
+    assert (server.home_dir / ".vibe" / ".env").is_file()
+
+
 def test_cleanup_keeps_the_session_and_removes_the_rest(cao_home):
     """Cleanup deletes the agent file and MCP overlay; the session, the agent's chat, stays.
 

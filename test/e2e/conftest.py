@@ -475,7 +475,8 @@ def require_vibe(require_cao_server: CaoServer):
         pytest.skip("Mistral Vibe not installed; see docs/vibe-cli.md for installation")
 
     configured = os.environ.get("VIBE_HOME", "").strip()
-    source_home = Path(configured).expanduser() if configured else Path.home() / ".vibe"
+    # A relative link target is read from the link's directory: link by the full path.
+    source_home = (Path(configured).expanduser() if configured else Path.home() / ".vibe").resolve()
     if not any((source_home / name).is_file() for name in (".env", "auth_mechanism.json")):
         pytest.skip("Mistral Vibe is installed but not set up; run `vibe --setup`")
 

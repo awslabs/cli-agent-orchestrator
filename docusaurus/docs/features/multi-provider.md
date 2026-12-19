@@ -20,6 +20,9 @@ CAO orchestrates AI coding CLI agents from multiple providers within the same se
 | **Oh My Pi** | `omp` | OMP authenticated model account | [Provider docs](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/omp-cli.md) |
 | **Cursor CLI** | `cursor_cli` | Cursor subscription / API key | [Provider docs](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/cursor-cli.md) |
 | **Antigravity CLI** | `antigravity_cli` | Google account | [Provider docs](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/antigravity-cli.md) |
+| **Qwen Code** | `qwen_cli` | Qwen subscription or OpenAI-compatible API key | [Provider docs](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/qwen-cli.md) |
+| **Grok Build CLI** | `grok_cli` | Grok account or xAI API key | [Provider docs](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/grok-cli.md) |
+| **MiniMax Code** | `mcode` | MiniMax login (`mcode login`) or `config.yaml` credentials | [Provider docs](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/minimax-code.md) |
 | **Mistral Vibe** | `vibe` | Mistral API key (`vibe --setup`) | [Provider docs](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/vibe-cli.md) |
 
 ## Specifying a Provider
@@ -32,7 +35,7 @@ cao launch --agents code_supervisor --provider claude_code
 
 # Valid values: kiro_cli | claude_code | codex | antigravity_cli |
 #              hermes | kimi_cli | copilot_cli | opencode_cli | omp | cursor_cli |
-#              vibe
+#              qwen_cli | grok_cli | mcode | vibe
 ```
 
 ### In an agent profile (frontmatter)
