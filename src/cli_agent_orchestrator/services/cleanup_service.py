@@ -24,7 +24,6 @@ from cli_agent_orchestrator.constants import (
     RETENTION_DAYS,
     TERMINAL_LOG_DIR,
 )
-from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.providers.manager import provider_manager
 from cli_agent_orchestrator.services.fifo_reader import fifo_manager
 from cli_agent_orchestrator.services.memory_format import parse_index_entry
@@ -253,11 +252,13 @@ def cleanup_old_data():
             fifo_manager.stop_reader(terminal_id)
             status_monitor.clear_terminal(terminal_id)
             if (
-                terminal.provider == ProviderType.GROK_CLI.value
+                terminal.provider in terminal_service.STALE_ROW_CLEANUP_PROVIDERS
                 and provider_manager.cleanup_provider(terminal_id) is False
             ):
                 logger.warning(
-                    "Retaining stale Grok terminal %s while cleanup is deferred", terminal_id
+                    "Retaining stale %s terminal %s while cleanup is deferred",
+                    terminal.provider,
+                    terminal_id,
                 )
                 continue
 

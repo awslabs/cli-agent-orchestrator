@@ -4526,6 +4526,13 @@ def should_retain_deferred_failure_tombstone(
     return False
 
 
+#: Providers whose stale rows are deleted only after ``provider_manager.cleanup_provider``
+#: succeeded. Only that cleanup deletes their private launch files (Grok's home, Vibe's
+#: ``tmp/vibe/<terminal-id>/`` with the MCP servers' ``env``), and after a restart the row
+#: is the only way back to those files.
+STALE_ROW_CLEANUP_PROVIDERS = frozenset({ProviderType.GROK_CLI.value, ProviderType.VIBE.value})
+
+
 def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
     """Remove stale rows for a reused session name without erasing tombstones.
 
@@ -4534,7 +4541,9 @@ def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
     provider session, so a later replacement session may legitimately reuse the
     same label while those rows still carry unacknowledged failure truth.  Keep
     such rows and remove only ordinary stale records; row deletion goes through
-    ``delete_terminal_row`` so any lifecycle sidecars are reclaimed too.
+    ``delete_terminal_row`` so any lifecycle sidecars are reclaimed too.  A row of a
+    provider in ``STALE_ROW_CLEANUP_PROVIDERS`` is deleted only after its provider
+    cleanup; a deferred cleanup keeps the row for a later retry.
     """
 
     for terminal in list_terminals_by_session(session_name):
@@ -4543,6 +4552,19 @@ def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
         if should_retain_deferred_failure_tombstone(terminal_id, metadata):
             logger.info(
                 "Preserving deferred-init tombstone %s while recreating session %s",
+                terminal_id,
+                session_name,
+            )
+            continue
+        provider = metadata.get("provider") if metadata else None
+        if (
+            provider in STALE_ROW_CLEANUP_PROVIDERS
+            and provider_manager.cleanup_provider(terminal_id) is False
+        ):
+            logger.warning(
+                "Retaining stale %s terminal %s while recreating session %s: "
+                "cleanup is deferred",
+                provider,
                 terminal_id,
                 session_name,
             )

@@ -7,7 +7,7 @@ import stat
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from sqlalchemy import create_engine
@@ -93,6 +93,81 @@ class TestCleanupOldData:
         cleanup_old_data()
 
         mock_provider_manager.cleanup_provider.assert_called_once_with("retained-grok")
+
+    @pytest.mark.parametrize(
+        "cleanup_done", [True, False], ids=["cleanup-done", "cleanup-deferred"]
+    )
+    @patch("cli_agent_orchestrator.services.terminal_service.get_terminal_metadata")
+    @patch("cli_agent_orchestrator.services.terminal_service.delete_terminal_row")
+    @patch(
+        "cli_agent_orchestrator.services.terminal_service.should_retain_deferred_failure_tombstone",
+        return_value=False,
+    )
+    @patch("cli_agent_orchestrator.services.cleanup_service.status_monitor")
+    @patch("cli_agent_orchestrator.services.cleanup_service.fifo_manager")
+    @patch("cli_agent_orchestrator.services.cleanup_service.provider_manager")
+    @patch("cli_agent_orchestrator.services.cleanup_service.SessionLocal")
+    @patch("cli_agent_orchestrator.services.cleanup_service.TERMINAL_LOG_DIR")
+    @patch("cli_agent_orchestrator.services.cleanup_service.LOG_DIR")
+    @patch("cli_agent_orchestrator.services.cleanup_service.RETENTION_DAYS", 7)
+    @patch(
+        "cli_agent_orchestrator.services.cleanup_service.stale_terminal_runtime_is_live",
+        return_value=False,
+    )
+    def test_cleanup_old_data_deletes_a_stale_vibe_row_only_after_provider_cleanup(
+        self,
+        mock_is_live,
+        mock_log_dir,
+        mock_terminal_log_dir,
+        mock_session_local,
+        mock_provider_manager,
+        mock_fifo_manager,
+        mock_status_monitor,
+        mock_retain,
+        mock_delete_row,
+        mock_get_meta,
+        caplog,
+        cleanup_done,
+    ):
+        """Retention deletes a stale Vibe row only after provider cleanup reclaimed its files.
+
+        Only ``cleanup_provider`` deletes ``tmp/vibe/<terminal-id>/``, which holds the agent
+        file and ``mcp.json`` with the MCP servers' ``env``. After a restart the row is the
+        only way back to that directory, so a deferred cleanup keeps the row and logs it.
+
+        :param caplog: Captured log records.
+        :param cleanup_done: What ``cleanup_provider`` returns for the Vibe terminal.
+        """
+        mock_db = MagicMock()
+        mock_session_local.return_value.__enter__.return_value = mock_db
+        old_terminal = MagicMock(id="old-vibe", provider="vibe")
+        terminal_query = MagicMock()
+        inbox_query = MagicMock()
+        idempotency_query = MagicMock()
+        mock_db.query.side_effect = [terminal_query, inbox_query, idempotency_query]
+        terminal_query.filter.return_value.all.return_value = [old_terminal]
+        inbox_query.filter.return_value.delete.return_value = 0
+        idempotency_query.filter.return_value.delete.return_value = 0
+        mock_get_meta.return_value = {"id": "old-vibe", "provider": "vibe"}
+        mock_log_dir.exists.return_value = False
+        mock_terminal_log_dir.exists.return_value = False
+        events = MagicMock()
+        events.attach_mock(mock_provider_manager.cleanup_provider, "cleanup_provider")
+        events.attach_mock(mock_delete_row, "delete_terminal_row")
+        mock_delete_row.return_value = True
+        mock_provider_manager.cleanup_provider.return_value = cleanup_done
+
+        with caplog.at_level(logging.WARNING, logger=_CLEANUP_LOGGER):
+            cleanup_old_data()
+
+        delete_row = call.delete_terminal_row(
+            "old-vibe", mock_get_meta.return_value, registry=None, end_reason="stale_cleanup"
+        )
+        assert events.mock_calls == [
+            call.cleanup_provider("old-vibe"),
+            *([delete_row] if cleanup_done else []),
+        ]
+        assert len([w for w in _warnings(caplog) if "old-vibe" in w]) == (0 if cleanup_done else 1)
 
     @patch("cli_agent_orchestrator.services.cleanup_service.status_monitor")
     @patch("cli_agent_orchestrator.services.cleanup_service.fifo_manager")
