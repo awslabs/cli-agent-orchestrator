@@ -91,7 +91,7 @@ sync (`http.py:314-319`).
 | **C. Text constants stay in shelf-core.** `RISK` / `RISK_DETAIL` (`relays.py:87-115`) are the Kiro Crew text. Hermes gets its own `HERMES_RISK` / `HERMES_RISK_DETAIL` written from Hermes facts (§3.7, phase 5). `HANDSHAKE` (`relays.py:51-59`), templates, `CHOICE_REPLIES` (`relays.py:120-128`) are shared. | Each host shows its own risk text; protocol texts are shared. | `test_cao_shelf_agent_prompt.py` checks the shared texts word for word. |
 | **D. `Relays.__init__` accepts `ChatGateway`, not `GatewayClient`.** | Hermes passes `HermesGateway`. | Type-compatible; same test objects. |
 | **E. `START` gains optional `model`.** Add `"model": Field("str", nullable=True, max_len=128, pattern=MODEL_ID_PATTERN)` to `actions.py:203-211` and to `schemas/actions.schema.json:158-197`. `CaoWriter.create_session()` (`actions.py:139-162`) passes `model` as a query parameter to `POST /sessions`. CAO validates it with `_validate_model_id()` (`api/main.py:632-650`, regex `MODEL_ID_RE` at `constants.py:1282`) and records it on the terminal (`models/terminal.py:139`). | The Start dialog (shared UI, both hosts) exposes the field. The Hermes relay reads the conductor's model from CAO at attach time (§3.10). Kiro Crew's relay model is unchanged (§3.10.7). | New unit test. Kiro Crew Start dialog and e2e gain the field in phase 1. |
-| **F. `startup()` retries failed cleanup.** `Relays.startup()` (`relays.py:873-886`) currently drops every `attaching` record unconditionally, even when `delete_slot` fails. If the gateway is down at restart, the stored Hermes session becomes untracked. Fix: move the half-made record to a new `cleanup_pending` state instead of removing it. `startup()` calls `delete_slot`; on success, the record is removed. On failure (`ShelfError`), the record stays in `cleanup_pending` and is retried on the next `check()` pass (alongside the existing slot and CAO checks). The watch thread picks it up and retries the delete until the gateway answers. `list()` hides `cleanup_pending` records (like it hides `attaching`). This is a shared shelf-core change — it also changes Kiro Crew's startup behaviour: a failed Kiro Crew chat delete is kept and retried instead of silently forgotten. | On Hermes a half-made relay is a live gateway session that continues to consume resources if not deleted. On Kiro Crew it is a dangling chat. Both should be cleaned up. | Tests that must change: `test_start_up_pass_drops_half_made_relays_and_their_chats` (`test_cao_shelf_relays.py:568`) — Kiro Crew startup test via `RelayRig`; `test_startup_drops_record_when_delete_fails_today` (`test_cao_shelf_chat_gateway.py`) — characterisation test of today's drop-on-failure behaviour via `FakeChatGateway`. Both must assert the record stays in `cleanup_pending` when `delete_slot` fails and is retried on the next pass. New test: startup with a gateway-down fake, verify record survives in `cleanup_pending`, then gateway-up, verify `check()` removes it. Phase 5 (the phase that changes `relays.py`). |
+| **F. `startup()` and live rollback retry failed cleanup.** `Relays.startup()` (`relays.py:873-886`) currently drops every `attaching` record unconditionally, even when `delete_slot` fails. The live attach rollback (`relays.py:601-611`) does the same: when `delete_slot` fails during `_attach`, it logs a warning and removes the record. In both cases, if the gateway is down, the stored Hermes session becomes untracked. Fix: move the half-made record to a new `cleanup_pending` state instead of removing it. Both `startup()` and the live rollback call `delete_slot`; on success, the record is removed. On failure (`ShelfError`), the record stays in `cleanup_pending` and is retried on the next `check()` pass (alongside the existing slot and CAO checks). The watch thread picks it up and retries the delete until the gateway answers. `list()` hides `cleanup_pending` records (like it hides `attaching`). The live rollback still re-raises the original exception so the caller sees the attach failure. This is a shared shelf-core change — it also changes Kiro Crew's behaviour: a failed chat delete during attach or startup is kept and retried instead of silently forgotten. | On Hermes a half-made relay is a live gateway session that continues to consume resources if not deleted. On Kiro Crew it is a dangling chat. Both should be cleaned up. | Tests that must change: `test_start_up_pass_drops_half_made_relays_and_their_chats` (`test_cao_shelf_relays.py:568`) — Kiro Crew startup test via `RelayRig`; `test_startup_drops_record_when_delete_fails_today` (`test_cao_shelf_chat_gateway.py`) — characterisation test of today's drop-on-failure behaviour via `FakeChatGateway`. Both must assert the record stays in `cleanup_pending` when `delete_slot` fails and is retried on the next pass. New test: live attach rollback with failed delete → record stays `cleanup_pending` → restart → successful retry → no record. New test: startup with a gateway-down fake, verify record survives in `cleanup_pending`, then gateway-up, verify `check()` removes it. Phase 5 (the phase that changes `relays.py`). |
 
 ### 2.5 Do not mount `cao_shelf.http` in FastAPI
 
@@ -204,18 +204,21 @@ dashboard.sessions=gateway (the default). The current mode is legacy."* The rest
 page keeps working.
 
 **Prerequisite 2: in-process plugin.** The credential is a process-lifetime token; only
-code that runs inside the dashboard process can call `internal_ws_credential()`. The
-default plugin isolation mode is `in_process` (`plugin_isolation.py:107-117`). Under
-`plugins.isolation: host`, or when a secondary served profile loads the plugin, the plugin
-runs in its own plugin host process (`web_server_plugin_profiles.py:1-9`) and cannot reach
-the credential. At startup, `HermesGateway.__init__` also checks that
-`internal_ws_credential()` is callable from the plugin's own process. When the call fails
-(import error, or the function is unreachable because the plugin is out-of-process), it
-raises `relay_host_unsupported`: *"Remote control requires the cao-shelf plugin to run in
-the launch profile's process (in-process isolation)."* The rest of the page (shelf, ask,
-answer, history, settings) keeps working. The installer documents this requirement:
-cao-shelf must be installed in the launch (default) profile with the default `in_process`
-isolation mode.
+code that runs inside the dashboard process can call `internal_ws_credential()`. A hosted
+plugin process (`plugins.isolation: host`) sets `HERMES_PLUGIN_HOST_PROCESS=1`
+(`plugin_host.py:179-180`); `isolation_mode()` (`plugin_isolation.py:107-117`) reads
+that env var and returns `ISOLATION_IN_PROCESS` or `ISOLATION_HOST`. A callability
+check on `internal_ws_credential()` alone is not sufficient: in a hosted process the
+function may be importable but the token it mints is process-local and the dashboard
+rejects it. At startup, `HermesGateway.__init__` checks `isolation_mode()` and refuses
+when the result is not `ISOLATION_IN_PROCESS` (`plugin_isolation.py:36`). This covers
+the hosted-process case and the secondary-profile case
+(`web_server_plugin_profiles.py:71-82`, which loads the plugin in a child process).
+When the check fails it raises `relay_host_unsupported`: *"Remote control requires
+the cao-shelf plugin to run in the launch profile's dashboard process
+(plugins.isolation: in_process)."* The rest of the page (shelf, ask, answer, history,
+settings) keeps working. The installer documents this requirement: cao-shelf must be
+installed in the launch (default) profile with the default `in_process` isolation mode.
 
 The plugin backend drives the relay through this WebSocket:
 
@@ -414,7 +417,8 @@ keeps its registered name, `plugins_context.py:302-345`). Five tools total.
 #### 3.3.3 Tool lock proof status
 
 The tool lock was NOT proven by running Hermes. It is deferred to **phase 4** (§7), which
-builds the isolated e2e rig (§6.5) and runs `PROOF` as a required test. The proof must:
+runs `PROOF` as a required test inside the isolated e2e rig built by phase 3 (§6.5).
+The proof must:
 
 1. Create a relay profile with the installer inside a desktop-rig-isolated environment (§6.5).
 2. Start a session on that profile and enumerate every tool the model sees.
@@ -768,6 +772,26 @@ Two outcomes at creation time:
 Since the canonical path performs no pre-creation model validation, the first turn is
 the validation point. See §3.10.3 for what happens when the provider rejects the model.
 
+**No-fallback policy.** `route_runtime(policy, frozen, model, key, *, fallback=True)`
+(`session_worker_construct.py:155-193`) walks the session's fallback chain on an
+`AuthError` unless `fallback=False`. A setup turn that succeeds on a fallback model
+runs a different model from the conductor's. The relay profile prevents this:
+`fallback_providers: []` in the profile's `config.yaml` (§5.1 step 5). An explicit
+`[]` disables fallback regardless of inheritance (`fallback_config.py:243-244`:
+`scoped_fallback_chain` returns `None` for declared `[]`). The frozen policy stores
+this at session creation (`session_local.py:346-367`), and
+`resolve_runtime_with_fallback` (`runtime_provider.py:1494`) finds an empty chain, so
+the primary `AuthError` is re-raised without trying another provider.
+
+After the setup turn succeeds, the backend reads the turn's actual model from
+`usage.runtime.model` (`api_server.py:3529-3531`, attached at `:3584`). If it differs
+from the conductor's model, the backend treats the turn as a failed setup (§3.10.3
+cleanup sequence, `relay_setup_failed`). With `fallback_providers: []` this cannot
+happen, but the check is a defence-in-depth that phase 5 must prove with a test:
+configure a usable alternate provider alongside a primary that rejects the model →
+the attach is refused with `relay_setup_failed`, not silently attached on the
+alternate.
+
 #### 3.10.3 First-turn failure: provider rejects the model
 
 The canonical `session.create` accepts any model string (§3.10.2). The provider validates
@@ -794,6 +818,24 @@ not at the top level. A failed turn has `result.failed == true`,
 `result.failure_reason` (the machine-readable code), `result.failure_retryable`
 (bool), and `result.error` (str) (`gateway/session_results.py:17-21`,
 `agent/turn_failure_copy.py:46-50`).
+
+**Setup receipt deadline.** The receipt poll has a total deadline of 120 seconds
+(configurable via `apps.cao-shelf.setup_timeout_s`, default 120). `_attach` holds
+`_op_lock` (`relays.py:548`) for the full duration of `create_slot`, `set_mode`, and
+`post_message` — which on the Hermes gateway includes the receipt poll. While the
+lock is held, `end()`, `takeover()`, and other `_op_lock`-guarded calls block. If the
+deadline expires before the receipt reaches a terminal status:
+
+1. The backend cancels the in-flight turn via `prompt.cancel` with
+   `{session_id, admission_id}` (`PromptCancelParams`, `canonical.py:63-68`;
+   `session_controls.py:1079-1101`). A started turn is interrupted; a queued one is
+   withdrawn.
+2. The backend deletes the relay session (the same cleanup sequence as §3.10.3).
+3. The attach is refused with `relay_setup_failed` (HTTP 502), detail
+   `{failure_reason: "setup_timeout", failure_retryable: true}`.
+
+If the cancel or delete fails, the record stays as `cleanup_pending` (Change F,
+§3.10.3) for startup retry.
 
 Note: `bots/failure_reasons.py:106` maps the text `"model_not_found"` to a
 separate constant `MODEL_UNAVAILABLE` (`"model_unavailable"`) for bot subprocess
@@ -921,11 +963,13 @@ The backend never issues a second restore when the models already match.
 
 **Restore failure.** If the `session.mutate operation=model` RPC fails (session busy,
 gateway unreachable, model no longer available) or returns `confirmation_required`
-(selection guard, see above), the relay transitions to the same state as
-`relay_model_unavailable`: the relay record is marked with `end_reason:
-relay_model_restore_failed`, and the card shows the error. The relay session is deleted
-via `session.mutate operation=delete` (§3.2 step 7) with revision fencing, then the
-subscription is detached (`session.detach`, §3.2 step 6).
+(selection guard, see above), the backend ends the active relay: the relay record
+transitions to `state: "ended"` with `end_reason: "relay_model_restore_failed"`,
+and the card shows the error. (This differs from the §3.10.3 setup-failure path,
+which removes the record entirely via the attach-rollback rule — a restore failure
+acts on an already-active relay, so the record is kept as `ended`.) The relay session
+is deleted via `session.mutate operation=delete` (§3.2 step 7) with revision fencing,
+then the subscription is detached (`session.detach`, §3.2 step 6).
 
 #### 3.10.5 Re-attach after a conductor change
 
@@ -1116,6 +1160,7 @@ Confirmed by running `hermes profile create --help` and `hermes --version`:
    ```yaml
    platform_toolsets:
      cli: []
+   fallback_providers: []   # §3.10.2: disable model fallback chain
    plugins:
      enabled: [cao-shelf]
      # Each default plugin listed by name; a wildcard "*" is NOT supported
@@ -1204,7 +1249,17 @@ Confirmed by running `hermes profile create --help` and `hermes --version`:
    - Set `display.personality` on the relay profile, attempt attach, assert
      `relay_profile_changed`.
    - Change `agent.system_prompt`, attempt attach, assert `relay_profile_changed`.
-7. **Link the plugin.** `ln -sfn ... ~/.hermes/plugins/cao-shelf`
+7. **Link the plugin into both homes.** User plugins are discovered per profile home
+   (`plugins_discovery.py:187-206`: `user_dir = (user_home or get_hermes_home()) / "plugins"`).
+   The relay profile's home is `~/.hermes/profiles/cao-relay/`, not `~/.hermes/`. The
+   secondary-profile scanner (`web_server_plugin_profiles.py:71-82`) checks the profile's
+   own `plugins/` first, then the default profile's. The installer must link the plugin
+   into the relay profile's home too so the `wait` tool loads and the five-tool proof
+   passes:
+   ```
+   ln -sfn ... ~/.hermes/plugins/cao-shelf
+   ln -sfn ... ~/.hermes/profiles/cao-relay/plugins/cao-shelf
+   ```
 8. **Link the desktop plugin.** `ln -sfn ... ~/.hermes/desktop-plugins/cao-shelf/plugin.js`
 9. **Enable.** `hermes plugins enable cao-shelf`
 10. **Print next steps.** Reload desktop plugins in the Hermes app (Ctrl+K → "Reload desktop
@@ -1251,11 +1306,11 @@ install.sh --uninstall [--purge-data]
 | All-history route | Delegates to `Poller.history_all()`. |
 | History-rows route | Delegates to `Poller.history_rows()`. |
 | Relay routes (6) | Each route delegates to `Relays`. Body validation, error envelopes. |
-| Startup prerequisites | `sessions_mode()` returns `legacy`: constructor raises `relay_host_unsupported` with the fixed sentence (§3.2 prerequisite 1). `sessions_mode()` returns `gateway`: constructor proceeds. `internal_ws_credential()` unreachable (out-of-process mock): raises `relay_host_unsupported` (§3.2 prerequisite 2). |
+| Startup prerequisites | `sessions_mode()` returns `legacy`: constructor raises `relay_host_unsupported` with the fixed sentence (§3.2 prerequisite 1). `sessions_mode()` returns `gateway`: constructor proceeds. `isolation_mode()` returns `ISOLATION_HOST` (hosted-process mock): raises `relay_host_unsupported` even though `internal_ws_credential()` is importable (§3.2 prerequisite 2). `isolation_mode()` returns `ISOLATION_IN_PROCESS`: constructor proceeds. |
 | `HermesGateway` | Each method: mock dashboard WebSocket RPC (§3.2 Option W), check canonical method name and params (§3.2 step list), error mapping. `post_message` failure: mock `prompt.submit` returning an error or `prompt.receipt` returning a terminal receipt whose `result.failed == true` and `result.failure_reason` is set → `gateway_refused`. Conductor change during active relay: `Relays` marks relay `needs_reattach` with `end_reason = "conductor_changed"` (`relays.py:772-784`); `takeover` refuses it (requires `state == "active"`, line 709); the owner starts a fresh relay via `create`, which reads the new conductor's model. Verify `prompt.submit` sends `display_kind: 'hidden'`, `turn_author: {id: "app:cao-shelf", name: "cao-shelf", is_bot: true}`, and text starting with `[CAO-SHELF-NOTICE]` on protocol turns (§3.4.2). `slot_rows()` three-condition annotation (§3.4.3): hidden + marker → `meta.turnActor = "app"`; hidden without marker → NOT annotated; visible + marker → NOT annotated. `session.info` model read: mock returns changed model → triggers restore. |
 | Wait tool | `register_tool` registers it. `execution_timeout` allows 1800 s. `deadline_floor` returns `seconds` argument. Plugin registers only `wait` in the relay profile, not dashboard tools. |
 | Relay profile validation | Profile config has `platform_toolsets.cli: []`, `plugins.enabled: [cao-shelf]`, `memory.provider: none`, and one MCP server with `tools.include` allowlist of the 4 ops tool names. Phase 4 PROOF: enumerate every tool the model sees and assert exactly five (the 4 ops tools plus `wait`). Add a 5th ops tool to the MCP server and assert it stays unavailable. |
-| Relay model (§3.10) | Attach with conductor model: `session.create` receives the model; assert relay record `state == 'active'` and `model == conductor_model`. Attach without model: `relay_model_missing` (409); assert relay record was never created (the `Relays.list()` result has no entry for this conductor, not just `slots == {}`). First-turn failure (provider rejects model): mock `prompt.receipt` returns `{status: 'terminal', result: {failed: true, failure_reason: 'model_not_found', failure_retryable: false, error: '…'}, usage: {}}` (`session_results.py:17-21`, `turn_failure_copy.py:46-50`); relay session deleted via `session.mutate operation=delete`; assert no relay record remains (`Relays.list()` has no entry for this session — the attach-rollback rule at `relays.py:609-611` removes the record after cleanup, it does not leave an `ended` record); `relay_model_unavailable` (409). First-turn failure (non-model reason): mock `prompt.receipt` returns `{status: 'terminal', result: {failed: true, failure_reason: 'unknown', failure_retryable: false, error: '…'}, usage: {}}`; same cleanup (session deleted, no record remains); `relay_setup_failed` (502) with `detail.failure_reason == 'unknown'` and `detail.failure_retryable == false`. Terminal receipt with no `result` (full-disk edge case, `session_controls.py:1066-1073`): `relay_setup_failed` (502) with `failure_reason: 'unknown'` — a missing result cannot be in MODEL_REJECTION_CODES, so the backend takes the non-model path. While cleanup is pending (between the failed first turn and the completed delete + detach), the record exists in `attaching` state and is hidden from `list()` — only `_records` shows it. `/model` switch in relay chat: `session.info` returns changed model, backend restores conductor's model via `session.mutate operation=model`, posts notice, card shows text once; second `session.info` returns conductor's model, no loop. Switch with no transcript change (agent evicted before reply): still detected via `session.info` model read. `confirmation_required` on restore: treated as refused (§3.10.4); assert relay record `end_reason == 'relay_model_restore_failed'`. Restore failure: relay ends with `relay_model_restore_failed`. Re-attach after conductor change: new relay session on the new model; assert old `needs_reattach` record stays (§3.10.5), new record active. Re-attach when new conductor has no model: `relay_model_missing` (409); assert old `needs_reattach` record stays, no new record created. |
+| Relay model (§3.10) | Attach with conductor model: `session.create` receives the model; assert relay record `state == 'active'` and `model == conductor_model`. Attach without model: `relay_model_missing` (409); assert relay record was never created (the `Relays.list()` result has no entry for this conductor, not just `slots == {}`). First-turn failure (provider rejects model): mock `prompt.receipt` returns `{status: 'terminal', result: {failed: true, failure_reason: 'model_not_found', failure_retryable: false, error: '…'}, usage: {}}` (`session_results.py:17-21`, `turn_failure_copy.py:46-50`); relay session deleted via `session.mutate operation=delete`; assert no relay record remains (`Relays.list()` has no entry for this session — the attach-rollback rule at `relays.py:609-611` removes the record after cleanup, it does not leave an `ended` record); `relay_model_unavailable` (409). First-turn failure (non-model reason): mock `prompt.receipt` returns `{status: 'terminal', result: {failed: true, failure_reason: 'unknown', failure_retryable: false, error: '…'}, usage: {}}`; same cleanup (session deleted, no record remains); `relay_setup_failed` (502) with `detail.failure_reason == 'unknown'` and `detail.failure_retryable == false`. Terminal receipt with no `result` (full-disk edge case, `session_controls.py:1066-1073`): `relay_setup_failed` (502) with `failure_reason: 'unknown'` — a missing result cannot be in MODEL_REJECTION_CODES, so the backend takes the non-model path. While cleanup is pending (between the failed first turn and the completed delete + detach), the record exists in `attaching` state and is hidden from `list()` — only `_records` shows it. `/model` switch in relay chat: `session.info` returns changed model, backend restores conductor's model via `session.mutate operation=model`, posts notice, card shows text once; second `session.info` returns conductor's model, no loop. Switch with no transcript change (agent evicted before reply): still detected via `session.info` model read. `confirmation_required` on restore: treated as refused (§3.10.4); assert relay record `end_reason == 'relay_model_restore_failed'`. Restore failure: relay ends with `relay_model_restore_failed`. Re-attach after conductor change: new relay session on the new model; assert old `needs_reattach` record stays (§3.10.5), new record active. Re-attach when new conductor has no model: `relay_model_missing` (409); assert old `needs_reattach` record stays, no new record created. No-fallback enforcement (§3.10.2): configure a usable alternate provider alongside a primary that rejects the model; assert `relay_setup_failed` — the turn must not silently succeed on the alternate. Post-setup model check: mock `usage.runtime.model` differs from conductor's model → `relay_setup_failed`. Setup receipt never reaches terminal (deadline test): mock `prompt.receipt` returns `{status: 'started'}` indefinitely; after 120 s the backend calls `prompt.cancel`, deletes the session, and returns `relay_setup_failed` with `failure_reason: 'setup_timeout'`. |
 | WebSocket reconnect + resume (§3.2 step 1b) | Attach a relay, end it (chat still exists, `ended_notice_pending`), drop the WebSocket connection (simulate restart by creating a new `HermesGateway` instance with a fresh connection). Before resume: `prompt.submit` on the old session id returns `permission_denied`. Call `session.resume` with `{session_id}` for the relay's session. After resume: the pending ended notice is delivered via `prompt.submit` → succeeds. `session.resume` returning `not_found`: treat as chat gone (`_check_slots` path). `session.resume` returning another error: retry on the next pass. |
 | Relay instructions (§5.1 step 6) | Render Kiro Crew variant, compare byte-for-byte with `cao-remote-control.json` `prompt`. Render Hermes variant, assert Hermes MCP tool names and no Kiro Crew text. Start relay session, verify system prompt matches the Hermes render. Set `display.personality` on relay profile, attach, assert `relay_profile_changed`. Change `agent.system_prompt`, attach, assert `relay_profile_changed`. |
 
