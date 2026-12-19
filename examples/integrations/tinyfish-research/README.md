@@ -106,6 +106,11 @@ cao env unset TINYFISH_API_KEY
 cao profile remove tinyfish_researcher
 ```
 
+`cao install` also writes a context copy of the profile and prints its path
+(`Context file: ~/.aws/cli-agent-orchestrator/agent-context/tinyfish_researcher_<id>.md`,
+or under `$CAO_HOME_DIR` if you set it). `cao profile remove` does not delete
+it, so remove that file by hand. It holds the profile text, not the key.
+
 You can also revoke the key on the TinyFish API Keys page.
 
 ## Data flow
