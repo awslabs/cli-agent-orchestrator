@@ -51,6 +51,7 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 | [Set up server add-ons that survive CAO updates](add-ons.md) | `add-ons` | Event plugins and extras in uv's receipt, projected agent-plugin skills, and restart and delivery checks after an update | Rehearsed on a local Git scratch install with mock_cli and a loopback webhook. Discord, a live `cao update` on the user's installation, live provider checks, and the Claude Code and Codex marketplace installations are pending |
 | [Set up an Obsidian vault for CAO memory](obsidian-vault.md) | `obsidian-vault` | Map vault folders to memory scopes, review and apply reconciliation, verify vault recall, restore native recall | Rehearsed on Linux in scratch; macOS, an authenticated server and agent-scope recall pending |
 | [Set up a Herdr terminal backend](herdr.md) | `herdr` | Pinned binaries, TUI and herdr-core sessions, health and inbox checks, and switching back to tmux | Rehearsed with mock_cli on TUI and headless core; release verification, desktop app, managed services and macOS pending |
+| [Set up the fleet coordinator](fleet.md) | `fleet` | Two or more CAO nodes on a private network, a `fleet.json` registry and the per-node `bin/fleet` helper, the panel with `CAO_PANEL_TOKEN`, launch, reply and removal on the intended node, the optional Claude Code conductor, and one teardown | Rehearsed on one Linux host with two scratch nodes, mock_cli and the panel. The two-machine run, bootstrap on Linux and macOS, the panel service and the AI conductor are pending |
 
 ## Planned guides
 
@@ -69,7 +70,7 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 | Control-plane auth and network | `auth.md` | Local-token and IdP modes, the web UI token, widening the allowed hosts and origins only as needed | Planned |
 | OpenTelemetry | `otel.md` | The `otel` extra in the server's Python, the enable and exporter variables, a local collector, one span | Planned |
 | Rust TUI | `tui.md` | Whether the install has the `cao tui` binary, and building it with `cargo` if not | Planned |
-| Multi-machine setups | to be named | The fleet coordinator, EKS elastic workers, the self-hosted decision model and the super-agent kit, each with a cost OK and a teardown | Planned |
+| Multi-machine setups | to be named | EKS elastic workers, the self-hosted decision model and the super-agent kit, each with a cost OK and a teardown | Planned |
 
 ## Front matter
 
