@@ -8,7 +8,7 @@ Copilot), Microsoft 365 Copilot, Goose, Postman, MCPJam, Archestra.AI (see the
 [client support matrix](https://modelcontextprotocol.io/extensions/client-matrix)
 for the authoritative, up-to-date list). It
 supports four single-file HTML views plus a lightweight topology widget, driven by
-a small set of MCP tools and backed by an in-process event ring buffer.
+a small set of MCP tools and backed by `cao-server`'s event ring buffer.
 
 Here, and in the [AG-UI docs](agui.md#the-stream), the **fleet** is the sessions
 and terminals one `cao-server` can see. A *runner* is where a terminal executes:
@@ -119,8 +119,12 @@ build or a missing frontend build degrades gracefully (logged, never fatal).
 - `render_dashboard` / `render_agent_view` — return a snapshot the host renders in
   the matching `ui://cao/*` view.
 - `render_graph_view` — opens the [knowledge graph](knowledge-graph-viewing.md) in the host.
-- `cao_fetch_history` — replays normalized events from the ring buffer (app-only;
-  used for iframe re-hydration after a re-mount).
+- `cao_fetch_history` — fetches normalized events from `cao-server`'s ring buffer
+  over HTTP via `GET /events/history` rather than reading the MCP server process's
+  memory (app-only; used for iframe re-hydration after a re-mount). Returns an
+  error if `cao-server` is unreachable, if MCP Apps is disabled (HTTP 404), if
+  authorization is rejected (HTTP 401 or 403), or if an invalid `kind` is passed
+  (HTTP 400).
 - `subscribe_events` — returns the live SSE endpoint descriptor. Its `base_url` is
   the server's address; a wildcard bind (`CAO_API_HOST=0.0.0.0`) is reported as
   `127.0.0.1`. The view's CSP allows only `127.0.0.1:9889` and `localhost:9889`
