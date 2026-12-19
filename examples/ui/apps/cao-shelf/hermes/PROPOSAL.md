@@ -12,6 +12,15 @@ CAO **2.5.4 and current main.** shelf-core **0.2.0** (`apps/cao-shelf/shelf-core
 Shared API contract: [`shelf-core/api-contract.md`](../../../../../apps/cao-shelf/shelf-core/api-contract.md).
 Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schemas/).
 
+**Path roots.** A short path in this file is relative to one of these trees:
+- `ui/`, `agents/`: Kiro Crew, `apps/cao-shelf/kiro-crew/`.
+- `desktop/`, `dashboard/`, `plugin_api.py`, `plugin.js`: the Hermes app, `apps/cao-shelf/hermes/` (`plugin_api.py` is in `dashboard/`, `plugin.js` in `desktop/`).
+- `cao_shelf/`, `relays.py`, `gateway.py`, `http.py`, `auth.py`, `actions.py`: shelf-core, `apps/cao-shelf/shelf-core/cao_shelf/`.
+- `gateway/`, `hermes_cli/`, `tui_gateway/`, `tools/`, `agent/`, `persistence/`, `bots/`: the Hermes Agent source at `851cb2d820`.
+- Kiro Crew UI file names without a folder (`*.tsx`, `api.ts`, `chat.ts`, `format.ts` and the other `*.ts` files in the Kiro Crew column): `apps/cao-shelf/kiro-crew/ui/src/`, components in `components/`.
+- Desktop rig files (`seed.py`, `procs.py`, `fake_provider.py`): Hermes Agent `scripts/desktop_rig/`. `runtime-loader.ts`: Hermes Agent `apps/desktop/src/contrib/`.
+- Files that phases 1-5 create (`hermes_gateway_adapter.py`, `test_relay_prompt_template.py`) do not exist yet. `relays.json` is the relay store that shelf-core writes at run time (`data/relays.json` in Kiro Crew; Hermes gets it with the relay work).
+
 ---
 
 ## 1. Feature inventory
@@ -128,9 +137,9 @@ The relay chat's restrictions depend on the Kiro Crew backend.
 
 **Option W (dashboard WebSocket) — chosen.** The plugin backend connects to its own process's `/api/ws` (`hermes_cli/web_routers/chat_ws.py:669-741`) with an internal credential (`hermes_cli/dashboard_auth/ws_tickets.py:74-81`). The credential carries `profile_scope: 'host'` (lines 707-710), so `?profile=cao-relay` selects the relay profile. `SessionRelay` runs for the process lifetime (`hermes_cli/web_server_app.py:170-179`), independent of the desktop page.
 
-**Prerequisite 1: canonical `/api/ws`.** The backend uses the same test as the dashboard socket handler. `gateway_ws` sends the socket to `app.state.session_relay` when it is set. If it is not set, `_gateway_ws_in_process` serves it from `app.state.session_authority`. When neither is set, it serves the legacy contract (`hermes_cli/web_routers/chat_ws.py:669-741`). The legacy contract rejects `turn_author` (error 4124, `tui_gateway/methods_prompt.py:886-888`). So at startup `HermesGateway.__init__` raises `relay_host_unsupported` when both `session_relay` and `session_authority` are absent. `sessions_mode()` alone is not enough. `_relay_wanted()` (`web_server_session_relay.py:78-83`) also leaves `session_relay` unset for these hosts:
+**Prerequisite 1: canonical `/api/ws`.** The backend uses the same test as the dashboard socket handler. `gateway_ws` sends the socket to `app.state.session_relay` when it is set. If it is not set, `_gateway_ws_in_process` serves it from `app.state.session_authority`. When neither is set, it serves the legacy contract (`hermes_cli/web_routers/chat_ws.py:669-741`). The legacy contract rejects `turn_author` (error 4124, `tui_gateway/methods_prompt.py:886-888`). So at startup `HermesGateway.__init__` raises `relay_host_unsupported` when both `session_relay` and `session_authority` are absent. `sessions_mode()` alone is not enough. `_relay_wanted()` (`hermes_cli/web_server_session_relay.py:78-83`) also leaves `session_relay` unset for these hosts:
 - A process with its own `session_authority`, which is a gateway that embeds the web app (`gateway/run_api.py:112`). That process serves canonical calls in-process, so remote control is supported there.
-- A Desktop pool backend: `HERMES_DESKTOP=1` and a non-empty `HERMES_DASHBOARD_SESSION_TOKEN` (`web_server_session_relay.py:69-75`), the local backend of older Desktop shells. It has neither a relay nor an authority, so remote control is refused there. The Desktop SSH backend (`serve --isolated --ssh-session-token-file`, no token variable) gets a relay like any other standalone process, so remote control is supported there.
+- A Desktop pool backend: `HERMES_DESKTOP=1` and a non-empty `HERMES_DASHBOARD_SESSION_TOKEN` (`hermes_cli/web_server_session_relay.py:69-75`), the local backend of older Desktop shells. It has neither a relay nor an authority, so remote control is refused there. The Desktop SSH backend (`serve --isolated --ssh-session-token-file`, no token variable) gets a relay like any other standalone process, so remote control is supported there.
 
 **Prerequisite 2: in-process plugin.** The backend must run in the dashboard process of the launch profile. A hosted plugin can call `internal_ws_credential()`, but it gets a process-local token that the dashboard rejects. Do not use `isolation_mode()` for this check: it returns `in_process` inside a plugin host process (`hermes_cli/plugin_isolation.py:109-110`). Check the plugin host marker instead. The plugin host sets `HERMES_PLUGIN_HOST_PROCESS=1` (`hermes_cli/plugin_isolation.py:104`, `hermes_cli/plugin_host.py:179-180`). It does this for `plugins.isolation: host` and for every secondary served profile, whose plugins always run in their own host (`hermes_cli/web_server_plugin_profiles.py:1-9`). When the marker is `1`, `HermesGateway.__init__` refuses with `relay_host_unsupported`.
 
@@ -232,7 +241,7 @@ Host-specific. Kiro Crew's `RISK` / `RISK_DETAIL` stays unchanged. Hermes gets `
 | App-authored turns | `turnActor: app`. | No `turnActor` in transcript. Three-condition annotation (§3.4). | Same `_is_app_turn()` on both hosts. |
 | Network isolation | `"network": false`. | No network sandbox. | Zero built-in tools. Only outbound: `cao-ops-mcp-server` on loopback. |
 | Nav badge | `useNavBadge()`. | `SidebarNavContribution` has no `badge` field. | Count in page header. |
-| Sessions mode | Not applicable. | Requires a canonical `/api/ws`: `session_relay` or `session_authority` on `app.state` (`chat_ws.py:669-741`). A Desktop pool backend has neither. | Startup: `relay_host_unsupported` when both are absent. |
+| Sessions mode | Not applicable. | Requires a canonical `/api/ws`: `session_relay` or `session_authority` on `app.state` (`hermes_cli/web_routers/chat_ws.py:669-741`). A Desktop pool backend has neither. | Startup: `relay_host_unsupported` when both are absent. |
 | Transport | In-process proxy signature auth. | Dashboard WebSocket (§3.2). Internal credential (`hermes_cli/dashboard_auth/ws_tickets.py:74-81`). | Adapter module; missing names → `relay_host_unsupported`. |
 | Page-closed relay | App's own process. | Dashboard WebSocket runs for process lifetime (`hermes_cli/web_server_app.py:170-179`). | No queueing needed. |
 
