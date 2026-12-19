@@ -761,24 +761,62 @@ Confirmed by running `hermes profile create --help` and `hermes --version`:
    This gives the relay profile exactly five tools (§3.3.2). No api_server config is needed:
    the dashboard WebSocket transport (§3.2 Option W) uses the existing loopback port.
 6. **Install relay instructions.** Write the relay agent's system prompt to the relay
-   profile's `config.yaml` under the `agent.system_prompt` key:
+   profile's `config.yaml`:
    ```yaml
    agent:
      system_prompt: |
-       <relay instruction text>
+       <Hermes render of the relay instruction template>
+   display:
+     personality: ""
    ```
-   Hermes resolves this through `resolve_ephemeral_system_prompt()`
-   (`personality.py:118-124`), which returns `agent.system_prompt` when no personality is
-   active. `_startup_system_prompt()` (`agent_factory.py:639-656`) prepends it to the
-   session's context. The relay instruction text is the same text that Kiro Crew's
-   `cao-remote-control.json` agent file carries in its `customInstructions` field — it
-   describes the relay protocol, the tool set, and the forwarding rules. shelf-core owns
-   the canonical copy (new file `shelf-core/relay_instructions.txt`, phase 5); both hosts
-   read from it. The installer copies the text into the relay profile config at install
-   time. On Kiro Crew the agent file stays unchanged — it already has the instructions.
+   Hermes resolves the system prompt through `resolve_ephemeral_system_prompt()`
+   (`personality.py:118-124`). When `display.personality` names a known personality, that
+   personality's prompt is returned **instead of** `agent.system_prompt`. The installer
+   clears the field to prevent a personality from silently dropping the relay instructions.
+   `_startup_system_prompt()` (`agent_factory.py:639-656`) prepends the result to the
+   session's context.
 
-   Phase 5 test: start a session on the relay profile, read the system prompt from the
-   session's first message, and assert it contains the relay instruction text.
+   **One template, two renders.** The relay instruction text lives in one shelf-core
+   template (`shelf-core/relay_prompt_template.py`, phase 5) with named host parts. Host
+   parts in the current Kiro Crew `prompt` field (`cao-remote-control.json:5`, 12,600
+   characters):
+
+   | Part | Kiro Crew value | Hermes value |
+   |---|---|---|
+   | `{ops_tools}` | `get_terminal_status`, `send_session_message`, `read_session_output`, `get_session_info` (bare names; Kiro Crew agent config names tools with `@cao-shelf:ops/` prefix but the prompt uses bare names) | `mcp__cao_ops__get_terminal_status`, `mcp__cao_ops__send_session_message`, `mcp__cao_ops__read_session_output`, `mcp__cao_ops__get_session_info` (Hermes prefixes MCP tools with `mcp__<server>__<tool>`, `mcp/schema.py:182-188`) |
+   | `{wait_tool}` | `Kiro Crew's wait tool (kirocrew-core)` | `the wait tool (cao-shelf plugin)` |
+   | `{host_notices}` | The KIRO CREW NOTICES paragraph (messages that begin with "[Tool refusal" are notices from Kiro Crew) | Empty string (Hermes has no equivalent notice) |
+   | `{host_chat}` | `a Kiro Crew chat` (in HANDSHAKE text) | `a Hermes chat` |
+
+   Everything else in the template is shared: the relay protocol, the step sequence, the
+   HANDSHAKE text (minus the host name), the CHOICES rules, the UNTRUSTED TEXT rule, and
+   the TAGS definitions. The Hermes MCP tool name rule is
+   `mcp__<sanitize(server)>__<sanitize(tool)>` where `sanitize` replaces non-alphanumeric
+   characters with `_` (`tools/mcp/schema.py:166,182-188`). The installer's `mcp.json`
+   names the server `cao-ops`, so the model sees `mcp__cao_ops__<tool>`. Plugin tools keep
+   their registered name (`plugins_context.py:302-345`), so the wait tool is `wait`.
+
+   The Kiro Crew render must be **byte-for-byte identical** to the current
+   `cao-remote-control.json` `prompt` field. A unit test (`test_relay_prompt_template.py`,
+   phase 5) renders the Kiro Crew variant, reads the agent file, and compares. The agent
+   file does not change and cannot drift. The Hermes render is a separate test that checks
+   the Hermes tool names and the absence of the Kiro Crew notices paragraph.
+
+   **Profile integrity at attach.** The backend refuses a relay attach with
+   `relay_profile_changed` (a new `ShelfError` code) when the relay profile has a
+   non-empty `display.personality`, or its `agent.system_prompt` does not match the
+   expected Hermes render. The card shows *"The relay profile's instructions have been
+   changed. Re-run the installer."* The rest of the page keeps working.
+
+   Phase 5 tests:
+   - Render the Kiro Crew variant, compare byte-for-byte with the agent file's `prompt`.
+   - Render the Hermes variant, assert it contains the Hermes MCP tool names and not the
+     Kiro Crew host-specific text.
+   - Start a session on the relay profile, verify the system prompt contains the Hermes
+     render.
+   - Set `display.personality` on the relay profile, attempt attach, assert
+     `relay_profile_changed`.
+   - Change `agent.system_prompt`, attempt attach, assert `relay_profile_changed`.
 7. **Link the plugin.** `ln -sfn ... ~/.hermes/plugins/cao-shelf`
 8. **Link the desktop plugin.** `ln -sfn ... ~/.hermes/desktop-plugins/cao-shelf/plugin.js`
 9. **Enable.** `hermes plugins enable cao-shelf`
@@ -830,7 +868,7 @@ install.sh --uninstall [--purge-data]
 | Wait tool | `register_tool` registers it. `execution_timeout` allows 1800 s. `deadline_floor` returns `seconds` argument. Plugin registers only `wait` in the relay profile, not dashboard tools. |
 | Relay profile validation | Profile config has `platform_toolsets.cli: []`, `plugins.enabled: [cao-shelf]`, `memory.provider: none`, and one MCP server with the 14 excluded tools. Phase 4 PROOF: enumerate every tool the model sees and assert exactly five. |
 | Relay model (§3.10) | Attach with conductor model: `session.create` receives the model. Attach without model: `relay_model_missing` (409). Attach with unavailable model: `relay_model_unavailable` (409). Undecidable model that fails at first turn: relay cleaned up, `relay_model_unavailable` (409). `/model` switch in relay chat: backend detects, restores conductor's model via `session.mutate`, posts notice, card shows text once; second check cycle sees restored model, no loop. Restore failure: relay ends with `relay_model_restore_failed`. Re-attach after conductor change: new relay session on the new model. Re-attach when new conductor has no model: `relay_model_missing` (409). |
-| Relay instructions | Start a session on the relay profile, verify the system prompt contains the relay instruction text from `shelf-core/relay_instructions.txt` (§5.1 step 6). |
+| Relay instructions (§5.1 step 6) | Render Kiro Crew variant, compare byte-for-byte with `cao-remote-control.json` `prompt`. Render Hermes variant, assert Hermes MCP tool names and no Kiro Crew text. Start relay session, verify system prompt matches the Hermes render. Set `display.personality` on relay profile, attach, assert `relay_profile_changed`. Change `agent.system_prompt`, attach, assert `relay_profile_changed`. |
 
 ### 6.2 shelf-core tests (unchanged)
 
@@ -926,11 +964,11 @@ md5sum ~/.hermes/config.yaml
 | Phase | PR | Contents | Docs updated |
 |---|---|---|---|
 | 0 | shelf-core: gateway interface + START model | Changes A, D, E (§2.4). Extract `ChatGateway` abstract base from `GatewayClient`. `Relays.__init__` takes `ChatGateway`. Add optional `model` to `START`, `CaoWriter.create_session`, and `actions.schema.json`. | api-contract.md, shelf-core README where they describe changed code. |
-| 1 | shelf-core: shared UI + inputs_hash | Create `shelf-core/ui/` with extracted host-neutral modules (§4.2). Kiro Crew Start dialog gains the model selector (shared component). Extend `inputs_hash.py` to include `shelf-core/ui/` sources (§4.4); add regression test for edits in sibling shared source. Share relay instruction text in `shelf-core/relay_instructions.txt`. | Kiro Crew bundle-drift, e2e. |
+| 1 | shelf-core: shared UI + inputs_hash | Create `shelf-core/ui/` with extracted host-neutral modules (§4.2). Kiro Crew Start dialog gains the model selector (shared component). Extend `inputs_hash.py` to include `shelf-core/ui/` sources (§4.4); add regression test for edits in sibling shared source. | Kiro Crew bundle-drift, e2e. |
 | 2 | Hermes backend: non-relay routes + UI without remote control | Add `/history`, history rows routes to `plugin_api.py`. Change B (`ops_target` flexibility). History drawer, All history, Settings, Tier toggles, stale dimming, live region. Import shared modules from `shelf-core/ui/`. | New route tests. Page tests (jsdom). |
 | 3 | Isolated e2e rig + installer without relay | Desktop rig-based isolation (§6.5). `install.sh` without `--accept-relay-risk`: find hermes, link plugin, enable. No relay profile yet. | `shellcheck`. Install test using desktop rig isolation. |
 | 4 | Relay profile lockdown + wait tool + PROOF as required test | Create relay profile with full lockdown (§5.1 steps 4-6). Register `wait` tool (relay profile only). **PROOF** (§3.3.3): enumerate every tool the model sees and assert exactly five. Confirm: `plugins.disabled` exact-match behaviour, `memory.provider: none` effect on memory tools, bundled in-process plugins, default catalog plugins. | Phase's own docs. |
-| 5 | Relay routes + gateway + remote control UI + Hermes risk text | Add relay routes to `plugin_api.py`. Create `hermes_gateway_adapter.py` — one module that owns every Hermes internal import (`internal_ws_credential`, `consume_internal_credential`, `_ws_auth_reason`); startup check raises `relay_host_unsupported` when any name is missing (§3.2). Contract test: import the adapter, assert names resolve; source grep: credential variable never appears in log/write/response paths. Wire `HermesGateway` with dashboard WebSocket transport (§3.2 Option W). Wire `Relays`. Relay attach reads conductor's `model` from CAO and passes it to `session.create` (§3.10). `relay_model_missing` and `relay_model_unavailable` errors. Undecidable-model first-turn-failure cleanup (§3.10.3). `/model` switch detection, restore via `session.mutate`, notice and card text; restore failure ends relay (§3.10.4). Re-attach reads new conductor's model (§3.10.5). Remote control dialog with relay chat open (§3.9). Write `HERMES_RISK` and `HERMES_RISK_DETAIL` from Hermes facts (§3.7). Installer gains `--accept-relay-risk`. Tests: relay attach with model, attach without model (`relay_model_missing`), attach with unavailable model (`relay_model_unavailable`), undecidable model first-turn failure (cleanup and error), `/model` switch detection (restore succeeds: model back, notice posted, no loop on second cycle), `/model` restore failure (relay ends with `relay_model_restore_failed`), re-attach with new model, re-attach with no model. | New route + gateway tests. E2E journeys H1-H9. |
+| 5 | Relay routes + gateway + remote control UI + Hermes risk text + relay prompt template | Add relay routes to `plugin_api.py`. Create `hermes_gateway_adapter.py` — one module that owns every Hermes internal import (`internal_ws_credential`, `consume_internal_credential`, `_ws_auth_reason`); startup check raises `relay_host_unsupported` when any name is missing (§3.2). Contract test: import the adapter, assert names resolve; source grep: credential variable never appears in log/write/response paths. Wire `HermesGateway` with dashboard WebSocket transport (§3.2 Option W). Wire `Relays`. Create `shelf-core/relay_prompt_template.py` with named host parts (§5.1 step 6); Kiro Crew render must be byte-for-byte identical to `cao-remote-control.json` `prompt`; Hermes render uses `mcp__cao_ops__<tool>` names and plugin `wait`. Profile-integrity check at attach: refuse with `relay_profile_changed` when `display.personality` is set or `agent.system_prompt` differs from the expected render. Relay attach reads conductor's `model` from CAO and passes it to `session.create` (§3.10). `relay_model_missing` and `relay_model_unavailable` errors. Undecidable-model first-turn-failure cleanup (§3.10.3). `/model` switch detection, restore via `session.mutate`, notice and card text; restore failure ends relay (§3.10.4). Re-attach reads new conductor's model (§3.10.5). Remote control dialog with relay chat open (§3.9). Write `HERMES_RISK` and `HERMES_RISK_DETAIL` from Hermes facts (§3.7). Installer gains `--accept-relay-risk`. Tests: relay attach with model, attach without model (`relay_model_missing`), attach with unavailable model (`relay_model_unavailable`), undecidable model first-turn failure (cleanup and error), `/model` switch detection (restore succeeds: model back, notice posted, no loop on second cycle), `/model` restore failure (relay ends with `relay_model_restore_failed`), re-attach with new model, re-attach with no model, relay prompt template byte-for-byte test, profile-integrity tests (`relay_profile_changed`). | New route + gateway tests. E2E journeys H1-H9. |
 | 6 | Docs | Update README to match Kiro Crew depth. Update feature-map. Each earlier phase updated its own docs. | Review. |
 
 ---
