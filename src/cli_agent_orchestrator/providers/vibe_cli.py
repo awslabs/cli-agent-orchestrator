@@ -128,6 +128,17 @@ def _apply_delta(entries: List[dict], op: dict) -> None:
         entries[:] = op["entries"]
 
 
+def _vibe_mcp_name(name: str) -> str:
+    """Return the name that Vibe 3.2 gives an MCP server (``normalize_mcp_server_name``).
+
+    Vibe keeps the server, and the descriptor records of its tools, under this name.
+
+    :param name: The configured server name.
+    :returns: The Vibe name; empty when ``name`` has no letter or digit.
+    """
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", name).strip("_-")[:256]
+
+
 def _with_plugin_mcp(profile: AgentProfile, provider: str) -> Tuple[AgentProfile, FrozenSet[str]]:
     """Return ``profile`` with the installed plugins' MCP servers merged in, and its own names.
 
@@ -199,7 +210,8 @@ class VibeCliProvider(BaseProvider):
         self._awaiting_turn_since: Optional[float] = None
         self._log_seeded = False
         self._osc_carry = ""
-        # Startup waits for the profile's own MCP servers; a plugin server only gets a warning.
+        # Vibe names of the MCP servers: startup waits for the profile's own, a plugin server
+        # only gets a warning.
         self._expected_mcp_servers: Tuple[str, ...] = ()
         self._plugin_mcp_servers: Tuple[str, ...] = ()
 
@@ -366,13 +378,12 @@ class VibeCliProvider(BaseProvider):
             env["VIBE_AGENT_PATHS"] = json.dumps([str(agents)])
             args += ["--agent", name]
         line = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
-        servers = self._mcp_servers(profile)
-        names = [server["name"] for server in servers]
-        self._expected_mcp_servers = tuple(name for name in names if name in declared)
-        self._plugin_mcp_servers = tuple(name for name in names if name not in declared)
+        servers = self._mcp_servers(profile, declared)
+        self._expected_mcp_servers = tuple(entry["name"] for own, entry in servers if own)
+        self._plugin_mcp_servers = tuple(entry["name"] for own, entry in servers if not own)
         if servers:
             path = self._root / "mcp.json"
-            self._write_private(path, json.dumps(servers))
+            self._write_private(path, json.dumps([entry for _, entry in servers]))
             # Read when the line runs, so that server env values stay out of the shell history.
             line += f' VIBE_MCP_SERVERS="$(cat {shlex.quote(str(path))})"'
         return f"{line} {shlex.join(args)}"
@@ -384,19 +395,60 @@ class VibeCliProvider(BaseProvider):
             text = f"{SECURITY_PROMPT}\n{tool_constraint_instruction(self._allowed_tools)}\n{text}"
         return text
 
-    def _mcp_servers(self, profile: Optional[AgentProfile]) -> List[dict]:
-        """Return the profile's MCP servers as Vibe ``mcp_servers`` entries for this terminal."""
-        servers = []
-        for name, raw in ((profile.mcpServers or {}) if profile else {}).items():
+    def _mcp_servers(
+        self, profile: Optional[AgentProfile], declared: FrozenSet[str]
+    ) -> List[Tuple[bool, dict]]:
+        """Return the MCP servers as Vibe ``mcp_servers`` entries for this terminal.
+
+        Each entry has the name that Vibe gives the server (:func:`_vibe_mcp_name`). Two
+        servers with one Vibe name would be one server in Vibe, so a profile server whose Vibe
+        name is empty or taken fails the launch, and such an agent-plugin server is left out
+        with a warning. The profile's servers come first, so an agent-plugin server never
+        takes a profile server's name, and startup still waits for the profile server.
+
+        :param profile: The profile with the agent-plugin servers merged in.
+        :param declared: The server names that the profile declares itself.
+        :returns: ``(declared by the profile, entry)`` pairs, the profile's servers first.
+        :raises ProviderError: A server is not stdio or has an empty command, or a profile
+            server's Vibe name is empty or taken by another profile server.
+        """
+        configured = (profile.mcpServers or {}) if profile else {}
+        servers: List[Tuple[bool, dict]] = []
+        owners: Dict[str, str] = {}
+        for name in sorted(configured, key=lambda server: server not in declared):
+            vibe_name = _vibe_mcp_name(name)
+            if not vibe_name or vibe_name in owners:
+                problem = (
+                    f"becomes '{vibe_name}' in Vibe, as '{owners[vibe_name]}' does"
+                    if vibe_name
+                    else "has no letter or digit, so Vibe gives it no name"
+                )
+                if name in declared:
+                    raise ProviderError(f"MCP server '{name}' {problem}")
+                logger.warning(
+                    "Vibe terminal %s: agent-plugin MCP server '%s' %s; it is left out",
+                    self.terminal_id,
+                    name,
+                    problem,
+                )
+                continue
+            owners[vibe_name] = name
+            raw = configured[name]
             config = raw if isinstance(raw, dict) else raw.model_dump(exclude_none=True)
             config = resolve_mcp_server_config(config, persisted=False, name=name)
             if "command" not in config:
                 raise ProviderError(
                     f"MCP server '{name}' has no command; Vibe gets stdio servers only"
                 )
+            if not config["command"]:
+                raise ProviderError(f"MCP server '{name}' has an empty command")
             config = forward_terminal_identity(config, self.terminal_id, server_name=name)
             entry = {key: config[key] for key in _MCP_STDIO_KEYS if key in config}
-            servers.append({"name": name, "transport": "stdio", **entry})
+            # Vibe splits a command string at spaces (``MCPStdio.argv``); as a list item, a
+            # path such as "/My App/bin/cao-mcp-server" stays one argument.
+            command = config["command"]
+            entry["command"] = [command] if isinstance(command, str) else list(command)
+            servers.append((name in declared, {"name": vibe_name, "transport": "stdio", **entry}))
         return servers
 
     @staticmethod

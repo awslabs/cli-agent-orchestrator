@@ -404,6 +404,78 @@ def test_url_mcp_server_is_refused(cao_home):
         launch(make_provider(agent_profile="developer_vibe"), profile)
 
 
+def test_mcp_command_is_one_argument_so_a_path_with_spaces_stays_whole(cao_home):
+    """The command goes to Vibe as a one-item list: Vibe splits a command string at spaces.
+
+    :param cao_home: Temporary CAO home.
+    """
+    profile = make_profile(
+        mcpServers={"tools": {"command": "/My App/bin/cao-mcp-server", "args": ["--port", "0"]}}
+    )
+    command = launch(make_provider(agent_profile="developer_vibe"), profile)
+    [server] = json.loads(launch_env(command)["VIBE_MCP_SERVERS"])
+    assert server["command"] == ["/My App/bin/cao-mcp-server"]
+    assert server["args"] == ["--port", "0"]
+
+
+def test_mcp_server_with_an_empty_command_is_refused(cao_home):
+    """An MCP server with an empty command fails the launch: Vibe would have nothing to run.
+
+    :param cao_home: Temporary CAO home.
+    """
+    profile = make_profile(mcpServers={"tools": {"command": ""}})
+    with pytest.raises(ProviderError, match="'tools' has an empty command"):
+        launch(make_provider(agent_profile="developer_vibe"), profile)
+
+
+@pytest.mark.parametrize(
+    ("servers", "message"),
+    [
+        (
+            {"db.prod": {"command": "a"}, "db_prod": {"command": "b"}},
+            "'db_prod' becomes 'db_prod' in Vibe, as 'db.prod' does",
+        ),
+        ({"...": {"command": "a"}}, "'...' has no letter or digit"),
+    ],
+    ids=["two-servers-one-vibe-name", "no-vibe-name"],
+)
+def test_profile_mcp_server_without_a_vibe_name_of_its_own_is_refused(cao_home, servers, message):
+    """A profile server whose Vibe name is empty or another profile server's fails the launch.
+
+    Vibe would run the two servers as one, or refuse its whole configuration; nothing is typed.
+
+    :param cao_home: Temporary CAO home.
+    :param servers: The profile's MCP servers.
+    :param message: Part of the error.
+    """
+    provider = make_provider(agent_profile="developer_vibe")
+    with (
+        fake_vibe(make_profile(mcpServers=servers)) as backend,
+        patch.object(provider, "_wait_for_mcp_servers", AsyncMock(return_value=())),
+        pytest.raises(ProviderError, match=re.escape(message)),
+    ):
+        asyncio.run(provider.initialize())
+    backend.send_keys.assert_not_called()
+
+
+def test_profile_mcp_server_keeps_its_vibe_name_whatever_the_merge_order(cao_home, caplog):
+    """A profile server keeps its Vibe name although an agent-plugin server comes before it.
+
+    :param cao_home: Temporary CAO home.
+    :param caplog: Captured log records.
+    """
+    merged = make_profile(
+        mcpServers={"db.prod": {"command": "plugin"}, "db_prod": {"command": "own"}}
+    )
+    with caplog.at_level(logging.WARNING, logger=MODULE):
+        servers = make_provider()._mcp_servers(merged, frozenset({"db_prod"}))
+    assert [(own, entry["name"], entry["command"]) for own, entry in servers] == [
+        (True, "db_prod", ["own"])
+    ]
+    [warning] = vibe_warnings(caplog)
+    assert "'db.prod' becomes 'db_prod' in Vibe, as 'db_prod' does" in warning
+
+
 def test_missing_binary_is_a_provider_error(cao_home):
     """Without ``vibe`` on PATH the launch fails before anything is typed."""
     with pytest.raises(ProviderError, match="not on \\$PATH"):
@@ -1050,3 +1122,95 @@ def test_mcp_timeout_names_only_profile_servers(cao_home, plugin_servers):
     ):
         asyncio.run(provider.initialize())
     assert "plugin-tools" not in str(exc_info.value)
+
+
+def test_mcp_servers_are_waited_for_under_their_vibe_names(cao_home, caplog):
+    """MCP servers are named and waited for as Vibe names them, so their records end the wait.
+
+    Vibe renames ``awslabs.x-mcp`` to ``awslabs_x-mcp`` and keeps its descriptor records under
+    that name; the agent-plugin server ``plugin.tools`` registers as ``plugin_tools``.
+
+    :param cao_home: Temporary CAO home.
+    :param caplog: Captured log records.
+    """
+    profile = make_profile(
+        mcpServers={"awslabs.x-mcp": {"command": "x-mcp"}, "db.prod": {"command": "db-mcp"}}
+    )
+    provider = make_provider(agent_profile="developer_vibe")
+    with (
+        fake_vibe(
+            profile,
+            registers={"window-0": ["awslabs_x-mcp", "db_prod", "plugin_tools"]},
+            plugin_servers=["plugin.tools"],
+        ) as backend,
+        patch.object(provider, "get_init_timeout", return_value=2),
+        caplog.at_level(logging.WARNING, logger=MODULE),
+    ):
+        assert asyncio.run(provider.initialize()) is True
+    servers = json.loads(launch_env(backend.send_keys.call_args.args[2])["VIBE_MCP_SERVERS"])
+    assert [server["name"] for server in servers] == ["awslabs_x-mcp", "db_prod", "plugin_tools"]
+    assert vibe_warnings(caplog) == []
+
+
+def test_agent_plugin_mcp_server_without_a_vibe_name_of_its_own_is_left_out(cao_home, caplog):
+    """An agent-plugin server whose Vibe name is empty or taken is left out with a warning.
+
+    ``db.prod`` would take the profile's ``db_prod``, ``--`` has no Vibe name, and ``x_y``
+    would take the name of the agent-plugin server ``x.y``, which comes first. The profile
+    server keeps its name, its command and its wait.
+
+    :param cao_home: Temporary CAO home.
+    :param caplog: Captured log records.
+    """
+    profile = make_profile(mcpServers={"db_prod": {"command": "db-mcp"}})
+    provider = make_provider(agent_profile="developer_vibe")
+    with (
+        fake_vibe(
+            profile,
+            registers={"window-0": ["db_prod", "x_y"]},
+            plugin_servers=["db.prod", "--", "x.y", "x_y"],
+        ) as backend,
+        patch.object(provider, "get_init_timeout", return_value=2),
+        caplog.at_level(logging.WARNING, logger=MODULE),
+    ):
+        assert asyncio.run(provider.initialize()) is True
+    servers = json.loads(launch_env(backend.send_keys.call_args.args[2])["VIBE_MCP_SERVERS"])
+    assert [(server["name"], server["command"]) for server in servers] == [
+        ("db_prod", ["db-mcp"]),
+        ("x_y", ["x.y"]),
+    ]
+    assert provider._expected_mcp_servers == ("db_prod",)
+    assert provider._plugin_mcp_servers == ("x_y",)
+    left_out = [re.search(r"MCP server '([^']*)'", w).group(1) for w in vibe_warnings(caplog)]
+    assert sorted(left_out) == ["--", "db.prod", "x_y"]
+
+
+@pytest.mark.parametrize(
+    ("registered", "missing"),
+    [(["plugin-a", "plugin-b"], []), (["plugin-a"], ["plugin-b"])],
+    ids=["all-registered", "one-missing"],
+)
+def test_plugin_mcp_warning_names_exactly_the_unregistered_plugin_servers(
+    cao_home, caplog, registered, missing
+):
+    """The agent-plugin warning comes only for servers that did not register, and names only them.
+
+    :param cao_home: Temporary CAO home.
+    :param caplog: Captured log records.
+    :param registered: The agent-plugin servers that register, next to the profile's server.
+    :param missing: The agent-plugin servers that the warning names.
+    """
+    profile = make_profile(mcpServers={"cao-mcp-server": {"command": "cao-mcp"}})
+    provider = make_provider(agent_profile="developer_vibe")
+    with (
+        fake_vibe(
+            profile,
+            registers={"window-0": ["cao-mcp-server", *registered]},
+            plugin_servers=["plugin-a", "plugin-b"],
+        ),
+        patch.object(provider, "get_init_timeout", return_value=2),
+        caplog.at_level(logging.WARNING, logger=MODULE),
+    ):
+        assert asyncio.run(provider.initialize()) is True
+    named = [re.findall(r"plugin-[ab]", warning) for warning in vibe_warnings(caplog)]
+    assert named == ([missing] if missing else [])
