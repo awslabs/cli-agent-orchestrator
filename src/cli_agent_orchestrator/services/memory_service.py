@@ -1342,6 +1342,21 @@ class MemoryService:
                 )
                 if old_header is not None:
                     existing_content = existing_content.replace(old_header.group(0), new_header, 1)
+                else:
+                    # A hand-edited header (a trailing space, or a line before
+                    # the id line) is not a strict match: still rewrite it, but
+                    # only in the preamble, never in an entry body.
+                    preamble, separator, entries = existing_content.partition("\n## ")
+                    existing_content = (
+                        re.sub(
+                            r"<!-- id: [a-f0-9\-]+ \| scope: [^|]+ \| type: [^|]+ \| tags: .*? -->",
+                            lambda _match: new_header,
+                            preamble,
+                            count=1,
+                        )
+                        + separator
+                        + entries
+                    )
 
             if not is_update:
                 existing_content = (
