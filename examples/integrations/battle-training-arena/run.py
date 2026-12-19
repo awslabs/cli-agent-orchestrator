@@ -37,6 +37,15 @@ def _positive_int(raw: str) -> int:
     return value
 
 
+def _sanitize_terminal_text(value: Any) -> str:
+    """Escape non-printable/control characters before printing to a terminal."""
+    text = str(value)
+    return "".join(
+        ch if ch.isprintable() else f"\\x{ord(ch):02x}" if ord(ch) < 0x100 else f"\\u{ord(ch):04x}"
+        for ch in text
+    )
+
+
 def _expect_dict_list(value: Any, label: str) -> list[dict[str, Any]]:
     if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
         raise RuntimeError(
@@ -114,19 +123,21 @@ def format_briefing_text(briefing: dict[str, Any]) -> str:
     """Render a concise human-readable briefing from validated arena data."""
     ladders = _expect_dict_list(briefing.get("ladders"), "ladders")
     top_bots = _expect_dict_list(briefing.get("top_bots"), "top_bots")
+    endpoint = _sanitize_terminal_text(briefing["endpoint"])
     lines = [
-        f"Endpoint: {briefing['endpoint']} ({briefing['tool_count']} MCP tools)",
+        f"Endpoint: {endpoint} ({briefing['tool_count']} MCP tools)",
         f"Ladders ({len(ladders)}):",
     ]
     for ladder in ladders:
-        lines.append(
-            f"  - {ladder.get('slug', '?')} [{ladder.get('status', '?')}] "
-            f"{ladder.get('name', '')}".rstrip()
-        )
+        slug = _sanitize_terminal_text(ladder.get("slug", "?"))
+        status = _sanitize_terminal_text(ladder.get("status", "?"))
+        lname = _sanitize_terminal_text(ladder.get("name", ""))
+        lines.append(f"  - {slug} [{status}] {lname}".rstrip())
     lines.append(f"Top bots ({len(top_bots)}):")
     for idx, bot in enumerate(top_bots, 1):
-        name = bot.get("bot") or bot.get("bot_name") or bot.get("name") or "?"
-        rating = bot.get("rating", "?")
+        raw_name = bot.get("bot") or bot.get("bot_name") or bot.get("name") or "?"
+        name = _sanitize_terminal_text(raw_name)
+        rating = _sanitize_terminal_text(bot.get("rating", "?"))
         lines.append(f"  {idx}. {name} (rating={rating})")
     return "\n".join(lines)
 

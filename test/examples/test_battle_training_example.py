@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from mcp.types import CallToolResult, TextContent
@@ -131,6 +133,31 @@ class TestFetchBriefing:
         assert "armor-s3 [live] Armor S3" in rendered
         assert "1. alpha (rating=1450)" in rendered
 
+    def test_format_fallback_keys_and_control_char_escaping(self) -> None:
+        briefing = {
+            "endpoint": "https://example.test/mcp",
+            "tool_count": 2,
+            "ladders": [
+                {
+                    "slug": "armor\x1b[31m",
+                    "status": "live\r\nFAKE",
+                    "name": "Armor\tArena",
+                }
+            ],
+            "top_bots": [
+                {"bot_name": "bravo-bot", "rating": 1300},
+                {"name": "charlie\x1b[2Jbot", "rating": 1250},
+                {"rating": 900},
+            ],
+        }
+        rendered = run.format_briefing_text(briefing)
+        assert "\x1b" not in rendered
+        assert "\r" not in rendered
+        assert "armor\\x1b[31m [live\\x0d\\x0aFAKE] Armor\\x09Arena" in rendered
+        assert "1. bravo-bot (rating=1300)" in rendered
+        assert "2. charlie\\x1b[2Jbot (rating=1250)" in rendered
+        assert "3. ? (rating=900)" in rendered
+
     def test_rejects_non_json_or_non_dict_entries(self) -> None:
         session = FakeBattleTrainingSession(
             ladders_result=_text_result("unexpected plain text"),
@@ -175,7 +202,9 @@ class TestFetchBriefing:
                 )
             )
 
-    def test_rejects_non_positive_limit(self) -> None:
+    def test_rejects_non_positive_and_non_int_limit(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         session = FakeBattleTrainingSession(
             ladders_result=_text_result('{"ladders": []}'),
             leaderboard_result=_text_result('{"entries": []}'),
@@ -184,5 +213,43 @@ class TestFetchBriefing:
             asyncio.run(
                 run.fetch_briefing_from_session(session, "https://example.test/mcp", limit=0)
             )
-        with pytest.raises(SystemExit):
+
+        with pytest.raises(SystemExit) as neg_exit:
             run.main(["--limit", "-1"])
+        assert neg_exit.value.code == 2
+        assert "--limit must be >= 1" in capsys.readouterr().err
+
+        with pytest.raises(SystemExit) as bad_exit:
+            run.main(["--limit", "abc"])
+        assert bad_exit.value.code == 2
+        assert "invalid int value: 'abc'" in capsys.readouterr().err
+
+    def test_main_outputs_text_and_json(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        sample = {
+            "endpoint": "https://example.test/mcp",
+            "tool_count": 21,
+            "ladders": [{"slug": "armor-s3", "status": "live", "name": "Armor S3"}],
+            "top_bots": [{"bot": "alpha", "rating": 1450}],
+        }
+
+        async def _fake_fetch(url: str, limit: int) -> dict[str, Any]:
+            assert url == "https://example.test/mcp"
+            assert limit == 2
+            return sample
+
+        with patch.object(run, "fetch_briefing", side_effect=_fake_fetch):
+            assert run.main(["--url", "https://example.test/mcp", "--limit", "2"]) == 0
+            text_out = capsys.readouterr().out
+            assert "Endpoint: https://example.test/mcp (21 MCP tools)" in text_out
+            assert "1. alpha (rating=1450)" in text_out
+
+            assert (
+                run.main(
+                    ["--url", "https://example.test/mcp", "--limit", "2", "--json"]
+                )
+                == 0
+            )
+            json_out = json.loads(capsys.readouterr().out)
+            assert json_out == sample

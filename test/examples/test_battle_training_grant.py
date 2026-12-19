@@ -1,10 +1,12 @@
-"""The battle.training arena commander cannot write CAO memory or start agents.
+"""The battle.training arena commander cannot read local files, write CAO memory, or start agents.
 
-Follows ``test_cooper_mail_agent_grant.py``: ``cao-mcp-server`` stays in
-``mcpServers`` so Claude Code still exposes callback tools, while
-``@cao-mcp-server`` is omitted from ``allowedTools``. The gate checks the
-caller's allowlist, so a supervisor can still ``handoff`` to this agent and
-``send_message`` stays reachable because it is callback-exempt.
+Follows ``test_cooper_mail_agent_grant.py``: ``allowedTools`` is strictly
+``["@battle-training"]`` while ``cao-mcp-server`` stays in ``mcpServers`` so
+Claude Code still exposes callback tools. Native file-reading tools are blocked
+on ``claude_code`` and ``grok_cli``, and CAO's allowlist gate denies
+``memory_store``, ``memory_forget``, ``store_lesson``, ``handoff``, and
+``assign`` while keeping callback-exempt ``send_message`` reachable on
+``claude_code``.
 """
 
 from __future__ import annotations
@@ -19,8 +21,11 @@ import pytest
 from cli_agent_orchestrator.agent_plugins.mcp_delivery import grantable_server_names
 from cli_agent_orchestrator.mcp_server import server
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
+from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.utils.delegation import tools_exceeding
+from cli_agent_orchestrator.utils.enforcement import PROMPT, enforcement_for
 from cli_agent_orchestrator.utils.tool_mapping import (
+    get_disallowed_tools,
     granted_mcp_servers,
     mcp_reference_covers,
     resolve_allowed_tools,
@@ -88,15 +93,33 @@ def _covers_denied_cao_tool(entry: str) -> bool:
     return any(mcp_reference_covers(entry, prefix + name) for name in DENIED_TO_THE_ARENA_AGENT)
 
 
-def test_the_profile_omits_cao_mcp_server_grant():
+def test_the_profile_grants_only_the_arena_server():
     profile = _profile()
+    assert profile.allowedTools == ["@battle-training"]
     assert profile.provider == "claude_code"
     assert "cao-mcp-server" in profile.mcpServers
     assert "battle-training" in profile.mcpServers
     allowed = _allowed()
+    assert allowed == ["@battle-training"]
     assert server.CAO_MCP_SERVER_SELECTOR not in allowed
     assert not any(_covers_denied_cao_tool(entry) for entry in allowed)
-    assert granted_mcp_servers(allowed, profile.mcpServers) == ["battle-training"]
+
+
+def test_claude_code_and_grok_block_file_reads_and_mcode_does_not():
+    ids = {provider.value for provider in ProviderType}
+    assert "mcode" in ids
+    allowed = _allowed()
+    for provider in ("claude_code", "grok_cli"):
+        blocked = get_disallowed_tools(provider, allowed)
+        assert "Read" in blocked
+        assert enforcement_for(provider) != PROMPT
+    assert get_disallowed_tools("mcode", allowed) == []
+    assert enforcement_for("mcode") == PROMPT
+
+
+def test_grok_does_not_permit_the_ungranted_cao_server():
+    profile = _profile()
+    assert granted_mcp_servers(_allowed(), profile.mcpServers) == ["battle-training"]
 
 
 @pytest.mark.parametrize("tool", DENIED_TO_THE_ARENA_AGENT)
@@ -131,3 +154,4 @@ def test_a_supervisor_can_still_hand_off_to_the_arena_agent():
     ):
         assert _call(mcp, "handoff") == {"reached": "handoff"}
     assert tools_exceeding(_allowed(), ["*"]) == []
+    assert tools_exceeding(_allowed(), caller) == ["@battle-training"]

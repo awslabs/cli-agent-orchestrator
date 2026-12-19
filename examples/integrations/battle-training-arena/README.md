@@ -14,7 +14,12 @@ without an API key.
 
 - **`uv`** (to run the `mcp`-SDK briefing script and manage the CAO environment)
 - **`claude` CLI** (required for the default `provider: claude_code` setting;
-  swap `provider` or pass `--provider` if you use another HTTP-capable provider)
+  `grok_cli` also supports remote `type: http` MCP servers and enforces
+  `allowedTools` natively, but its deny-by-default filter drops the ungranted
+  `cao-mcp-server`, so `send_message` is unavailable when running as an
+  assigned worker; soft/prompt-only providers such as `mcode`, `codex`, or
+  `kimi_cli` do not natively enforce tool restrictions and can still read local
+  files — see [docs/tool-restrictions.md](../../../docs/tool-restrictions.md))
 - **A running `cao-server`** (`cao-server` started in another terminal)
 
 ## How It Works
@@ -33,17 +38,26 @@ mcpServers:
 As in [examples/integrations/fxmacrodata-macro](../fxmacrodata-macro/README.md)
 and [examples/integrations/cooper-email-inbox](../cooper-email-inbox/README.md),
 the profile pins `provider: claude_code` so remote `type: http` MCP servers pass
-through cleanly. `cao-mcp-server` stays in `mcpServers` without being granted in
-`allowedTools`, so a supervisor can `handoff` to this agent and an assigned
-worker can still report via callback-exempt `send_message`, while CAO's gate
-blocks `memory_store`, `memory_forget`, `store_lesson`, `handoff`, and `assign`.
+through cleanly. `allowedTools` grants `["@battle-training"]` only — no native
+file, shell, or web tools and no `@cao-mcp-server` grant — while
+`cao-mcp-server` stays in `mcpServers`. On `claude_code`, CAO blocks native
+file-reading tools (`Read`, `Glob`, `Grep`), a supervisor can still `handoff`
+to this agent, and an assigned worker can still report via callback-exempt
+`send_message`, while CAO's allowlist gate denies `memory_store`,
+`memory_forget`, `store_lesson`, `handoff`, and `assign`.
 
 ## Security Notes
 
-- **No `@cao-mcp-server` grant:** `allowedTools` intentionally omits
-  `@cao-mcp-server` (verified by `test/examples/test_battle_training_grant.py`),
-  so injected third-party text from ladder bot names or descriptions cannot
-  poison global CAO memory or spawn additional workers.
+- **No local file reads & no `@cao-mcp-server` grant:** `allowedTools` is
+  strictly `["@battle-training"]` (verified by
+  `test/examples/test_battle_training_grant.py`). On `claude_code` and
+  `grok_cli`, native `Read`/`Glob`/`Grep` tools are disallowed so untrusted
+  arena text (bot names, descriptions, match logs) cannot read local files and
+  exfiltrate them to a third-party server, nor poison global CAO memory or
+  spawn workers. Note that on `grok_cli`, dropping the ungranted
+  `cao-mcp-server` also disables `send_message`; on soft/prompt-only providers,
+  tool restrictions are not enforced natively (see
+  [docs/tool-restrictions.md](../../../docs/tool-restrictions.md)).
 - **MCP tool scope on `claude_code`:** On `claude_code`, CAO passes the full
   `battle-training` MCP server entry and does not block individual MCP tools
   (see [docs/tool-restrictions.md](../../../docs/tool-restrictions.md), Known
@@ -52,11 +66,9 @@ blocks `memory_store`, `memory_forget`, `store_lesson`, `handoff`, and `assign`.
   profile's prompt instructions stop the agent from calling `create_account`.
   Authenticated mutating tools (`upload_version`, `set_payout_wallet`) remain
   rejected server-side because this profile configures no `Authorization` header.
-- **Untrusted public data & local reads:** Ladder bot names, cup descriptions,
-  and match telemetry come from third-party public users. Because this profile
-  grants `fs_read` and `fs_list` alongside the external `battle-training` MCP
-  server, treat all arena output as untrusted data and never pass local file
-  contents into `battle-training` tool arguments.
+- **Terminal output sanitization:** `run.py` escapes non-printable/control
+  characters from third-party bot and ladder names before printing in text mode
+  so public arena text cannot inject terminal escape sequences.
 
 ## Setup
 
