@@ -1,4 +1,4 @@
-"""``ChatGateway`` interface: a minimal fake drives ``Relays`` through most transitions.
+"""``ChatGateway`` interface: a minimal fake drives ``Relays`` through every transition.
 
 The fake implements the five abstract methods with in-memory dicts. No Kiro Crew
 env vars, no opener, no HTTP — proving that ``Relays`` depends only on the interface.
@@ -6,11 +6,9 @@ env vars, no opener, no HTTP — proving that ``Relays`` depends only on the int
 Transitions covered: attach, end (with message, with delete, chat gone), take over,
 orphaned (session gone), chat gone (slot_rows not_found), create_slot failure rollback,
 set_mode failure rollback, post_message failure at attach rollback, conductor change
-(needs_reattach), and persistence across restart.
-
-Not reachable through the ``ChatGateway`` interface alone: ``_conductor_moved`` (the
-static row-comparison path at relays.py ~771-784, which only fires when the check
-*thread* reads the CAO session independently of the gateway calls).
+(needs_reattach via ``_conductor_moved`` at relays.py:772-784, reached through
+``reconcile_views`` → ``_tell_relays`` when the poller ticks), and persistence across
+restart.
 """
 
 from __future__ import annotations
@@ -21,7 +19,7 @@ from typing import Any, Dict, List
 import pytest
 from cao_shelf.errors import ShelfError
 from cao_shelf.gateway import SLOT_ROWS_LIMIT, ChatGateway, GatewayClient
-from cao_shelf.relays import Relays
+from cao_shelf.relays import Relays, analyse_rows
 from cao_shelf_support import (
     RELAY_CONDUCTOR,
     RELAY_HELPER,
@@ -38,6 +36,7 @@ class FakeChatGateway(ChatGateway):
         self.slots: Dict[str, Dict[str, Any]] = {}
         self.calls: List[str] = []
         self.fail: Dict[str, int] = {}
+        self._mid_counter = 0
 
     def create_slot(self, name: str, title: str) -> str:
         self.calls.append(f"create_slot:{name}")
@@ -61,7 +60,11 @@ class FakeChatGateway(ChatGateway):
             raise ShelfError("gateway_refused", "refused")
         if slot not in self.slots:
             raise ShelfError("not_found", "no such slot")
-        self.slots[slot]["messages"].append({"role": "user", "content": text})
+        self._mid_counter += 1
+        mid = f"m{self._mid_counter}"
+        self.slots[slot]["messages"].append(
+            {"role": "user", "content": text, "meta": {"turnActor": "app", "mid": mid}}
+        )
 
     def delete_slot(self, slot: str) -> bool:
         self.calls.append(f"delete_slot:{slot}")
@@ -79,6 +82,9 @@ class FakeChatGateway(ChatGateway):
         if slot not in self.slots:
             raise ShelfError("not_found", "no such slot")
         return list(self.slots[slot]["messages"][-limit:])
+
+    def add_rows(self, slot: str, *rows: Dict[str, Any]) -> None:
+        self.slots[slot]["messages"].extend(rows)
 
     def messages(self, slot: str) -> List[str]:
         return [str(m["content"]) for m in self.slots[slot]["messages"] if m["role"] == "user"]
@@ -309,3 +315,68 @@ def test_relay_survives_restart(rig: FakeGatewayRig) -> None:
     assert len(listed) == 1
     assert listed[0]["relay_id"] == out["relay_id"]
     assert listed[0]["state"] == "active"
+
+
+# ------------------------------------------------------------------ analyse_rows / not_relayed
+def _owner(text: str, mid: str = "r1") -> Dict[str, Any]:
+    return {"role": "user", "content": text, "meta": {"mid": mid}}
+
+
+def _assistant(text: str) -> Dict[str, Any]:
+    return {"role": "assistant", "content": text}
+
+
+def _tool(title: str) -> Dict[str, Any]:
+    return {"role": "tool", "content": f"✅ {title}", "meta": {"tool_call_id": "t1"}}
+
+
+def test_forwarded_owner_turn_is_not_counted(rig: FakeGatewayRig) -> None:
+    """An owner turn followed by a send_session_message tool call is not counted."""
+    out = rig.attach()
+    slot = out["slot_key"]
+    rig.gw.add_rows(
+        slot,
+        _assistant("Remote control is ready"),
+        _owner("what is 2+2?", mid="r2"),
+        _tool("mcp__cao_ops__send_session_message"),
+        _tool("mcp__cao_ops__get_terminal_status"),
+        _assistant("--- BEGIN TEXT ..."),
+        _owner("done", mid="r3"),
+    )
+    rows = rig.gw.slot_rows(slot)
+    seen = analyse_rows(rows)
+    assert seen.not_relayed == 0
+
+
+def test_unforwarded_owner_turn_is_counted(rig: FakeGatewayRig) -> None:
+    """An owner turn answered without any ops tool call is counted as not relayed."""
+    out = rig.attach()
+    slot = out["slot_key"]
+    rig.gw.add_rows(
+        slot,
+        _assistant("Remote control is ready"),
+        _owner("what is 2+2?", mid="r2"),
+        _assistant("4"),
+        _owner("done", mid="r3"),
+    )
+    rows = rig.gw.slot_rows(slot)
+    seen = analyse_rows(rows)
+    assert seen.not_relayed == 1
+
+
+def test_app_posted_turn_is_never_counted(rig: FakeGatewayRig) -> None:
+    """App-posted turns (setup, ended) carry meta.turnActor='app' and are never counted."""
+    out = rig.attach()
+    slot = out["slot_key"]
+    rig.gw.add_rows(
+        slot,
+        _assistant("OK"),
+        _owner("hello", mid="r2"),
+        _assistant("hi"),
+        _owner("done", mid="r3"),
+    )
+    rows = rig.gw.slot_rows(slot)
+    setup_rows = [r for r in rows if r.get("meta", {}).get("turnActor") == "app"]
+    assert len(setup_rows) >= 1, "post_message should store turnActor=app"
+    seen = analyse_rows(rows)
+    assert seen.not_relayed == 1, "only the non-app owner turn without an ops call counts"
