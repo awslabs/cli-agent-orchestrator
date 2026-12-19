@@ -1,6 +1,7 @@
 # Composer fixtures (issue #78 recovery)
 
-Real `tmux capture-pane -p` snapshots (150x50, escapes stripped, the same view
+The Claude Code and Kiro CLI fixtures below are real `tmux capture-pane -p`
+snapshots (150x50, escapes stripped, the same view
 `get_history(strip_escapes=True, visible_only=True)` gives
 `extract_current_composer`) of a TUI holding an UNSUBMITTED message: the text
 was pasted with `tmux paste-buffer -p` (bracketed paste) and Enter was never
@@ -49,24 +50,35 @@ then be empty or show only the right-aligned model name.
 
 ## Qwen Code composer (issue #1494)
 
-The six Qwen captures are from the real Qwen Code 0.28.0 npm binary on Linux
-x86-64, Node.js 24.24.0, and a 115×35 Linux PTY rendered by pyte 0.8.2 on
-2026-12-18. This is a real CLI viewport, not a hand-written terminal frame.
-This executor disallows the Unix socket that tmux needs, so these captures
-are not tmux captures. Each fixture is a contiguous tail excerpt, dropping
-only earlier banner rows and blank viewport padding.
+The six Ask-permissions fixtures came from Qwen Code 0.28.0 on Linux x86-64,
+Node.js 24.24.0, and a 115×35 PTY rendered by pyte 0.8.2 on 2026-12-18.
+The Linux capture sandbox blocked the local Unix socket needed by tmux.
+These are rendered PTY viewports, not `tmux capture-pane` snapshots. Each
+fixture contains the end of the viewport; earlier banner rows and blank
+padding were omitted.
 
-The CLI ran in safe mode with a throwaway home and working directory, a
-dummy credential and an unreachable loopback endpoint. IPv4/IPv6 socket
-creation was denied. The previous prompt in the transcript fixtures follows
-a deliberate offline connection error, not a model response. The new draft
-was sent with bracketed paste without Enter.
+Qwen ran with `--safe-mode`, a throwaway home and working directory, a
+dummy credential, and an unreachable loopback endpoint. IPv4/IPv6 socket
+creation was blocked. A deliberate offline connection error put the first
+prompt in the transcript without contacting a model. The retained drafts
+were inserted with bracketed paste without Enter.
 
 - empty / draft: the same bordered prompt before and after the offline paste.
 - transcript_only / transcript_and_draft: the same synthetic text in history,
   then both in history and in the current composer.
 - multiline: two literal lines with an empty visual row between them.
 - slash_picker: Qwen's actual command suggestions replace the ready footer.
+
+The three `launch_*` fixtures came from Qwen Code 0.28.0 on 2026-12-19
+with Node.js 24.24.0 and an 82×35 Linux PTY, rendered by pyte 0.8.2. The
+Qwen provider built its usual launch command, including `--approval-mode
+yolo`, with a synthetic model and a fresh journal. There was no CAO agent
+profile, real credential, or network access. These captures have the `*`
+prompt and YOLO mode footer. The empty and ordinary draft views fit one
+input row. For `launch_wrapped`, one logical line was pasted without Enter;
+Qwen displayed it across three rows. The fixture preserves those visual
+row breaks. The tests assert the extracted rows and verify that the inbox's
+normalized trailing probe still matches the original, unwrapped message.
 
 Older empty-prompt variants are additionally covered by the existing
 Qwen 0.19.8 and 0.28.0 status fixtures.

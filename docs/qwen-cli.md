@@ -114,13 +114,14 @@ the first dialog is answered and resets after each subsequent dialog.
 
 ## Recovering an unsubmitted inbox message
 
-On tmux, CAO can recover a swallowed Enter when the matching text is still in
-Qwen's visible, ready input box. The reader checks the current box at the foot of
-the pane, not earlier echoed prompts. It supports the captured bordered layout,
-including multiline drafts. On an empty box, a picker or an unfamiliar layout,
-nothing is submitted again. Inbox recovery does not re-paste the message into Qwen.
-See [inbox delivery](inbox-delivery.md#submit-confirmation) for the
-confirmation policy and backend limits.
+When inbox submit confirmation runs, CAO can recover a swallowed Enter if it
+finds the message in Qwen's current input box. It checks the bordered composer
+at the foot of the pane, not earlier echoed prompts. CAO matches a normalized
+suffix of the message, so visual line breaks in a draft do not block a match.
+An empty box, a picker or an unfamiliar layout does not trigger a retry. CAO
+retries with Enter only; inbox recovery does not paste the message again.
+See [inbox delivery](inbox-delivery.md#submit-confirmation) for when the
+confirmation runs and which backends use it.
 
 ## Tool restrictions and limits
 
@@ -131,10 +132,6 @@ must be treated as having unrestricted tool access. See
 
 Native `qwen --resume` exists, but Qwen session resume is not exposed through
 CAO's HTTP resume contract.
-
-Automatic recovery of a swallowed inbox submit is not supported: this adapter
-does not read back Qwen's composer. If a message remains unsent in the input box,
-inspect the terminal before submitting or retrying it to avoid duplicate input.
 
 Run local slash commands such as `/compress` and `/stats` directly in the Qwen
 terminal, not through CAO's message input box or input API. Qwen does not emit

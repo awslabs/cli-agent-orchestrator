@@ -249,5 +249,5 @@ No in-depth entries yet. Facts checked so far:
   Once CAO has seen OpenCode in front, a return to the shell fails immediately.
 - `cursor_cli`: the binary is called `agent` (see above).
 
-Entries for `kimi_cli`, `qwen_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`
-and `mcode`: to come. Start from each provider's doc page.
+Entries for `kimi_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`, and
+`mcode`: to come. Start from each provider's doc page.

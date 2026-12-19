@@ -53,6 +53,14 @@ def make_provider(
         ("transcript_and_draft", "CAO record this retained draft only once"),
         ("multiline", "第一行 retained draft\n\nsecond line with literal spacing"),
         ("slash_picker", None),
+        ("launch_empty", ""),
+        ("launch_draft", "CAO launch mode retains this draft once."),
+        (
+            "launch_wrapped",
+            "CAO wrap probe: keep the retained draft when a single input line\n"
+            "wraps across visible rows; confirm the trailing marker 82174\n"
+            "exactly once.",
+        ),
     ],
 )
 def test_current_composer_reads_only_the_live_qwen_box(fixture, expected):

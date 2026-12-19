@@ -1,0 +1,7 @@
+──────────────────────────────────────────────────────────────────────────────────
+* CAO wrap probe: keep the retained draft when a single input line
+  wraps across visible rows; confirm the trailing marker 82174
+  exactly once.
+──────────────────────────────────────────────────────────────────────────────────
+  ➜ qwen-fixture-ws · fixture-local-model
+  YOLO mode (shift + tab to cycle)
