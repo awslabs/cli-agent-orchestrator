@@ -778,24 +778,35 @@ The first turn is the setup message. The backend posts it through the dashboard 
 (§3.2 Option W): `prompt.submit` (`canonical_sessions.py:391`) returns an
 `AdmissionReceipt`; `prompt.receipt` (`canonical.py:59`) with `include_result: true`
 observes the admission until it reaches a terminal status. If the provider returns HTTP
-404, the error classifier maps it to `model_not_found` (`error_classifier.py:54`). The
-`PromptReceiptResult` (`canonical.py:51-56`) carries `failed: true` and
-`failure_reason: "model_not_found"` (`turn_failure_copy.py:234-237`, stamp at line 46-50).
+404, the error classifier maps it to `FailoverReason.model_not_found`
+(`error_classifier.py:54,626`, `_status_404` at `:1409-1420`). The nonretryable
+rejection path (`turn_recovery.py:1181-1183`) writes `failure_reason:
+classified.reason.value` — the string `"model_not_found"` — into the turn result,
+and `stamp_failure` (`turn_failure_copy.py:46-50`) persists it. The copy template
+at `turn_failure_copy.py:234-237` supplies the user-visible text.
 
 The backend polls `prompt.receipt` with `include_result: true` until the receipt
 reaches `status == 'terminal'` (`gateway/session_controls.py:1058-1077`). When the
 status is terminal and a result was saved, the reply carries `result` (the structured
-turn result) and `usage` (`PromptReceiptResult`, `canonical.py:51-56`). A failed turn
-has `result.failed == true`, `result.failure_reason` (the machine-readable code, e.g.
-`"model_unavailable"`), `result.failure_retryable` (bool), and `result.error` (str)
-(`gateway/session_results.py:17-21`, `agent/turn_failure_copy.py:46-50`).
+turn result) and `usage` (`PromptReceiptResult`, `canonical.py:51-56`). The result
+lives under the `result` key of the receipt response (`session_controls.py:1075`),
+not at the top level. A failed turn has `result.failed == true`,
+`result.failure_reason` (the machine-readable code), `result.failure_retryable`
+(bool), and `result.error` (str) (`gateway/session_results.py:17-21`,
+`agent/turn_failure_copy.py:46-50`).
+
+Note: `bots/failure_reasons.py:106` maps the text `"model_not_found"` to a
+separate constant `MODEL_UNAVAILABLE` (`"model_unavailable"`) for bot subprocess
+turns. Relay setup turns run in-process via the canonical gateway, so the receipt
+carries the classifier's own code `"model_not_found"`, not the bot reclassification.
 
 When the status is terminal but no result is present (a full disk ended the turn
 before settlement stored it, `session_controls.py:1066-1073`), the backend treats
 it as a provider failure and ends the relay with `relay_model_unavailable`.
 
-The backend checks `result.failure_reason`. When the reason is `model_unavailable`
-(`bots/failure_reasons.py:30`):
+The backend checks `result.failure_reason`. When the reason is in the
+MODEL_REJECTION_CODES set — `{"model_not_found"}` (phase 5 must confirm whether
+other classifier codes such as `"model_entitlement"` also belong):
 
 1. The backend deletes the relay session (`session.mutate operation=delete`, §3.2 step 7)
    with `request_id`, `expected_revision` (from `CanonicalSnapshot.revision`),
@@ -1227,7 +1238,7 @@ install.sh --uninstall [--purge-data]
 | `HermesGateway` | Each method: mock dashboard WebSocket RPC (§3.2 Option W), check canonical method name and params (§3.2 step list), error mapping. `post_message` failure: mock `prompt.submit` returning an error or `prompt.receipt` returning a terminal receipt whose `result.failed == true` and `result.failure_reason` is set → `gateway_refused`. Conductor change during active relay: `Relays` marks relay `needs_reattach` with `end_reason = "conductor_changed"` (`relays.py:772-784`); `takeover` refuses it (requires `state == "active"`, line 709); the owner starts a fresh relay via `create`, which reads the new conductor's model. Verify `prompt.submit` sends `display_kind: 'hidden'`, `turn_author: {id: "app:cao-shelf", name: "cao-shelf", is_bot: true}`, and text starting with `[CAO-SHELF-NOTICE]` on protocol turns (§3.4.2). `slot_rows()` three-condition annotation (§3.4.3): hidden + marker → `meta.turnActor = "app"`; hidden without marker → NOT annotated; visible + marker → NOT annotated. `session.info` model read: mock returns changed model → triggers restore. |
 | Wait tool | `register_tool` registers it. `execution_timeout` allows 1800 s. `deadline_floor` returns `seconds` argument. Plugin registers only `wait` in the relay profile, not dashboard tools. |
 | Relay profile validation | Profile config has `platform_toolsets.cli: []`, `plugins.enabled: [cao-shelf]`, `memory.provider: none`, and one MCP server with `tools.include` allowlist of the 4 ops tool names. Phase 4 PROOF: enumerate every tool the model sees and assert exactly five (the 4 ops tools plus `wait`). Add a 5th ops tool to the MCP server and assert it stays unavailable. |
-| Relay model (§3.10) | Attach with conductor model: `session.create` receives the model; assert relay record `state == 'active'` and `model == conductor_model`. Attach without model: `relay_model_missing` (409); assert relay record was never created (the `Relays.list()` result has no entry for this conductor, not just `slots == {}`). First-turn failure (provider rejects model): mock `prompt.receipt` returns `{status: 'terminal', result: {failed: true, failure_reason: 'model_unavailable', failure_retryable: false, error: '…'}, usage: {}}` (`session_results.py:17-21`, `turn_failure_copy.py:46-50`); relay session deleted via `session.mutate operation=delete`; assert no relay record remains (`Relays.list()` has no entry for this session — the attach-rollback rule at `relays.py:609-611` removes the record after cleanup, it does not leave an `ended` record); `relay_model_unavailable` (409). Terminal receipt with no `result` (full-disk edge case, `session_controls.py:1066-1073`): treated the same as `model_unavailable`. While cleanup is pending (between the failed first turn and the completed delete + detach), the record exists in `attaching` state and is hidden from `list()` — only `_records` shows it. `/model` switch in relay chat: `session.info` returns changed model, backend restores conductor's model via `session.mutate operation=model`, posts notice, card shows text once; second `session.info` returns conductor's model, no loop. Switch with no transcript change (agent evicted before reply): still detected via `session.info` model read. `confirmation_required` on restore: treated as refused (§3.10.4); assert relay record `end_reason == 'relay_model_restore_failed'`. Restore failure: relay ends with `relay_model_restore_failed`. Re-attach after conductor change: new relay session on the new model; assert old `needs_reattach` record stays (§3.10.5), new record active. Re-attach when new conductor has no model: `relay_model_missing` (409); assert old `needs_reattach` record stays, no new record created. |
+| Relay model (§3.10) | Attach with conductor model: `session.create` receives the model; assert relay record `state == 'active'` and `model == conductor_model`. Attach without model: `relay_model_missing` (409); assert relay record was never created (the `Relays.list()` result has no entry for this conductor, not just `slots == {}`). First-turn failure (provider rejects model): mock `prompt.receipt` returns `{status: 'terminal', result: {failed: true, failure_reason: 'model_not_found', failure_retryable: false, error: '…'}, usage: {}}` (`session_results.py:17-21`, `turn_failure_copy.py:46-50`); relay session deleted via `session.mutate operation=delete`; assert no relay record remains (`Relays.list()` has no entry for this session — the attach-rollback rule at `relays.py:609-611` removes the record after cleanup, it does not leave an `ended` record); `relay_model_unavailable` (409). Terminal receipt with no `result` (full-disk edge case, `session_controls.py:1066-1073`): treated the same as `model_unavailable`. While cleanup is pending (between the failed first turn and the completed delete + detach), the record exists in `attaching` state and is hidden from `list()` — only `_records` shows it. `/model` switch in relay chat: `session.info` returns changed model, backend restores conductor's model via `session.mutate operation=model`, posts notice, card shows text once; second `session.info` returns conductor's model, no loop. Switch with no transcript change (agent evicted before reply): still detected via `session.info` model read. `confirmation_required` on restore: treated as refused (§3.10.4); assert relay record `end_reason == 'relay_model_restore_failed'`. Restore failure: relay ends with `relay_model_restore_failed`. Re-attach after conductor change: new relay session on the new model; assert old `needs_reattach` record stays (§3.10.5), new record active. Re-attach when new conductor has no model: `relay_model_missing` (409); assert old `needs_reattach` record stays, no new record created. |
 | WebSocket reconnect + resume (§3.2 step 1b) | Attach a relay, end it (chat still exists, `ended_notice_pending`), drop the WebSocket connection (simulate restart by creating a new `HermesGateway` instance with a fresh connection). Before resume: `prompt.submit` on the old session id returns `permission_denied`. Call `session.resume` with `{session_id}` for the relay's session. After resume: the pending ended notice is delivered via `prompt.submit` → succeeds. `session.resume` returning `not_found`: treat as chat gone (`_check_slots` path). `session.resume` returning another error: retry on the next pass. |
 | Relay instructions (§5.1 step 6) | Render Kiro Crew variant, compare byte-for-byte with `cao-remote-control.json` `prompt`. Render Hermes variant, assert Hermes MCP tool names and no Kiro Crew text. Start relay session, verify system prompt matches the Hermes render. Set `display.personality` on relay profile, attach, assert `relay_profile_changed`. Change `agent.system_prompt`, attach, assert `relay_profile_changed`. |
 
