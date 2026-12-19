@@ -254,8 +254,10 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   reports `done` for the revised answer.
 - **`mode=last` reads the Vibe session journal, not the pane.** `mode=full` has
   only Vibe's visible rows. The journal is under `logs/vibe/<terminal-id>/sessions/` in the
-  CAO home and stays after the terminal is deleted. After a hook retry, `mode=last`
-  can hold two answers with an empty line between them
+  CAO home. It stays when the terminal is deleted; `cleanup_old_data()` at `cao-server`
+  start deletes `logs/vibe/<terminal-id>/` once the terminal record is gone and nothing
+  in the directory changed for 14 days (`RETENTION_DAYS`, `services/cleanup_service.py`).
+  After a hook retry, `mode=last` can hold two answers with an empty line between them
   (`VibeCliProvider.extract_last_message_from_script`).
 - **A synchronous `handoff` from a Vibe supervisor cannot outlast 60 seconds.**
   Vibe 3.2 runs MCP tool calls inside `run_typescript`, whose budget is fixed at

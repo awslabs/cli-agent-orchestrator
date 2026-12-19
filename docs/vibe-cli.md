@@ -127,6 +127,10 @@ timeout on the first turn. Each terminal has its own descriptor cache, so
 discovery starts cold in every terminal and a parallel launch cannot end
 another terminal's wait.
 
+For agent-plugin MCP servers, `initialize()` does not wait: it checks them once
+after any profile-server wait and logs one warning that names those not
+registered yet.
+
 ## Tool restrictions and approvals
 
 Vibe has no flag that takes CAO's tool vocabulary, so restrictions are
