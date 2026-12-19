@@ -427,15 +427,26 @@ Skip this unless the user wants the panel to survive a reboot (Linux only).
 > replaces `YOUR_USER`, `YOUR_PANEL_HOST` and the panel path, sets `CAO_FLEET_CONFIG` in
 > it, and replaces the line `Environment=CAO_PANEL_TOKEN=YOUR_PANEL_TOKEN` with
 > `EnvironmentFile=/home/<user>/.config/cao-fleet-panel.env` (step 7's file, so the token
-> is never pasted). Then they install it:
+> is never pasted). They stop the step 7 panel first (`Ctrl-C` in its terminal), so the
+> unit can bind its port. Then they install it:
 >
 > ```bash
 > sudo cp fleet-panel.service.example /etc/systemd/system/fleet-panel.service
 > sudo systemctl daemon-reload && sudo systemctl enable --now fleet-panel.service
 > ```
 
-**What you may check yourself:** `systemctl is-active fleet-panel.service` prints `active`,
-and step 7's 401 check passes on the unit's host and port.
+**What you may check yourself**, once the step 7 panel has stopped, so the answer comes
+from the unit:
+
+```bash
+systemctl is-active fleet-panel.service
+journalctl -u fleet-panel.service -n 20 --no-pager
+```
+
+`active`, and a journal with `Uvicorn running on` and no `address already in use` or
+restart lines, mean the service itself is running. Then step 7's 401 check passes on the
+unit's host and port. A bind error means the step 7 panel still runs: ask the user to stop
+it.
 
 ## 9. Optional: the AI conductor
 
@@ -484,7 +495,8 @@ partial: see "What Undo leaves" below.
    ```
 
    **Check:** `[]` from `session list` on every node.
-2. **The conductor and the panel.** The user stops the conductor and the panel (`Ctrl-C`).
+2. **The conductor and the panel.** The user stops the conductor and the step 7 panel
+   (`Ctrl-C`), if it still runs.
    Then remove the files this guide added, after showing them to the user:
 
    ```bash
