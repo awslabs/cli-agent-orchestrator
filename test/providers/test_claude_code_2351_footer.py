@@ -308,7 +308,7 @@ def test_a_known_footer_and_an_ordinary_screen_do_not_warn(mock_backend, caplog)
 
 
 @patch("cli_agent_orchestrator.backends.registry._backend")
-def test_a_numbered_brief_with_a_changing_status_line_warns_at_most_once(mock_backend, caplog):
+def test_a_numbered_brief_with_a_changing_status_line_never_warns(mock_backend, caplog):
     """The new TUI echoes a sent message as ``❯ <message>``. A CAO brief that starts ``1. ...`` /
     ``2. ...`` has the rows of a dialog, and a status line that carries a ``·`` and changes (a
     cost or token counter) would make every frame a new footer. The idle prompt box is on screen,
@@ -328,8 +328,8 @@ def test_a_numbered_brief_with_a_changing_status_line_warns_at_most_once(mock_ba
                 + [f"  ⏸ manual mode on · ctx:{n}% · ${n}.00"]
             )
             assert provider.get_status_from_screen(frame) != TerminalStatus.WAITING_USER_ANSWER
-    assert len(_warnings(caplog)) <= 1
-    assert len(provider._warned_footers) <= 1
+    assert _warnings(caplog) == []
+    assert provider._warned_footers == set()
 
 
 @patch("cli_agent_orchestrator.backends.registry._backend")

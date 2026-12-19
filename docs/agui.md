@@ -761,12 +761,14 @@ that decision's outcome, which names the delivered decision; nothing is typed fo
 the edit.
 
 Claude Code dialogs that Enter would answer wrongly have their own reasons, because Enter
-selects the row under the cursor. The **legacy footers** are the three footers CAO recognised
-before this change: `↑/↓ to navigate` (AskUserQuestion), `Enter to confirm ·`, and
-`Esc to cancel · Tab to amend` (Claude Code 2.1.310), in that exact case. **The rule: an
+selects the row under the cursor. The **legacy footers** are the four footers CAO recognised
+before #1783: `↑/↓ to navigate` (AskUserQuestion), `Enter to confirm ·`, `Esc to cancel · Tab to amend` (Claude Code 2.1.310), and
+`Enter to select · <keys> to navigate` (the multi-question AskUserQuestion page), in that exact case. **The rule: an
 approve on a `claude-code:permission_request` dialog with a legacy footer (AskUserQuestion is
-one) is a bare Enter, as it was before this change. Every other Claude Code approve sends
-Enter only on a verified row, and everything else is deny only.** The plan, trust, bypass and
+one) is a bare Enter, as it was before #1783. Every other Claude Code approve sends
+Enter only on a verified row, and everything else is deny only.** The exception is the "Review your
+answers" page of a multi-question AskUserQuestion: it is `claude-code:unknown_prompt`, its approve is a
+bare Enter, as it was before #1783, and that Enter submits the answers. The plan, trust, bypass and
 model-upgrade dialogs keep their own reasons whatever their footer. A plan dialog with a
 legacy footer is still walked to its row, the trust prompt no longer gets a bare Enter, the
 bypass-mode warning is deny only and the model-upgrade prompt has no action. The rows that
@@ -789,14 +791,16 @@ the pane, including CAO's own last key. What is left is a key pressed after CAO'
 or a redraw slower than the bounded wait, which fails closed (no Enter). The bypass and
 model-upgrade prompts never get an Enter from an answer.
 
-**Known limit: a permission dialog with a legacy footer keeps the bare Enter.** Approve there is an
-Enter on the row under the cursor, which on every recorded capture of a permission dialog is
-the single-use "Yes", and on AskUserQuestion is its first answer. This also holds on the raw
-path (`CAO_PYTE_STATUS=false`). Before this change that path read the last six lines with
+**Known limit: the bare Enter on a legacy footer is not a verified row.** The Enter lands on
+the row under the cursor, which on every recorded capture of a permission dialog is the
+single-use "Yes", and on AskUserQuestion is its first answer. This also holds on the raw
+path (`CAO_PYTE_STATUS=false`). Before #1783 that path read the last six lines with
 blank lines kept, and CAO now reads the last six non-blank rows, so a legacy footer followed
 by blank rows, which used to be missed, is now read as waiting and gets the same bare Enter.
 `claude-code:unknown_prompt` is left as it was for the same reason: no screen that the status
 rule newly reads as waiting reaches it.
+
+Options per reason:
 
 - `claude-code:plan_approval` (the plan dialog, whose first row is "Yes, and use auto mode").
   It is found by its question row "Would you like to proceed?" or by its option rows: a
@@ -825,8 +829,8 @@ rule newly reads as waiting reaches it.
   on a numbered row that is exactly "Yes"; when the operator answers, CAO takes the delivery
   lock and sends one Enter only if the cursor is on such a row in two reads 0.2 seconds apart
   (at most 0.2 seconds added). Otherwise the card offers deny only, or the answer is refused
-  with no key sent. A permission dialog with a legacy footer keeps the bare Enter (the known limit
-  above). `edit` is never offered.
+  with no key sent. A dialog with a legacy footer follows the rule above instead. `edit` is
+  never offered.
 - `claude-code:bypass_prompt` offers deny only. CAO answers this startup dialog itself, and
   Enter on it selects "No, exit". Deny sends Escape, the dialog's own "esc to cancel", which
   declines bypass mode; it was not checked on a live run whether Claude Code then exits.

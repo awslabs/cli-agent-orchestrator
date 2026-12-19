@@ -407,11 +407,11 @@ def _claude_approve_needs_yes_row(provider: str, reason: str, shown: str) -> boo
     workspace trust prompt (the trust row) have their own checks. A ``permission_request``
     needs the cursor on a row that is exactly ``Yes`` unless its footer is a legacy footer. A
     dialog with a legacy footer (see ``footer_matches_legacy_pattern``) keeps the bare Enter it
-    had before this change, including on the raw path, where a legacy footer followed by blank
+    had before #1783, including on the raw path, where a legacy footer followed by blank
     rows used to be missed and is now read as waiting. That is the known limit of this check,
     not a verified row.
 
-    ``unknown_prompt`` is left as it was before this change. No screen this change newly reads as
+    ``unknown_prompt`` is left as it was before #1783. No screen #1783 newly reads as
     waiting reaches that reason: every one of them is a plan dialog, a footer the waiting
     pattern matches, or a wrapped or cut footer, and ``classify_reason`` names each of those
     before it falls through to ``unknown_prompt``; the sweep test

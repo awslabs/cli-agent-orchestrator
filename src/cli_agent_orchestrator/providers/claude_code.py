@@ -179,18 +179,18 @@ IDLE_PROMPT_PATTERN = r"[>❯][\s\xa0]"  # Handle both old ">" and new "❯" pro
 # never-before-seen CLI prompt used, distinct wording from the arrow-navigable case. This is
 # deliberately generic CHROME text, not any one prompt's own wording -- the point is to classify a
 # FUTURE, still-unrecognized choice-type prompt as WAITING_USER_ANSWER too, not just the specific
-# prompts this file happens to already special-case by name below. Confirmed this does not
-# overlap PLAN_APPROVAL_PATTERN's own dialog below: that dialog's real footer is "shift+tab to
-# approve with feedback" (see test_plan_approval_active_with_option_markers_is_waiting), not this
-# text, and PLAN_APPROVAL_PATTERN's own bottom_region check only runs once this check has already
-# missed. TRUST_PROMPT_PATTERN/BYPASS_PROMPT_PATTERN are explicitly excluded below so the
-# trust/bypass dialogs -- which this file DOES actively dismiss, in _handle_startup_prompts -- are
-# never reported as WAITING_USER_ANSWER while still unaccepted.
+# prompts this file happens to already special-case by name below. The plan dialog can also
+# carry a footer this pattern reads (2.1.351 draws "... · esc to cancel" under it), so the two do
+# overlap: the AG-UI bridge checks the plan dialog FIRST (see _classify_local in
+# services/agui/handoff_approval.py), and its approve walks to a verified row instead of
+# pressing a bare Enter. TRUST_PROMPT_PATTERN/BYPASS_PROMPT_PATTERN are explicitly excluded
+# below so the trust/bypass dialogs -- which this file DOES actively dismiss, in
+# _handle_startup_prompts -- are never reported as WAITING_USER_ANSWER while still unaccepted.
 #
 # "Enter to confirm" is anchored to the "[ \t]*·" that follows it in both live-captured footers
 # (e.g. "Enter to confirm · Esc to cancel") rather than matching the bare prose. A settled/completed
 # turn whose response TEXT happens to contain "...press Enter to confirm your changes..." within
-# the bottom_chrome window (get_status's last-6-lines anchor) is not followed by that chrome
+# the dialog_rows[-6:] window (get_status's last-6-lines anchor) is not followed by that chrome
 # separator, so it no longer false-matches as WAITING_USER_ANSWER (see
 # test_get_status_completed_response_mentioning_enter_to_confirm_is_not_waiting). Anchored to
 # same-line whitespace only (round-3 review nit, gutosantos82) -- a bare "\s*" also matches
@@ -236,7 +236,7 @@ IDLE_PROMPT_PATTERN = r"[>❯][\s\xa0]"  # Handle both old ">" and new "❯" pro
 # they ride on the same anchor.
 #
 # The first four arms are the pattern as it was before the reworded footers: the legacy
-# footers, the footers CAO recognised before this change (the fourth is the AskUserQuestion
+# footers, the footers CAO recognised before #1783 (the fourth is the AskUserQuestion
 # "Enter to select ·" footer, #896). They are kept as ``LEGACY_WAITING_PATTERN`` so the AG-UI
 # bridge can tell a dialog with a legacy footer (its approve is a bare Enter, as before, also on
 # a raw screen where a legacy footer followed by blank rows used to be missed) from any other
@@ -824,9 +824,9 @@ def footer_matches_legacy_pattern(text: str) -> bool:
     rule reads, see ``_footer_waiting``) also matches ``LEGACY_WAITING_PATTERN``, the pattern
     before the reworded footers (the legacy footers). False for a reworded footer, for a footer a
     narrow pane wrapped or cut (no row below the options matches), and when nothing matches. It
-    decides only whether an approve is a bare Enter, as it was before this change (True), or
+    decides only whether an approve is a bare Enter, as it was before #1783 (True), or
     needs a verified row (False). The test is on the footer, not on whether the code before
-    this change read this particular screen: on the raw path it read a narrower window, so a
+    #1783 read this particular screen: on the raw path it read a narrower window, so a
     legacy footer followed by blank rows used to be missed, and it gets the same bare Enter as
     the same dialog without the blank rows. Rows above the dialog's last option row, such as an
     old footer left in the scrollback, do not count.
