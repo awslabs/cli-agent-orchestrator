@@ -311,6 +311,26 @@ class TestPaths:
         # Lineage only: never a caller identity.
         assert database.get_terminal_metadata(child.id)["caller_id"] is None
 
+    @pytest.mark.asyncio
+    async def test_1_cao_launch_with_caller_id_records_the_creator(self, replay, api_client):
+        sup = await _supervisor(replay)
+        kwargs = _post_sessions_capture(
+            api_client,
+            params={"caller_id": sup},
+            json={"launched_from_terminal_id": sup},
+        )
+        assert kwargs["caller_id"] == sup
+        child = await replay(kwargs)
+        assert database.get_terminal_metadata(child.id)["caller_id"] == sup
+        assert _edge_of(child.id)["parent_source"] == "caller"
+
+    @pytest.mark.asyncio
+    async def test_1_cao_launch_without_caller_id_records_no_creator(self, replay, api_client):
+        kwargs = _post_sessions_capture(api_client)
+        assert "caller_id" not in kwargs
+        child = await replay(kwargs)
+        assert database.get_terminal_metadata(child.id)["caller_id"] is None
+
     def test_1_cao_launch_cli_sends_its_shell_terminal_id(self, monkeypatch):
         from click.testing import CliRunner
 
@@ -331,6 +351,28 @@ class TestPaths:
             result = CliRunner().invoke(launch, ["--agents", "developer", "--yolo"])
         assert result.exit_code == 0, result.output
         assert mock_post.call_args.kwargs["json"]["launched_from_terminal_id"] == "abcd1234"
+        assert mock_post.call_args.kwargs["params"]["caller_id"] == "abcd1234"
+
+    def test_1_cao_launch_cli_from_an_operator_shell_sends_no_caller_id(self, monkeypatch):
+        from click.testing import CliRunner
+
+        from cli_agent_orchestrator.cli.commands.launch import launch
+
+        monkeypatch.delenv("CAO_TERMINAL_ID", raising=False)
+        with (
+            patch("cli_agent_orchestrator.cli.commands.launch.api_http.post") as mock_post,
+            patch("cli_agent_orchestrator.cli.commands.launch.get_backend"),
+            patch("cli_agent_orchestrator.cli.commands.launch.wait_until_terminal_status"),
+            patch("cli_agent_orchestrator.cli.commands.launch.sync_backend_from_server"),
+        ):
+            mock_post.return_value.json.return_value = {
+                "session_name": "s",
+                "id": "t",
+                "name": "n",
+            }
+            result = CliRunner().invoke(launch, ["--agents", "developer", "--yolo"])
+        assert result.exit_code == 0, result.output
+        assert "caller_id" not in mock_post.call_args.kwargs["params"]
 
     @pytest.mark.asyncio
     async def test_1c_ui_new_session_is_an_operator_root(self, replay, api_client):

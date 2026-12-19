@@ -5024,10 +5024,19 @@ async def create_session(
     lookup_only: bool = False,
     resume_session_id: Optional[str] = None,
     create_working_directory: bool = False,
+    caller_id: Optional[TerminalId] = None,
     body: Optional[CreateSessionBody] = None,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Terminal | JSONResponse:
     """Create a new session with exactly one terminal.
+
+    ``caller_id`` (optional): the terminal that ran ``cao launch``. It is
+    recorded as the new terminal's creator and the caller's recorded delegation
+    ceiling bounds the new terminal, as on ``POST /sessions/{name}/terminals``
+    (403 when the requested tools exceed it, or when the caller has no row on
+    this node). Omitted: an operator launch, unchanged. Rejected (400) together
+    with a body ``caller_ceiling``. It is a client assertion under the shared
+    bearer.
 
     When ``memory_manager`` is truthy, a sidecar ``memory_manager`` terminal is
     spawned asynchronously in the same tmux session — provider initialization
@@ -5161,6 +5170,8 @@ async def create_session(
         # Passed only when set, so the ordinary create call stays
         # byte-identical for every existing caller (review on PR #773).
         optional_kwargs: Dict[str, Any] = {"lookup_only": True} if lookup_only else {}
+        if caller_id is not None:
+            optional_kwargs["caller_id"] = caller_id
         launch_provider = provider
         if body and body.delegation_message is not None and not lookup_only:
             decision_provider = provider
