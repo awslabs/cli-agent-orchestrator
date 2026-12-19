@@ -10,7 +10,11 @@ except the `providers/claude_code.py` line numbers in the `claude_code` entries,
 against the change that last edited them (pull request #1786), the
 `opencode_cli` startup facts, which were checked against commit `c864393fa465da00f31bd4b2c9d77874b8714907`,
 and the `vibe` entries, which were checked against commit
-`7bd7e684e1766916e21403cea4794bdc1d20d348` and Mistral Vibe 3.2.0.
+`7bd7e684e1766916e21403cea4794bdc1d20d348` and Mistral Vibe 3.2.0, except the
+session-store retention facts, which were checked against commits
+`b43039570884627cfa0aedae5a2eb2480cbfda14` (the retention sweep) and
+`5ef8121a8cf0640c7e8969c29945c21326fda41a` (a store with an unreadable
+subdirectory is kept).
 
 ## What exists
 

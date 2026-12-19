@@ -92,6 +92,11 @@ run for CAO workers.
 | `logs/vibe/<terminal-id>/sessions/` | Vibe session store, the agent's chat (mode `0700`) | Kept. CAO's retention sweep at `cao-server` start deletes `logs/vibe/<terminal-id>/` once the terminal record is gone and nothing in the directory changed for 14 days (`RETENTION_DAYS`) |
 | `logs/vibe/<terminal-id>/mcp-descriptors/` | Vibe's cache of MCP tool descriptions for this terminal (no server `env`) | Kept; deleted with the session store by the same sweep |
 
+CAO also deletes `tmp/vibe/<terminal-id>/` before it purges a stale terminal
+record: in the retention sweep at `cao-server` start, and when a new session
+reuses the session name. If that deletion fails, CAO keeps the record, so that
+a later purge can try again.
+
 ## MCP servers and terminal identity
 
 Each stdio server of the profile becomes a Vibe `mcp_servers` entry with
@@ -105,8 +110,12 @@ such an entry, CAO adds each of `CAO_API_HOST`, `CAO_API_PORT` and
 of the running CAO. So the CAO MCP server calls back the server that started
 the worker.
 
-Vibe merges this list with the servers in your `config.toml` by `name`. Give
-the profile's servers names that your own configuration does not use.
+Vibe merges this list with the servers in your `config.toml` by `name`. When
+Vibe loads a server, it normalizes the name: it changes each character other
+than `A-Z`, `a-z`, `0-9`, `_` and `-` to `_`, and it removes `_` and `-` at
+the start and end. For example, `db.prod` becomes `db_prod`. Give the
+profile's servers names that your own configuration does not use, also after
+this normalization.
 
 MCP servers of installed [agent plugins](agent-plugins.md) are added at launch
 time, like the profile's own, even when the profile's `allowedTools` does not
@@ -161,10 +170,13 @@ text is not read.
 | no report yet | `UNKNOWN` |
 
 After CAO sends a message, the status stays `PROCESSING` until Vibe reports
-`working` (falling back to `IDLE` after 15 seconds if no turn starts), because
-the last report belongs to the previous turn. After a `cao-server` restart, a
-rebuilt provider seeds its state from the last OSC 7501 report in the last
-64 KiB (65,536 bytes) of `logs/terminal/<terminal-id>.log` (see
+`working`, `blocked` or `error`, because the last report belongs to the
+previous turn. If no such report arrives within 15 seconds, the status falls
+back to the last reported Vibe state, mapped as in the table: `IDLE` if no turn
+has started yet, else the status of the turn that is running or finished.
+After a `cao-server` restart, a rebuilt provider seeds its state from the last
+OSC 7501 report in the last 64 KiB (65,536 bytes) of
+`logs/terminal/<terminal-id>.log` (see
 [Known limitations](#known-limitations)). If the pane is back at the shell, the
 status is `ERROR`.
 
