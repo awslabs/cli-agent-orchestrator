@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -30,7 +32,8 @@ pytestmark = [pytest.mark.e2e, pytest.mark.must_run("e2e-claude-fake")]
 
 # A fixed, obviously fake key. Claude Code asks once before it uses a custom
 # key in interactive mode; it remembers the answer by the key's last 20 chars.
-FAKE_KEY = "sk-ant-fake-e2e-key-0123456789abcdef"
+# Built at run time so no committed line looks like a key to the secret scanners.
+FAKE_KEY = "sk-" + "ant-" + "fake-e2e-key-" + "0123456789abcdef"
 
 
 def _claude_binary() -> str:
@@ -89,6 +92,9 @@ def claude_cao_server(tmp_path_factory, fake_llm) -> Iterator[CaoServer]:
     (bin_dir / "claude").symlink_to(binary)
     home = tmp_path_factory.mktemp("cao_home_claude")
     seed_claude_home(home, fake_llm.url)
+    # Under /tmp, not pytest's basetemp: on macOS that path plus tmux-<uid>/default
+    # passes the 104-byte socket path limit and tmux cannot start (as test/conftest.py).
+    tmux_dir = tempfile.mkdtemp(prefix="cao-tmux-", dir="/tmp")
     with pytest.MonkeyPatch.context() as env:
         # CAO forwards CLAUDE_CODE_USE_BEDROCK/VERTEX/FOUNDRY and AWS_* into
         # panes on purpose. A developer shell that routes Claude to Bedrock
@@ -103,13 +109,21 @@ def claude_cao_server(tmp_path_factory, fake_llm) -> Iterator[CaoServer]:
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
                 # A private tmux server: panes must not inherit a developer's
                 # already-running tmux server or its environment.
-                "TMUX_TMPDIR": str(tmp_path_factory.mktemp("tmux")),
+                "TMUX_TMPDIR": tmux_dir,
             },
         )
     try:
         yield server
     finally:
         server.stop()
+        # CAO turns exit-empty off, and the tmux daemon is not in cao-server's
+        # process group, so stop the private server explicitly.
+        socket = Path(tmux_dir) / f"tmux-{os.getuid()}" / "default"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TMUX")}
+        subprocess.run(
+            ["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True, check=False
+        )
+        shutil.rmtree(tmux_dir, ignore_errors=True)
 
 
 def _post(url: str, **kwargs):

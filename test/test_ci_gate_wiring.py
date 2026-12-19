@@ -237,8 +237,12 @@ def test_keyless_e2e_job_runs_the_real_claude_cli_against_a_fake_model():
     assert re.fullmatch(r"\d+\.\d+\.\d+", step["env"]["CLAUDE_CODE_VERSION"])
     assert re.fullmatch(r"[0-9a-f]{64}", step["env"]["CLAUDE_CODE_SHA256"])
     script = step["run"]
-    assert "sha256sum claude" in script and "exit 1" in script
-    assert script.index("CLAUDE_CODE_SHA256") < script.index("sudo install")
+    # The mismatch branch itself must stop the run before anything is installed.
+    compare = script.index('if [ "${ACTUAL_SHA256}" != "${CLAUDE_CODE_SHA256}" ]; then')
+    install = script.index("sudo install")
+    mismatch = script[compare:install]
+    assert "sha256sum claude" in script[:compare]
+    assert "exit 1" in mismatch.split("fi", 1)[0], "a hash mismatch must exit before install"
     assert "install.sh" not in script and "| bash" not in script and "| sh" not in script
 
 

@@ -155,7 +155,9 @@ env -u TMUX -u TMUX_PANE -u PYTEST_ADDOPTS TMUX_TMPDIR="$PRIVATE_TMUX" CAO_MUST_
 ```
 
 The tests start an isolated `cao-server` and use a real tmux session with the
-deterministic `mock_cli` fixture; no provider account or secrets are needed.
+deterministic `mock_cli` fixture; no provider account or secrets are needed. If
+you run pytest from any shell, follow the private-`TMUX_TMPDIR` instructions above
+to avoid leaving a tmux server on the default socket.
 
 The same job then runs the real Claude Code CLI against a fake Anthropic
 endpoint that the test starts on 127.0.0.1 and scripts turn by turn. It needs a
@@ -164,9 +166,10 @@ call; `$HOME` is redirected, so your own Claude login is never read:
 
 ```bash
 CAO_E2E_CLAUDE_BIN="$(command -v claude)" CAO_MUST_RUN=e2e-claude-fake env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_claude_code_fake_llm.py
-``` If
-you run pytest from any shell, follow the private-`TMUX_TMPDIR` instructions above
-to avoid leaving a tmux server on the default socket.
+```
+
+This test starts its own private tmux server under `/tmp` and stops it when the
+module finishes.
 
 ### Unit Tests
 
