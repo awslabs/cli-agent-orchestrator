@@ -491,11 +491,14 @@ def test_a_removed_answer_is_not_returned(cao_home):
 
 
 def test_turn_without_an_answer_is_an_extraction_error(cao_home):
-    """A journal that ends after the user message has no answer to return."""
+    """A journal that ends after the user message has no answer to return.
+
+    :param cao_home: Temporary CAO home.
+    """
     lines = load_fixture(JOURNAL).splitlines(keepends=True)
     user = next(i for i, line in enumerate(lines) if '"role":"user"' in line)
     install_journal(cao_home, lines[: user + 1])
-    with pytest.raises(OutputExtractionError):
+    with pytest.raises(OutputExtractionError, match="^Vibe has written no answer"):
         make_provider().extract_last_message_from_script("pane text")
 
 
@@ -509,8 +512,11 @@ def test_new_message_after_an_answer_has_no_answer_yet(cao_home):
 
 
 def test_missing_journal_is_an_extraction_error(cao_home):
-    """Before Vibe writes a journal there is nothing to return."""
-    with pytest.raises(OutputExtractionError):
+    """Before Vibe writes a journal there is nothing to return.
+
+    :param cao_home: Temporary CAO home.
+    """
+    with pytest.raises(OutputExtractionError, match="^No Vibe session journal under "):
         make_provider().extract_last_message_from_script("pane text")
 
 
@@ -556,6 +562,57 @@ def test_compacted_generation_projection_chunks_are_extracted(cao_home):
         json.dumps({"type": "set_envelope", "payload": {}}) + "\n", encoding="utf-8"
     )
     assert make_provider().extract_last_message_from_script("pane text") == "compacted-answer"
+
+
+def test_missing_compacted_chunk_is_an_extraction_error(cao_home):
+    """A chunk that ``manifest.json`` names but that is gone is an extraction error.
+
+    :param cao_home: Temporary CAO home.
+    """
+    install_journal(cao_home, [])
+    generation = session_dir(cao_home) / "generations" / "0000000000000101"
+    generation.mkdir(parents=True)
+    manifest = {"projection_state": {"chunks": ["chunk-a"]}}
+    (generation / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(
+        OutputExtractionError, match="Failed to read Vibe session journal"
+    ) as exc_info:
+        make_provider().extract_last_message_from_script("pane text")
+    assert isinstance(exc_info.value.__cause__, FileNotFoundError)
+
+
+@pytest.mark.parametrize(
+    ("record", "cause"),
+    [
+        ({"type": "projection_delta"}, KeyError),
+        ({"type": "projection_delta", "payload": {}}, KeyError),
+        ({"type": "projection_delta", "payload": None}, TypeError),
+        (
+            {
+                "type": "projection_delta",
+                "payload": {"delta": [{"op": "replace_entry", "id": "a1", "entry": "text"}]},
+            },
+            AttributeError,
+        ),
+    ],
+    ids=["no-payload", "no-delta", "null-payload", "entry-not-an-object"],
+)
+def test_malformed_journal_record_is_an_extraction_error(cao_home, record, cause):
+    """A malformed ``projection_delta`` record is an extraction error chained to its cause.
+
+    The record lacks its ``payload`` or ``delta``, or puts a value that is not an object
+    in place of an entry.
+
+    :param cao_home: Temporary CAO home.
+    :param record: The malformed journal record.
+    :param cause: Exception type that reading ``record`` raises.
+    """
+    install_journal(cao_home, [json.dumps(record) + "\n"])
+    with pytest.raises(
+        OutputExtractionError, match="Failed to read Vibe session journal"
+    ) as exc_info:
+        make_provider().extract_last_message_from_script("pane text")
+    assert isinstance(exc_info.value.__cause__, cause)
 
 
 # -- Capabilities and lifecycle ----------------------------------------------

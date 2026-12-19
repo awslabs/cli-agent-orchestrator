@@ -408,6 +408,23 @@ class VibeCliProvider(BaseProvider):
         before the final one, because a reply to a hook can say nothing about the task.
         An answer that only repeats the answer before it is given once.
 
+        :param script_output: The pane text, not read (see above).
+        :returns: The answer to the last message.
+        :raises OutputExtractionError: There is no journal, no answer after the last message, or
+            a journal file or record cannot be read (Vibe removed it, or it is malformed).
+        """
+        try:
+            return self._read_last_message()
+        except OutputExtractionError:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            # terminal_service's output retry and fallback catch only ValueError.
+            raise OutputExtractionError(f"Failed to read Vibe session journal: {exc}") from exc
+
+    def _read_last_message(self) -> str:
+        """Return the answer to the last message; see :meth:`extract_last_message_from_script`.
+
+        :returns: The answer to the last message.
         :raises OutputExtractionError: There is no journal, or no answer after the last message.
         """
         journals = sorted(
