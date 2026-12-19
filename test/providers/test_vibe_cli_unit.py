@@ -427,6 +427,32 @@ def test_message_to_a_rebuilt_provider_before_its_first_status_read_keeps_the_tu
     assert provider.get_status("") == COMPLETED
 
 
+def test_a_silent_message_to_a_provider_rebuilt_without_a_report_reads_error_after_15_s(
+    cao_home, monkeypatch
+):
+    """A message to a provider rebuilt with no report in the log tail still expires to ERROR.
+
+    With no report there is no state, and the UNKNOWN for "no report yet" came before the
+    deadline, so StatusMonitor kept its dispatch PROCESSING for a message that started no turn.
+
+    :param cao_home: Temporary CAO home.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    clock = [100.0]
+    monkeypatch.setattr(f"{MODULE}.time.monotonic", lambda: clock[0])
+    log_dir = cao_home / "logs" / "terminal"
+    log_dir.mkdir(parents=True)
+    (log_dir / "term-1.log").write_text("pane rows without a report", encoding="utf-8")
+    provider = make_provider()
+    assert provider.get_status("") == UNKNOWN
+    provider.mark_input_received()
+    assert provider.get_status("") == UNKNOWN
+    clock[0] += 15.0
+    assert provider.get_status("") == TerminalStatus.ERROR
+    provider.record_status_chunk("\x1b]7501;state=working:app=vibe\x1b\\", epoch=1)
+    assert provider.get_status("") == PROCESSING
+
+
 @pytest.mark.parametrize("size", SIZES)
 def test_provider_rebuilt_inside_a_long_turn_completes_at_the_live_done(cao_home, size):
     """A provider rebuilt when the log tail holds no report reads the live ``done`` as COMPLETED.
@@ -543,6 +569,33 @@ def test_paste_echo_is_no_evidence_that_vibe_started_the_turn(dispatch_world, mo
     monitor._process_chunk("term-1", "\x1b]7501;state=working:app=vibe\x1b\\")
     assert monitor.status_observation("term-1").output_generation > boundary
     assert confirmed() == [True, True, True]
+
+
+def test_a_status_poll_during_dispatch_does_not_read_the_last_turn(dispatch_world, monkeypatch):
+    """A status poll right after ``dispatch_input`` publishes PROCESSING keeps PROCESSING.
+
+    The poll re-checks the cached PROCESSING with the provider. While Vibe did not wait yet for
+    the turn report of this message, it read the finished turn's ``done`` as COMPLETED, and
+    ``agent_step`` took that turn's answer as the answer to this message.
+
+    :param dispatch_world: The monitor and clock of a terminal whose first turn has finished.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    monitor, _ = dispatch_world
+    notify = monitor.notify_input_sent
+    polls = []
+
+    def notify_then_poll(terminal_id, **kwargs):
+        """Publish the dispatch status, then poll as a concurrent reader can."""
+        notify(terminal_id, **kwargs)
+        polls.append(monitor.get_status(terminal_id))
+
+    monkeypatch.setattr(monitor, "notify_input_sent", notify_then_poll)
+    terminal_service.dispatch_input("term-1", "second task")
+    assert polls == [PROCESSING]
+    with pytest.raises(StepExecutionError) as waited:
+        asyncio.run(agent_step._wait_for_completion("term-1", timeout=0))
+    assert waited.value.kind == "timeout"
 
 
 # -- Launch command ----------------------------------------------------------
@@ -892,6 +945,45 @@ def test_partial_multibyte_utf8_at_journal_tail_is_ignored(cao_home):
     )
 
 
+def new_session_envelope() -> dict:
+    """Return the ``set_envelope`` op that Vibe 3.2.0 writes for the state of a new session.
+
+    Not recorded (the fixtures drop these ops, see ``fixtures/VIBE_FIXTURES.md``): Vibe's own
+    models printed it. The op is ``SetEnvelopeOp`` (``vibe/_storage.py:1767``) as
+    ``_append_record_locked`` serializes it (``_storage.py:4205``), for the state that
+    ``_host.py:6438`` builds, with the ids and times of this test.
+
+    :returns: A new copy of the op.
+    """
+    return {
+        "op": "set_envelope",
+        "state": {
+            "format": "harness.public-session-state/v1",
+            "session": {
+                "id": "74301e7c",
+                "rootSessionId": "74301e7c",
+                "parentSessionId": None,
+                "title": None,
+                "titleSource": "auto",
+                "preview": "",
+                "status": {"type": "idle"},
+                "createdAt": 1764700000000,
+                "updatedAt": 1764700000000,
+                "tokenUsage": None,
+                "contextUsage": None,
+            },
+            "history": {
+                "entries": [],
+                "cursor": {"before": None, "after": None},
+                "range": "latest",
+            },
+            "activeCallbacks": [],
+            "latestTurn": None,
+            "turnQueue": {"items": [], "paused": False, "maxItems": 32},
+        },
+    }
+
+
 def final_answer_op() -> dict:
     """Return the fixture's delta that appends the final answer (``SKIPPED``)."""
     line = next(x for x in load_fixture(JOURNAL).splitlines() if '"SKIPPED"' in x)
@@ -1236,8 +1328,7 @@ def test_compacted_generation_projection_chunks_are_extracted(cao_home):
         journal_record({"op": "remove_entry", "id": "a1"}), encoding="utf-8"
     )
     (session / "journal" / "0000000000000101.jsonl").write_text(
-        json.dumps({"sequence": 101, "type": "set_envelope", "payload": {}}) + "\n",
-        encoding="utf-8",
+        journal_record(new_session_envelope(), sequence=101), encoding="utf-8"
     )
     assert make_provider().extract_last_message_from_script("pane text") == "compacted-answer"
 
@@ -1284,6 +1375,8 @@ def test_missing_compacted_chunk_is_an_extraction_error(cao_home):
             },
             ValueError,
         ),
+        ({"type": "session_relocated", "payload": {}}, KeyError),
+        ({"type": "projection_advanced", "payload": {"snapshot": {}}}, KeyError),
     ],
     ids=[
         "no-payload",
@@ -1292,13 +1385,16 @@ def test_missing_compacted_chunk_is_an_extraction_error(cao_home):
         "entry-not-an-object",
         "replace-of-an-absent-entry",
         "remove-of-an-absent-entry",
+        "relocation-without-delta",
+        "snapshot-without-history",
     ],
 )
 def test_malformed_journal_record_is_an_extraction_error(cao_home, record, cause):
-    """A malformed ``projection_delta`` record is an extraction error chained to its cause.
+    """A malformed projection record is an extraction error chained to its cause.
 
-    The record lacks its ``payload`` or ``delta``, puts a value that is not an object in
-    place of an entry, or replaces or removes an entry that is not there (Vibe rejects that too).
+    The record lacks its ``payload``, ``delta`` or snapshot history, puts a value that is not
+    an object in place of an entry, or replaces or removes an entry that is not there (Vibe
+    rejects that too).
 
     :param cao_home: Temporary CAO home.
     :param record: The malformed journal record.
@@ -1346,6 +1442,104 @@ def test_an_envelope_op_keeps_the_answer(cao_home):
     install_journal(cao_home, [*lines, journal_record(envelope)])
     answer = make_provider().extract_last_message_from_script("pane text")
     assert answer == "hello-from-probe\n\nSKIPPED"
+
+
+@pytest.mark.parametrize(
+    "record_type", [None, "projection_rewritten"], ids=["no-type", "unknown-type"]
+)
+def test_a_journal_record_of_a_type_that_vibe_does_not_write_is_an_extraction_error(
+    cao_home, record_type
+):
+    """A record without a type, or of a type that Vibe 3.2.0 does not write, stops the read.
+
+    Skipped, such a record after an answer can carry the next user message, and the answer
+    before it would come back as the answer to that message.
+
+    :param cao_home: Temporary CAO home.
+    :param record_type: The record's ``type``; None leaves it out.
+    """
+    user = {"op": "append_entry", "entry": message("user-2", "user", "next task")}
+    record = json.loads(journal_record(user))
+    if record_type is None:
+        del record["type"]
+    else:
+        record["type"] = record_type
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    install_journal(cao_home, [*lines, json.dumps(record) + "\n"])
+    with pytest.raises(
+        OutputExtractionError, match="Failed to read Vibe session journal"
+    ) as exc_info:
+        make_provider().extract_last_message_from_script("pane text")
+    assert isinstance(exc_info.value.__cause__, ValueError)
+
+
+@pytest.mark.parametrize(
+    "record_type",
+    [
+        "command_reserved",
+        "core_input",
+        "action_intent",
+        "action_result",
+        "process_operation_dispatched",
+        "process_state_changed",
+        "process_notification_submitted",
+        "callback_registered",
+        "callback_resolved",
+        "receipt_succeeded",
+        "receipt_failed",
+    ],
+)
+def test_a_record_that_leaves_the_history_keeps_the_answer(cao_home, record_type):
+    """The other eleven record types that Vibe 3.2.0 writes leave the history as it is.
+
+    Vibe writes 14 record types (``_PAYLOAD_TYPES``, ``vibe/_storage.py:2379``). Its replay
+    changes the history only for the three projection records (``_storage.py:6177-6232``).
+
+    :param cao_home: Temporary CAO home.
+    :param record_type: One of the eleven types.
+    """
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    install_journal(cao_home, [*lines, json.dumps({"type": record_type, "payload": {}}) + "\n"])
+    answer = make_provider().extract_last_message_from_script("pane text")
+    assert answer == "hello-from-probe\n\nSKIPPED"
+
+
+def test_a_projection_advanced_record_replaces_the_history(cao_home):
+    """``projection_advanced`` holds the whole projection, whose history replaces the entries.
+
+    Vibe 3.2.0 replays it so (``vibe/_storage.py:6177``) but writes none:
+    ``advance_projection`` (``_storage.py:4962``) has no caller. The payload is a
+    ``ProjectionAdvancedPayloadV1`` (``_storage.py:2263``), whose snapshot is a whole state.
+
+    :param cao_home: Temporary CAO home.
+    """
+    snapshot = new_session_envelope()["state"]
+    snapshot["history"]["entries"] = [
+        message("user-2", "user", "next task"),
+        message("assistant-2", "assistant", "advanced-answer"),
+    ]
+    advanced = {"type": "projection_advanced", "payload": {"watermark": 1, "snapshot": snapshot}}
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    install_journal(cao_home, [*lines, json.dumps(advanced) + "\n"])
+    assert make_provider().extract_last_message_from_script("pane text") == "advanced-answer"
+
+
+def test_a_session_relocated_record_applies_its_history_delta(cao_home):
+    """``session_relocated`` changes the history with its delta, as ``projection_delta`` does.
+
+    Vibe writes it when the session moves to another workspace or its metadata changes
+    (``vibe/_storage.py:4995-5032``) and replays its delta (``_storage.py:6213``).
+
+    :param cao_home: Temporary CAO home.
+    """
+    remove = {"op": "remove_entry", "id": final_answer_op()["entry"]["id"]}
+    relocated = {
+        "type": "session_relocated",
+        "payload": {"metadata": {}, "plugin_lock": {}, "watermark": 1, "delta": [remove]},
+    }
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    install_journal(cao_home, [*lines, json.dumps(relocated) + "\n"])
+    assert make_provider().extract_last_message_from_script("pane text") == "hello-from-probe"
 
 
 # -- Capabilities and lifecycle ----------------------------------------------

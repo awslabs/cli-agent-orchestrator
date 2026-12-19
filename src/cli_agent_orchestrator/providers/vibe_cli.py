@@ -80,6 +80,25 @@ def _current_generation(session_dir: Path) -> Tuple[dict, dict]:
     return manifest, json.loads(runtime_path.read_text(encoding="utf-8"))
 
 
+# The record types of Vibe 3.2.0 that leave the history (``_PAYLOAD_TYPES``, ``_storage.py``);
+# the three others are projection records.
+_HISTORY_NEUTRAL_RECORDS = frozenset(
+    {
+        "command_reserved",
+        "core_input",
+        "action_intent",
+        "action_result",
+        "process_operation_dispatched",
+        "process_state_changed",
+        "process_notification_submitted",
+        "callback_registered",
+        "callback_resolved",
+        "receipt_succeeded",
+        "receipt_failed",
+    }
+)
+
+
 def _apply_delta(entries: List[dict], op: dict) -> None:
     """Apply one session-journal op to ``entries`` as Vibe 3.2 replays it.
 
@@ -89,7 +108,7 @@ def _apply_delta(entries: List[dict], op: dict) -> None:
     the session fields around the history and leaves the entries.
 
     :param entries: The history in order; changed in place.
-    :param op: One op of a ``projection_delta`` record.
+    :param op: One op of a ``projection_delta`` or ``session_relocated`` record.
     :raises ValueError: The op replaces or removes an entry that is not there, which Vibe
         rejects too; it is not one of the five ops that Vibe writes; or it is a
         ``set_envelope`` without its state object.
@@ -541,9 +560,6 @@ class VibeCliProvider(BaseProvider):
                 return TerminalStatus.ERROR
         if not self._log_seeded:
             self._seed_state_from_log()
-        if self._state is None:
-            # No report yet: Vibe has not started, or the backend passes no output (herdr).
-            return TerminalStatus.UNKNOWN
         if self._awaiting_turn:
             if (
                 self._awaiting_turn_since is None
@@ -551,7 +567,7 @@ class VibeCliProvider(BaseProvider):
             ):
                 # Vibe reports no new turn for a message sent during a turn, so that turn's
                 # status counts. Otherwise the last report is from an earlier turn.
-                if self._turn_active_at_dispatch:
+                if self._turn_active_at_dispatch and self._state is not None:
                     return _STATE_STATUS.get(self._state, TerminalStatus.UNKNOWN)
                 return TerminalStatus.UNKNOWN
             # No turn report came. Vibe reports none for a message sent during a turn, so that
@@ -563,6 +579,10 @@ class VibeCliProvider(BaseProvider):
             self._turn_active_at_dispatch = False
         if self._turn_overdue:
             return TerminalStatus.ERROR
+        if self._state is None:
+            # No report yet: Vibe has not started, or the backend passes no output (herdr).
+            # Checked after the wait for a turn report, which expires also with no report.
+            return TerminalStatus.UNKNOWN
         if self._state == "done":
             # A dispatch is known from a message, a live turn report or one in the log.
             return TerminalStatus.COMPLETED if self._task_dispatched else TerminalStatus.IDLE
@@ -619,8 +639,10 @@ class VibeCliProvider(BaseProvider):
         :returns: The answer to the last message.
         :raises OutputExtractionError: There is no root session store, or no answer after the
             last message.
-        :raises ValueError: The named segment does not hold the records from the manifest's
-            ``first_sequence`` on without a gap.
+        :raises ValueError: The manifest's ``first_sequence`` is not a record number, or the
+            named segment does not hold the records from it on without a gap; a record has no
+            type or one that Vibe 3.2.0 does not write; a projection record has an op that
+            :func:`_apply_delta` rejects; or an assistant entry's ``outcome`` is not an object.
         """
         session_dir, manifest = self._root_session()
         entries: List[dict] = []
@@ -644,9 +666,17 @@ class VibeCliProvider(BaseProvider):
             if isinstance(sequence, bool) or sequence != expected:
                 raise ValueError(f"sequence gap: expected {expected}, got {sequence!r}")
             expected += 1
-            if record.get("type") == "projection_delta":
+            kind = record.get("type")
+            if kind in ("projection_delta", "session_relocated"):
                 for op in record["payload"]["delta"]:
                     _apply_delta(entries, op)
+            elif kind == "projection_advanced":
+                # A whole projection, which Vibe 3.2.0 still reads but no longer writes.
+                entries = list(record["payload"]["snapshot"]["history"]["entries"])
+            elif kind not in _HISTORY_NEUTRAL_RECORDS:
+                # Skipped, a record that Vibe does not write could carry the next user message,
+                # and the answer before it would pass for the answer to it.
+                raise ValueError(f"unknown journal record type: {kind!r}")
         answers: List[str] = []
         retried = False
         for entry in entries:

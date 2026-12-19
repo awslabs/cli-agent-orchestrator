@@ -7057,6 +7057,19 @@ class TerminalRowMissingError(InputNotSentError, ValueError):
     """
 
 
+def _mark_dispatched(provider: BaseProvider, redelivery: bool) -> None:
+    """Tell ``provider`` that CAO sends it input.
+
+    :param provider: The terminal's provider.
+    :param redelivery: The input re-sends the dispatch that CAO still waits on, so it starts
+        no new logical turn.
+    """
+    if redelivery:
+        provider.mark_redelivery_received()
+    else:
+        provider.mark_input_received()
+
+
 def dispatch_input(
     terminal_id: str,
     message: str,
@@ -7209,7 +7222,14 @@ def dispatch_input(
         # IDLE/COMPLETED). Without this, sticky ready-status would block
         # the genuine PROCESSING signal that arrives once the agent starts
         # working on the new message.
-        if provider and provider.assume_processing_on_dispatch is True:
+        #
+        # A provider that assumes PROCESSING on dispatch is marked first: a poll right after
+        # notify_input_sent re-checks that PROCESSING with the provider, which must already
+        # wait for this message's turn, not read the last turn's answer as COMPLETED.
+        mark_first = False
+        if provider is not None and provider.assume_processing_on_dispatch is True:
+            mark_first = True
+            _mark_dispatched(provider, redelivery)
             status_monitor.notify_input_sent(terminal_id, assume_processing=True)
         else:
             status_monitor.notify_input_sent(terminal_id)
@@ -7256,11 +7276,10 @@ def dispatch_input(
         #
         # A redelivery re-sends the dispatch CAO is still waiting on, so it gets
         # the same boundary but must not be counted as a new logical turn.
+        # (A provider that assumes PROCESSING on dispatch was marked above.)
         if provider:
-            if redelivery:
-                provider.mark_redelivery_received()
-            else:
-                provider.mark_input_received()
+            if not mark_first:
+                _mark_dispatched(provider, redelivery)
             provider.record_dispatched_message(message)
 
         backend = get_backend()
