@@ -178,6 +178,14 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   `true` itself, and the unanswered Settings Error dialog:
   [claude-code.md](../claude-code.md#permission-bypass).
 
+## qwen_cli
+
+- **Inbox submit recovery reads the live composer, not conversation history.**
+  In a supported ready pane, matching draft text can be submitted by another
+  Enter without repeating the paste. An empty box, a picker or an unfamiliar
+  layout leaves Qwen untouched. See
+  [Qwen inbox recovery](../qwen-cli.md#recovering-an-unsubmitted-inbox-message).
+
 ## codex
 
 - **Codex 0.174.0 can appear stuck after finishing a task.** This release draws
@@ -252,5 +260,5 @@ No in-depth entries yet. Facts checked so far:
   Once CAO has seen OpenCode in front, a return to the shell fails immediately.
 - `cursor_cli`: the binary is called `agent` (see above).
 
-Entries for `kimi_cli`, `qwen_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`
-and `mcode`: to come. Start from each provider's doc page.
+Entries for `kimi_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`, and
+`mcode`: to come. Start from each provider's doc page.
