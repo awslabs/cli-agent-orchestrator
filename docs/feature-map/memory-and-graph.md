@@ -31,9 +31,11 @@ unavailable rather than no writes.
 
 Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes; `memory.injection.note_rulings=["release-check"]` lists approved ruling-note keys, after explicit settings rules. The list defaults to empty.
 
-To keep notes in an Obsidian vault, edit
-[`memory.vault`](../obsidian-vault.md#configure-a-vault) in `settings.json`,
-then run `cao memory vault status` to check the configuration.
+To keep notes in an Obsidian vault, set the whole
+[`memory.vault`](../obsidian-vault.md#configure-a-vault) object with
+`cao config set memory.vault '<json object>'` (subkeys are rejected), or edit
+it in `settings.json`, then run `cao memory vault status` to check the
+configuration.
 
 Run `cao memory dream --scope global|project --dry-run`; choose a separate
 scratch directory with `--staging-root` when testing. There is no apply mode.

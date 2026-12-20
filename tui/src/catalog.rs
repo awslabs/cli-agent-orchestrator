@@ -1,6 +1,6 @@
 //! The static run-policy table: what the TUI offers, and how (issue #321).
 //!
-//! One row per leaf command of the CAO Click tree — **123 of them** — each classified `InApp`,
+//! One row per leaf command of the CAO Click tree — **153 of them** — each classified `InApp`,
 //! `Handoff`, or `Hidden`. Three infallible lookups read that table and nothing else.
 //!
 //! # No I/O, and that is the security property (SR-1)
@@ -64,7 +64,7 @@ use std::vec::Vec;
 
 /// The number of leaf commands in the CAO Click tree.
 ///
-/// **123 as of this merged branch.** Successive changes brought relationship, workflow, approval,
+/// **153 as of this merged branch.** Successive changes brought relationship, workflow, approval,
 /// agent-orchestration, vault-maintenance, fleet, and worker leaves that this table did not know
 /// about. They were caught by `test/test_command_catalog_matches_click.py` rather than by review,
 /// several only in CI,
@@ -117,7 +117,7 @@ use std::vec::Vec;
 /// because a reader comparing the design's 60 against this 61 would otherwise suspect drift.
 /// (#321)
 // Local launch-decision controls add fifteen hidden commands.
-const COMMAND_COUNT: usize = 123;
+const COMMAND_COUNT: usize = 153;
 
 /// What the TUI does with a command.
 ///
@@ -214,7 +214,7 @@ pub struct Command {
 ///
 /// `pub(crate)` since Bolt 3: `server-client`'s route-table tests walk it to assert that every
 /// IN-APP command has a route and that no HANDOFF or HIDE command does. Deriving that set any
-/// other way would mean re-listing 123 commands in a second place, which is a worse trade than
+/// other way would mean re-listing 153 commands in a second place, which is a worse trade than
 /// widening the visibility of a compile-time constant. Still crate-private — no consumer outside
 /// this crate exists, and the table is not a public API. (#321)
 pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
@@ -316,6 +316,36 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::SkillsAdd,
     CommandId::SkillsList,
     CommandId::SkillsRemove,
+    CommandId::TaskAccept,
+    CommandId::TaskApprove,
+    CommandId::TaskCancel,
+    CommandId::TaskHold,
+    CommandId::TaskList,
+    CommandId::TaskShow,
+    CommandId::BacklogAccept,
+    CommandId::BacklogAdd,
+    CommandId::BacklogApprove,
+    CommandId::BacklogCancel,
+    CommandId::BacklogDepend,
+    CommandId::BacklogHistory,
+    CommandId::BacklogHold,
+    CommandId::BacklogList,
+    CommandId::BacklogPark,
+    CommandId::BacklogPrioritise,
+    CommandId::BacklogPropose,
+    CommandId::BacklogRefresh,
+    CommandId::BacklogRelease,
+    CommandId::BacklogRequest,
+    CommandId::BacklogSetCheck,
+    CommandId::BacklogShow,
+    CommandId::BacklogStatus,
+    CommandId::BacklogUndepend,
+    CommandId::BacklogUnpark,
+    CommandId::BacklogWeight,
+    CommandId::BacklogWorkplaceAdd,
+    CommandId::BacklogWorkplaceShow,
+    CommandId::BacklogAttempts,
+    CommandId::BacklogCloseAttempt,
     CommandId::TerminalRestore,
     CommandId::WorkerAttach,
     CommandId::WorkerList,
@@ -343,7 +373,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::WorkflowValidate,
 ];
 
-/// One variant per leaf command — **all 123**, the same figure [`COMMAND_COUNT`] pins.
+/// One variant per leaf command — **all 153**, the same figure [`COMMAND_COUNT`] pins.
 ///
 /// Why an enum rather than a `String` key is the subject of this module's own docs: it is what
 /// makes an unclassified command a **compile error** instead of a runtime `None` (FR-4.2).
@@ -565,6 +595,44 @@ pub enum CommandId {
     SkillsList,
     /// `cao skills remove`
     SkillsRemove,
+
+    // `cao task *` (opt-in)
+    /// `cao task accept`
+    TaskAccept,
+    /// `cao task approve`
+    TaskApprove,
+    /// `cao task cancel`
+    TaskCancel,
+    /// `cao task hold`
+    TaskHold,
+    /// `cao task list`
+    TaskList,
+    /// `cao task show`
+    TaskShow,
+    BacklogAccept,
+    BacklogAdd,
+    BacklogApprove,
+    BacklogCancel,
+    BacklogDepend,
+    BacklogHistory,
+    BacklogHold,
+    BacklogList,
+    BacklogPark,
+    BacklogPrioritise,
+    BacklogPropose,
+    BacklogRefresh,
+    BacklogRelease,
+    BacklogRequest,
+    BacklogSetCheck,
+    BacklogShow,
+    BacklogStatus,
+    BacklogUndepend,
+    BacklogUnpark,
+    BacklogWeight,
+    BacklogWorkplaceAdd,
+    BacklogWorkplaceShow,
+    BacklogAttempts,
+    BacklogCloseAttempt,
 
     // `cao terminal *`
     /// `cao terminal restore`
@@ -1801,6 +1869,279 @@ fn entry(id: CommandId) -> Command {
             handoff_reason: None,
         },
 
+        CommandId::TaskAccept => Command {
+            id: CommandId::TaskAccept,
+            parent: Some("task"),
+            leaf_name: "accept",
+            summary: "Record local advisory acceptance.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
+        CommandId::TaskApprove => Command {
+            id: CommandId::TaskApprove,
+            parent: Some("task"),
+            leaf_name: "approve",
+            summary: "Approve a task check on the host.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "task_id", required: true, kind: ParamKind::Text },
+                Param { name: "--check", required: true, kind: ParamKind::Text },
+            ],
+            handoff_reason: None,
+        },
+        CommandId::TaskCancel => Command {
+            id: CommandId::TaskCancel,
+            parent: Some("task"),
+            leaf_name: "cancel",
+            summary: "Cancel a task on the host.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
+        CommandId::TaskHold => Command {
+            id: CommandId::TaskHold,
+            parent: Some("task"),
+            leaf_name: "hold",
+            summary: "Hold a task on the host.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
+        CommandId::TaskList => Command {
+            id: CommandId::TaskList,
+            parent: Some("task"),
+            leaf_name: "list",
+            summary: "List local tasks.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::TaskShow => Command {
+            id: CommandId::TaskShow,
+            parent: Some("task"),
+            leaf_name: "show",
+            summary: "Show one local task.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
+        CommandId::BacklogAccept => Command {
+            id: CommandId::BacklogAccept,
+            parent: Some("backlog"),
+            leaf_name: "accept",
+            summary: "Record advisory acceptance.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogAdd => Command {
+            id: CommandId::BacklogAdd,
+            parent: Some("backlog"),
+            leaf_name: "add",
+            summary: "Add a draft item.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogApprove => Command {
+            id: CommandId::BacklogApprove,
+            parent: Some("backlog"),
+            leaf_name: "approve",
+            summary: "Approve and freeze an item check.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogCancel => Command {
+            id: CommandId::BacklogCancel,
+            parent: Some("backlog"),
+            leaf_name: "cancel",
+            summary: "Cancel an open item.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogDepend => Command {
+            id: CommandId::BacklogDepend,
+            parent: Some("backlog"),
+            leaf_name: "depend",
+            summary: "Add an item dependency.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogHistory => Command {
+            id: CommandId::BacklogHistory,
+            parent: Some("backlog"),
+            leaf_name: "history",
+            summary: "Read an item's metadata history.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogHold => Command {
+            id: CommandId::BacklogHold,
+            parent: Some("backlog"),
+            leaf_name: "hold",
+            summary: "File a structured hold.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogList => Command {
+            id: CommandId::BacklogList,
+            parent: Some("backlog"),
+            leaf_name: "list",
+            summary: "List projected workplace items.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogPark => Command {
+            id: CommandId::BacklogPark,
+            parent: Some("backlog"),
+            leaf_name: "park",
+            summary: "Park an item with a short reason.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogPrioritise => Command {
+            id: CommandId::BacklogPrioritise,
+            parent: Some("backlog"),
+            leaf_name: "prioritise",
+            summary: "Set an item's priority.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogPropose => Command {
+            id: CommandId::BacklogPropose,
+            parent: Some("backlog"),
+            leaf_name: "propose",
+            summary: "Propose a draft item.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogRefresh => Command {
+            id: CommandId::BacklogRefresh,
+            parent: Some("backlog"),
+            leaf_name: "refresh",
+            summary: "Refresh a workplace.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogRelease => Command {
+            id: CommandId::BacklogRelease,
+            parent: Some("backlog"),
+            leaf_name: "release",
+            summary: "Release a structured hold.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogRequest => Command {
+            id: CommandId::BacklogRequest,
+            parent: Some("backlog"),
+            leaf_name: "request",
+            summary: "Inspect a request outcome.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogSetCheck => Command {
+            id: CommandId::BacklogSetCheck,
+            parent: Some("backlog"),
+            leaf_name: "set-check",
+            summary: "Set a draft completion check.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogShow => Command {
+            id: CommandId::BacklogShow,
+            parent: Some("backlog"),
+            leaf_name: "show",
+            summary: "Show an item and its check receipt.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogStatus => Command {
+            id: CommandId::BacklogStatus,
+            parent: Some("backlog"),
+            leaf_name: "status",
+            summary: "Show backlog activation and status.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogUndepend => Command {
+            id: CommandId::BacklogUndepend,
+            parent: Some("backlog"),
+            leaf_name: "undepend",
+            summary: "Remove an item dependency.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogUnpark => Command {
+            id: CommandId::BacklogUnpark,
+            parent: Some("backlog"),
+            leaf_name: "unpark",
+            summary: "Return a parked item to normal eligibility.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogWeight => Command {
+            id: CommandId::BacklogWeight,
+            parent: Some("backlog"),
+            leaf_name: "weight",
+            summary: "Set an item's weight.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogWorkplaceAdd => Command {
+            id: CommandId::BacklogWorkplaceAdd,
+            parent: Some("backlog workplace"),
+            leaf_name: "add",
+            summary: "Register a trusted workplace root.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogWorkplaceShow => Command {
+            id: CommandId::BacklogWorkplaceShow,
+            parent: Some("backlog workplace"),
+            leaf_name: "show",
+            summary: "Show a registered workplace.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogAttempts => Command {
+            id: CommandId::BacklogAttempts,
+            parent: Some("backlog"),
+            leaf_name: "attempts",
+            summary: "List an item's attempts.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogCloseAttempt => Command {
+            id: CommandId::BacklogCloseAttempt,
+            parent: Some("backlog"),
+            leaf_name: "close-attempt",
+            summary: "Close an item's attempt.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
         CommandId::WorkflowApprove => Command {
             id: CommandId::WorkflowApprove,
             parent: Some("workflow"),
@@ -2101,7 +2442,7 @@ mod tests {
     ///
     /// Returns `(in_app, handoff, hidden)`. The counts are *derived*; every number they are
     /// compared against is a hard-coded literal in the test body. That direction matters — see
-    /// [`the_policy_distribution_is_twentyfour_eighteen_eightyone`].
+    /// [`the_policy_distribution_is_twentyfour_eighteen_onehundredeleven`].
     fn distribution() -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
         for id in DISPLAY_ORDER {
@@ -2114,7 +2455,7 @@ mod tests {
         counts
     }
 
-    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 81 HIDE, totalling 123.**
+    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 111 HIDE, totalling 153.**
     ///
     /// Every number here is a **hard-coded literal**, and that is the entire design of the test.
     /// Deriving any of them from the table — `assert_eq!(in_app, TABLE.iter().filter(..).count())`
@@ -2123,7 +2464,7 @@ mod tests {
     /// would look like if it had it.
     ///
     /// **Four assertions rather than one summed check**, also deliberately: a single
-    /// `in_app + handoff + hidden == 123` stays green when a command moves from IN-APP to HIDE,
+    /// `in_app + handoff + hidden == 153` stays green when a command moves from IN-APP to HIDE,
     /// because the total is conserved. Reclassification is exactly the change most likely to
     /// happen by accident, so each policy is pinned separately and the failure names *which* one
     /// moved.
@@ -2184,31 +2525,35 @@ mod tests {
     /// then added one more HIDE (a review-then-write file rewrite with no TUI pane yet), giving
     /// **24/18/76 = 118**. `cao memory dream` added a hidden dry-run command, yielding
     /// **24/18/77 = 119**. The two `cao setup` leaves are hidden pending review,
-    /// yielding **24/18/79 = 121**. The local operator command `cao memory store`
-    /// adds one HIDE, giving **24/18/80 = 122**, and `cao remote connect` adds another HIDE
-    /// (interactive login and SSH setup), giving **24/18/81 = 123**.
+    /// yielding **24/18/79 = 121**. `cao remote connect` adds another HIDE
+    /// (interactive login and SSH setup), giving **24/18/80 = 122** on main. On the backlog
+    /// branch, six opt-in `cao task` leaves (all HIDE) had given **24/18/85 = 127** and the 22
+    /// opt-in backlog leaves **24/18/107 = 149**; the two lines merged give **24/18/108 = 150**.
+    /// The two backlog attempt leaves, shown only while `backlog.attempts.enabled` is on, are
+    /// HIDE too, giving **24/18/110 = 152**. The local operator command `cao memory store`
+    /// adds one more HIDE, giving **24/18/111 = 153**.
     #[test]
-    fn the_policy_distribution_is_twentyfour_eighteen_eightyone() {
+    fn the_policy_distribution_is_twentyfour_eighteen_onehundredeleven() {
         let (in_app, handoff, hidden) = distribution();
 
         assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
         assert_eq!(handoff, 18, "expected 18 HANDOFF commands, found {handoff}");
-        assert_eq!(hidden, 81, "expected 81 HIDE commands, found {hidden}");
+        assert_eq!(hidden, 111, "expected 111 HIDE commands, found {hidden}");
         assert_eq!(
             in_app + handoff + hidden,
-            123,
-            "the three policy counts must account for all 123 leaf commands of the Click tree"
+            153,
+            "the three policy counts must account for all 153 leaf commands of the Click tree"
         );
 
-        // The three counts summing to 123 does not prove 123 *distinct* commands were counted: a
+        // The three counts summing to 153 does not prove 153 *distinct* commands were counted: a
         // duplicated entry in DISPLAY_ORDER would inflate one policy while a real command went
         // uncounted, and the arithmetic above would still close. DISPLAY_ORDER is generated, so
         // this is a live hazard rather than a theoretical one.
         let distinct: BTreeSet<CommandId> = DISPLAY_ORDER.iter().copied().collect();
         assert_eq!(
             distinct.len(),
-            123,
-            "DISPLAY_ORDER must list 123 DISTINCT commands; a duplicate would let one command go \
+            153,
+            "DISPLAY_ORDER must list 153 DISTINCT commands; a duplicate would let one command go \
              uncounted while the totals still summed correctly"
         );
     }
@@ -2228,9 +2573,9 @@ mod tests {
     /// production. "The compiler has my back" is exactly where a contributor stops checking, so
     /// the uncovered case needs a test rather than a caveat in a doc comment.
     ///
-    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_eightyone`]
+    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_onehundredeleven`]
     /// counts what `DISPLAY_ORDER` *contains*, so a variant missing from it is simply never
-    /// counted; and its `distinct.len() == 123` assertion detects a **duplicate**, which is the
+    /// counted; and its `distinct.len() == 153` assertion detects a **duplicate**, which is the
     /// opposite direction. [`COMMAND_COUNT`] pins the array's *length*, never its membership.
     ///
     /// # Why an exhaustive match and NOT a discriminant trick
@@ -2382,6 +2727,36 @@ mod tests {
                     CommandId::WorkerSend => CommandId::WorkerSend,
                     CommandId::WorkerSessions => CommandId::WorkerSessions,
                     CommandId::WorkerStatus => CommandId::WorkerStatus,
+                    CommandId::TaskAccept => CommandId::TaskAccept,
+                    CommandId::TaskApprove => CommandId::TaskApprove,
+                    CommandId::TaskCancel => CommandId::TaskCancel,
+                    CommandId::TaskHold => CommandId::TaskHold,
+                    CommandId::TaskList => CommandId::TaskList,
+                    CommandId::TaskShow => CommandId::TaskShow,
+                    CommandId::BacklogAccept => CommandId::BacklogAccept,
+                    CommandId::BacklogAdd => CommandId::BacklogAdd,
+                    CommandId::BacklogApprove => CommandId::BacklogApprove,
+                    CommandId::BacklogCancel => CommandId::BacklogCancel,
+                    CommandId::BacklogDepend => CommandId::BacklogDepend,
+                    CommandId::BacklogHistory => CommandId::BacklogHistory,
+                    CommandId::BacklogHold => CommandId::BacklogHold,
+                    CommandId::BacklogList => CommandId::BacklogList,
+                    CommandId::BacklogPark => CommandId::BacklogPark,
+                    CommandId::BacklogPrioritise => CommandId::BacklogPrioritise,
+                    CommandId::BacklogPropose => CommandId::BacklogPropose,
+                    CommandId::BacklogRefresh => CommandId::BacklogRefresh,
+                    CommandId::BacklogRelease => CommandId::BacklogRelease,
+                    CommandId::BacklogRequest => CommandId::BacklogRequest,
+                    CommandId::BacklogSetCheck => CommandId::BacklogSetCheck,
+                    CommandId::BacklogShow => CommandId::BacklogShow,
+                    CommandId::BacklogStatus => CommandId::BacklogStatus,
+                    CommandId::BacklogUndepend => CommandId::BacklogUndepend,
+                    CommandId::BacklogUnpark => CommandId::BacklogUnpark,
+                    CommandId::BacklogWeight => CommandId::BacklogWeight,
+                    CommandId::BacklogWorkplaceAdd => CommandId::BacklogWorkplaceAdd,
+                    CommandId::BacklogWorkplaceShow => CommandId::BacklogWorkplaceShow,
+                    CommandId::BacklogAttempts => CommandId::BacklogAttempts,
+                    CommandId::BacklogCloseAttempt => CommandId::BacklogCloseAttempt,
                     CommandId::WorkflowApprove => CommandId::WorkflowApprove,
                     CommandId::WorkflowCancel => CommandId::WorkflowCancel,
                     CommandId::WorkflowCreate => CommandId::WorkflowCreate,
@@ -2502,6 +2877,36 @@ mod tests {
                 CommandId::SkillsAdd,
                 CommandId::SkillsList,
                 CommandId::SkillsRemove,
+                CommandId::TaskAccept,
+                CommandId::TaskApprove,
+                CommandId::TaskCancel,
+                CommandId::TaskHold,
+                CommandId::TaskList,
+                CommandId::TaskShow,
+                CommandId::BacklogAccept,
+                CommandId::BacklogAdd,
+                CommandId::BacklogApprove,
+                CommandId::BacklogCancel,
+                CommandId::BacklogDepend,
+                CommandId::BacklogHistory,
+                CommandId::BacklogHold,
+                CommandId::BacklogList,
+                CommandId::BacklogPark,
+                CommandId::BacklogPrioritise,
+                CommandId::BacklogPropose,
+                CommandId::BacklogRefresh,
+                CommandId::BacklogRelease,
+                CommandId::BacklogRequest,
+                CommandId::BacklogSetCheck,
+                CommandId::BacklogShow,
+                CommandId::BacklogStatus,
+                CommandId::BacklogUndepend,
+                CommandId::BacklogUnpark,
+                CommandId::BacklogWeight,
+                CommandId::BacklogWorkplaceAdd,
+                CommandId::BacklogWorkplaceShow,
+                CommandId::BacklogAttempts,
+                CommandId::BacklogCloseAttempt,
                 CommandId::TerminalRestore,
                 CommandId::WorkerAttach,
                 CommandId::WorkerList,

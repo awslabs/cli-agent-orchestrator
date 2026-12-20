@@ -49,12 +49,25 @@ first.
   deleted.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
+- Opt-in task records add `/tasks`, task-local history, and gated MCP tools;
+  [tasks.md](../tasks.md) describes their lifecycle and completion checks.
+  With events enabled, each task history entry mirrors to `cao_events` in the same
+  transaction; with events disabled, tasks still write without a mirror.
+  `task.assigned` joins `spawn_edges.launch_id` by its `worker_launch_id`, not a reused terminal id.
+  Task creation accepts only existing directories inside the caller terminal's directory.
+  Task ids are validated and encoded before they reach a URL in the MCP task tools;
+  `cao task` validates ids before using the local task store.
+
+- Opt-in [manual backlog](../backlog.md) adds workplace-scoped requests,
+  checked projections, and server-managed refresh. Startup requires both
+  `backlog.enabled` and `tasks.enabled`.
 
 ## How a user reaches it
 
 - `cao-server` (flags: `--host`, `--port`, `--terminal tmux|herdr|herdr-app`,
   `--agents-dir`, `--decision <point>=off|shadow|on`).
 - `cao init`, `cao info`, `cao --version`.
+- `cao backlog status` and the operator commands in the backlog walkthrough.
 - `curl http://localhost:${CAO_API_PORT:-9889}/health`.
 - `curl "http://localhost:${CAO_API_PORT:-9889}/journal?limit=1"`.
 - `curl "http://localhost:${CAO_API_PORT:-9889}/needs-you"`.
@@ -150,6 +163,12 @@ against a live `cao-server`.
 Tests: `test/api/`, `test/utils/test_server_lock.py`, `test/api/test_server_lock_lifespan.py`,
 `test/services/test_needs_you.py`, `test/services/test_plan_requests.py`,
 `test/api/test_needs_you_route.py`.
+For task id handling, run `uv run pytest --no-cov -q test/mcp_server/test_task_tools.py
+test/cli/commands/test_task.py`.
+For mirrored task events and their launch-id join, run
+`uv run pytest --no-cov -q test/services/test_task_event_mirror.py`.
+For the backlog activation, checked walkthrough, and refresh fence, run
+`uv run pytest --no-cov -q test/api/test_backlog.py test/services/test_backlog.py`.
 The test suite points `CAO_API_PORT` at 1 and rejects loopback connections to
 port 9889 at the socket boundary;
 `test/test_default_port_isolation.py` drives this guard without contacting a live server.

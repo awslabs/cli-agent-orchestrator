@@ -173,11 +173,6 @@ ENUM_SUBSET_ALLOWLIST = {
     ): "states that stop further step dispatch without being a failure",
     (
         "cli_agent_orchestrator/services/workflow_service.py",
-        "RunState",
-        "CANCELLED, FAILED",
-    ): (2, "unsuccessful terminal states; COMPLETED is handled separately"),
-    (
-        "cli_agent_orchestrator/services/workflow_service.py",
         "StepState",
         "COMPLETED, COMPLETED_UNVALIDATED",
     ): (3, "both 'the step ran' states; validation status is a separate axis"),

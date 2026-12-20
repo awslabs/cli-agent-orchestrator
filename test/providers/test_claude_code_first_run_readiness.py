@@ -89,15 +89,78 @@ async def test_banner_then_trust_then_composer_answers_trust_once_and_is_ready()
 
 @pytest.mark.asyncio
 async def test_welcome_banner_alone_is_not_ready():
-    """Banner and nothing else: the handler keeps waiting, up to its outer cap."""
+    """Banner and nothing else: not ready, and the handler stops one idle gap after it.
+
+    The banner starts the idle-gap clock (as a handled prompt does), so a screen that
+    never draws a two-rail composer costs the idle gap, not the whole outer cap.
+    """
     provider = _fresh()
     for banner in (BANNER_ONLY, "Welcome to Claude Code v2.1.235"):
-        backend, clock = await _run(provider, [banner], outer_timeout=30.0)
+        backend, clock = await _run(provider, [banner], outer_timeout=60.0, idle_gap=20.0)
 
-        assert clock.now >= 30
+        assert 20 <= clock.now < 30
         assert provider._startup_ready_seen is False
         backend.send_special_key.assert_not_called()
         backend.send_keys.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_fresh_legacy_one_rail_screen_stops_after_the_idle_gap():
+    """#1855 follow-up: the older TUI draws one rail ABOVE ❯ and none below it.
+
+    extract_current_composer returns None for it, so the composer check never passes.
+    The banner on the same screen starts the idle-gap clock, and the handler ends after
+    the idle gap instead of running to the outer cap. It is not the ready signal:
+    wait_until_status() stays the readiness gate.
+    """
+    rule = "─" * 40
+    legacy = f"{BANNER_ONLY}\n{rule}\n❯ \n  ? for shortcuts\n"
+    provider = _fresh()
+    assert provider.extract_current_composer(legacy) is None
+
+    backend, clock = await _run(provider, [legacy], outer_timeout=60.0, idle_gap=5.0)
+
+    assert 5 <= clock.now < 15
+    assert provider._startup_ready_seen is False
+    backend.send_special_key.assert_not_called()
+    backend.send_keys.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_trust_dialog_inside_the_banner_idle_gap_is_still_answered():
+    """The banner clock does not cut off the first-run trust dialog that follows it."""
+    provider = _fresh()
+    backend, clock = await _run(
+        provider,
+        [
+            BANNER_ONLY,
+            BANNER_ONLY,
+            BANNER_ONLY + TRUST_DIALOG,
+            BANNER_ONLY + TRUST_DIALOG + READY_SCREEN,
+        ],
+        idle_gap=10.0,
+    )
+
+    assert [c.args[2] for c in backend.send_special_key.call_args_list] == ["Down", "Enter"]
+    assert backend.get_history.call_count == 4
+    assert clock.now < 60
+    assert provider._startup_ready_seen is True
+
+
+@pytest.mark.asyncio
+async def test_no_banner_keeps_waiting_to_the_outer_cap():
+    """Without a banner or a prompt the idle clock never starts (issue #400 rule).
+
+    A cold start can draw its first screen late, so a launch that has shown nothing CAO
+    recognises (here only the echoed launch command) still waits for the outer cap.
+    """
+    echoed = "user@host:/tmp/proj$ claude --append-system-prompt '> `memory_store` tools'\n"
+    provider = _fresh()
+    backend, clock = await _run(provider, [echoed], outer_timeout=30.0, idle_gap=5.0)
+
+    assert clock.now >= 30
+    assert provider._startup_ready_seen is False
+    backend.send_special_key.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -119,9 +182,10 @@ async def test_fresh_launch_with_text_in_the_composer_is_not_the_ready_screen():
     rule = "─" * 40
     typed = f"{BANNER_ONLY}\n{rule}\n❯ some text a user typed\n{rule}\n"
     provider = _fresh()
-    _backend, clock = await _run(provider, [typed], outer_timeout=30.0)
+    _backend, clock = await _run(provider, [typed], outer_timeout=60.0, idle_gap=20.0)
 
-    assert clock.now >= 30
+    # Not ready; the banner above it ends the wait one idle gap later.
+    assert 20 <= clock.now < 30
     assert provider._startup_ready_seen is False
 
 

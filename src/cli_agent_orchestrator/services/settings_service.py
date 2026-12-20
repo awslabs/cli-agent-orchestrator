@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import re
+import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
@@ -14,6 +16,30 @@ from cli_agent_orchestrator.utils.paths import normalized_path
 logger = logging.getLogger(__name__)
 
 SETTINGS_FILE = CAO_HOME_DIR / "settings.json"
+TASKS_SETTING = "tasks.enabled"
+TASKS_ENABLED_DEFAULT = False
+
+
+def is_tasks_enabled() -> bool:
+    """Only the exact boolean true enables tasks; failures are off."""
+    try:
+        stat = SETTINGS_FILE.stat()
+        signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    except FileNotFoundError:
+        signature = None
+    except OSError:
+        return False
+    if signature is not None and abs(time.time_ns() - stat.st_mtime_ns) <= 2_000_000_000:
+        return _tasks_enabled_at.__wrapped__(SETTINGS_FILE, signature, _load)
+    return _tasks_enabled_at(SETTINGS_FILE, signature, _load)
+
+
+@lru_cache(maxsize=16)
+def _tasks_enabled_at(path: Path, signature: Optional[Tuple[int, ...]], loader: Callable) -> bool:
+    section, key = TASKS_SETTING.split(".", 1)
+    block = loader().get(section, {})
+    return isinstance(block, dict) and block.get(key, TASKS_ENABLED_DEFAULT) is True
+
 
 # Default agent directories per provider
 _DEFAULTS = {
@@ -194,6 +220,29 @@ def _load() -> Dict[str, Any]:
     except SettingsUnreadableError as e:
         logger.warning(f"Failed to read settings: {e}")
         return {}
+
+
+def get_backlog_mode() -> str:
+    """Read the two activation flags as one server startup snapshot."""
+    from cli_agent_orchestrator.utils.backlog_mode import configured_mode
+
+    return configured_mode(_load())
+
+
+def get_backlog_activation(local_installation: bool) -> tuple[str, str, int | None]:
+    """Read the backlog mode, attempts mode and external TTL from one startup settings read."""
+    from cli_agent_orchestrator.utils.backlog_mode import (
+        attempts_mode,
+        configured_mode,
+        external_ttl_seconds,
+    )
+
+    settings = _load()
+    return (
+        configured_mode(settings),
+        attempts_mode(settings, local_installation),
+        external_ttl_seconds(settings),
+    )
 
 
 def settings_readable() -> bool:
@@ -1615,6 +1664,9 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             (U7; default 30, NFR-SEC-3).
         ``workflow_journal_retention_count`` (int ≥ 0) — most-recent run-count
             retention bound (U7; default 100, NFR-SEC-3).
+        ``vault`` (dict) — complete ``memory.vault`` object, validated by
+            ``VaultConfig`` and replaced wholesale; ``vault.*`` subkeys are
+            rejected so cross-field invariants are checked as one object.
     """
     # Validate BEFORE taking the file lock: a rejected value must not wait on,
     # let alone rewrite, settings.json.
@@ -1726,10 +1778,45 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         if value < min_value:
             raise ValueError(f"{key} must be >= {min_value}, got {value}")
         coerced = value
-    elif key == "vault" or key.startswith("vault."):
+    elif key == "vault":
+        # Whole-object authoring only (#722): vault fields have cross-field
+        # safety invariants, so validate the complete object with the same
+        # VaultConfig rules the read path trusts before anything is persisted.
+        # Subkeys stay rejected below so the file never passes through a
+        # half-configured state.
+        if isinstance(value, str) and value.lstrip().startswith("{"):
+            # The CLI passes malformed JSON through as the raw string; name
+            # the syntax error instead of a misleading type error.
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"vault value is not valid JSON: {exc}") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"vault must be an object, got {type(value).__name__}")
+        # Import through binding, not clients.database directly: this module
+        # must stay importable by the MCP server under the HTTP-only boundary
+        # guard, which reclassifies any module opening clients.database as
+        # state (see test/test_http_only_boundary.py).
+        from cli_agent_orchestrator.services.vault import binding
+        from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+        config = VaultConfig.model_validate(value)
+        # The load path also canonicalizes project mapping ids through the
+        # alias table and refuses mappings that collapse onto one identity;
+        # run that check here too so the setter never echoes success for a
+        # config every load would refuse. Best-effort only: with no database
+        # yet (fresh home) the alias lookup is unavailable and the load path
+        # still fails closed later, so do not block authoring on it.
+        try:
+            binding.canonicalize_vault_config(config)
+        except binding.ProjectAliasLookupUnavailableError:
+            pass
+        coerced = config.model_dump(mode="json")
+    elif key.startswith("vault."):
         raise ValueError(
-            f"Edit memory.vault in {SETTINGS_FILE}, then run 'cao memory vault status' "
-            "to check the configuration."
+            "memory.vault subkeys cannot be set individually. Set the whole object with "
+            "cao config set memory.vault '<json object>', or edit memory.vault in "
+            f"{SETTINGS_FILE}, then run 'cao memory vault status' to check the configuration."
         )
     else:
         raise ValueError(f"Unknown memory setting: {key}")
@@ -1794,6 +1881,12 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         return True
 
     _mutate(update)
+    if key == "vault":
+        # The canonical object carries filesystem paths; keep it out of logs.
+        logger.info("Updated memory setting: vault=<redacted>")
+        # get_memory_settings() intentionally omits vault, so add the stored
+        # canonical object back for the caller's confirmation echo.
+        return {**get_memory_settings(), "vault": coerced}
     logger.info(f"Updated memory setting: {key}={coerced}")
     return get_memory_settings()
 

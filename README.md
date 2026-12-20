@@ -53,7 +53,7 @@ Install:
   [Codex CLI](docs/codex-cli.md), [Antigravity CLI](docs/antigravity-cli.md),
   [Hermes](docs/hermes.md), [Kimi CLI](docs/kimi-cli.md),
   [Qwen Code](docs/qwen-cli.md),
-  [MiniMax Code](docs/minimax-code.md),
+  [MiniMax Code](docs/minimax-code.md), [Mistral Vibe](docs/vibe-cli.md),
   [GitHub Copilot CLI](docs/copilot-cli.md),
   [OpenCode CLI](docs/opencode-cli.md), [Oh My Pi(OMP) CLI](docs/omp-cli.md),
   [Cursor CLI](docs/cursor-cli.md), or
@@ -192,7 +192,7 @@ small to large:
   [Codex CLI](docs/codex-cli.md), [Antigravity CLI](docs/antigravity-cli.md),
   [Hermes](docs/hermes.md), [Kimi CLI](docs/kimi-cli.md),
   [Qwen Code](docs/qwen-cli.md),
-  [MiniMax Code](docs/minimax-code.md),
+  [MiniMax Code](docs/minimax-code.md), [Mistral Vibe](docs/vibe-cli.md),
   [GitHub Copilot CLI](docs/copilot-cli.md),
   [OpenCode CLI](docs/opencode-cli.md), [Oh My Pi(OMP) CLI](docs/omp-cli.md),
   [Cursor CLI](docs/cursor-cli.md), and

@@ -89,7 +89,15 @@ When launched with an agent profile (e.g., `--agents code_supervisor`), CAO:
 1. Loads the profile from the agent store
 2. Extracts the system prompt from the Markdown content
 3. Passes it via `--append-system-prompt` (newlines escaped to `\n` for tmux compatibility)
-4. Injects MCP servers via `--mcp-config` JSON if the profile defines `mcpServers`
+4. Injects MCP servers via `--mcp-config` JSON if the profile defines `mcpServers`.
+   When CAO has a non-blank `CAO_AUTH_LOCAL_TOKEN` (local-token or IdP mode),
+   an entry whose program is one of CAO's MCP servers
+   (`cao-mcp-server` or `cao-ops-mcp-server`, also inside the `/bin/sh`
+   working-directory wrapper CAO puts around agent-plugin servers) also gets
+   `CAO_AUTH_LOCAL_TOKEN: "${CAO_AUTH_LOCAL_TOKEN:-}"` in its `env`. Claude Code
+   expands the placeholder from its own environment when it starts the server
+   (checked with Claude Code 2.1.351), so the token value is never written into
+   the config file.
 
 ### Launch Command
 
@@ -132,7 +140,7 @@ The reason is practical. A Claude Code helper once answered with Claude Code's o
 
 ## Eager Inbox Delivery
 
-Claude Code's Ink TUI buffers pasted input even while the agent is processing. CAO exploits this to deliver queued inbox messages during PROCESSING, eliminating inter-turn latency. Enable with `CAO_EAGER_INBOX_DELIVERY=true`. WAITING_USER_ANSWER is excluded: Claude Code's Ink Select widget would consume the paste as the dialog's answer (issue #896), so the message is held until the dialog closes.
+Claude Code's Ink TUI buffers pasted input even while the agent is processing. CAO exploits this to deliver queued inbox messages during PROCESSING, eliminating inter-turn latency. Enable with `CAO_EAGER_INBOX_DELIVERY=true`. WAITING_USER_ANSWER is excluded: Claude Code's Ink Select widget would consume the paste as the dialog's answer (issue #896), so the message is held until the dialog closes. On the herdr backends, where herdr can report a pane with an open dialog as idle or done, CAO also reads the pane before each delivery and holds the message if a dialog is on screen.
 
 See [Inbox Delivery](inbox-delivery.md) for the full architecture, two-flag gate, and how to enable this for other providers.
 

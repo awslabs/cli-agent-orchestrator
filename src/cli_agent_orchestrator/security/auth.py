@@ -316,10 +316,16 @@ def extract_scopes_from_token(token: str) -> List[str]:
     if is_local_token_mode():
         return _scopes_for_local_token(token)
 
-    uri = get_jwks_uri()
-    if not uri:  # pragma: no cover - guarded by is_auth_enabled
+    if not get_jwks_uri():  # pragma: no cover - guarded by is_auth_enabled
         return list(FULL_SCOPE_SET)
+    return _scopes_from_claims(verified_claims(token))
 
+
+def verified_claims(token: str) -> dict[str, Any]:
+    """Return verified IdP claims for actions that require a stable principal."""
+    uri = get_jwks_uri()
+    if not uri:
+        raise jwt.InvalidTokenError("an identity provider is required")
     client = _jwks_cache.get_client(uri)
     try:
         signing_key = client.get_signing_key_from_jwt(token)
@@ -350,7 +356,7 @@ def extract_scopes_from_token(token: str) -> List[str]:
         issuer=expected_issuer,
         options=cast("Any", options),
     )
-    return _scopes_from_claims(claims)
+    return claims
 
 
 def _scopes_for_local_token(token: str) -> List[str]:

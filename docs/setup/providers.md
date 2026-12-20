@@ -1,7 +1,7 @@
 ---
 feature: providers
 title: Set up a provider for CAO
-applies_to: GET /health "components"."claude"; cao install --provider; cao launch --provider; cao session list --json; tmux list-panes; provider CLIs claude, codex, kiro-cli, hermes, kimi and opencode and the third-wave CLI probes below
+applies_to: GET /health "components"."claude"; cao install --provider; cao launch --provider; cao session list --json; tmux list-panes; provider CLIs claude, codex, kiro-cli, hermes, kimi, opencode, copilot, cursor-agent (or its agent alias), agy, qwen, mcode, omp and grok
 user_steps: [2, 3, 4, 5, 6]
 consent_before: [1, 3, 4, 5, 6, 7]
 touches: [provider CLI install, provider login files, CAO home, ~/.kiro/agents, ~/.claude/settings.json, Hermes profile config, Kimi workspace trust, server launcher, ~/.aws/opencode, Copilot agent file, Antigravity MCP config, MiniMax auth copies, Grok auth link]
@@ -10,7 +10,8 @@ undo: true
 
 # Set up a provider for CAO: a runbook an agent can follow
 
-The second and third waves use this standalone guide with a running CAO until
+Hermes, Kimi Code and OpenCode (the second wave) and Copilot, Cursor, Antigravity, Qwen,
+MiniMax, OMP and Grok (the third wave) use this standalone guide with a running CAO until
 [Install CAO and launch a first supervisor](install.md) supports them.
 
 **Why a runbook.** Sign-in prompts can block launch. The server and pane can pick different
@@ -381,7 +382,8 @@ are missing, the provider section's MCP check says where it broke.
 
 ### Second-wave supervisor round trip
 
-> **User step.** The signed-in round trip is pending for the second- and third-wave providers.
+> **User step.** The signed-in round trip is pending for the second- and third-wave providers (every provider
+> here except Claude Code, Codex and Kiro CLI v2).
 > Confirm the supervisor's provider with `cao session status "$SESSION"` and get approval for model calls and cost.
 > Verify the enabled flat profile's provider as in [step 5](#5-launch-under-cao).
 > For both workers, verify the live provider and actual pane working directory. Pass the approved directory only if the
@@ -744,8 +746,8 @@ own sandbox settings inert; to contain a worker, see that page's `codexProfile` 
 ## Kiro CLI v2 (`kiro_cli`)
 
 From [Kiro CLI](../kiro-cli.md), `providers/kiro_cli.py` and `providers/kiro_capabilities.py`.
-This is the v2 engine, CAO's default. The v3 engine is a preview with its own guide on the
-roadmap; don't follow Kiro's offer to switch.
+This is the v2 engine, CAO's default. The v3 engine is a preview with its own guide,
+[Set up the Kiro CLI v3 engine](kiro-v3.md); don't follow Kiro's offer to switch.
 
 **1. Install.** Follow Kiro's instructions (**check before use**:
 <https://kiro.dev/docs/getting-started/installation/>). Probe the way CAO does before every

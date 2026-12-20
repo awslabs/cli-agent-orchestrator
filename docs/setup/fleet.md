@@ -75,8 +75,9 @@ set up.
 - **Prerequisites:**
   - two or more machines (Linux or macOS) the user already owns, on one private network
     (Tailscale, WireGuard, a VPN, an SSH tunnel or a trusted LAN);
-  - on each node, uv already installed (see [Install CAO](install.md)), tmux 3.3 or later, and
-    one provider the user has signed in to;
+  - on each node, uv already installed (see [Install CAO](install.md)), tmux 3.3 or later,
+    git and a checkout of this repository (step 3 runs bootstrap from it, and bootstrap
+    installs CAO from a Git URL), and one provider the user has signed in to;
   - on the coordinator (it can be one of the nodes), Python 3.11 or later, a checkout of this
     repository, and CAO;
   - for the panel, uv; for the conductor, Claude Code.
@@ -179,11 +180,12 @@ planned.
 
 > **User step.** On **each** node, in their own terminal, from a checkout of this
 > repository. First record the state the undo needs (the CAO install, and a backup of any
-> of the three profiles the node already has) and report the output:
+> of the three profiles the node already has) and report the output. If the node's CAO
+> uses `CAO_HOME_DIR`, export it in this terminal first, so `C` below is that folder:
 >
 > ```bash
-> uv tool list --show-version-specifiers --show-with --show-extras | grep '^cli-agent-orchestrator ' || echo 'CAO not installed before'
-> C=~/.aws/cli-agent-orchestrator; B=~/cao-fleet-undo; mkdir "$B" && for p in code_supervisor developer reviewer; do for d in agent-store agent-context; do test ! -e "$C/$d/$p.md" || { mkdir -p "$B/$d" && cp -p "$C/$d/$p.md" "$B/$d/" && echo "backed up $d/$p.md"; }; done; done
+> if L=$(uv tool list --show-version-specifiers --show-with --show-extras); then printf '%s\n' "$L" | grep '^cli-agent-orchestrator ' || echo 'CAO not installed before'; else echo 'uv tool list failed: stop'; fi
+> C="${CAO_HOME_DIR:-$HOME/.aws/cli-agent-orchestrator}"; B=~/cao-fleet-undo; mkdir "$B" && for p in code_supervisor developer reviewer; do for d in agent-store agent-context; do test ! -e "$C/$d/$p.md" || { mkdir -p "$B/$d" && cp -p "$C/$d/$p.md" "$B/$d/" && echo "backed up $d/$p.md"; }; done; done
 > loginctl show-user "$(id -un)" -p Linger                  # Linux only; note yes or no
 > command -v tmux && tmux -V                                # must be tmux 3.3 or later
 > ```
@@ -202,9 +204,10 @@ planned.
 `cli-agent-orchestrator v2.6.0 [required: <source>] [with: <add-on>]`, or
 `CAO not installed before` (possibly after uv's `No tools installed`); then one
 `backed up agent-store/<name>.md` (and `agent-context/<name>.md`) line per profile the node
-already had, or nothing. The user tells you the first line for Undo. A `mkdir` error
-ending `File exists` means an earlier backup is there: stop and ask, before bootstrap. If the node's CAO uses `CAO_HOME_DIR`, set `C` to that
-folder.
+already had, or nothing. The user tells you the first line for Undo. `uv tool list failed:
+stop` means uv could not list its tools (an older uv can reject `--show-extras`), so the
+install is unknown: stop and ask, and don't record `CAO not installed before`. A `mkdir`
+error ending `File exists` means an earlier backup is there: stop and ask, before bootstrap.
 
 **What you should see** at the end of bootstrap (the script's own lines, without their
 colour codes):
@@ -393,14 +396,14 @@ node. It binds `127.0.0.1:9888` by default (`CAO_PANEL_HOST`, `CAO_PANEL_PORT`),
 >
 > ```bash
 > set -a; . ~/.config/cao-fleet-panel.env; set +a
-> printf 'header = "Authorization: Bearer %s"\n' "$CAO_PANEL_TOKEN" | curl --config - -s --max-time 10 http://127.0.0.1:9888/api/fleet | python3 -c 'import json,sys; [print(m["name"], m["online"], len(m["sessions"])) for m in json.load(sys.stdin)["machines"]]'
+> printf 'header = "Authorization: Bearer %s"\n' "$CAO_PANEL_TOKEN" | curl --config - -s --max-time 10 http://127.0.0.1:9888/api/fleet | python3 -c 'import json,sys; [print(m["name"], m["host"], m["online"], len(m["sessions"])) for m in json.load(sys.stdin)["machines"]]'
 > printf 'header = "Authorization: Bearer %s"\n' "$CAO_PANEL_TOKEN" | curl --config - -s -o /dev/null -w '%{http_code}\n' --max-time 10 http://127.0.0.1:9888/api/fleet
 > ```
 
 **What the user should see:** `ls -l` starting `-rw-------`;
-`Uvicorn running on http://127.0.0.1:9888`; then one `<name> True 0` line per node, and
-`200`. A node that is down shows `<name> False 0`, and the others still show: the panel
-isolates each node.
+`Uvicorn running on http://127.0.0.1:9888`; then one `<name> <host> True 0` line per node,
+and `200`. A node that is down shows `<name> <host> False 0`, and the others still show: the
+panel isolates each node.
 
 - `500`, after the first check ends with
   `json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)`: a node in
@@ -415,23 +418,29 @@ curl -s -w ' %{http_code}\n' --max-time 5 http://127.0.0.1:9888/api/fleet
 `{"detail":"authentication required"} 401` proves the token is on. A `200` means the panel
 started without `CAO_PANEL_TOKEN`: ask the user to stop it and start it again as above.
 
-- Placeholder hosts such as `100.64.0.11` in the fan-out: the panel fell back to
+- Placeholder hosts such as `100.64.0.11` in the fan-out's host column: the panel fell back to
   `fleet.example.json`.
 
 ## 8. Optional: the user installs the panel as a service
 
 Skip this unless the user wants the panel to survive a reboot (Linux only).
 
-> **User step.** The user copies
-> [`panel/systemd/fleet-panel.service.example`](../../examples/deploy/fleet/panel/systemd/fleet-panel.service.example),
-> replaces `YOUR_USER`, `YOUR_PANEL_HOST` and the panel path, sets `CAO_FLEET_CONFIG` in
-> it, and replaces the line `Environment=CAO_PANEL_TOKEN=YOUR_PANEL_TOKEN` with
+> **User step.** From the example folder, the user copies
+> [`panel/systemd/fleet-panel.service.example`](../../examples/deploy/fleet/panel/systemd/fleet-panel.service.example)
+> out of the checkout, so the tracked file stays unchanged:
+>
+> ```bash
+> cp panel/systemd/fleet-panel.service.example ~/fleet-panel.service
+> ```
+>
+> In `~/fleet-panel.service` they replace `YOUR_USER`, `YOUR_PANEL_HOST` and the panel path,
+> set `CAO_FLEET_CONFIG`, and replace the line `Environment=CAO_PANEL_TOKEN=YOUR_PANEL_TOKEN` with
 > `EnvironmentFile=/home/<user>/.config/cao-fleet-panel.env` (step 7's file, so the token
 > is never pasted). They stop the step 7 panel first (`Ctrl-C` in its terminal), so the
 > unit can bind its port. Then they install it:
 >
 > ```bash
-> sudo cp fleet-panel.service.example /etc/systemd/system/fleet-panel.service
+> sudo cp ~/fleet-panel.service /etc/systemd/system/fleet-panel.service
 > sudo systemctl daemon-reload && sudo systemctl enable --now fleet-panel.service
 > ```
 
@@ -519,6 +528,7 @@ partial: see "What Undo leaves" below.
 >   ```bash
 >   sudo systemctl disable --now fleet-panel.service
 >   sudo rm /etc/systemd/system/fleet-panel.service && sudo systemctl daemon-reload
+>   rm ~/fleet-panel.service
 >   ```
 >
 > - Panel token file, on the coordinator, once the panel is stopped:
@@ -547,10 +557,11 @@ partial: see "What Undo leaves" below.
 >
 > - Profiles: restore each one step 3 backed up, and remove only the ones bootstrap added
 >   (`cao profile remove` deletes from `agent-store` only, so the loop also handles
->   `agent-context`). The loop runs only if step 3's backup folder exists:
+>   `agent-context`). If step 3 exported `CAO_HOME_DIR`, export the same value here first.
+>   The loop runs only if step 3's backup folder exists:
 >
 >   ```bash
->   C=~/.aws/cli-agent-orchestrator; B=~/cao-fleet-undo; if ! test -d "$B"; then echo "no backup at $B: stop and ask"; else for p in code_supervisor developer reviewer; do if test -e "$B/agent-store/$p.md"; then cp -p "$B/agent-store/$p.md" "$C/agent-store/"; else cao profile remove "$p" --yes; fi; if test -e "$B/agent-context/$p.md"; then cp -p "$B/agent-context/$p.md" "$C/agent-context/"; else rm -f "$C/agent-context/$p.md"; fi; done; ls "$C/agent-store" "$C/agent-context"; fi
+>   C="${CAO_HOME_DIR:-$HOME/.aws/cli-agent-orchestrator}"; B=~/cao-fleet-undo; if ! test -d "$B"; then echo "no backup at $B: stop and ask"; else for p in code_supervisor developer reviewer; do if test -e "$B/agent-store/$p.md"; then cp -p "$B/agent-store/$p.md" "$C/agent-store/"; else cao profile remove "$p" --yes; fi; if test -e "$B/agent-context/$p.md"; then cp -p "$B/agent-context/$p.md" "$C/agent-context/"; else rm -f "$C/agent-context/$p.md"; fi; done; ls "$C/agent-store" "$C/agent-context"; fi
 >   ```
 >
 >   `✓ Removed '<name>' from <path>/agent-store` for each profile bootstrap added; `ls`

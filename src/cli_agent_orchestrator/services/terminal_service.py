@@ -32,7 +32,17 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 import requests
 from pydantic import ValidationError
@@ -279,6 +289,166 @@ def _dialog_blocks_orchestrated_input(
         and _orchestration_value(orchestration_type) in _ORCHESTRATED_INPUT_VALUES
         and current_status == TerminalStatus.WAITING_USER_ANSWER
     )
+
+
+class _PaneDialogCheck(NamedTuple):
+    """What :func:`_check_pane_for_unreported_dialog` found.
+
+    ``held``: a dialog is on screen and the input must not be sent.
+    ``repeat``: this hold continues an episode whose start was already logged,
+    so the caller logs its own refusal at DEBUG too. Never True without ``held``.
+    """
+
+    held: bool
+    repeat: bool = False
+
+
+_NO_PANE_HOLD = _PaneDialogCheck(held=False)
+
+# Terminals the native-status pane check is currently holding (#896). Delivery
+# is re-attempted on every herdr event while a dialog stays open, as often as
+# every 3 seconds and for as long as the dialog does, which can be overnight.
+# One hold episode is logged when it starts and when it ends; the attempts in
+# between are refused the same way and logged at DEBUG.
+#
+# An episode starts when the check finds a dialog for a terminal not in this
+# set, and ends when a later check for that terminal reads the pane and finds
+# none. A check that could not read the pane, or that did not apply (operator
+# input, another backend), leaves the set alone. Checks run on delivery worker
+# threads, hence the lock. ``dismantle_terminal_runtime`` drops the entry.
+_pane_check_holding: set[str] = set()
+_pane_check_holding_lock = threading.Lock()
+
+# Why a pane-check refusal does not point at answer_user_prompt, in the words
+# every message about one repeats. The tool reads the terminal's reported
+# status and refuses unless it is waiting_user_answer; the pane check holds
+# only when it is not.
+_PANE_CHECK_ANSWER_USER_PROMPT_NOTE = (
+    "answer_user_prompt cannot answer it: that tool acts only on a terminal whose "
+    "reported status is waiting_user_answer."
+)
+
+
+def _pane_shows_dialog_native_status_missed(
+    terminal_id: str,
+    provider: Any,
+    orchestration_type: "Optional[OrchestrationType]",
+    metadata: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """:func:`_check_pane_for_unreported_dialog` as a plain yes or no.
+
+    For a caller that does not log per attempt and so has no use for ``repeat``.
+    """
+    return _check_pane_for_unreported_dialog(
+        terminal_id, provider, orchestration_type, metadata
+    ).held
+
+
+def _provider_can_see_dialogs(provider: Any) -> bool:
+    """False only when ``provider`` inherits ``BaseProvider.shows_user_answer_dialog``.
+
+    The inherited method answers False for every pane, so reading one for it
+    buys nothing. Anything else, a stand-in object included, is asked.
+    """
+    return (
+        getattr(type(provider), "shows_user_answer_dialog", None)
+        is not BaseProvider.shows_user_answer_dialog
+    )
+
+
+def _check_pane_for_unreported_dialog(
+    terminal_id: str,
+    provider: Any,
+    orchestration_type: "Optional[OrchestrationType]",
+    metadata: Optional[Dict[str, Any]] = None,
+) -> _PaneDialogCheck:
+    """Whether the pane shows a user-answer dialog the backend's status did not report.
+
+    #896 case 2. On a backend that supplies native agent status (herdr), the
+    status the guard above acts on was never read off the screen, and herdr has
+    reported ``idle`` and ``done`` with a Claude Code dialog open. So for the
+    input ``_dialog_blocks_orchestrated_input`` would refuse had the status said
+    WAITING_USER_ANSWER, read the visible screen once, here, and ask the provider.
+
+    ``supports_event_inbox()`` is the signal for "status is native": it is the
+    same test ``status_monitor.get_status`` uses to derive status from the
+    backend instead of the pane. On tmux it is False, so nothing is captured and
+    nothing changes. A provider that inherits the base
+    ``shows_user_answer_dialog`` cannot answer, so its pane is not read at all
+    (``_provider_can_see_dialogs``). The ``is True`` tests keep a stand-in
+    object's truthy non-answer out.
+
+    Fails open on purpose: a pane read that raises or comes back empty returns
+    False and the send proceeds as it did before this check existed. This is a
+    backstop for a wrong status, and a herdr CLI hiccup must not become an inbox
+    that never drains.
+
+    Logging: the first hold of an episode is one INFO line, the holds that
+    follow while the dialog stays open are the same line at DEBUG and come back
+    with ``repeat=True``, and the first successful read that finds no dialog is
+    one INFO line saying the hold was released. See ``_pane_check_holding``. A
+    read that fails neither starts nor ends an episode.
+    """
+    # Same provider and input condition as the status guard, by construction.
+    if not _dialog_blocks_orchestrated_input(
+        provider, orchestration_type, TerminalStatus.WAITING_USER_ANSWER
+    ):
+        return _NO_PANE_HOLD
+    if not _provider_can_see_dialogs(provider):
+        return _NO_PANE_HOLD
+    try:
+        backend = get_backend()
+        if backend.supports_event_inbox() is not True:
+            return _NO_PANE_HOLD
+        if metadata is None:
+            metadata = get_terminal_metadata(terminal_id)
+        if not metadata:
+            return _NO_PANE_HOLD
+        # The same bounded read the composer check uses: the current screen,
+        # escapes stripped. The dialog is drawn at the bottom of it.
+        pane_text = backend.get_history(
+            metadata["tmux_session"],
+            metadata["tmux_window"],
+            strip_escapes=True,
+            visible_only=True,
+        )
+        if not isinstance(pane_text, str) or not pane_text.strip():
+            logger.warning(
+                "Could not read the pane of %s to check for an open dialog (empty read); "
+                "sending on the backend's status alone",
+                terminal_id,
+            )
+            return _NO_PANE_HOLD
+        if provider.shows_user_answer_dialog(pane_text) is not True:
+            with _pane_check_holding_lock:
+                released = terminal_id in _pane_check_holding
+                _pane_check_holding.discard(terminal_id)
+            if released:
+                logger.info(
+                    "Native-status pane check released %s: no dialog on screen any more",
+                    terminal_id,
+                )
+            return _NO_PANE_HOLD
+        with _pane_check_holding_lock:
+            repeat = terminal_id in _pane_check_holding
+            _pane_check_holding.add(terminal_id)
+        # One line that only this check writes, so a hold by it can be told
+        # apart from a hold by the status guard. The pane itself is not logged.
+        logger.log(
+            logging.DEBUG if repeat else logging.INFO,
+            "Native-status pane check held input to %s: a user-answer dialog is open "
+            "on screen that the backend's status did not report",
+            terminal_id,
+        )
+        return _PaneDialogCheck(held=True, repeat=repeat)
+    except Exception as exc:
+        logger.warning(
+            "Could not read the pane of %s to check for an open dialog (%s); "
+            "sending on the backend's status alone",
+            terminal_id,
+            exc,
+        )
+        return _NO_PANE_HOLD
 
 
 _DEFERRED_INIT_FAILURE_MESSAGE_MAX = 4096
@@ -1037,6 +1207,7 @@ RUNTIME_SKILL_PROMPT_PROVIDERS = {
     ProviderType.OMP.value,
     ProviderType.GROK_CLI.value,
     ProviderType.MINIMAX_CODE.value,
+    ProviderType.VIBE.value,
 }
 
 # Providers that cannot enforce a restricted tool policy natively: either the
@@ -4540,6 +4711,13 @@ def should_retain_deferred_failure_tombstone(
     return False
 
 
+#: Providers whose stale rows are deleted only after ``provider_manager.cleanup_provider``
+#: succeeded. Only that cleanup deletes their private launch files (Grok's home, Vibe's
+#: ``tmp/vibe/<terminal-id>/`` with the MCP servers' ``env``), and after a restart the row
+#: is the only way back to those files.
+STALE_ROW_CLEANUP_PROVIDERS = frozenset({ProviderType.GROK_CLI.value, ProviderType.VIBE.value})
+
+
 def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
     """Remove stale rows for a reused session name without erasing tombstones.
 
@@ -4548,7 +4726,9 @@ def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
     provider session, so a later replacement session may legitimately reuse the
     same label while those rows still carry unacknowledged failure truth.  Keep
     such rows and remove only ordinary stale records; row deletion goes through
-    ``delete_terminal_row`` so any lifecycle sidecars are reclaimed too.
+    ``delete_terminal_row`` so any lifecycle sidecars are reclaimed too.  A row of a
+    provider in ``STALE_ROW_CLEANUP_PROVIDERS`` is deleted only after its provider
+    cleanup; a deferred cleanup keeps the row for a later retry.
     """
 
     for terminal in list_terminals_by_session(session_name):
@@ -4557,6 +4737,19 @@ def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
         if should_retain_deferred_failure_tombstone(terminal_id, metadata):
             logger.info(
                 "Preserving deferred-init tombstone %s while recreating session %s",
+                terminal_id,
+                session_name,
+            )
+            continue
+        provider = metadata.get("provider") if metadata else None
+        if (
+            provider in STALE_ROW_CLEANUP_PROVIDERS
+            and provider_manager.cleanup_provider(terminal_id) is False
+        ):
+            logger.warning(
+                "Retaining stale %s terminal %s while recreating session %s: "
+                "cleanup is deferred",
+                provider,
                 terminal_id,
                 session_name,
             )
@@ -4859,15 +5052,31 @@ async def recover_interrupted_deferred_init_external_owners() -> bool:
         if _has_deferred_init_complete_fallback(terminal_id):
             await _clear_deferred_init_external_owner(terminal_id)
             continue
+        # A row whose initial message is still ``pending`` may have had that
+        # message typed before the restart: the deferred task clears this bit
+        # only after it stores ``delivered``. ``cao launch`` rows are such rows
+        # (no caller, so the bit is set), and this sweep reaches them before
+        # recover_interrupted_initial_deliveries does. Say what that sweep
+        # says, not "Re-assign the task." (#882).
+        delivery = metadata.get("initial_delivery")
+        if isinstance(delivery, dict) and delivery.get("state") == "pending":
+            interrupted_message = (
+                f"Worker {terminal_id} deferred initialization was interrupted by "
+                "cao-server restart before its initial message was confirmed delivered. "
+                "The message may already have reached the worker, so check the terminal "
+                "before you re-send the task or re-launch."
+            )
+        else:
+            interrupted_message = (
+                f"Worker {terminal_id} deferred initialization was interrupted by "
+                "cao-server restart before completion. Re-assign the task."
+            )
         # The reclaim decision is read from the row (#1074): a Kiro row that
         # never recorded its identity check is reclaimed like a refusal.
         await _surface_deferred_init_failure(
             terminal_id,
             kind="interrupted_init",
-            message=(
-                f"Worker {terminal_id} deferred initialization was interrupted by "
-                "cao-server restart before completion. Re-assign the task."
-            ),
+            message=interrupted_message,
             exception_type="ServerRestart",
             registry=None,
             delete_on_failure=False,
@@ -4964,7 +5173,8 @@ async def recover_interrupted_initial_deliveries() -> bool:
             continue
         message = (
             f"Worker {terminal_id}'s initial message was accepted but cao-server restarted "
-            "before its delivery was confirmed. Re-send the task or re-launch."
+            "before its delivery was confirmed. The message may already have reached the worker, "
+            "so check the terminal before you re-send the task or re-launch."
         )
         try:
             settled = await asyncio.to_thread(
@@ -5888,17 +6098,29 @@ def redeliver_dropped_message_with_boundary(
         # highlighted, answering a question reserved for a human, with no text
         # involved at all.
         #
-        # On the recorded dialog captures the composer disappears. A dialog
+        # On most recorded dialog captures the composer disappears. A dialog
         # can also overlay a composer that remains readable, so guard the
         # bare Enter even when a provider extracted the current draft.
-        if _dialog_blocks_orchestrated_input(
+        #
+        # The pane check is here for the reason it is in ``dispatch_input``: on
+        # a native-status backend that status can read ready with a dialog open.
+        blocked_by_status = _dialog_blocks_orchestrated_input(
             provider, orchestration_type, status_monitor.get_status(terminal_id)
+        )
+        if blocked_by_status or _pane_shows_dialog_native_status_missed(
+            terminal_id, provider, orchestration_type
         ):
             logger.warning(
                 "Delivery to %s is unsubmitted but the terminal is waiting on a user "
-                "answer; skipping the bare-Enter re-submit so it cannot answer the "
+                "answer%s; skipping the bare-Enter re-submit so it cannot answer the "
                 "dialog (attempt %d)",
                 terminal_id,
+                (
+                    ""
+                    if blocked_by_status
+                    else " (its reported status was ready; the native-status pane check "
+                    "found a dialog on screen)"
+                ),
                 attempt,
             )
             return False, None
@@ -6225,10 +6447,11 @@ def _schedule_deferred_init(
                 # issued so a poller's evidence was now downstream of the send. It
                 # isn't. dispatch_input only calls status_monitor.notify_input_sent(),
                 # which ARMS the next transition without changing the cached
-                # status, and no current provider enables
-                # assume_processing_on_dispatch. The status a poller reads right
-                # after this line is therefore still the pre-send IDLE, and stays
-                # that way until the agent's first output chunk is detected. The
+                # status (a provider with assume_processing_on_dispatch, such as
+                # Vibe, gets an optimistic PROCESSING that is no evidence either).
+                # The status a poller reads right after this line is therefore
+                # still the pre-send IDLE, and stays that way until the agent's
+                # first output chunk is detected. The
                 # reviewer measured ~1.4s of it against a real worker; the
                 # regression test here reproduced 0.93s. Either way it is far
                 # longer than idle_stable_polls samples, so releasing at this line
@@ -6404,11 +6627,18 @@ def _schedule_deferred_init(
             # (WAITING_USER_ANSWER). It is alive and can be driven via
             # answer_user_prompt — do NOT delete it. Just surface the state to
             # the supervisor so it knows delivery is pending on a prompt.
+            #
+            # One case cannot be driven that way (#896): the native-status pane
+            # check found the dialog and the reported status is not
+            # waiting_user_answer, so answer_user_prompt refuses. Both texts
+            # below then name the remedy that works, answering in the terminal.
+            unreported = e.dialog_unreported_by_status
             logger.warning(
                 "Deferred init for terminal %s: worker is waiting on a user "
                 "prompt; task not yet delivered. Leaving worker alive for "
-                "answer_user_prompt. (%s)",
+                "%s. (%s)",
                 terminal_id,
+                "an answer in the terminal" if unreported else "answer_user_prompt",
                 e,
             )
             await _clear_deferred_init_external_owner(terminal_id)
@@ -6423,18 +6653,31 @@ def _schedule_deferred_init(
                 kind="waiting_user_answer",
                 message=(
                     f"Worker {terminal_id} is waiting on an interactive prompt; the initial "
-                    "message was not delivered. Answer the prompt (answer_user_prompt, or "
-                    "attach), then send the task again."
+                    "message was not delivered. "
+                    + (
+                        "Answer the prompt in the terminal itself (attach), then send "
+                        f"the task again. {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}"
+                        if unreported
+                        else "Answer the prompt (answer_user_prompt, or attach), then "
+                        "send the task again."
+                    )
                 ),
             )
             await asyncio.to_thread(
                 _notify_caller_of_deferred_failure,
                 terminal_id,
                 f"Worker {terminal_id} is waiting on an interactive prompt; the "
-                f"assigned task has not been delivered. Use answer_user_prompt to "
-                f"clear the prompt, then re-send the task yourself (e.g. via "
-                f"send_message) -- it is not automatically re-delivered once the "
-                f"prompt is answered.",
+                f"assigned task has not been delivered. "
+                + (
+                    "The prompt has to be answered in the worker's terminal itself "
+                    f"(attach to it). {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE} Once it "
+                    "is answered,"
+                    if unreported
+                    else "Use answer_user_prompt to clear the prompt, then"
+                )
+                + " re-send the task yourself (e.g. via "
+                "send_message) -- it is not automatically re-delivered once the "
+                "prompt is answered.",
                 registry,
                 delete_worker=False,
             )
@@ -7054,6 +7297,19 @@ class TerminalRowMissingError(InputNotSentError, ValueError):
     """
 
 
+def _mark_dispatched(provider: BaseProvider, redelivery: bool) -> None:
+    """Tell ``provider`` that CAO sends it input.
+
+    :param provider: The terminal's provider.
+    :param redelivery: The input re-sends the dispatch that CAO still waits on, so it starts
+        no new logical turn.
+    """
+    if redelivery:
+        provider.mark_redelivery_received()
+    else:
+        provider.mark_input_received()
+
+
 def dispatch_input(
     terminal_id: str,
     message: str,
@@ -7157,12 +7413,52 @@ def dispatch_input(
             # typing by hand (no orchestration type, so an empty value here) may
             # resolve a prompt. Shared with the bare-Enter recovery's own check;
             # see ``_dialog_blocks_orchestrated_input``.
-            if _dialog_blocks_orchestrated_input(provider, orchestration_type, current_status):
+            #
+            # The second test covers a status that is wrong (#896 case 2): on a
+            # backend with native status it reads the pane, once, and refuses
+            # the same way. It runs whatever that status says, because herdr's
+            # ``done`` reaches here as PROCESSING during the flush wait. It sits
+            # before inject_memory_context so a refusal, which the inbox retries,
+            # does not spend the terminal's one-time memory block.
+            #
+            # Both refusals are the same exception type and reason, which is what
+            # callers branch on. The message says which of the two it was. A
+            # pane-check refusal that repeats one already logged says so on the
+            # exception, and is then logged at DEBUG here and by the inbox.
+            #
+            # The two name different remedies. answer_user_prompt acts only on
+            # a terminal whose REPORTED status is waiting_user_answer, so it
+            # can clear a status-guard refusal and refuses a pane-check one,
+            # where the status is by definition something else. That refusal
+            # says so and names the remedy that works: answer in the terminal.
+            blocked_by_status = _dialog_blocks_orchestrated_input(
+                provider, orchestration_type, current_status
+            )
+            pane_check = (
+                _NO_PANE_HOLD
+                if blocked_by_status
+                else _check_pane_for_unreported_dialog(
+                    terminal_id, provider, orchestration_type, metadata
+                )
+            )
+            if blocked_by_status:
                 raise TerminalInputBlockedError(
                     f"Terminal {terminal_id} is waiting for a user answer. "
                     "Use answer_user_prompt to submit a selection or approval before "
                     f"sending {orchestration_value} input.",
                     reason=TerminalInputBlockedReason.WAITING_USER_ANSWER,
+                )
+            if pane_check.held:
+                reported = getattr(current_status, "value", current_status)
+                raise TerminalInputBlockedError(
+                    f"Terminal {terminal_id} is waiting for a user answer: its reported "
+                    f"status was {reported}, but a dialog is open on screen "
+                    "(native-status pane check). Answer the dialog in the terminal "
+                    f"itself before sending {orchestration_value} input. "
+                    f"{_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}",
+                    reason=TerminalInputBlockedReason.WAITING_USER_ANSWER,
+                    repeat_of_logged_hold=pane_check.repeat,
+                    dialog_unreported_by_status=True,
                 )
 
         # Inject memory context into the very first user message after init.
@@ -7208,7 +7504,14 @@ def dispatch_input(
         # IDLE/COMPLETED). Without this, sticky ready-status would block
         # the genuine PROCESSING signal that arrives once the agent starts
         # working on the new message.
-        if provider and provider.assume_processing_on_dispatch is True:
+        #
+        # A provider that assumes PROCESSING on dispatch is marked first: a poll right after
+        # notify_input_sent re-checks that PROCESSING with the provider, which must already
+        # wait for this message's turn, not read the last turn's answer as COMPLETED.
+        mark_first = False
+        if provider is not None and provider.assume_processing_on_dispatch is True:
+            mark_first = True
+            _mark_dispatched(provider, redelivery)
             status_monitor.notify_input_sent(terminal_id, assume_processing=True)
         else:
             status_monitor.notify_input_sent(terminal_id)
@@ -7255,11 +7558,10 @@ def dispatch_input(
         #
         # A redelivery re-sends the dispatch CAO is still waiting on, so it gets
         # the same boundary but must not be counted as a new logical turn.
+        # (A provider that assumes PROCESSING on dispatch was marked above.)
         if provider:
-            if redelivery:
-                provider.mark_redelivery_received()
-            else:
-                provider.mark_input_received()
+            if not mark_first:
+                _mark_dispatched(provider, redelivery)
             provider.record_dispatched_message(message)
 
         backend = get_backend()
@@ -7307,7 +7609,17 @@ def dispatch_input(
         return dispatch_boundary
 
     except Exception as e:
-        logger.error(f"Failed to send input to terminal {terminal_id}: {e}")
+        # ERROR, except for a pane-check hold whose episode was already logged
+        # at ERROR once (#896): the inbox retries it for as long as the dialog
+        # stays open.
+        logger.log(
+            (
+                logging.DEBUG
+                if isinstance(e, TerminalInputBlockedError) and e.repeat_of_logged_hold
+                else logging.ERROR
+            ),
+            f"Failed to send input to terminal {terminal_id}: {e}",
+        )
         # Nothing reached the pane before send_keys (reply-delivery-failure D4).
         # Refusals and an unresolved pane keep their own types: their callers
         # branch on them. A missing row is already an InputNotSentError. A
@@ -8043,6 +8355,8 @@ def dismantle_terminal_runtime(
     ephemeral_service.release(terminal_id, "terminal_deleted")
     with _memory_injected_lock:
         _memory_injected_terminals.discard(terminal_id)
+    with _pane_check_holding_lock:
+        _pane_check_holding.discard(terminal_id)
     # Drop any per-curator dispatch lock so the registry doesn't grow
     # forever as memory_manager terminals come and go.
     from cli_agent_orchestrator.services.memory_service import _curator_locks

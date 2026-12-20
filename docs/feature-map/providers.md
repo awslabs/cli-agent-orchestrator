@@ -7,8 +7,15 @@ never came", so this file is mostly about which signals to trust.
 
 Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`,
 except the `providers/claude_code.py` line numbers in the `claude_code` entries, which were checked
-against the change that last edited them (pull request #1786), and the
-`opencode_cli` startup facts, which were checked against commit `c864393fa465da00f31bd4b2c9d77874b8714907`.
+against the change that last edited them (pull request #1786), the
+`opencode_cli` startup facts, which were checked against commit `c864393fa465da00f31bd4b2c9d77874b8714907`,
+and the `vibe` entries, which were checked against commit
+`7bd7e684e1766916e21403cea4794bdc1d20d348` and Mistral Vibe 3.2.0, except the
+session-store retention facts, which were checked against commits
+`b43039570884627cfa0aedae5a2eb2480cbfda14` (the retention sweep) and
+`5ef8121a8cf0640c7e8969c29945c21326fda41a` (a store with an unreadable
+subdirectory is kept), and the dispatch-status, `mode=full` and `mode=last` facts,
+which were checked against commit `c3e0a7ece847e46e948aa577f8c950b0cfa96b61`.
 
 ## What exists
 
@@ -18,7 +25,7 @@ selection for the first CAO-delivered task. On a v2 launch, provider plugins
 remove existing CAO-managed project-file blocks even if legacy writes are opted
 in; tracked files can appear changed in `git status`.
 
-- **`ProviderType`** (`models/provider.py:4-21`): 13 real providers and `mock_cli`.
+- **`ProviderType`** (`models/provider.py:4-22`): 14 real providers and `mock_cli`.
   Each has one class under `src/cli_agent_orchestrator/providers/`.
 - **Statuses** a provider reports: `IDLE`, `PROCESSING`, `COMPLETED`,
   `WAITING_USER_ANSWER`, `ERROR`. A detector can also return `UNKNOWN`, which means "no
@@ -39,6 +46,7 @@ in; tracked files can appear changed in `git status`.
 | `omp` | `omp` | [omp-cli.md](../omp-cli.md) |
 | `grok_cli` | `grok` | [grok-cli.md](../grok-cli.md) |
 | `mcode` | `mcode` | [minimax-code.md](../minimax-code.md) |
+| `vibe` | `vibe` | [vibe-cli.md](../vibe-cli.md) |
 | `mock_cli` | `mock_cli` (test fixture) | [mock-cli-provider.md](../mock-cli-provider.md) |
 
 Binary names come from `GET /agents/providers` (`api/main.py:4192-4218`).
@@ -140,7 +148,7 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   fails outside a repo checkout until you add `test/providers/fixtures/bin`
   ([mock-cli-provider.md](../mock-cli-provider.md#design)). It also writes no MCP
   config, so it can't test MCP delivery. The opening list in mock-cli-provider.md names 9
-  providers; there are 13.
+  providers; there are 14.
 
 ## claude_code
 
@@ -205,6 +213,16 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
 - **A Codex release with a new folder-trust dialog stalls startup.** CAO knows three
   versions of the dialog, the newest from Codex 0.156 (`providers/codex.py:251-263`).
   If a new release shows different text, the start waits out `provider_init_timeout`.
+- **A `codexConfig` override on a CAO server entry drops its bearer.**
+  Codex passes an MCP server only the variables named in its `env_vars`. CAO names
+  `CAO_AUTH_LOCAL_TOKEN` for CAO's MCP servers (`cao-mcp-server` and
+  `cao-ops-mcp-server`), in every launch shape
+  `launches_bundled_cao_server` accepts, unless any `codexConfig` key sets
+  `mcp_servers`, `mcp_servers.<name>` or a key under that entry, a timeout such as
+  `mcp_servers.<name>.tool_timeout_sec` included. Then the server's API calls get 401
+  with auth on until the profile lists the name itself (the `overridden` check
+  in `CodexProvider._build_codex_command`;
+  [codex-cli.md](../codex-cli.md#mcp-server-integration)).
 
 ## kiro_cli
 
@@ -232,6 +250,60 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
 - **On a loaded machine, a v3 start can outlast the client's wait.** With
   `provider_init_timeout` above about 90 s, `cao launch` reports a failure while the
   server goes on to start the agent ([kiro-cli.md](../kiro-cli.md#known-limitations)).
+
+## vibe
+
+- **The status comes only from Vibe's OSC 7501 reports; the screen is not read.**
+  With no report yet the status is `unknown` (`providers/vibe_cli.py`,
+  `VibeCliProvider.get_status`). The launch line turns the reports on with
+  `VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS=true`.
+- **After a `cao-server` restart, a rebuilt Vibe provider seeds its state from the tail of `logs/terminal/<terminal-id>.log`.**
+  `VibeCliProvider._seed_state_from_log` reads only the last 64 KiB (65,536
+  bytes) of that log and stays `unknown` when the tail has no OSC 7501 report.
+  To recover, send one turn with `POST /terminals/<terminal-id>/input?message=<text>`
+  (`api/main.py`, `send_terminal_input`), so Vibe emits a new report
+  ([vibe-cli.md](../vibe-cli.md#known-limitations)).
+- **A hook retry is not a completion.** When a `post_agent` hook sends a turn back,
+  the pane shows "Requested turn revision" (also in
+  `logs/terminal/<terminal-id>.log`) and the status stays `processing` until Vibe
+  reports `done` for the revised answer.
+- **A message that starts no Vibe turn reads `error` after 15 seconds.** When CAO
+  sends a message, the status reads `processing` at once
+  (`VibeCliProvider.assume_processing_on_dispatch`), and the echo of the pasted text
+  confirms no delivery: `VibeCliProvider.get_status` gives no verdict until Vibe
+  reports a turn. When no turn ran at dispatch and Vibe reports no `working`,
+  `blocked` or `error` within 15 seconds (a swallowed Enter), the status reads
+  `error`, also on a silent pane (`status_recheck_on_empty_buffer`), so the previous
+  turn's answer is never read as this message's. CAO sends no input to a terminal in
+  `error`: submit the message or start a turn in the tmux pane
+  ([tmux.md](../tmux.md)); that turn reads `error` until Vibe reports `blocked`,
+  `error` or `done` (next entry). A message sent during a running turn keeps that
+  turn's status ([vibe-cli.md](../vibe-cli.md#status)).
+- **A Vibe turn that CAO did not send keeps the status before it.** Until CAO sends a
+  message, `StatusMonitor._apply_detection_locked` does not let a `working` report
+  replace a sticky `idle`, `completed`, `waiting_user_answer` or `error`
+  (`_STICKY_READY_STATUSES`). A turn started in the tmux pane, after Vibe starts or to
+  recover from `error`, reads the earlier status until its `blocked`, `error` or `done`
+  ([vibe-cli.md](../vibe-cli.md#known-limitations)).
+- **`mode=last` reads the Vibe session journal, not the pane.** `mode=full` returns
+  the rolling buffer of raw pane output, and captures the pane, which holds only Vibe's
+  visible rows, only when that buffer is empty (`terminal_service.get_output`). The
+  journal is under `logs/vibe/<terminal-id>/sessions/` in the CAO home. It stays when the terminal is deleted; `cleanup_old_data()` at `cao-server`
+  start deletes `logs/vibe/<terminal-id>/` once the terminal record is gone and nothing
+  in the directory changed for 14 days (`RETENTION_DAYS`, `services/cleanup_service.py`).
+  After a hook retry, `mode=last` can hold two answers with an empty line between them
+  (`VibeCliProvider.extract_last_message_from_script`); a message that Vibe discarded
+  after a failure, an interrupt or a steer is never returned. When the journal has no answer,
+  cannot be read, or holds a record or op that Vibe 3.2.0 does not write, `mode=last`
+  fails with HTTP 500; it never falls back to the pane
+  rows (`VibeCliProvider.allow_raw_transcript_fallback`).
+- **A synchronous `handoff` from a Vibe supervisor cannot outlast 60 seconds.**
+  Vibe 3.2 runs MCP tool calls inside `run_typescript`, whose budget is fixed at
+  60 seconds (`max_elapsed_ms=60_000`). A longer `handoff`, worker start included,
+  fails at the caller while the worker runs on. Use `assign` and `send_message`
+  for longer work ([vibe-cli.md](../vibe-cli.md#known-limitations)).
+- **Tool restrictions are prompt-only.** CAO starts Vibe with `--auto-approve`
+  (`utils/enforcement.py`; [tool-restrictions.md](../tool-restrictions.md#provider-enforcement)).
 
 ## Other providers
 
