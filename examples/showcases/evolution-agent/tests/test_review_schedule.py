@@ -686,8 +686,7 @@ def test_review_gate_validates_complete_step_ids_before_dispatch(repo, tmp_path,
 
 def test_the_default_reviewers_use_the_kit_profile_that_asks_for_this_reply():
     """CAO's reviewer profile tells agents to write their review to a file. The defaults name the
-    kit's profile instead, which CAO parses as a read-only reviewer with no provider of its own
-    (one would override the step's), and whose rules ask for the gate's JSON reply and no file.
+    kit's reviewer profile, which declares no provider and requests a JSON reply and no file.
     """
     path = KIT / "evolution_reviewer.md"
     profile = parse_agent_profile_text(path.read_text(), path.stem)

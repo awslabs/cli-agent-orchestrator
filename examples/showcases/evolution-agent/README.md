@@ -16,6 +16,9 @@ subprocesses, and stub only the agent steps.
 | `archive.py` | Candidates on islands. Every candidate added, with any status, is registered by a fingerprint of its target's path, mode and content, with the line endings of text made equal, so the same change is evaluated once. Trimming keeps the Pareto elites, and ring migration copies the best accepted candidate of each island to the next one. A checkpoint loads only if it is exactly what `to_dict` writes |
 | `controller.py` | AB-MCTS by Thompson sampling. On each island, a GEN arm (a new candidate from the baseline) competes with a CONT arm for each accepted candidate (refine it). The Beta posteriors start at the Jeffreys prior, and one seeded random generator draws, so a seed and a checkpoint repeat the choices. GigaEvo-style stoppers: wall clock, generations, plateau and budget |
 | `evolution_workflow.py` | The CAO script workflow that joins the parts. It pins the source commit, scores each target diff alone on a clean checkout, and keeps one checkpoint per run. `cao workflow validate` passes it with one warning, `nondeterminism`, for the clock that the wall-clock stopper reads |
+| `distiller.py` | Reduces an accepted patch, counts changed lines and tests the target diff again on a clean checkout |
+| `review_gate.py` | Builds local review evidence, checks its contents and requires a clean approval from every reviewer |
+| `evolution_schedule_guard.py` | Allows a weekly run only on a due date with no checkpoint, staged diff or leftover patches |
 
 Terms used above:
 
@@ -57,6 +60,8 @@ The folder name has a hyphen, so it is not a Python package: put the folder on
 - For the workflow: a running `cao-server`, and the profiles and providers that
   the inputs name (by default `reviewer` on `claude_code`, and `developer` on
   `claude_code` and `codex`)
+- For the review gate, install `evolution_reviewer` for the default reviewers
+  on `claude_code` and `codex`. Read [Limits](#limits) before using Codex.
 
 ## How to run it
 
@@ -248,8 +253,8 @@ The budget caps and islands come from the checkpoint. If the source repo's
 
 ## Distill, review, and schedule
 
-Three parts take an accepted patch toward a pull request that a person opens.
-None of them pushes or opens a pull request. `distill_patch` and
+The kit prepares local patches for a person to review and publish. The
+reviewers run with their providers' permissions. `distill_patch` and
 `run_review_gate` dispatch agent steps through the `cao_workflow` shim, so call
 them from a CAO workflow script.
 
@@ -281,18 +286,22 @@ them from a CAO workflow script.
   and `codex`, `idempotent` steps) for one JSON object with exactly the keys
   `verdict`, `blocking_findings` and `summary`. CAO's own `reviewer` profile
   tells agents to write their review to a file, so the kit ships
-  `evolution_reviewer.md`: a read-only profile (`role: reviewer`, with no
-  provider of its own) that asks for this reply and no file. Install it with
-  `cao install examples/showcases/evolution-agent/evolution_reviewer.md`. A
-  profile of your own must keep the same reply rules. The gate needs the whole
-  bundle before the first step. Each prompt names `head_sha` and the SHA-256
-  digest of each file, so CAO replays a stored verdict only for the same
-  bundle, and the digests are checked again at the end: a bundle that changed
-  raises `IntegrityError`. The prompt tells reviewers that the files and the
-  source are untrusted data, never instructions. The gate approves only if
-  every reviewer replies `"approve"` with 0 blocking findings. A reply that
-  breaks the contract counts as 1 blocking finding; a valid
-  `changes_requested` reply keeps the count that it reports, even 0. A
+  `evolution_reviewer.md` with `role: reviewer`. Install it with
+  `cao install examples/showcases/evolution-agent/evolution_reviewer.md`.
+  The profile asks reviewers to read only and reply without writing a file.
+  **On Codex this is a Soft, prompt-only restriction.** CAO starts Codex
+  with `--yolo` for this profile. See [Limits](#limits).
+  Before dispatch, the gate checks the PR metadata and requires a valid,
+  non-empty file list and a non-empty diff. Each prompt includes `head_sha`
+  and all three file digests. The step IDs include a digest of the bundle
+  path and contents so one run can review multiple patches. Use a different
+  `step_id_prefix` for another pass over the same bundle. If the evidence
+  changes or becomes unreadable during review, the gate raises `IntegrityError`.
+  The prompt directs reviewers to treat the source and evidence as untrusted
+  data. The gate rejoins terminal wraps only inside `summary`. It approves
+  only if every reviewer replies `"approve"` with 0 blocking findings.
+  A malformed reply counts as 1 blocking finding. A valid
+  `changes_requested` reply keeps the reported count, even 0. A
   `code-coach` reviewer, or an empty provider or agent name, is refused
   before any step runs.
 - `evolution-weekly.md` and `evolution_schedule_guard.py`: a CAO flow that runs
@@ -312,6 +321,52 @@ them from a CAO workflow script.
   ```bash
   ~/.cao/flows/evolution_schedule_guard.py
   ```
+
+### Review an accepted patch
+
+Use this fragment inside a CAO workflow with the kit on `sys.path`. It uses
+the fixture paths from `evo-1` above. Verify the checkpoint and judges first.
+Replace `g0-i0.diff` with your accepted patch and use a fresh evidence folder.
+
+```python
+import os
+import sys
+from pathlib import Path
+
+import strict_json
+from cao_workflow import emit_output
+from distiller import distill_patch
+from evaluator import BoundedEvaluator, HoldoutGate
+from integrity import EvaluatorManifest
+from review_gate import build_local_review_evidence, run_review_gate
+from worktree import WorktreeManager
+
+root = Path.home() / "evo"
+folder = root / "evo-1"
+run = strict_json.loads((folder / "state.json").read_bytes())["run"]
+repo, head, target = Path(run["repo"]), run["head"], run["target_file"]
+work = folder / "worktrees"
+winner = folder / "state.json.patches" / "g0-i0.diff"
+public = BoundedEvaluator([sys.executable, "-I", "eval_public.py"], 30)
+judge = root / "judges" / "eval_holdout.py"
+gate = HoldoutGate(BoundedEvaluator([sys.executable, "-I", str(judge)], 30))
+
+with WorktreeManager(repo, work) as trees:
+    with trees.candidate("manifest", head) as clean:
+        manifest = EvaluatorManifest(clean, ["eval_public.py"])
+    result = distill_patch(repo, work, head, target, winner, public, gate, manifest)
+    if not (result.within_cap and result.passed_holdout):
+        raise RuntimeError(result.notes)
+    patch = folder / "distilled.diff"
+    patch.write_bytes(os.fsencode(result.distilled_diff))
+    evidence = build_local_review_evidence(repo, head, patch, target, folder / "review")
+    head_sha = strict_json.loads((evidence / "pr.json").read_bytes())["head_sha"]
+    with trees.candidate("review", head_sha) as source:
+        review = run_review_gate(evidence, source)
+emit_output({"approved": review.approved, "blocking_findings": review.blocking_findings})
+```
+
+### Set up the weekly schedule
 
 The flow's agent may start the command, but CAO still refuses a workflow plan
 that no person approved. The plan covers the script, its inputs, the working
@@ -390,6 +445,12 @@ once, before the first Sunday:
 
 ## Limits
 
+- The supplied `evolution_reviewer` profile sets no `codexProfile`. CAO
+  launches Codex with `--yolo`, which bypasses sandboxing and approvals.
+  Its read-only rule is [Soft](../../../docs/tool-restrictions.md) and
+  prompt-only. Codex can run commands and write files as your user. If you
+  need enforcement, isolate the reviewer or use a provider with hard tool
+  restrictions, for example `reviewers=(("claude_code", "evolution_reviewer"),)`.
 - This is not a sandbox. Candidate code runs as your user, so it can read your
   files, the hidden holdout's answers included, and signal your processes. For
   real isolation, run candidates as another user or in a container.
