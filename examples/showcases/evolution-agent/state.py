@@ -36,17 +36,20 @@ def _usd(value: object) -> Decimal:
 
     The amount has at most 12 decimal places and no positive exponent, such as the one in
     ``1E+3``. So its written digits bound its size, and every sum of amounts is exact.
+    Zeros past the 12th place are dropped: a zero such as ``0e-1000`` would otherwise give
+    every later sum 1,000 places.
 
     :param value: a ``Decimal``, an ``int`` or a decimal string.
-    :returns: the amount as a finite ``Decimal`` of at least 0.
+    :returns: the amount as a finite ``Decimal`` of at least 0, with at most 12 places.
     :raises ValueError: if ``value`` is not such an amount.
     """
     if type(value) in (Decimal, int, str):
         with suppress(InvalidOperation, Inexact):  # not a number, or finer than _STEP
             amount = Decimal(value)
             if amount.is_finite() and amount >= 0 and amount.as_tuple().exponent <= 0:
-                amount.quantize(_STEP, context=_EXACT)
-                return amount
+                # Past _STEP only zeros pass the quantize. An amount such as 2.50 keeps its form.
+                fine = amount.as_tuple().exponent < _STEP.as_tuple().exponent
+                return amount.quantize(_STEP, context=_EXACT) if fine else amount
     raise ValueError(f"{value!r} is not a USD amount >= 0 with at most 12 decimal places")
 
 

@@ -395,6 +395,24 @@ def test_reported_overspend_survives_every_exit_and_a_reload(tmp_path, reports, 
         reloaded.reserve("next", "0.75")  # 0.75 would fit if the overspend were lost
 
 
+@pytest.mark.parametrize("cancel", [False, True], ids=["normal-exit", "cancelled"])
+def test_a_zero_with_a_huge_scale_is_stored_at_12_places(tmp_path, cancel):
+    zero, path = Decimal("0e-1000"), tmp_path / "state.json"  # exact, yet 1,000 places
+    ledger = BudgetLedger(max_eval_calls=5, max_usd="2.50", spent_usd=zero)
+    with pytest.raises(asyncio.CancelledError) if cancel else contextlib.nullcontext():
+        with ledger.attempt("a", zero) as report:
+            report(Decimal("1"))
+            report(zero)
+            if cancel:
+                raise asyncio.CancelledError
+    EvolutionState(ledger).save(path)
+    reloaded = EvolutionState.load(path).ledger
+    for spent in (ledger.spent_usd, reloaded.spent_usd):
+        assert spent == 1 and spent.as_tuple().exponent >= -12  # 1 + 0e-1000 kept 1,001 digits
+    assert len(path.read_bytes()) < 200
+    assert (reloaded.reserved, json.loads(path.read_text())["ledger"]["max_usd"]) == ({}, "2.50")
+
+
 def test_eval_call_cap():
     ledger = BudgetLedger(max_eval_calls=2, max_usd="1.00")
     ledger.charge_eval_call()
