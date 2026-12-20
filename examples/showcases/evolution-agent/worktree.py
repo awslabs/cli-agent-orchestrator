@@ -28,7 +28,7 @@ class WorktreeError(RuntimeError):
     """A candidate path is unsafe, git failed or timed out, or a candidate changed the source repo."""
 
 
-def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
+def _git(repo: Path, *args: str, extra: dict[str, str] | None = None) -> str:
     """Run one git command in ``repo``, in a session of its own, bounded by :data:`GIT_TIMEOUT_S`.
 
     Git runs without hooks, fsmonitor, pager, ssh command, system or global config, and
@@ -36,20 +36,16 @@ def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
 
     :param repo: folder to run git in.
     :param args: git arguments.
-    :param env: more variables for git, such as ``GIT_INDEX_FILE``.
+    :param extra: more variables for git, such as ``GIT_INDEX_FILE``.
     :returns: the command's stdout, decoded as file names are.
     :raises WorktreeError: if git exits non-zero or times out. The whole session is
         killed afterwards in every case, so nothing that git started runs on.
     """
-    kept = {key: os.environ[key] for key in _GIT_ENV_KEEP if key in os.environ}
-    fixed = {
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_TERMINAL_PROMPT": "0",
-    }
+    env = {key: os.environ[key] for key in _GIT_ENV_KEEP if key in os.environ}
+    env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
     with subprocess.Popen(
         ["git", *_GIT_GUARDS, "-C", str(repo), *args],
-        env=kept | fixed | (env or {}),
+        env=env | (extra or {}),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -86,7 +82,7 @@ def _fill(path: Path) -> None:
         _git(Path(empty), "init", "-q", "--bare", f"--object-format={fmt}")
         Path(empty, "objects", "info", "alternates").write_text(f"{objects}\n")
         work = ("--git-dir", empty, "--work-tree", ".")
-        _git(path, *work, "read-tree", "--reset", "-u", commit, env={"GIT_INDEX_FILE": index})
+        _git(path, *work, "read-tree", "--reset", "-u", commit, extra={"GIT_INDEX_FILE": index})
 
 
 def _lstat(path: str | Path, dir_fd: int | None = None) -> os.stat_result | None:
@@ -153,7 +149,7 @@ class WorktreeManager:
         """
         with self._lock:
             if self._live:
-                raise WorktreeError(f"{len(self._live)} candidate worktrees are still live")
+                raise WorktreeError(f"worktrees still live: {sorted(map(str, self._live))}")
             if self._base_fd is not None:
                 os.close(self._base_fd)
                 self._base_fd = None
@@ -161,13 +157,13 @@ class WorktreeManager:
     def create(self, name: str) -> Path:
         """Add a detached worktree of the source ``HEAD`` at ``base/name``; no branch is made.
 
-        Its files are written as git stores them, as :func:`_fill` explains, so no filter
-        driver runs, also not one of your own such as Git LFS. If git fails after it made the
-        checkout, as when it times out, the checkout is
-        removed again before the error is raised. Only a record with this manager's lock
-        reason is removed, so a record that another checkout left there stays. Nothing is
-        added, written, adopted or removed unless the base folder is still the one this
-        manager made; a checkout that git made in a replacement stays for recovery.
+        Git writes its files from the source repo's objects alone, so no filter driver runs,
+        not even one of your own such as Git LFS. If git fails after it made the checkout, as
+        when it times out, the checkout is removed again before the error is raised. Only a
+        record with this manager's lock reason is removed, so a record that another checkout
+        left there stays. Nothing is added, written, adopted or removed unless the base folder
+        is still the one this manager made; a checkout that git made in a replacement stays
+        for recovery.
 
         :param name: new entry directly in the base folder.
         :returns: the worktree path.
