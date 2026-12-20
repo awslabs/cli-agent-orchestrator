@@ -434,6 +434,18 @@ class Agents:
         return [call for call in self.calls if call["step_id"] != "preflight"]
 
 
+def committer(repo: Path):
+    """An action that commits to the source repo while the agent works, as a person might."""
+
+    def commit(checkout):
+        """Commit a new file to ``repo``, not to the checkout."""
+        (repo / "notes.txt").write_text("moved on\n")
+        git(repo, "add", "notes.txt")
+        git(repo, "commit", "-qm", "moved on")
+
+    return commit
+
+
 def run_inputs(tmp_path: Path, repo: Path, **changes) -> dict:
     """Inputs of a run on the fixture repo, with its files and worktrees under ``tmp_path``."""
     return {
@@ -798,19 +810,32 @@ def test_uncommitted_edits_in_repo_dir_shape_neither_the_baseline_nor_the_judge(
 def test_the_run_stops_when_the_source_head_moves_and_a_resume_refuses_it(tmp_path):
     """Checkouts keep the pinned commit; a moved HEAD ends the run, and a resume refuses it."""
     repo = init_repo(tmp_path / "src")
-
-    def commit_upstream(checkout):
-        """Commit to the source repo meanwhile, as a person might."""
-        (repo / "notes.txt").write_text("moved on\n")
-        git(repo, "add", "notes.txt")
-        git(repo, "commit", "-qm", "moved on")
-
-    agents, inputs = Agents([commit_upstream, None]), run_inputs(tmp_path, repo, max_generations=2)
+    agents = Agents([committer(repo), None])
+    inputs = run_inputs(tmp_path, repo, max_generations=2)
     with pytest.raises(WorktreeError, match="HEAD moved"):
         evolution_workflow.run_evolution(inputs, step_fn=agents)
     assert len(agents.mutations()) == 1 and checkpoint(tmp_path)[0].generation == 1
     with pytest.raises(ValueError, match="another head"):
         evolution_workflow.run_evolution(inputs, step_fn=Agents([None, None]))
+
+
+@pytest.mark.parametrize("stop", [{"max_generations": 1}, {"max_usd": "0.25"}])
+def test_a_head_that_moves_in_the_last_generation_ends_the_run_with_an_error(tmp_path, stop):
+    """The pinned HEAD is checked before every stop, so a drift never ends in a normal summary."""
+    repo = init_repo(tmp_path / "src")
+    agents = Agents([committer(repo), None])
+    with pytest.raises(WorktreeError, match="HEAD moved"):
+        evolution_workflow.run_evolution(run_inputs(tmp_path, repo, **stop), step_fn=agents)
+    assert len(agents.mutations()) == 1
+
+
+def test_the_archive_records_the_exact_amount_billed(tmp_path):
+    """A hold past the default decimal precision is archived to the last digit that is billed."""
+    repo, hold = init_repo(tmp_path / "src"), "1000000000000000000000000000000.000000000001"
+    inputs = run_inputs(tmp_path, repo, max_generations=1, max_usd=hold, attempt_hold_usd=hold)
+    evolution_workflow.run_evolution(inputs, step_fn=Agents([GENUINE]))
+    state, archive, _ = checkpoint(tmp_path)
+    assert Decimal(archive.islands[0][0].cost_usd) == state.ledger.spent_usd == Decimal(hold)
 
 
 def test_a_change_to_a_tracked_file_beside_the_target_fails_the_candidate(tmp_path):

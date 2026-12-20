@@ -370,9 +370,12 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
         )
         counts, causes = Counter[str](), Counter[str]()
         used = {inputs["preflight_provider"]}  # and each mutator provider once its step is sent
-        while not (reason := policy.check(state.generation, clock() - start, stale, state.ledger)):
+        while True:
+            # Before every stop too: a drift in the last generation must not end in a summary.
             if manager.head() != head:
                 raise WorktreeError(f"the source repo HEAD moved from {head}; start a new run")
+            if reason := policy.check(state.generation, clock() - start, stale, state.ledger):
+                break
             gen = state.generation
             sel = controller.select(gen % archive.num_islands, archive)
             cid, provider = f"g{gen}-i{sel.island}", _pick(inputs["mutator_providers"], gen)
@@ -420,7 +423,7 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
             controller.update(sel.parent_id, sel.island, sel.action, reward, improved)
             metrics = {k: v for k, v in result.metrics.items() if finite(v)} if result else {}
             if status != "skipped":
-                cost = str(state.ledger.spent_usd - spent)  # 0 if the step was never dispatched
+                cost = str(state.ledger.spent_since(spent))  # 0 if the step was never dispatched
                 fields = (cid, sel.parent_id, sel.island, score, holdout, fp)
                 archive.add(Candidate(*fields, metrics, summary, status, cost))
             if status != "accepted":

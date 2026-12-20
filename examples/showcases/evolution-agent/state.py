@@ -133,6 +133,14 @@ class BudgetLedger:
         self.spent_usd = total
         return released
 
+    def spent_since(self, before: Usd) -> Decimal:
+        """Tell the USD charged since ``spent_usd`` was ``before``, without rounding.
+
+        :param before: an earlier ``spent_usd`` of this ledger.
+        :returns: the exact difference.
+        """
+        return _EXACT.subtract(self.spent_usd, _usd(before))
+
     @contextmanager
     def attempt(self, attempt_id: str, usd: Usd) -> Iterator[Callable[[object], None]]:
         """Hold ``usd`` for the block and settle on every exit, failure and cancel included.
