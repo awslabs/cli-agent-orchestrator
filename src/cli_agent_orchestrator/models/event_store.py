@@ -2,7 +2,7 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class EventPayload(BaseModel):
@@ -80,6 +80,17 @@ class StorePruned(EventPayload):
     deleted: int
     first_seq: int
     last_seq: int
+
+
+class TaskEvent(EventPayload):
+    task_id: str = Field(max_length=128)
+    kind: str = Field(max_length=48)
+    version: int
+    state: Optional[str] = Field(default=None, max_length=48)
+    status: Optional[str] = Field(default=None, max_length=48)
+    result: Optional[str] = Field(default=None, max_length=48)
+    worker_launch_id: Optional[int] = None
+    facts_summary: Optional[str] = Field(default=None, max_length=512)
 
 
 CORE_KINDS: dict[str, type[EventPayload]] = {

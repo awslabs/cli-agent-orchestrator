@@ -102,6 +102,12 @@ class _Topic:
 @dataclass
 class OkfImportReport(ImportReport):
     warnings: Dict[str, str] = field(default_factory=dict)
+    # Lossy by design (docs/issues/345-okf-export-import/design.md:133 and
+    # :277-278), counted so the loss is not silent (#1859): topics whose
+    # ``created`` differs from the ``timestamp`` import carries, and
+    # ``history/`` files the import never reads.
+    created_not_carried: int = 0
+    history_not_imported: int = 0
 
 
 class OkfArchiveBackend(MemoryArchiveBackend):
@@ -234,7 +240,11 @@ class OkfArchiveBackend(MemoryArchiveBackend):
 
         for path in sorted(src_real.rglob("*.md")):
             rel = path.relative_to(src_real).as_posix()
-            if path.name in _RESERVED_FILES or rel.split("/", 1)[0] == _HISTORY_DIR:
+            if path.name in _RESERVED_FILES:
+                continue
+            if rel.split("/", 1)[0] == _HISTORY_DIR:
+                if path.is_file():
+                    report.history_not_imported += 1
                 continue
             # rglob follows symlinks; a bundle entry linking outside src_real
             # would let untrusted content pull arbitrary readable files into
@@ -264,7 +274,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         logger.info(
             "okf_import_completed scope=%s scope_id=%s dry_run=%s imported=%d "
             "replaced=%d merged=%d skipped_conflict=%d rejected=%d "
-            "see_also_dropped=%d bodies_escaped=%d timestamps_clamped=%d",
+            "see_also_dropped=%d bodies_escaped=%d timestamps_clamped=%d "
+            "created_not_carried=%d history_not_imported=%d",
             target_scope,
             scope_id,
             dry_run,
@@ -276,6 +287,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             report.see_also_dropped,
             report.bodies_escaped,
             report.timestamps_clamped,
+            report.created_not_carried,
+            report.history_not_imported,
         )
         return report
 
@@ -341,6 +354,10 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 tag.strip() for tag in tags.split(",") if tag.strip().lower() != "provider-import"
             )
         occurred_at = self._coerce_timestamp(meta.get("timestamp"), key)
+        # Import passes only ``timestamp`` to store(); a different ``created``
+        # is reset to it (design.md:133). Counted once the topic is written.
+        created = self._coerce_timestamp(meta.get("created"), key)
+        created_dropped = created is not None and created != occurred_at
 
         # Body pipeline, in order: strip See-Also (export-only in PR 1),
         # escape structural markers, drop the leading H1 (store() writes
@@ -416,6 +433,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             # so the dry-run report matches what a real run would count.
             if self._would_clamp(occurred_at, wiki_path, exists, conflict_policy):
                 report.timestamps_clamped += 1
+            if created_dropped:
+                report.created_not_carried += 1
             if exists and conflict_policy == "replace":
                 report.replaced += 1
             elif exists:  # merge
@@ -455,6 +474,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
 
         if memory.timestamp_clamped:
             report.timestamps_clamped += 1
+        if created_dropped:
+            report.created_not_carried += 1
         if exists and conflict_policy == "replace":
             report.replaced += 1
         elif exists:  # merge
@@ -760,11 +781,14 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         Headings and link-list lines (the See-Also shape, ``- [key](...)``)
         are skipped: the description is derived pre-normalization, and raw
         ``../<scope_id>/`` link targets must never leak into frontmatter or
-        index.md.
+        index.md. A line with no word character (a stray ``)`` or ``...``)
+        is skipped too, so the description is always a real line (#1859).
         """
         for line in body.splitlines():
             stripped = line.strip()
             if not stripped or stripped.startswith("#") or stripped.startswith("- ["):
+                continue
+            if not re.search(r"\w", stripped):
                 continue
             match = re.match(r"(.+?[.!?])(?:\s|$)", stripped)
             return (match.group(1) if match else stripped)[:200]

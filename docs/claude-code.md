@@ -67,9 +67,18 @@ By default, CAO launches Claude Code with `--dangerously-skip-permissions` to by
 
 This is safe because CAO already confirms workspace trust during `cao launch` ("Do you trust all the actions in this folder?") or via `--yolo` flag. Without this flag, worker agents spawned via handoff/assign would block on the trust dialog with no way to accept it interactively.
 
-Profiles can opt into a stricter behavior by setting the `permissionMode` field, which causes the provider to pass `--permission-mode <value>` instead of `--dangerously-skip-permissions`. See [Permission Mode Override](#permission-mode-override) below. `permissionMode` takes priority over `--yolo`; when set, the provider always uses `--permission-mode <value>` regardless of yolo. When running as root/sudo, `--dangerously-skip-permissions` is omitted even in yolo mode because Claude Code rejects it under root.
+Profiles can opt into a stricter behavior by setting the `permissionMode` field, which causes the provider to pass `--permission-mode <value>` instead of `--dangerously-skip-permissions`. See [Permission Mode Override](#permission-mode-override) below. `permissionMode` takes priority over `--yolo`; when set, the provider always uses `--permission-mode <value>` regardless of yolo. When running as root/sudo, `--dangerously-skip-permissions` is omitted only for a launch whose tools include `*` (yolo), because Claude Code rejects it under root. A root launch with restricted tools still carries the flag.
 
 A fallback `_handle_trust_prompt()` method also monitors for the trust dialog and sends Enter to accept it, in case the flag doesn't cover all scenarios.
+
+**Your `~/.claude/settings.json`.** Claude Code shows a "Bypass Permissions mode" warning unless `skipDangerousModePermissionPrompt: true` is in that file. What CAO does with the file:
+
+- **Which launches can make CAO write it.** Those that carry `--dangerously-skip-permissions`. That is every launch except two: a profile with a `permissionMode` (it passes `--permission-mode <mode>` instead), and a root launch whose tools include `*` (the flag is left off). A root launch with restricted tools still carries the flag.
+- **What CAO writes.** For such a launch, when the key is missing and the file is usable (absent, or a JSON object CAO can read and write), CAO adds `skipDangerousModePermissionPrompt: true` and nothing else. It does not write over an existing value, `false` included, and logs no warning when the key is already there. It keeps the file's mode and writes UTF-8, with non-ASCII values as they are (a value holding a lone surrogate escape is the exception: the file is then written with `\u` escapes). Every write re-indents the whole file with two spaces, and a new file gets mode 0600.
+- **What CAO never writes.** A file it can't read, parse or use as a JSON object (a syntax error, a list instead of an object, no read permission), and a read-only file whose key is missing, meaning one with no write bit in its mode (whoever runs CAO, root included) or one the user running CAO can't write. It logs one warning, without the file's contents, and the launch goes on. A settings file that is a symlink, as with managed dotfiles, is followed: it stays a symlink and its target is updated, so a dotfiles repository that holds the target will show the change. A target CAO can't write is left alone with a warning.
+- **What accepting the dialog causes.** CAO answers Claude Code's bypass dialog at startup, like the trust dialog, and Claude Code then writes `true` into the file itself. That happens when the key is `false` (a launch with the flag), and when the key is missing under `--permission-mode bypassPermissions`. In both cases the file ends with `true`, but CAO did not write it. For a file CAO left alone because it is unusable, Claude Code shows its own "Settings Error" dialog (Fix with Claude, Exit, Continue without these settings). CAO does not answer that one: the terminal waits until a person does.
+- **When CAO answers the bypass dialog.** Only when the launch asked for bypass mode (`--dangerously-skip-permissions`, or `--permission-mode bypassPermissions`) and the dialog is on the visible screen, with its "WARNING" title and a choice cursor on the list. The same words in scrollback, in a file preview or in a shell banner are left alone. If the words are on the screen in a shape CAO doesn't recognise on two checks in a row, CAO logs one warning for that launch, types nothing, and the launch waits at the dialog until a person answers it or `provider_init_timeout` ends the wait.
+- **The key stays after CAO stops,** so it also silences the warning for your own `claude --dangerously-skip-permissions` runs. To remove it, delete the key from the file yourself.
 
 ## Configuration
 
@@ -80,7 +89,15 @@ When launched with an agent profile (e.g., `--agents code_supervisor`), CAO:
 1. Loads the profile from the agent store
 2. Extracts the system prompt from the Markdown content
 3. Passes it via `--append-system-prompt` (newlines escaped to `\n` for tmux compatibility)
-4. Injects MCP servers via `--mcp-config` JSON if the profile defines `mcpServers`
+4. Injects MCP servers via `--mcp-config` JSON if the profile defines `mcpServers`.
+   When CAO has a non-blank `CAO_AUTH_LOCAL_TOKEN` (local-token or IdP mode),
+   an entry whose program is one of CAO's MCP servers
+   (`cao-mcp-server` or `cao-ops-mcp-server`, also inside the `/bin/sh`
+   working-directory wrapper CAO puts around agent-plugin servers) also gets
+   `CAO_AUTH_LOCAL_TOKEN: "${CAO_AUTH_LOCAL_TOKEN:-}"` in its `env`. Claude Code
+   expands the placeholder from its own environment when it starts the server
+   (checked with Claude Code 2.1.351), so the token value is never written into
+   the config file.
 
 ### Launch Command
 
@@ -123,7 +140,7 @@ The reason is practical. A Claude Code helper once answered with Claude Code's o
 
 ## Eager Inbox Delivery
 
-Claude Code's Ink TUI buffers pasted input even while the agent is processing. CAO exploits this to deliver queued inbox messages during PROCESSING, eliminating inter-turn latency. Enable with `CAO_EAGER_INBOX_DELIVERY=true`. WAITING_USER_ANSWER is excluded: Claude Code's Ink Select widget would consume the paste as the dialog's answer (issue #896), so the message is held until the dialog closes.
+Claude Code's Ink TUI buffers pasted input even while the agent is processing. CAO exploits this to deliver queued inbox messages during PROCESSING, eliminating inter-turn latency. Enable with `CAO_EAGER_INBOX_DELIVERY=true`. WAITING_USER_ANSWER is excluded: Claude Code's Ink Select widget would consume the paste as the dialog's answer (issue #896), so the message is held until the dialog closes. On the herdr backends, where herdr can report a pane with an open dialog as idle or done, CAO also reads the pane before each delivery and holds the message if a dialog is on screen.
 
 See [Inbox Delivery](inbox-delivery.md) for the full architecture, two-flag gate, and how to enable this for other providers.
 

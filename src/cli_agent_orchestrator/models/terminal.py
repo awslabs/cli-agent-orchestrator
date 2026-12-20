@@ -82,11 +82,33 @@ class TerminalInputBlockedError(Exception):
     _schedule_deferred_init, which catches this exception specifically to leave the terminal
     running instead of tearing it down the way any other exception from initialize() (or from the
     send_input it triggers on the deferred-init path) would.
+
+    ``repeat_of_logged_hold`` is about logging only. The native-status pane check
+    (#896) sets it on a refusal that continues a hold it already logged, because
+    delivery is retried for as long as the dialog stays open; a catcher that logs
+    each refusal logs that one at DEBUG. Callers must not branch on it otherwise.
+
+    ``dialog_unreported_by_status`` is True on a WAITING_USER_ANSWER refusal
+    that came from that pane check: a dialog is on screen, and the terminal's
+    reported status is not ``waiting_user_answer``. It is about the remedy a
+    catcher names, nothing else. ``answer_user_prompt`` acts only on a terminal
+    whose reported status is ``waiting_user_answer``, so it refuses this
+    terminal, and a message that tells the caller to use it sends them to a
+    tool that cannot help. The dialog has to be answered in the terminal.
     """
 
-    def __init__(self, message: str, reason: Optional[TerminalInputBlockedReason] = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        reason: Optional[TerminalInputBlockedReason] = None,
+        *,
+        repeat_of_logged_hold: bool = False,
+        dialog_unreported_by_status: bool = False,
+    ) -> None:
         super().__init__(message)
         self.reason = reason
+        self.repeat_of_logged_hold = repeat_of_logged_hold
+        self.dialog_unreported_by_status = dialog_unreported_by_status
 
 
 class ProviderExitedInputBlockedError(TerminalInputBlockedError):
@@ -272,14 +294,30 @@ class Terminal(BaseModel):
         description=(
             "The terminal's CURRENT output generation (StatusMonitor.output_generation()), "
             "reported alongside ``status_generation`` so a client can tell three cases "
-            "apart against the dispatch boundary of a send: equal to it, nothing has "
-            "landed since the send; above it while ``status_generation`` is still at or "
-            "below it, output landed but the status was never re-earned, which is either "
+            "apart against the dispatch boundary of a send. Equal to the boundary, "
+            "nothing has landed since the send; above it while ``status_generation`` is "
+            "still at or below it, output landed but the status was never re-earned, which "
+            "is either "
             "a turn so fast its PROCESSING was never sampled or a repaint of the previous "
             "frame and the server cannot tell which, so a client must bound its wait rather "
             "than refuse until timeout (#735 review, P2-2); below it, the server's counter "
-            "was reset (restart) and the boundary no longer shares its timeline. None for "
-            "event-inbox backends (herdr) and on a server that does not report it."
+            "was reset (restart) and the boundary no longer shares its timeline. "
+            "What it counts: output that changed "
+            "the screen. A chunk that changes no cell, such as the terminal-mode codes an "
+            "idle Antigravity CLI repeats, does not advance it, and it is counted in the "
+            "same units as ``status_generation`` and the boundary. A turn that leaves every "
+            "row's text as it was is not counted either (docs/inbox-delivery.md, Submit "
+            "Confirmation). A provider read from raw output (one that does not use screen "
+            "detection, such as kiro_cli and copilot_cli, and every provider when "
+            "CAO_PYTE_STATUS is false) counts every chunk. For the others, a chunk counts "
+            "even when the text is the same if the rows CAO must read (the rows the chunk "
+            "dirtied, or every row when the text on record is unknown) hold more written "
+            "cells than the comparison budget (2 cells for each character of the chunk, "
+            "plus 512; a scroll, or a full repaint of a full screen; the budget is counted "
+            "in cells, not rows). Each later chunk that dirties a row counts too, up to and "
+            "including the first chunk that can read every row within the budget; after that "
+            "chunk, a chunk that leaves the text of every row the same does not count. "
+            "None for event-inbox backends (herdr) and on a server that does not report it."
         ),
     )
     last_active: Optional[datetime] = Field(None, description="Last active timestamp (UTC)")

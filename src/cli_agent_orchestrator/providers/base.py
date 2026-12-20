@@ -48,7 +48,13 @@ class OutputExtractionError(ValueError):
     This is the *retryable* half of the extraction contract: the response marker
     was not found, so a wider capture may still succeed. A refusal to publish
     content that was actually found is :class:`OutputExtractionRejected`.
+
+    ``terminal_id`` names the worker the step ran on. ``run_agent_step`` sets it
+    when it adds the ``terminal <id>:`` prefix, and the run-step route sends it as
+    a structured field, so no client reads the id out of the message (issue #1261).
     """
+
+    terminal_id: Optional[str] = None
 
 
 class ProviderExitedError(RuntimeError):
@@ -265,6 +271,15 @@ class BaseProvider(ABC):
     # built around.
     status_recheck_uses_screen: bool = False
 
+    # Opt-in for the same re-check in StatusMonitor.get_status() while the
+    # rolling buffer is empty. By default a cached PROCESSING is re-checked only
+    # once output has landed, and dispatch_input clears the buffer, so a pane
+    # that stays silent after a send keeps PROCESSING. Set True when
+    # get_status() reads out-of-band state and monotonic deadlines rather than
+    # the buffer: Vibe's wait for the turn report of a message must expire to
+    # ERROR also when the pane stays silent.
+    status_recheck_on_empty_buffer: bool = False
+
     # Opt-in for the deferred-init direct status probe (capture-pane bypass).
     # Set True on providers whose get_status() detector is line-oriented and
     # works correctly on a rendered capture-pane snapshot. Providers whose
@@ -416,6 +431,22 @@ class BaseProvider(ABC):
         for these providers. Both were needed for #896 — before that fix an
         inbox message was pasted into an open Claude Code AskUserQuestion
         dialog, which swallowed the text and answered itself.
+        """
+        return False
+
+    def shows_user_answer_dialog(self, pane_text: str) -> bool:
+        """Whether ``pane_text``, a fresh read of this terminal's screen, shows a
+        dialog that only a user may answer.
+
+        The backstop behind ``blocks_orchestrated_input_while_waiting_user_answer``
+        for backends whose status is the backend's own agent state rather than a
+        screen read (#896): herdr has reported ``idle`` and ``done`` with a Claude
+        Code dialog open, so ``terminal_service`` reads the pane once before
+        typing orchestrated input and asks the provider. ``pane_text`` is the
+        visible screen with escapes stripped; trailing blank rows may be present.
+
+        Default False, meaning "cannot tell": the status is then trusted as before.
+        Override by calling the provider's existing dialog detection, not a copy.
         """
         return False
 

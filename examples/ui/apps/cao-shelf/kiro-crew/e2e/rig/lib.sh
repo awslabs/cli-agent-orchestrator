@@ -17,6 +17,9 @@ set -u
 
 RIG_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXAMPLE_DIR="$(cd "$RIG_LIB_DIR/../.." && pwd)"
+# The App itself lives in apps/ at the repository root; this example only drives it.
+REPO_ROOT="$(cd "$EXAMPLE_DIR/../../../../.." && pwd)"
+APP_DIR="$REPO_ROOT/apps/cao-shelf/kiro-crew"
 
 REAL_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
 OWNER_GATEWAY_PORT=5476

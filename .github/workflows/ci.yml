@@ -33,6 +33,9 @@ jobs:
   changed-paths:
     name: Changed paths for filtered jobs
     runs-on: ubuntu-latest
+    # Seconds of work, but Unit Tests and every filtered job wait on it, so a hung
+    # checkout must not hold them for GitHub's 360-min default (#1726).
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -44,6 +47,8 @@ jobs:
       factory: ${{ steps.paths.outputs.factory }}
       docs: ${{ steps.paths.outputs.docs }}
       hermes_shelf: ${{ steps.paths.outputs.hermes_shelf }}
+      cao_shelf: ${{ steps.paths.outputs.cao_shelf }}
+      python: ${{ steps.paths.outputs.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,14 +93,29 @@ jobs:
         env:
           CAO_MUST_RUN: e2e-mock
         run: env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' --basetemp="${RUNNER_TEMP}/cao-e2e-pytest" -m e2e test/e2e/test_mock_cli_orchestration.py
+      # The real Claude Code CLI under cao-server and tmux, answered by a scripted
+      # fake Anthropic endpoint on 127.0.0.1 (#1489). Keyless: no secret, no model
+      # call. It covers what mock_cli cannot: CAO's real launch command, Claude's
+      # startup screens, MCP wiring and the status parser on the real CLI.
+      - name: Install Claude Code
+        timeout-minutes: 4
+        uses: ./.github/actions/install-claude-code
+      - name: Run real Claude Code e2e against a fake model
+        timeout-minutes: 6
+        env:
+          CAO_MUST_RUN: e2e-claude-fake
+          CAO_E2E_CLAUDE_BIN: /usr/local/bin/claude
+        run: env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' --basetemp="${RUNNER_TEMP}/cao-e2e-claude-pytest" -m e2e test/e2e/test_claude_code_fake_llm.py
       - name: Show cao-server log on failure
         # A job-level timeout can cancel the runner before any later step starts;
-        # the e2e step timeout above fails first so this diagnostic can run.
+        # the e2e step timeouts above fail first so this diagnostic can run.
         if: failure() || cancelled()
         run: |
-          if [ -d "${RUNNER_TEMP}/cao-e2e-pytest" ]; then
-            find "${RUNNER_TEMP}/cao-e2e-pytest" -path '*/cao_home_session*/server.log' -type f -print -exec tail -n 80 {} \;
-          fi
+          for dir in "${RUNNER_TEMP}/cao-e2e-pytest" "${RUNNER_TEMP}/cao-e2e-claude-pytest"; do
+            if [ -d "$dir" ]; then
+              find "$dir" -path '*/cao_home*/server.log' -type f -print -exec tail -n 80 {} \;
+            fi
+          done
 
   test:
     name: Unit Tests
@@ -104,9 +124,16 @@ jobs:
     # slower leg), so 60 is 1.5x the slowest recent run. Unbounded, a hang held
     # the runner for GitHub's default of 360 min.
     timeout-minutes: 60
+    # Not a filtered job: the suite always runs, because many of its tests read
+    # docs, skills and workflows. A PR that changes only files no Python code
+    # executes (the `python` filter in scripts/ci_changed_paths.py) runs it on
+    # 3.12 alone; pushes to main and merge-queue entries always run both (#1726).
+    # A list, not the string "changed-paths": the string marks a job that
+    # filtered-gate may count as skipped, and this one never is.
+    needs: [changed-paths]
     strategy:
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ${{ fromJSON(needs.changed-paths.outputs.python == 'true' && '["3.11", "3.12"]' || '["3.12"]') }}
 
     steps:
       - name: Checkout code
@@ -119,7 +146,11 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
+        # Through env, not `${{ }}` in the script: the matrix now comes from a
+        # job output, which zizmor's template-injection audit treats as untrusted.
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: uv python install "$PYTHON_VERSION"
 
       - name: Install dependencies
         run: uv sync --locked --all-extras --dev
@@ -135,16 +166,16 @@ jobs:
         # installs Trivy, so only the 3.12 leg claims the "unit" gate.
         env:
           CAO_MUST_RUN: ${{ matrix.python-version == '3.12' && 'unit' || '' }}
+          PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
-          if [ "${{ matrix.python-version }}" = "3.12" ]; then
+          if [ "$PYTHON_VERSION" = "3.12" ]; then
             trivy --version
           fi
           # CI intentionally includes integration-marked tests except for the Kiro
           # provider test, which requires an authenticated external CLI.
-          # examples/ui/apps/cao-shelf/hermes/tests also exercises the shared cao_shelf
-          # backend (examples/ui/apps/cao-shelf/kiro-crew/backend) through the Hermes routes.
+          # The CAO Shelf apps' tests (apps/cao-shelf/) run once, in the
+          # cao-shelf-apps job, with their own coverage floors.
           uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ \
-            examples/ui/apps/cao-shelf/hermes/tests/ \
             --ignore=test/providers/test_kiro_cli_integration.py \
             --ignore=test/e2e \
             -m "not e2e" \
@@ -154,11 +185,14 @@ jobs:
             --cov-report=json \
             --cov-fail-under=80 \
             --cov-report=term-missing \
-            -n auto --dist loadgroup \
+            -n logical --dist loadgroup \
             --durations=25 \
             -v
-        # `-n auto --dist loadgroup` (#1408): pytest-xdist runs the suite on one
-        # worker per runner CPU. No test carries an `xdist_group` mark today;
+        # `-n logical --dist loadgroup` (#1408, #1726): pytest-xdist runs the suite
+        # on one worker per LOGICAL CPU. `-n auto` counts physical cores when psutil
+        # is installed (CAO depends on it), so on the 4-vCPU public ubuntu-latest
+        # runner it started only 2 workers (`created: 2/2 workers` in the log);
+        # `logical` starts 4. No test carries an `xdist_group` mark today;
         # `--dist loadgroup` is kept so a mark can be added for a test that shares
         # a process-global resource (with no marks it behaves as `load`).
         # pytest-cov combines the workers' data, so `--cov-fail-under`, the
@@ -174,26 +208,6 @@ jobs:
         # (.coverage-baseline.json, python.floor_pct = 87.0) in the coverage-ratchet
         # job below. If the blend lands under 80 on a first run, lower THIS
         # number -- do not drop the branch data, and do not touch the line floor.
-
-      - name: Validate Markdown links
-        run: uv run python scripts/validate_markdown_links.py
-
-      # Agent Plugins 1.0.0 conformance guards. #573 requires the schemas
-      # validate on every PR; both steps are the same `make` targets a
-      # developer runs locally, so CI and pre-push execute identical code.
-      - name: Check Agent Plugins schema pin
-        run: make check-agent-plugins-schemas
-
-      # Also the on-every-PR validation of CAO's own manifests against the
-      # pinned schemas: the drift check runs the real validator over both
-      # committed packages.
-      - name: Check CAO agent plugin packages
-        run: make check-agent-plugin
-
-      # Per built package, not the source tree (#1384): a link that resolves in the
-      # repository but escapes the installed package fails here.
-      - name: Check links inside each built agent plugin package
-        run: make check-agent-plugin-links
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -353,12 +367,168 @@ jobs:
 
       - name: Install dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
-        working-directory: examples/ui/apps/cao-shelf/hermes/tests/page
+        working-directory: apps/cao-shelf/hermes/tests/page
 
       # Renders desktop/plugin.js in jsdom against a scripted plugin API.
       - name: Test the page
         run: npm test
-        working-directory: examples/ui/apps/cao-shelf/hermes/tests/page
+        working-directory: apps/cao-shelf/hermes/tests/page
+
+  # The CAO Shelf apps (apps/cao-shelf/): the shared shelf-core package, the Kiro Crew App (page,
+  # installer, manifest) and the Hermes plugin routes, plus the Kiro Crew example's rig
+  # (examples/ui/apps/cao-shelf/kiro-crew/). The shelf-core, Hermes route and page suites have
+  # coverage floors, about two points under what they measure today; the App and rig tests have
+  # none. `-o addopts=` drops the repo-wide `--cov=src`, so the
+  # figures are the app's own. Every tool gets its config file explicitly (pytest -c, mypy
+  # --config-file, black --config, isort --settings-path), so a nearer unowned pytest.ini,
+  # mypy.ini or pyproject.toml cannot replace the owned ones.
+  # 75 minutes: the timed steps allow 50 (20 for the 3.12 `uv sync`, 10 for `npm ci`, 20 for the
+  # 3.11 sync and suites; one sync took 15.5 min on 2026-11-17, see cao-mcp-apps), and the
+  # untimed suites and build about 10, so a hung step fails at its own timeout, not the job's.
+  cao-shelf-apps:
+    needs: changed-paths
+    if: ${{ needs.changed-paths.outputs.cao_shelf == 'true' }}
+    name: CAO Shelf apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    env:
+      SHELF: apps/cao-shelf
+      EXAMPLE: examples/ui/apps/cao-shelf/kiro-crew
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        timeout-minutes: 20
+        run: uv sync --locked --all-extras --dev
+
+      # The page dependencies come first: the rig's dev-server test builds with ui/node_modules.
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Install page dependencies (exact pins, install scripts off)
+        timeout-minutes: 10
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: apps/cao-shelf/kiro-crew/ui
+
+      # The repo-wide Code Quality job runs ruff over examples/ and apps/, but black and isort only
+      # over listed folders; these use the root pyproject.toml settings (100 columns, black profile).
+      - name: Python format (black, isort)
+        run: |
+          PY_DIRS="$SHELF/shelf-core/cao_shelf $SHELF/shelf-core/tests $SHELF/shelf-core/scripts \
+            $SHELF/shelf-core/fixtures/_gen $SHELF/kiro-crew/backend $SHELF/kiro-crew/tests \
+            $SHELF/kiro-crew/assets $SHELF/kiro-crew/ui/scripts $SHELF/hermes"
+          # shellcheck disable=SC2086  # PY_DIRS is a list of folders without spaces
+          uv run black --check --config pyproject.toml $PY_DIRS
+          # shellcheck disable=SC2086
+          uv run isort --check-only --settings-path pyproject.toml $PY_DIRS
+
+      - name: Backend tests (shelf-core cao_shelf, coverage floor 91%)
+        run: |
+          uv run pytest -c pyproject.toml "$SHELF/shelf-core/tests" -o addopts= -m "not e2e" -p no:cacheprovider \
+            --cov="$SHELF/shelf-core/cao_shelf" --cov-branch \
+            --cov-report=term-missing --cov-fail-under=91
+
+      # The installer, the manifest, the entry point and the remote-control texts. CAO_SHELF_NO_SKIPS
+      # turns the manifest test's "cao-ops-mcp is not installed" skip into a failure.
+      - name: Kiro Crew App tests
+        run: uv run pytest -c pyproject.toml "$SHELF/kiro-crew/tests" -o addopts= -m "not e2e" -p no:cacheprovider -rs
+        env:
+          CAO_SHELF_NO_SKIPS: "1"
+
+      - name: Hermes plugin route tests (coverage floor 94%)
+        run: |
+          uv run pytest -c pyproject.toml "$SHELF/hermes/tests" --ignore="$SHELF/hermes/tests/page" \
+            -o addopts= -m "not e2e" -p no:cacheprovider \
+            --cov="$SHELF/hermes/dashboard" --cov-branch \
+            --cov-report=term-missing --cov-fail-under=94
+
+      - name: Backend type check
+        run: |
+          uv run mypy --strict --config-file mypy.ini "$SHELF/shelf-core/cao_shelf"
+          MYPYPATH="$SHELF/shelf-core" uv run mypy --strict --config-file mypy.ini \
+            "$SHELF/kiro-crew/backend/server.py"
+
+      # The committed fixtures are what their generator writes, and they validate.
+      - name: Shelf-core fixtures
+        run: uv run python "$SHELF/shelf-core/scripts/check_fixtures.py"
+
+      # The example's rig: fake CAO, mock model, dev server and dev host. CAO_SHELF_NO_SKIPS turns
+      # the dev-server test's "ui/node_modules is missing" skip into a failure.
+      - name: Kiro Crew rig tests
+        run: uv run --project ../../../../.. pytest -c e2e/pytest.ini e2e/rig -o addopts= -p no:cacheprovider -rs
+        working-directory: examples/ui/apps/cao-shelf/kiro-crew
+        env:
+          CAO_SHELF_NO_SKIPS: "1"
+
+      # shellcheck ships on the ubuntu-latest image. --norc: a nearer unowned .shellcheckrc must not
+      # disable checks of the owned install.sh.
+      - name: Installer and rig scripts (shellcheck)
+        run: |
+          shellcheck --norc -x -P SCRIPTDIR "$SHELF/kiro-crew/install.sh"
+          shellcheck --norc -x -P SCRIPTDIR "$EXAMPLE"/e2e/rig/*.sh
+
+      - name: Page types match the schemas
+        run: node scripts/gen-types.mjs --check
+        working-directory: apps/cao-shelf/kiro-crew/ui
+
+      - name: Page type check, lint and tests (coverage floors in vitest.config.ts)
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run test:coverage
+        working-directory: apps/cao-shelf/kiro-crew/ui
+
+      # The bundle is committed: rebuilding it must give the same bytes and the same inputs hash.
+      - name: The committed bundle is what the sources build
+        run: |
+          # before the build, which rewrites the hash: a source change without a rebuilt bundle fails
+          python3 scripts/inputs_hash.py --check
+          npm run build
+          git diff --exit-code -- bundle/
+          # a file the build newly writes (a chunk, a CSS asset) is untracked, not a diff
+          test -z "$(git status --porcelain -- bundle/)"
+          npm run check:bundle
+        working-directory: apps/cao-shelf/kiro-crew/ui
+
+      # The build above wrote the page's record for the dependency gate; its externals must bring
+      # their locked runtime dependencies. Unit Tests never builds the page, so that test skips
+      # there; here CAO_SHELF_NO_SKIPS turns the skip into a failure.
+      - name: The page's shipped set includes its externals' dependencies
+        run: uv run pytest -c pyproject.toml test/test_dependency_security_review.py -k kiro_page_ships -o addopts= -p no:cacheprovider -rs
+        env:
+          CAO_SHELF_NO_SKIPS: "1"
+
+      # pyproject.toml supports 3.11, and Unit Tests does not run these suites, so they run again
+      # on 3.11 in a separate environment (the steps above keep the 3.12 one). No floors: the
+      # 3.12 run holds them.
+      - name: Backend and Hermes route tests on Python 3.11
+        timeout-minutes: 20
+        env:
+          UV_PROJECT_ENVIRONMENT: .venv-py311
+          CAO_SHELF_NO_SKIPS: "1"
+        run: |
+          uv python install 3.11
+          uv sync --locked --all-extras --dev --python 3.11
+          uv run --python 3.11 pytest -c pyproject.toml "$SHELF/shelf-core/tests" -o addopts= -m "not e2e" -p no:cacheprovider -q
+          uv run --python 3.11 pytest -c pyproject.toml "$SHELF/kiro-crew/tests" -o addopts= -m "not e2e" -p no:cacheprovider -q
+          uv run --python 3.11 pytest -c pyproject.toml "$SHELF/hermes/tests" --ignore="$SHELF/hermes/tests/page" \
+            -o addopts= -m "not e2e" -p no:cacheprovider -q
 
   cao-mcp-apps:
     name: CAO MCP Apps
@@ -512,6 +682,11 @@ jobs:
   lint:
     name: Code Quality
     runs-on: ubuntu-latest
+    # The job takes about 1 min. Unbounded, a hang would hold the runner for
+    # GitHub's 360-min default; the checks moved here from `Unit Tests` were
+    # bounded by its 60 (#1726). 30, not less: one uv sync took 15.5 min on
+    # 2026-11-17 (see cao-mcp-apps), so the sync step gets its own 20.
+    timeout-minutes: 30
 
     steps:
       - name: Checkout code
@@ -527,6 +702,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
+        timeout-minutes: 20
         run: uv sync --locked --all-extras --dev
 
       - name: Check code formatting with black
@@ -549,7 +725,7 @@ jobs:
       # deferred rules (F811, ARG, B) are documented in pyproject.toml.
       # Pin the root config because ruff otherwise uses the closest config per file.
       - name: Lint for dead code with ruff
-        run: uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ .github/pr-review/
+        run: uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/
 
       - name: Run type checker with mypy (ratchet)
         # Issue #1005. This step used to be `uv run mypy src/` with
@@ -566,6 +742,33 @@ jobs:
         # difference between a gate and a decoration, and
         # test/scripts/test_mypy_ratchet.py asserts it stays absent.
         run: uv run python scripts/mypy_ratchet.py
+
+      - name: Check agent setup guides
+        run: make check-setup-guides
+
+      # Moved here from `Unit Tests` (#1726). They read the repository's files, not
+      # the test run, so they ran once per Python version for nothing, and a path
+      # filter on the unit job would have skipped the link check on exactly the
+      # docs-only PRs that need it. This job runs once on every PR.
+      - name: Validate Markdown links
+        run: uv run python scripts/validate_markdown_links.py
+
+      # Agent Plugins 1.0.0 conformance guards. #573 requires the schemas
+      # validate on every PR; both steps are the same `make` targets a
+      # developer runs locally, so CI and pre-push execute identical code.
+      - name: Check Agent Plugins schema pin
+        run: make check-agent-plugins-schemas
+
+      # Also the on-every-PR validation of CAO's own manifests against the
+      # pinned schemas: the drift check runs the real validator over both
+      # committed packages.
+      - name: Check CAO agent plugin packages
+        run: make check-agent-plugin
+
+      # Per built package, not the source tree (#1384): a link that resolves in the
+      # repository but escapes the installed package fails here.
+      - name: Check links inside each built agent plugin package
+        run: make check-agent-plugin-links
 
   ag-ui-demo:
     name: AG-UI demo (shift-left recording)
@@ -1724,6 +1927,7 @@ jobs:
       - robotics-factory
       - docs-build
       - hermes-cao-shelf-page
+      - cao-shelf-apps
     permissions: {}
     env:
       NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1750,6 +1954,7 @@ jobs:
               "robotics-factory": "factory",
               "docs-build": "docs",
               "hermes-cao-shelf-page": "hermes_shelf",
+              "cao-shelf-apps": "cao_shelf",
           }
           failures = []
           for job_id, outcome in needs.items():

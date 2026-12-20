@@ -344,7 +344,7 @@ def test_both_start_arms_reach_the_same_verdict_on_the_same_inputs():
             for node in ast.walk(ast.parse(source))
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "ensure_plan_approved"
+            and node.func.attr == "ensure_plan_approved_recorded"
         ]
         arguments = [{kw.arg: kw.value for kw in call.keywords} for call in calls]
         assert any(
