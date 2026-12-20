@@ -31,6 +31,8 @@ _IDENTITY = {
 }
 _DIFF = ("-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv")
 _BUNDLE = ("pr.json", "changed_files.json", "diff.patch")
+# The kit's read-only profile: CAO's reviewer profile asks for a file, not this JSON reply.
+REVIEWERS = (("claude_code", "evolution_reviewer"), ("codex", "evolution_reviewer"))
 
 
 @dataclass(frozen=True)
@@ -161,7 +163,7 @@ def run_review_gate(
     evidence_dir: Path,
     source_dir: Path,
     *,
-    reviewers: Sequence[tuple[str, str]] = (("claude_code", "reviewer"), ("codex", "reviewer")),
+    reviewers: Sequence[tuple[str, str]] = REVIEWERS,
     timeout_s: float = 900,
     step_fn: Step = step,
 ) -> ReviewGateResult:
@@ -173,7 +175,8 @@ def run_review_gate(
 
     :param evidence_dir: the folder that :func:`build_local_review_evidence` wrote.
     :param source_dir: a checkout for the reviewers to read, such as one of ``head_sha``.
-    :param reviewers: the ``(provider, agent)`` pairs, in order.
+    :param reviewers: the ``(provider, agent)`` pairs, in order; by default the kit's
+        ``evolution_reviewer`` profile, which ``cao install`` must have installed, on two providers.
     :param timeout_s: time limit of each reviewer step.
     :param step_fn: the shim's ``step``, or a stand-in for tests.
     :returns: the verdicts. A reply that is not exactly the verdict object counts as one
