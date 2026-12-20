@@ -999,7 +999,7 @@ class TestMessageInComposerTriState:
     @pytest.mark.parametrize(
         ("composer", "expected"),
         [
-            ("", False),
+            ("", None),
             ("Analyze the\nlogs", True),
             ("Analyze THE logs", None),
             ("Analy\nze the logs", None),
@@ -1007,7 +1007,7 @@ class TestMessageInComposerTriState:
             ("Analyze the logs!", None),
         ],
     )
-    def test_whole_draft_allows_only_an_empty_box_or_the_message(self, composer, expected):
+    def test_whole_draft_allows_only_the_message(self, composer, expected):
         with patch.object(ts, "_capture_current_composer_region", return_value=composer):
             assert (
                 ts._message_in_composer("t1", "Analyze the logs", require_whole_draft=True)

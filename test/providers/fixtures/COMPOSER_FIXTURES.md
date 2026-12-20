@@ -33,9 +33,15 @@ composer reader anchors on the last separator and the `›` row, not the header.
 
 ## Kimi Code composer (issue #1494)
 
-The `kimi_code_composer_*.txt` files are excerpts of Kimi Code 0.23.4 on
-macOS, captured with tmux 3.8a at 110 columns. The welcome banner and viewport
-padding are omitted. The working directory in the footer is anonymized.
+These excerpts were captured on macOS with tmux 3.8a at 110 columns.
+The welcome banner and blank viewport padding are omitted. The footer
+uses a sample directory.
+
+- Kimi Code 2.3.3 shows the same message after a local HTTP stub answered
+  (`233_done`) and after it was pasted again (`233_repeated`). A submitted
+  message starts with `❯`. The editable prompt still uses `>`.
+
+The other excerpts show Kimi Code 0.23.4.
 
 - `transcript_only` shows MSG1 after submission to a local HTTP stub returning
   the fixed answer "Done.". In `transcript_and_draft`, MSG1 was pasted again

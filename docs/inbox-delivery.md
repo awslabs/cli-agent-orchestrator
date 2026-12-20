@@ -63,14 +63,16 @@ If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery r
 | Provider can... | Recovery |
 |-----------------|----------|
 | read its composer and the text is still there (`extract_current_composer`: antigravity_cli, codex, claude_code, kiro_cli, qwen_cli, boxed Kimi Code) | bare Enter |
-| read its composer, the text is gone, and it has a direct status probe (`supports_direct_status_probe`) | full re-send |
+| read its composer, the text is gone, and it has a direct status probe without requiring a whole-draft match (no current provider) | full re-send |
 | not read its composer (all other providers) | nothing is sent; the drop is logged |
 
 A full re-send is never attempted when the composer cannot be read: it would paste a second copy on top of the first and submit both.
 
 A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent.
 
-Kimi Code has both a composer reader and a direct status probe. It also opts into whole-draft matching for inbox recovery. Only an empty box permits a full re-send. A bare Enter requires the same words in the same order, including punctuation and case. If the terminal wraps a word, URL or file path in the middle, the reader sees a line break and the draft no longer matches. CAO logs the drop and sends nothing.
+Kimi Code can report PROCESSING as soon as it redraws a pasted draft. If a draft is still visible in the box, the inbox waits for the usual timeout and checks again before retrying Enter. It never pastes a second copy. An empty box can mean the first message already reached Kimi, even if the status monitor missed the turn.
+
+For Kimi, a bare Enter requires the same words in the same order, including punctuation and case. If the terminal wraps a word, URL or file path in the middle, the reader sees a line break and the draft no longer matches. CAO logs the drop and sends nothing.
 
 A partial or unrelated draft, a collapsed paste, a busy screen or an unrecognized layout also stops recovery. The legacy Kimi prompt has no reader.
 

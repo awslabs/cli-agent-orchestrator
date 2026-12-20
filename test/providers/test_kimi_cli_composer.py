@@ -27,6 +27,16 @@ def test_repeated_message_belongs_only_to_the_editable_box():
     assert read(capture("transcript_and_draft")) == MESSAGE
 
 
+def test_empty_box_on_kimi_code_0431():
+    idle = (FIXTURES / "kimi_code_0431_01_fresh_startup_idle.txt").read_text()
+    assert read(strip_terminal_escapes(idle)) == ""
+
+
+def test_kimi_code_233_changes_the_transcript_prompt_but_not_the_draft():
+    assert read(capture("233_done")) == ""
+    assert read(capture("233_repeated")) == "Run the migration once."
+
+
 def test_restored_legacy_session_cannot_mistake_a_printed_box_for_a_draft():
     provider = KimiCliProvider("term-1", "session", "window", "developer")
     pane = capture("transcript_and_draft")

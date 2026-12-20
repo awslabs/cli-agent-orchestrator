@@ -267,7 +267,9 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 - A Kimi Code pane can show the same message twice, in its transcript and in
   the editable input. [Inbox recovery](../inbox-delivery.md) reads only the
-  bottom framed prompt above the context meter. A spinner, a collapsed paste
+  bottom framed prompt above the context meter. A visible draft can repaint
+  as PROCESSING before Enter lands. CAO checks again at the deadline and
+  retries only Enter, never the paste. A spinner, a collapsed paste
   or an unsupported layout (including the legacy emoji prompt) gives no
   reliable draft. Replay the captures with
   `uv run pytest test/providers/test_kimi_cli_composer.py`.

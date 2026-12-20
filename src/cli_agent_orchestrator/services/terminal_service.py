@@ -5936,8 +5936,9 @@ def _message_in_composer(
       treating it like ``False`` (its worker is fresh, see
       ``redeliver_dropped_message_with_boundary``).
 
-    With ``require_whole_draft``, a nonempty box must match the whole message
-    apart from whitespace. Any other draft is unknown rather than absent.
+    With ``require_whole_draft``, only a matching draft allows recovery.
+    Even a known empty box is inconclusive: a fast reply can clear it before
+    any execution evidence reaches the monitor.
 
     The pane can retain historical deliveries, so cursor-adjacent or transcript
     text is never an input boundary; only the provider's own composer is.
@@ -5952,18 +5953,28 @@ def _message_in_composer(
         return None
     certain = getattr(composer, "certain_prefix", composer)
     if require_whole_draft:
-        # A probe-capable inbox can re-paste on a miss as well as press Enter
-        # on a hit. Neither is safe for a partial paste or someone else's edit.
-        if not composer:
-            return False
-        if certain != composer or composer.split() != message.split():
-            return None
-        return True
+        # False would authorize a second paste after a fast submission.
+        if certain == composer and composer.split() == message.split():
+            return True
+        return None
     if probe in _normalized_box_text(certain):
         return True
     if certain != composer and probe in _normalized_box_text(composer):
         return None
     return False
+
+
+def inbox_draft_pending(terminal_id: str) -> bool:
+    """A Kimi paste repaint alone can earn a fresh PROCESSING stamp."""
+    try:
+        provider = provider_manager.get_provider(terminal_id)
+    except ValueError:
+        return False
+    if getattr(provider, "requires_whole_draft_for_inbox", False) is not True:
+        return False
+    # Any readable draft can cause the repaint. Only the recovery path
+    # decides if it matches the message closely enough to retry Enter.
+    return bool(_capture_current_composer_region(terminal_id))
 
 
 def _message_visible_in_box(terminal_id: str, message: str) -> bool:
@@ -6062,10 +6073,8 @@ def redeliver_dropped_message_with_boundary(
     out: it says whether the agent is working, not whether the composer is
     empty. With this gate on, the full re-send runs only when
     ``_message_in_composer`` returned ``False`` -- the provider read its own
-    composer and the message is not in it. For providers that require a
-    whole-draft match, only an empty composer counts as a miss. A different
-    draft or an unreadable composer returns ``None``, so the inbox logs the
-    drop and sends nothing.
+    composer and the message is not in it. A provider that requires a
+    whole-draft match never permits a full inbox re-send.
 
     ``screen_may_show_previous_turn`` tells the direct probe that a COMPLETED on
     screen may be the receiver's EARLIER turn; see
@@ -6168,7 +6177,7 @@ def redeliver_dropped_message_with_boundary(
     if full_resend_requires_composer_evidence and in_composer is None:
         # A re-send could duplicate the first paste or submit someone else's draft.
         logger.warning(
-            "Delivery to %s unconfirmed: composer cannot be read or holds a different draft. "
+            "Delivery to %s unconfirmed: composer cannot be read or the draft cannot be verified. "
             "Skipping full re-send (attempt %d)",
             terminal_id,
             attempt,

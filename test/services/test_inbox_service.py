@@ -282,6 +282,20 @@ class TestInboxSubmitConfirmation:
             patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_MAX_RESUBMITS", 1),
         )
 
+    def test_native_pickup_uses_no_pane_capture(self):
+        from cli_agent_orchestrator.services import inbox_service
+        from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+        with (
+            patch.object(inbox_service, "status_monitor") as monitor,
+            patch.object(inbox_service.terminal_service, "inbox_draft_pending") as pending,
+        ):
+            monitor.status_observation.return_value = StatusObservation(
+                TerminalStatus.PROCESSING, None
+            )
+            assert InboxService()._wait_for_pickup("t1", 7, native=True)
+            pending.assert_not_called()
+
     def test_swallowed_enter_is_recovered_with_a_bare_enter(self):
         """No pickup after the send → the real recovery path sends a bare Enter."""
         from types import SimpleNamespace
@@ -330,16 +344,39 @@ class TestInboxSubmitConfirmation:
 
         assert enters == [("term-1", "Enter")]
 
-    def test_confirmed_pickup_sends_no_recovery(self):
+    def test_matching_draft_is_checked_once_per_processing_stamp(self):
+        from cli_agent_orchestrator.services import inbox_service
+        from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+        # Repeated polls of stamp 8 still refer to the same visible draft.
+        # Stamp 9 arrives when the delayed submit finally clears the box.
+        with (
+            patch.object(inbox_service, "status_monitor") as monitor,
+            patch.object(inbox_service, "_SUBMIT_CONFIRM_POLL_INTERVAL", 0),
+            patch.object(
+                inbox_service.terminal_service, "inbox_draft_pending", side_effect=[True, False]
+            ) as pending,
+        ):
+            monitor.status_observation.side_effect = [
+                StatusObservation(TerminalStatus.PROCESSING, stamp) for stamp in (8, 8, 9)
+            ]
+            assert InboxService()._wait_for_pickup("t1", 7)
+            assert monitor.status_observation.call_count == 3
+            assert pending.call_count == 2
+
+    @pytest.mark.parametrize(
+        "status",
+        [TerminalStatus.PROCESSING, TerminalStatus.COMPLETED, TerminalStatus.WAITING_USER_ANSWER],
+    )
+    def test_confirmed_pickup_sends_no_recovery(self, status):
         """A receiver that picks the message up must not be poked again."""
         from cli_agent_orchestrator.services.status_monitor import StatusObservation
 
         sm = MagicMock()
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.output_generation.return_value = 7
-        # PROCESSING earned at a generation past the delivery boundary: real
-        # evidence that this delivery was accepted.
-        sm.status_observation.return_value = StatusObservation(TerminalStatus.PROCESSING, 8)
+        # A fresh stamp for this delivery, not a status latched before it.
+        sm.status_observation.return_value = StatusObservation(status, 8)
 
         timeout_patch, resubmit_patch = self._fast_confirm()
         with (
@@ -2189,7 +2226,7 @@ class TestInboxRecoveryNeverDuplicates:
                 args.append("developer")
         return cls(*args)
 
-    def _deliver(self, provider, provider_type, screen, caplog=None):
+    def _deliver(self, provider, provider_type, screen, caplog=None, *, draft_repaint=False):
         import sys
 
         from cli_agent_orchestrator.services import terminal_service as ts
@@ -2201,12 +2238,13 @@ class TestInboxRecoveryNeverDuplicates:
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.output_generation.return_value = 7
         sm.probe_execution_evidence.return_value = False
-        # A submit that reaches the agent earns a post-boundary PROCESSING stamp;
-        # until then the receiver reads IDLE at the dispatch generation.
-        sm.status_observation.side_effect = lambda tid: (
-            StatusObservation(TerminalStatus.PROCESSING, 100)
-            if pane.submitted
+        pending_status = (
+            StatusObservation(TerminalStatus.PROCESSING, 8)
+            if draft_repaint
             else StatusObservation(TerminalStatus.IDLE, 7)
+        )
+        sm.status_observation.side_effect = lambda tid: (
+            StatusObservation(TerminalStatus.PROCESSING, 100) if pane.submitted else pending_status
         )
         events = []
         provider_module = sys.modules[type(provider).__module__]
@@ -2270,15 +2308,17 @@ class TestInboxRecoveryNeverDuplicates:
         assert "composer cannot be read" in caplog.text
 
     @pytest.mark.parametrize(
-        "draft",
+        "draft, repaint",
         [
-            pytest.param("[paste #1 +29 lines]", id="collapsed-paste"),
-            pytest.param("an unrelated draft", id="unrelated"),
-            pytest.param("other work: " + MESSAGE, id="matching-suffix"),
-            pytest.param(MESSAGE[:-4], id="partial-paste"),
+            pytest.param("[paste #1 +29 lines]", False, id="collapsed-paste"),
+            pytest.param("an unrelated draft", False, id="unrelated"),
+            pytest.param("other work: " + MESSAGE, False, id="matching-suffix"),
+            pytest.param(MESSAGE[:-4], False, id="partial-paste"),
+            pytest.param(MESSAGE[:-4], True, id="partial-repaint"),
+            pytest.param("an unrelated draft", True, id="unrelated-repaint"),
         ],
     )
-    def test_kimi_never_appends_to_or_submits_an_unverified_draft(self, draft, caplog):
+    def test_kimi_never_appends_to_or_submits_an_unverified_draft(self, draft, repaint, caplog):
         """Keep the old no-recovery behavior when the new reader cannot verify the draft."""
         from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
 
@@ -2288,11 +2328,13 @@ class TestInboxRecoveryNeverDuplicates:
         # Only the second occurrence is editable.
         before, between, after = capture.split(original)
         screen = f"{before}{self.MESSAGE}{between}{draft}{after}"
-        pane, events = self._deliver(self._make_provider(KimiCliProvider), "kimi_cli", screen)
+        pane, events = self._deliver(
+            self._make_provider(KimiCliProvider), "kimi_cli", screen, draft_repaint=repaint
+        )
         assert pane.enters == 1
         assert not pane.submitted
         assert events.count("post_send_message") == 1
-        assert "composer cannot be read or holds a different draft" in caplog.text
+        assert "composer cannot be read or the draft cannot be verified" in caplog.text
 
     @pytest.mark.parametrize("provider_type", [t.value for t in ProviderType])
     def test_no_provider_receives_an_inbox_message_twice_in_one_prompt(self, provider_type):
@@ -2328,6 +2370,14 @@ class TestInboxRecoveryNeverDuplicates:
         # with no log at all. Now the helper gets past the probe and records
         # that it could not recover.
         assert "composer cannot be read" in caplog.text, "a silent false confirmation is the bug"
+
+    def test_kimi_empty_draft_after_a_fast_reply_never_triggers_a_second_paste(self):
+        from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
+
+        screen = (self.FIXTURES / "kimi_code_composer_233_done.txt").read_text()
+        pane, events = self._deliver(self._make_provider(KimiCliProvider), "kimi_cli", screen)
+        assert pane.enters == 1
+        assert events.count("post_send_message") == 1
 
 
 class TestSwallowedEnterRecoveryOnRealComposers:
@@ -2433,10 +2483,15 @@ class TestSwallowedEnterRecoveryOnRealComposers:
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.output_generation.return_value = 7
         sm.probe_execution_evidence.return_value = False
-        sm.status_observation.side_effect = lambda tid: (
-            StatusObservation(TerminalStatus.PROCESSING, 100)
-            if pane.submitted
+        # Kimi reports PROCESSING while awaiting evidence. A repaint of the
+        # paste can earn a new stamp even when Enter never reached the CLI.
+        pending_status = (
+            StatusObservation(TerminalStatus.PROCESSING, 8)
+            if provider_type == "kimi_cli"
             else StatusObservation(TerminalStatus.IDLE, 7)
+        )
+        sm.status_observation.side_effect = lambda tid: (
+            StatusObservation(TerminalStatus.PROCESSING, 100) if pane.submitted else pending_status
         )
 
         def pending(tid, limit=1):

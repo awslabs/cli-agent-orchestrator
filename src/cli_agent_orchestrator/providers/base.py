@@ -287,8 +287,9 @@ class BaseProvider(ABC):
     # this False — their COMPLETED/IDLE split is not screen-detectable.
     supports_direct_status_probe: bool = False
 
-    # Opt in only when extract_current_composer returns the draft without
-    # prompt markers. Inbox recovery must leave any different draft untouched.
+    # A paste repaint can look like PROCESSING before Enter. If the provider
+    # exposes a draft, wait for it to clear. Only retry Enter on a full match.
+    # An empty box can mean the agent has already accepted the message.
     requires_whole_draft_for_inbox: bool = False
 
     # Whether the direct probe's COMPLETED verdict identifies WHICH turn
