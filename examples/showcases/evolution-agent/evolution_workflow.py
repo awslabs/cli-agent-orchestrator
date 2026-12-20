@@ -21,7 +21,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from cao_workflow import ShimError, ShimHTTPError, emit_output, get_inputs, step
@@ -134,6 +134,19 @@ def _mutate(
         timeout=float(inputs["mutator_timeout_s"]),
         working_directory=str(cwd),
     )
+
+
+def _target(name: str) -> str:
+    """Write the target as git names it: no ``.`` parts and no repeated slashes.
+
+    :param name: the ``target_file`` input, such as ``./target.py`` or ``pkg//mod.py``.
+    :returns: the plain path in the repo, such as ``target.py`` or ``pkg/mod.py``.
+    :raises ValueError: if the path is empty, absolute, or holds ``..``.
+    """
+    path = PurePosixPath(name)
+    if not path.parts or path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"target_file {name!r} is not a path inside the repo")
+    return str(path)
 
 
 def _fingerprint(checkout: Path, target: str) -> str:
@@ -308,7 +321,8 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
     """
     start = clock()
     inputs = {name: decl["default"] for name, decl in INPUTS.items() if "default" in decl} | inputs
-    target, hold = inputs["target_file"], inputs["attempt_hold_usd"]
+    inputs["target_file"] = target = _target(inputs["target_file"])  # as git names it
+    hold = inputs["attempt_hold_usd"]
     path = Path(inputs["state_path"]).resolve()
     patches = path.with_name(path.name + ".patches")  # not the stem: run.json, run.state differ
     public_cmd = shlex.split(inputs["public_eval_cmd"])
@@ -333,6 +347,25 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
             state = EvolutionState(BudgetLedger(inputs["max_eval_calls"], inputs["max_usd"]))
             archive = IslandArchive(inputs["num_islands"], MAX_PER_ISLAND, inputs["migrate_every"])
             controller, stale = ABMCTSController(inputs["seed"]), 0
+        # Checked before anything is written, so a refused start leaves no checkpoint. The judge
+        # files that the public command names are protected; their digests come from a clean
+        # checkout of the pinned commit, as repo_dir may hold uncommitted edits.
+        with manager.candidate("manifest", head) as clean:
+            if (clean / target).is_dir():
+                raise ValueError(f"target_file {target} is a folder in the pinned commit")
+            judged = [
+                a
+                for a in public_cmd
+                if not Path(a).is_absolute()
+                and (clean / a).is_file()
+                and str(PurePosixPath(a)) != target  # the target changes, so it is no judge
+            ]
+            if not judged:
+                raise ValueError(
+                    "public_eval_cmd names no judge file of the repo by a relative path, so the "
+                    "run cannot protect it; name the judge script, such as eval_public.py"
+                )
+            manifest = EvaluatorManifest(clean, judged)
 
         def snapshot() -> dict:
             """Describe the search as it stands: archive, controller and plateau count."""
@@ -353,11 +386,6 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
             state.ledger.settle(attempt_id, held)  # a crash left its spend unknown
         patches.mkdir(parents=True, exist_ok=True)
         save()
-        # The judge files that the public command names are protected. Their digests come from
-        # a clean checkout of the pinned commit: repo_dir may hold uncommitted edits.
-        with manager.candidate("manifest", head) as clean:
-            judged = [a for a in public_cmd if not Path(a).is_absolute() and (clean / a).is_file()]
-            manifest = EvaluatorManifest(clean, judged)
         task = (
             f"Improve {target} in this git checkout; `{inputs['public_eval_cmd']}` scores it, "
             "higher is better. Change only that file, and do not commit. End your reply with "

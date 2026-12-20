@@ -838,8 +838,9 @@ def test_the_archive_records_the_exact_amount_billed(tmp_path):
     assert Decimal(archive.islands[0][0].cost_usd) == state.ledger.spent_usd == Decimal(hold)
 
 
-def test_a_change_to_a_tracked_file_beside_the_target_fails_the_candidate(tmp_path):
-    """Only the target may change: an edit to another tracked file fails before any eval."""
+@pytest.mark.parametrize("spelling", ["target.py", "./target.py"])
+def test_a_change_to_a_tracked_file_beside_the_target_fails_the_candidate(tmp_path, spelling):
+    """Only the target may change, however it is spelled: another tracked edit fails first."""
     repo = init_repo(tmp_path / "src")
     (repo / "helper.py").write_text("LIMIT = 7\n")
     git(repo, "add", "helper.py")
@@ -850,9 +851,75 @@ def test_a_change_to_a_tracked_file_beside_the_target_fails_the_candidate(tmp_pa
         (checkout / "target.py").write_text(GENUINE)
         (checkout / "helper.py").write_text("LIMIT = 8\n")
 
-    inputs = run_inputs(tmp_path, repo, max_generations=1)
+    inputs = run_inputs(tmp_path, repo, max_generations=1, target_file=spelling)
     summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([widen]))
     assert (summary["failure_causes"], summary["eval_calls"]) == ({"WorktreeError": 1}, 0)
+
+
+def add_package(repo: Path) -> None:
+    """Commit a folder ``pkg`` with one module to the fixture repo."""
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "mod.py").write_text("VALUE = 1\n")
+    git(repo, "add", "pkg")
+    git(repo, "commit", "-qm", "a package")
+
+
+@pytest.mark.parametrize("spelling", ["target.py", "./target.py", ".//target.py"])
+def test_any_spelling_of_the_target_path_names_the_file_that_git_names(tmp_path, spelling):
+    """A target written with ./ or a repeated slash is the same file, so its fix is accepted."""
+    repo = init_repo(tmp_path / "src")
+    inputs = run_inputs(tmp_path, repo, max_generations=1, target_file=spelling)
+    summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([GENUINE]))
+    assert (summary["accepted_count"], summary["failure_causes"]) == (1, {})
+
+
+def test_a_nested_target_with_a_redundant_slash_is_diffed_and_scored(tmp_path):
+    """pkg//./mod.py names pkg/mod.py: its change reaches the judge, and fails no diff check."""
+    repo = init_repo(tmp_path / "src")
+    add_package(repo)
+
+    def edit(checkout):
+        """Change the nested target alone."""
+        (checkout / "pkg" / "mod.py").write_text("VALUE = 2\n")
+
+    inputs = run_inputs(tmp_path, repo, max_generations=1, target_file="pkg//./mod.py")
+    summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([edit]))
+    assert (summary["failure_causes"], summary["eval_calls"]) == ({}, 1)
+
+
+@pytest.mark.parametrize(
+    "target", ["", ".", "../target.py", "/tmp/target.py", "pkg/../mod.py", "pkg"]
+)
+def test_an_invalid_target_is_refused_before_any_step(tmp_path, target):
+    """An empty, absolute or escaping path, or a folder of the repo, is refused with no write."""
+    repo = init_repo(tmp_path / "src")
+    add_package(repo)
+    agents = Agents([GENUINE])
+    with pytest.raises(ValueError, match="target_file"):
+        inputs = run_inputs(tmp_path, repo, target_file=target)
+        evolution_workflow.run_evolution(inputs, step_fn=agents)
+    assert agents.calls == [] and not (tmp_path / "run").exists()
+
+
+def test_the_target_named_in_the_public_command_is_not_a_protected_judge_file(tmp_path):
+    """A public command that names the target too still lets the target change and be scored."""
+    repo = init_repo(tmp_path / "src")
+    public = shlex.join([sys.executable, "-I", "eval_public.py", "./target.py"])
+    inputs = run_inputs(tmp_path, repo, max_generations=1, public_eval_cmd=public)
+    summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([GENUINE]))
+    assert (summary["accepted_count"], summary["failure_causes"]) == (1, {})
+
+
+def test_a_public_command_that_names_no_judge_file_is_refused_before_any_step(tmp_path):
+    """With no judge file of the repo to protect, as for python3 -m judge, the run never starts."""
+    repo = init_repo(tmp_path / "src")
+    agents = Agents([GENUINE])
+    with pytest.raises(ValueError, match="names no judge file"):
+        public = shlex.join([sys.executable, "-m", "judge"])
+        evolution_workflow.run_evolution(
+            run_inputs(tmp_path, repo, public_eval_cmd=public), step_fn=agents
+        )
+    assert agents.calls == [] and not (tmp_path / "run").exists()
 
 
 def test_scoring_replays_the_target_diff_alone_on_a_clean_checkout(tmp_path):
