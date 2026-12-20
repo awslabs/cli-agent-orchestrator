@@ -99,10 +99,10 @@ jobs:
       # fake Anthropic endpoint on 127.0.0.1 (#1489). Keyless: no secret, no model
       # call. It covers what mock_cli cannot: CAO's real launch command, Claude's
       # startup screens, MCP wiring and the status parser on the real CLI.
-      # It covers Claude Code 2.1.139, the version pinned in the action, only:
-      # screen layouts CAO handles from later releases (2.1.212's own-line effort
-      # footer, 2.1.310's permission footer, 2.1.352's bypass dialog) are not
-      # exercised here until the pin moves.
+      # It covers only the Claude Code version pinned in the action
+      # (CLAUDE_CODE_VERSION). No screen layout that claude_code.py handles from a
+      # later release is exercised here until the pin moves, for example 2.1.212's
+      # own-line effort footer, 2.1.310's permission footer or 2.1.352's bypass dialog.
       - name: Install Claude Code
         timeout-minutes: 4
         uses: ./.github/actions/install-claude-code

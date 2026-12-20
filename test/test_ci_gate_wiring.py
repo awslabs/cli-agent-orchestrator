@@ -505,3 +505,13 @@ def test_unit_tests_always_run_and_drop_only_the_3_11_leg_for_non_python_changes
 def test_changed_paths_is_bounded_because_unit_tests_and_filtered_jobs_wait_on_it():
     timeout = _ci_jobs()["changed-paths"].get("timeout-minutes")
     assert isinstance(timeout, int) and 0 < timeout <= 10, timeout
+
+
+def test_the_pinned_claude_version_lives_only_in_the_install_action():
+    """Docs and ci.yml point at CLAUDE_CODE_VERSION instead of copying it, so a bump
+    that edits only action.yml leaves nothing stale (#1873 review)."""
+    root = CI_WORKFLOW.parents[2]
+    action = yaml.safe_load((root / ".github/actions/install-claude-code/action.yml").read_text())
+    version = action["runs"]["steps"][0]["env"]["CLAUDE_CODE_VERSION"]
+    for relpath in (".github/workflows/ci.yml", "DEVELOPMENT.md"):
+        assert version not in (root / relpath).read_text(), relpath
