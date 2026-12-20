@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { getToken, setToken } from '../auth'
 import { api, AgentDirsSettings } from '../api'
 import { useStore } from '../store'
 import { FolderOpen, Plus, X, RefreshCw } from 'lucide-react'
+import { FolderBrowserModal, normalizeDirForCompare } from './FolderBrowserModal'
 
 /** A small on/off switch (GH #280). */
 function Toggle({ on, onClick, disabled, label }: {
@@ -36,7 +37,9 @@ function Toggle({ on, onClick, disabled, label }: {
 export function SettingsPanel() {
   const [settings, setSettings] = useState<AgentDirsSettings | null>(null)
   const [newDir, setNewDir] = useState('')
+  const [browseOpen, setBrowseOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const [profileCount, setProfileCount] = useState<number | null>(null)
   const [dupCount, setDupCount] = useState(0)
   const [tokenInput, setTokenInput] = useState('')
@@ -97,17 +100,22 @@ export function SettingsPanel() {
   const apply = async (
     data: { extra_dirs?: string[]; disabled_dirs?: string[] },
     message: string,
-  ) => {
+  ): Promise<boolean> => {
+    if (busyRef.current) return false
+    busyRef.current = true
     setBusy(true)
     try {
       const result = await api.setAgentDirs(data)
       setSettings(result)
       showSnackbar({ type: 'success', message })
       refreshProfiles()
+      return true
     } catch (e: any) {
       showSnackbar({ type: 'error', message: e.message || 'Failed to update' })
       await load()
+      return false
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -189,11 +197,21 @@ export function SettingsPanel() {
     )
   }
 
+  const addDirPath = async (rawPath: string) => {
+    const trimmed = rawPath.trim()
+    if (!trimmed || busyRef.current) return
+    const normalizedTarget = normalizeDirForCompare(trimmed)
+    if ([...defaultDirs, ...extraDirs].some(d => normalizeDirForCompare(d) === normalizedTarget)) {
+      showSnackbar({ type: 'info', message: 'Directory is already in the list' })
+      return
+    }
+    setNewDir(trimmed)
+    const ok = await apply({ extra_dirs: [...settings.extra_dirs, trimmed] }, 'Directory added')
+    if (ok) setNewDir(curr => (curr === trimmed ? '' : curr))
+  }
+
   const addDir = () => {
-    const trimmed = newDir.trim()
-    if (!trimmed || extraDirs.includes(trimmed) || defaultDirs.includes(trimmed)) return
-    setNewDir('')
-    apply({ extra_dirs: [...settings.extra_dirs, trimmed] }, 'Directory added')
+    void addDirPath(newDir)
   }
 
   const removeDir = (dir: string) => {
@@ -284,6 +302,15 @@ export function SettingsPanel() {
             className="flex-1 bg-gray-900 border border-gray-700 text-gray-200 text-sm rounded-lg px-3 py-2.5 font-mono focus:border-emerald-500 focus:outline-hidden"
           />
           <button
+            type="button"
+            onClick={() => setBrowseOpen(true)}
+            disabled={busy}
+            data-testid="browse-dirs-button"
+            className="flex items-center gap-1.5 bg-gray-700 hover:bg-gray-600 disabled:opacity-40 text-white text-sm px-4 py-2.5 rounded-lg transition-colors"
+          >
+            <FolderOpen size={14} /> Browse…
+          </button>
+          <button
             onClick={addDir}
             disabled={!newDir.trim() || busy}
             className="flex items-center gap-1.5 bg-gray-700 hover:bg-gray-600 disabled:opacity-40 text-white text-sm px-4 py-2.5 rounded-lg transition-colors"
@@ -310,6 +337,17 @@ export function SettingsPanel() {
           <RefreshCw size={14} /> Refresh Profiles
         </button>
       </div>
+
+      <FolderBrowserModal
+        open={browseOpen}
+        initialPath={newDir.trim() || undefined}
+        existingDirs={[...defaultDirs, ...extraDirs]}
+        onClose={() => setBrowseOpen(false)}
+        onSelect={path => {
+          setBrowseOpen(false)
+          void addDirPath(path)
+        }}
+      />
     </div>
   )
 }

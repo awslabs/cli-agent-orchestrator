@@ -1022,3 +1022,27 @@ class TestQwenCliSupervisorOrchestration:
             )
 
         _run_supervisor_assign_three_analysts_test(provider="qwen_cli", result_check=check)
+
+
+# ---------------------------------------------------------------------------
+# Mistral Vibe provider
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.e2e
+class TestVibeSupervisorOrchestration:
+    """E2E MCP orchestration tests for Mistral Vibe.
+
+    Vibe 3.2 runs MCP tool calls inside ``run_typescript``, which ends a synchronous
+    ``handoff`` from a Vibe supervisor after 60 seconds (docs/vibe-cli.md, Known
+    limitations). The handoff cases pass only with a model that finishes the worker's task
+    within that time.
+    """
+
+    def test_supervisor_handoff(self, require_vibe):
+        """A Vibe supervisor delegates report creation through handoff."""
+        _run_supervisor_handoff_test(provider="vibe")
+
+    def test_supervisor_assign_and_handoff(self, require_vibe):
+        """A Vibe supervisor combines asynchronous assign with blocking handoff."""
+        _run_supervisor_assign_test(provider="vibe")

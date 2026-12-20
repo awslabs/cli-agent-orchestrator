@@ -9,6 +9,7 @@ Covers: ClaudeCodeProvider, KimiCliProvider, AntigravityCliProvider.
 """
 
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
+from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -76,15 +77,15 @@ class TestClaudeCodeIdleGap:
             # continues past the old 20s total window...
             35.0,  # iter2 now: gap=35-18=17<20, trust prompt → handled
             35.0,  # last_prompt_time reset to 35 — trust no longer ends the loop
-            36.0,  # iter3 now: gap=1<20, version banner → return
+            36.0,  # iter3 now: gap=1<20, composer drawn → return
         ]
         # A third frame is required because accepting trust no longer returns: the
         # model-upgrade nudge can render AFTER the trust dialog, so the handler keeps
-        # polling until it sees the version banner. Live startups do exactly this.
+        # polling until it sees the empty composer. Live startups do exactly this.
         mock_backend.get_history.side_effect = frames(
             DIALOG,
             "Yes, I trust this folder",
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         )
 
         p = self._make()
@@ -149,14 +150,14 @@ class TestClaudeCodeIdleGap:
             35.0,  # iter1 now: no prompt handled yet -> idle-gap check skipped ->
             # trust prompt found in output -> handled -> continue
             35.0,  # last_prompt_time reset to 35 — trust no longer ends the loop
-            36.0,  # iter2 now: gap=1<20, version banner -> return
+            36.0,  # iter2 now: gap=1<20, composer drawn -> return
         ]
         # side_effect rather than return_value: accepting trust no longer returns
         # (a model-upgrade nudge can follow it), so the loop needs a second frame
         # that ends it. A constant return_value would spin until the idle gap.
         mock_backend.get_history.side_effect = [
             "Yes, I trust this folder",
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
 
         p = self._make()
@@ -211,12 +212,12 @@ class TestClaudeCodeIdleGap:
             # loop continues
             8.0,  # iter2: gap=8-3=5<20, trust prompt → handled
             8.0,  # last_prompt_time reset to 8 — trust no longer ends the loop
-            9.0,  # iter3: gap=1<20, version banner → return
+            9.0,  # iter3: gap=1<20, composer drawn → return
         ]
         mock_backend.get_history.side_effect = frames(
             DIALOG,
             "Yes, I trust this folder",
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         )
 
         p = self._make()
@@ -244,12 +245,12 @@ class TestClaudeCodeIdleGap:
             # continues
             22.0,  # iter2: gap=22-5=17<20, trust prompt → handled
             22.0,  # last_prompt_time reset to 22 — trust no longer ends the loop
-            23.0,  # iter3: gap=1<20, version banner → return
+            23.0,  # iter3: gap=1<20, composer drawn → return
         ]
         mock_backend.get_history.side_effect = frames(
             DIALOG,
             "Yes, I trust this folder",
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         )
 
         p = self._make()
