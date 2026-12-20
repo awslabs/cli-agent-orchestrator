@@ -799,11 +799,12 @@ def test_evaluator_output_goes_through_the_strict_parser(tmp_path):
 
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
 def test_output_past_the_byte_cap_stops_the_evaluator(tmp_path, stream):
-    code = f"import sys\nwhile True:\n    sys.{stream}.buffer.write(b'x' * 65536)\n"
+    # 4 MiB, then the pipe stays open: a cap checked only after the run would wait for the timeout.
+    code = f"import sys, time; sys.{stream}.buffer.write(b'x' * (4 << 20)); sys.{stream}.flush(); time.sleep(60)"
     started = time.monotonic()
     with pytest.raises(EvaluationError, match="passed 1048576 bytes"):
-        BoundedEvaluator(python(code), timeout_s=60, max_output_bytes=1 << 20).run(tmp_path)
-    assert time.monotonic() - started < 15  # stopped at the cap, long before the timeout
+        BoundedEvaluator(python(code), timeout_s=30, max_output_bytes=1 << 20).run(tmp_path)
+    assert time.monotonic() - started < 10  # stopped at the cap, long before the timeout
 
 
 @pytest.mark.parametrize("sleep_s, ok", [(0.5, True), (30, False)], ids=["exits-soon", "runs-on"])
