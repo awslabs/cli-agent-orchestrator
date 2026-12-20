@@ -1,6 +1,7 @@
 """Detached git worktrees for evolution candidates, kept inside one base folder."""
 
 import os
+import shutil
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -45,6 +46,7 @@ class WorktreeManager:
         if self.base.is_relative_to(self.repo) or self.repo.is_relative_to(self.base):
             raise WorktreeError(f"worktree base {self.base} overlaps the source repo {self.repo}")
         self.base.mkdir(parents=True, exist_ok=True)
+        self._live: set[Path] = set()
 
     def create(self, name: str) -> Path:
         """Add a detached worktree of the source ``HEAD`` at ``base/name``; no branch is made.
@@ -59,21 +61,30 @@ class WorktreeManager:
             if path.parent != self.base or os.path.lexists(path):
                 raise WorktreeError(f"unsafe candidate path {name!r} for base {self.base}")
             _git(self.repo, "worktree", "add", "--detach", str(path), "HEAD")
+            self._live.add(path)
         return path
 
     def remove(self, path: Path) -> None:
-        """Remove a candidate worktree, even if dirty, locked or deleted, then prune metadata.
+        """Remove a worktree that :meth:`create` made, even if dirty, locked or damaged.
 
-        :param path: a path that :meth:`create` returned.
-        :raises WorktreeError: if the path is not directly in the base folder, or git fails.
+        Git metadata is pruned afterwards in every case.
+
+        :param path: a path that :meth:`create` returned and that is not removed yet.
+        :raises WorktreeError: if this manager did not create the path, or git fails.
         """
-        path = Path(path).resolve()
-        if path.parent != self.base:
-            raise WorktreeError(f"{path} is not a candidate worktree in {self.base}")
         with self._lock:
+            if path not in self._live:
+                raise WorktreeError(f"{path} is not a candidate worktree of this manager")
+            self._live.remove(path)
             try:
+                if path.is_symlink():  # the candidate swapped its folder for a link: never follow
+                    path.unlink()
                 # Forced twice, so a candidate that locked its worktree cannot block cleanup.
                 _git(self.repo, "worktree", "remove", "--force", "--force", str(path))
+            except WorktreeError:
+                if not path.is_dir():
+                    raise
+                shutil.rmtree(path)  # git refuses a folder whose .git file the candidate deleted
             finally:
                 _git(self.repo, "worktree", "prune")
 

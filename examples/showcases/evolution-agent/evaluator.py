@@ -59,17 +59,18 @@ def _finite(token: str) -> float:
     return value
 
 
-def parse_result(stdout: str) -> EvalResult:
-    """Parse evaluator stdout as exactly one strict JSON result.
+def parse_result(stdout: bytes) -> EvalResult:
+    """Parse evaluator stdout as exactly one strict JSON result in UTF-8.
 
     :param stdout: whole stdout: one object with the keys score, passed and metrics.
     :returns: the result.
-    :raises EvaluationError: on malformed JSON, a non-finite number, missing or extra
-        keys, a score that is not a number, a non-bool ``passed`` or non-object metrics.
+    :raises EvaluationError: on bytes that are not UTF-8, malformed or too deeply nested
+        JSON, a non-finite number, missing or extra keys, a score that is not a number,
+        a non-bool ``passed`` or non-object metrics.
     """
     try:
-        data = json.loads(stdout, parse_float=_finite, parse_constant=_finite)
-    except ValueError as exc:
+        data = json.loads(stdout.decode("utf-8"), parse_float=_finite, parse_constant=_finite)
+    except (ValueError, RecursionError) as exc:  # UnicodeDecodeError is a ValueError
         raise EvaluationError(f"evaluator output is not strict JSON: {exc}") from None
     if type(data) is not dict or data.keys() != {"score", "passed", "metrics"}:
         raise EvaluationError("evaluator result needs exactly the keys score, passed and metrics")
@@ -88,7 +89,7 @@ class BoundedEvaluator:
     :param command: argv of the evaluator; it prints one strict JSON result.
     :param timeout_s: wall-clock limit of one run.
     :param memory_bytes: ``RLIMIT_AS`` of the evaluator and its children, or ``None``;
-        Linux enforces it, macOS does not.
+        Linux enforces it, macOS may not.
     """
 
     command: Sequence[str]
@@ -117,7 +118,6 @@ class BoundedEvaluator:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
             start_new_session=True,
             preexec_fn=limit,
         ) as proc:
@@ -131,7 +131,8 @@ class BoundedEvaluator:
                 with suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
         if proc.returncode:
-            raise EvaluationError(f"evaluator exited {proc.returncode}: {stderr[-2000:]}")
+            tail = stderr[-2000:].decode(errors="replace")
+            raise EvaluationError(f"evaluator exited {proc.returncode}: {tail}")
         return parse_result(stdout)
 
 

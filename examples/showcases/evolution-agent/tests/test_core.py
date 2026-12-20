@@ -312,18 +312,27 @@ def test_concurrent_candidates_serialize_worktree_metadata_changes(repo, tmp_pat
     assert worktrees(repo) == [repo]
 
 
-@pytest.mark.parametrize("sabotage", ["lock", "delete"])
-def test_cleanup_runs_when_the_candidate_raises(repo, tmp_path, sabotage):
+@pytest.mark.parametrize("sabotage", ["lock", "delete", "drop-dotgit", "symlink-swap"])
+def test_cleanup_survives_a_candidate_that_raises_or_damages_its_worktree(repo, tmp_path, sabotage):
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    (keep / "data.txt").write_text("must survive\n")
     manager = WorktreeManager(repo, tmp_path / "wt")
     with pytest.raises(RuntimeError, match="candidate crashed"):
         with manager.candidate("boom") as path:
             (path / "untracked.txt").write_text("needs --force to remove\n")
             if sabotage == "lock":
                 git(path, "worktree", "lock", "--reason", "candidate", str(path))
+            elif sabotage == "delete":
+                shutil.rmtree(path)
+            elif sabotage == "drop-dotgit":
+                (path / ".git").unlink()  # git then refuses to remove the folder
             else:
                 shutil.rmtree(path)
+                path.symlink_to(keep, target_is_directory=True)
             raise RuntimeError("candidate crashed")
-    assert not path.exists()
+    assert not os.path.lexists(path)
+    assert (keep / "data.txt").read_text() == "must survive\n"  # cleanup never follows a link
     assert worktrees(repo) == [repo]
 
 
@@ -360,8 +369,13 @@ def test_base_must_not_overlap_the_source_repo_and_remove_stays_in_base(repo, tm
     for base in (repo / "candidates", repo.parent):
         with pytest.raises(WorktreeError, match="overlaps"):
             WorktreeManager(repo, base)
-    with pytest.raises(WorktreeError, match="not a candidate"):
-        WorktreeManager(repo, tmp_path / "wt").remove(repo)
+    manager = WorktreeManager(repo, tmp_path / "wt")
+    stray = tmp_path / "wt" / "stray"
+    stray.mkdir()
+    for outsider in (repo, stray):  # only paths this manager created may be removed
+        with pytest.raises(WorktreeError, match="not a candidate"):
+            manager.remove(outsider)
+    assert stray.is_dir()
     assert worktrees(repo) == [repo]
 
 
@@ -516,17 +530,32 @@ VALID = '{"score": 0.5, "passed": true, "metrics": {}}'
         '{"passed": true, "metrics": {}}',
         VALID.replace("{}", '{}, "extra": 1'),
         VALID + " " + VALID,
+        VALID.replace("{}", '{"m": "\xff"}').encode("latin-1"),  # not UTF-8
+        b"[" * 100_000,  # nested past the recursion limit
     ],
 )
 def test_strict_parsing_rejects_bad_payloads(payload):
     with pytest.raises(EvaluationError):
-        parse_result(payload)
+        parse_result(payload if isinstance(payload, bytes) else payload.encode())
 
 
 def test_strict_parsing_accepts_the_contract():
-    assert parse_result('{"score": 1, "passed": false, "metrics": {"n": 3}}\n') == EvalResult(
+    assert parse_result(b'{"score": 1, "passed": false, "metrics": {"n": 3}}\n') == EvalResult(
         1.0, False, {"n": 3}
     )
+
+
+@pytest.mark.parametrize(
+    "code, match",
+    [
+        ("import sys; sys.stdout.buffer.write(b'\\xff\\n')", "strict JSON"),
+        ("import sys; sys.stderr.buffer.write(b'\\xff boom\\n'); sys.exit(2)", "exited 2"),
+    ],
+    ids=["stdout", "stderr"],
+)
+def test_output_that_is_not_utf8_is_an_evaluation_error(tmp_path, code, match):
+    with pytest.raises(EvaluationError, match=match):
+        BoundedEvaluator(python(code), timeout_s=30).run(tmp_path)
 
 
 def test_evaluator_output_goes_through_the_strict_parser(tmp_path):

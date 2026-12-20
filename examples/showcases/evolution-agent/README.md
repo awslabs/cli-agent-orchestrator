@@ -22,7 +22,7 @@ The folder name has a hyphen, so it is not a Python package: put the folder on
 ## What it needs
 
 - Python 3.11 or later, and git
-- Linux or macOS (only Linux enforces the memory limit)
+- Linux or macOS (the memory-limit test runs on Linux only)
 
 ## How to run it
 
