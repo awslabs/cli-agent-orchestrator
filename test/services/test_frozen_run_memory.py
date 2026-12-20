@@ -137,6 +137,56 @@ def test_restart_before_first_terminal_compares_digest_and_refuses_drift(
     )
 
 
+def test_a_failed_re_resolution_refuses_and_names_the_rerun_command(
+    journalled_run, monkeypatch, tmp_path
+):
+    from cli_agent_orchestrator.services import memory_gateway, settings_service
+
+    def _unavailable(root):
+        raise OSError("memory store unreadable")
+
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    monkeypatch.setattr(memory_gateway, "memory_context_for_run", _unavailable)
+    with workflow_journal._connect() as connection:
+        connection.execute(
+            "UPDATE workflow_run SET memory_digest = ?, spec_snapshot = ? WHERE run_id = ?",
+            (
+                frozen_run_memory.digest("original"),
+                json.dumps({"working_directory": str(tmp_path)}),
+                journalled_run,
+            ),
+        )
+    frozen_run_memory.clear_admission(journalled_run)
+
+    with pytest.raises(frozen_run_memory.MemoryChangedError) as excinfo:
+        frozen_run_memory.check_before_create(journalled_run)
+
+    assert str(excinfo.value) == (
+        "Run admission memory could not be re-resolved; no terminal was created. "
+        "Run `cao workflow resume run-1 --decide <step_id>=rerun` to retry the step; "
+        "if it keeps failing, start a new run."
+    )
+    assert isinstance(excinfo.value.__cause__, OSError)
+    assert journalled_run not in frozen_run_memory._admission_blocks
+
+
+def test_an_unreadable_manifest_with_an_admission_digest_refuses(journalled_run):
+    with workflow_journal._connect() as connection:
+        connection.execute(
+            "UPDATE workflow_run SET memory_digest = ?, manifest_json = ? WHERE run_id = ?",
+            (frozen_run_memory.digest("original"), "{not a manifest", journalled_run),
+        )
+    assert execution_manifest.parse(workflow_journal.get_run(journalled_run).manifest_json) is None
+    frozen_run_memory.clear_admission(journalled_run)
+
+    with pytest.raises(frozen_run_memory.MemoryChangedError) as excinfo:
+        frozen_run_memory.check_before_create(journalled_run)
+
+    assert str(excinfo.value) == (
+        "Run admission memory manifest is unreadable; no terminal was created. Start a new run."
+    )
+
+
 def test_restart_with_memory_off_withholds_block_without_freezing_it(
     journalled_run, monkeypatch, tmp_path
 ):

@@ -1425,6 +1425,9 @@ class TmuxClient:
                 or k in cls._BLOCKED_PREFIX_ALLOWLIST
                 or (
                     not cls._is_blocked_env_key(k)
+                    # The server's own terminal id, if it runs inside one, is
+                    # never a new session's: each terminal gets its own.
+                    and k != "CAO_TERMINAL_ID"
                     and k.startswith(("CAO_", "KIRO_", "MISE_", "AWS_"))
                     and len(v.encode("utf-8")) < cls._MAX_ENV_VALUE_BYTES
                 )
@@ -1496,14 +1499,25 @@ class TmuxClient:
                 # was created once this method RETURNS) and the retry is
                 # blocked by "Session already exists" with a dead pane.
                 logger.error(
-                    f"tmux listing failed while creating session {session_name}: {e} — "
-                    "removing any session tmux created before re-raising"
+                    f"Could not read back new tmux session {session_name}: {e}. "
+                    "Removing any session tmux created before re-raising"
                 )
-                self._kill_via_cli(session_name)
+                # The kill also fails when there is nothing to kill, so ask
+                # tmux before telling the caller a retry is blocked.
+                removed = (
+                    self._kill_via_cli(session_name)
+                    or self._has_session_via_cli(session_name) is False
+                )
+                if not removed:
+                    raise TmuxLookupError(
+                        f"Could not read back new tmux session '{session_name}': {e}. "
+                        "It could not be removed, so a retry with the same name may be "
+                        f"refused; run `tmux kill-session -t '={session_name}'` first."
+                    ) from e
                 raise TmuxLookupError(
-                    f"Could not read tmux listing while creating session "
-                    f"'{session_name}': {e}. Any partially created session has "
-                    "been removed; the launch can be retried with the same name."
+                    f"Could not read back new tmux session '{session_name}': {e}. "
+                    "Any partially created session has been removed; the launch "
+                    "can be retried with the same name."
                 ) from e
 
             # Keep mouse-wheel input inside tmux. With mouse mode disabled,

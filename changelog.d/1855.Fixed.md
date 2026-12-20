@@ -1,0 +1,1 @@
+- A fresh Claude Code launch now waits for the empty composer before it counts as ready, so a first-run folder-trust dialog drawn after the Welcome banner is answered instead of timing init out.
