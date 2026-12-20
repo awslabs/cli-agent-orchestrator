@@ -1,4 +1,4 @@
-"""Tests for the evolution search: the island archive, the AB-MCTS controller and the workflow driver.
+"""Tests of the evolution search: island archive, AB-MCTS controller and workflow driver.
 
 The workflow tests drive real git repos and the fixture judges; only the agent steps are stubbed.
 """
@@ -7,13 +7,25 @@ import hashlib
 import json
 import math
 import os
+import re
+import shlex
+import sys
 from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
 
+import evolution_workflow
 import pytest
 import strict_json
 from archive import Candidate, IslandArchive, diff_fingerprint
 from controller import ABMCTSController, StopPolicy
-from state import BudgetLedger
+from state import BudgetLedger, EvolutionState
+from test_core import FIXTURE, GENUINE, OVERFIT, init_repo
+from worktree import WorktreeManager
+
+from cao_workflow import ShimError, ShimHTTPError
+from cao_workflow.models import StepHandle
+from cli_agent_orchestrator.constants import WORKFLOW_NAME_RE
 
 
 def cand(cid, island=0, score=0.5, status="accepted", metrics=None, diff=None) -> Candidate:
@@ -316,3 +328,156 @@ def test_stop_policy_names_the_stopper_that_fires(generation, elapsed_s, stale, 
     before = replace(budget, reserved=dict(budget.reserved))
     assert POLICY.check(generation, elapsed_s, stale, budget) == reason
     assert budget == before  # checking spends nothing
+
+
+# --- evolution_workflow.py ------------------------------------------------------------
+
+BRIEF = "is_prime calls every odd number prime."
+
+
+class Agents:
+    """Stand-in for the shim's ``step``: records each call and plays one action per generation.
+
+    :param actions: what each generation's mutator does: code to write to target.py, ``None``
+        to change nothing, or an exception to raise.
+    """
+
+    def __init__(self, actions: list) -> None:
+        """Keep the actions; the class lists the parameters."""
+        self.actions, self.calls = actions, []
+
+    def __call__(self, provider, agent, prompt, *, recovery, step_id, timeout, working_directory):
+        """Record the call, then answer the preflight or play the generation's action."""
+        target = Path(working_directory) / "target.py"
+        call = {"provider": provider, "agent": agent, "prompt": prompt, "recovery": recovery}
+        self.calls.append(call | {"step_id": step_id, "seen": target.read_text()})
+        assert re.fullmatch(WORKFLOW_NAME_RE, step_id) and timeout > 0
+        if step_id == "preflight":
+            return StepHandle(step_id, "t-0", BRIEF, "completed")
+        action = self.actions[int(re.fullmatch(r"mutate_g(\d+)_i\d+", step_id)[1])]
+        if isinstance(action, Exception):
+            raise action
+        if action is not None:
+            target.write_text(action)
+        return StepHandle(
+            step_id, "t-1", f"Read the brief.\nRewrote is_prime in {step_id}.", "done"
+        )
+
+    def mutations(self) -> list[dict]:
+        """The recorded mutator calls, in order."""
+        return [call for call in self.calls if call["step_id"] != "preflight"]
+
+
+def run_inputs(tmp_path: Path, repo: Path, **changes) -> dict:
+    """Inputs of a run on the fixture repo, with its files and worktrees under ``tmp_path``."""
+    return {
+        "repo_dir": str(repo),
+        "work_base": str(tmp_path / "wt"),
+        "state_path": str(tmp_path / "run" / "state.json"),
+        "target_file": "target.py",
+        "public_eval_cmd": shlex.join([sys.executable, "-I", "eval_public.py"]),
+        "holdout_eval_cmd": shlex.join([sys.executable, "-I", str(FIXTURE / "eval_holdout.py")]),
+        "max_generations": 7,
+        "max_eval_calls": 10,
+        "max_usd": "5.00",
+        "attempt_hold_usd": "0.25",
+        "num_islands": 2,
+        "migrate_every": 2,
+        "seed": 1,
+        **changes,
+    }
+
+
+def test_a_run_skips_repeats_rejects_overfit_bills_failures_and_accepts_a_real_fix(tmp_path):
+    repo = init_repo(tmp_path / "src")
+    baseline = (repo / "target.py").read_text()
+    agents = Agents([OVERFIT, OVERFIT, ShimError("terminal lost"), GENUINE, None, None, None])
+    inputs = run_inputs(tmp_path, repo, mutator_agents="dev-a,dev-b,dev-c")
+    summary = evolution_workflow.run_evolution(inputs, step_fn=agents)
+
+    assert summary == {
+        "stop_reason": "max_generations",
+        "generations": 7,
+        "accepted_count": 1,  # the real fix of generation 3
+        "skipped_dups": 4,  # generation 1 repeats 0's diff; 4 to 6 add nothing new
+        "failed_count": 1,  # the shim error of generation 2
+        "best_score": 1.0,
+        "eval_calls": 2,  # only generations 0 and 3 reached the public evaluator
+        "spent_usd": "1.75",  # each attempt is billed its whole hold, the failed one too
+        "archive_size": 4,  # 0 rejected, 2 failed, 3 accepted, 3 migrated to island 0
+        "providers_used": ["claude_code", "codex", "mistral_vibe"],
+    }
+    preflight, mutations = agents.calls[0], agents.mutations()
+    assert len(agents.calls) == 8 and preflight["step_id"] == "preflight"
+    assert (preflight["provider"], preflight["recovery"]) == ("mistral_vibe", "idempotent")
+    assert [c["step_id"] for c in mutations] == [f"mutate_g{g}_i{g % 2}" for g in range(7)]
+    assert {c["recovery"] for c in mutations} == {"manual"}
+    assert [c["provider"] for c in mutations] == ["claude_code", "codex"] * 3 + ["claude_code"]
+    assert [c["agent"] for c in mutations] == ["dev-a", "dev-b", "dev-c"] * 2 + ["dev-a"]
+    assert all(BRIEF in c["prompt"] for c in mutations)
+    # A refinement starts from the accepted fix; every other attempt from the baseline.
+    refined = [c for c in mutations if "already holds candidate g3-i1" in c["prompt"]]
+    assert refined and all(c["seen"] == GENUINE for c in refined)
+    assert all(c["seen"] == baseline for c in mutations if c not in refined)
+
+    state = EvolutionState.load(tmp_path / "run" / "state.json")
+    assert (state.generation, state.best_score, state.ledger.reserved) == (7, 1.0, {})
+    search = strict_json.loads((tmp_path / "run" / "state.search.json").read_bytes())
+    archive = IslandArchive.from_dict(search["archive"])
+    by_id = {c.candidate_id: c for members in archive.islands for c in members}
+    assert by_id["g0-i0"].status == "rejected" and by_id["g0-i0"].score == 1.0  # overfit
+    assert by_id["g0-i0"].holdout_score < 1.0 and by_id["g2-i0"].status == "failed"
+    assert by_id["g3-i1"].status == "accepted" and by_id["g3-i1"].holdout_score == 1.0
+    assert by_id["g3-i1"].patch_summary == "Rewrote is_prime in mutate_g3_i1."
+    assert os.listdir(tmp_path / "run" / "state.patches") == ["g3-i1.diff"]
+    assert os.listdir(tmp_path / "wt") == []  # every candidate worktree is gone
+    with WorktreeManager(repo, tmp_path / "check") as manager:
+        with manager.candidate("replay") as checkout:
+            manager.apply(checkout, tmp_path / "run" / "state.patches" / "g3-i1.diff")
+            assert (checkout / "target.py").read_text() == GENUINE
+
+
+def test_a_halt_from_cao_stops_the_run_and_a_resume_bills_the_hold_and_repeats_the_step(
+    tmp_path,
+):
+    repo = init_repo(tmp_path / "src")
+    inputs = run_inputs(tmp_path, repo, max_generations=2)
+    halted = Agents([ShimHTTPError(409, '{"detail": {"kind": "decision_required"}}')])
+    with pytest.raises(ShimHTTPError):
+        evolution_workflow.run_evolution(inputs, step_fn=halted)
+    saved = EvolutionState.load(tmp_path / "run" / "state.json")
+    assert saved.generation == 0 and saved.ledger.reserved == {"g0-i0": Decimal("0.25")}
+
+    resumed = Agents([None, None])
+    summary = evolution_workflow.run_evolution(inputs, step_fn=resumed)
+    assert resumed.mutations()[0]["prompt"] == halted.mutations()[0]["prompt"]
+    assert resumed.mutations()[0]["step_id"] == "mutate_g0_i0"
+    assert (summary["generations"], summary["spent_usd"]) == (2, "0.75")  # the old hold, then 2
+
+
+@pytest.mark.parametrize(
+    "changes, reason, generations",
+    [
+        ({"plateau_generations": 2}, "plateau", 2),
+        ({"max_eval_calls": 0}, "budget", 0),
+        ({"max_usd": "0.50"}, "budget", 2),
+        ({"wall_clock_s": 0}, "wall_clock", 0),
+    ],
+)
+def test_each_stopper_ends_a_run(tmp_path, changes, reason, generations):
+    repo = init_repo(tmp_path / "src")
+    inputs = run_inputs(tmp_path, repo, max_generations=5, **changes)
+    summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([None] * 5))
+    assert (summary["stop_reason"], summary["generations"]) == (reason, generations)
+
+
+def test_main_reads_the_inputs_and_prints_the_summary_for_cao(tmp_path, monkeypatch, capsys):
+    repo = init_repo(tmp_path / "src")
+    inputs = run_inputs(tmp_path, repo, max_generations=1)
+    monkeypatch.setenv("CAO_WORKFLOW_INPUTS", json.dumps(inputs))
+    monkeypatch.setattr(evolution_workflow, "step", Agents([GENUINE]))
+    evolution_workflow.main()
+    line = capsys.readouterr().out.strip().splitlines()[-1]
+    summary = json.loads(line.removeprefix("CAO_WORKFLOW_OUTPUT:"))
+    assert line.startswith("CAO_WORKFLOW_OUTPUT:")
+    assert (summary["accepted_count"], summary["best_score"]) == (1, 1.0)

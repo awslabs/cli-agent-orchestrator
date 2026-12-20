@@ -1,9 +1,10 @@
-# Evolution agent: safety core
+# Evolution agent
 
-The core of an evolution agent: a loop that proposes code changes, scores them,
-and keeps only real improvements. This part has no agents yet. It holds the
-guards that keep such a loop honest, and tests that drive real git repos,
-files and subprocesses.
+An evolution agent as a CAO workflow: coding agents propose changes to one file,
+a public evaluator scores them, and a hidden holdout gate keeps only real
+improvements. The safety core holds the guards that keep such a loop honest; the
+search decides what to try next. The tests drive real git repos, files and
+subprocesses, and stub only the agent steps.
 
 | Module | What it guarantees |
 |--------|--------------------|
@@ -11,7 +12,10 @@ files and subprocesses.
 | `worktree.py` | Each candidate gets a detached, locked git worktree inside one base folder. The manager makes and removes it only while that folder is still the one it opened, and it never deletes a folder that took a checkout's place. Git runs with a time limit, without hooks or filter drivers, and with only `PATH`, `HOME`, `LANG` and `LC_ALL` from your environment, so each checkout holds its files as git stores them |
 | `integrity.py` | SHA-256 digests of the evaluator files, taken from a trusted tree such as the source repo and checked in each candidate's checkout, without following any symlink |
 | `evaluator.py` | The evaluator runs in its own session without the listed credential variables, with a time limit, an output cap, an optional memory limit and a strict JSON result. A hidden holdout gate accepts a candidate only if every run passed and the gain is larger than noise |
-| `strict_json.py` | Strict JSON for the state file and evaluator results: no repeated keys, no NaN or infinities |
+| `strict_json.py` | Strict JSON for the state file and evaluator results: no repeated keys, no NaN or infinities. Files are written atomically |
+| `archive.py` | Candidates on islands. Every diff added, with any status, is registered by a fingerprint that ignores line endings, so the same change is evaluated once. Trimming keeps the Pareto elites, and ring migration copies the best accepted candidate of each island to the next one. A checkpoint loads only if it is exactly what `to_dict` writes |
+| `controller.py` | AB-MCTS by Thompson sampling. On each island, a GEN arm (a new candidate from the baseline) competes with a CONT arm for each accepted candidate (refine it). The Beta posteriors start at the Jeffreys prior, and one seeded random generator draws, so a seed and a checkpoint repeat the choices. GigaEvo-style stoppers: wall clock, generations, plateau and budget |
+| `evolution_workflow.py` | The CAO script workflow that joins the parts. `cao workflow validate` passes it with one warning, `nondeterminism`, for the clock that the wall-clock stopper reads |
 
 `tests/fixture_target/` is a synthetic target. Its judges send only the inputs,
 through a pipe, to the candidate's code, which runs in a child process and
@@ -29,6 +33,9 @@ The folder name has a hyphen, so it is not a Python package: put the folder on
 
 - Python 3.11 or later, Git 2.36 or later (for `git worktree list --porcelain -z`), and [uv](https://docs.astral.sh/uv/) (set up as in [DEVELOPMENT.md](../../../DEVELOPMENT.md))
 - Linux or macOS (the memory-limit test runs on Linux only)
+- For the workflow: a running `cao-server`, and the profiles and providers that
+  the inputs name (by default `reviewer` on `mistral_vibe`, and `developer` on
+  `claude_code` and `codex`)
 
 ## How to run it
 
@@ -43,6 +50,80 @@ A passing run ends with `N passed` and no failures or errors. Among the tests:
 - the overfit candidate scores 1.0 on the public evaluator, and the holdout gate rejects it
 - a candidate that prints a verdict of its own and exits scores 0
 - a folder that takes a candidate's place is left in place, not deleted
+- a workflow run skips a repeated diff without an eval call, bills a failed
+  agent step its hold, rejects the overfit candidate and accepts the real fix
+- a halt from CAO stops the run, and the resumed run bills the open hold and
+  sends the same prompt again
+
+## Run it as a CAO workflow
+
+Install and check the script:
+
+```bash
+mkdir -p ~/.aws/cli-agent-orchestrator/workflows
+install -m 0644 examples/showcases/evolution-agent/evolution_workflow.py \
+  ~/.aws/cli-agent-orchestrator/workflows/evolution_workflow.py
+cao workflow validate ~/.aws/cli-agent-orchestrator/workflows/evolution_workflow.py
+```
+
+CAO runs a copy of the script from a scratch folder, so `kit_dir` names this
+folder, where the modules that the script imports are. From the repository root:
+
+```bash
+cao workflow run evolution_workflow --run-id evo-1 \
+  --input kit_dir="$PWD/examples/showcases/evolution-agent" \
+  --input repo_dir="$HOME/src/target" \
+  --input work_base="$HOME/evo/evo-1/worktrees" \
+  --input state_path="$HOME/evo/evo-1/state.json" \
+  --input target_file=target.py \
+  --input public_eval_cmd="python3 -I eval_public.py" \
+  --input holdout_eval_cmd="python3 -I $HOME/evo/judges/eval_holdout.py" \
+  --input max_usd=5.00 \
+  --input attempt_hold_usd=0.25
+```
+
+The agents:
+
+- The preflight agent, `preflight_agent` on `preflight_provider`, reads the
+  target and the public evaluator in `repo_dir`, changes no file, and writes a
+  brief. Its step is `idempotent`.
+- The mutators, `mutator_agents` on `mutator_providers`, take turns by
+  generation. Each works in its own candidate checkout. Its prompt holds the
+  brief, the candidate that it refines (CONT), and up to two accepted candidates
+  as inspirations. Its step is `manual`, because its checkout is gone after a
+  crash.
+
+The inputs:
+
+- Lists are comma-separated strings. Write USD amounts with a decimal point:
+  `--input` turns `5` into an integer, and these inputs are strings.
+- The run protects each file that `public_eval_cmd` names by a relative path
+  that exists in `repo_dir`: it takes their digests from `repo_dir` and checks
+  each checkout before it scores it. Keep the holdout judge outside `repo_dir`,
+  so that no checkout holds it (but see Limits).
+- Each attempt is billed its whole `attempt_hold_usd`, as agent steps report no
+  spend. `max_eval_calls` caps the public evaluator runs; a skipped repeat uses
+  none.
+
+The run keeps its files next to `state_path`:
+
+- `state.json`: the generation, the best holdout score and the budget ledger,
+  saved before each agent step and after each generation.
+- `state.search.json`: the archive, the controller's posteriors and random
+  state, and the plateau count, saved after the state file.
+- `state.patches/<candidate>.diff`: the diff of each accepted candidate against
+  the source `HEAD`. Apply one with `git -C <repo> apply <file>`.
+
+The run's output is a summary: `stop_reason`, `generations`, `accepted_count`,
+`skipped_dups`, `failed_count`, `best_score`, `eval_calls`, `spent_usd`,
+`archive_size` and `providers_used`. The counts cover one drive of the
+workflow; the generations, eval calls, spend and best score cover the whole run.
+
+To go on after a crash, run `cao workflow resume evo-1`. The resumed run bills
+a hold that the crash left open, in full, and then makes the same choices again,
+so CAO replays the steps that ended. If a mutator step was running, CAO halts at
+it: decide with `--decide mutate_g<N>_i<K>=rerun` or `=skip`. The budget caps
+and islands come from the saved files.
 
 ## What the caller must do
 
@@ -72,7 +153,16 @@ A passing run ends with `N passed` and no failures or errors. Among the tests:
   with your whole environment.
 - Filter drivers of your own, such as Git LFS, do not run in candidate checkouts
   either. Such files stay as git stores them, for example as LFS pointer files.
+- After a hard crash (the process killed), the checkout of the running attempt
+  stays under `work_base`, locked. Remove it before you resume, or the resumed
+  attempt of that name fails:
+  `git -C <repo_dir> worktree remove -f -f <work_base>/<candidate>`.
+- A resume never restores an agent's changes. CAO replays the reply of a mutator
+  step that ended, but the changes were in a checkout that is gone, so the run
+  records that attempt as skipped.
 
 ## Clean up
 
-Nothing to clean up. The tests work in pytest's temporary folders.
+The tests work in pytest's temporary folders. A workflow run removes each
+candidate checkout when its attempt ends. Delete the folders of `state_path` and
+`work_base` when you no longer need the run's state and patches.
