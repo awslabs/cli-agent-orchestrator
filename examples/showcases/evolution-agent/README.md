@@ -257,14 +257,17 @@ them from a CAO workflow script.
   a `manual` step) to cut an accepted patch down to what its gain needs, in a
   checkout of the pinned commit. The diff of the target alone is replayed on a
   clean checkout and judged again. `passed_holdout` is true only if the public
-  judge and every holdout run pass, and the holdout mean is not below the
-  pinned commit's by more than the noise margin. `within_cap` tells whether the
-  diff has at most `max_changed_lines` (400) changed lines, as
-  `count_changed_code_lines` counts them. A change to another tracked file, or
-  no change, fails closed. So does a replayed step, as after a `skip` decision
-  on a resume: no agent edited the new checkout, so rerun `distill_patch`.
-  CAO's 409 comes out even if a checkout's cleanup fails meanwhile.
-  `repo_dir` does not change.
+  judge passes and the holdout gate accepts the diff as it accepts candidates:
+  every holdout run passes, and the mean beats the pinned commit's by more than
+  the noise margin. The agent runs as you, so the files that the holdout
+  command names are hashed before its step and checked before the holdout runs;
+  a holdout command that names a file of the repo is refused. `within_cap`
+  tells whether the diff has at most `max_changed_lines` (400) changed lines,
+  as `count_changed_code_lines` counts them. A change to another tracked file,
+  or no change, fails closed. So does a replayed step, as after a `skip`
+  decision on a resume: no agent edited the new checkout, so rerun
+  `distill_patch`. CAO's 409 comes out even if a checkout's cleanup fails
+  meanwhile. `repo_dir` does not change.
 - `review_gate.py`: `build_local_review_evidence` writes `pr.json`,
   `changed_files.json` and `diff.patch` in the layout that
   [`pr_review.py`](../../../.github/pr-review/pr_review.py) loads. It commits the

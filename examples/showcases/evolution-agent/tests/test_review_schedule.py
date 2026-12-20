@@ -147,6 +147,7 @@ def distill(
     fail=None,
     act=None,
     replayed=False,
+    manifest=None,
 ):
     """Distil ``winner`` with a stub agent that writes ``source`` to the target.
 
@@ -160,6 +161,7 @@ def distill(
     :param fail: an error that the agent step raises instead.
     :param act: a call that the agent step makes first, with its checkout.
     :param replayed: whether the step replays a stored reply, as CAO does, and writes nothing.
+    :param manifest: the trusted digests of the public judge; by default those of the repo.
     :returns: the result, and each call of the agent step with the target that it found.
     """
     calls = []
@@ -185,7 +187,7 @@ def distill(
         winner,
         BoundedEvaluator(PUBLIC, timeout_s=30),
         HoldoutGate(BoundedEvaluator(holdout, timeout_s=30)),
-        EvaluatorManifest(repo, ["eval_public.py"]),
+        manifest or EvaluatorManifest(repo, ["eval_public.py"]),
         max_changed_lines=cap,
         step_fn=agent_step,
     )
@@ -209,7 +211,7 @@ def test_distill_keeps_a_small_target_diff_that_passes_both_judges(repo, winner,
     assert result.changed_lines == count_changed_code_lines(result.distilled_diff)
     assert "+def is_prime(n):" in result.distilled_diff
     assert "unused_helper" not in result.distilled_diff
-    assert "every holdout run passed" in result.notes
+    assert result.notes == "public score 1; holdout mean 0.66 -> 1, noise 0"
     [(provider, agent, prompt, options, found)] = calls
     assert (provider, agent, found) == ("claude_code", "developer", WINNER)
     assert options == {
@@ -237,17 +239,16 @@ def test_distill_fails_a_diff_that_fails_a_holdout_run_with_a_higher_mean(repo, 
     assert "0.66 -> 0.84" in result.notes and "a holdout run failed" in result.notes
 
 
-@pytest.mark.parametrize(
-    "source, passed", [(GENUINE + "# slow\n", False), (GENUINE, True)], ids=["lower", "same"]
-)
-def test_distill_fails_a_holdout_mean_that_falls_by_more_than_noise(
-    repo, winner, tmp_path, source, passed
-):
-    """With every holdout run passed, a mean below the baseline's by more than noise fails."""
+@pytest.mark.parametrize("source", [GENUINE + "# slow\n", GENUINE], ids=["lower", "same"])
+def test_distill_fails_a_holdout_mean_without_a_gain_above_noise(repo, winner, tmp_path, source):
+    """With every holdout run passed, a mean that does not beat the baseline's by more than the
+    noise fails, as at the gate: a diff that dropped the gain must not pass.
+    """
     judge = tmp_path / "lenient.py"
     judge.write_text(LENIENT)
     result, _ = distill(repo, winner, tmp_path, source, holdout=[sys.executable, "-I", str(judge)])
-    assert result.passed_holdout is passed
+    assert result.passed_holdout is False
+    assert result.notes.endswith("; the holdout gain is not above the noise")
 
 
 def test_distill_fails_when_the_holdout_noise_is_unbounded(repo, winner, tmp_path):
@@ -284,6 +285,90 @@ def test_distill_lets_a_halt_from_cao_through(repo, winner, tmp_path):
         distill(repo, winner, tmp_path, GENUINE, fail=halt)
     assert raised.value is halt
     assert list((tmp_path / "wt").iterdir()) == []
+
+
+def test_distill_fails_when_the_agent_edits_the_hidden_holdout_judge(repo, winner, tmp_path):
+    """The files that the holdout command names are pinned before the agent step and checked
+    before the gate, so a judge that the agent rewrote never gives a verdict.
+    """
+    judge = tmp_path / "judges" / "eval_holdout.py"
+    judge.parent.mkdir()
+    shutil.copy(FIXTURE / "eval_holdout.py", judge)
+
+    def forge(work):
+        """Rewrite the hidden judge so that it passes every tree."""
+        judge.write_text('print(\'{"score": 1.0, "passed": true, "metrics": {}}\')\n')
+
+    holdout = [sys.executable, "-I", str(judge)]
+    result, _ = distill(repo, winner, tmp_path, GENUINE, holdout=holdout, act=forge)
+    assert result.distilled_diff and result.passed_holdout is False
+    assert result.notes == "IntegrityError: a file that holdout_eval_cmd names changed"
+
+
+@pytest.mark.parametrize("where", ["repo", "pinned-commit"])
+def test_distill_refuses_a_holdout_judge_that_checkouts_hold(repo, winner, tmp_path, where):
+    """A holdout command naming a file of the repo, or one that only the pinned commit still
+    holds, is refused before the agent step, as the agent could rewrite it.
+    """
+    manifest = EvaluatorManifest(repo, ["eval_public.py"])
+    if where == "pinned-commit":
+        (repo / "eval_public.py").unlink()
+
+    def never(work):
+        """Fail the test: the agent step must not run."""
+        raise AssertionError("the agent step ran")
+
+    holdout = [sys.executable, "-I", "eval_public.py"]
+    with pytest.raises(ValueError, match="names eval_public.py"):
+        distill(repo, winner, tmp_path, GENUINE, holdout=holdout, act=never, manifest=manifest)
+
+
+@pytest.mark.parametrize(
+    "source, also, trusted, why",
+    [
+        (GENUINE, {}, "print('x')\n", "IntegrityError: eval_public.py: differs in .* trusted copy"),
+        (
+            "def is_prime(n):\n    return False\n",
+            {},
+            None,
+            r"the public judge failed it, score 0\.7",
+        ),
+        (
+            "exec(open('helper.py').read())\n",
+            {"helper.py": GENUINE},
+            None,
+            "the public judge failed it, score 0",
+        ),
+    ],
+    ids=["judge-digest", "public-fails", "untracked-helper"],
+)
+def test_distill_fails_before_any_holdout_run(repo, winner, tmp_path, source, also, trusted, why):
+    """A public judge unlike the trusted one, a public failure, or a target that needs a file
+    found only in the agent's checkout fails on the clean replay, and no holdout run starts.
+    """
+    judge = tmp_path / "counted.py"
+    judge.write_text(COUNTED)
+    manifest = None
+    if trusted:
+        (tmp_path / "trusted").mkdir()
+        (tmp_path / "trusted" / "eval_public.py").write_text(trusted)
+        manifest = EvaluatorManifest(tmp_path / "trusted", ["eval_public.py"])
+    holdout = [sys.executable, "-I", str(judge)]
+    result, _ = distill(
+        repo, winner, tmp_path, source, also=also, holdout=holdout, manifest=manifest
+    )
+    assert result.distilled_diff and result.passed_holdout is False
+    assert re.fullmatch(why, result.notes)
+    assert not judge.with_suffix(".runs").exists()
+
+
+def test_distill_fails_when_a_judge_breaks_its_contract(repo, winner, tmp_path):
+    """A holdout judge that exits non-zero raises EvaluationError, and the distillation fails."""
+    judge = tmp_path / "broken.py"
+    judge.write_text("raise SystemExit(3)\n")
+    result, _ = distill(repo, winner, tmp_path, GENUINE, holdout=[sys.executable, "-I", str(judge)])
+    assert result.distilled_diff and result.passed_holdout is False
+    assert result.notes.startswith("EvaluationError: ")
 
 
 def test_distill_fails_a_replayed_step_whose_edits_are_gone(repo, winner, tmp_path):
