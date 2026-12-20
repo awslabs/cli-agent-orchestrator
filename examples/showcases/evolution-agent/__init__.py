@@ -1,9 +1,10 @@
-"""Public names of the evolution-agent core: run state, worktrees, integrity, evaluation.
+"""Public names of the evolution-agent kit: run state, worktrees, integrity, evaluation, search.
 
 The folder name has a hyphen, so it is not importable as a package: put the folder
 on ``sys.path`` and import the modules by their plain names, as this file does.
 """
 
+from archive import Candidate, IslandArchive, diff_fingerprint
 from evaluator import BoundedEvaluator, EvalResult, EvaluationError, GateDecision, HoldoutGate
 from integrity import EvaluatorManifest, IntegrityError
 from state import SCHEMA_VERSION, BudgetExceeded, BudgetLedger, EvolutionState, StateError
@@ -14,6 +15,7 @@ __all__ = [
     "BoundedEvaluator",
     "BudgetExceeded",
     "BudgetLedger",
+    "Candidate",
     "EvalResult",
     "EvaluationError",
     "EvaluatorManifest",
@@ -21,7 +23,9 @@ __all__ = [
     "GateDecision",
     "HoldoutGate",
     "IntegrityError",
+    "IslandArchive",
     "StateError",
     "WorktreeError",
     "WorktreeManager",
+    "diff_fingerprint",
 ]
