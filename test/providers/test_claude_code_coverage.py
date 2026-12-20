@@ -118,7 +118,13 @@ class TestHandleStartupPromptsBranches:
         """When the empty composer is drawn, returns immediately."""
         mock_backend.get_history.return_value = READY_SCREEN
 
-        await provider._handle_startup_prompts(idle_gap=1.0)
+        # The short outer cap bounds a regression in real time: a broken composer
+        # check spins to the cap and then fails the assertions below.
+        await provider._handle_startup_prompts(idle_gap=1.0, outer_timeout=5.0)
+
+        assert provider._startup_ready_seen is True
+        assert mock_backend.get_history.call_count == 1
+        mock_backend.send_special_key.assert_not_called()
 
     @pytest.mark.asyncio
     @patch("cli_agent_orchestrator.providers.claude_code.asyncio.sleep")

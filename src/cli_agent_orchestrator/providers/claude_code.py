@@ -210,6 +210,9 @@ WAITING_USER_ANSWER_PATTERN = (
 PLAN_APPROVAL_PATTERN = r"Would you like to proceed\?"
 TRUST_PROMPT_PATTERN = r"Yes, I trust this folder"  # Workspace trust dialog
 BYPASS_PROMPT_PATTERN = r"Yes, I accept"  # Bypass permissions confirmation dialog
+# Claude Code's startup banner. A resumed session is ready on it; on a fresh launch it
+# only starts the startup handler's idle-gap clock (see _handle_startup_prompts).
+STARTUP_BANNER_PATTERN = r"Welcome to|Claude Code v\d+"
 # The rest of that dialog's shape, as recorded from Claude Code 2.1.352
 # (test/providers/fixtures/claude_code_1781_bypass_dialog.txt): the title row is a
 # "WARNING: ... Bypass Permissions mode" line, and the two options are a list with a
@@ -1265,6 +1268,11 @@ class ClaudeCodeProvider(BaseProvider):
         loop would exit at the idle-gap boundary having never seen it. Before
         any prompt has been observed, only ``outer_timeout`` can end the loop;
         the idle-gap clock starts only once a prompt has actually been handled.
+        On a fresh launch the version banner also starts that clock (it proves
+        Claude Code is drawing), so a screen that never shows a two-rail
+        composer, such as the older one-separator TUI, ends one ``idle_gap``
+        after the banner instead of at ``outer_timeout``. Each dialog answered
+        after the banner resets the clock as usual.
 
         This method is awaited directly from initialize(), which runs on
         cao-server's single asyncio event loop. Every tmux-backed call here
@@ -1290,6 +1298,9 @@ class ClaudeCodeProvider(BaseProvider):
         outer_deadline = time.monotonic() + outer_timeout
         last_prompt_time = time.monotonic()
         any_prompt_handled = False
+        # Fresh launch only: the banner was seen, so the idle-gap clock runs even
+        # before any prompt is handled (see the docstring).
+        banner_clock_started = False
         asked_for_bypass = self._command_asks_for_bypass_mode(command)
         bypass_accepted = False
         bypass_mismatch_logged = False
@@ -1306,7 +1317,14 @@ class ClaudeCodeProvider(BaseProvider):
             if now >= outer_deadline:
                 logger.warning("Startup prompt handler hit provider_init_timeout outer cap")
                 return
-            if any_prompt_handled and now - last_prompt_time >= idle_gap:
+            if (any_prompt_handled or banner_clock_started) and now - last_prompt_time >= idle_gap:
+                if not any_prompt_handled:
+                    logger.info(
+                        "Terminal %s: Claude Code banner shown but no composer drawn within "
+                        "%ss; leaving readiness to wait_until_status",
+                        self.terminal_id,
+                        idle_gap,
+                    )
                 return  # no new prompt within the idle gap — startup settled
 
             output = await asyncio.to_thread(
@@ -1477,18 +1495,29 @@ class ClaudeCodeProvider(BaseProvider):
             #    lines have no rail above AND below them (the reason the old bare
             #    IDLE_PROMPT_PATTERN check was removed), and no dialog above has
             #    a prompt row right under its top rail. If no composer ever shows,
-            #    the loop waits out its cap and wait_until_status() remains the
-            #    real readiness gate. A resumed session keeps its own rule below.
+            #    the loop ends one idle gap after the banner (or at its cap when
+            #    no banner shows either), and wait_until_status() remains the
+            #    real readiness gate. The banner is never the ready signal here:
+            #    it only starts the idle-gap clock, so a screen without a two-rail
+            #    composer (the older one-separator TUI) does not wait out the
+            #    whole cap. A resumed session keeps its own rule below.
             if not self._resume_session_id:
                 if self.extract_current_composer(clean_output) == "":
                     logger.info("Claude Code started (composer drawn)")
                     self._startup_ready_seen = True
                     return
+                if (
+                    not banner_clock_started
+                    and not any_prompt_handled
+                    and re.search(STARTUP_BANNER_PATTERN, clean_output)
+                ):
+                    banner_clock_started = True
+                    last_prompt_time = time.monotonic()
                 await asyncio.sleep(1.0)
                 continue
 
             # A resumed session still counts the banner as ready, as before.
-            if re.search(r"Welcome to|Claude Code v\d+", clean_output):
+            if re.search(STARTUP_BANNER_PATTERN, clean_output):
                 logger.info("Claude Code started without prompts")
                 self._startup_ready_seen = True
                 return
