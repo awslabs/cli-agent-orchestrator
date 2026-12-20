@@ -10,6 +10,7 @@ import os
 import pty
 import re
 import signal
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -33,6 +34,7 @@ from typing import (
     Sequence,
     Tuple,
     TypedDict,
+    TypeVar,
     cast,
 )
 
@@ -76,6 +78,7 @@ from cli_agent_orchestrator.clients.database import (
     find_any_edge,
     get_handoff_result,
     get_inbox_messages,
+    get_launch_record,
     get_terminal_metadata,
     init_db,
     upsert_handoff_result,
@@ -434,6 +437,7 @@ class CreateTerminalBody(_CreateMessageBody):
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     delegation_kind: Optional[Literal["handoff"]] = None
     memory_pack: Optional[dict] = None
+    task_id: Optional[str] = None
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateTerminalBody":
@@ -1862,6 +1866,18 @@ async def _prime_host_sampler_if_enabled() -> None:
         await asyncio.to_thread(prime_host_sampler)
 
 
+def _sweep_tasks_at_startup() -> None:
+    try:
+        from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+        if is_tasks_enabled():
+            from cli_agent_orchestrator.services.task_service import release_orphans
+
+            release_orphans()
+    except Exception as exc:
+        logger.warning("Task startup release failed: %s", type(exc).__name__)
+
+
 async def sweep_events_daily() -> None:
     from cli_agent_orchestrator.services import event_store
 
@@ -1943,6 +1959,37 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.warning("OTel telemetry init failed; continuing", exc_info=True)
     init_db()
+    from cli_agent_orchestrator.security import auth as backlog_auth
+
+    backlog_mode, backlog_attempts_mode, backlog_ttl = settings_service.get_backlog_activation(
+        not backlog_auth.is_auth_enabled() or backlog_auth.is_local_token_mode()
+    )
+    backlog_attempts = None
+    if backlog_mode == "effective":
+        from cli_agent_orchestrator.constants import DATABASE_FILE
+        from cli_agent_orchestrator.services.backlog.migration import migrate, migrate_attempts
+        from cli_agent_orchestrator.services.backlog.refresh import (
+            AttemptSettings,
+            RefreshCoordinator,
+        )
+
+        backlog_attempts = AttemptSettings(backlog_attempts_mode, (backlog_ttl or 0) * 1000)
+        try:
+            migrate(DATABASE_FILE)
+            if backlog_attempts.active:
+                migrate_attempts(DATABASE_FILE)
+        except sqlite3.Error:
+            server_lock_handle.release()
+            raise RuntimeError("backlog schema migration failed") from None
+        if not backlog_attempts.active:
+            # Attempts off: never serve a slice 2 state left by an earlier on period.
+            try:
+                RefreshCoordinator(DATABASE_FILE).reproject_without_attempts()
+            except Exception as exc:
+                logger.error("Backlog attempts re-projection failed (%s)", type(exc).__name__)
+                server_lock_handle.release()
+                raise RuntimeError("backlog attempts re-projection failed") from None
+    _sweep_tasks_at_startup()
     from cli_agent_orchestrator.utils import agent_profiles
 
     agent_profiles.warn_reserved_installed_profiles()
@@ -2113,7 +2160,14 @@ async def lifespan(app: FastAPI):
         herdr_inbox_task = asyncio.create_task(app_svc.start())
         logger.info("Herdr app inbox service started")
 
-    yield
+    if backlog_mode == "off":
+        yield
+    else:
+        from cli_agent_orchestrator.api.backlog import serve
+        from cli_agent_orchestrator.constants import DATABASE_FILE
+
+        async with serve(backlog_mode, app, DATABASE_FILE, backlog_attempts):
+            yield
 
     # AG-UI ambient streams: backstop for launches whose shutdown reaches the
     # lifespan before the streams close (uvicorn waits for connections first).
@@ -5709,7 +5763,8 @@ async def create_terminal_in_session(
                 claim_id,
                 caller_id,
             )
-        result = await terminal_service.create_terminal(
+        spawn_primitive = _spawn_primitive_for_create(body, "unknown")
+        create_kwargs = dict(
             provider=resolved_provider,
             agent_profile=agent_profile,
             session_name=session_name,
@@ -5717,7 +5772,6 @@ async def create_terminal_in_session(
             working_directory=working_directory,
             allowed_tools=allowed_tools_list,
             registry=get_plugin_registry(request),
-            caller_id=caller_id,
             defer_init=defer_init,
             initial_message=initial_message,
             initial_message_orchestration_type=orch_type,
@@ -5727,29 +5781,118 @@ async def create_terminal_in_session(
             model=model,
             use_worktree=use_worktree,
             idempotency_key=idempotency_key,
-            **lookup_kwargs,
             claim_id=claim_id,
             create_working_directory=create_working_directory,
             **_launch_options(launch_plan),
-            spawn_primitive=_spawn_primitive_for_create(body, "unknown"),
         )
-        # Written before the response so the caller cannot go idle before the
-        # server knows it is waiting on this worker. An idempotent replay returns
-        # the worker the first attempt created, whose edge already exists. Any
-        # edge counts, closed ones too: a replay after the first edge closed
-        # would otherwise write an edge that is never armed (the task was
-        # delivered once already) and would stay OPEN for good.
-        if expect_callback:
-            existing_edge = await asyncio.to_thread(find_any_edge, caller_id, result.id)
-            if existing_edge is None:
-                await asyncio.to_thread(
-                    create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
-                )
-                await asyncio.to_thread(
-                    delegation_callback_service.refresh_waiting_labels, [caller_id]
-                )
-        _set_launch_note(response, launch_plan)
-        return result
+        existing = None
+        if body and body.task_id:
+            from cli_agent_orchestrator.services import task_service
+            from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+            if not is_tasks_enabled():
+                raise HTTPException(status_code=404, detail="tasks disabled")
+            try:
+                current_task = await asyncio.to_thread(task_service.get, body.task_id)
+                if current_task["owner"] != str(caller_id):
+                    raise PermissionError("only the task owner may assign a worker")
+                if current_task["state"] != "ready" and not (
+                    idempotency_key and current_task["state"] == "assigned"
+                ):
+                    raise ValueError("task must be ready and owned by caller")
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            except (ValueError, KeyError) as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            if idempotency_key:
+                idempotency_key = f"{idempotency_key}:task:{body.task_id}"
+                create_kwargs["idempotency_key"] = idempotency_key
+                if current_task["state"] == "assigned":
+                    try:
+                        existing = await terminal_service.create_terminal(
+                            caller_id=caller_id,
+                            lookup_only=True,
+                            spawn_primitive=spawn_primitive,
+                            **create_kwargs,
+                        )
+                    except IdempotencyKeyNotFound as exc:
+                        if lookup_only:
+                            raise
+                        raise HTTPException(
+                            status_code=409, detail="task already assigned"
+                        ) from exc
+                    if str(existing.id) != current_task["assignee"]:
+                        raise HTTPException(
+                            status_code=409, detail="task assigned to another worker"
+                        )
+        if body and body.task_id and not is_tasks_enabled():
+            raise HTTPException(status_code=404, detail="tasks disabled")
+        result = existing or await terminal_service.create_terminal(
+            caller_id=caller_id,
+            spawn_primitive=spawn_primitive,
+            **create_kwargs,
+            **lookup_kwargs,
+        )
+        try:
+            if body and body.task_id:
+                try:
+                    linked_task = await asyncio.to_thread(task_service.get, body.task_id)
+                    if linked_task["state"] == "assigned" and linked_task["assignee"] == str(
+                        result.id
+                    ):
+                        pass
+                    elif current_task["state"] == "assigned":
+                        raise ValueError("idempotency key does not match the assigned worker")
+                    else:
+                        try:
+                            launch_record = await asyncio.to_thread(
+                                get_launch_record, str(result.id)
+                            )
+                            worker_launch_id = (launch_record or {}).get("id")
+                        except Exception:
+                            worker_launch_id = None
+                            logger.warning("Task assignment launch record read failed")
+                        await asyncio.to_thread(
+                            task_service.assign,
+                            body.task_id,
+                            actor=str(caller_id),
+                            assignee=str(result.id),
+                            worker_launch_id=worker_launch_id,
+                        )
+                except (ValueError, KeyError, PermissionError) as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+            # Written before the response so the caller cannot go idle before the
+            # server knows it is waiting on this worker. An idempotent replay returns
+            # the worker the first attempt created, whose edge already exists. Any
+            # edge counts, closed ones too: a replay after the first edge closed
+            # would otherwise write an edge that is never armed (the task was
+            # delivered once already) and would stay OPEN for good.
+            if expect_callback:
+                existing_edge = await asyncio.to_thread(find_any_edge, caller_id, result.id)
+                if existing_edge is None:
+                    await asyncio.to_thread(
+                        create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
+                    )
+                    await asyncio.to_thread(
+                        delegation_callback_service.refresh_waiting_labels, [caller_id]
+                    )
+            _set_launch_note(response, launch_plan)
+            return result
+        except Exception:
+            if (
+                body
+                and body.task_id
+                and existing is None
+                and not lookup_only
+                and not terminal_service.last_create_was_replay()
+            ):
+                try:
+                    await asyncio.to_thread(
+                        terminal_service.delete_terminal, result.id, end_reason="deleted"
+                    )
+                except Exception:
+                    logger.warning("Could not delete terminal after launch failure")
+            raise
     except HTTPException:
         # Deliberate 4xx (e.g. the initial_message/defer_init guard, invalid
         # orchestration_type) — propagate as-is instead of masking as a 500.
@@ -13563,6 +13706,200 @@ async def fleet_worker_endpoint(
             ),
             detail=e.format_message(),
         )
+
+
+from cli_agent_orchestrator.models.task import (
+    ApprovalInput,
+    TaskDependencies,
+    TaskInput,
+    WorkerReport,
+)
+
+
+def _tasks_enabled() -> None:
+    from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+    if not is_tasks_enabled():
+        raise HTTPException(status_code=404, detail="tasks disabled")
+
+
+def _task_read_enabled(
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> None:
+    _tasks_enabled()
+
+
+def _task_write_enabled(
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> None:
+    _tasks_enabled()
+
+
+def _task_caller(caller_id: Optional[str]) -> str:
+    if not caller_id or get_terminal_metadata(caller_id) is None:
+        raise HTTPException(status_code=403, detail="active caller terminal required")
+    return caller_id
+
+
+_TaskResult = TypeVar("_TaskResult")
+
+
+def _task_action(action: Callable[[], _TaskResult]) -> _TaskResult:
+    try:
+        return action()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="task not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+class _NoTaskPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+@app.get("/tasks", dependencies=[Depends(_task_read_enabled)])
+def list_task_records() -> list[dict]:
+    from cli_agent_orchestrator.services import task_service
+
+    return task_service.list_tasks()
+
+
+@app.post("/tasks", dependencies=[Depends(_task_write_enabled)], status_code=201)
+def create_task_record(
+    body: TaskInput,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    terminal = get_terminal_metadata(actor)
+    terminal_root = terminal.get("working_directory") if terminal else None
+    try:
+        if not terminal_root:
+            raise ValueError("caller terminal has no working directory")
+        root = os.path.realpath(terminal_root)
+        if root in {os.path.sep, os.path.realpath(os.path.expanduser("~"))}:
+            raise ValueError("unbounded caller directory")
+        candidate = os.path.realpath(body.working_directory)
+        if candidate == root:
+            checked = root
+        elif candidate.startswith(root + os.sep):
+            checked = candidate
+        else:
+            raise ValueError("task directory outside caller directory")
+        if not os.path.isdir(checked):
+            raise ValueError("task directory does not exist")
+    except (ValueError, OSError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="task working_directory must be inside the caller terminal's directory",
+        ) from exc
+    return _task_action(
+        lambda: task_service.create(
+            **{**body.model_dump(), "working_directory": checked}, actor=actor
+        )
+    )
+
+
+@app.get("/tasks/{task_id}", dependencies=[Depends(_task_read_enabled)])
+def get_task_record(
+    task_id: str,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.get(task_id))
+
+
+@app.post("/tasks/{task_id}/approve", dependencies=[Depends(_task_write_enabled)])
+def approve_task_record(
+    task_id: str,
+    body: ApprovalInput,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    return _task_action(
+        lambda: task_service.approve(task_id, actor=actor, check=body.check, version=body.version)
+    )
+
+
+@app.post("/tasks/{task_id}/dependencies", dependencies=[Depends(_task_write_enabled)])
+def change_task_dependencies(
+    task_id: str,
+    body: TaskDependencies,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    return _task_action(
+        lambda: task_service.change_dependencies(task_id, actor=actor, **body.model_dump())
+    )
+
+
+@app.post("/tasks/{task_id}/status", dependencies=[Depends(_task_write_enabled)])
+def report_task_status(
+    task_id: str,
+    body: WorkerReport,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    return _task_action(
+        lambda: task_service.report_status(task_id, actor=actor, **body.model_dump())
+    )
+
+
+@app.post("/tasks/{task_id}/evaluate", dependencies=[Depends(_task_write_enabled)])
+def evaluate_task_record(
+    task_id: str,
+    body: Optional[_NoTaskPayload] = None,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.evaluate(task_id, actor=_task_caller(caller_id)))
+
+
+@app.post("/tasks/{task_id}/hold", dependencies=[Depends(_task_write_enabled)])
+def hold_task_record(
+    task_id: str,
+    body: Optional[_NoTaskPayload] = None,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.hold(task_id, actor=_task_caller(caller_id)))
+
+
+@app.post("/tasks/{task_id}/cancel", dependencies=[Depends(_task_write_enabled)])
+def cancel_task_record(
+    task_id: str,
+    body: Optional[_NoTaskPayload] = None,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.cancel(task_id, actor=_task_caller(caller_id)))
+
+
+@app.post("/tasks/{task_id}/check-change", dependencies=[Depends(_task_write_enabled)])
+def request_task_check_change(
+    task_id: str,
+    body: ApprovalInput,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(
+        lambda: task_service.request_check_change(
+            task_id, actor=_task_caller(caller_id), check=body.check
+        )
+    )
 
 
 # Static file serving for built web UI.

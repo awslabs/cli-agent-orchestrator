@@ -1,0 +1,170 @@
+"""Contained artifact reads and typed backlog acceptance facts."""
+
+import hashlib
+import os
+import sqlite3
+import stat
+from contextlib import ExitStack
+from dataclasses import dataclass
+from typing import Any, Iterator, cast
+
+from cli_agent_orchestrator.services.done_checks import (
+    MAX_ARTIFACT_BYTES,
+    PERSON_ACCEPTANCE_CHANNEL,
+    canonical_hash,
+    evaluate_facts,
+    validate_check,
+)
+
+from .models import LOCAL_OPERATOR, Result, Workplace
+
+
+@dataclass(frozen=True)
+class BacklogItemSubject:
+    workplace: str
+    item_id: str
+    check_hash: str
+
+
+def validated_hash(check: dict | None, root: str) -> str | None:
+    if check is None:
+        return None
+    try:
+        return validate_check(check, root)
+    except (OSError, ValueError):
+        return None
+
+
+def frozen_check_is_valid(check: dict | None, check_hash: str | None, root: str) -> bool:
+    return (
+        check is not None
+        and check_hash is not None
+        and canonical_hash(check) == check_hash
+        and validated_hash(check, root) == check_hash
+    )
+
+
+def read_artifact(spec: dict, workplace: Workplace) -> dict | None:
+    directory_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    with ExitStack() as stack:
+        directory = os.open(workplace.root, directory_flags)
+        stack.callback(os.close, directory)
+        root = os.fstat(directory)
+        if (root.st_dev, root.st_ino) != (workplace.root_device, workplace.root_inode):
+            return None
+        segments = spec["path"].split("/")
+        if any(segment in ("", ".", "..") for segment in segments):
+            return None
+        try:
+            for segment in segments[:-1]:
+                directory = os.open(segment, directory_flags, dir_fd=directory)
+                stack.callback(os.close, directory)
+            descriptor = os.open(
+                segments[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
+            )
+        except FileNotFoundError:
+            return {"exists": False}
+        with os.fdopen(descriptor, "rb") as artifact:
+            before = os.fstat(artifact.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_ARTIFACT_BYTES:
+                return None
+            digest = hashlib.sha256()
+            size = 0
+            for chunk in iter(lambda: artifact.read(65536), b""):
+                size += len(chunk)
+                if size > MAX_ARTIFACT_BYTES:
+                    return None
+                digest.update(chunk)
+            after = os.fstat(artifact.fileno())
+            if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                after.st_size,
+                after.st_mtime_ns,
+                after.st_ctime_ns,
+            ):
+                return None
+            return {"exists": True, "size": size, "sha256": digest.hexdigest()}
+
+
+def _children(spec: dict) -> list[dict] | None:
+    return spec.get("all", spec.get("any"))
+
+
+def _leaves(spec: dict) -> Iterator[dict]:
+    children = _children(spec)
+    if children is None:
+        yield spec
+    else:
+        for child in children:
+            yield from _leaves(child)
+
+
+def addressed_to_local_operator(check: dict | None) -> bool:
+    return check is not None and any(
+        leaf["kind"] == "person_accepted@1" and leaf["who"] == LOCAL_OPERATOR.identity
+        for leaf in _leaves(check)
+    )
+
+
+def read_check(spec: dict, workplace: Workplace, source_available: bool) -> Any:
+    children = _children(spec)
+    if children is not None:
+        return [read_check(child, workplace, source_available) for child in children]
+    if spec["kind"] == "person_accepted@1" or not source_available:
+        return None
+    try:
+        return read_artifact(spec, workplace)
+    except Exception:
+        # Fact adapters may fail independently of each other; their inputs are private.
+        return None
+
+
+def _acceptance(
+    connection: sqlite3.Connection, subject: BacklogItemSubject, who: str
+) -> dict | None:
+    try:
+        row = connection.execute(
+            """SELECT channel,trust,accepted_at FROM backlog_acceptances
+               WHERE workplace=? AND item_id=? AND check_hash=? AND who=?""",
+            (subject.workplace, subject.item_id, subject.check_hash, who),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    if (
+        row is None
+        or who != LOCAL_OPERATOR.identity
+        or (row["channel"], row["trust"]) != (LOCAL_OPERATOR.channel, LOCAL_OPERATOR.trust)
+    ):
+        return {"accepted": False}
+    return {
+        "who": who,
+        "channel": PERSON_ACCEPTANCE_CHANNEL,
+        "trust": row["trust"],
+        "accepted_at": row["accepted_at"],
+    }
+
+
+def evaluate(
+    connection: sqlite3.Connection,
+    subject: BacklogItemSubject,
+    spec: dict,
+    observed: Any,
+    *,
+    source_available: bool,
+) -> tuple[Result, dict[str, int], bool]:
+    counts = {"pass": 0, "fail": 0, "unknown": 0}
+    missing = False
+
+    def adapt(node: dict, value: Any) -> Any:
+        nonlocal missing
+        children = _children(node)
+        if children is not None:
+            return [adapt(child, fact) for child, fact in zip(children, value)]
+        if node["kind"] == "person_accepted@1":
+            value = _acceptance(connection, subject, node["who"])
+        elif not source_available:
+            value = None
+        counts[evaluate_facts(node, value)] += 1
+        missing = missing or value is None
+        return value
+
+    return cast(Result, evaluate_facts(spec, adapt(spec, observed))), counts, missing
