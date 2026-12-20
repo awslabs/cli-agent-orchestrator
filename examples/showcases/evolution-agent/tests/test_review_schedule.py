@@ -554,6 +554,15 @@ def test_review_evidence_flags_a_binary_target(repo, tmp_path):
     ]
 
 
+def test_review_evidence_fills_an_empty_evidence_dir_made_in_advance(repo, tmp_path):
+    """The publishing rename replaces an empty folder, so a folder made in advance gets the bundle."""
+    (tmp_path / "evidence").mkdir()
+    evidence = build(repo, tmp_path)
+    names = sorted(path.name for path in evidence.iterdir())
+    assert names == ["changed_files.json", "diff.patch", "pr.json"]
+    assert [path for path in tmp_path.iterdir() if path.name.startswith(".")] == []
+
+
 def test_review_evidence_publishes_one_whole_bundle_when_two_writers_race(
     repo, tmp_path, monkeypatch
 ):
