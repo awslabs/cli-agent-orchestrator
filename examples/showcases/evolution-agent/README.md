@@ -259,9 +259,10 @@ them from a CAO workflow script.
   clean checkout and judged again. `passed_holdout` is true only if the public
   judge passes and the holdout gate accepts the diff as it accepts candidates:
   every holdout run passes, and the mean beats the pinned commit's by more than
-  the noise margin. The agent runs as you, so the files that the holdout
-  command names are hashed before its step and checked before the holdout runs;
-  a holdout command that names a file of the repo is refused. `within_cap`
+  the noise margin. Use absolute paths for holdout files outside the repo.
+  The distiller hashes them before the agent step and checks them before
+  scoring the holdout. It refuses files inside the repo and relative paths
+  that lead outside a checkout, such as `../../judges/eval_holdout.py`. `within_cap`
   tells whether the diff has at most `max_changed_lines` (400) changed lines,
   as `count_changed_code_lines` counts them. A change to another tracked file,
   or no change, fails closed. So does a replayed step, as after a `skip`

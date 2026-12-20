@@ -108,7 +108,7 @@ def distill_patch(
     :param winning_patch_path: the accepted candidate's diff, such as
         ``<state_path>.patches/<candidate>.diff``.
     :param public_eval: the public judge.
-    :param holdout_gate: the hidden holdout gate.
+    :param holdout_gate: the hidden holdout gate. Use absolute paths for external judge files.
     :param public_manifest: digests of the judge files, taken from a trusted tree.
     :param max_changed_lines: the most changed lines that the distilled diff may have.
     :param provider: provider of the agent step.
@@ -120,8 +120,8 @@ def distill_patch(
         in ``notes``, if the step replayed a stored reply (no agent edited the new checkout, so
         rerun the step), if the agent changed another tracked file or left no change to the
         target, or if git, a judge file or a judge failed while the diff was judged.
-    :raises ValueError: if the holdout command names a file of the repo or of a checkout of
-        ``pinned_head``, where the agent could rewrite it.
+    :raises ValueError: if the holdout command names a file of the repo or a checkout of
+        ``pinned_head``, or reaches outside the checkout by a relative path.
     :raises WorktreeError: if a checkout cannot be made or removed, or the winning patch does
         not apply to ``pinned_head``.
     :raises ShimError: if the agent step fails, such as on CAO's 409; the 409 comes out even if
@@ -142,6 +142,10 @@ def distill_patch(
             with manager.candidate("distill", pinned_head) as work:
                 if arg := _inside(command, work):
                     raise ValueError(f"the holdout command names {arg}, which checkouts hold")
+                # Judges run in sibling checkouts. Only absolute file arguments are pinned.
+                for path in map(Path, command):
+                    if not path.is_absolute() and not (work / path).resolve().is_relative_to(work):
+                        raise ValueError(f"use an absolute path for the holdout judge file {path}")
                 manager.apply(work, Path(winning_patch_path))
                 handle = step_fn(
                     provider,

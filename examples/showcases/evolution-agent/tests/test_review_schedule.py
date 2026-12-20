@@ -309,6 +309,24 @@ def test_distill_fails_when_the_agent_edits_the_hidden_holdout_judge(repo, winne
     assert result.notes == "IntegrityError: a file that holdout_eval_cmd names changed"
 
 
+def test_distill_refuses_a_relative_external_judge_before_dispatch(repo, winner, tmp_path):
+    """A judge reached from the scoring checkouts by a relative path cannot go unpinned."""
+    judge = tmp_path / "judges" / "eval_holdout.py"
+    judge.parent.mkdir()
+    judge.write_text(COUNTED)
+    calls = []
+    with pytest.raises(ValueError, match="absolute"):
+        distill(
+            repo,
+            winner,
+            tmp_path,
+            GENUINE,
+            holdout=[sys.executable, "-I", "../../judges/eval_holdout.py"],
+            act=calls.append,
+        )
+    assert calls == [] and not judge.with_suffix(".runs").exists()
+
+
 @pytest.mark.parametrize("where", ["repo", "pinned-commit"])
 def test_distill_refuses_a_holdout_judge_that_checkouts_hold(repo, winner, tmp_path, where):
     """A holdout command naming a file of the repo, or one that only the pinned commit still
