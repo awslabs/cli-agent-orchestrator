@@ -33,6 +33,7 @@ _IDENTITY = {
 _DIFF = ("-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv")
 _BUNDLE = ("pr.json", "changed_files.json", "diff.patch")
 _STEP_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # CAO's WORKFLOW_NAME_RE without server imports
+_PANE_WIDTH = 220  # CAO's default tmux pane width
 # CAO's general reviewer profile asks for a file. This profile requests a JSON reply.
 REVIEWERS = (("claude_code", "evolution_reviewer"), ("codex", "evolution_reviewer"))
 
@@ -242,7 +243,7 @@ def run_review_gate(
             timeout=timeout_s,
             working_directory=str(source_dir),
         )
-        verdicts.append(_verdict(f"{provider}/{agent}", handle.output))
+        verdicts.append(_verdict(f"{provider}/{agent}", handle.output, provider=provider))
     changed = f"the evidence in {evidence} changed during the review"
     try:
         current = _identity(evidence)
@@ -301,17 +302,43 @@ def _identity(evidence: Path) -> str:
     return f"head_sha {head}; SHA-256 {digests}"
 
 
-def _unwrap_summary(text: str) -> str:
+def _unwrap_summary(text: str, *, provider: str = "", marker_len: int = 0) -> str:
     """Restore terminal rows only when every wrap falls inside the summary string.
 
-    :param text: the shim's last message from a 220-column pane. A response marker and
-        space can take two columns before the provider strips them.
+    A full row breaks a token. A shorter row can lose a space to trimming or word wrap
+    if the next word would not have fit. Claude Code already removed its two-column marker.
+
+    :param text: the shim's last message without the response marker.
+    :param provider: the provider that extracted the message from the 220-column pane.
+    :param marker_len: the number of leading characters removed from a Codex reply.
     :returns: the rejoined text, or the original for strict parsing if the wraps are ambiguous.
     """
     rows = text.split("\n")
-    if len(rows) == 1 or not all(218 <= len(row) <= 220 for row in rows[:-1]):
+    if len(rows) == 1 or not all(row.strip() for row in rows):
         return text
-    joined = "".join(rows)
+    row0_width = _PANE_WIDTH
+    if provider == "codex" and marker_len > 0:
+        row0_width -= marker_len
+    elif provider == "claude_code":
+        row0_width -= 2
+    if row0_width <= 0:
+        return text
+
+    parts = [rows[0]]
+    for i, following in enumerate(rows[1:]):
+        full_width = row0_width if i == 0 else _PANE_WIDTH
+        length = len(rows[i])
+        if length in (full_width, _PANE_WIDTH):
+            sep = ""
+        elif length < full_width:
+            first_token = following.lstrip(" ").split(" ", 1)[0]
+            if length + 1 + len(first_token) <= full_width:
+                return text
+            sep = "" if following.startswith(" ") else " "
+        else:
+            return text
+        parts.append(sep + following)
+    joined = "".join(parts)
     summary = re.search(r'"summary"\s*:\s*"((?:[^"\\]|\\.)*)"', joined)
     if (
         summary
@@ -322,17 +349,23 @@ def _unwrap_summary(text: str) -> str:
     return text
 
 
-def _verdict(reviewer: str, output: object) -> ReviewVerdict:
+def _verdict(reviewer: str, output: object, *, provider: str) -> ReviewVerdict:
     """Read one reviewer's reply; anything but the exact verdict object fails closed.
 
     :param reviewer: the reviewer, as ``provider/agent``.
-    :param output: the output of the reviewer's step.
+    :param output: the entire last message from the reviewer's step.
+    :param provider: only Codex can retain a leading bullet from its response marker.
     :returns: the verdict.
     """
     if type(output) is not str:
         return ReviewVerdict(reviewer, False, 1, "the reply is not JSON text")
+    marker_len = 0
+    if provider == "codex" and (marker := re.match(r"^•[^\S\n]*", output)):
+        marker_len = marker.end()
+        output = output[marker_len:]
+    text = _unwrap_summary(output, provider=provider, marker_len=marker_len)
     try:
-        data = strict_json.loads(_unwrap_summary(output).encode())
+        data = strict_json.loads(text.encode())
     except ValueError as exc:
         return ReviewVerdict(reviewer, False, 1, f"the reply is not strict JSON: {exc}")
     if type(data) is not dict or data.keys() != {"verdict", "blocking_findings", "summary"}:

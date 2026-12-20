@@ -37,6 +37,8 @@ from worktree import WorktreeError
 from cao_workflow import ShimHTTPError
 from cli_agent_orchestrator.constants import WORKFLOW_NAME_RE
 from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
+from cli_agent_orchestrator.providers.codex import CodexProvider
 from cli_agent_orchestrator.services.flow_service import (
     _parse_flow_file,
     next_fire_times,
@@ -420,6 +422,23 @@ def test_distill_keeps_a_cao_halt_over_a_failing_cleanup(repo, winner, tmp_path)
 # --- review_gate.py -------------------------------------------------------------------
 
 APPROVE = '{"verdict": "approve", "blocking_findings": 0, "summary": "fine"}'
+SUMMARY_PREFIX = '{"verdict":"approve","blocking_findings":0,"summary":"'
+
+
+def pane_reply(provider: str, reply: str) -> str:
+    """Extract a review from a pane with an echoed task and an idle prompt.
+
+    :param provider: the default reviewer provider.
+    :param reply: the response rows without the provider marker.
+    :returns: the message that the workflow shim would receive.
+    """
+    if provider == "codex":
+        # A tmux capture can drop trailing spaces before the Codex extractor sees the rows.
+        rows = "\n".join(row.rstrip(" ") for row in reply.split("\n"))
+        pane = f"› Review the patch\n• {rows}\n\n› "
+        return CodexProvider("t", "s", "w").extract_last_message_from_script(pane)
+    pane = f"❯ Review the patch\n● {reply}\n\n❯ "
+    return ClaudeCodeProvider("t", "s", "w").extract_last_message_from_script(pane)
 
 
 def build(source, tmp_path, files=None, evidence=None, **options):
@@ -853,11 +872,70 @@ def test_review_gate_fails_closed_on_any_reply_but_a_clean_approval(
     assert [verdict.approved for verdict in result.verdicts] == [True, False]
 
 
-@pytest.mark.parametrize("width", [220, 218])
-def test_review_gate_rejoins_only_pane_wraps_in_the_summary(repo, tmp_path, width):
+@pytest.mark.parametrize("provider", ["codex", "claude_code"])
+@pytest.mark.parametrize(
+    "rows, expected",
+    [
+        ("ok", "ok"),
+        ("x" * 164 + "\nok", "x" * 164 + "ok"),
+        ("x" * 163 + " \nok", "x" * 163 + " ok"),
+        ("x" * 163 + "\n ok", "x" * 163 + " ok"),
+        ("x" * 164 + "\n" + "y" * 219 + " \nok", "x" * 164 + "y" * 219 + " ok"),
+        ("x" * 160 + "\nchecks passed", "x" * 160 + " checks passed"),
+    ],
+    ids=["short", "hard-wrap", "trimmed-first", "leading-space", "trimmed-second", "word-wrap"],
+)
+def test_review_gate_restores_provider_summaries(repo, tmp_path, provider, rows, expected):
+    """Both provider markers occupy two columns before the 54-character JSON prefix."""
+    message = pane_reply(provider, SUMMARY_PREFIX + rows + '"}')
+    step_fn, _ = reviewers_replying(message)
+    reviewers = [(provider, "evolution_reviewer")]
+    gate = run_review_gate(build(repo, tmp_path), repo, reviewers=reviewers, step_fn=step_fn)
+    assert gate.approved and gate.verdicts[0].summary == expected
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude_code"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "• " + APPROVE,
+        "Note: " + APPROVE,
+        APPROVE + "\n• " + APPROVE,
+        APPROVE + " extra",
+        '{"verdict":'.ljust(214) + '"app\nrove","blocking_findings":0,"summary":"ok"}',
+        '{"verdict":"approve","blocking_findings":'.ljust(217) + '1\n0,"summary":"ok"}',
+        '{"verdict":"approve","summary":"ok","blocking_findings":'.ljust(217) + "1\n0}",
+        SUMMARY_PREFIX + 'a\nb"}',
+        SUMMARY_PREFIX + "x" * 164 + '\n\nok"}',
+        SUMMARY_PREFIX + "x" * 164 + '\nok"} extra',
+    ],
+    ids=[
+        "extra-bullet",
+        "preamble",
+        "two-replies",
+        "trailing-text",
+        "split-verdict",
+        "split-count-before",
+        "split-count-after",
+        "short-row",
+        "blank-row",
+        "wrapped-trailer",
+    ],
+)
+def test_review_gate_rejects_malformed_provider_replies(repo, tmp_path, provider, reply):
+    """A marker, prose or an invalid split cannot become a verdict or a valid count of ten."""
+    step_fn, _ = reviewers_replying(pane_reply(provider, reply))
+    reviewers = [(provider, "evolution_reviewer")]
+    gate = run_review_gate(build(repo, tmp_path), repo, reviewers=reviewers, step_fn=step_fn)
+    assert not gate.approved and gate.blocking_findings == 1
+
+
+@pytest.mark.parametrize("marker", ["", "• "], ids=["bare", "marked"])
+def test_review_gate_rejoins_only_pane_wraps_in_the_summary(repo, tmp_path, marker):
     """Restore a wrapped summary without joining a broken verdict or ignoring trailing text."""
+    width = 220
     summary = 'An escaped "quote" and a long check ' + "x" * 450
-    reply = json.dumps(json.loads(APPROVE) | {"summary": summary})
+    reply = marker + json.dumps(json.loads(APPROVE) | {"summary": summary})
     wrapped = "\n".join(reply[i : i + width] for i in range(0, len(reply), width))
     before, after = APPROVE.split("approve")
     split = (before + "app").rjust(width) + "\nrove" + after

@@ -21,6 +21,8 @@ from types import SimpleNamespace
 import pytest
 
 from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
+from cli_agent_orchestrator.providers.codex import CodexProvider
 from cli_agent_orchestrator.services.flow_service import (
     _parse_flow_file,
     next_fire_times,
@@ -185,6 +187,7 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
     repo, fixture = target_repo
     work, patch = tmp_path / "wt", tmp_path / "target.diff"
     fix = "def is_prime(n):\n    return n > 1 and all(n % d for d in range(2, n))\n"
+    summary = "x" * 163 + " ok"
 
     def agent_step(provider, agent, prompt, *, recovery, step_id, timeout, working_directory):
         """Trim the winner or review the trimmed source with a pane-wrapped reply."""
@@ -194,8 +197,17 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
             target.write_text(fix)
             return SimpleNamespace(replayed=False)
         assert agent == "evolution_reviewer" and target.read_text() == fix
-        reply = json.dumps({"verdict": "approve", "blocking_findings": 0, "summary": "ok " * 65})
-        return SimpleNamespace(output=reply[:220] + "\n" + reply[220:])
+        reply = '{"verdict":"approve","blocking_findings":0,"summary":"' + summary + '"}'
+        rows = reply[:218] + "\n" + reply[218:]
+        if provider == "codex":
+            output = CodexProvider("t", "s", "w").extract_last_message_from_script(
+                f"› Review the patch\n• {rows}\n\n› "
+            )
+        else:
+            output = ClaudeCodeProvider("t", "s", "w").extract_last_message_from_script(
+                f"❯ Review the patch\n● {rows}\n\n❯ "
+            )
+        return SimpleNamespace(output=output)
 
     with WorktreeManager(repo, work) as manager:
         head = manager.head()
@@ -221,7 +233,7 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
         reviewed = json.loads((evidence / "pr.json").read_bytes())["head_sha"]
         with manager.candidate("review", reviewed) as checkout:
             gate = run_review_gate(evidence, checkout, step_fn=agent_step)
-        assert gate.approved and len(gate.verdicts) == 2
+        assert gate.approved and [v.summary for v in gate.verdicts] == [summary, summary]
 
 
 def test_the_weekly_flow_passes_cao_flow_checks_with_a_provider_that_cao_knows():
