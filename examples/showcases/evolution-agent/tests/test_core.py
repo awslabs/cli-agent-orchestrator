@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
 
@@ -111,6 +112,13 @@ def init_repo(path: Path) -> Path:
 def repo(tmp_path: Path) -> Path:
     """A source repo, as :func:`init_repo` makes it."""
     return init_repo(tmp_path / "src")
+
+
+@pytest.fixture
+def manager(repo: Path, tmp_path: Path) -> Iterator[WorktreeManager]:
+    """A worktree manager of ``repo`` with its base folder at ``tmp_path / "wt"``, closed after."""
+    with WorktreeManager(repo, tmp_path / "wt") as manager:
+        yield manager
 
 
 # --- state.py -------------------------------------------------------------------------
@@ -425,9 +433,8 @@ def test_eval_call_cap():
 # --- worktree.py ----------------------------------------------------------------------
 
 
-def test_candidate_is_detached_isolated_and_leaves_the_source_untouched(repo, tmp_path):
+def test_candidate_is_detached_isolated_and_leaves_the_source_untouched(repo, tmp_path, manager):
     head, branches = git(repo, "rev-parse", "HEAD"), git(repo, "branch", "--format=%(refname)")
-    manager = WorktreeManager(repo, tmp_path / "wt")
     with manager.candidate("c1") as path:
         assert path.parent == (tmp_path / "wt").resolve()
         assert git(path, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"  # detached
@@ -468,10 +475,10 @@ class CountingLock:
             return self.waiting
 
 
-def test_concurrent_candidates_serialize_worktree_metadata_changes(repo, tmp_path, monkeypatch):
+def test_concurrent_candidates_serialize_worktree_metadata_changes(repo, manager, monkeypatch):
     lock, real_git, guard, workers = CountingLock(), worktree._git, threading.Lock(), 4
     monkeypatch.setattr(WorktreeManager, "_lock", lock)
-    manager, start = WorktreeManager(repo, tmp_path / "wt"), threading.Barrier(workers)
+    start = threading.Barrier(workers)
     active, peak, calls, queued, done, errors = 0, 0, 0, [], [], []
 
     def tracked_git(repo_path, *args):
@@ -521,11 +528,12 @@ def lock_as_candidate(path: Path) -> None:
 
 
 @pytest.mark.parametrize("sabotage", ["lock", "delete", "drop-dotgit", "symlink-swap"])
-def test_cleanup_survives_a_candidate_that_raises_or_damages_its_worktree(repo, tmp_path, sabotage):
+def test_cleanup_survives_a_candidate_that_raises_or_damages_its_worktree(
+    repo, tmp_path, manager, sabotage
+):
     keep = tmp_path / "keep"
     keep.mkdir()
     (keep / "data.txt").write_text("must survive\n")
-    manager = WorktreeManager(repo, tmp_path / "wt")
     with pytest.raises(RuntimeError, match="candidate crashed"):
         with manager.candidate("boom") as path:
             (path / "untracked.txt").write_text("needs --force to remove\n")
@@ -545,8 +553,7 @@ def test_cleanup_survives_a_candidate_that_raises_or_damages_its_worktree(repo, 
 
 
 @pytest.mark.parametrize("takeover", ["moved-away-and-dotgit-copied", "deleted-and-recreated"])
-def test_cleanup_leaves_a_folder_that_took_the_checkout_name(repo, tmp_path, takeover):
-    manager = WorktreeManager(repo, tmp_path / "wt")
+def test_cleanup_leaves_a_folder_that_took_the_checkout_name(repo, tmp_path, manager, takeover):
     with pytest.raises(WorktreeError, match="left in place"):
         with manager.candidate("taken") as path:
             if takeover == "deleted-and-recreated":
@@ -565,11 +572,10 @@ def test_cleanup_leaves_a_folder_that_took_the_checkout_name(repo, tmp_path, tak
     assert worktrees(repo) == [repo]
 
 
-def test_cleanup_touches_nothing_in_a_base_folder_that_replaced_its_own(repo, tmp_path):
+def test_cleanup_touches_nothing_in_a_base_folder_that_replaced_its_own(repo, tmp_path, manager):
     keep, base = tmp_path / "keep", tmp_path / "wt"
     keep.mkdir()
     (keep / "data.txt").write_text("must survive\n")
-    manager = WorktreeManager(repo, base)
     path = manager.create("c1")
     base.rename(tmp_path / "wt-moved")
     base.mkdir()
@@ -584,9 +590,8 @@ def test_cleanup_touches_nothing_in_a_base_folder_that_replaced_its_own(repo, tm
     assert (os.listdir(base), worktrees(repo)) == ([], [repo])
 
 
-def test_create_refuses_a_base_folder_that_replaced_its_own(repo, tmp_path):
+def test_create_refuses_a_base_folder_that_replaced_its_own(repo, tmp_path, manager):
     base = tmp_path / "wt"
-    manager = WorktreeManager(repo, base)
     base.rename(tmp_path / "wt-moved")
     base.mkdir()
     (base / "data.txt").write_text("must survive\n")
@@ -596,8 +601,9 @@ def test_create_refuses_a_base_folder_that_replaced_its_own(repo, tmp_path):
     assert (base / "data.txt").read_text() == "must survive\n"
 
 
-def test_a_locked_checkout_without_its_dotgit_file_is_cleared_and_its_name_freed(repo, tmp_path):
-    manager = WorktreeManager(repo, tmp_path / "wt")
+def test_a_locked_checkout_without_its_dotgit_file_is_cleared_and_its_name_freed(
+    repo, tmp_path, manager
+):
     for _ in range(2):  # the second round reuses the name, so nothing of the first may be left
         with manager.candidate("again") as path:
             lock_as_candidate(path)
@@ -605,8 +611,7 @@ def test_a_locked_checkout_without_its_dotgit_file_is_cleared_and_its_name_freed
         assert (os.listdir(tmp_path / "wt"), worktrees(repo)) == ([], [repo])
 
 
-def test_create_leaves_an_existing_record_at_the_path_alone(repo, tmp_path):
-    manager = WorktreeManager(repo, tmp_path / "wt")
+def test_create_leaves_an_existing_record_at_the_path_alone(repo, tmp_path, manager):
     offline = tmp_path / "wt" / "offline"
     git(repo, "worktree", "add", "--detach", "--lock", "--reason", "unmounted disk", str(offline))
     shutil.rmtree(offline)  # recorded and locked but not on disk, as on a disk that is not mounted
@@ -616,8 +621,7 @@ def test_create_leaves_an_existing_record_at_the_path_alone(repo, tmp_path):
     assert git(repo, "worktree", "list", "--porcelain") == before  # the record and its lock stay
 
 
-def test_cleanup_keeps_a_record_it_cannot_prove_is_its_own(repo, tmp_path):
-    manager = WorktreeManager(repo, tmp_path / "wt")
+def test_cleanup_keeps_a_record_it_cannot_prove_is_its_own(repo, manager):
     with manager.candidate("gone") as path:
         lock_as_candidate(path)
         shutil.rmtree(path)  # what is left looks like another checkout on an unmounted disk
@@ -637,7 +641,7 @@ def fake_git(tmp_path: Path, monkeypatch, name: str, then: str) -> None:
     monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
 
 
-def test_a_stalled_git_times_out_and_frees_the_lock(repo, tmp_path, monkeypatch):
+def test_a_stalled_git_times_out_and_frees_the_lock(repo, tmp_path, manager, monkeypatch):
     pid_file = tmp_path / "stall.pid"
     fake_git(
         tmp_path, monkeypatch, "stalled", f"sleep 30 & echo $! > {shlex.quote(str(pid_file))}; wait"
@@ -645,22 +649,22 @@ def test_a_stalled_git_times_out_and_frees_the_lock(repo, tmp_path, monkeypatch)
     monkeypatch.setattr(worktree, "GIT_TIMEOUT_S", 3)
     started = time.monotonic()
     with pytest.raises(WorktreeError, match="timed out"):
-        WorktreeManager(repo, tmp_path / "wt").create("stalled")  # stalls once the checkout exists
+        manager.create("stalled")  # stalls once the checkout exists
     assert time.monotonic() - started < 20
     assert gone(int(pid_file.read_text()))  # killed with git's session, not left to run on
     assert (os.listdir(tmp_path / "wt"), worktrees(repo)) == ([], [repo])
-    with WorktreeManager(init_repo(tmp_path / "other"), tmp_path / "wt2").candidate("next") as path:
-        assert (path / "target.py").is_file()  # another manager proceeds
+    with WorktreeManager(init_repo(tmp_path / "other"), tmp_path / "wt2") as other:
+        with other.candidate("next") as path:
+            assert (path / "target.py").is_file()  # another manager proceeds
 
 
 @pytest.mark.parametrize(
     "fails", [False, True], ids=["undecodable-output", "fails-after-the-checkout"]
 )
 def test_git_output_and_failures_after_the_checkout_leave_nothing(
-    repo, tmp_path, monkeypatch, fails
+    repo, tmp_path, manager, monkeypatch, fails
 ):
     fake_git(tmp_path, monkeypatch, "c1", "printf '\\377 diagnostics\\n' >&2" + "; exit 1" * fails)
-    manager = WorktreeManager(repo, tmp_path / "wt")
     if fails:
         with pytest.raises(WorktreeError, match="\ufffd diagnostics"):
             manager.create("c1")  # git exits 1, but its checkout already exists
@@ -670,19 +674,21 @@ def test_git_output_and_failures_after_the_checkout_leave_nothing(
     assert (os.listdir(tmp_path / "wt"), worktrees(repo)) == ([], [repo])
 
 
-def test_failed_create_keeps_a_record_that_another_lock_claims(repo, tmp_path, monkeypatch):
+def test_failed_create_keeps_a_record_that_another_lock_claims(
+    repo, tmp_path, manager, monkeypatch
+):
     repo_arg, path = shlex.quote(str(repo)), shlex.quote(str(tmp_path.resolve() / "wt" / "c1"))
     # Git adds the checkout, another lock replaces this manager's, then git fails.
     relock = f'"$real" -C {repo_arg} worktree unlock {path}; "$real" -C {repo_arg} worktree lock'
     fake_git(tmp_path, monkeypatch, "c1", f"{relock} --reason other {path}; exit 1")
     with pytest.raises(WorktreeError, match="worktree add"):
-        WorktreeManager(repo, tmp_path / "wt").create("c1")
+        manager.create("c1")
     assert "locked other" in git(repo, "worktree", "list", "--porcelain")  # not provably its own
 
 
 @pytest.mark.parametrize("fails", [True, False], ids=["add-fails-late", "add-succeeds"])
 def test_create_leaves_a_base_folder_that_replaced_its_own_during_the_add(
-    repo, tmp_path, monkeypatch, fails
+    repo, tmp_path, manager, monkeypatch, fails
 ):
     base, moved = tmp_path / "wt", tmp_path / "wt-moved"
     new, old = shlex.quote(str(base / "c1")), shlex.quote(str(moved / "c1"))
@@ -691,7 +697,6 @@ def test_create_leaves_a_base_folder_that_replaced_its_own_during_the_add(
     swap = f"mv {shlex.quote(str(base))} {shlex.quote(str(moved))} && mkdir -p {new}"
     swap += f" && cp {old}/.git {new}/ && echo kept > {new}/data.txt"
     fake_git(tmp_path, monkeypatch, "c1", swap + "; exit 1" * fails)
-    manager = WorktreeManager(repo, base)
     with pytest.raises(WorktreeError, match="base folder"):
         manager.create("c1")
     assert sorted(os.listdir(base / "c1")) == [".git", "data.txt"]
@@ -700,14 +705,15 @@ def test_create_leaves_a_base_folder_that_replaced_its_own_during_the_add(
     assert worktrees(repo) == [repo, (base / "c1").resolve()]
 
 
-def test_git_runs_no_planted_hook_or_fsmonitor_and_gets_no_caller_env(repo, tmp_path, monkeypatch):
+def test_git_runs_no_planted_hook_or_fsmonitor_and_gets_no_caller_env(
+    repo, tmp_path, manager, monkeypatch
+):
     log, probe = tmp_path / "ran.log", tmp_path / "probe"
     probe.write_text(
         f'#!/bin/sh\necho "$1 ${{CAO_EVO_SENTINEL:-unset}}" >> {shlex.quote(str(log))}\ncat\n'
     )
     probe.chmod(0o755)
     monkeypatch.setenv("CAO_EVO_SENTINEL", "leaked")
-    manager = WorktreeManager(repo, tmp_path / "wt")
     with manager.candidate("first"):  # any candidate can write these into the shared .git
         hook = repo / ".git" / "hooks" / "post-checkout"
         hook.write_text(f"#!/bin/sh\n{probe} hook </dev/null\n")
@@ -729,8 +735,7 @@ def test_git_runs_no_planted_hook_or_fsmonitor_and_gets_no_caller_env(repo, tmp_
     ],
     ids=["move-source-branch", "add-remote"],
 )
-def test_candidate_that_changes_the_source_repo_fails_closed(repo, tmp_path, tamper):
-    manager = WorktreeManager(repo, tmp_path / "wt")
+def test_candidate_that_changes_the_source_repo_fails_closed(repo, manager, tamper):
     with pytest.raises(WorktreeError, match="source repo"):
         with manager.candidate("rogue") as path:
             git(path, "commit", "-q", "--allow-empty", "-m", "candidate")
@@ -742,19 +747,17 @@ def test_candidate_that_changes_the_source_repo_fails_closed(repo, tmp_path, tam
 @pytest.mark.parametrize(
     "name", ["../escape", "nested/deep", "", ".", "..", "{tmp}/outside", "link-out"]
 )
-def test_candidate_paths_cannot_escape_or_overlap_the_base(repo, tmp_path, name):
-    manager = WorktreeManager(repo, tmp_path / "wt")
+def test_candidate_paths_cannot_escape_or_overlap_the_base(repo, tmp_path, manager, name):
     (tmp_path / "wt" / "link-out").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
     with pytest.raises(WorktreeError, match="unsafe"):
         manager.create(name.format(tmp=tmp_path))
     assert worktrees(repo) == [repo]
 
 
-def test_base_must_not_overlap_the_source_repo_and_remove_stays_in_base(repo, tmp_path):
+def test_base_must_not_overlap_the_source_repo_and_remove_stays_in_base(repo, tmp_path, manager):
     for base in (repo / "candidates", repo.parent):
         with pytest.raises(WorktreeError, match="overlaps"):
             WorktreeManager(repo, base)
-    manager = WorktreeManager(repo, tmp_path / "wt")
     stray = tmp_path / "wt" / "stray"
     stray.mkdir()
     for outsider in (repo, stray):  # only paths this manager created may be removed
@@ -762,6 +765,56 @@ def test_base_must_not_overlap_the_source_repo_and_remove_stays_in_base(repo, tm
             manager.remove(outsider)
     assert stray.is_dir()
     assert worktrees(repo) == [repo]
+
+
+def open_descriptors(folder: Path) -> int:
+    """Count this process's open descriptors of ``folder``."""
+    target, count = os.stat(folder), 0
+    for name in os.listdir("/dev/fd"):
+        with contextlib.suppress(OSError):  # the descriptor that listed /dev/fd is closed by now
+            count += os.path.samestat(os.fstat(int(name)), target)
+    return count
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["used", "failed-add"])
+def test_a_manager_context_releases_its_base_folder(repo, tmp_path, monkeypatch, fails):
+    base = tmp_path / "wt"
+    if fails:
+        fake_git(tmp_path, monkeypatch, "c1", "exit 1")  # git adds the checkout, then fails
+    with pytest.raises(WorktreeError, match="worktree add") if fails else contextlib.nullcontext():
+        with WorktreeManager(repo, base) as manager:
+            assert open_descriptors(base) == 1
+            with manager.candidate("c1"):
+                pass
+    assert (open_descriptors(base), worktrees(repo)) == (0, [repo])
+    with pytest.raises(WorktreeError, match="closed"):
+        manager.create("c2")
+
+
+def test_close_keeps_the_base_folder_pinned_while_a_checkout_is_live(repo, tmp_path):
+    manager = WorktreeManager(repo, tmp_path / "wt")
+    path = manager.create("c1")
+    with pytest.raises(WorktreeError, match="live"):
+        manager.close()
+    manager.remove(path)  # the base folder stayed pinned, so removal still works
+    manager.close()
+    assert (open_descriptors(tmp_path / "wt"), worktrees(repo)) == (0, [repo])
+
+
+def test_each_manager_releases_its_base_folder_exactly_once(repo, tmp_path):
+    base = tmp_path / "wt"
+    managers = [WorktreeManager(repo, base) for _ in range(20)]
+    assert open_descriptors(base) == 20
+    for manager in managers:
+        manager.close()
+    assert open_descriptors(base) == 0
+    other = os.open(os.devnull, os.O_RDONLY)  # gets the lowest free number, maybe a freed one
+    try:
+        for manager in managers:
+            manager.close()  # does nothing now; closing a number again could close ``other``
+        os.fstat(other)
+    finally:
+        os.close(other)
 
 
 # --- integrity.py ---------------------------------------------------------------------
@@ -1006,11 +1059,10 @@ def test_output_up_to_the_byte_cap_is_read_whole(tmp_path):
     assert run(tmp_path) == EvalResult(0.5, True, {})
 
 
-def test_holdout_gate_rejects_overfit_and_accepts_genuine_improvement(repo, tmp_path):
+def test_holdout_gate_rejects_overfit_and_accepts_genuine_improvement(repo, manager):
     public = BoundedEvaluator(PUBLIC, timeout_s=30)
     gate = HoldoutGate(BoundedEvaluator(HOLDOUT, timeout_s=30))
     assert public.run(repo) == EvalResult(0.8, False, {"correct": 40, "cases": 50})
-    manager = WorktreeManager(repo, tmp_path / "wt")
     decisions = {}
     for name, source in (("overfit", OVERFIT), ("genuine", GENUINE)):
         with manager.candidate(name) as path:
@@ -1027,8 +1079,8 @@ def test_holdout_gate_rejects_overfit_and_accepts_genuine_improvement(repo, tmp_
 
 
 @pytest.mark.parametrize("cheat", CHEATS)
-def test_a_candidate_cannot_print_its_own_verdict_or_skip_cases(repo, tmp_path, cheat):
-    with WorktreeManager(repo, tmp_path / "wt").candidate("cheat") as path:
+def test_a_candidate_cannot_print_its_own_verdict_or_skip_cases(manager, cheat):
+    with manager.candidate("cheat") as path:
         (path / "target.py").write_text(CHEATS[cheat])
         for command in (PUBLIC, HOLDOUT):
             result = BoundedEvaluator(command, timeout_s=30).run(path)
@@ -1048,10 +1100,10 @@ FLOODS = {
 
 
 @pytest.mark.parametrize("stream", FLOODS)
-def test_the_judges_bound_what_they_read_from_the_candidate(repo, tmp_path, stream):
+def test_the_judges_bound_what_they_read_from_the_candidate(manager, stream):
     # Past the byte cap, stdout scores 0. Stderr is discarded, so right answers still count.
     expected = (0.0, False) if stream == "stdout" else (1.0, True)
-    with WorktreeManager(repo, tmp_path / "wt").candidate("flood") as path:
+    with manager.candidate("flood") as path:
         (path / "target.py").write_text(FLOODS[stream])
         for command in (PUBLIC, HOLDOUT):
             started = time.monotonic()

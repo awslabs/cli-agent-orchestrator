@@ -81,7 +81,8 @@ class WorktreeManager:
 
     Git keeps each checkout locked with a reason unique to this manager. So ``git worktree
     prune`` leaves it alone, and cleanup can tell its record from a record that another
-    checkout left at the same path.
+    checkout left at the same path. The manager holds the base folder open until
+    :meth:`close`, so use it in a ``with`` block.
 
     :param repo: a path in the source repo.
     :param base: folder for the candidate worktrees, made if missing. It must not
@@ -93,17 +94,43 @@ class WorktreeManager:
     _lock = threading.RLock()
 
     def __init__(self, repo: Path, base: Path) -> None:
-        """Find the source repo root and make the base folder; the class lists the parameters."""
+        """Find the source repo root and open the base folder; the class lists the parameters."""
         self.repo = Path(_git(Path(repo), "rev-parse", "--show-toplevel").strip()).resolve()
         self.base = Path(base).resolve()
         if self.base.is_relative_to(self.repo) or self.repo.is_relative_to(self.base):
             raise WorktreeError(f"worktree base {self.base} overlaps the source repo {self.repo}")
         self.base.mkdir(parents=True, exist_ok=True)
-        # Open descriptors pin the inodes of the base folder and of each live checkout, so a
-        # folder made later at one of their paths can never pass for it.
-        self._base_fd = os.open(self.base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self._live: dict[Path, int] = {}
         self._owner = f"evolution candidate {uuid.uuid4().hex}"
+        # Open descriptors pin the inodes of the base folder and of each live checkout, so a
+        # folder made later at one of their paths can never pass for it. Opened last, so a
+        # failed start leaves nothing open.
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        self._base_fd: int | None = os.open(self.base, flags)
+
+    def __enter__(self) -> "WorktreeManager":
+        """Start a ``with`` block that closes the manager at its end.
+
+        :returns: the manager.
+        """
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        """Close the manager at the end of the ``with`` block, as :meth:`close` does."""
+        self.close()
+
+    def close(self) -> None:
+        """Release the base folder. Another call does nothing.
+
+        :raises WorktreeError: if a checkout is still live. The base folder then stays
+            pinned, so :meth:`remove` can still delete the checkout.
+        """
+        with self._lock:
+            if self._live:
+                raise WorktreeError(f"{len(self._live)} candidate worktrees are still live")
+            if self._base_fd is not None:
+                os.close(self._base_fd)
+                self._base_fd = None
 
     def create(self, name: str) -> Path:
         """Add a detached worktree of the source ``HEAD`` at ``base/name``; no branch is made.
@@ -116,9 +143,9 @@ class WorktreeManager:
 
         :param name: new entry directly in the base folder.
         :returns: the worktree path.
-        :raises WorktreeError: if the base folder is not the one this manager made, the path
-            is outside the base, the base itself, nested, or already on disk or in git's
-            records, or if git fails.
+        :raises WorktreeError: if the manager is closed, the base folder is not the one it
+            made, the path is outside the base, the base itself, nested, or already on disk or
+            in git's records, or if git fails.
         """
         path = (self.base / name).resolve()
         with self._lock:
@@ -188,8 +215,11 @@ class WorktreeManager:
         """Check that the base folder path still names the folder this manager opened.
 
         :returns: the open descriptor of that folder.
-        :raises WorktreeError: if the folder was moved, deleted or replaced.
+        :raises WorktreeError: if the manager is closed, or the folder was moved, deleted or
+            replaced.
         """
+        if self._base_fd is None:
+            raise WorktreeError("this worktree manager is closed")
         here = _lstat(self.base)
         if here is None or not os.path.samestat(here, os.fstat(self._base_fd)):
             raise WorktreeError(
