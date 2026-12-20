@@ -1,6 +1,6 @@
 """Tests of the distiller, the review gate and the weekly schedule of the evolution agent.
 
-They drive real git repos, files and the fixture judges; only the agent steps are stubbed.
+They use real git repos, files and fixture judges. They stub agent steps and the CAO run view.
 """
 
 import hashlib
@@ -101,8 +101,9 @@ diff --git a/c.py b/c.py
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Path:
-    """A source repo, as :func:`test_core.init_repo` makes it."""
+def repo(tmp_path: Path, monkeypatch) -> Path:
+    """Create a source repo for the first generation of a CAO workflow."""
+    monkeypatch.setenv("CAO_WORKFLOW_GENERATION", "1")
     return init_repo(tmp_path / "src")
 
 
@@ -766,7 +767,7 @@ def test_review_gate_approves_when_every_reviewer_approves(repo, tmp_path):
     assert result == ReviewGateResult(True, fine, 0, evidence)
     for index, (provider, agent, _, options) in enumerate(calls):
         assert agent == "evolution_reviewer"
-        assert re.fullmatch(rf"review_[0-9a-f]{{16}}_{index}_{provider}", options["step_id"])
+        assert re.fullmatch(rf"review_[0-9a-f]{{16}}_g1_{index}_{provider}", options["step_id"])
         assert options["recovery"] == "idempotent" and options["timeout"] == 900
         assert options["working_directory"] == str(tmp_path / "src")
     assert all(evidence in prompt and "coach" not in prompt for _, _, prompt, _ in calls)
@@ -778,18 +779,84 @@ def test_review_gate_approves_when_every_reviewer_approves(repo, tmp_path):
         assert "Reply with one JSON object" not in prompt
 
 
-def test_review_gate_step_ids_are_stable_and_distinct_per_bundle(repo, tmp_path):
-    """One run can review two bundles, replay the first and request an independent second pass."""
+def test_review_gate_step_ids_are_stable_per_bundle_and_attempt(repo, tmp_path):
+    """Only the same bundle, generation and prefix give the same reviewer IDs."""
     first = build(repo, tmp_path)
     second = build(repo, tmp_path, {"target.py": OVERFIT}, evidence=tmp_path / "second")
-    step_fn, read_view, calls = reviewers_replying(*([APPROVE] * 8))
-    for evidence in (first, second, first):
-        run_review_gate(evidence, repo, step_fn=step_fn, read_view=read_view)
+    step_fn, read_view, calls = reviewers_replying(*([APPROVE] * 10))
+    for evidence, attempt in ((first, "1"), (second, "1"), (first, "1"), (first, "123456789012")):
+        run_review_gate(evidence, repo, step_fn=step_fn, read_view=read_view, attempt=attempt)
     ids = [options["step_id"] for _, _, _, options in calls]
-    assert len(set(ids[:4])) == 4 and ids[:2] == ids[4:]
+    assert len(set(ids)) == 6 and ids[:2] == ids[4:6]
+    assert all("_g123456789012_" in key for key in ids[6:])
     run_review_gate(first, repo, step_fn=step_fn, read_view=read_view, step_id_prefix="again")
     assert all(re.fullmatch(WORKFLOW_NAME_RE, options["step_id"]) for _, _, _, options in calls)
     assert all(options["step_id"].startswith("again_") for _, _, _, options in calls[-2:])
+
+
+@pytest.mark.parametrize("resubmit", [False, True], ids=["no-report", "replacement"])
+def test_review_gate_resume_cannot_reuse_an_approval_after_failure(
+    repo, tmp_path, monkeypatch, resubmit
+):
+    """CAO can retain a submission keyed only by run and step after its worker fails."""
+    evidence = build(repo, tmp_path)
+    reports, view, ids = {}, {}, []
+    reviewers = (("claude_code", "evolution_reviewer"),)
+
+    def review(*args, step_id, **options):
+        """Submit before failing, then let CAO collect whatever the resumed step ID holds."""
+        ids.append(step_id)
+        if len(ids) == 1:
+            reports[step_id] = APPROVE
+            view[step_id] = {"id": step_id, "state": "failed", "output_json": APPROVE}
+            raise ShimHTTPError(500, "worker failed after submitting")
+        if resubmit:
+            reports[step_id] = (
+                '{"verdict":"changes_requested","blocking_findings":2,"summary":"new review"}'
+            )
+        view[step_id] = {"id": step_id, "state": "completed", "output_json": reports.get(step_id)}
+        return SimpleNamespace(output="done", replayed=False)
+
+    with pytest.raises(ShimHTTPError):
+        run_review_gate(evidence, repo, reviewers=reviewers, step_fn=review, read_view=pytest.fail)
+    monkeypatch.setenv("CAO_WORKFLOW_GENERATION", "2")
+    result = run_review_gate(
+        evidence, repo, reviewers=reviewers, step_fn=review, read_view=lambda: view
+    )
+    assert not result.approved and result.blocking_findings == (2 if resubmit else 1)
+    assert "_g1_" in ids[0] and "_g2_" in ids[1]
+    assert reports[ids[0]] == APPROVE
+    if resubmit:
+        assert result.verdicts[0].summary == "new review"
+
+
+def test_review_gate_requires_a_workflow_generation_before_dispatch(repo, tmp_path, monkeypatch):
+    """Without a generation or explicit attempt, the gate cannot isolate submitted reports."""
+    monkeypatch.delenv("CAO_WORKFLOW_GENERATION")
+    step_fn, read_view, calls = reviewers_replying(APPROVE, APPROVE)
+    with pytest.raises(KeyError, match="CAO_WORKFLOW_GENERATION"):
+        run_review_gate(build(repo, tmp_path), repo, step_fn=step_fn, read_view=read_view)
+    assert calls == []
+
+
+@pytest.mark.parametrize("attempt", ["", "-1", "1\n", "１２", "1" * 13, 1])
+def test_review_gate_rejects_invalid_attempts_before_dispatch(repo, tmp_path, attempt):
+    """An attempt must be a string of one to twelve ASCII digits."""
+    with pytest.raises(ValueError, match="attempt"):
+        run_review_gate(
+            build(repo, tmp_path), repo, step_fn=pytest.fail, read_view=pytest.fail, attempt=attempt
+        )
+
+
+def test_review_gate_rejects_an_oversize_provider_before_dispatch(repo, tmp_path):
+    """The second step ID would be 65 characters once it contains the generation."""
+    step_fn, read_view, calls = reviewers_replying(APPROVE, APPROVE)
+    reviewers = (("claude_code", "reviewer"), ("x" * 36, "reviewer"))
+    with pytest.raises(ValueError, match="step_id"):
+        run_review_gate(
+            build(repo, tmp_path), repo, reviewers=reviewers, step_fn=step_fn, read_view=read_view
+        )
+    assert calls == []
 
 
 @pytest.mark.parametrize("prefix", ["", "bad/prefix", "x" * 45])

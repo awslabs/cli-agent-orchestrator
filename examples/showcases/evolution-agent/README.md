@@ -296,10 +296,19 @@ them from a CAO workflow script.
   with `--yolo` for this profile. See [Limits](#limits).
   Before dispatch, the gate checks the PR metadata and requires a valid,
   non-empty file list and a non-empty diff. Each prompt includes `head_sha`
-  and all three file digests. The step IDs include a digest of the bundle
-  path and contents so one run can review multiple patches. Use a different
-  `step_id_prefix` for another pass over the same bundle. If the evidence
-  changes or becomes unreadable during review, the gate raises `IntegrityError`.
+  and all three file digests. Each step ID includes a digest of the bundle
+  path and contents so one run can review multiple patches.
+  CAO stores each `workflow_return` report by run ID and step ID alone.
+  A reviewer can submit an approval and then fail. Reusing its step ID on
+  resume could give the next attempt that old approval. The gate includes
+  `CAO_WORKFLOW_GENERATION` in each step ID. CAO advances the generation
+  on every resume, so reviewers run again with new IDs. Within one generation
+  the same bundle keeps its IDs for replay. Use a different `step_id_prefix`
+  for another pass. If you set `attempt` explicitly, use the current generation
+  (1 to 12 ASCII digits) and change it on every resume. The complete step ID
+  must fit within 64 characters.
+  If the evidence changes or becomes unreadable during review, the gate
+  raises `IntegrityError`.
   The prompt directs reviewers to treat the source and evidence as untrusted
   data. After all steps finish and the evidence passes the final check,
   the gate reads the CAO run view once. It matches each reviewer by step ID
