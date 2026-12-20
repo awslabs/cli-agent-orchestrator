@@ -90,14 +90,29 @@ jobs:
         env:
           CAO_MUST_RUN: e2e-mock
         run: env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' --basetemp="${RUNNER_TEMP}/cao-e2e-pytest" -m e2e test/e2e/test_mock_cli_orchestration.py
+      # The real Claude Code CLI under cao-server and tmux, answered by a scripted
+      # fake Anthropic endpoint on 127.0.0.1 (#1489). Keyless: no secret, no model
+      # call. It covers what mock_cli cannot: CAO's real launch command, Claude's
+      # startup screens, MCP wiring and the status parser on the real CLI.
+      - name: Install Claude Code
+        timeout-minutes: 4
+        uses: ./.github/actions/install-claude-code
+      - name: Run real Claude Code e2e against a fake model
+        timeout-minutes: 6
+        env:
+          CAO_MUST_RUN: e2e-claude-fake
+          CAO_E2E_CLAUDE_BIN: /usr/local/bin/claude
+        run: env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' --basetemp="${RUNNER_TEMP}/cao-e2e-claude-pytest" -m e2e test/e2e/test_claude_code_fake_llm.py
       - name: Show cao-server log on failure
         # A job-level timeout can cancel the runner before any later step starts;
-        # the e2e step timeout above fails first so this diagnostic can run.
+        # the e2e step timeouts above fail first so this diagnostic can run.
         if: failure() || cancelled()
         run: |
-          if [ -d "${RUNNER_TEMP}/cao-e2e-pytest" ]; then
-            find "${RUNNER_TEMP}/cao-e2e-pytest" -path '*/cao_home_session*/server.log' -type f -print -exec tail -n 80 {} \;
-          fi
+          for dir in "${RUNNER_TEMP}/cao-e2e-pytest" "${RUNNER_TEMP}/cao-e2e-claude-pytest"; do
+            if [ -d "$dir" ]; then
+              find "$dir" -path '*/cao_home*/server.log' -type f -print -exec tail -n 80 {} \;
+            fi
+          done
 
   test:
     name: Unit Tests
