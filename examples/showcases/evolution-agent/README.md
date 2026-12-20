@@ -274,6 +274,8 @@ them from a CAO workflow script.
   patch on the pinned commit into the source repo's object store, with no ref,
   so you can make a checkout of `head_sha` for the reviewers; `git gc` prunes
   that commit later. `html_url` only has the form that `pr_review.py` checks.
+  The three files are staged beside the evidence folder and published with one
+  rename, so a reader or a second writer finds the whole bundle or none.
   `run_review_gate` asks each reviewer (`reviewer` on `claude_code` and
   `codex`, `idempotent` steps) for one JSON object with exactly the keys
   `verdict`, `blocking_findings` and `summary`. It approves only if every
