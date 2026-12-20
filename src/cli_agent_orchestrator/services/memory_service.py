@@ -5759,18 +5759,39 @@ class MemoryService:
                 ),
                 None,
             )
-            if header_match is None:
+            if header_match is not None:
+                try:
+                    uuid.UUID(header_match.group("id"))
+                    MemoryScope(header_match.group("scope").strip())
+                    MemoryType(header_match.group("type").strip())
+                except ValueError:
+                    return None, None
+                memory_id = header_match.group("id")
+                scope = header_match.group("scope").strip()
+                memory_type = header_match.group("type").strip()
+                tags = normalize_memory_tags(header_match.group("tags"))
+            elif (
+                not compiled
+                and _timestamp_boundaries(
+                    list(_VERSION_SECTION_HEADING_RE.finditer(file_content)), "timestamp"
+                )[1]
+            ):
+                # #1859: a heading with a time anywhere in it, such as
+                # ``## Status (<ts>)``, made this note visible before the
+                # narrowing, without a header check. Keep that tolerance, with
+                # the loose header values, but split the new way: the whole
+                # body, minus the header comment line that did not match.
+                try:
+                    MemoryScope(scope)
+                    MemoryType(memory_type)
+                except ValueError:
+                    return None, None
+                while body_lines and (
+                    not body_lines[0].strip() or body_lines[0].startswith("<!-- id:")
+                ):
+                    body_lines.pop(0)
+            else:
                 return None, None
-            try:
-                uuid.UUID(header_match.group("id"))
-                MemoryScope(header_match.group("scope").strip())
-                MemoryType(header_match.group("type").strip())
-            except ValueError:
-                return None, None
-            memory_id = header_match.group("id")
-            scope = header_match.group("scope").strip()
-            memory_type = header_match.group("type").strip()
-            tags = normalize_memory_tags(header_match.group("tags"))
 
             file_time = datetime.fromtimestamp(wiki_file.stat().st_mtime, tz=timezone.utc)
             created_at = _entry_time("created_at") or file_time
