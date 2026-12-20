@@ -75,7 +75,8 @@ register with the matching `--user`, fix the registration, or fix the
 
 If it fails:
 
-- A changed pinned host key stops setup: verify it and use `--rekey` to replace it.
+- A changed, invalid (a trailing comment included) or duplicate pinned host key
+  stops setup: verify the key and use `--rekey` to replace it.
 - If the SSH probe or key installation fails, or installation is declined after
   writing, connect restores only the config and pin it wrote unless another
   process changed them. A key already installed on the box stays in
@@ -98,6 +99,24 @@ If you keep `ssm:SendCommand` off that profile, connect stops at its first Run
 Command; set up that box by hand instead, as in
 [step 4 of the guide](remote.md#4-connect-ssh-inside-ssm), and read the host
 key with a profile that has the permission.
+
+Of the cao commands, only `connect` uses Run Command; everyday SSH goes through
+Session Manager (`aws ssm start-session`). So once a connect has pinned the host key and
+installed the public key, you may take `ssm:SendCommand` off the registered
+profile, along with `ssm:GetCommandInvocation` and `ssm:CancelCommand`. A later
+connect with a valid pin and no `--rekey` reads no host key. Without the
+permission, these stop at their Run Command and connect exits one: `--rekey`, a
+connect with no pin yet, and the public-key install, which connect offers when
+SSH refuses the key (for example after it creates a new key). To run one of
+them, add the permission back for that connect. Setting the box up by hand as in
+[step 4 of the guide](remote.md#4-connect-ssh-inside-ssm) is a full manual setup
+that you then use without `cao remote connect`: it accepts the host key into
+ssh's normal known_hosts, not as a `cao-<box>` pin in `~/.ssh/cao_known_hosts`,
+so a later connect still runs Run Command. The guide's admin steps run through
+Run Command when Session Manager Run As is on (step 3, the step 5 service
+check, and Day 2 "Upgrade CAO"), so they still need `ssm:SendCommand` on some
+profile.
+
 Managed SSH hosts disable `UpdateHostKeys` so OpenSSH cannot add other keys
 under the single pinned host-key alias.
 

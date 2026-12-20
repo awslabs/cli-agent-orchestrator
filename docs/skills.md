@@ -227,7 +227,7 @@ To advertise only a subset of skills to a given agent, set the `skills` field in
 
 This scopes the injected **catalog** only — it controls what an agent *sees* advertised, not what it can *load*. Skill resolution is unchanged: `load_skill` still resolves any installed skill by name, so this is a prompt-relevance / noise-reduction control, not an access boundary. (If you need a hard per-agent allowlist, that would have to be enforced in the `load_skill` path — out of scope here.)
 
-This applies only to the runtime-prompt providers that receive the injected catalog (Claude Code, Codex, Antigravity CLI, Kimi CLI, MiniMax Code). Providers that deliver skills natively (Kiro CLI, OpenCode, GitHub Copilot CLI) ignore the field.
+This applies only to the runtime-prompt providers that receive the injected catalog (Claude Code, Codex, Antigravity CLI, Kimi CLI, MiniMax Code, Mistral Vibe). Providers that deliver skills natively (Kiro CLI, OpenCode, GitHub Copilot CLI) ignore the field.
 
 ```yaml
 ---
@@ -270,15 +270,16 @@ Skills are delivered to agents differently depending on the provider. The table 
 | Antigravity CLI | Runtime prompt | Every terminal creation | `load_skill` MCP tool |
 | Kimi CLI | Runtime prompt | Every terminal creation | `load_skill` MCP tool |
 | MiniMax Code | Runtime bootstrap prompt | Every terminal creation | `load_skill` MCP tool |
+| Mistral Vibe | Runtime prompt in the per-terminal agent file | Every terminal creation | `load_skill` MCP tool |
 | Kiro CLI | Native `skill://` resources | Every terminal creation | Kiro progressive loading |
 | Copilot CLI | Baked into `.agent.md` at install | On `cao skills add/remove` | `load_skill` MCP tool |
 | OpenCode CLI | Native `skill` tool via `OPENCODE_CONFIG_DIR/skills` symlink | Every terminal creation | OpenCode progressive loading (also via `load_skill` MCP tool) |
 | Cursor CLI | Runtime prompt (currently disabled — see [Cursor CLI provider docs](cursor-cli.md#agent-profile-integration)) | Not injected in v2026 | `load_skill` MCP tool |
 | Hermes | Not injected — configure skills in the selected Hermes profile | N/A | N/A |
 
-### Runtime Prompt Providers (Claude Code, Codex, Antigravity CLI, Kimi CLI, MiniMax Code)
+### Runtime Prompt Providers (Claude Code, Codex, Antigravity CLI, Kimi CLI, MiniMax Code, Mistral Vibe)
 
-For these providers, the skill catalog is built fresh each time a terminal is created. The catalog — a list of skill names and descriptions — is appended to the system prompt via the provider's native CLI flags.
+For these providers, the skill catalog is built fresh each time a terminal is created. The catalog — a list of skill names and descriptions — is appended to the system prompt via the provider's native CLI flags, or, for Mistral Vibe, written into the `instructions` of the per-terminal agent file, which Vibe adds to its own system prompt (see [What CAO adds to Vibe](vibe-cli.md#what-cao-adds-to-vibe)).
 
 The agent retrieves full skill content at runtime by calling the `load_skill` MCP tool, which fetches the skill body from the CAO server.
 
@@ -359,5 +360,5 @@ Running `cao skills add --force` refreshes Copilot CLI agent files immediately. 
 ## Known Limitations
 
 - **No nested skill directories.** Skills must be immediate subdirectories of the skill store. Nested paths (e.g., `skills/team/python-testing/`) are not discovered by CAO's skill catalog. Kiro's `skill://` glob handles nested paths natively, but other providers do not.
-- **Extra-directory skills do not reach Kiro CLI or OpenCode CLI.** These two providers discover skills by traversing the skill store path directly — Kiro through the `skill://` resource globs baked into its agent JSON, OpenCode through the `OPENCODE_CONFIG_DIR/skills` symlink that points at the skill store. Both are rooted at the store, so skills registered via [extra skill directories](#extra-skill-directories), which live outside it, are invisible to them. The catalog-based providers (Claude Code, Codex, Antigravity CLI, Kimi CLI, Copilot CLI) are unaffected, because they receive a catalog built by CAO's own scan, which searches the store *and* every registered extra directory. To make a skill reachable by every provider, install it into the global store (`cao skills add <folder>`) rather than registering its parent directory. The provider table above describes the injection mechanism, not extra-directory coverage.
+- **Extra-directory skills do not reach Kiro CLI or OpenCode CLI.** These two providers discover skills by traversing the skill store path directly — Kiro through the `skill://` resource globs baked into its agent JSON, OpenCode through the `OPENCODE_CONFIG_DIR/skills` symlink that points at the skill store. Both are rooted at the store, so skills registered via [extra skill directories](#extra-skill-directories), which live outside it, are invisible to them. The catalog-based providers (Claude Code, Codex, Antigravity CLI, Kimi CLI, Copilot CLI, MiniMax Code, Mistral Vibe) are unaffected, because they receive a catalog built by CAO's own scan, which searches the store *and* every registered extra directory. To make a skill reachable by every provider, install it into the global store (`cao skills add <folder>`) rather than registering its parent directory. The provider table above describes the injection mechanism, not extra-directory coverage.
 - **Catalog scoping is advertise-only.** The per-agent [`skills`](#scoping-the-catalog-per-agent-skills) field filters which skills appear in an agent's injected catalog, but it does not restrict resolution — `load_skill` still resolves any installed skill by name. It is a prompt-relevance control, not an access boundary; a hard per-agent allowlist would need enforcement in the `load_skill` path.

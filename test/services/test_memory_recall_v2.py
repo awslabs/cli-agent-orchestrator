@@ -1804,14 +1804,6 @@ def test_default_recall_does_not_count_entry_boundaries(
     ("headings", "bodies"),
     [
         (
-            (
-                "## Entry 2026-01-01T01:02:03Z",
-                "## Entry 2026-01-02T01:02:03Z",
-                "## Entry 2026-01-03T01:02:03Z",
-            ),
-            ("First entry.", "Second entry.", "Third entry."),
-        ),
-        (
             ("## 2026-01-01T01:02Z", "## 2026-01-02T01:02Z"),
             ("First entry.", "Second entry."),
         ),
@@ -1879,6 +1871,24 @@ def test_memory_get_lenient_history_uses_counted_boundaries(
         assert strict["earlier_entries"] == strict_rows[0].earlier_entries == 0
         assert strict_rows[0].content_truncated is True
         assert len(strict["history"]) == 1
+
+
+def test_memory_get_entry_prefixed_headings_are_body_headings(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #1859: an entry heading must start with its timestamp, so "## Entry <ts>" is body text.
+    monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: True)
+    path = _topic(service, "entry-prefixed", "Body to replace.")
+    text = path.read_text(encoding="utf-8")
+    body = "\n\n".join(
+        f"## Entry 2026-01-0{day}T01:02:03Z\n{name} entry."
+        for day, name in ((1, "First"), (2, "Second"), (3, "Third"))
+    )
+    path.write_text(text.replace("Body to replace.", body), encoding="utf-8")
+
+    result = asyncio.run(service.get_memory("entry-prefixed", scope="global"))
+
+    assert result["earlier_entries"] == 0
 
 
 def test_recall_listing_and_related_have_honest_rank_reasons(service: MemoryService) -> None:

@@ -84,7 +84,19 @@ _COMPILED_ENTRY_HEADING_RE = re.compile(
     r"^### Entry (?P<timestamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)$",
     re.MULTILINE,
 )
+# A loose entry heading starts with its timestamp (minute or second precision,
+# level 2 or deeper), as the legacy ``## <ts>`` match does. Text after the
+# timestamp stays in the entry body. A heading whose time comes later, such
+# as ``## Status (2026-01-02T03:04Z)``, is a body heading, not an entry
+# boundary: splitting there lost everything above it on export (#1859).
 _LENIENT_ENTRY_HEADING_RE = re.compile(
+    r"^#{2,} (?P<timestamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)[^\n]*$",
+    re.MULTILINE,
+)
+# Supersede and restore versions (#1527) still split on a timestamp anywhere in
+# a heading. Version tokens already handed out as undo hints depend on it, so
+# the #1859 narrowing of the read and export split does not apply here.
+_VERSION_SECTION_HEADING_RE = re.compile(
     r"^#{2,} [^\n]*?(?P<timestamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)[^\n]*$",
     re.MULTILINE,
 )
@@ -1720,7 +1732,7 @@ class MemoryService:
 
         matches = list(_CANONICAL_ENTRY_HEADING_RE.finditer(text))
         if not matches and is_memory_parser_lenient():
-            matches = list(_LENIENT_ENTRY_HEADING_RE.finditer(text))
+            matches = list(_VERSION_SECTION_HEADING_RE.finditer(text))
         sections: list[tuple[str, str]] = []
         for index, match in enumerate(matches):
             end = matches[index + 1].start() if index + 1 < len(matches) else len(text)

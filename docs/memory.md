@@ -875,8 +875,11 @@ A native topic with a valid metadata header and non-empty body remains recallabl
 it has no canonical `## YYYY-MM-DDTHH:MM:SSZ` entry heading. This lenient parser is enabled by
 default. Compiled topics use only CAO's exact canonical heading. Other topics first use the
 legacy unanchored `## YYYY-MM-DDTHH:MM:SSZ` match; only when no such match exists does the
-lenient grammar recognize a timestamp, at minute or second precision, anywhere in a level-2
-or deeper heading. Header-only files remain invisible.
+lenient grammar recognize a timestamp, at minute or second precision, at the start of a
+level-2 or deeper heading (`## 2026-01-02T03:04Z` or `### 2026-01-02T03:04Z (edited)`). A
+heading with a time later in it, such as `## Status (2026-01-02T03:04Z)`, is part of the body:
+a topic whose only timed heading is of that kind keeps its whole body as one section, with
+its dates taken from the index or the file. Header-only files remain invisible.
 
 In the default (lenient) mode, recall omits exact `## See Also` sections for every topic,
 including topics with canonical entry headings. With content links on, recall also hides
@@ -1059,7 +1062,10 @@ untrusted input: target `--scope` is required and limited to `global`/`project`/
 every topic runs through the store pipeline's validation and secret gate, and structural
 markers that would spoof entry metadata are escaped. `--conflict` picks the policy when a
 key already exists (`skip` (default) / `replace` / `merge`); `--dry-run` runs the full
-parse/validate/secret pipeline and reports without writing.
+parse/validate/secret pipeline and reports without writing. An OKF import carries each
+topic's `timestamp` but not its `created` date, does not read `history/` files, and drops
+`## See Also` links. The report counts dropped links on every run, and adds a
+`created dates not carried: N` or `history files not imported: N` line when N is above zero.
 
 To import Claude Code auto-memory **one way**, locate the relevant project's
 `~/.claude/projects/<project>/memory/` directory. Preview its direct notes, then
@@ -1119,8 +1125,8 @@ Opt into `v2` for task-ranked start notes described below.
 
 CAO normally injects memory without touching the project tree. Interactive
 `cao launch` sessions using a runtime start-prompt provider — Claude Code,
-Codex, Kimi CLI, Antigravity CLI, OMP, Grok CLI, MiniMax Code, or Qwen Code — receive the
-block through that prompt when the launch has no CAO-delivered first message.
+Codex, Kimi CLI, Antigravity CLI, OMP, Grok CLI, MiniMax Code, Qwen Code, or Mistral Vibe —
+receive the block through that prompt when the launch has no CAO-delivered first message.
 Orchestrated launches receive it on their first CAO-delivered message, which
 preserves task-aware context-manager selection in v1; workflow steps stay on the
 frozen first-message route. Providers without either prompt seam, including an
