@@ -145,36 +145,18 @@ send-message help includes `--json` and `--to`.
 
 ## 3. Install and verify the `otel` extra
 
-With the user's OK, follow [Check an add-on is in uv's receipt](snippets.md#check-an-add-on-is-in-uvs-receipt).
-Save the original requirement forms for undo. Use the
-[receipt-to-uv table](../ephemeral-agents-agent-setup.md#3-install-the-decider-into-the-servers-python)
-with the [OTel reinstall instructions](../otel-deployment.md#install-the-otel-extra).
-Preserve the source, version constraint or Git ref, and each `--with` requirement.
-If you find other extras, private sources, or index options you cannot preserve,
-stop and have the user handle the reinstall. For a non-uv-tool installation,
-confirm its install method with the user first, then use the deployment matrix.
-An unpinned source or moving ref can pick up a newer CAO build on reinstall.
-Stop the test server with `stop_otel_test_server` before reinstalling.
-
-For the test instance created in step 1, run the local directory form below.
-Use the same checkout and prefix the command with `CAO_TUI_AUTOBUILD=0` as in
-step 1.
-
-For an existing uv tool install without the extra, these are the command forms
-for a version-pinned PyPI package, a Git ref, or a local directory respectively.
-Run the one matching the receipt, replacing placeholders. Carry over every
-recorded `--with` or `--with-editable` argument. If the receipt says `editable`,
-use `--editable '<recorded directory>[otel]'` for the local requirement.
+With the user's OK, follow [Check an add-on is in uv's receipt](snippets.md#check-an-add-on-is-in-uvs-receipt)
+for the test instance. Step 1 installed it from the local checkout with no
+add-ons, so the one reinstall this guide runs is that same directory with the
+extra. Stop the test server, then run it in the private shell:
 
 ```bash
-uv tool install 'cli-agent-orchestrator[otel]==<recorded version>' --reinstall
-uv tool install 'cli-agent-orchestrator[otel] @ git+<recorded URL>@<recorded ref>' --reinstall
-uv tool install '<recorded directory>[otel]' --reinstall
+stop_otel_test_server && CAO_TUI_AUTOBUILD=0 uv tool install "$CAO_SOURCE[otel]" --reinstall
 ```
 
-If your plain PyPI requirement had no constraint, use
-`uv tool install 'cli-agent-orchestrator[otel]' --reinstall`. If the receipt
-already lists `otel`, start with the checks and reinstall only if they fail.
+If the receipt already lists `otel`, start with the checks and reinstall only if
+they fail. This guide changes no other CAO install. For other install kinds, see
+[Install the otel extra](../otel-deployment.md#install-the-otel-extra).
 
 ```bash
 "$CAO_PY" -c 'from opentelemetry.sdk.metrics import MeterProvider; from opentelemetry.sdk.trace import TracerProvider; from opentelemetry.exporter.otlp.proto.grpc import trace_exporter, metric_exporter; from opentelemetry.exporter.otlp.proto.http import trace_exporter, metric_exporter; print("OTel SDK and both OTLP exporters import")'
@@ -356,32 +338,28 @@ it fails to arrive. Send the test message once.
 
 | Signal | Fields to check |
 | --- | --- |
-| Span | `Name` is `execute_tool send_message:send_message`. Resource `service.name` is `cao`. Attributes include `gen_ai.operation.name` with `execute_tool` and `gen_ai.conversation.id` with the test session's name. Match the span's session name and timestamp to the dispatch in step 7. |
+| Span | `Name` is `execute_tool send_message:send_message`. Resource `service.name` is `cao`. Attributes include `gen_ai.operation.name` with `execute_tool` and `gen_ai.conversation.id` with `cao-otel-smoke` (step 7's `otel-smoke` with the `cao-` prefix CAO adds to session names). Match that value and the span's timestamp to the dispatch in step 7. |
 | Metric | `Name` is `cao.orchestration.dispatches`. The metric is a `Sum` with `cao.orchestration.type` set to `send_message`. |
 
-The counter adds up `send_message` dispatches across the server. Keep the
-window between the baseline and the post-dispatch sample free of other
-send-message traffic. A fresh test instance starts at zero for this label,
-with no sample for it until the first dispatch. Periodic exports can repeat
-the same cumulative value.
+The counter adds up `send_message` dispatches across the server. The test
+instance is fresh, so it has no sample for this label before step 7's
+dispatch and there is no earlier value to read: the expected value is `1`.
+Send no other message on the test instance until you have read it. Periodic
+exports can repeat the same cumulative value.
 
 **What you should see:** the caller's pane shows the message from step 7. In
-the Collector, expect a matching span and a one-dispatch increase on the
-`send_message` counter (`1` on a fresh instance). Allow 15 seconds for a batch
-of spans and a periodic metric export before consulting the table below.
+the Collector, expect a matching span and the `send_message` counter at `1`.
+Allow 15 seconds for a batch of spans and a periodic metric export before
+consulting the table below.
 
 ## 9. Undo
 
-With the user's OK, run `stop_otel_test_server` and restore the test instance's
-launch settings from step 1, including its metric interval. If you added
-`otel` in step 3, reinstall from the original requirements without the newly
-added extra, using the same receipt route. Recheck the receipt, then start the
-test instance with `start_otel_test_server` and run the
-[shared health check](snippets.md#restart-the-server-and-wait-for-health).
-After it answers, run `stop_otel_test_server` in the private shell. Use the
-test directory recorded in step 1 to stop tmux. An absent socket or the
-message `no server running on <socket>` for that socket means tmux is already
-stopped. Stop and report any other tmux error.
+With the user's OK, run `stop_otel_test_server` in the private shell. There is
+nothing to restore first: the test instance's install, receipt and launch
+settings live only in the step 1 test directory and the private shell, and
+both are removed below. Use the test directory recorded in step 1 to stop
+tmux. An absent socket or the message `no server running on <socket>` for that
+socket means tmux is already stopped. Stop and report any other tmux error.
 
 ```bash
 stop_otel_test_tmux() {
@@ -427,10 +405,10 @@ checks, keep the directory and report the failure.
 > **User step.** In the foreground Collector terminal press Ctrl-C. Remove
 > only the `otel-config.yaml` you created in step 5, if you no longer need it.
 
-**What you should see:** `server answers` from the restored test instance and
-the original receipt entries before you stop it. The Collector command returns to the
-shell prompt. Report that the delivered test message and exported telemetry
-already seen in the console cannot be recalled.
+**What you should see:** `test tmux stopped`, then no test directory from
+step 1. The Collector command returns to the shell prompt. Report that the
+delivered test message and exported telemetry already seen in the console
+cannot be recalled.
 
 ## Symptom → fix
 
