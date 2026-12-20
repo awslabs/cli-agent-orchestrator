@@ -267,12 +267,12 @@ them from a CAO workflow script.
   [`pr_review.py`](../../../.github/pr-review/pr_review.py) loads. It commits the
   patch on the pinned commit into the source repo's object store, with no ref,
   so you can make a checkout of `head_sha` for the reviewers; `git gc` prunes
-  that commit later. `html_url` names no real pull request. `run_review_gate`
-  asks each reviewer (`reviewer` on `claude_code` and `codex`, `idempotent`
-  steps) for one JSON object with exactly the keys `verdict`,
-  `blocking_findings` and `summary`. It approves only if every reviewer
-  approves with 0 blocking findings. Any other reply counts as one blocking
-  finding.
+  that commit later. `html_url` only has the form that `pr_review.py` checks.
+  `run_review_gate` asks each reviewer (`reviewer` on `claude_code` and
+  `codex`, `idempotent` steps) for one JSON object with exactly the keys
+  `verdict`, `blocking_findings` and `summary`. It approves only if every
+  reviewer approves with 0 blocking findings. Any other reply counts as one
+  blocking finding.
 - `evolution-weekly.md` and `evolution_schedule_guard.py`: a CAO flow that runs
   the workflow every Sunday at 03:00, server local time, for local patches
   only. The schedule is `0 3 * * sun`, because CAO's APScheduler reads weekday
