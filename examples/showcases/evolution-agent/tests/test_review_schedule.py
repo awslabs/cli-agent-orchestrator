@@ -427,7 +427,7 @@ def test_review_gate_approves_when_every_reviewer_approves(tmp_path):
                 "working_directory": str(tmp_path / "src"),
             },
         )
-        for index, provider in enumerate(("claude_code", "codex"), 1)
+        for index, provider in enumerate(("claude_code", "codex"))
     ]
     assert all(evidence in prompt and "coach" not in prompt for _, _, prompt, _ in calls)
 
