@@ -1032,14 +1032,14 @@ BASELINE = [0.5, 0.75, 0.625]  # mean 0.625, range 0.25, all exact in binary: th
 
 
 @pytest.mark.parametrize(
-    "candidate, accepted",
+    "candidate, accepted, margin",
     [
-        ([0.75] * 3, False),
-        ([0.875] * 3, False),
-        ([0.9375] * 3, True),
-        ([1.0, 0.5, 1.0], False),
-        ([0.5] * 3, False),
-        ([(1.0, True), (1.0, False), (1.0, True)], False),
+        ([0.75] * 3, False, 0.25),
+        ([0.875] * 3, False, 0.25),
+        ([0.9375] * 3, True, 0.25),
+        ([1.0, 0.6875, 1.0], False, 0.3125),  # mean 43/48 clears 0.875 but not 0.625 + 0.3125
+        ([0.5] * 3, False, 0.25),
+        ([(1.0, True), (1.0, False), (1.0, True)], False, 0.25),
     ],
     ids=[
         "gain-within-noise",
@@ -1050,10 +1050,15 @@ BASELINE = [0.5, 0.75, 0.625]  # mean 0.625, range 0.25, all exact in binary: th
         "high-mean-one-failed-run",
     ],
 )
-def test_holdout_gate_needs_every_run_passed_and_a_gain_beyond_noise(tmp_path, candidate, accepted):
+def test_holdout_gate_needs_every_run_passed_and_a_gain_beyond_noise(
+    tmp_path, candidate, accepted, margin
+):
     decision = scripted_gate(tmp_path, BASELINE, candidate)
-    assert decision.accepted is accepted
-    assert decision.baseline_mean == 0.625
+    assert (decision.accepted, decision.baseline_mean, decision.noise_margin) == (
+        accepted,
+        0.625,
+        margin,
+    )
 
 
 @pytest.mark.parametrize(
