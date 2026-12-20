@@ -326,3 +326,29 @@ def test_young_nested_worktree_keeps_parent(tmp_path, monkeypatch):
     assert Path(parent).exists()
     assert Path(nested).exists()
     assert "contains a nested worktree created less than 2 minutes ago" in result.output
+
+
+def test_subdirectory_worktree_does_not_bypass_parent_skip(tmp_path, monkeypatch):
+    # A worktree registered inside a CAO worktree (.cao/worktrees/A/x)
+    # parses as terminal A. It must not let the sweep remove parent A
+    # when A itself is protected (here: detached HEAD, uncontained).
+    repo = _make_repo(tmp_path)
+    parent = create_worktree(str(repo), "term-parent")
+    wt = Path(parent)
+    _git(wt, "checkout", "-q", "--detach")
+    (wt / "work.txt").write_text("work\n", encoding="utf-8")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-qm", "detached work")
+    sub = wt / "x"
+    _git(repo, "worktree", "add", "-b", "sub-branch", str(sub))
+    old = time.time() - 3600
+    os.utime(sub / ".git", (old, old))
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert wt.exists()
+    assert sub.exists()
+    assert "detached HEAD with commits on no branch" in result.output
+    assert "Removed worktree" not in result.output
