@@ -573,3 +573,22 @@ def test_weekly_flow_is_valid_due_on_each_fire_date_and_filled_by_the_guard(tmp_
     )
     assert command in rendered and f'state_path="{tmp_path / "s.json"}"' in rendered
     assert "[[" not in rendered
+
+
+# --- __init__.py ----------------------------------------------------------------------
+
+
+def test_the_kit_exports_the_distiller_and_review_gate_names():
+    """The kit's public names include those of the distiller and the review gate."""
+    spec = importlib.util.spec_from_file_location("evolution_agent", KIT / "__init__.py")
+    package = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(package)
+    assert {
+        "DistillResult",
+        "ReviewGateResult",
+        "ReviewVerdict",
+        "build_local_review_evidence",
+        "count_changed_code_lines",
+        "distill_patch",
+        "run_review_gate",
+    } <= set(package.__all__)

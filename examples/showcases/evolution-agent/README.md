@@ -246,6 +246,63 @@ The budget caps and islands come from the checkpoint. If the source repo's
 `HEAD` moves during a run, the run stops: start a new run with a new
 `state_path`.
 
+## Distill, review and schedule
+
+Three parts take an accepted patch toward a pull request that a person opens.
+None of them pushes or opens a pull request. `distill_patch` and
+`run_review_gate` dispatch agent steps through the `cao_workflow` shim, so call
+them from a CAO workflow script.
+
+- `distiller.py`: `distill_patch` asks an agent (`developer` on `claude_code`,
+  a `manual` step) to cut an accepted patch down to what its gain needs, in a
+  checkout of the pinned commit. The diff of the target alone is replayed on a
+  clean checkout and judged again. `passed_holdout` is true only if the public
+  judge and every holdout run pass, and the holdout mean is not below the
+  pinned commit's by more than the noise margin. `within_cap` tells whether the
+  diff has at most `max_changed_lines` (400) changed lines, as
+  `count_changed_code_lines` counts them. A change to another tracked file, or
+  no change, fails closed. `repo_dir` does not change.
+- `review_gate.py`: `build_local_review_evidence` writes `pr.json`,
+  `changed_files.json` and `diff.patch` in the layout that
+  [`pr_review.py`](../../../.github/pr-review/pr_review.py) loads. It commits the
+  patch on the pinned commit into the source repo's object store, with no ref,
+  so you can make a checkout of `head_sha` for the reviewers; `git gc` prunes
+  that commit later. `html_url` names no real pull request. `run_review_gate`
+  asks each reviewer (`reviewer` on `claude_code` and `codex`, `idempotent`
+  steps) for one JSON object with exactly the keys `verdict`,
+  `blocking_findings` and `summary`. It approves only if every reviewer
+  approves with 0 blocking findings. Any other reply counts as one blocking
+  finding.
+- `evolution-weekly.md` and `evolution_schedule_guard.py`: a CAO flow that runs
+  the workflow every Sunday at 03:00, server local time, for local patches
+  only. The schedule is `0 3 * * sun`, because CAO's APScheduler reads weekday
+  `0` as Monday. The guard runs on dates 7 days apart from `ANCHOR`, by the
+  local date. It skips the run while a checkpoint is at the state path: an open
+  hold means a drive runs or crashed, and the workflow refuses a checkpoint of
+  another run. The state path is `EVOLUTION_STATE_PATH` in the `cao-server`
+  environment, or `~/evo/weekly/state.json`.
+
+To register the flow:
+
+1. Edit the paths in the command of `evolution-weekly.md` for your setup, and
+   `ANCHOR` or `STATE_PATH` in the guard if you need to.
+2. Copy both files to one folder. CAO runs `./evolution_schedule_guard.py` from
+   the folder of the flow file, so the guard must be there and executable:
+
+   ```bash
+   mkdir -p ~/.cao/flows
+   install -m 0755 examples/showcases/evolution-agent/evolution_schedule_guard.py \
+     ~/.cao/flows/evolution_schedule_guard.py
+   install -m 0644 examples/showcases/evolution-agent/evolution-weekly.md \
+     ~/.cao/flows/evolution-weekly.md
+   cao schedule add ~/.cao/flows/evolution-weekly.md
+   ```
+
+   `cao flow add` is a deprecated alias of `cao schedule add`. `cao-server` must
+   run for the flow to fire.
+3. After you review a run's patches, move the folder of its state path away,
+   such as `~/evo/weekly`. The next due Sunday then starts a fresh run.
+
 ## What the caller must do
 
 - Take an `EvaluatorManifest` from a trusted tree, such as a clean checkout of
