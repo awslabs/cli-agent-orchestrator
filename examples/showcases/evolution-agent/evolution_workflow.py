@@ -316,7 +316,8 @@ def run_evolution(
     The run pins the source repo's ``HEAD``: every checkout comes from that commit, the gate's
     baseline and the judge digests too, and the run stops if ``HEAD`` moves. A candidate's
     target diff is replayed alone on a clean checkout, where it is scored; a candidate that
-    changed another tracked file or a judge fails.
+    changed another tracked file or a judge fails. The public score is the bandit's reward, so
+    it should lie in [0, 1]; a score outside that range is clamped.
 
     One checkpoint file at ``state_path`` holds the run's identity, its state, and its search:
     archive, controller and plateau count. It is written atomically before each agent step and
@@ -326,9 +327,10 @@ def run_evolution(
     evaluator before it dispatches anything. It bills a hold that a crash left open in full, as
     its spend is unknown, saves that, and then makes the same choice as the crashed run, so CAO
     can replay or halt the interrupted step. A dispatched step is billed its whole hold; a step
-    that CAO replays, or refuses with a 409, is billed nothing. The budget caps and islands of
-    a resumed run come from the checkpoint. The counts in the summary cover this call; the
-    generations, eval calls, spend and best score the whole run.
+    that CAO replays, or refuses with a 409, is billed nothing. These mutator holds are all
+    that ``max_usd`` caps and ``spent_usd`` counts: the one preflight step is not billed. The
+    budget caps and islands of a resumed run come from the checkpoint. The counts in the
+    summary cover this call; the generations, eval calls, spend and best score the whole run.
 
     A candidate's diff is scored from ``<state_path>.staged``. Only an accepted diff moves to
     ``<state_path>.patches``, once the save that ends its generation names it, so a resume can
@@ -447,10 +449,10 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
         pending = None
         save()
         task = (
-            f"Improve {target} in this git checkout; `{inputs['public_eval_cmd']}` scores it, "
-            "higher is better. Change only that file, and do not commit. End your reply with "
-            "one line that says what you changed. The diff of each accepted candidate is in "
-            f"{patches}, as <candidate>.diff.\nA first review says:\n"
+            f"Improve {target} in this git checkout; `{inputs['public_eval_cmd']}` scores it "
+            "from 0 to 1, higher is better. Change only that file, and do not commit. End your "
+            "reply with one line that says what you changed. The diff of each accepted "
+            f"candidate is in {patches}, as <candidate>.diff.\nA first review says:\n"
             + _preflight(agent_step, inputs, repo)
         )
         policy = StopPolicy(

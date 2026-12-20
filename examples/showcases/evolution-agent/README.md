@@ -17,6 +17,27 @@ subprocesses, and stub only the agent steps.
 | `controller.py` | AB-MCTS by Thompson sampling. On each island, a GEN arm (a new candidate from the baseline) competes with a CONT arm for each accepted candidate (refine it). The Beta posteriors start at the Jeffreys prior, and one seeded random generator draws, so a seed and a checkpoint repeat the choices. GigaEvo-style stoppers: wall clock, generations, plateau and budget |
 | `evolution_workflow.py` | The CAO script workflow that joins the parts. It pins the source commit, scores each target diff alone on a clean checkout, and keeps one checkpoint per run. `cao workflow validate` passes it with one warning, `nondeterminism`, for the clock that the wall-clock stopper reads |
 
+Terms used above:
+
+- A Pareto elite is an accepted candidate that no other accepted candidate of
+  its island dominates, that is, none is at least as good on every objective
+  and better on one; trimming uses the score as the only objective.
+- Ring migration copies the best accepted candidate of each island to the next
+  island, and that of the last island to the first, every `migrate_every`
+  generations.
+- AB-MCTS, adaptive branching Monte Carlo tree search
+  ([arXiv:2503.04412](https://arxiv.org/abs/2503.04412)), decides at each step
+  whether to make a new candidate (go wider) or to refine a good one (go deeper).
+- Thompson sampling keeps a distribution of the possible reward of each choice,
+  draws one value from each, and takes the choice with the highest draw.
+- Each of these distributions is a Beta distribution that starts at the
+  Jeffreys prior, Beta(0.5, 0.5), which assumes almost nothing about a choice.
+- Inspirations, as in ShinkaEvolve, are up to two other accepted candidates of
+  the island that the mutator prompt shows: the best one, and one from further
+  down the ranking.
+- GigaEvo-style stoppers end the run at the first limit that it reaches: wall
+  clock, generations, a plateau without a better holdout score, or the budget.
+
 `tests/fixture_target/` is a synthetic target. Its judges send only the inputs,
 through a pipe, to the candidate's code, which runs in a child process and
 returns answers. The judges compute the verdict themselves, so candidate code
@@ -64,11 +85,29 @@ A passing run ends with `N passed` and no failures or errors. Among the tests:
    `claude_code`, and the mutators are `developer` on `claude_code` and
    `codex`. Each provider must be a CAO `ProviderType`: one that is not, such
    as `mistral_vibe`, must be registered with CAO before a run can name it.
-2. Commit the target and the public evaluator in `repo_dir`. The run pins the
-   commit at `HEAD` when it starts and works on that commit alone, so
-   uncommitted edits in `repo_dir` do not count.
+2. Make the source repo, and commit the target and the public judge in it. The
+   run pins the commit at `HEAD` when it starts and works on that commit alone,
+   so uncommitted edits in `repo_dir` do not count. For the fixture target, from
+   the repository root:
+
+   ```bash
+   fixture="$PWD/examples/showcases/evolution-agent/tests/fixture_target"
+   git init -q ~/src/target
+   cp "$fixture/target.py" "$fixture/eval_public.py" ~/src/target/
+   git -C ~/src/target add target.py eval_public.py
+   git -C ~/src/target commit -qm "Add the target and its public judge"
+   ```
+
+   Do not put `eval_holdout.py` in the repo.
 3. Put the holdout judge outside `repo_dir`. The run refuses a
-   `holdout_eval_cmd` with an argument that names a path in `repo_dir`.
+   `holdout_eval_cmd` with an argument that names a path in `repo_dir` or in
+   the pinned commit. The fixture's holdout judge loads the public judge from
+   its own folder, so copy both:
+
+   ```bash
+   mkdir -p ~/evo/judges
+   cp "$fixture/eval_holdout.py" "$fixture/eval_public.py" ~/evo/judges/
+   ```
 4. Install and check the script:
 
    ```bash
@@ -129,28 +168,52 @@ The inputs:
 
 - Lists are comma-separated strings. Write USD amounts with a decimal point:
   `--input` turns `5` into an integer, and these inputs are strings.
+- `target_file` is a path in the repo, such as `target.py` or `pkg/mod.py`. The
+  run removes `./` parts and repeated slashes, and refuses an empty, absolute
+  or `..` path, or a folder, before any step.
 - The run protects each file that `public_eval_cmd` names by a relative path
-  that exists in the pinned commit. It takes their digests from a clean
-  checkout of that commit, and checks each checkout before it scores it.
+  that exists in the pinned commit, except `target_file`. It takes their
+  digests from a clean checkout of that commit, and checks each checkout before
+  it scores it. If the command names no such file, as `python3 -m judge` does,
+  the run refuses to start: name the judge script, such as `eval_public.py`.
+- The public score should lie in [0, 1]. It is the reward of the Thompson
+  sampling, which clamps a score outside that range; the prompt tells the
+  mutators the range.
 - The run hashes each absolute file that `holdout_eval_cmd` names, such as the
-  judge script, when it starts, and checks them before each holdout run.
+  judge script, when it starts. The checkpoint keeps one digest of the command
+  and those files, not their paths, so a resume refuses a changed judge. The
+  run checks them again once per gate comparison, which runs the holdout judge
+  6 times, 3 on each side: each argument must still resolve to the same file,
+  with the same content.
 - Each attempt is billed its whole `attempt_hold_usd`, as agent steps report no
   spend. A step that CAO replays, or refuses with a 409, is billed nothing.
-  `max_eval_calls` caps the public evaluator runs; a skipped repeat uses none.
+  `max_usd` and `spent_usd` cover these mutator holds only: the one preflight
+  step is not billed. `max_eval_calls` caps the public evaluator runs; a
+  skipped repeat uses none.
 - `wall_clock_s` is a soft limit: the run checks it before each generation, so
-  a generation that started runs to its end.
+  a generation that started runs to its end. CAO stops a workflow script after
+  8700 seconds (`WORKFLOW_SCRIPT_TIMEOUT`), whatever `wall_clock_s` says. Keep
+  `wall_clock_s`, plus one generation, below that, so that the run ends with
+  its summary.
 
 The run keeps its files next to `state_path`:
 
 - `state.json`: one checkpoint. It holds the run's identity (the CAO run id,
   the repo, the pinned commit, the target and the evaluators), the generation,
   the best holdout score, the budget ledger, the archive, the controller's
-  posteriors and random state, and the plateau count. The run writes it
-  atomically before each agent step, after each eval charge, and after each
-  generation.
+  posteriors and random state, the plateau count, and the accepted candidate
+  whose diff waits to move to the patch folder. The run writes it atomically
+  before each agent step, after each eval charge, and after each generation.
+- `state.json.staged`: the diff of the candidate in scoring. Only an accepted
+  diff moves to the patch folder, once the checkpoint of its generation names
+  it, so a resume finishes a move that a crash cut off.
 - `state.json.patches/<candidate>.diff`: the diff of `target_file` of each
-  accepted candidate against the pinned commit. Apply one with
-  `git -C <repo> apply <file>`.
+  accepted candidate against the pinned commit. The run never deletes a file
+  there. Apply one with `git -C <repo> apply <file>`.
+
+A first run, one without `state.json`, refuses to start if
+`state.json.patches` holds files or `state.json.staged` exists, as they may
+belong to another run. Move them away, or use a new `state_path`.
 
 The run's output is a summary: `stop_reason`, `generations`, `accepted_count`,
 `skipped_dups`, `failed_count`, `best_score`, `eval_calls`, `spent_usd`,
@@ -215,9 +278,10 @@ The budget caps and islands come from the checkpoint. If the source repo's
 - Agents run as your user, so they can read the checkpoint, the holdout scores
   of past candidates included, and could use them to fit later candidates to
   the holdout.
-- The run hashes only the files that `holdout_eval_cmd` names. A file that the
-  judge loads itself, such as the `eval_public.py` next to the fixture's holdout
-  judge, is not checked.
+- The run hashes only the files that `holdout_eval_cmd` names, and checks them
+  once per gate comparison, not before each of its 6 judge runs. A file that
+  the judge loads itself, such as the `eval_public.py` next to the fixture's
+  holdout judge, is not checked.
 - The preflight agent reads `repo_dir` as it is, uncommitted edits included.
   The mutators and the judges see only the pinned commit.
 - After a hard crash (the process killed), checkouts stay under `work_base`,

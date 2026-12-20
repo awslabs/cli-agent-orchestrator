@@ -524,7 +524,7 @@ def test_a_run_skips_repeats_rejects_overfit_bills_failures_and_accepts_a_real_f
     assert {c["recovery"] for c in mutations} == {"manual"}
     assert [c["provider"] for c in mutations] == ["claude_code", "codex"] * 3 + ["claude_code"]
     assert [c["agent"] for c in mutations] == ["dev-a", "dev-b", "dev-c"] * 2 + ["dev-a"]
-    assert all(BRIEF in c["prompt"] for c in mutations)
+    assert all(BRIEF in c["prompt"] and "scores it from 0 to 1" in c["prompt"] for c in mutations)
     # A refinement starts from the accepted fix; every other attempt from the baseline.
     refined = [c for c in mutations if "already holds candidate g3-i1" in c["prompt"]]
     assert refined and all(c["seen"] == GENUINE for c in refined)
