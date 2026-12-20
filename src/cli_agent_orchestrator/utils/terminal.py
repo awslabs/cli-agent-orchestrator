@@ -380,7 +380,13 @@ def poll_until_done(
     the answer printed may then be the previous turn's, and the warning says so.
     While NOTHING has landed since the send (counter equal to the boundary) the
     refusal has no bound -- there is no turn to be done yet, and finishing on the
-    previous frame there is exactly #735. A counter BELOW the boundary cannot
+    previous frame there is exactly #735. The server counts only output that changed
+    the screen, in the same units as the stamp and the boundary, so the terminal-mode
+    codes an idle Antigravity CLI repeats do not count as output: a send that never
+    reached the pane stays in this unbounded state instead of ending on the previous
+    answer after the grace (#1486 review). The other side: a turn whose output leaves
+    every row's text as it was is not seen as output either, so the wait times out on it
+    (docs/inbox-delivery.md, Submit Confirmation). A counter BELOW the boundary cannot
     happen within one cao-server lifetime (the boundary was sampled from it), so
     it means the server restarted and its stamps no longer share the boundary's
     timeline; the wait warns and degrades at once instead of refusing every
