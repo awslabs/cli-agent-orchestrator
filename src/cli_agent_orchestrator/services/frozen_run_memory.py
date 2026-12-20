@@ -85,7 +85,8 @@ def check_before_create(run_id: Optional[str]) -> None:
     except Exception as exc:  # noqa: BLE001
         raise MemoryChangedError(
             "Run admission memory could not be re-resolved; no terminal was created. "
-            "Retry the step; if it keeps failing, start a new run."
+            f"Run `cao workflow resume {run_id} --decide <step_id>=rerun` to retry the step; "
+            "if it keeps failing, start a new run."
         ) from exc
     if digest(content) != row.memory_digest:
         raise MemoryChangedError(

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from scripts.ci_changed_paths import FILTERS
+from scripts.ci_changed_paths import EXCLUDE_FILTERS, FILTERS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -141,6 +141,28 @@ def test_ci_gate_needs_every_other_ci_job():
     ), "Put a new top-level CI job behind an intermediate gate so ci-gate's needs stays bounded and readable."
 
 
+MOVED_TO_CODE_QUALITY = [
+    "uv run python scripts/validate_markdown_links.py",
+    "make check-agent-plugins-schemas",
+    "make check-agent-plugin",
+    "make check-agent-plugin-links",
+]
+
+
+@pytest.mark.parametrize("command", MOVED_TO_CODE_QUALITY)
+def test_the_repository_file_checks_run_once_and_unfiltered_in_code_quality(command: str):
+    """#1726 moved these out of `Unit Tests`, so a path filter on it can't skip them on docs PRs."""
+    jobs = _ci_jobs()
+    lint = jobs["lint"]
+    assert "if" not in lint and "needs" not in lint
+    steps = [step for step in lint["steps"] if step.get("run") == command]
+    assert len(steps) == 1, f"Code Quality must run {command!r} exactly once"
+    assert "if" not in steps[0] and "continue-on-error" not in steps[0]
+    for job_id, job in jobs.items():
+        if job_id != "lint":
+            assert command not in [step.get("run") for step in job.get("steps", [])], job_id
+
+
 def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
     workflow = yaml.safe_load(CI_WORKFLOW.read_text())
     jobs = _ci_jobs()
@@ -218,7 +240,7 @@ def test_every_filtered_condition_and_gate_mapping_refer_to_the_same_filter():
     }
     assert mapping == expected
     assert set(jobs["filtered-gate"]["needs"]) == set(mapping) | {"changed-paths"}
-    assert set(jobs["changed-paths"]["outputs"]) == set(FILTERS)
+    assert set(jobs["changed-paths"]["outputs"]) == set(FILTERS) | set(EXCLUDE_FILTERS)
     for job_id, filter_name in mapping.items():
         assert jobs[job_id]["if"] == (
             "${{ needs.changed-paths.outputs." + filter_name + " == 'true' }}"
@@ -417,3 +439,25 @@ def test_ci_gate_mutants_fail_the_gate_contract(tmp_path: Path, name: str, befor
         != _expected_exit_code(needs, event_name, repository)
     ]
     assert mismatches, f"{name} unexpectedly passed the independent rule grid"
+
+
+def test_unit_tests_always_run_and_drop_only_the_3_11_leg_for_non_python_changes():
+    """The suite reads docs, skills and workflows, so it may never be skipped."""
+    jobs = _ci_jobs()
+    job = jobs["test"]
+    assert "if" not in job
+    # A list: the string "changed-paths" would make it a filtered, skippable job.
+    assert job["needs"] == ["changed-paths"]
+    assert "test" in jobs["ci-gate"]["needs"]
+    assert "test" not in jobs["filtered-gate"]["needs"]
+    assert job["strategy"]["matrix"]["python-version"] == (
+        "${{ fromJSON(needs.changed-paths.outputs.python == 'true'"
+        ' && \'["3.11", "3.12"]\' || \'["3.12"]\') }}'
+    )
+    # The leg that claims the must-run gate, uploads the ratchet report and
+    # installs Trivy is the one that always runs.
+    steps = {step.get("name"): step for step in job["steps"]}
+    assert steps["Install Trivy for inventory regressions"]["if"] == (
+        "matrix.python-version == '3.12'"
+    )
+    assert steps["Upload coverage ratchet report"]["if"] == "matrix.python-version == '3.12'"
