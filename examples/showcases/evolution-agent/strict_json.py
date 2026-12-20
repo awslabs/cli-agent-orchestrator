@@ -1,7 +1,11 @@
-"""Strict JSON reading for state files and evaluator results, which a candidate could forge."""
+"""Strict JSON for state files and evaluator results, which a candidate could forge, and atomic writes."""
 
 import json
 import math
+import os
+import tempfile
+from decimal import Decimal
+from pathlib import Path
 
 
 def _object(pairs: list[tuple[str, object]]) -> dict:
@@ -43,3 +47,24 @@ def loads(raw: bytes) -> object:
         )
     except RecursionError:
         raise ValueError("JSON nested too deeply") from None
+
+
+def save(path: Path, data: object) -> None:
+    """Write ``data`` as JSON atomically: a temp file in the same folder, fsync, ``os.replace``.
+
+    A ``Decimal`` is written as a decimal string, so it loads back exactly.
+
+    :param path: target file; its folder must exist.
+    :param data: the data to write.
+    :raises ValueError: if a value is NaN or infinite; the old file then stays as it was.
+    """
+    fd, tmp = tempfile.mkstemp(dir=Path(path).parent, prefix=f".{Path(path).name}-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, allow_nan=False, default=Decimal.__str__)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise

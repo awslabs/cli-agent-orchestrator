@@ -1,9 +1,6 @@
 """Versioned evolution state and a budget ledger in exact decimal USD, saved as atomic JSON."""
 
-import json
-import os
 import sys
-import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields
@@ -209,17 +206,7 @@ class EvolutionState:
         :param path: target file; its folder must exist.
         :raises ValueError: if a value is not strict JSON; the old file then stays as it was.
         """
-        fd, tmp = tempfile.mkstemp(dir=Path(path).parent, prefix=".state-", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                state = {"schema_version": SCHEMA_VERSION, **asdict(self)}
-                json.dump(state, fh, allow_nan=False, default=Decimal.__str__)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            os.unlink(tmp)
-            raise
+        strict_json.save(path, {"schema_version": SCHEMA_VERSION, **asdict(self)})
 
     @classmethod
     def load(cls, path: Path) -> "EvolutionState":

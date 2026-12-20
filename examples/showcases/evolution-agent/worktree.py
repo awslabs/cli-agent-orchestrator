@@ -8,8 +8,9 @@ import subprocess
 import tempfile
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
 
 # Bound on each git call, so a stalled git command cannot hold the lock for ever.
@@ -78,11 +79,27 @@ def _fill(path: Path) -> None:
     """
     where = ("rev-parse", "--path-format=absolute", "--git-path", "index", "--git-path", "objects")
     index, objects, fmt, commit = _git(path, *where, "--show-object-format", "HEAD").splitlines()
+    with _empty_repo(objects, fmt) as empty:
+        work = ("--git-dir", empty, "--work-tree", ".")
+        _git(path, *work, "read-tree", "--reset", "-u", commit, extra={"GIT_INDEX_FILE": index})
+
+
+@contextmanager
+def _empty_repo(objects: str, fmt: str) -> Iterator[str]:
+    """Make an empty bare repo that borrows the source repo's objects and nothing else.
+
+    It has no config, attributes or hooks of its own, so a git command that uses it as
+    ``--git-dir`` runs nothing that a candidate planted in the shared ``.git`` folder: no
+    filter, diff driver, fsmonitor or hook.
+
+    :param objects: absolute path of the source repo's object folder.
+    :param fmt: object format of the source repo, such as ``sha1``.
+    :returns: a context manager that yields the repo's path and deletes the repo on exit.
+    """
     with tempfile.TemporaryDirectory() as empty:
         _git(Path(empty), "init", "-q", "--bare", f"--object-format={fmt}")
         Path(empty, "objects", "info", "alternates").write_text(f"{objects}\n")
-        work = ("--git-dir", empty, "--work-tree", ".")
-        _git(path, *work, "read-tree", "--reset", "-u", commit, extra={"GIT_INDEX_FILE": index})
+        yield empty
 
 
 def _lstat(path: str | Path, dir_fd: int | None = None) -> os.stat_result | None:
@@ -210,6 +227,61 @@ class WorktreeManager:
                 raise WorktreeError(f"{path} is not a candidate worktree of this manager")
             self._delete(path, self._live[path])
             os.close(self._live.pop(path))
+
+    def diff(self, path: Path) -> str:
+        """Diff a live checkout against the source ``HEAD``: changed, new and deleted files.
+
+        Git runs from an empty repo that borrows the source objects, as when it wrote the
+        checkout, so nothing planted in the shared ``.git`` folder runs or shapes the diff.
+        The diff is taken against the source ``HEAD``, so a commit made in the checkout hides
+        nothing. New files that a ``.gitignore`` in the checkout lists are left out.
+
+        :param path: a path that :meth:`create` returned and that is not removed yet.
+        :returns: the diff, binary changes included, decoded as file names are; empty if
+            nothing changed.
+        :raises WorktreeError: as :meth:`_borrowed` does, or if git fails.
+        """
+        with self._borrowed(path) as (git, commit, _):
+            git("read-tree", commit)
+            git("add", "-A")
+            return git("diff", "--cached", "--binary", commit)
+
+    def apply(self, path: Path, patch: str) -> None:
+        """Apply a diff that :meth:`diff` returned to a live checkout, with git run as there.
+
+        :param path: a path that :meth:`create` returned and that is not removed yet.
+        :param patch: the diff.
+        :raises WorktreeError: as :meth:`_borrowed` does, or if the patch does not apply, as
+            one with a path outside the checkout does not.
+        """
+        with self._borrowed(path) as (git, _, empty):
+            Path(empty, "patch").write_bytes(os.fsencode(patch))
+            git("apply", str(Path(empty, "patch")))
+
+    @contextmanager
+    def _borrowed(self, path: Path) -> Iterator[tuple[Callable[..., str], str, str]]:
+        """Run git on a live checkout through an empty repo that borrows the source objects.
+
+        :param path: a path that :meth:`create` returned and that is not removed yet.
+        :returns: a context manager that yields a git runner for the checkout with an index
+            of its own, the source ``HEAD`` commit, and the empty repo's folder.
+        :raises WorktreeError: if this manager did not create the path, or the base folder or
+            the folder at the path is not the one it made.
+        """
+        with self._lock:
+            if path not in self._live:
+                raise WorktreeError(f"{path} is not a candidate worktree of this manager")
+            found = _lstat(path.name, self._check_base())
+            if found is None or not os.path.samestat(found, os.fstat(self._live[path])):
+                raise WorktreeError(f"{path} is not the checkout this manager made")
+            where = ("rev-parse", "--path-format=absolute", "--git-path", "objects")
+            objects, fmt, commit = _git(
+                self.repo, *where, "--show-object-format", "HEAD"
+            ).splitlines()
+            with _empty_repo(objects, fmt) as empty:
+                index = {"GIT_INDEX_FILE": str(Path(empty, "index"))}
+                work = ("--git-dir", empty, "--work-tree", ".")
+                yield partial(_git, path, *work, extra=index), commit, empty
 
     def _delete(self, path: Path, fd: int) -> None:
         """Delete the checkout at ``path`` and git's record of it, as :meth:`remove` describes.

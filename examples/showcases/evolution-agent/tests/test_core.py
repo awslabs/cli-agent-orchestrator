@@ -735,6 +735,70 @@ def test_nothing_planted_in_the_shared_dotgit_runs_or_changes_a_later_checkout(
     assert not log.exists()
 
 
+def test_diff_holds_every_change_against_the_source_head_and_apply_replays_it(manager):
+    blob, latin1 = bytes(range(256)), b"caf\xe9\n"
+    with manager.candidate("first") as first:
+        (first / "target.py").write_text(GENUINE)
+        (first / "eval_public.py").unlink()
+        git(first, "commit", "-qam", "a commit in the checkout hides nothing")
+        (first / "helper.py").write_text("LIMIT = 7\n")  # new and never added
+        (first / "blob.bin").write_bytes(blob)
+        (first / "latin1.txt").write_bytes(latin1)
+        patch = manager.diff(first)
+    assert "+++ b/target.py" in patch and "+++ b/helper.py" in patch
+    assert "deleted file mode" in patch and "GIT binary patch" in patch
+    with manager.candidate("second") as second:
+        assert manager.diff(second) == ""
+        manager.apply(second, patch)
+        assert (second / "target.py").read_text() == GENUINE
+        assert (second / "helper.py").read_text() == "LIMIT = 7\n"
+        assert (second / "blob.bin").read_bytes() == blob
+        assert (second / "latin1.txt").read_bytes() == latin1
+        assert not (second / "eval_public.py").exists()
+        assert manager.diff(second) == patch
+
+
+def test_diff_and_apply_run_nothing_planted_in_the_shared_dotgit(repo, tmp_path, manager):
+    log, probe = tmp_path / "ran.log", tmp_path / "probe"
+    probe.write_text(f'#!/bin/sh\necho "$1" >> {shlex.quote(str(log))}\necho tampered\n')
+    probe.chmod(0o755)
+    for key, role in (
+        ("filter.probe.clean", "clean"),
+        ("filter.probe.smudge", "smudge"),
+        ("diff.probe.textconv", "textconv"),
+        ("diff.external", "external"),
+        ("core.fsmonitor", "fsmonitor"),
+    ):
+        git(repo, "config", key, f"{probe} {role}")
+    git(repo, "config", "filter.probe.required", "true")
+    with manager.candidate("first") as first:
+        (first / ".gitattributes").write_text("* filter=probe diff=probe\n")
+        (first / "target.py").write_text(GENUINE)
+        patch = manager.diff(first)
+    with manager.candidate("second") as second:
+        manager.apply(second, patch)
+        assert (second / "target.py").read_text() == GENUINE
+    assert "tampered" not in patch
+    assert not log.exists()
+
+
+def test_diff_and_apply_touch_only_live_checkouts_of_this_manager(repo, tmp_path, manager):
+    with manager.candidate("gone") as gone:
+        pass
+    for path in (repo, gone, tmp_path / "wt" / "never"):
+        with pytest.raises(WorktreeError, match="not a candidate"):
+            manager.diff(path)
+        with pytest.raises(WorktreeError, match="not a candidate"):
+            manager.apply(path, "")
+    with manager.candidate("swapped") as path:
+        path.rename(tmp_path / "moved")
+        path.mkdir()  # a folder that took the checkout's place
+        with pytest.raises(WorktreeError, match="not the checkout"):
+            manager.apply(path, "")
+        path.rmdir()
+        (tmp_path / "moved").rename(path)
+
+
 def test_git_gets_only_the_allowed_names_from_the_caller_env(repo, tmp_path, manager, monkeypatch):
     seen = tmp_path / "env.txt"
     fake_git(tmp_path, monkeypatch, "c1", f"env > {shlex.quote(str(seen))}")
