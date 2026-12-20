@@ -246,7 +246,7 @@ The budget caps and islands come from the checkpoint. If the source repo's
 `HEAD` moves during a run, the run stops: start a new run with a new
 `state_path`.
 
-## Distill, review and schedule
+## Distill, review, and schedule
 
 Three parts take an accepted patch toward a pull request that a person opens.
 None of them pushes or opens a pull request. `distill_patch` and

@@ -10,6 +10,7 @@ not collect.
 import importlib
 import json
 import os
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -20,7 +21,11 @@ from types import SimpleNamespace
 import pytest
 
 from cli_agent_orchestrator.models.provider import ProviderType
-from cli_agent_orchestrator.services.flow_service import _parse_flow_file, validate_flow_definition
+from cli_agent_orchestrator.services.flow_service import (
+    _parse_flow_file,
+    next_fire_times,
+    validate_flow_definition,
+)
 from cli_agent_orchestrator.services.script_lint import lint_script
 from cli_agent_orchestrator.services.workflow_spec_service import _extract_inputs
 
@@ -161,9 +166,12 @@ def test_a_stubbed_run_stops_and_reports_every_summary_key(tmp_path, monkeypatch
 
 def test_the_weekly_flow_passes_cao_flow_checks_with_a_provider_that_cao_knows():
     """CAO's flow parser reads evolution-weekly.md, its fields pass CAO's checks, its provider is a
-    ProviderType value, and its guard script is executable, as CAO runs that file itself.
+    ProviderType value, and its guard script is executable, as CAO runs that file itself. The
+    guard finds each fire date due: CAO's weekday 0 is Monday, and the anchor is a Sunday.
     """
     metadata, _ = _parse_flow_file(FLOW)
     assert validate_flow_definition(metadata, must_be_new=False) == []
     assert metadata["provider"] in {provider.value for provider in ProviderType}
     assert os.access(KIT / metadata["script"], os.X_OK)
+    is_due = runpy.run_path(str(KIT / metadata["script"]))["is_due"]
+    assert all(is_due(fire.date()) for fire in next_fire_times(metadata["schedule"], 10))
