@@ -216,16 +216,21 @@ def run_review_gate(
     timeout_s: float = 900,
     step_fn: Step = step,
     step_id_prefix: str = "review",
+    attempt: str | None = None,
     read_view: Callable[[], dict[str, dict[str, Any]]] = read_run_view,
 ) -> ReviewGateResult:
     """Require every reviewer to approve the evidence through ``workflow_return``.
 
     Each reviewer runs as an ``idempotent`` step and is asked to read ``source_dir`` without
     writing. On Codex this is prompt-only by default because CAO uses ``--yolo``. The
-    prompt names ``head_sha`` and the SHA-256 digest of each bundle file, so CAO replays a stored
-    verdict only for the same bundle, and the digests are checked again after the last review.
-    Only then does the gate read the run view once, matching reports by step ID even on replay.
-    Terminal text never contributes to a verdict.
+    prompt names ``head_sha`` and the SHA-256 digest of each bundle file. The gate rechecks
+    the digests after the last review and then reads the run view once, matching reports
+    by step ID. Terminal text never contributes to a verdict.
+
+    CAO stores a ``workflow_return`` report under the run ID and step ID alone. A worker can
+    submit an approval and then fail, leaving it available to another attempt. Each resume
+    advances the workflow generation, so including it in step IDs runs fresh reviews on
+    resume and preserves replay of the same bundle within a generation.
 
     :param evidence_dir: the folder that :func:`build_local_review_evidence` wrote.
     :param source_dir: a checkout for the reviewers to read, such as one of ``head_sha``.
@@ -234,19 +239,25 @@ def run_review_gate(
     :param timeout_s: time limit of each reviewer step.
     :param step_fn: the shim's ``step``, or a stand-in for tests.
     :param step_id_prefix: change this for a second pass over the same bundle in one run.
-        The gate appends a digest of the bundle path and identity, the index and the provider.
+        The gate appends the bundle digest, generation, reviewer index and provider.
+    :param attempt: the current generation, one to twelve ASCII digits. Defaults to
+        ``CAO_WORKFLOW_GENERATION``. An explicit value must change on each resume.
     :param read_view: fetch this run's step records by ID.
     :returns: the verdicts. A missing, dropped or invalid report counts as one blocking finding.
-    :raises ValueError: before any step, if a reviewer is ``code-coach`` or has an empty
-        provider or agent name, a prefix or step ID is invalid, or the bundle is invalid or empty.
-        Also raised if the run view is malformed.
+    :raises ValueError: before dispatch for an invalid attempt, prefix, step ID, bundle
+        or reviewer (including ``code-coach`` and empty names). Also raised for a malformed
+        run view after dispatch.
     :raises OSError: if the initial bundle read or the run view request fails.
-    :raises KeyError: if the default reader lacks the workflow environment.
+    :raises KeyError: if a required workflow variable such as ``CAO_WORKFLOW_GENERATION`` is absent.
     :raises IntegrityError: if the bundle changed during the review.
     :raises ShimError: if a reviewer step fails, such as on CAO's 409.
     """
     if type(step_id_prefix) is not str or not _STEP_ID.fullmatch(step_id_prefix):
         raise ValueError(f"invalid step_id_prefix {step_id_prefix!r}")
+    if attempt is None:
+        attempt = os.environ["CAO_WORKFLOW_GENERATION"]
+    if type(attempt) is not str or not re.fullmatch(r"[0-9]{1,12}", attempt):
+        raise ValueError("attempt must contain 1 to 12 ASCII digits")
     evidence = Path(evidence_dir).resolve()
     identity = _identity(evidence)
     bundle_id = hashlib.sha256(os.fsencode(f"{evidence}\0{identity}")).hexdigest()[:16]
@@ -256,7 +267,7 @@ def run_review_gate(
             raise ValueError(f"invalid reviewer {(provider, agent)!r}: an empty name")
         if agent.strip().lower().replace("_", "-") == "code-coach":
             raise ValueError("code-coach teaches and gives no verdict, so it never reviews here")
-        step_id = f"{step_id_prefix}_{bundle_id}_{index}_{provider}"
+        step_id = f"{step_id_prefix}_{bundle_id}_g{attempt}_{index}_{provider}"
         if not _STEP_ID.fullmatch(step_id):
             raise ValueError(f"invalid reviewer step_id {step_id!r}")
         steps.append((step_id, provider, agent))

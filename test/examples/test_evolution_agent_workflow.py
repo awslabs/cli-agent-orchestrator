@@ -196,6 +196,7 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
             target.write_text(fix)
             return SimpleNamespace(replayed=False)
         assert agent == "evolution_reviewer" and target.read_text() == fix
+        assert "_g1_" in step_id
         report = {"verdict": "approve", "blocking_findings": 0, "summary": f"{provider} {summary}"}
         view[step_id] = {"id": step_id, "state": "completed", "output_json": json.dumps(report)}
         return SimpleNamespace(output="done")
@@ -223,7 +224,9 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
         evidence = build_local_review_evidence(repo, head, patch, "target.py", tmp_path / "review")
         reviewed = json.loads((evidence / "pr.json").read_bytes())["head_sha"]
         with manager.candidate("review", reviewed) as checkout:
-            gate = run_review_gate(evidence, checkout, step_fn=agent_step, read_view=lambda: view)
+            gate = run_review_gate(
+                evidence, checkout, step_fn=agent_step, read_view=lambda: view, attempt="1"
+            )
         assert gate.approved and [v.summary for v in gate.verdicts] == [
             f"claude_code {summary}",
             f"codex {summary}",
