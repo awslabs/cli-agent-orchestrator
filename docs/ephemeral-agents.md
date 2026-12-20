@@ -104,8 +104,12 @@ result as its final response. What a step's agent can reach depends on the provi
 
 - **Claude Code:** the generated profile names no MCP server, and the agent starts with
   an empty `--strict-mcp-config`, so neither CAO's server nor any user or project MCP
-  server loads. Every native tool outside the declared list is denied with
-  `--disallowedTools`; `tools=[]` denies them all.
+  server loads. Every native tool CAO maps (see
+  [How Tool Restrictions Are Enforced](tool-restrictions.md#how-tool-restrictions-are-enforced-implementation-detail))
+  that is outside the declared list is denied with `--disallowedTools`, along with
+  the [built-ins CAO always removes](tool-restrictions.md#claude-code-built-ins-cao-always-removes);
+  `tools=[]` denies all of those. Claude Code built-ins outside that mapping stay
+  available.
 - **Codex** (advisory): CAO adds no MCP server, but the MCP servers in the user's
   `~/.codex/config.toml` still load, and the declared list is not enforced.
 - **Kiro** (hard): the per-launch agent file still configures `cao-mcp-server` and
