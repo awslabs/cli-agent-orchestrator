@@ -3,20 +3,20 @@
 An agent rewrites the winning patch in a checkout of the pinned commit, keeping only what the gain
 needs. The diff of the target alone is then replayed on a clean checkout of that commit and judged
 there, as the evolution workflow judges candidates, so nothing else in the agent's checkout counts.
+The agent runs as the user, so the files that the holdout command names are hashed before its step
+and checked before the gate runs.
 """
 
-import math
 import os
 import re
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from types import SimpleNamespace
 from typing import Any
 
-from evaluator import BoundedEvaluator, EvalResult, EvaluationError, HoldoutGate
-from evolution_workflow import _halt
+from evaluator import BoundedEvaluator, EvaluationError, HoldoutGate
+from evolution_workflow import _halt, _holdout, _inside
 from integrity import EvaluatorManifest, IntegrityError
 from worktree import WorktreeError, WorktreeManager
 
@@ -36,8 +36,9 @@ class DistillResult:
     :param changed_lines: the added and removed lines of the diff that are not blank.
     :param within_cap: whether there is a diff and it has at most the cap's changed lines.
     :param passed_holdout: whether the diff, replayed alone on a clean checkout of the pinned
-        commit, passed the public judge and every holdout run, with a holdout mean that is not
-        below the pinned commit's by more than the noise margin.
+        commit, passed the public judge there, and the holdout gate accepted it as it accepts
+        candidates: every holdout run passed, with a mean above the pinned commit's by more
+        than the noise margin.
     :param notes: the scores, or why the distillation failed.
     """
 
@@ -97,7 +98,8 @@ def distill_patch(
     The agent works in a checkout of ``pinned_head`` that holds the winning patch. Its diff of
     the target is replayed on a clean checkout of that commit, where the public judge scores it
     and the holdout gate compares it with another clean checkout of the commit. Every checkout is
-    a candidate worktree under ``work_base``, so ``repo_dir`` is never changed.
+    a candidate worktree under ``work_base``, so ``repo_dir`` is never changed. The files that
+    the holdout command names are hashed before the agent step and checked before the gate runs.
 
     :param repo_dir: the source repo.
     :param work_base: folder for the checkouts; it must not overlap the source repo.
@@ -118,12 +120,16 @@ def distill_patch(
         in ``notes``, if the step replayed a stored reply (no agent edited the new checkout, so
         rerun the step), if the agent changed another tracked file or left no change to the
         target, or if git, a judge file or a judge failed while the diff was judged.
+    :raises ValueError: if the holdout command names a file of the repo or of a checkout of
+        ``pinned_head``, where the agent could rewrite it.
     :raises WorktreeError: if a checkout cannot be made or removed, or the winning patch does
         not apply to ``pinned_head``.
     :raises ShimError: if the agent step fails, such as on CAO's 409; the 409 comes out even if
         a checkout's cleanup then fails, with that error as its context.
     """
     target = str(PurePosixPath(target_file))
+    command = list(holdout_gate.evaluator.command)
+    _, check_holdout = _holdout(command, Path(repo_dir))
     prompt = (
         f"This git checkout holds an accepted change to {target}: it passed the public judge "
         f"and a hidden holdout. Distil it to the smallest change to {target}, against commit "
@@ -134,6 +140,8 @@ def distill_patch(
     try:
         with WorktreeManager(Path(repo_dir), Path(work_base)) as manager:
             with manager.candidate("distill", pinned_head) as work:
+                if arg := _inside(command, work):
+                    raise ValueError(f"the holdout command names {arg}, which checkouts hold")
                 manager.apply(work, Path(winning_patch_path))
                 handle = step_fn(
                     provider,
@@ -156,7 +164,13 @@ def distill_patch(
             changed = count_changed_code_lines(diff)
             try:
                 passed, notes = _judge(
-                    manager, pinned_head, diff, public_eval, holdout_gate, public_manifest
+                    manager,
+                    pinned_head,
+                    diff,
+                    public_eval,
+                    holdout_gate,
+                    public_manifest,
+                    check_holdout,
                 )
             except (WorktreeError, EvaluationError, IntegrityError) as exc:
                 passed, notes = False, f"{type(exc).__name__}: {exc}"
@@ -175,6 +189,7 @@ def _judge(
     public_eval: BoundedEvaluator,
     holdout_gate: HoldoutGate,
     manifest: EvaluatorManifest,
+    check_holdout: Callable[[], None],
 ) -> tuple[bool, str]:
     """Replay a diff alone on a clean checkout of ``head``, and judge it there.
 
@@ -184,7 +199,8 @@ def _judge(
     :param public_eval: the public judge.
     :param holdout_gate: the hidden holdout gate; its baseline is another clean checkout of
         ``head``.
-    :param manifest: digests of the judge files.
+    :param manifest: digests of the public judge files.
+    :param check_holdout: raises if a file that the holdout command names changed.
     :returns: whether the diff passed, as :class:`DistillResult` defines it, and the scores.
     :raises WorktreeError: if git fails.
     :raises IntegrityError: if a judge file differs from its digest.
@@ -198,30 +214,15 @@ def _judge(
         public = public_eval.run(scored)
         if not public.passed:
             return False, f"the public judge failed it, score {public.score:.4g}"
-        runs: list[EvalResult] = []
-
-        def record(cwd: Path) -> EvalResult:
-            """Run the holdout judge as the gate would, and keep each result on the diff.
-
-            :param cwd: the tree to judge.
-            :returns: the judge's result.
-            """
-            result = holdout_gate.evaluator.run(cwd)
-            if cwd == scored:
-                runs.append(result)
-            return result
-
-        # GateDecision says whether the diff beat the baseline, not whether each run passed.
-        gate = replace(holdout_gate, evaluator=SimpleNamespace(run=record))
+        check_holdout()
         with manager.candidate("distill-base", head) as base:
-            decision = gate.compare(base, scored)
-    margin, every = decision.noise_margin, all(run.passed for run in runs)
-    # An infinite margin bounds nothing, so it passes nothing, as at the gate.
-    kept = math.isfinite(margin) and decision.candidate_mean >= decision.baseline_mean - margin
+            decision = holdout_gate.compare(base, scored)
+    base_mean, mean, margin = decision.baseline_mean, decision.candidate_mean, decision.noise_margin
     notes = (
-        f"public score {public.score:.4g}; holdout mean {decision.baseline_mean:.4g} -> "
-        f"{decision.candidate_mean:.4g}, noise {margin:.4g}; "
-        + ("every holdout run passed" if every else "a holdout run failed")
-        + ("" if kept else "; the holdout mean fell by more than the noise")
+        f"public score {public.score:.4g}; holdout mean {base_mean:.4g} -> {mean:.4g}, "
+        f"noise {margin:.4g}"
     )
-    return every and kept, notes
+    if not decision.accepted:
+        failed = mean > base_mean + margin  # then only a failed run can explain the refusal
+        notes += "; a holdout run failed" if failed else "; the holdout gain is not above the noise"
+    return decision.accepted, notes
