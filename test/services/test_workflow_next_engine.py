@@ -24,7 +24,9 @@ the step output store, as a worker's ``workflow_return`` would (the harness of
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -684,3 +686,84 @@ async def test_the_reprompt_sends_the_schema_once_as_json(monkeypatch):
     tail = reprompt[len(first) :]
     assert "`workflow_return`" in tail
     assert "`output_schema`" in tail, "the correction asks for what the first block asks"
+
+
+# ---------------------------------------------------------------------------
+# A halt stamps the settling marker before it skips, so a cancel that lands in
+# the teardown is refused (409 finishing) instead of being accepted and dropped.
+# These pin the halt arms other than the plain step-failure one (which the API
+# test_cancel_during_a_halt_teardown_is_refused covers).
+# ---------------------------------------------------------------------------
+def _gate_first_skip(monkeypatch: pytest.MonkeyPatch):
+    """Park the first ``_skip_step`` off-loop and report when it is parked."""
+    in_skip, release = threading.Event(), threading.Event()
+    real_skip_step = ws._skip_step
+
+    async def _gated_skip_step(record, step_id, reason):
+        if not in_skip.is_set():
+            in_skip.set()
+            # Off-loop wait: the loop stays free for the caller, as it is for a cancel.
+            await asyncio.to_thread(release.wait, 30)
+        return await real_skip_step(record, step_id, reason)
+
+    monkeypatch.setattr(ws, "_skip_step", _gated_skip_step)
+    return in_skip, release
+
+
+def _skipped(run_id: str):
+    return [
+        (e.step_id, e.reason)
+        for e in workflow_journal.read_events(run_id)
+        if e.event_type == "step.skipped"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_condition_halt_refuses_a_cancel_during_its_teardown(monkeypatch):
+    """The ``when``-fail halt arm stamps ``finished_at`` before skipping.
+
+    Without the stamp ``cancel_run`` accepts the cancel with a 200 the halt then
+    discards, and the successor is skipped with reason ``cancelled``.
+    """
+    spec = _spec(
+        _step("check", output_schema=_VERDICT, next="report"),
+        _step("report", when="steps.check.output.verdict == 'pass'", next="cleanup"),
+        _step("cleanup"),
+    )
+    agent = _Agent({"check": {"verdict": "maybe"}}, invalid=("check",))
+    monkeypatch.setattr(ws, "run_agent_step", agent)
+    in_skip, release = _gate_first_skip(monkeypatch)
+    run_id = "run-halt-when-cancel"
+
+    task = asyncio.create_task(ws.start_run(spec, {}, run_id))
+    try:
+        assert await asyncio.to_thread(in_skip.wait, 30), "the halt never skipped"
+        with pytest.raises(ValueError, match="finishing"):
+            ws.cancel_run(run_id)
+    finally:
+        release.set()
+    result = await task
+
+    assert result.state == RunState.FAILED
+    assert _skipped(run_id) == [("cleanup", "upstream_halt")]
+
+
+@pytest.mark.asyncio
+async def test_a_decision_halt_refuses_a_cancel_during_its_teardown(monkeypatch):
+    """The next-decision-fail halt arm stamps ``finished_at`` before skipping."""
+    agent = _Agent({})  # triage answers nothing: it settles completed_unvalidated
+    monkeypatch.setattr(ws, "run_agent_step", agent)
+    in_skip, release = _gate_first_skip(monkeypatch)
+    run_id = "run-halt-decision-cancel"
+
+    task = asyncio.create_task(ws.start_run(_triage_spec(), {}, run_id))
+    try:
+        assert await asyncio.to_thread(in_skip.wait, 30), "the halt never skipped"
+        with pytest.raises(ValueError, match="finishing"):
+            ws.cancel_run(run_id)
+    finally:
+        release.set()
+    result = await task
+
+    assert result.state == RunState.FAILED
+    assert _skipped(run_id) == [("patch", "upstream_halt"), ("escalate", "upstream_halt")]
