@@ -26,6 +26,7 @@ from cli_agent_orchestrator.providers.base import BaseProvider
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
+    forward_local_token_ref,
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
@@ -939,6 +940,9 @@ class ClaudeCodeProvider(BaseProvider):
                     mcp_config[server_name] = forward_terminal_identity(
                         mcp_config[server_name], self.terminal_id, server_name=server_name
                     )
+                    # Local-token mode (#1776): the bundled server's bearer, by
+                    # reference, so the token is not written to the mcp.json.
+                    mcp_config[server_name] = forward_local_token_ref(mcp_config[server_name])
 
                 tmp_dir = CAO_HOME_DIR / "tmp"
                 tmp_dir.mkdir(parents=True, exist_ok=True)
