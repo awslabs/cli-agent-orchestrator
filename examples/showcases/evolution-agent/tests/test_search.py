@@ -12,6 +12,8 @@ from dataclasses import replace
 import pytest
 import strict_json
 from archive import Candidate, IslandArchive, diff_fingerprint
+from controller import ABMCTSController, StopPolicy
+from state import BudgetLedger
 
 
 def cand(cid, island=0, score=0.5, status="accepted", metrics=None, diff=None) -> Candidate:
@@ -187,3 +189,129 @@ def test_checkpoint_load_refuses_corrupt_data(corrupt):
     corrupt(data)
     with pytest.raises(ValueError):
         IslandArchive.from_dict(data)
+
+
+# --- controller.py --------------------------------------------------------------------
+
+
+def two_elites() -> IslandArchive:
+    """One island with two accepted candidates, a and b."""
+    archive = IslandArchive(num_islands=1, max_per_island=8, migrate_every=2)
+    archive.add(cand("a", score=0.6))
+    archive.add(cand("b", score=0.3))
+    return archive
+
+
+def picks(controller: ABMCTSController, archive: IslandArchive, n: int) -> list[tuple]:
+    """Run ``n`` selections on island 0, each followed by a failed update."""
+    out = []
+    for _ in range(n):
+        sel = controller.select(0, archive)
+        controller.update(sel.parent_id, 0, sel.action, 0.0, improved=False)
+        out.append((sel.action, sel.parent_id))
+    return out
+
+
+def test_thompson_selection_repeats_for_a_seed_and_pits_gen_against_cont():
+    archive = two_elites()
+    first, again, other = (picks(ABMCTSController(seed), archive, 30) for seed in (7, 7, 8))
+    assert first == again
+    assert first != other
+    assert {pick for pick in first} == {("GEN", None), ("CONT", "a"), ("CONT", "b")}
+
+
+def test_selection_carries_inspirations_without_its_parent():
+    archive = two_elites()
+    archive.add(cand("c", score=0.2))
+    controller = ABMCTSController(seed=0)
+    for _ in range(20):
+        sel = controller.select(0, archive, inspiration_k=2)
+        assert sel.island == 0 and len(sel.inspirations) == 2
+        assert (sel.action == "GEN") == (sel.parent_id is None)
+        assert sel.parent_id not in ids(sel.inspirations)
+
+
+def test_an_attempt_without_improvement_counts_as_a_failure_of_its_arm():
+    archive = two_elites()
+    rewarded, penalised = ABMCTSController(seed=3), ABMCTSController(seed=3)
+    for controller, improved in ((rewarded, True), (penalised, False)):
+        controller.select(0, archive)  # opens the CONT arm of a at Beta(0.5 + 0.6, 0.5 + 0.4)
+        for _ in range(20):
+            controller.update("a", 0, "CONT", 0.9, improved=improved)
+    assert rewarded.cont_arms["a"] == pytest.approx([1.1 + 18, 0.9 + 2])
+    assert penalised.cont_arms["a"] == pytest.approx([1.1, 0.9 + 20])
+    chosen = {
+        c: [c.select(0, archive).parent_id for _ in range(50)].count("a")
+        for c in (rewarded, penalised)
+    }
+    assert chosen[rewarded] > 30 > 10 > chosen[penalised]
+
+
+def test_failed_gen_attempts_hand_the_island_to_cont():
+    archive = two_elites()
+    controller = ABMCTSController(seed=4)
+    for _ in range(30):
+        controller.update(None, 0, "GEN", 0.0, improved=False)
+    assert controller.gen_arms[0] == [0.5, 30.5]
+    assert [controller.select(0, archive).action for _ in range(50)].count("CONT") >= 45
+
+
+@pytest.mark.parametrize("score", [-0.1, 1.5, math.nan])
+def test_update_refuses_a_score_outside_zero_to_one(score):
+    with pytest.raises(ValueError):
+        ABMCTSController(seed=0).update(None, 0, "GEN", score, improved=True)
+
+
+def test_controller_checkpoint_resumes_the_same_draws():
+    archive = two_elites()
+    controller = ABMCTSController(seed=5)
+    picks(controller, archive, 4)
+    resumed = ABMCTSController.from_dict(
+        strict_json.loads(json.dumps(controller.to_dict()).encode())
+    )
+    assert picks(resumed, archive, 10) == picks(controller, archive, 10)
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        lambda d: d.update(surprise=1),
+        lambda d: d.pop("rng"),
+        lambda d: d["gen_arms"].update({"0": [0.5]}),
+        lambda d: d["gen_arms"].update({"x": [0.5, 0.5]}),
+        lambda d: d["cont_arms"].update(a=[0.5, -1.0]),
+        lambda d: d["cont_arms"].update(a=[0.5, 10**400]),
+        lambda d: d.update(rng=[3, [1, 2], None]),
+    ],
+)
+def test_controller_checkpoint_load_refuses_corrupt_data(corrupt):
+    controller = ABMCTSController(seed=5)
+    picks(controller, two_elites(), 3)
+    data = json.loads(json.dumps(controller.to_dict()))
+    corrupt(data)
+    with pytest.raises(ValueError):
+        ABMCTSController.from_dict(data)
+
+
+POLICY = StopPolicy(
+    max_generations=10, wall_clock_s=60, plateau_generations=4, attempt_hold_usd="0.25"
+)
+
+
+@pytest.mark.parametrize(
+    "generation, elapsed_s, stale, ledger, reason",
+    [
+        (0, 60.0, 0, {}, "wall_clock"),
+        (10, 0.0, 0, {}, "max_generations"),
+        (3, 0.0, 4, {}, "plateau"),
+        (3, 0.0, 0, {"eval_calls": 5}, "budget"),
+        (3, 0.0, 0, {"spent_usd": "0.75000000001"}, "budget"),
+        (3, 0.0, 0, {"reserved": {"open": "0.76"}}, "budget"),  # an open hold counts
+        (3, 0.0, 0, {"spent_usd": "0.75", "eval_calls": 4}, None),  # both fit exactly
+    ],
+)
+def test_stop_policy_names_the_stopper_that_fires(generation, elapsed_s, stale, ledger, reason):
+    budget = BudgetLedger(max_eval_calls=5, max_usd="1.00", **ledger)
+    before = replace(budget, reserved=dict(budget.reserved))
+    assert POLICY.check(generation, elapsed_s, stale, budget) == reason
+    assert budget == before  # checking spends nothing
