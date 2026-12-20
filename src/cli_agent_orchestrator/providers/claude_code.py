@@ -858,9 +858,12 @@ class ClaudeCodeProvider(BaseProvider):
             # and authorize them (#1062). Claude Code does not automatically
             # forward parent shell env vars to MCP subprocesses, so we inject it
             # explicitly via the env field.
-            if profile.mcpServers:
+            # An ephemeral helper always gets the strict config, empty when its
+            # profile names no server, so no user or project MCP server loads
+            # in place of the ones CAO configured.
+            if profile.mcpServers or self._ephemeral:
                 mcp_config = {}
-                for server_name, server_config in profile.mcpServers.items():
+                for server_name, server_config in (profile.mcpServers or {}).items():
                     if isinstance(server_config, dict):
                         mcp_config[server_name] = dict(server_config)
                     else:
