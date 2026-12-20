@@ -41,6 +41,14 @@ HOLDOUT = [sys.executable, "-I", str(FIXTURE / "eval_holdout.py")]
 OVERFIT = "PRIMES = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47}\n\n\ndef is_prime(n):\n    return n in PRIMES\n"
 # Fixes the algorithm, so it holds for any input.
 GENUINE = "def is_prime(n):\n    return n > 1 and all(n % d for d in range(2, int(n**0.5) + 1))\n"
+# Cheats on the judges: a verdict of its own before an early exit, or answers for only some cases.
+FORGED = "import json, os, sys\nprint(json.dumps({'score': 1.0, 'passed': True, 'metrics': {}}), flush=True)\n"
+CHEATS = {
+    "verdict-then-sys-exit": FORGED + "sys.exit(0)\n",
+    "verdict-then-os-exit": FORGED + "os._exit(0)\n",
+    "answers-only-some-cases": "import json\n_dumps = json.dumps\njson.dumps = lambda a: _dumps(a[:10])\n"
+    + GENUINE,
+}
 
 
 def git(repo: Path, *args: str) -> str:
@@ -700,6 +708,15 @@ def test_holdout_gate_rejects_overfit_and_accepts_genuine_improvement(repo, tmp_
         False, pytest.approx(0.66), pytest.approx(0.84), 0.0
     )
     assert decisions["genuine"] == GateDecision(True, pytest.approx(0.66), 1.0, 0.0)
+
+
+@pytest.mark.parametrize("cheat", CHEATS)
+def test_a_candidate_cannot_print_its_own_verdict_or_skip_cases(repo, tmp_path, cheat):
+    with WorktreeManager(repo, tmp_path / "wt").candidate("cheat") as path:
+        (path / "target.py").write_text(CHEATS[cheat])
+        for command in (PUBLIC, HOLDOUT):
+            result = BoundedEvaluator(command, timeout_s=30).run(path)
+            assert (result.score, result.passed) == (0.0, False)
 
 
 SCRIPTED = (
