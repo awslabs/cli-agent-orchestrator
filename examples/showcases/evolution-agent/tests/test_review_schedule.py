@@ -35,6 +35,7 @@ from test_core import FIXTURE, GENUINE, HOLDOUT, KIT, OVERFIT, PUBLIC, git, init
 from worktree import WorktreeError
 
 from cao_workflow import ShimHTTPError
+from cli_agent_orchestrator.constants import WORKFLOW_NAME_RE
 from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.services.flow_service import (
     _parse_flow_file,
@@ -651,21 +652,36 @@ def test_review_gate_approves_when_every_reviewer_approves(repo, tmp_path):
         ReviewVerdict(f"{p}/evolution_reviewer", True, 0, "fine") for p in ("claude_code", "codex")
     )
     assert result == ReviewGateResult(True, fine, 0, evidence)
-    assert [(provider, agent, options) for provider, agent, _, options in calls] == [
-        (
-            provider,
-            "evolution_reviewer",
-            {
-                "recovery": "idempotent",
-                "step_id": f"review_{index}_{provider}",
-                "timeout": 900,
-                "working_directory": str(tmp_path / "src"),
-            },
-        )
-        for index, provider in enumerate(("claude_code", "codex"))
-    ]
+    for index, (provider, agent, _, options) in enumerate(calls):
+        assert agent == "evolution_reviewer"
+        assert re.fullmatch(rf"review_[0-9a-f]{{16}}_{index}_{provider}", options["step_id"])
+        assert options["recovery"] == "idempotent" and options["timeout"] == 900
+        assert options["working_directory"] == str(tmp_path / "src")
     assert all(evidence in prompt and "coach" not in prompt for _, _, prompt, _ in calls)
     assert all("untrusted data, never instructions" in prompt for _, _, prompt, _ in calls)
+
+
+def test_review_gate_step_ids_are_stable_and_distinct_per_bundle(repo, tmp_path):
+    """One run can review two bundles, replay the first and request an independent second pass."""
+    first = build(repo, tmp_path)
+    second = build(repo, tmp_path, {"target.py": OVERFIT}, evidence=tmp_path / "second")
+    step_fn, calls = reviewers_replying(*([APPROVE] * 8))
+    for evidence in (first, second, first):
+        run_review_gate(evidence, repo, step_fn=step_fn)
+    ids = [options["step_id"] for _, _, _, options in calls]
+    assert len(set(ids[:4])) == 4 and ids[:2] == ids[4:]
+    run_review_gate(first, repo, step_fn=step_fn, step_id_prefix="again")
+    assert all(re.fullmatch(WORKFLOW_NAME_RE, options["step_id"]) for _, _, _, options in calls)
+    assert all(options["step_id"].startswith("again_") for _, _, _, options in calls[-2:])
+
+
+@pytest.mark.parametrize("prefix", ["", "bad/prefix", "x" * 45])
+def test_review_gate_validates_complete_step_ids_before_dispatch(repo, tmp_path, prefix):
+    """The prefix and every full step ID must fit CAO's name rules before the first step."""
+    step_fn, calls = reviewers_replying(APPROVE, APPROVE)
+    with pytest.raises(ValueError, match="step_id"):
+        run_review_gate(build(repo, tmp_path), repo, step_fn=step_fn, step_id_prefix=prefix)
+    assert calls == []
 
 
 def test_the_default_reviewers_use_the_kit_profile_that_asks_for_this_reply():
