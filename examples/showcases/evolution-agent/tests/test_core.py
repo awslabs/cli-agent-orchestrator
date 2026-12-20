@@ -503,6 +503,13 @@ def symlink_to_identical_copy(path: Path) -> None:
     path.symlink_to(copy)
 
 
+def link_parent_to_identical_copy(path: Path) -> None:
+    """Move the file's folder away and link its old name to it, all inside the root."""
+    moved = path.parent.with_name("moved-evals")
+    path.parent.rename(moved)
+    path.parent.symlink_to(moved, target_is_directory=True)
+
+
 def replace_with_directory(path: Path) -> None:
     """Swap the file for a directory of the same name."""
     path.unlink()
@@ -516,7 +523,14 @@ def test_manifest_accepts_untouched_files(project):
 
 
 @pytest.mark.parametrize(
-    "tamper", [modify, Path.unlink, symlink_to_identical_copy, replace_with_directory]
+    "tamper",
+    [
+        modify,
+        Path.unlink,
+        symlink_to_identical_copy,
+        link_parent_to_identical_copy,
+        replace_with_directory,
+    ],
 )
 def test_verify_fails_closed_on_tampering(project, tamper):
     manifest = EvaluatorManifest(project, ["evals/check.py"])
@@ -534,11 +548,14 @@ def test_verify_fails_closed_on_tampering(project, tamper):
         "linked-dir/outside.py",
         "evals",
         "evals/missing.py",
+        "evals/../evals/check.py",  # traversal is refused even when it stays inside
+        "loop/check.py",
     ],
 )
 def test_manifest_refuses_unsafe_paths(project, tmp_path, rel):
     (project / "evals" / "link.py").symlink_to(project / "evals" / "check.py")
     (project / "linked-dir").symlink_to(tmp_path, target_is_directory=True)
+    (project / "loop").symlink_to("loop")  # a link to itself
     with pytest.raises(IntegrityError):
         EvaluatorManifest(project, [rel.format(tmp=tmp_path)])
 
