@@ -154,7 +154,7 @@ If any step fails, investigate:
 - **send_message not delivered:** Supervisor not reaching IDLE state, blocking message delivery — check startup prompt loop (lesson #17)
 - **Concurrent failures:** Race conditions in shared config files (lesson #19) or TERM env issues (lesson #15)
 
-See `test/e2e/test_assign.py` for the automated version. Reference: https://github.com/awslabs/cli-agent-orchestrator/tree/feature/kimi-cli/examples/assign
+See `test/e2e/test_assign.py` for the automated version. Reference: https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/basics/assign
 
 ### Step 10: Documentation
 

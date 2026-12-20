@@ -102,13 +102,6 @@ ALLOWLIST: Dict[str, str] = {
     # (``_unregister_mcp_servers`` rewrites the same file and is NOT flagged: its
     # write sits inside the try that swallows, so a parse failure skips the write.
     # Same file, same module, one method safe and one destructive.)
-    "cli_agent_orchestrator/providers/claude_code.py::"
-    "ClaudeCodeProvider._ensure_skip_bypass_prompt_setting": (
-        "LIVE #737-class defect, separate issue: an unparseable "
-        "~/.claude/settings.json is swallowed and replaced with "
-        '{"skipDangerousModePermissionPrompt": true}, discarding the user\'s own '
-        "permissions/env/hooks."
-    ),
 }
 
 _ABSENT_ONLY = {"FileNotFoundError", "NotADirectoryError", "IsADirectoryError"}

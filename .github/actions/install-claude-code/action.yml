@@ -1,0 +1,53 @@
+name: Install Claude Code
+description: >
+  Installs one pinned Claude Code CLI binary from Anthropic's release bucket,
+  verified against a pinned SHA-256, for the keyless real-CLI e2e
+  (test/e2e/test_claude_code_fake_llm.py). Nothing runs the vendor's
+  install script. CLAUDE_CODE_VERSION and CLAUDE_CODE_SHA256 below are the
+  one place CI pins it. A version bump must change both together. Get the
+  new SHA-256 from that release's own manifest
+  (https://downloads.claude.ai/claude-code-releases/<version>/manifest.json,
+  platforms.linux-x64.checksum).
+
+runs:
+  using: composite
+  steps:
+    - name: Download, verify and install Claude Code
+      shell: bash
+      env:
+        CLAUDE_CODE_VERSION: "2.1.139"
+        # SHA-256 of claude-code-releases/2.1.139/linux-x64/claude, from that
+        # release's manifest.json, cross-checked on 2026-12-19 against the
+        # binary the e2e was developed with. Both agreed.
+        CLAUDE_CODE_SHA256: "c1800a0ae51b5a4c7b33be6a32d62b6169d93f6174119b2eeb6896cf0cd5d7e6"
+      run: |
+        set -euo pipefail
+
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64)
+            PLATFORM="linux-x64"
+            ;;
+          *)
+            echo "::error::install-claude-code: no pinned SHA-256 for runner ${RUNNER_OS}-${RUNNER_ARCH}. Add one for its release binary before using this action there."
+            exit 1
+            ;;
+        esac
+
+        URL="https://downloads.claude.ai/claude-code-releases/${CLAUDE_CODE_VERSION}/${PLATFORM}/claude"
+        WORKDIR="${RUNNER_TEMP}/install-claude-code"
+        mkdir -p "${WORKDIR}"
+        cd "${WORKDIR}"
+
+        echo "Downloading ${URL}"
+        curl --fail --location --proto '=https' --tlsv1.2 --retry 3 -o claude "${URL}"
+
+        ACTUAL_SHA256="$(sha256sum claude | awk '{print $1}')"
+        if [ "${ACTUAL_SHA256}" != "${CLAUDE_CODE_SHA256}" ]; then
+          echo "::error::install-claude-code: SHA-256 mismatch for Claude Code ${CLAUDE_CODE_VERSION} (expected ${CLAUDE_CODE_SHA256}, got ${ACTUAL_SHA256}). Refusing to install."
+          exit 1
+        fi
+
+        sudo install -m 0755 claude /usr/local/bin/claude
+        cd "${RUNNER_TEMP}"
+        rm -rf "${WORKDIR}"
+        claude --version

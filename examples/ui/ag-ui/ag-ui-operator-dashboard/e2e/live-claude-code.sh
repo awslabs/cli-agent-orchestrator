@@ -33,12 +33,12 @@
 #   - ~/.claude and ~/.claude.json: Claude Code writes its session transcripts
 #     and history there, and may record the throwaway work dir as trusted. These
 #     stay after the cleanup.
-#   - ~/.claude/settings.json: on launch, CAO's claude_code provider rewrites it
-#     if skipDangerousModePermissionPrompt is not already true. If the file
-#     cannot be read or parsed at that moment, CAO replaces it with only that
-#     flag, which loses your hooks and permission rules. That is existing CAO
-#     behaviour, not something this script adds. Back the file up yourself
-#     before running, if you want to be safe. No agent seat reads or copies it.
+#   - ~/.claude/settings.json: CAO does not write it in this run. The od-live
+#     profile below sets permissionMode default, so the launch passes
+#     --permission-mode default, not --dangerously-skip-permissions, and CAO's
+#     claude_code provider adds its skipDangerousModePermissionPrompt key only
+#     for a launch with that flag. This script needs no backup of the file for
+#     CAO's sake. No agent seat reads or copies it.
 #   - Your hooks and permission rules apply. If one answers or skips the
 #     permission prompt, the script never sees it waiting, and the run fails
 #     with a timeout after spending turns.

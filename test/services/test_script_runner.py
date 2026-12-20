@@ -491,6 +491,28 @@ async def test_run_without_a_terminal_stores_only_admission_digest(monkeypatch, 
 
 
 @pytest.mark.asyncio
+async def test_run_script_workflow_clears_the_held_admission_block(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import frozen_run_memory, memory_gateway
+
+    content = "<cao-memory>admitted</cao-memory>"
+    held = []
+    original_hold = frozen_run_memory.hold_admission
+
+    def spy_hold(run_id, block):
+        held.append(run_id)
+        original_hold(run_id, block)
+
+    monkeypatch.setattr(memory_gateway, "memory_context_for_run", lambda root: content)
+    monkeypatch.setattr(frozen_run_memory, "hold_admission", spy_hold)
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0))
+    await run_script_workflow(
+        _FakeScriptSpec(), {}, "clears-admission", working_directory=str(tmp_path)
+    )
+    assert held == ["clears-admission"]
+    assert "clears-admission" not in frozen_run_memory._admission_blocks
+
+
+@pytest.mark.asyncio
 async def test_resolve_error_at_admission_freezes_empty_block(monkeypatch, tmp_path):
     from cli_agent_orchestrator.services import memory_gateway
 
@@ -857,6 +879,72 @@ async def test_cancel_signal_first_order(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
+async def test_cancel_journals_cancelled_before_settling_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Issue #1514, cancel arm: the record settles only after the journal write.
+
+    The same two-store split applies as in ``_finalize``: a client that polled the
+    status route to ``cancelled`` and then fetched ``/result`` could read
+    ``running`` for the duration of the journal write. Positional assertion, no
+    timing: when the row is written the record still reads RUNNING.
+    """
+    observed: dict = {}
+
+    async def _fake_sweep(run_id):
+        return None
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _fake_sweep)
+    real_update = workflow_journal.update_run_state
+
+    def _spy(run_id, state, finished_at, *args, **kwargs):
+        observed["state_at_write"] = record.state
+        real_update(run_id, state, finished_at, *args, **kwargs)
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", _spy)
+
+    _seed_script_run("run-cancel-publish", generation="1")
+    record = _make_record("run-cancel-publish", process=_FakeProcess(exit_rc=0), generation="1")
+
+    await cancel_script_run(record)
+
+    assert observed["state_at_write"] == RunState.RUNNING
+    assert record.state == RunState.CANCELLED
+    row = workflow_journal.get_run("run-cancel-publish")
+    assert row is not None and row.state == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_cancel_refuses_a_run_whose_finalize_has_started(monkeypatch: pytest.MonkeyPatch):
+    """Issue #1514 P1-1: a settling run is terminal for cancel even while RUNNING.
+
+    ``_finalize`` sets ``finished_at`` before awaiting the journal write, so the state
+    still reads RUNNING during that write. Accepting a cancel there would overwrite the
+    terminal row it just wrote, and a cancelled script run is resumable (BR-18), so a
+    resume would run the script a second time.
+    """
+    from cli_agent_orchestrator.services import workflow_service
+
+    called = []
+
+    async def _sweep(run_id):
+        called.append("sweep")
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _sweep)
+    _seed_script_run("run-settling", generation="1")
+    record = _make_record("run-settling", process=_FakeProcess(exit_rc=0), generation="1")
+    record.finished_at = script_runner._now()  # _finalize has begun; state is still RUNNING
+    workflow_service.run_registry["run-settling"] = record
+
+    await cancel_script_run(record)
+
+    assert record.state == RunState.RUNNING
+    assert called == []
+    row = workflow_journal.get_run("run-settling")
+    assert row is not None and row.state == "running"
+
+
+@pytest.mark.asyncio
 async def test_cancel_drive_race_drive_yields_to_cancelled(monkeypatch: pytest.MonkeyPatch):
     """F2: cancel wins a race with the drive's own exit interpretation.
 
@@ -1197,7 +1285,11 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
     cancel = asyncio.create_task(cancel_script_run(record))
     try:
         assert await asyncio.to_thread(entered.wait, 5)
-        assert record.state == RunState.CANCELLED
+        # Journal-first (issue #1514): while the cancel's journal write is in flight the
+        # live record must still read RUNNING. Publishing CANCELLED first would let the
+        # status route advertise a terminal state that /result (journal-authoritative)
+        # cannot answer yet. Resume still refuses: it keys on ``cancelled``, not state.
+        assert record.state == RunState.RUNNING
         assert workflow_journal.get_run(run_id).state == "running"
         with pytest.raises(ResumeNotAllowedError, match="cancelled or superseded"):
             await asyncio.wait_for(resume_script_run(run_id), 5)
@@ -1769,6 +1861,43 @@ async def test_superseded_queued_background_script_does_not_spawn(monkeypatch):
     await queued_task
     assert len(spawned) == 1
     assert workflow_journal.get_run(run_id).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_background_drive_clears_the_held_admission_block(monkeypatch):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-held-admission"
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=True,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+    frozen_run_memory.hold_admission(run_id, "<cao-memory>admitted</cao-memory>")
+
+    await api_main._run_in_background(
+        record, SimpleNamespace(source="print('queued')\n"), run_id, "script", {}
+    )
+
+    assert spawned == []
+    assert run_id not in frozen_run_memory._admission_blocks
 
 
 @pytest.mark.asyncio
@@ -2997,6 +3126,74 @@ async def test_script_result_preserves_provider_error_kind(_patched_journal):
     assert result.steps[0].state == StepState.FAILED
     assert result.steps[0].error_kind == "provider_error"
     assert record.step_states["s1"].attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_finalize_journals_the_terminal_state_before_settling_the_record(
+    monkeypatch, _patched_journal
+):
+    """Issue #1514: the live record must never lead the journal's terminal write.
+
+    ``GET /workflows/runs/{id}`` answers from the record and
+    ``GET /workflows/runs/{id}/result`` from the journal row, so a record settled
+    first let a client poll a terminal status and then read ``running`` from the
+    result. The assertion is positional, not timing-based: at the moment the
+    journal write runs, the record still reads RUNNING, and only afterwards does it
+    carry the terminal state.
+    """
+    run_id = "run-publish-order"
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    observed = {}
+    real_journal = script_runner._journal_run_state
+
+    def _spy(rec, *args):
+        observed["state_at_write"] = rec.state
+        real_journal(rec, *args)
+
+    monkeypatch.setattr(script_runner, "_journal_run_state", _spy)
+
+    result = await script_runner._finalize(record, state=RunState.COMPLETED, kind=None)
+
+    assert observed["state_at_write"] == RunState.RUNNING
+    assert result.state == RunState.COMPLETED
+    assert record.state == RunState.COMPLETED
+    row = workflow_journal.get_run(run_id)
+    assert row is not None and row.state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_finalize_still_settles_the_record_when_the_journal_write_fails(
+    monkeypatch, _patched_journal
+):
+    """INV-4 survives the #1514 reorder: a failed journal write still settles the record.
+
+    The journal-first order must not turn a best-effort write into a reason the
+    live record stays RUNNING forever, which would trade a millisecond race for a
+    stuck run. The status route still converges to terminal; only the journal (and
+    so the cold-read result) is degraded, which is the pre-existing INV-4 posture.
+    """
+    from cli_agent_orchestrator.services import workflow_service
+
+    run_id = "run-publish-journal-boom"
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    workflow_service.run_registry[run_id] = record
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("db gone")
+
+    # Fail the journal LAYER, not the helper: the helper's own INV-4 swallow is
+    # what must keep the record settling, so patching the helper out would test
+    # the fake instead of the behaviour.
+    monkeypatch.setattr(workflow_journal, "update_run_state", _boom)
+
+    result = await script_runner._finalize(record, state=RunState.COMPLETED, kind=None)
+
+    assert result.state == RunState.COMPLETED
+    assert record.state == RunState.COMPLETED
+    row = workflow_journal.get_run(run_id)
+    assert row is not None and row.state == "running"
 
 
 def test_completion_journal_failure_never_raises(monkeypatch, _patched_journal):
