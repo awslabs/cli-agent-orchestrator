@@ -179,13 +179,14 @@ a permanently stale protected PR exactly 7.
 
 ## Platform gaps
 
-This example is deliberately conservative about APIs it does not have, and these
-gaps are recorded rather than guessed around:
+This example is deliberately conservative about APIs that not every CAO release
+has, and these gaps are recorded rather than guessed around:
 
 - **Step recovery policy.** The reviewer step uses `step(...,
-  recovery="idempotent")`, because it is a read-only analysis step (it reads two
-  artifact files and writes one). On an older CAO release whose `cao_workflow`
-  shim exports only `run_step`, switch the call back to `run_step` and drop the
+  recovery="idempotent")`, because the reviewer agent only reads two artifact
+  files and changes nothing; the script then writes its output to
+  `importance-analysis.md`. On an older CAO release whose `cao_workflow` shim
+  exports only `run_step`, switch the call back to `run_step` and drop the
   `recovery` argument.
 - **Plan approval enforcement.** `cao workflow approve` and
   `workflow.require_approval` are the gate described above. They are not present

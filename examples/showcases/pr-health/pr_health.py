@@ -1457,8 +1457,8 @@ def _run_locked(inputs: dict[str, Any]) -> None:
     analysis_error = None
     if importance_analysis:
         try:
-            # Read-only analysis: it reads two artifact files and writes one,
-            # so re-running it after a halt is safe.
+            # Read-only analysis: the agent reads two artifact files and
+            # changes nothing, so re-running it after a halt is safe.
             handle = step(
                 importance_provider,
                 importance_agent,
