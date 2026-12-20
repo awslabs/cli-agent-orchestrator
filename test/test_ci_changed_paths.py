@@ -405,6 +405,103 @@ def test_renamed_away_provider_file_still_selects_provider(
     assert "codex=true\n" in output.read_text()
 
 
+def _git(repo: Path, *args: str) -> str:
+    identity = ["-c", "user.name=CI Test", "-c", "user.email=ci@example.invalid"]
+    command = ["git", *identity, "-c", "commit.gpgsign=false", *args]
+    return subprocess.check_output(command, cwd=repo, text=True).strip()
+
+
+def _commit_file(repo: Path, relpath: str, text: str) -> str:
+    path = repo / relpath
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    _git(repo, "add", relpath)
+    _git(repo, "commit", "--quiet", "-m", relpath)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def stale_base_pr(tmp_path: Path) -> dict[str, str]:
+    """GitHub's shape for #1794: a docs PR whose base.sha is behind the base its merge
+    commit was built on, while main gained a Python change in between."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "--quiet", "-b", "main")
+    stale = _commit_file(repo, "README.md", "start\n")
+    _git(repo, "checkout", "--quiet", "-b", "docs-pr")
+    pr_head = _commit_file(repo, "docs/setup/guide.md", "guide\n")
+    _git(repo, "checkout", "--quiet", "main")
+    main = _commit_file(repo, "src/cli_agent_orchestrator/providers/codex.py", "x = 1\n")
+    _git(repo, "merge", "--quiet", "--no-ff", "-m", "merge", pr_head)
+    merge = _git(repo, "rev-parse", "HEAD")
+    return {"repo": str(repo), "stale": stale, "pr_head": pr_head, "main": main, "merge": merge}
+
+
+def _run_main(monkeypatch: pytest.MonkeyPatch, case: dict[str, str], event: dict) -> str:
+    repo = Path(case["repo"])
+    event_path = repo.parent / "event.json"
+    event_path.write_text(json.dumps(event))
+    output = repo.parent / "output"
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_SHA", case["merge"])
+    ci_changed_paths.main()
+    return output.read_text()
+
+
+def test_a_pr_behind_main_is_judged_by_its_own_change(
+    stale_base_pr: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    event = {
+        "pull_request": {
+            "base": {"sha": stale_base_pr["stale"]},
+            "head": {"sha": stale_base_pr["pr_head"]},
+        }
+    }
+    output = _run_main(monkeypatch, stale_base_pr, event)
+    log = capsys.readouterr().out
+    assert f"diff {stale_base_pr['main']}..{stale_base_pr['merge']}" in log
+    assert "(base: merge commit's first parent)" in log
+    assert (
+        ci_changed_paths.merge_base_side(stale_base_pr["stale"], stale_base_pr["merge"], event)
+        == stale_base_pr["main"]
+    )
+    assert "python=false\n" in output
+    assert "codex=false\n" in output
+
+
+@pytest.mark.parametrize("head", [None, "0" * 40])
+def test_without_a_matching_pr_head_the_payload_base_is_kept(
+    stale_base_pr: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    head: str | None,
+):
+    """No head sha, or one that is not the merge's second parent: fall back to base.sha,
+    which can only select more jobs, never fewer."""
+    pull_request: dict = {"base": {"sha": stale_base_pr["stale"]}}
+    if head:
+        pull_request["head"] = {"sha": head}
+    output = _run_main(monkeypatch, stale_base_pr, {"pull_request": pull_request})
+    assert "(base: pull_request.base.sha)" in capsys.readouterr().out
+    assert "python=true\n" in output
+    assert "codex=true\n" in output
+
+
+def test_a_checkout_of_the_pr_head_itself_never_uses_its_parent(
+    stale_base_pr: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    """A non-merge GITHUB_SHA has one parent: its own previous commit must not be the base."""
+    event = {"pull_request": {"head": {"sha": stale_base_pr["pr_head"]}}}
+    monkeypatch.chdir(stale_base_pr["repo"])
+    assert (
+        ci_changed_paths.merge_base_side("payload-base", stale_base_pr["pr_head"], event)
+        == "payload-base"
+    )
+
+
 _ALL_FILTER_PATTERNS = sorted({p for patterns in FILTERS.values() for p in patterns})
 _LITERAL_FILTER_PAIRS = sorted(
     (name, pattern)
