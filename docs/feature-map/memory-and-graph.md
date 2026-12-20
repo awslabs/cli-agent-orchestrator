@@ -59,8 +59,13 @@ dotless aliases resolve through SSH config when lookup succeeds. A dotted SSH
 alias such as `gh.work` is not resolved and gets its own project. A dotless SSH
 alias whose `HostName` differs from the HTTPS remote's host (for example
 `Host gh` with `HostName ssh.github.com` for GitHub SSH over port 443) also gets
-its own project. A second remote change in one folder does not join the middle
-remote; turning the setting off also stops searching joined identities.
+its own project. The port of an `ssh://` remote is ignored. A failed `ssh -G`
+lookup is cached for 60 seconds; meanwhile a dotless alias resolves as written.
+A folder's remote change is joined once: after remotes A, B, then C, the folder
+sees none of A's, B's or its folder-hash notes (`cao memory list --all` finds
+them). `cao memory delete` acts on the current identity only, so a note found
+through a join is not deleted from that checkout. Turning the setting off also
+stops searching joined identities.
 If `which` or `project list` reports missing identity tables, run `cao init` or
 restart `cao-server` before retrying.
 For local worker delegation, first enable `memory.briefing.enabled` (default
@@ -71,13 +76,18 @@ before delegating; it defaults to `false` and does not grant memory write tools.
 
 ## How to drive it
 
-In an isolated home, create two local git repositories with equivalent SSH
-and HTTPS origin URLs, configure a synthetic SSH alias's `HostName` (use an
-isolated `ssh -G` wrapper so the real user configuration is not read), and enable
-`memory.project_identity.enabled`. Run `cao memory which` in each directory;
-both print the same project ID. `cao memory project list` prints the joined
-legacy identity with a receipt; splitting that receipt removes its old folder
-from contextual recall.
+In an isolated home (`HOME=$(mktemp -d)`), drive it with a stub `ssh`:
+
+1. Make the stub: create `$HOME/bin/ssh` containing
+   `#!/bin/sh` and `echo "hostname github.com"`, and `chmod +x` it. CAO runs the
+   bare `ssh -G <alias>` from `PATH`, so put it first: `export PATH="$HOME/bin:$PATH"`.
+2. Create two repositories: `git init a && git -C a remote add origin git@github-work:acme/widgets.git`
+   and `git init b && git -C b remote add origin https://github.com/acme/widgets.git`.
+3. Enable the setting: `cao config set memory.project_identity.enabled true`.
+4. Run `cao memory which` in `a` and in `b`. Both print `Project: github-com-acme-widgets`;
+   the one in `a` also lists `github-work-acme-widgets`.
+5. `cao memory project list` prints the receipt of the joined legacy identity;
+   `cao memory project split <join-id>` removes that old identity from contextual recall.
 
 In an isolated home with two dated synthetic notes and an initialized database,
 run `cao memory dream --scope global --dry-run --staging-root ./scratch-dream`.

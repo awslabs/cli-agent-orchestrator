@@ -210,7 +210,10 @@ With `memory.project_identity.enabled=true` (off by default), project IDs come
 from the canonical origin remote. SSH remotes with dotted hosts use the host
 as written, so SCP-style, `ssh://`, and HTTPS URLs for the same host, owner,
 and repository share one project even if SSH config maps that host to a different
-`HostName`. Dotless SSH aliases use their configured `HostName` when `ssh -G`
+`HostName`. The port of an `ssh://` remote is ignored (HTTPS ports are kept), so
+`ssh://git@host:2222/g/r.git` and `https://host/g/r.git` share one project; notes
+stored under the old, ported spelling stay found through a `remote_spelling` join.
+Dotless SSH aliases use their configured `HostName` when `ssh -G`
 succeeds.
 Different owners, including forks, remain different projects. Without a
 remote, the local folder hash remains the ID until that folder acquires one.
@@ -218,7 +221,8 @@ The display name is the remote's repository name, or the folder name when
 there is no remote (including when an override is set); it is set on first
 resolution and is not the override or hash. It does not change ownership.
 When enabled, CAO runs `ssh -G <host>` only for dotless SSH aliases to read
-SSH configuration (successful lookups are cached per host per process). It does
+SSH configuration (a successful lookup is cached per host for the process; a failed or timed-out one is
+cached for 60 seconds, then retried). It does
 not connect to the host, but SSH evaluates your `Match exec` configuration
 while reading it. With the setting off, CAO does not run `ssh -G`.
 
@@ -229,7 +233,8 @@ automatically. Recall and injection search the joined identities, including
 old project directories; notes are never moved or rewritten on upgrade.
 Unproven similarities, such as a shared root commit, do not cause a join.
 `cao memory which` prints the current project and its identities;
-`cao memory project list` shows projects and join receipt IDs. To undo a join,
+`cao memory project list` shows projects and join receipt IDs. While the setting is
+off, both commands say that joined identities are not searched. To undo a join,
 use `cao memory project split JOIN_ID`. Splitting marks the receipt undone,
 removes the joined identity from contextual recall, and prevents the resolver
 from automatically rejoining it. After a `remote_spelling` split, even the
@@ -239,17 +244,41 @@ those notes, or `cao memory project link JOIN_ID` to restore recall from that
 receipt. Linking cannot create a free-form join. The note files and older alias
 rows remain unchanged.
 
-**Known limits.** A dotted SSH alias (for example `Host gh.work` pointing to
-`github.com`) is not resolved and gets its own project. A dotless SSH alias
-whose `HostName` differs from the HTTPS remote's host (for example `Host gh`
-with `HostName ssh.github.com` for GitHub SSH over port 443) also gets its own
-project. When this setting changes a vault-mapped project's ID, native notes
-under the old ID stay reachable through the join, but the vault mapped to the
-old ID no longer binds until its mapping is updated to the new ID. After a folder's second
-remote change, only its first change is joined; notes from the middle remote
-are hidden from the later project. Turning this setting off stops searching
-joined identities, so notes written while enabled may no longer be recalled
-until the setting is enabled again.
+Deleting acts only on the current identity. `memory_forget` and `cao memory delete`
+look for the key under the current project ID only, so a note that recall finds
+through a join is **not** deleted from the joined checkout (the delete reports it as
+not found, and the note stays). To delete such a note, run the delete from a checkout
+whose current project ID owns it (for example one that still uses the old remote
+spelling, with the setting off), or remove the note file by hand. Vault lookups do not
+follow joins either; a vault mapping binds only the project ID it names.
+
+**Known limits.**
+- A dotted SSH alias (for example `Host gh.work` pointing to `github.com`) is not
+  resolved and gets its own project. A dotless SSH alias whose `HostName` differs
+  from the HTTPS remote's host (for example `Host gh` with `HostName ssh.github.com`
+  for GitHub SSH over port 443) also gets its own project.
+- While `ssh -G` fails (or times out), a dotless alias resolves as written, and CAO
+  records no join for that resolution. The failure is cached for 60 seconds.
+- When this setting changes a vault-mapped project's ID, native notes under the old
+  ID stay reachable through the join, but the vault mapped to the old ID no longer
+  binds until its mapping is updated to the new ID. Vault lookups do not follow joins.
+- A folder's remote change is joined only once. Take remotes A, then B, then C in one
+  folder: after B the folder sees A's notes, but after C it sees none of the earlier
+  notes (not A's, not B's, and not the folder-hash notes), because the folder's join
+  still points to A and a second join cannot be recorded for A. No `cao memory project
+  link` can restore them. `cao memory list --all` still finds those notes. Following
+  a chain of joins is a recorded follow-up.
+- Deleting a note acts on the current identity only (see above).
+- Two repositories that both used one `CAO_PROJECT_ID` override share notes under that
+  ID. With the setting on and the override gone, the first folder that resolves claims
+  the override ID with a `known_path` join, so the shared notes follow that one
+  repository; the stored data cannot tell an override alias from a folder alias, so CAO
+  does not guess. To keep using them, keep the override in every repository
+  (`CAO_PROJECT_ID` or `memory.project_id`), or find the notes with
+  `cao memory list --all`. `cao memory project link` only restores a split receipt and
+  cannot join the notes to another repository.
+- Turning this setting off stops searching joined identities, so notes written while
+  enabled may no longer be recalled until the setting is enabled again.
 
 **scope_id resolution.** `global` and `federated` need no id (`scope_id=None`). Every
 other scope requires a resolvable id, taken from the terminal's context — `project` from
@@ -873,6 +902,13 @@ cao memory relationships list --format json
 cao memory relationships inspect <relationship-id>
 cao memory relationships promote <relationship-id>    # proposal -> active
 cao memory relationships reject <relationship-id>     # -> rejected (survives recompute)
+
+# Project identity (needs memory.project_identity.enabled=true; off by default)
+cao config set memory.project_identity.enabled true
+cao memory which                         # current project and its identities
+cao memory project list                  # projects and join receipts (IDs)
+cao memory project split <join-id>       # undo a join; notes are not moved
+cao memory project link <join-id>        # reactivate a split receipt
 ```
 
 ### Native topic visibility
