@@ -80,3 +80,39 @@ row and the `❯ Press up to edit queued messages` placeholder fills it, so the
 raw walk never finds the input box. `TestLiveCaptureFixtures` asserts that
 verdict as-is rather than skipping it, so the gap is recorded; accepting the
 placeholder is a follow-up.
+
+## Hermes composer (issue #1494)
+
+The `hermes_composer_*.txt` excerpts were captured 2026-12-18 on Linux with
+Hermes Agent v0.23.5 and `tmux capture-pane -p`. Drafts were typed /
+bracketed-pasted into the composer and Enter was never sent. Shell rows
+above the Hermes banner and the session id in the status bar were
+omitted/redacted.
+
+| Fixture | Capture size | Rows kept | Shows |
+| --- | --- | --- | --- |
+| `hermes_composer_empty.txt` | 100x40 / 120x40 (per-file size not recorded) | 37 | Fresh composer, empty. |
+| `hermes_composer_draft.txt` | 100x40 / 120x40 (per-file size not recorded) | 37 | Fresh composer holding a typed draft. |
+| `hermes_composer_multiline.txt` | 100x40 / 120x40 (per-file size not recorded) | 36 | Continuation rows at column 0 (no indent). The second row did not wrap at the capture width, despite its wording. |
+| `hermes_composer_blank_line.txt` | 100x40 / 120x40 (per-file size not recorded) | 36 | A blank row inside a pasted multi-line draft. |
+| `hermes_composer_wrapped.txt` | 60x40 | 8 (trimmed) | One long draft line soft-wraps onto a column-0 row. The status bar below it carries no `│` at that width. |
+
+In the 100/120-column excerpts the blank viewport padding between the
+composer and the status bar is kept, because the reader has to cross it.
+Why `empty`/`draft` keep 37 rows and `multiline`/`blank_line` keep 36 was
+not recorded.
+
+The `wrapped` excerpt is trimmed to 8 rows. Within the excerpt, the status
+bar is row 5, followed by 3 blank rows. The rest of the 40-row pane was not
+kept. Where exactly the status bar sat in the original 60x40 pane was not
+recorded. So the 60-column layout around the status bar is unknown. This
+excerpt tests only the soft wrap and the status bar without `│`. It
+does not test the gap between composer and status bar in a full pane. The
+model name in its status bar is redacted like the session ids above.
+
+`hermes_clarify_dialog.txt` and `hermes_approval_dialog.txt` hold the dialog
+panes already used inline in `test_hermes_provider_unit.py`
+(`HERMES_WAITING_CLARIFY_OUTPUT`, `HERMES_WAITING_APPROVAL_OUTPUT`) so the
+dialog-guard overlap test in `test/services/test_inbox_service.py` can drive
+them through `get_status` and `extract_current_composer` as files. They are
+excerpts copied from those inline unit-test panes, not dated captures.

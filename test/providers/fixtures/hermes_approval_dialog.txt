@@ -1,0 +1,8 @@
+● Run a dangerous command
+
+  ⚠️  DANGEROUS COMMAND: overwrite project env/config file
+      cp .env.example .env
+
+      [o]nce  |  [s]ession  |  [a]lways  |  [d]eny
+
+      Choice [o/s/a/D]:

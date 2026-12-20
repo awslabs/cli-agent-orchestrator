@@ -2346,6 +2346,12 @@ class TestSwallowedEnterRecoveryOnRealComposers:
                 MSG1,
             ),
             (
+                "hermes",
+                "hermes_composer_empty.txt",
+                "hermes_composer_draft.txt",
+                "draft marker alpha bravo charlie",
+            ),
+            (
                 "antigravity_cli",
                 "agy_composer_transcript_only.txt",
                 "agy_composer_transcript_and_draft.txt",
@@ -2593,7 +2599,6 @@ class TestInboxRecoveryCoverageByProvider:
         "copilot_cli",
         "cursor_cli",
         "grok_cli",
-        "hermes",
         "kimi_cli",
         # Qwen has no composer reader, so a swallowed submit cannot be retried
         # safely without risking duplicate input.
@@ -2652,6 +2657,7 @@ class TestDialogGuardCoversSubmitRecovery:
         "antigravity_cli": "agy_",
         "claude_code": "claude_code",
         "codex": "codex",
+        "hermes": "hermes_",
     }
 
     def test_overlap_matches_providers_with_dialog_block_and_reader(self):
@@ -2685,7 +2691,10 @@ class TestDialogGuardCoversSubmitRecovery:
         and the inbox path (``full_resend_requires_composer_evidence=True``)
         sends nothing at all. That is what keeps the unguarded bare Enter out of
         reach on these captures. The separate guard tests also cover a dialog
-        that leaves the composer visible.
+        that leaves the composer visible. Hermes is the exception in shape:
+        its dialog fixtures are inline excerpts, not captures, the clarify
+        pane still shows its ``? ❯`` row, and it returns None through
+        dialog-text detection (``_has_waiting_prompt``).
         """
         from cli_agent_orchestrator.providers.manager import ProviderManager
 
