@@ -6,12 +6,21 @@ import signal
 import stat
 import subprocess
 import threading
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-# Bound on each git call, hooks included, so a stalled hook cannot hold the lock for ever.
+# Bound on each git call, so a stalled git command cannot hold the lock for ever.
 GIT_TIMEOUT_S = 30.0
+# Any candidate can write hooks and config into the source repo's shared .git folder. These
+# keep git from running hooks, an fsmonitor, a pager or an ssh command from there.
+_GIT_GUARDS = (
+    "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.sshCommand=false -c core.pager=cat"
+).split()
+# The only variables git gets from the caller, so no credential reaches a command that
+# candidate config can still start, such as a filter driver.
+_GIT_ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL")
 
 
 class WorktreeError(RuntimeError):
@@ -21,14 +30,20 @@ class WorktreeError(RuntimeError):
 def _git(repo: Path, *args: str) -> str:
     """Run one git command in ``repo``, in a session of its own, bounded by :data:`GIT_TIMEOUT_S`.
 
+    Git runs without hooks, fsmonitor, pager, ssh command, system or global config, and
+    gets only ``PATH``, ``HOME``, ``LANG`` and ``LC_ALL`` from the caller's environment.
+
     :param repo: folder to run git in.
     :param args: git arguments.
     :returns: the command's stdout, decoded as file names are.
     :raises WorktreeError: if git exits non-zero or times out. The whole session is
-        killed afterwards in every case, so no hook that git started runs on.
+        killed afterwards in every case, so nothing that git started runs on.
     """
+    env = {key: os.environ[key] for key in _GIT_ENV_KEEP if key in os.environ}
+    env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
     with subprocess.Popen(
-        ["git", "-C", str(repo), *args],
+        ["git", *_GIT_GUARDS, "-C", str(repo), *args],
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -48,20 +63,25 @@ def _git(repo: Path, *args: str) -> str:
     return os.fsdecode(stdout)
 
 
-def _lstat(path: Path) -> os.stat_result | None:
+def _lstat(path: str | Path, dir_fd: int | None = None) -> os.stat_result | None:
     """Stat ``path`` without following a symlink.
 
-    :param path: path to stat.
+    :param path: path to stat, relative to ``dir_fd`` if one is given.
+    :param dir_fd: descriptor of an open folder, or ``None``.
     :returns: its status, or ``None`` if nothing is there.
     """
     try:
-        return os.lstat(path)
+        return os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
     except FileNotFoundError:
         return None
 
 
 class WorktreeManager:
     """Create and remove candidate worktrees of one source repo under one base folder.
+
+    Git keeps each checkout locked with a reason unique to this manager. So ``git worktree
+    prune`` leaves it alone, and cleanup can tell its record from a record that another
+    checkout left at the same path.
 
     :param repo: a path in the source repo.
     :param base: folder for the candidate worktrees, made if missing. It must not
@@ -79,32 +99,34 @@ class WorktreeManager:
         if self.base.is_relative_to(self.repo) or self.repo.is_relative_to(self.base):
             raise WorktreeError(f"worktree base {self.base} overlaps the source repo {self.repo}")
         self.base.mkdir(parents=True, exist_ok=True)
-        self._base = os.lstat(self.base)
-        # Each live checkout maps to an open descriptor of the folder that git made. It pins
-        # the folder's inode, so a folder made later at the same path can never pass for it.
+        # Open descriptors pin the inodes of the base folder and of each live checkout, so a
+        # folder made later at one of their paths can never pass for it.
+        self._base_fd = os.open(self.base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self._live: dict[Path, int] = {}
+        self._owner = f"evolution candidate {uuid.uuid4().hex}"
 
     def create(self, name: str) -> Path:
         """Add a detached worktree of the source ``HEAD`` at ``base/name``; no branch is made.
 
-        If git fails after it made the checkout, as when a hook fails or stalls, the
-        checkout is removed again before the error is raised.
+        If git fails after it made the checkout, as when it times out, the checkout is
+        removed again before the error is raised. Only a record with this manager's lock
+        reason is removed, so a record that another checkout left there stays.
 
         :param name: new entry directly in the base folder.
         :returns: the worktree path.
-        :raises WorktreeError: if the path is outside the base, the base itself, nested,
-            or already exists, or if git fails.
+        :raises WorktreeError: if the path is outside the base, the base itself, nested, or
+            already on disk or in git's records, or if git fails.
         """
         path = (self.base / name).resolve()
         with self._lock:
-            if path.parent != self.base or os.path.lexists(path):
+            if path.parent != self.base or os.path.lexists(path) or path in self._registered():
                 raise WorktreeError(f"unsafe candidate path {name!r} for base {self.base}")
             try:
-                _git(self.repo, "worktree", "add", "--detach", str(path), "HEAD")
+                add = ("add", "--lock", "--reason", self._owner, "--detach", str(path), "HEAD")
+                _git(self.repo, "worktree", *add)
                 self._live[path] = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             except BaseException:
-                # The path was free above, so a checkout that git lists there is this call's.
-                if path in self._registered():
+                if self._owned(path):
                     _git(self.repo, "worktree", "remove", "--force", "--force", str(path))
                 raise
         return path
@@ -112,48 +134,54 @@ class WorktreeManager:
     def remove(self, path: Path) -> None:
         """Remove a worktree that :meth:`create` made, even if dirty, locked or damaged.
 
-        The checkout is deleted only while the folder at ``path`` is still the one git
-        made. A symlink there is dropped without being followed, a missing folder leaves
-        only git metadata to clear, and any other entry is left in place. Git metadata is
-        pruned afterwards in every case, and the path stays tracked until removal succeeds.
+        Nothing is touched unless the base folder is still the one this manager made. The
+        checkout is deleted only while the folder at ``path`` is still the one git made; a
+        symlink there is dropped without being followed, and any other entry is left in
+        place. Git's record of the checkout goes with it. Once the folder is gone, though,
+        a record at that path without this manager's lock reason stays, as it may belong to
+        another checkout. The path stays tracked until removal succeeds.
 
         :param path: a path that :meth:`create` returned and that is not removed yet.
-        :raises WorktreeError: if this manager did not create the path, another entry took
-            it, the base folder was replaced, or git fails.
+        :raises WorktreeError: if this manager did not create the path, the base folder or
+            the entry at the path is not the one it made, or git fails or still records
+            the checkout afterwards.
         """
         with self._lock:
             if path not in self._live:
                 raise WorktreeError(f"{path} is not a candidate worktree of this manager")
-            try:
-                self._delete(path, os.fstat(self._live[path]))
-            finally:
-                _git(self.repo, "worktree", "prune")
+            self._delete(path, self._live[path])
             os.close(self._live.pop(path))
 
-    def _delete(self, path: Path, made: os.stat_result) -> None:
-        """Delete the checkout at ``path`` if it is still the folder that ``made`` describes.
+    def _delete(self, path: Path, fd: int) -> None:
+        """Delete the checkout at ``path`` and git's record of it, as :meth:`remove` describes.
 
         :param path: path of a live checkout.
-        :param made: status of the folder that git made there.
-        :raises WorktreeError: if another entry took the path or the base folder changed,
-            which leaves the entry in place, or if git fails.
+        :param fd: open descriptor of the folder that git made there.
+        :raises WorktreeError: as :meth:`remove` does.
         """
-        found = _lstat(path)
+        base, name = self._base_fd, path.name
+        here = _lstat(self.base)
+        if here is None or not os.path.samestat(here, os.fstat(base)):
+            raise WorktreeError(
+                f"{self.base} is not the base folder this manager made; left in place"
+            )
+        found = _lstat(name, base)
         if found is not None and stat.S_ISLNK(found.st_mode):
-            path.unlink()  # a symlink swapped in for the checkout: drop it, never follow it
+            # A symlink swapped in for the checkout: drop it, never follow it.
+            os.unlink(name, dir_fd=base)
             found = None
-        if found is not None:
-            base = os.lstat(self.base)
-            if not (os.path.samestat(found, made) and os.path.samestat(base, self._base)):
-                raise WorktreeError(f"{path} is not the checkout this manager made; left in place")
-            dotgit = _lstat(path / ".git")
-            if dotgit is None or not stat.S_ISREG(dotgit.st_mode):
-                shutil.rmtree(path)  # verified as ours, but git refuses it without its .git file
-                return
-        elif path not in self._registered():
-            return  # nothing on disk and no metadata: an earlier prune cleared it
-        # Forced twice, so a candidate that locked its worktree cannot block cleanup.
+        if found is None:
+            if not self._owned(path):
+                return  # the folder is gone, and a record at its path may be another checkout's
+        elif not os.path.samestat(found, os.fstat(fd)):
+            raise WorktreeError(f"{path} is not the checkout this manager made; left in place")
+        elif (dotgit := _lstat(".git", fd)) is None or not stat.S_ISREG(dotgit.st_mode):
+            shutil.rmtree(name, dir_fd=base)  # verified as ours, but git refuses it without .git
+        # Forced twice, as the checkout is locked. With the folder there, git first checks that
+        # its .git file points back to the record; with the folder gone, git clears the record.
         _git(self.repo, "worktree", "remove", "--force", "--force", str(path))
+        if path in self._registered():
+            raise WorktreeError(f"git still records {path} after removing it")
 
     @contextmanager
     def candidate(self, name: str) -> Iterator[Path]:
@@ -177,13 +205,26 @@ class WorktreeManager:
             if self._source_state() != before:
                 raise WorktreeError(f"candidate {name!r} changed the source repo HEAD or remotes")
 
-    def _registered(self) -> set[Path]:
-        """Read the worktree paths that git records for the source repo.
+    def _registered(self) -> dict[Path, list[str]]:
+        """Read the worktrees that git records for the source repo.
 
-        :returns: the paths, the main worktree included.
+        :returns: each worktree path, the main one included, with the other lines of its
+            record, such as ``locked <reason>``.
         """
-        records = _git(self.repo, "worktree", "list", "--porcelain", "-z").split("\0")
-        return {Path(r.removeprefix("worktree ")) for r in records if r.startswith("worktree ")}
+        records = _git(self.repo, "worktree", "list", "--porcelain", "-z").split("\0\0")
+        return {
+            Path(lines[0].removeprefix("worktree ")): lines[1:]
+            for lines in (record.split("\0") for record in records)
+            if lines[0].startswith("worktree ")
+        }
+
+    def _owned(self, path: Path) -> bool:
+        """Tell whether git records ``path`` locked with this manager's reason.
+
+        :param path: worktree path.
+        :returns: ``True`` only if the record at ``path`` is provably this manager's.
+        """
+        return f"locked {self._owner}" in self._registered().get(path, [])
 
     def _source_state(self) -> tuple[str, str, str]:
         """Read what a candidate must not change in the source repo.

@@ -12,6 +12,7 @@ import json
 import math
 import os
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -425,16 +426,15 @@ def test_candidate_is_detached_isolated_and_leaves_the_source_untouched(repo, tm
 
 
 class CountingLock:
-    """A re-entrant lock that counts the threads waiting for it."""
+    """A re-entrant lock that counts the threads queued for it."""
 
     def __init__(self) -> None:
         self._lock, self._state = threading.RLock(), threading.Condition()
-        self.waiting = self.most_waiting = 0
+        self.waiting = 0
 
     def __enter__(self) -> None:
         with self._state:
             self.waiting += 1
-            self.most_waiting = max(self.most_waiting, self.waiting)
             self._state.notify_all()
         self._lock.acquire()
         with self._state:
@@ -443,17 +443,18 @@ class CountingLock:
     def __exit__(self, *exc: object) -> None:
         self._lock.release()
 
-    def wait_for_waiters(self, count: int) -> bool:
-        """Wait up to 10 s until ``count`` threads wait for the lock at once."""
+    def queued(self, count: int) -> int:
+        """Wait up to 10 s until ``count`` threads queue for the lock; return how many do."""
         with self._state:
-            return self._state.wait_for(lambda: self.waiting >= count, timeout=10)
+            self._state.wait_for(lambda: self.waiting >= count, timeout=10)
+            return self.waiting
 
 
 def test_concurrent_candidates_serialize_worktree_metadata_changes(repo, tmp_path, monkeypatch):
     lock, real_git, guard, workers = CountingLock(), worktree._git, threading.Lock(), 4
     monkeypatch.setattr(WorktreeManager, "_lock", lock)
     manager, start = WorktreeManager(repo, tmp_path / "wt"), threading.Barrier(workers)
-    active, peak, calls, done, errors = 0, 0, 0, [], []
+    active, peak, calls, queued, done, errors = 0, 0, 0, [], [], []
 
     def tracked_git(repo_path, *args):
         nonlocal active, peak, calls
@@ -465,7 +466,8 @@ def test_concurrent_candidates_serialize_worktree_metadata_changes(repo, tmp_pat
         try:
             # Hold the first metadata change until every other worker queues on the lock, so
             # an unserialized change would run beside it instead of after it.
-            assert not first or lock.wait_for_waiters(workers - 1)
+            if first:
+                queued.append(lock.queued(workers - 1))
             return real_git(repo_path, *args)
         finally:
             with guard:
@@ -489,8 +491,15 @@ def test_concurrent_candidates_serialize_worktree_metadata_changes(repo, tmp_pat
     assert not any(thread.is_alive() for thread in threads)
     assert errors == []
     assert sorted(done) == list(range(workers))
-    assert (peak, lock.most_waiting) == (1, workers - 1)
+    assert peak == 1  # one metadata change at a time
+    assert queued and queued[0] >= workers - 1  # every other worker waited during the hold
     assert worktrees(repo) == [repo]
+
+
+def lock_as_candidate(path: Path) -> None:
+    """Swap the manager's lock on the worktree at ``path`` for one with the candidate's reason."""
+    git(path, "worktree", "unlock", str(path))
+    git(path, "worktree", "lock", "--reason", "candidate", str(path))
 
 
 @pytest.mark.parametrize("sabotage", ["lock", "delete", "drop-dotgit", "symlink-swap"])
@@ -503,7 +512,7 @@ def test_cleanup_survives_a_candidate_that_raises_or_damages_its_worktree(repo, 
         with manager.candidate("boom") as path:
             (path / "untracked.txt").write_text("needs --force to remove\n")
             if sabotage == "lock":
-                git(path, "worktree", "lock", "--reason", "candidate", str(path))
+                lock_as_candidate(path)
             elif sabotage == "delete":
                 shutil.rmtree(path)
             elif sabotage == "drop-dotgit":
@@ -538,20 +547,75 @@ def test_cleanup_leaves_a_folder_that_took_the_checkout_name(repo, tmp_path, tak
     assert worktrees(repo) == [repo]
 
 
-def install_hook(repo: Path, body: str) -> None:
-    """Install a post-checkout hook, which git runs at the end of ``worktree add``."""
-    hook = repo / ".git" / "hooks" / "post-checkout"
-    hook.write_text(f"#!/bin/sh\n{body}\n")
-    hook.chmod(0o755)
+def test_cleanup_touches_nothing_in_a_base_folder_that_replaced_its_own(repo, tmp_path):
+    keep, base = tmp_path / "keep", tmp_path / "wt"
+    keep.mkdir()
+    (keep / "data.txt").write_text("must survive\n")
+    manager = WorktreeManager(repo, base)
+    path = manager.create("c1")
+    base.rename(tmp_path / "wt-moved")
+    base.mkdir()
+    path.symlink_to(keep, target_is_directory=True)  # an unrelated link in the new base folder
+    with pytest.raises(WorktreeError, match="base folder"):
+        manager.remove(path)
+    assert path.is_symlink() and (keep / "data.txt").read_text() == "must survive\n"
+    path.unlink()
+    base.rmdir()
+    (tmp_path / "wt-moved").rename(base)
+    manager.remove(path)  # still tracked, so removal can finish once the base folder is back
+    assert (os.listdir(base), worktrees(repo)) == ([], [repo])
 
 
-def test_a_stalled_git_hook_times_out_and_frees_the_lock(repo, tmp_path, monkeypatch):
-    pid_file = tmp_path / "hook.pid"
-    install_hook(repo, f"echo $$ > {pid_file}; sleep 30")
+def test_a_locked_checkout_without_its_dotgit_file_is_cleared_and_its_name_freed(repo, tmp_path):
+    manager = WorktreeManager(repo, tmp_path / "wt")
+    for _ in range(2):  # the second round reuses the name, so nothing of the first may be left
+        with manager.candidate("again") as path:
+            lock_as_candidate(path)
+            (path / ".git").unlink()  # git refuses to remove the folder; the lock outlives prune
+        assert (os.listdir(tmp_path / "wt"), worktrees(repo)) == ([], [repo])
+
+
+def test_create_leaves_an_existing_record_at_the_path_alone(repo, tmp_path):
+    manager = WorktreeManager(repo, tmp_path / "wt")
+    offline = tmp_path / "wt" / "offline"
+    git(repo, "worktree", "add", "--detach", "--lock", "--reason", "unmounted disk", str(offline))
+    shutil.rmtree(offline)  # recorded and locked but not on disk, as on a disk that is not mounted
+    before = git(repo, "worktree", "list", "--porcelain")
+    with pytest.raises(WorktreeError, match="unsafe"):
+        manager.create("offline")
+    assert git(repo, "worktree", "list", "--porcelain") == before  # the record and its lock stay
+
+
+def test_cleanup_keeps_a_record_it_cannot_prove_is_its_own(repo, tmp_path):
+    manager = WorktreeManager(repo, tmp_path / "wt")
+    with manager.candidate("gone") as path:
+        lock_as_candidate(path)
+        shutil.rmtree(path)  # what is left looks like another checkout on an unmounted disk
+    assert worktrees(repo) == [repo, path]
+
+
+def fake_git(tmp_path: Path, monkeypatch, name: str, then: str) -> None:
+    """Put a git first on PATH that runs the real one, ``$real``, then the shell code ``then``
+    once it has added the worktree ``name``: a controlled way to make git stall or fail late."""
+    fake = tmp_path / "bin" / "git"
+    fake.parent.mkdir()
+    real = shlex.quote(shutil.which("git"))
+    fake.write_text(
+        f'#!/bin/sh\nreal={real}\n"$real" "$@" || exit\ncase "$*" in *"/{name} HEAD") {then};; esac\n'
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_a_stalled_git_times_out_and_frees_the_lock(repo, tmp_path, monkeypatch):
+    pid_file = tmp_path / "stall.pid"
+    fake_git(
+        tmp_path, monkeypatch, "stalled", f"sleep 30 & echo $! > {shlex.quote(str(pid_file))}; wait"
+    )
     monkeypatch.setattr(worktree, "GIT_TIMEOUT_S", 3)
     started = time.monotonic()
     with pytest.raises(WorktreeError, match="timed out"):
-        WorktreeManager(repo, tmp_path / "wt").create("stalled")
+        WorktreeManager(repo, tmp_path / "wt").create("stalled")  # stalls once the checkout exists
     assert time.monotonic() - started < 20
     assert gone(int(pid_file.read_text()))  # killed with git's session, not left to run on
     assert (os.listdir(tmp_path / "wt"), worktrees(repo)) == ([], [repo])
@@ -560,23 +624,51 @@ def test_a_stalled_git_hook_times_out_and_frees_the_lock(repo, tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
-    "hook, fails",
-    [
-        ("printf '\\377 diagnostics\\n' >&2", False),
-        ("printf '\\377 diagnostics\\n' >&2; exit 1", True),
-    ],
-    ids=["undecodable-hook-output", "hook-fails-after-the-checkout"],
+    "fails", [False, True], ids=["undecodable-output", "fails-after-the-checkout"]
 )
-def test_hook_output_and_failures_after_the_checkout_leave_nothing(repo, tmp_path, hook, fails):
-    install_hook(repo, hook)
+def test_git_output_and_failures_after_the_checkout_leave_nothing(
+    repo, tmp_path, monkeypatch, fails
+):
+    fake_git(tmp_path, monkeypatch, "c1", "printf '\\377 diagnostics\\n' >&2" + "; exit 1" * fails)
     manager = WorktreeManager(repo, tmp_path / "wt")
     if fails:
-        with pytest.raises(WorktreeError, match="worktree add"):
+        with pytest.raises(WorktreeError, match="\ufffd diagnostics"):
             manager.create("c1")  # git exits 1, but its checkout already exists
     else:
         with manager.candidate("c1") as path:
             assert (path / "target.py").is_file()
     assert (os.listdir(tmp_path / "wt"), worktrees(repo)) == ([], [repo])
+
+
+def test_failed_create_keeps_a_record_that_another_lock_claims(repo, tmp_path, monkeypatch):
+    repo_arg, path = shlex.quote(str(repo)), shlex.quote(str(tmp_path.resolve() / "wt" / "c1"))
+    # Git adds the checkout, another lock replaces this manager's, then git fails.
+    relock = f'"$real" -C {repo_arg} worktree unlock {path}; "$real" -C {repo_arg} worktree lock'
+    fake_git(tmp_path, monkeypatch, "c1", f"{relock} --reason other {path}; exit 1")
+    with pytest.raises(WorktreeError, match="worktree add"):
+        WorktreeManager(repo, tmp_path / "wt").create("c1")
+    assert "locked other" in git(repo, "worktree", "list", "--porcelain")  # not provably its own
+
+
+def test_git_runs_no_planted_hook_or_fsmonitor_and_gets_no_caller_env(repo, tmp_path, monkeypatch):
+    log, probe = tmp_path / "ran.log", tmp_path / "probe"
+    probe.write_text(
+        f'#!/bin/sh\necho "$1 ${{CAO_EVO_SENTINEL:-unset}}" >> {shlex.quote(str(log))}\ncat\n'
+    )
+    probe.chmod(0o755)
+    monkeypatch.setenv("CAO_EVO_SENTINEL", "leaked")
+    manager = WorktreeManager(repo, tmp_path / "wt")
+    with manager.candidate("first"):  # any candidate can write these into the shared .git
+        hook = repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text(f"#!/bin/sh\n{probe} hook </dev/null\n")
+        hook.chmod(0o755)
+        git(repo, "config", "core.fsmonitor", f"{probe} fsmonitor")
+        # Git cannot switch filter drivers off, so this one runs and shows the env git passes on.
+        (repo / ".git" / "info" / "attributes").write_text("* filter=probe\n")
+        git(repo, "config", "filter.probe.smudge", f"{probe} filter")
+    with manager.candidate("second") as path:
+        assert (path / "target.py").read_text() == (repo / "target.py").read_text()
+    assert set(log.read_text().splitlines()) == {"filter unset"}
 
 
 @pytest.mark.parametrize(
