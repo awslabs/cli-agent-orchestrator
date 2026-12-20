@@ -496,7 +496,15 @@ def remove_ssh_artifacts(box: RemoteBox, home: Path) -> bool:
     config = (home / ".ssh" / "config").resolve()
     if config.exists():
         original = config.read_bytes().decode("utf-8", errors="surrogateescape")
-        updated = _without_spans(original, _managed_spans(original, (host, f"{host}-dash")))
+        try:
+            spans = _managed_spans(original, (host, f"{host}-dash"))
+        except ConnectError as exc:
+            # A hand-damaged block is never edited; say which lines to fix.
+            raise ConnectError(
+                f"{exc} in {home / '.ssh' / 'config'}; fix or delete the CAO marker lines "
+                f"for {host}, then run remove again"
+            ) from exc
+        updated = _without_spans(original, spans)
         if updated != original:
             _atomic_write(config.with_name("config.cao-backup"), original)
             _atomic_write(config, updated)

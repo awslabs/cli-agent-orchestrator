@@ -12,7 +12,7 @@ owns durable CAO memory on its EBS claim. Both mount the shared EFS workspace.
 
 The broker creates each worker Deployment and its temporary Service. Workers send
 authenticated memory and callback requests through the broker's narrow gateway;
-the broker forwards only those five routes to the supervisor, so project memory
+the broker forwards only those eight routes to the supervisor, so project memory
 has one durable owner without exposing the supervisor control API.
 
 Three properties are worth understanding before changing anything here.
@@ -28,7 +28,7 @@ no `pods/exec` and no `secrets` — it cannot shell into a worker it created, no
 read the token it authenticates callers with. The same boundary protects the
 persistent supervisor: workers cannot reach its port at all. They present their
 per-lease release token to the broker, which forwards only inbox delivery and
-the four memory operations. The lease also binds the only callback receiver and
+the seven memory operations. The lease also binds the only callback receiver and
 the worker's memory session/profile context; the broker validates or replaces
 those identity fields rather than trusting the worker's request. Local CAO
 remains authentication-free by default; this credential and routing behavior

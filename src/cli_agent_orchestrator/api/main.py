@@ -4432,6 +4432,7 @@ async def list_providers_endpoint(
         "omp": "omp",
         "grok_cli": "grok",
         "mcode": "mcode",
+        "vibe": "vibe",
     }
     result = []
     for provider, binary in provider_binaries.items():
@@ -5095,10 +5096,19 @@ async def create_session(
     lookup_only: bool = False,
     resume_session_id: Optional[str] = None,
     create_working_directory: bool = False,
+    caller_id: Optional[TerminalId] = None,
     body: Optional[CreateSessionBody] = None,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Terminal | JSONResponse:
     """Create a new session with exactly one terminal.
+
+    ``caller_id`` (optional): the terminal that ran ``cao launch``. It is
+    recorded as the new terminal's creator and the caller's recorded delegation
+    ceiling bounds the new terminal, as on ``POST /sessions/{name}/terminals``
+    (403 when the requested tools exceed it, or when the caller has no row on
+    this node). Omitted: an operator launch, unchanged. Rejected (400) together
+    with a body ``caller_ceiling``. It is a client assertion under the shared
+    bearer.
 
     When ``memory_manager`` is truthy, a sidecar ``memory_manager`` terminal is
     spawned asynchronously in the same tmux session — provider initialization
@@ -5232,6 +5242,8 @@ async def create_session(
         # Passed only when set, so the ordinary create call stays
         # byte-identical for every existing caller (review on PR #773).
         optional_kwargs: Dict[str, Any] = {"lookup_only": True} if lookup_only else {}
+        if caller_id is not None:
+            optional_kwargs["caller_id"] = caller_id
         launch_provider = provider
         if body and body.delegation_message is not None and not lookup_only:
             decision_provider = provider
@@ -6557,7 +6569,9 @@ async def send_terminal_input(
 
     ``dispatch_boundary`` is ``status_monitor.output_generation()`` sampled inside
     the dispatch, after the monitor is armed and the rolling buffer cleared but
-    before any key reaches the pane. A client that must know whether a later
+    before any key reaches the pane. It counts output that changed the screen, in the
+    same units as ``status_generation`` and the ``output_generation`` on
+    ``GET /terminals/{id}``. A client that must know whether a later
     reading describes THIS send compares it against the ``status_generation`` on
     ``GET /terminals/{id}``: only a status earned at a strictly greater generation
     is evidence for this turn. Without it a caller cannot distinguish the previous
@@ -6669,7 +6683,9 @@ async def get_terminal_output(
         # terminal and the route both resolved -- only the response marker was
         # missing from the scrollback -- so this is a server-side extraction
         # failure, not a bad terminal reference. Keep it a 500, not a 404
-        # (issue #570), and a plain-string detail like the run-step arm.
+        # (issue #570), with a plain-string detail. Unlike run-step, which since
+        # issue #1261 sends a structured ``extraction_failed`` detail, this route
+        # has no worker to name.
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
@@ -6897,8 +6913,14 @@ async def run_step(
       status code.
     - ``terminal_id`` names the live terminal the step ran on (when known) so a
       caller can report/clean it up without regex-scraping ``message``.
-    - A bad terminal reference -> 404; any other failure -> 500 (plain-string
-      detail, no ``kind`` — these are not step-execution outcomes).
+    - An output-extraction failure (the step ran on a known worker, but no
+      usable answer could be read from it) -> 500 with the structured detail
+      ``{"message": str, "kind": "extraction_failed", "terminal_id": str|None}``
+      (issue #1261). ``terminal_id`` names that worker.
+    - A bad terminal reference -> 404; any other unclassified failure (the
+      catch-all) -> 500 (plain-string detail, no ``kind``, no worker known —
+      these are not step-execution outcomes). A client never reads a terminal
+      id out of a 5xx message.
 
     The plugin registry is threaded so teardown's ``post_kill_terminal`` hooks
     fire (parity with the DELETE endpoint).
@@ -7544,12 +7566,24 @@ async def run_step(
     except OutputExtractionError as e:
         # Also ordered before the ValueError arm it subclasses. The terminal and
         # the route both resolved and the step ran -- only the response marker
-        # was missing -- so this is not a bad terminal reference. 500 per this
-        # endpoint's documented contract above ("any other failure -> 500",
-        # plain-string detail, no ``kind``), not 404 (issue #570).
-        _settle_step(None, str(e))
-        await _record_job_state(job_id, "error", error_message=str(e))
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        # was missing -- so this is not a bad terminal reference: 500, not 404
+        # (issue #570). The detail is structured like the 502/504 arms, so the
+        # worker run_agent_step set on the error is a field the client reads, not
+        # an id it scrapes out of the message (issue #1261). The worker is also
+        # persisted, as the StepExecutionError arm does, so a caller that reads the
+        # job after a transport timeout learns which worker failed.
+        raw_worker_id = getattr(e, "terminal_id", None)
+        worker_id = raw_worker_id if isinstance(raw_worker_id, str) and raw_worker_id else None
+        _settle_step(worker_id, str(e))
+        await _record_job_state(job_id, "error", terminal_id=worker_id, error_message=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "message": str(e),
+                "kind": "extraction_failed",
+                "terminal_id": worker_id,
+            },
+        )
     except TerminalLimitError as e:
         # The node is at its tracked-terminal cap (CAO_MAX_TERMINALS) — surfaced
         # as 429 so a step scheduler can retry on a different node instead of
@@ -10728,12 +10762,18 @@ async def cancel_workflow_run_endpoint(
 
     if getattr(record, "tier", "yaml") == "script":
         record_state = getattr(record, "state", None)
-        if record_state in (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED):
+        # A run whose ``_finalize`` has started (``finished_at`` set, journal write in
+        # flight) is terminal for cancel even while ``state`` still reads RUNNING, or
+        # the cancel would overwrite the terminal row being written and leave the run
+        # resumable, which re-runs the script (issue #1514 P1-1).
+        settled = record_state in (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED)
+        if getattr(record, "finished_at", None) is not None or settled:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
                     f"run '{run_id}' is already "
-                    f"{getattr(record_state, 'value', record_state)}; cannot cancel"
+                    f"{getattr(record_state, 'value', record_state) if settled else 'finishing'}"
+                    "; cannot cancel"
                 ),
             )
         await script_runner.cancel_script_run(

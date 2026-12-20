@@ -60,7 +60,7 @@ Follow [Back up `settings.json`](snippets.md#back-up-settingsjson) and keep the
 printed backup or absence marker path for Undo. Ask for the path of the
 **user-owned** supervisor profile; keep an unchanged copy of that file before editing.
 Replace the placeholder with the user-approved exact path, then record the
-printed profile backup path for steps 4 and 8. Check the profile and settings
+printed profile backup path for steps 3 and 8. Check the profile and settings
 location without reading secrets:
 
 ```bash
@@ -127,39 +127,39 @@ means unreadable settings, not that the user opted out.
 ```
 
 After the user's approval, apply **only** that approved change to their
-profile, then check:
+profile. In a fresh shell, set `PROFILE_BACKUP` to the exact backup path
+recorded in step 1, then check:
 
 ```bash
+PROFILE_BACKUP='<recorded-backup-path-from-step-1>'
+diff "$PROFILE_BACKUP" '<user-owned-supervisor.md>'
 cao profile validate <user-owned-supervisor.md>
 ```
 
-**What you should see:** the user's approved diff in that same profile and
-successful validation. If the provider uses another copy of the profile,
+**What you should see:** `diff` shows only the approved SOP change compared
+with the recorded backup and exits 1 for that expected difference; stop if it
+shows unrelated changes, no change (exit 0), or an error (exit greater than 1).
+Then successful validation. If the provider uses another copy of the profile,
 stop and verify which copy it loads before continuing.
 
 ## 4. Install the retrospector
 
 With the user's OK, install the built-in profile for the provider the user
 already uses, and reinstall the approved supervisor profile so that provider
-loads the reviewed SOP (substitute the user's paths and provider). In a fresh
-shell, set `PROFILE_BACKUP` to the exact backup path recorded in step 1:
+loads the reviewed SOP that step 3 checked (substitute the user's paths and
+provider):
 
 ```bash
-PROFILE_BACKUP='<recorded-backup-path-from-step-1>'
 cao install <user-owned-supervisor.md> --provider <installed-provider>
 cao install retrospector --provider <installed-provider>
 cao profile show <supervisor-profile-name>
 cao profile show retrospector
-diff "$PROFILE_BACKUP" '<user-owned-supervisor.md>'
 ```
 
 **What you should see:** each install prints `✓ Agent '<name>' installed successfully`
 and a `✓ Context file:` line. Only `kiro_cli`, `copilot_cli` and `opencode_cli`
 also print `✓ <provider> agent: <file>`.
-`diff` shows only the approved SOP change compared with the recorded backup
-and exits 1 for that expected difference; stop if it shows unrelated changes,
-no change (exit 0), or an error (exit greater than 1). `cao profile show` only
-displays prompt length, not SOP text. Confirm the provider loads the reinstalled profile.
+`cao profile show` only displays prompt length, not SOP text. Confirm the provider loads the reinstalled profile.
 The retrospector
 resolves with an `mcpServers: cao-mcp-server` entry. After launch,
 its MCP tool list must include `list_outcomes` and `store_lesson`. Follow [reconnect your MCP

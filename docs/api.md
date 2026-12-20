@@ -216,8 +216,10 @@ returns 409.
   terminal with `replayed: true`.
 - `POST /sessions/{session}/terminals` launches it with `agent_profile`, `caller_id`, `provider`
   and optional `claim_id` query parameters. Claims are 32 lowercase hexadecimal characters.
-  `POST /sessions` has no caller or claim parameter and refuses a created, pending ephemeral
-  name with `not_owner`. Collected names get `ephemeral_expired` (409); never-created names get
+  `POST /sessions` has no claim parameter. Its optional `caller_id` (sent by `cao launch` inside
+  a terminal) lets the owner launch its own pending ephemeral name without a claim, as the
+  in-session route does without `claim_id`. Another caller, or none, is refused with
+  `not_owner`; a `caller_id` with no terminal row is refused with 403 before that. Collected names get `ephemeral_expired` (409); never-created names get
   `unknown_ephemeral` (404), including on `POST /sessions`.
 - `POST /terminals/run-step` accepts `claim_id` for a newly created terminal; combining it with
   `reuse_terminal_id` gives 422. Policy refusals use `{kind: "ephemeral_policy", rule, message}`.
@@ -458,6 +460,15 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   the ops MCP `launch_session` send. It is lineage only, recorded as the new
   launch's parent in `spawn_edges`; it is never a caller identity or a ceiling key,
   and it is ignored unless it names a local terminal.
+- `POST /sessions` also accepts an optional `caller_id` query parameter, the terminal
+  that ran `cao launch` (`cao launch` sends its `CAO_TERMINAL_ID`). It is recorded as
+  the new terminal's creator, which lets that terminal `send_message` to it, and the
+  caller's recorded delegation ceiling bounds the launch exactly as on
+  `POST /sessions/{session_name}/terminals`: `403` when the requested tools exceed it
+  or the caller has no row on this node, `400` together with a body `caller_ceiling`.
+  Omitted, the launch is an operator launch and records the profile's declared
+  ceiling. It is a client assertion under the shared bearer, like the other
+  `caller_id`.
 - `POST /sessions`, `POST /sessions/{session_name}/terminals` and
   `POST /sessions/{session_name}/terminals:operator` accept an optional `engine` query
   parameter, and `POST /terminals/run-step` an optional `engine` body field: the Kiro
@@ -649,6 +660,16 @@ to new inputs and edits; existing rows and stored fingerprints are not migrated.
   `briefed` key/scope pairs (at most eight), `dropped` key/reason pairs, and
   `digest` (a hash of note identities and versions, not note bodies).
   Without an explicit pack the response omits `memory_briefing`.
+- A failed `POST /terminals/run-step` that ran on a known worker names it in a structured
+  detail `{message, kind, terminal_id}`: a crashed worker or a provider error is 502 (`kind`
+  `error` or `provider_error`), a step that ran long is 504 (`timeout`), and a step whose
+  answer could not be read from the worker is 500 with `kind: "extraction_failed"`. A bad
+  terminal reference is 404, and any other unclassified failure (the catch-all) is 500 with a
+  plain-string detail, no `kind` and no worker. Clients read `terminal_id` from the field.
+  `assign` and `handoff` never take a terminal id from the text of a 5xx, so a plain-string
+  5xx (the catch-all 500, or a proxy in front of a remote node) names no worker and no remote
+  terminal is deleted for it. They accept a 5xx's `terminal_id` field only when it is a
+  well-formed terminal id.
 - `RunStepResponse` from `POST /terminals/run-step` optionally includes
   `memory_written`, an array of content-free worker write events, when receipt
   tracking is enabled and the local receipt read succeeds. An empty array
