@@ -858,9 +858,12 @@ class ClaudeCodeProvider(BaseProvider):
             # and authorize them (#1062). Claude Code does not automatically
             # forward parent shell env vars to MCP subprocesses, so we inject it
             # explicitly via the env field.
-            if profile.mcpServers:
+            # An ephemeral helper always gets the strict config, empty when its
+            # profile names no server, so no user or project MCP server loads
+            # in place of the ones CAO configured.
+            if profile.mcpServers or self._ephemeral:
                 mcp_config = {}
-                for server_name, server_config in profile.mcpServers.items():
+                for server_name, server_config in (profile.mcpServers or {}).items():
                     if isinstance(server_config, dict):
                         mcp_config[server_name] = dict(server_config)
                     else:
@@ -1461,19 +1464,30 @@ class ClaudeCodeProvider(BaseProvider):
                 await asyncio.sleep(1.0)
                 continue
 
-            # 4) Claude Code fully started — no prompts needed.
-            #    The version banner is the ONLY reliable "ready" signal here: it
-            #    renders only once the REPL is up and cannot appear in the echoed
-            #    launch command. The old bare IDLE_PROMPT_PATTERN ("> "/"❯ ") check
-            #    was removed: the injected --append-system-prompt text contains
-            #    "> `memory_store`" (start of a line), which the echoed command
-            #    surfaces in the capture buffer within ~300ms and false-matches as
-            #    "idle". The handler then returned BEFORE the workspace-trust dialog
-            #    rendered, leaving it unaccepted; initialize() then blocked on
-            #    {IDLE, COMPLETED} for 30s and the session was killed. Trust/bypass
-            #    dialogs are handled explicitly above; if no banner ever appears the
-            #    loop just waits out its idle gap and the downstream
-            #    wait_until_status() remains the real readiness gate.
+            # 4) Claude Code fully started: the EMPTY composer is drawn.
+            #    A fresh launch is ready only once the input box is on screen
+            #    (bare ❯ or its ``Try "..."`` placeholder between two rails;
+            #    extract_current_composer returns "" for exactly that). The
+            #    version banner alone is not ready: on a first run Claude Code
+            #    draws "Welcome to Claude Code" / "Claude Code v…" BEFORE the
+            #    folder-trust dialog, so returning on the banner left that dialog
+            #    unanswered and init timed out behind it. Keep polling and
+            #    answering the dialogs above until the composer shows. The echoed
+            #    launch command cannot pass this check either: its quoted "> "
+            #    lines have no rail above AND below them (the reason the old bare
+            #    IDLE_PROMPT_PATTERN check was removed), and no dialog above has
+            #    a prompt row right under its top rail. If no composer ever shows,
+            #    the loop waits out its cap and wait_until_status() remains the
+            #    real readiness gate. A resumed session keeps its own rule below.
+            if not self._resume_session_id:
+                if self.extract_current_composer(clean_output) == "":
+                    logger.info("Claude Code started (composer drawn)")
+                    self._startup_ready_seen = True
+                    return
+                await asyncio.sleep(1.0)
+                continue
+
+            # A resumed session still counts the banner as ready, as before.
             if re.search(r"Welcome to|Claude Code v\d+", clean_output):
                 logger.info("Claude Code started without prompts")
                 self._startup_ready_seen = True
@@ -1490,8 +1504,8 @@ class ClaudeCodeProvider(BaseProvider):
             #    The echoed launch command cannot satisfy it (no rules around a
             #    bare prompt), and neither can a choice dialog ("❯ No, exit" is
             #    not an empty prompt); every dialog above is also checked first
-            #    in the same pass. Only a resume uses it: a fresh launch always
-            #    draws the banner, so the narrower rule costs nothing there.
+            #    in the same pass. Only a resume uses this check; a fresh launch
+            #    uses the composer check in step 4.
             if self._resume_session_id and NEW_TUI_BOX_PATTERN.search(clean_output):
                 logger.info("Resumed Claude Code session ready (composer drawn)")
                 self._startup_ready_seen = True

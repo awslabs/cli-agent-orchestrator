@@ -206,8 +206,10 @@ returns 409.
   terminal with `replayed: true`.
 - `POST /sessions/{session}/terminals` launches it with `agent_profile`, `caller_id`, `provider`
   and optional `claim_id` query parameters. Claims are 32 lowercase hexadecimal characters.
-  `POST /sessions` has no caller or claim parameter and refuses a created, pending ephemeral
-  name with `not_owner`. Collected names get `ephemeral_expired` (409); never-created names get
+  `POST /sessions` has no claim parameter. Its optional `caller_id` (sent by `cao launch` inside
+  a terminal) lets the owner launch its own pending ephemeral name without a claim, as the
+  in-session route does without `claim_id`. Another caller, or none, is refused with
+  `not_owner`; a `caller_id` with no terminal row is refused with 403 before that. Collected names get `ephemeral_expired` (409); never-created names get
   `unknown_ephemeral` (404), including on `POST /sessions`.
 - `POST /terminals/run-step` accepts `claim_id` for a newly created terminal; combining it with
   `reuse_terminal_id` gives 422. Policy refusals use `{kind: "ephemeral_policy", rule, message}`.
@@ -448,6 +450,15 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   the ops MCP `launch_session` send. It is lineage only, recorded as the new
   launch's parent in `spawn_edges`; it is never a caller identity or a ceiling key,
   and it is ignored unless it names a local terminal.
+- `POST /sessions` also accepts an optional `caller_id` query parameter, the terminal
+  that ran `cao launch` (`cao launch` sends its `CAO_TERMINAL_ID`). It is recorded as
+  the new terminal's creator, which lets that terminal `send_message` to it, and the
+  caller's recorded delegation ceiling bounds the launch exactly as on
+  `POST /sessions/{session_name}/terminals`: `403` when the requested tools exceed it
+  or the caller has no row on this node, `400` together with a body `caller_ceiling`.
+  Omitted, the launch is an operator launch and records the profile's declared
+  ceiling. It is a client assertion under the shared bearer, like the other
+  `caller_id`.
 - `POST /sessions`, `POST /sessions/{session_name}/terminals` and
   `POST /sessions/{session_name}/terminals:operator` accept an optional `engine` query
   parameter, and `POST /terminals/run-step` an optional `engine` body field: the Kiro

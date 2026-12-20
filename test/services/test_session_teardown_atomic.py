@@ -200,6 +200,9 @@ class FakeTmuxBackend:
             self._sessions.setdefault(session_name, set()).add(window_name)
             return window_name
 
+    def restore_session_env(self, session_name, key, launch_value) -> None:
+        return None
+
     def pipe_pane(self, session_name, window_name, target) -> None:
         return None
 
