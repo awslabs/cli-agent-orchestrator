@@ -465,19 +465,6 @@ def reviewers_replying(*replies):
     return agent_step, calls
 
 
-def bundle(folder):
-    """Write a stand-in evidence bundle, for gate tests that never read its content.
-
-    :param folder: the evidence folder to make.
-    :returns: the folder.
-    """
-    folder.mkdir()
-    (folder / "pr.json").write_text(json.dumps({"head_sha": "a" * 40}))
-    (folder / "changed_files.json").write_text("{}")
-    (folder / "diff.patch").write_text("")
-    return folder
-
-
 def test_review_evidence_is_a_bundle_that_pr_review_loads(repo, tmp_path):
     """pr_review.py's loader reads the bundle; its head commit holds the patch, on the base."""
     base = git(repo, "rev-parse", "HEAD")
@@ -729,6 +716,55 @@ def test_review_gate_refuses_a_bundle_that_changes_during_the_review(repo, tmp_p
         run_review_gate(evidence, repo, step_fn=swap_then_reply)
 
 
+@pytest.mark.parametrize("cause", [FileNotFoundError, ValueError])
+def test_review_gate_chains_unreadable_evidence_after_dispatch(repo, tmp_path, cause):
+    """Loss or corruption of the bundle after a reply is an integrity failure."""
+    evidence = build(repo, tmp_path)
+    step_fn, calls = reviewers_replying(APPROVE, APPROVE)
+
+    def reply_then_damage(*args, **options):
+        """Remove the patch or corrupt the PR record after the first reply."""
+        reply = step_fn(*args, **options)
+        if len(calls) == 1:
+            if cause is FileNotFoundError:
+                (evidence / "diff.patch").unlink()
+            else:
+                (evidence / "pr.json").write_text("{")
+        return reply
+
+    with pytest.raises(IntegrityError, match="changed during the review") as error:
+        run_review_gate(evidence, repo, step_fn=reply_then_damage)
+    assert isinstance(error.value.__cause__, cause)
+
+
+@pytest.mark.parametrize(
+    "name, change",
+    [
+        ("pr.json", {"schema_version": True}),
+        ("pr.json", {"repo": "invalid"}),
+        ("pr.json", {"number": True}),
+        ("pr.json", {"html_url": "https://github.com/owner/repo/pull/2"}),
+        ("changed_files.json", {"files": []}),
+        ("changed_files.json", {"files": [{}]}),
+        ("changed_files.json", {"files": [{"index": 1, "path": "", "status": "M"}]}),
+        ("changed_files.json", "{"),
+        ("diff.patch", ""),
+        ("diff.patch", "  \n"),
+    ],
+)
+def test_review_gate_rejects_invalid_content_before_dispatch(repo, tmp_path, name, change):
+    """Malformed metadata, an invalid file list or an empty diff must cost no reviewer step."""
+    evidence = build(repo, tmp_path)
+    path = evidence / name
+    if isinstance(change, dict):
+        change = json.dumps(json.loads(path.read_bytes()) | change)
+    path.write_text(change)
+    step_fn, calls = reviewers_replying(APPROVE, APPROVE)
+    with pytest.raises(ValueError):
+        run_review_gate(evidence, repo, step_fn=step_fn)
+    assert calls == []
+
+
 @pytest.mark.parametrize(
     "broken, error",
     [
@@ -745,7 +781,10 @@ def test_review_gate_needs_a_whole_bundle_before_any_review(repo, tmp_path, brok
     if broken == "folder":
         shutil.rmtree(evidence)
     elif broken == "head_sha":
-        (evidence / "pr.json").write_text('{"schema_version": 1}')
+        path = evidence / "pr.json"
+        pr = json.loads(path.read_bytes())
+        del pr["head_sha"]
+        strict_json.save(path, pr)
     else:
         (evidence / broken).unlink()
     step_fn, calls = reviewers_replying(APPROVE, APPROVE)
@@ -789,18 +828,20 @@ def test_review_gate_refuses_a_coach_or_an_empty_name_before_any_review(repo, tm
         ({"verdict": "approve", "blocking_findings": 0, "summary": "ok"}, 1),
     ],
 )
-def test_review_gate_fails_closed_on_any_reply_but_a_clean_approval(tmp_path, reply, blocking):
+def test_review_gate_fails_closed_on_any_reply_but_a_clean_approval(
+    repo, tmp_path, reply, blocking
+):
     """One reviewer that asks for changes, reports a blocking finding, or breaks the contract fails."""
     step_fn, _ = reviewers_replying(APPROVE, reply)
-    result = run_review_gate(bundle(tmp_path / "evidence"), tmp_path, step_fn=step_fn)
+    result = run_review_gate(build(repo, tmp_path), repo, step_fn=step_fn)
     assert (result.approved, result.blocking_findings) == (False, blocking)
     assert [verdict.approved for verdict in result.verdicts] == [True, False]
 
 
-def test_review_gate_without_a_reviewer_does_not_approve(tmp_path):
+def test_review_gate_without_a_reviewer_does_not_approve(repo, tmp_path):
     """No verdict is no approval."""
-    evidence, step_fn = bundle(tmp_path / "evidence"), reviewers_replying()[0]
-    result = run_review_gate(evidence, tmp_path, reviewers=(), step_fn=step_fn)
+    step_fn, _ = reviewers_replying()
+    result = run_review_gate(build(repo, tmp_path), repo, reviewers=(), step_fn=step_fn)
     assert (result.approved, result.verdicts, result.blocking_findings) == (False, (), 0)
 
 

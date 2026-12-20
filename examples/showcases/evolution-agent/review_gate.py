@@ -67,6 +67,21 @@ class ReviewGateResult:
     evidence_dir: str
 
 
+def _pr_url(repo: object, pr_number: object) -> str:
+    """Validate the PR coordinates used to build and check local evidence.
+
+    :param repo: GitHub owner and repository.
+    :param pr_number: positive pull request number.
+    :returns: the corresponding GitHub URL.
+    :raises ValueError: if either coordinate is invalid.
+    """
+    if type(repo) is not str or not _REPO.fullmatch(repo):
+        raise ValueError(f"invalid repo {repo!r}: not owner/name")
+    if type(pr_number) is not int or pr_number < 1:
+        raise ValueError(f"invalid pr_number {pr_number!r}: not an int of at least 1")
+    return f"https://github.com/{repo}/pull/{pr_number}"
+
+
 def build_local_review_evidence(
     repo_dir: Path,
     pinned_head: str,
@@ -102,10 +117,7 @@ def build_local_review_evidence(
     :raises WorktreeError: if git fails, as when the patch does not apply.
     :raises OSError: if a file cannot be written; then no evidence file is published.
     """
-    if type(repo) is not str or not _REPO.fullmatch(repo):
-        raise ValueError(f"invalid repo {repo!r}: not owner/name")
-    if type(pr_number) is not int or pr_number < 1:
-        raise ValueError(f"invalid pr_number {pr_number!r}: not an int of at least 1")
+    html_url = _pr_url(repo, pr_number)
     root = Path(_git(Path(repo_dir), "rev-parse", "--show-toplevel").strip()).resolve()
     evidence = Path(evidence_dir).resolve()
     if evidence.is_relative_to(root) or root.is_relative_to(evidence):
@@ -141,7 +153,7 @@ def build_local_review_evidence(
         "base_sha": base,
         "merge_base": base,
         "base_ref": "main",
-        "html_url": f"https://github.com/{repo}/pull/{pr_number}",
+        "html_url": html_url,
     }
     evidence.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=evidence.parent, prefix=f".{evidence.name}-") as tmp:
@@ -182,7 +194,7 @@ def run_review_gate(
     :returns: the verdicts. A reply that is not exactly the verdict object counts as one
         blocking finding.
     :raises ValueError: before any step, if a reviewer is ``code-coach`` or has an empty
-        provider or agent name, or if ``pr.json`` names no ``head_sha``.
+        provider or agent name, or if the bundle is invalid or contains no change.
     :raises OSError: before any step, if a bundle file is missing or cannot be read.
     :raises IntegrityError: if the bundle changed during the review.
     :raises ShimError: if a reviewer step fails, such as on CAO's 409.
@@ -217,8 +229,13 @@ def run_review_gate(
             working_directory=str(source_dir),
         )
         verdicts.append(_verdict(f"{provider}/{agent}", handle.output))
-    if _identity(evidence) != identity:
-        raise IntegrityError(f"the evidence in {evidence} changed during the review")
+    changed = f"the evidence in {evidence} changed during the review"
+    try:
+        current = _identity(evidence)
+    except (OSError, ValueError, KeyError) as exc:
+        raise IntegrityError(changed) from exc
+    if current != identity:
+        raise IntegrityError(changed)
     blocking = sum(verdict.blocking_findings for verdict in verdicts)
     approved = bool(verdicts) and all(verdict.approved for verdict in verdicts)
     return ReviewGateResult(approved, tuple(verdicts), blocking, str(evidence))
@@ -230,13 +247,42 @@ def _identity(evidence: Path) -> str:
     :param evidence: the evidence folder.
     :returns: the name, for the reviewer prompt.
     :raises OSError: if a bundle file is missing or cannot be read.
-    :raises ValueError: if ``pr.json`` is not strict JSON or names no head commit.
+    :raises ValueError: if the PR record or file list is invalid or the diff is empty.
     """
     data = {name: (evidence / name).read_bytes() for name in _BUNDLE}
     pr = strict_json.loads(data["pr.json"])
-    head = pr.get("head_sha") if type(pr) is dict else None
+    if (
+        type(pr) is not dict
+        or type(pr.get("schema_version")) is not int
+        or pr["schema_version"] != 1
+    ):
+        raise ValueError("pr.json needs schema_version 1")
+    if pr.get("html_url") != _pr_url(pr.get("repo"), pr.get("number")):
+        raise ValueError("pr.json has an invalid html_url")
+    head = pr.get("head_sha")
     if type(head) is not str or not re.fullmatch("[0-9a-f]{40}", head):
         raise ValueError(f"{evidence / 'pr.json'} names no head_sha")
+    changed = strict_json.loads(data["changed_files.json"])
+    files = changed.get("files") if type(changed) is dict else None
+    # Keep the file count, path length and one-based indices readable by pr_review.py.
+    if type(files) is not list or not 1 <= len(files) <= 1_000:
+        raise ValueError("changed_files.json must list 1 to 1000 changed files")
+    for index, item in enumerate(files, 1):
+        if (
+            type(item) is not dict
+            or type(item.get("index")) is not int
+            or item["index"] != index
+            or type(item.get("path")) is not str
+            or not item["path"].strip()
+            or len(item["path"]) > 1_000
+            or type(item.get("status")) is not str
+            or not item["status"].strip()
+            or type(item.get("old_path", "")) is not str
+            or type(item.get("binary", False)) is not bool
+        ):
+            raise ValueError(f"changed_files.json has an invalid entry at position {index}")
+    if not data["diff.patch"].strip():
+        raise ValueError("diff.patch is empty")
     digests = ", ".join(f"{name} {hashlib.sha256(data[name]).hexdigest()}" for name in _BUNDLE)
     return f"head_sha {head}; SHA-256 {digests}"
 
