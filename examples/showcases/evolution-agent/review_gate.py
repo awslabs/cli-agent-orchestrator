@@ -75,8 +75,8 @@ def build_local_review_evidence(
     Git commits the patch on ``pinned_head`` and diffs the two commits from an empty repo, so
     no config, attribute or hook of the source repo shapes the evidence. The new objects go to
     the source repo's object store, where no ref names them, so a checkout of ``head_sha`` can
-    be made for a full PR review; no ref, index or file of the repo changes. ``html_url`` has
-    the form that ``pr_review.py`` checks, but no such pull request exists.
+    be made for a full PR review; no ref, index or file of the repo changes. ``html_url`` only
+    has the form that ``pr_review.py`` checks: nothing is pushed, and no pull request is opened.
 
     :param repo_dir: the source repo; its commit ids must be SHA-1, as ``pr_review.py`` reads.
     :param pinned_head: the base commit, such as the one that the evolution run pinned.
