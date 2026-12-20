@@ -94,10 +94,6 @@ managed SSH `ProxyCommand` uses. That profile needs `ssm:SendCommand`,
 `ssm:GetCommandInvocation`, and `ssm:CancelCommand` for those actions; scope
 `ssm:SendCommand` to the box instance. When a valid pin already exists,
 connect uses it without running a root host-key read unless `--rekey` is set.
-If you keep `ssm:SendCommand` off that profile, connect stops at its first Run
-Command; set up that box by hand instead, as in
-[step 4 of the guide](remote.md#4-connect-ssh-inside-ssm), and read the host
-key with a profile that has the permission.
 
 Of the cao commands, only `connect` uses Run Command; everyday SSH goes through
 Session Manager (`aws ssm start-session`). So once a connect has pinned the host key and
@@ -106,10 +102,14 @@ profile, along with `ssm:GetCommandInvocation` and `ssm:CancelCommand`. A later
 connect with a valid pin and no `--rekey` reads no host key. Without the
 permission, these stop at their Run Command and connect exits one: `--rekey`, a
 connect with no pin yet, and the public-key install, which connect offers when
-SSH refuses the key (for example after it creates a new key). To run one of
-them, add the permission back for that connect. Setting the box up by hand as in
-[step 4 of the guide](remote.md#4-connect-ssh-inside-ssm) is a full manual setup
-that you then use without `cao remote connect`: it accepts the host key into
+SSH refuses the key (for example after connect creates a new SSH key on the
+laptop). To run one of them, add the permission back for that connect. To keep
+`ssm:SendCommand` off the registered profile from the start, set the box up by
+hand instead: install the public key as in
+[step 3 of the guide](remote.md#3-set-up-the-box) ("Your SSH key"), and read the
+host key as in [step 4](remote.md#4-connect-ssh-inside-ssm) with a profile that
+has the permission. That is a full manual setup that you then use without
+`cao remote connect`: it accepts the host key into
 ssh's normal known_hosts, not as a `cao-<box>` pin in `~/.ssh/cao_known_hosts`,
 so a later connect still runs Run Command. The guide's admin steps run through
 Run Command when Session Manager Run As is on (step 3, the step 5 service
