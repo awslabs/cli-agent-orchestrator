@@ -782,6 +782,8 @@ Fixes are out of scope; the doctor only shows what a later step would change.
 | `recall` | From the audit log: the number of recall events, the median and p90 result size, and the share of recalls that repeat a query or key within one session. Each figure prints "not measurable from the audit log" when the log lines lack the field. Save counts come from the topic files (notes and dated entries) and the database (metadata rows and write events), never from the audit log, which has gaps. Both counts are printed, and the report says when they differ. |
 | `usage` | Handed out (items in briefing records), returned (notes whose access counter is above zero, and the counter sum) and opened. "Opened" prints "not measurable yet" until exact-key read receipts exist. |
 
+A dated entry, in the `state`, `expiry` and `recall` checks, is an entry heading as the recall parser finds it. That is a `## <ISO>` heading or, with `memory.parser.lenient` on, a heading that starts with a minute- or second-precision timestamp. A heading whose time comes later, such as `## Status (<ISO>)`, is body text.
+
 Options and defaults:
 
 | Option | Default | Why |

@@ -71,7 +71,6 @@ _SIZE_FIELDS: tuple[str, ...] = ("result_bytes", "bytes")
 _SESSION_FIELDS: tuple[str, ...] = ("session_id", "session", "terminal_id")
 _QUERY_FIELDS: tuple[str, ...] = ("query", "key", "keys")
 
-_DATED_HEADING_RE = re.compile(r"^##+ (?:Entry )?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", re.M)
 _LIFECYCLE_RE = re.compile(r"^<!-- cao-lifecycle: (?P<fields>.*?) -->$", re.M)
 _AUDIT_LINE_RE = re.compile(r"^- (?P<ts>\S+) \[(?P<event>[^\]]+)\](?P<rest>.*)$")
 _AUDIT_FIELD_RE = re.compile(r"(?P<name>[a-z_][a-z0-9_]*)=(?P<value>(?:\\=|[^\s])*)")
@@ -205,7 +204,39 @@ def _identity_from_path(container: str, wiki: Path, path: Path) -> tuple[str, Op
     return scope, None
 
 
-def _read_note(container: str, path: Path, family_lines: int) -> Note:
+def _parse_stamp(stamp: str) -> Optional[datetime]:
+    for layout in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%MZ"):
+        try:
+            return datetime.strptime(stamp, layout).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def _entry_times(text: str, lenient: bool) -> list[datetime]:
+    """Entry timestamps exactly as the recall parser finds them.
+
+    The patterns are the memory service's own, so the doctor follows its rule: a
+    compiled topic splits on canonical ``## <ISO>`` headings, any other topic on the
+    legacy ``## <ISO>`` match; when that finds none and ``memory.parser.lenient`` is
+    on, a heading of level 2 or deeper that starts with a minute- or
+    second-precision timestamp counts. A heading whose time comes later, such as
+    ``## Status (<ISO>)``, is body text, not an entry (#1859).
+    """
+    from cli_agent_orchestrator.services import memory_service as service
+
+    preamble = text.split("\n## ", 1)[0].splitlines()
+    compiled = any(service._COMPILED_MARKER_RE.fullmatch(line) for line in preamble)
+    pattern = (
+        service._CANONICAL_ENTRY_HEADING_RE if compiled else service._LEGACY_ENTRY_TIMESTAMP_RE
+    )
+    stamps = [m.group(1) for m in pattern.finditer(text)]
+    if not stamps and not compiled and lenient:
+        stamps = [m.group("timestamp") for m in service._LENIENT_ENTRY_HEADING_RE.finditer(text)]
+    return [t for t in (_parse_stamp(s) for s in stamps) if t is not None]
+
+
+def _read_note(container: str, path: Path, family_lines: int, lenient: bool) -> Note:
     wiki = path.parents[0]
     while wiki.name != "wiki":
         wiki = wiki.parent
@@ -243,14 +274,7 @@ def _read_note(container: str, path: Path, family_lines: int) -> Note:
         body.append(stripped)
         if len(body) >= family_lines:
             break
-    dated = []
-    for stamp in _DATED_HEADING_RE.findall(text):
-        try:
-            dated.append(
-                datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-            )
-        except ValueError:
-            continue
+    dated = _entry_times(text, lenient)
     note = Note(
         key=path.stem,
         scope=scope,
@@ -281,7 +305,10 @@ def _query(connection: sqlite3.Connection, sql: str) -> Optional[list[sqlite3.Ro
 
 
 def load_store(base_dir: Path, db_path: Path, options: Options, now: datetime) -> Store:
-    notes = [_read_note(c, p, options.family_lines) for c, p in _topic_files(base_dir)]
+    from cli_agent_orchestrator.services.settings_service import is_memory_parser_lenient
+
+    lenient = is_memory_parser_lenient()
+    notes = [_read_note(c, p, options.family_lines, lenient) for c, p in _topic_files(base_dir)]
     db_rows: list[dict[str, Any]] = []
     relationships: list[dict[str, Any]] = []
     briefing: Optional[list[tuple[str, str]]] = None

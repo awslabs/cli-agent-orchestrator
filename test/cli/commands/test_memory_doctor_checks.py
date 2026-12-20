@@ -605,3 +605,16 @@ def test_usage_with_an_unreadable_briefing_record_still_reports(store):
     assert report["briefed"]["records"] == 1
     assert report["briefed"]["unreadable"] == 1
     assert report["returned"]["notes"] == 1
+
+
+def test_entry_timestamps_follow_the_recall_parser_heading_rule(store):
+    """#1859: a heading is an entry only when it starts with its timestamp."""
+    store.note("time-later", dates=(), body="## Status (2026-01-02T03:04:05Z)\nbody text")
+    store.note("entry-word", dates=(), body="## Entry 2026-01-02T03:04:05Z\nbody text")
+    store.note("minute-stamp", dates=(), body="### 2026-01-02T03:04Z note\nbody text")
+
+    report = _run("--check", "expiry", "--check", "recall")["checks"]
+
+    untimed = {n["key"] for n in report["expiry"]["no_timestamp_notes"]}
+    assert untimed == {"time-later", "entry-word"}
+    assert report["recall"]["saves"]["files"] == {"notes": 3, "entries": 1}
