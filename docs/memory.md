@@ -1023,7 +1023,10 @@ untrusted input: target `--scope` is required and limited to `global`/`project`/
 every topic runs through the store pipeline's validation and secret gate, and structural
 markers that would spoof entry metadata are escaped. `--conflict` picks the policy when a
 key already exists (`skip` (default) / `replace` / `merge`); `--dry-run` runs the full
-parse/validate/secret pipeline and reports without writing.
+parse/validate/secret pipeline and reports without writing. An OKF import carries each
+topic's `timestamp` but not its `created` date, does not read `history/` files, and drops
+`## See Also` links. The report counts dropped links on every run, and adds a
+`created dates not carried: N` or `history files not imported: N` line when N is above zero.
 
 To import Claude Code auto-memory **one way**, locate the relevant project's
 `~/.claude/projects/<project>/memory/` directory. Preview its direct notes, then

@@ -275,3 +275,81 @@ class TestSplit:
         assert text[start:end].strip() == "## 2026-01-01T00:00:00Z\nfirst"
         assert memory.created_at == datetime(2026, 1, 1, tzinfo=timezone.utc)
         assert memory.updated_at == datetime(2026, 2, 1, tzinfo=timezone.utc)
+
+
+class TestImportReportCounters:
+    """#1859 items 2 and 3: the import says when created dates and history are not carried."""
+
+    @staticmethod
+    def _bundle(tmp_path: Path, *, two_entries: bool, include_history: bool) -> Path:
+        source = _service(tmp_path, "counters-source")
+        dates = [datetime(2026, 3, 1, tzinfo=timezone.utc)]
+        if two_entries:
+            dates.append(datetime(2026, 6, 1, tzinfo=timezone.utc))
+        for index, when in enumerate(dates):
+            _run(
+                source.store(
+                    content=f"Counter entry {index}.",
+                    scope="global",
+                    key="rt-counter",
+                    occurred_at=when,
+                )
+            )
+        dest = tmp_path / "counter-bundle"
+        OkfArchiveBackend(source).export_bundle("global", None, dest, include_history, False)
+        return dest
+
+    @staticmethod
+    def _import_cli(tmp_path: Path, dest: Path, *extra: str) -> str:
+        from unittest.mock import patch
+
+        from click.testing import CliRunner
+
+        from cli_agent_orchestrator.cli.commands.memory import import_cmd
+
+        target = _service(tmp_path, "counters-target")
+        with patch(
+            "cli_agent_orchestrator.cli.commands.memory._get_memory_service",
+            return_value=target,
+        ):
+            result = CliRunner().invoke(import_cmd, [str(dest), "--scope", "global", *extra])
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    def test_reports_created_and_history_not_carried(self, tmp_path):
+        dest = self._bundle(tmp_path, two_entries=True, include_history=True)
+        assert (dest / "history" / "rt-counter.md").exists()
+
+        report = OkfArchiveBackend(_service(tmp_path, "counters-direct")).import_bundle(
+            dest, "global", "skip", False
+        )
+        output = self._import_cli(tmp_path, dest)
+
+        assert report.imported == 1
+        assert report.created_not_carried == 1
+        assert report.history_not_imported == 1
+        assert "  created dates not carried: 1\n" in output
+        assert "  history files not imported: 1\n" in output
+
+    def test_dry_run_reports_the_same_counts(self, tmp_path):
+        dest = self._bundle(tmp_path, two_entries=True, include_history=True)
+
+        output = self._import_cli(tmp_path, dest, "--dry-run")
+
+        assert "DRY RUN" in output
+        assert "  created dates not carried: 1\n" in output
+        assert "  history files not imported: 1\n" in output
+
+    def test_no_lines_when_nothing_is_lost(self, tmp_path):
+        dest = self._bundle(tmp_path, two_entries=False, include_history=False)
+
+        report = OkfArchiveBackend(_service(tmp_path, "counters-direct")).import_bundle(
+            dest, "global", "skip", False
+        )
+        output = self._import_cli(tmp_path, dest)
+
+        assert report.imported == 1
+        assert report.created_not_carried == 0
+        assert report.history_not_imported == 0
+        assert "created dates not carried" not in output
+        assert "history files not imported" not in output
