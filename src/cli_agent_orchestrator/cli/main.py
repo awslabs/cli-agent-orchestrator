@@ -99,6 +99,13 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("update", _PKG + "update", "update", "Update CAO to the latest version.", False),
     ("worker", _PKG + "worker", "worker", "Inspect and talk to workers in a CAO cluster.", False),
     ("workflow", _PKG + "workflow", "workflow", "Author and inspect CAO workflow specs.", False),
+    (
+        "worktrees",
+        _PKG + "worktrees",
+        "worktrees",
+        "List and remove leftover CAO-managed git worktrees.",
+        False,
+    ),
 )
 _BY_NAME = {entry[0]: entry for entry in _COMMANDS}
 
