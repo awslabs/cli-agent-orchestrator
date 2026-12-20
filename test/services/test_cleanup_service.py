@@ -27,6 +27,25 @@ from cli_agent_orchestrator.services.cleanup_service import (
 )
 
 
+def test_startup_cleanup_retries_task_releases_only_when_enabled(monkeypatch, caplog):
+    from cli_agent_orchestrator.services import cleanup_service, settings_service, task_service
+
+    mock_session = MagicMock()
+    monkeypatch.setattr(cleanup_service, "SessionLocal", mock_session)
+    monkeypatch.setattr(cleanup_service, "TERMINAL_LOG_DIR", MagicMock(exists=lambda: False))
+    monkeypatch.setattr(cleanup_service, "LOG_DIR", MagicMock(exists=lambda: False))
+    monkeypatch.setattr(cleanup_service, "delete_old_handoff_results", lambda cutoff: 0)
+    sweep = MagicMock(side_effect=RuntimeError("unavailable"))
+    monkeypatch.setattr(task_service, "release_orphans", sweep)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: False)
+    cleanup_old_data()
+    sweep.assert_not_called()
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    cleanup_old_data()
+    sweep.assert_called_once_with()
+    assert "Task orphan sweep failed" in caplog.text
+
+
 class TestCleanupOldData:
     """Tests for cleanup_old_data function."""
 

@@ -1562,7 +1562,11 @@ def test_extraction_error_prefix_preserves_type_cause_and_owned_teardown(rejecte
     assert type(raised.value) is error_type
     assert str(raised.value) == "terminal abc12345: no publishable response"
     assert raised.value.__cause__ is original
+    # Issue #1261 (b): the worker id travels as a field, so the route never has to
+    # read it back out of the message text.
+    assert original.terminal_id is None
     exited.assert_called_once_with("abc12345")
+    assert raised.value.terminal_id == exited.call_args[0][0]
     deleted.assert_called_once_with("abc12345", registry=None, end_reason="deleted")
 
 

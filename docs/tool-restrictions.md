@@ -124,7 +124,7 @@ CAO translates these to each provider's native tool names automatically. You wri
 
 #### `@cao-mcp-server` gates the whole CAO MCP tool surface, not just delegation
 
-Every tool `cao-mcp-server` registers is denied to a bound terminal whose effective allowlist omits `@cao-mcp-server` and `*` (#671) — not only the delegation tools (`assign`, `handoff`, `assign_elastic`, the `workflow_run` family, `create_ephemeral_agent`) that carried their own check before this. A single `on_call_tool` middleware enforces this once, ahead of every tool, so a tool registered later is covered by default. Four tools stay reachable regardless of the grant because they are the callback protocol an assigned worker depends on to report back and cannot be mistaken for a capability: `send_message`, `complete_assignment`, `workflow_return`, `answer_user_prompt`. The two `discovery`-gated tools (`list_siblings`, `update_metadata`) pass this gate on `discovery` alone, per the carve-out below — they do not need `@cao-mcp-server` too.
+Every tool `cao-mcp-server` registers is denied to a bound terminal whose effective allowlist omits `@cao-mcp-server` and `*` (#671) — not only the delegation tools (`assign`, `handoff`, `assign_elastic`, the `workflow_run` family, `create_ephemeral_agent`) that carried their own check before this. A single `on_call_tool` middleware enforces this once, ahead of every tool, so a tool registered later is covered by default. Four tools stay reachable regardless of the grant because they are the callback protocol an assigned worker depends on to report back and cannot be mistaken for a capability: `send_message`, `complete_assignment`, `workflow_return`, `answer_user_prompt`. With `tasks.enabled` true a fifth joins them, `task_report_status`, because a worker linked to a [task record](tasks.md) cannot let its task reach `done` without reporting `reported_done` (`cao_callback_tools` in `utils/tool_mapping.py`). The exemption only lets the call through the gate: the task service still refuses, with 403, any caller that is not the assignee of an assigned task (`report_status` in `services/task_service.py`). With tasks off the tool is not registered and the set is the four above. The two `discovery`-gated tools (`list_siblings`, `update_metadata`) pass this gate on `discovery` alone, per the carve-out below — they do not need `@cao-mcp-server` too.
 
 #### `@cao-ops-mcp-server` gates the operations control plane separately
 
@@ -421,6 +421,9 @@ both `allowedTools` and `tools`. No other CAO tool is added, and a profile that
 sets its own `tools` list keeps it unchanged. The delegation ceiling treats these
 four references as granting nothing new, since the gate allows them to every
 bound terminal. Profiles installed before this change lack them until reinstalled.
+`task_report_status`, the fifth tool the gate allows while tasks are on, is not
+added this way, so such a profile hides it; list `@cao-mcp-server/task_report_status`
+in its `allowedTools` to give a linked worker the tool.
 
 **Kiro CLI, v3 engine (preview, pending the operator checklist)** — `cao install
 … --engine v3` writes one universal file: the v2 fields above, plus

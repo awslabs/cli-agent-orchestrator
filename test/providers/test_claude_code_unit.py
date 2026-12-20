@@ -1603,6 +1603,61 @@ class TestClaudeCodeProviderMisc:
         assert server_env["CAO_TERMINAL_ID"] == "term-99"
 
     @patch("cli_agent_orchestrator.providers.claude_code.agent_profiles.load_agent_profile")
+    def test_build_command_mcp_forwards_local_token_by_reference(
+        self, mock_load, monkeypatch, tmp_path
+    ):
+        """Local-token mode (#1776): the bundled cao-mcp-server gets a ${VAR:-}
+        reference that Claude Code expands from the pane's environment when it
+        starts the server. The token's value is written neither into the
+        mcp.json nor the command, and a third-party server gets nothing."""
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-token-secret-value")
+        monkeypatch.setattr("cli_agent_orchestrator.providers.claude_code.CAO_HOME_DIR", tmp_path)
+        mock_profile = MagicMock()
+        mock_profile.model = None
+        mock_profile.system_prompt = None
+        mock_profile.mcpServers = {
+            "cao-mcp-server": {"command": "cao-mcp-server", "args": []},
+            "other": {"command": "third-party-server"},
+        }
+        mock_profile.permissionMode = None
+        mock_load.return_value = mock_profile
+
+        provider = ClaudeCodeProvider("term-77", "test-session", "window-0", "test-agent")
+        command = provider._build_claude_command()
+        mcp_text = (tmp_path / "tmp" / "term-77.mcp.json").read_text(encoding="utf-8")
+
+        mcp_data = _extract_mcp_config(command)
+        cao_env = mcp_data["mcpServers"]["cao-mcp-server"]["env"]
+        assert cao_env["CAO_AUTH_LOCAL_TOKEN"] == "${CAO_AUTH_LOCAL_TOKEN:-}"
+        assert cao_env["CAO_TERMINAL_ID"] == "term-77"
+        assert "CAO_AUTH_LOCAL_TOKEN" not in mcp_data["mcpServers"]["other"]["env"]
+        assert "local-token-secret-value" not in command
+        assert "local-token-secret-value" not in mcp_text
+
+    @pytest.mark.parametrize("token", [None, "", "   "])
+    @patch("cli_agent_orchestrator.providers.claude_code.agent_profiles.load_agent_profile")
+    def test_build_command_mcp_adds_no_token_ref_without_a_local_token(
+        self, mock_load, monkeypatch, token
+    ):
+        """An unset or blank CAO_AUTH_LOCAL_TOKEN leaves auth off: no reference is added."""
+        if token is None:
+            monkeypatch.delenv("CAO_AUTH_LOCAL_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", token)
+        mock_profile = MagicMock()
+        mock_profile.model = None
+        mock_profile.system_prompt = None
+        mock_profile.mcpServers = {"cao-mcp-server": {"command": "cao-mcp-server", "args": []}}
+        mock_profile.permissionMode = None
+        mock_load.return_value = mock_profile
+
+        provider = ClaudeCodeProvider("term-78", "test-session", "window-0", "test-agent")
+        command = provider._build_claude_command()
+
+        mcp_data = _extract_mcp_config(command)
+        assert "CAO_AUTH_LOCAL_TOKEN" not in mcp_data["mcpServers"]["cao-mcp-server"]["env"]
+
+    @patch("cli_agent_orchestrator.providers.claude_code.agent_profiles.load_agent_profile")
     def test_build_command_mcp_forwards_this_cao_address_and_home(self, mock_load, monkeypatch):
         """A CAO running on a non-default port/home tells its agents' bundled
         cao-mcp-server, so their tool calls reach this CAO and not the default."""
@@ -1630,9 +1685,9 @@ class TestClaudeCodeProviderMisc:
 
     @patch("cli_agent_orchestrator.providers.claude_code.agent_profiles.load_agent_profile")
     def test_build_command_mcp_adds_nothing_for_a_default_cao(self, mock_load, monkeypatch):
-        """A default CAO (none of the three address vars set) writes exactly the
-        same MCP config as before this fix."""
-        for key in ("CAO_API_HOST", "CAO_API_PORT", "CAO_HOME_DIR"):
+        """A default CAO (none of the three address vars set, auth off) writes
+        exactly the same MCP config as before this fix."""
+        for key in ("CAO_API_HOST", "CAO_API_PORT", "CAO_HOME_DIR", "CAO_AUTH_LOCAL_TOKEN"):
             monkeypatch.delenv(key, raising=False)
         mock_profile = MagicMock()
         mock_profile.model = None
