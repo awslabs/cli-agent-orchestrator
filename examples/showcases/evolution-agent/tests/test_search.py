@@ -564,6 +564,33 @@ def test_a_crash_hold_is_billed_once_and_saved_even_if_the_resume_stops_at_once(
         )
 
 
+def test_a_replay_is_saved_as_free_before_the_diff_so_a_crash_there_bills_nothing(
+    tmp_path, monkeypatch
+):
+    """After a skip decision CAO replays the step: its release is saved before the diff runs."""
+    repo = init_repo(tmp_path / "src")
+    inputs = run_inputs(tmp_path, repo, max_generations=1, max_usd="0.50")
+    real_diff, crashes = WorktreeManager.diff, [True] * 3
+
+    def diff(manager, path, target):
+        """Die in git diff the first three times, as a killed driver would."""
+        if crashes and crashes.pop():
+            raise RuntimeError("killed in git diff")
+        return real_diff(manager, path, target)
+
+    monkeypatch.setattr(WorktreeManager, "diff", diff)
+    with pytest.raises(RuntimeError):  # the step ran, and the driver died before its save
+        evolution_workflow.run_evolution(inputs, step_fn=Agents([GENUINE]))
+    for _ in range(2):  # a person chose skip: CAO replays the step, and the driver dies again
+        with pytest.raises(RuntimeError):
+            evolution_workflow.run_evolution(inputs, step_fn=Agents([REPLAYED]))
+        ledger = checkpoint(tmp_path)[0].ledger
+        assert (ledger.reserved, ledger.spent_usd) == ({}, Decimal("0.25"))
+    agents = Agents([GENUINE])
+    summary = evolution_workflow.run_evolution(inputs, step_fn=agents)
+    assert (len(agents.mutations()), summary["spent_usd"]) == (1, "0.50")  # the next one fits
+
+
 def test_the_eval_charge_is_saved_before_the_judges_run(tmp_path, monkeypatch):
     """A crash in the holdout gate leaves the eval call billed, so a resume cannot run another."""
     repo = init_repo(tmp_path / "src")

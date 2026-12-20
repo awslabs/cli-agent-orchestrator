@@ -181,7 +181,8 @@ def _dispatch(
 
     The step is billed the whole hold, as its spend is unknown, unless CAO ran nothing now: a
     replayed step ran in an earlier drive, whose hold is billed already, and a 409 means CAO
-    refused the step. The 409 propagates once the released hold is saved.
+    refused the step. Such a release is saved at once, so a crash after it cannot bill it as
+    unknown spend; then the handle returns, or the 409 propagates.
 
     :param ledger: the run's budget.
     :param cid: the attempt id of the hold.
@@ -200,10 +201,12 @@ def _dispatch(
             if exc.status != 409:
                 raise
             halt = exc
-        if halt is not None or handle.replayed:
+        idle = halt is not None or handle.replayed  # CAO ran nothing now
+        if idle:
             report(0)
+    if idle:
+        save()  # the release survives a crash too
     if halt is not None:
-        save()
         raise halt
     return handle
 
