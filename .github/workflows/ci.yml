@@ -61,7 +61,9 @@ jobs:
   e2e-mock:
     name: E2E (mock_cli)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Above the sum of its step timeouts (52), so a step timeout fires first and
+    # the log step below still runs.
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -97,11 +99,17 @@ jobs:
       # fake Anthropic endpoint on 127.0.0.1 (#1489). Keyless: no secret, no model
       # call. It covers what mock_cli cannot: CAO's real launch command, Claude's
       # startup screens, MCP wiring and the status parser on the real CLI.
+      # It covers Claude Code 2.1.139, the version pinned in the action, only:
+      # screen layouts CAO handles from later releases (2.1.212's own-line effort
+      # footer, 2.1.310's permission footer, 2.1.352's bypass dialog) are not
+      # exercised here until the pin moves.
       - name: Install Claude Code
         timeout-minutes: 4
         uses: ./.github/actions/install-claude-code
       - name: Run real Claude Code e2e against a fake model
-        timeout-minutes: 6
+        # The tests' own HTTP and polling waits add up to about 14 min, so a slow
+        # run fails inside pytest, with its summary, before this fires. ~40 s normally.
+        timeout-minutes: 15
         env:
           CAO_MUST_RUN: e2e-claude-fake
           CAO_E2E_CLAUDE_BIN: /usr/local/bin/claude

@@ -242,7 +242,10 @@ def test_keyless_e2e_job_runs_the_real_claude_cli_against_a_fake_model():
     install = script.index("sudo install")
     mismatch = script[compare:install]
     assert "sha256sum claude" in script[:compare]
-    assert "exit 1" in mismatch.split("fi", 1)[0], "a hash mismatch must exit before install"
+    # Split on the `fi` keyword line, not the substring: "file" or "verification"
+    # in the error text must not end the branch early.
+    branch = re.split(r"^\s*fi\s*$", mismatch, maxsplit=1, flags=re.M)[0]
+    assert "exit 1" in branch, "a hash mismatch must exit before install"
     assert "install.sh" not in script and "| bash" not in script and "| sh" not in script
 
 

@@ -264,10 +264,13 @@ uv run pytest test/ \
 uv run python scripts/validate_markdown_links.py
 ```
 
-The separate **E2E (mock_cli)** CI job runs the same pytest selection on a
+The separate **E2E (mock_cli)** CI job runs the same `mock_cli` pytest selection on a
 fresh runner with the default tmux socket and `--basetemp` for pytest's temp
 files. Unlike the local command in [Keyless Orchestration E2E](#keyless-orchestration-e2e),
-CI does not set a private `TMUX_TMPDIR` or stop a tmux server afterward.
+that step does not set a private `TMUX_TMPDIR` or stop a tmux server afterward.
+The job's real Claude Code step does both: its fixture starts a private tmux server
+under `/tmp` and stops it at teardown. That step covers Claude Code 2.1.139, the
+version `.github/actions/install-claude-code` pins.
 
 ### Test Markers
 
