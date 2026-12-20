@@ -88,10 +88,10 @@ class Store:
             lines += [body, ""]
         path.write_text("\n".join(lines), encoding="utf-8")
         if in_index:
-            updated = (dates[-1] if dates else "unknown") if index_updated == "auto" else index_updated
-            entry = (
-                f"- [{key}]({relative}) — type:{memory_type} tags: ~10tok updated:{updated}"
+            updated = (
+                (dates[-1] if dates else "unknown") if index_updated == "auto" else index_updated
             )
+            entry = f"- [{key}]({relative}) — type:{memory_type} tags: ~10tok updated:{updated}"
             self._index.setdefault(wiki / "index.md", {}).setdefault(scope, []).append(entry)
             self._flush_index(wiki / "index.md")
         if db:
@@ -221,19 +221,22 @@ def test_empty_store_and_missing_database_report_zero_and_write_nothing(tmp_path
     assert not db_path.parent.exists()
 
 
-def _snapshot(*roots: Path) -> dict[str, str]:
-    files: dict[str, str] = {}
+def _snapshot(*roots: Path) -> dict[str, tuple[str, int, int]]:
+    """Content hash, size and modification time of every path: a rewrite with the same
+    bytes still moves the modification time, so it counts as a write too."""
+    files: dict[str, tuple[str, int, int]] = {}
     for root in roots:
         for path in sorted(root.rglob("*")):
-            if path.is_file():
-                files[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
-            else:
-                files[str(path)] = "dir"
+            stat = path.stat()
+            digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "dir"
+            files[str(path)] = (digest, stat.st_size, stat.st_mtime_ns)
     return files
 
 
 def test_checks_write_nothing_under_the_memory_home_or_the_database(store, tmp_path):
-    store.note("conductor-resume-one", body="resume the queue after the restart", dates=(_stamp(30),))
+    store.note(
+        "conductor-resume-one", body="resume the queue after the restart", dates=(_stamp(30),)
+    )
     store.note("conductor-resume-two", body="resume the queue after the restart today")
     store.note(
         "old-project-note",
@@ -336,7 +339,9 @@ _SHARED = "rebuild the docker image before running the integration tests on the 
 def test_families_pair_by_title_and_body_not_by_key(store):
     store.note("aaa-first", title="Docker image rebuild", body=_SHARED)
     store.note("zzz-second", title="Docker image rebuild", body=_SHARED + " again")
-    store.note("kiro-crew-note-one", title="Rotate the signing key", body="weekly key rotation steps")
+    store.note(
+        "kiro-crew-note-one", title="Rotate the signing key", body="weekly key rotation steps"
+    )
     store.note("kiro-crew-note-two", title="Lunch menu", body="pasta and salad on fridays")
 
     report = _run("--check", "families")["checks"]["families"]
@@ -364,7 +369,9 @@ def test_family_pair_counts_follow_the_threshold(store):
 
 def test_families_never_pair_across_scopes(store):
     store.note("same-a", title="Docker image rebuild", body=_SHARED)
-    store.note("same-b", scope="project", scope_id="proj", title="Docker image rebuild", body=_SHARED)
+    store.note(
+        "same-b", scope="project", scope_id="proj", title="Docker image rebuild", body=_SHARED
+    )
 
     assert _run("--check", "families")["checks"]["families"]["text_pairs"] == 0
 
