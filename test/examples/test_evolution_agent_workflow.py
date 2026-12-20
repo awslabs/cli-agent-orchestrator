@@ -100,7 +100,7 @@ def test_a_stubbed_run_stops_and_reports_every_summary_key(tmp_path, monkeypatch
 
     def agent_step(provider, agent, prompt, *, recovery, step_id, **options):
         calls.append((provider, step_id, recovery))
-        return SimpleNamespace(output="changed nothing")
+        return SimpleNamespace(output="changed nothing", replayed=False)
 
     inputs = {
         "repo_dir": str(repo),

@@ -198,6 +198,13 @@ class EvolutionState:
         if type(self.generation) is not int or self.generation < 0 or not score_ok:
             raise ValueError(f"invalid evolution state {self!r}")
 
+    def to_dict(self) -> dict:
+        """Describe the state as :meth:`save` writes it, for a checkpoint that holds more.
+
+        :returns: the data, with the schema version and USD amounts as ``Decimal``.
+        """
+        return {"schema_version": SCHEMA_VERSION, **asdict(self)}
+
     def save(self, path: Path) -> None:
         """Write the state atomically: a temp file in the same folder, fsync, ``os.replace``.
 
@@ -206,7 +213,29 @@ class EvolutionState:
         :param path: target file; its folder must exist.
         :raises ValueError: if a value is not strict JSON; the old file then stays as it was.
         """
-        strict_json.save(path, {"schema_version": SCHEMA_VERSION, **asdict(self)})
+        strict_json.save(path, self.to_dict())
+
+    @classmethod
+    def from_dict(cls, data: object, source: object = "state") -> "EvolutionState":
+        """Rebuild a state from :meth:`to_dict` data read back as strict JSON; refuse anything else.
+
+        :param data: the data.
+        :param source: what an error names, such as the file.
+        :returns: the state.
+        :raises StateError: if the schema version is missing or unknown, or a field is
+            missing, unknown or invalid.
+        """
+        version = data.get("schema_version") if type(data) is dict else None
+        if type(version) is not int or version != SCHEMA_VERSION:
+            raise StateError(f"{source}: schema version {version!r} is not {SCHEMA_VERSION}")
+        # Every field must be there: a default would silently give back spent or held budget.
+        ledger = data["ledger"] if data.keys() == {"schema_version", *_names(cls)} else None
+        if type(ledger) is not dict or ledger.keys() != _names(BudgetLedger):
+            raise StateError(f"{source}: invalid state: its fields differ from schema version 1")
+        try:
+            return cls(BudgetLedger(**ledger), data["generation"], data["best_score"])
+        except ValueError as exc:
+            raise StateError(f"{source}: invalid state ({exc})") from exc
 
     @classmethod
     def load(cls, path: Path) -> "EvolutionState":
@@ -214,24 +243,14 @@ class EvolutionState:
 
         :param path: state file.
         :returns: the loaded state.
-        :raises StateError: if the file is not strict JSON (a repeated key included), its
-            schema version is missing or unknown, or a field is missing, unknown or invalid.
+        :raises StateError: if the file is not strict JSON (a repeated key included), or as
+            :meth:`from_dict` does.
         """
         try:
             data = strict_json.loads(Path(path).read_bytes())
         except ValueError as exc:
             raise StateError(f"{path}: corrupt state file ({exc})") from exc
-        version = data.get("schema_version") if type(data) is dict else None
-        if type(version) is not int or version != SCHEMA_VERSION:
-            raise StateError(f"{path}: schema version {version!r} is not {SCHEMA_VERSION}")
-        # Every field must be there: a default would silently give back spent or held budget.
-        ledger = data["ledger"] if data.keys() == {"schema_version", *_names(cls)} else None
-        if type(ledger) is not dict or ledger.keys() != _names(BudgetLedger):
-            raise StateError(f"{path}: invalid state: its fields differ from schema version 1")
-        try:
-            return cls(BudgetLedger(**ledger), data["generation"], data["best_score"])
-        except ValueError as exc:
-            raise StateError(f"{path}: invalid state ({exc})") from exc
+        return cls.from_dict(data, path)
 
 
 def _names(cls: type) -> set[str]:

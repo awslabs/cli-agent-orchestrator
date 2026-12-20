@@ -10,16 +10,18 @@ holdout gate finds a gain larger than noise; its diff is then kept as a patch fi
 The run saves its state after every generation, so ``cao workflow resume`` goes on from there.
 """
 
+import hashlib
 import os
 import shlex
 import sys
 import time
 from collections import Counter
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from cao_workflow import ShimError, emit_output, get_inputs, step
+from cao_workflow import ShimError, ShimHTTPError, emit_output, get_inputs, step
 
 # cao workflow run executes a copy of this file from a scratch folder, so the kit_dir input names
 # the folder of the sibling modules. A direct run finds them next to this file.
@@ -99,26 +101,29 @@ def _preflight(step: Step, inputs: dict, repo: Path) -> str:
     return (handle.output or "")[:BRIEF_CHARS]
 
 
-def _mutate(step: Step, inputs: dict, gen: int, sel: Selection, task: str, cwd: Path) -> str:
+def _mutate(
+    step: Step, provider: str, inputs: dict, gen: int, sel: Selection, task: str, cwd: Path
+) -> Any:
     """Ask the generation's mutator agent to change the target in a candidate checkout.
 
     The prompt is the task, then the parent if the attempt refines one, then the inspirations.
     It depends only on saved data, so a resumed run writes the same prompt again.
 
     :param step: the shim's ``step``, or a stand-in.
-    :param inputs: the run inputs; the providers and agents take turns by generation.
+    :param provider: the provider whose turn it is.
+    :param inputs: the run inputs; the agents take turns by generation.
     :param gen: the generation.
     :param sel: the controller's selection.
     :param task: what every mutator is asked to do, with the preflight brief.
     :param cwd: the candidate checkout, where the agent works.
-    :returns: the last line of the agent's reply, at most 200 characters.
+    :returns: the step handle.
     """
     if sel.parent_id:
         task += f"\nThe checkout already holds candidate {sel.parent_id}. Refine it."
     for c in sel.inspirations:
         task += f"\nCandidate {c.candidate_id} scored {c.score:.4f}: {c.patch_summary}"
-    handle = step(
-        _pick(inputs["mutator_providers"], gen),
+    return step(
+        provider,
         _pick(inputs["mutator_agents"], gen),
         task,
         recovery="manual",  # its checkout is gone afterwards, so a re-run needs a person
@@ -126,22 +131,86 @@ def _mutate(step: Step, inputs: dict, gen: int, sel: Selection, task: str, cwd: 
         timeout=float(inputs["mutator_timeout_s"]),
         working_directory=str(cwd),
     )
-    return (handle.output or "").strip().rpartition("\n")[2][:200]
 
 
-def _load_search(path: Path) -> tuple[IslandArchive, ABMCTSController, int]:
-    """Read the search checkpoint that :func:`run_evolution` writes, and refuse anything else.
+def _dispatch(
+    ledger: BudgetLedger, cid: str, hold: str, save: Callable[[], None], call: Callable[[], Any]
+) -> Any:
+    """Run one agent step under a budget hold that is saved open first, then settle the hold.
 
-    :param path: the search checkpoint file.
-    :returns: the archive, the controller, and the generations since the best score last rose.
-    :raises ValueError: if the file is not strict JSON or its content is invalid.
+    The step is billed the whole hold, as its spend is unknown, unless CAO ran nothing now: a
+    replayed step ran in an earlier drive, whose hold is billed already, and a 409 means CAO
+    refused the step. The 409 propagates once the released hold is saved.
+
+    :param ledger: the run's budget.
+    :param cid: the attempt id of the hold.
+    :param hold: USD that the step may spend, as a decimal string.
+    :param save: writes the checkpoint.
+    :param call: dispatches the step.
+    :returns: the step handle.
+    :raises ShimHTTPError: on CAO's 409, a halt or a divergence.
+    """
+    halt = None
+    with ledger.attempt(cid, hold) as report:
+        save()  # the open hold survives a crash
+        try:
+            handle = call()
+        except ShimHTTPError as exc:
+            if exc.status != 409:
+                raise
+            halt = exc
+        if halt is not None or handle.replayed:
+            report(0)
+    if halt is not None:
+        save()
+        raise halt
+    return handle
+
+
+def _halt(exc: BaseException | None) -> ShimHTTPError | None:
+    """Find CAO's 409 in an error, or among the errors that it was raised over.
+
+    A checkout's cleanup runs while a 409 propagates, and an error of that cleanup carries the
+    409 as its context.
+
+    :param exc: the error.
+    :returns: the 409, or ``None``.
+    """
+    while exc is not None:
+        if isinstance(exc, ShimHTTPError) and exc.status == 409:
+            return exc
+        exc = exc.__context__
+    return None
+
+
+def _load(path: Path, run: dict) -> tuple[EvolutionState, IslandArchive, ABMCTSController, int]:
+    """Read the checkpoint that :func:`run_evolution` writes, and refuse anything else.
+
+    :param path: the checkpoint file.
+    :param run: the identity of this run, which the checkpoint must hold.
+    :returns: the state, the archive, the controller, and the generations since the best score
+        last rose.
+    :raises ValueError: if the file is not strict JSON, belongs to another run, or holds
+        invalid content.
     """
     data = strict_json.loads(path.read_bytes())
-    if type(data) is not dict or data.keys() != {"archive", "controller", "stale"}:
+    if type(data) is not dict or data.keys() != {"run", "state", "search"}:
+        raise ValueError(f"{path}: not a checkpoint of this workflow")
+    saved, search = data["run"], data["search"]
+    if saved != run:
+        keys = [key for key in run if type(saved) is not dict or saved.get(key) != run[key]]
+        raise ValueError(
+            f"{path}: saved for another {', '.join(keys) or 'run'}; use a new state_path"
+        )
+    if type(search) is not dict or search.keys() != {"archive", "controller", "stale"}:
         raise ValueError(f"{path}: invalid search checkpoint")
-    archive = IslandArchive.from_dict(data["archive"])
-    controller = ABMCTSController.from_dict(data["controller"], archive.num_islands)
-    return archive, controller, data["stale"]
+    state = EvolutionState.from_dict(data["state"], path)
+    archive = IslandArchive.from_dict(search["archive"])
+    controller = ABMCTSController.from_dict(search["controller"], archive.num_islands)
+    stale = search["stale"]
+    if type(stale) is not int or not 0 <= stale <= state.generation:
+        raise ValueError(f"{path}: invalid plateau count {stale!r}")
+    return state, archive, controller, stale
 
 
 def run_evolution(
@@ -149,75 +218,130 @@ def run_evolution(
 ) -> dict:
     """Run the evolution loop until a stopper fires, and summarise the run.
 
-    After each generation the state file is saved, then the search checkpoint next to it:
-    archive, controller and plateau count. The state file is also saved before each agent
-    step, so an open hold survives a crash. A resumed run, one whose state file exists, bills
-    a hold that a crash left open in full, as its spend is unknown, and then makes the same
-    choice as the crashed run, so CAO can replay or halt the interrupted step. A run without
-    a search checkpoint, which only a run that ended no generation lacks, searches afresh.
-    The budget caps and islands of a resumed run come from the saved files. The counts in the
-    summary cover this call; the generations, eval calls, spend and best score the whole run.
+    One checkpoint file at ``state_path`` holds the run's identity, its state, and its search:
+    archive, controller and plateau count. It is written atomically before each agent step and
+    eval charge, so an open hold or a charge survives a crash, and after each generation; its
+    state and search always come from the same generation. A resumed run, one whose checkpoint
+    exists, refuses a checkpoint of another CAO run, repo HEAD, target or evaluator before it
+    dispatches anything. It bills a hold that a crash left open in full, as its spend is
+    unknown, saves that, and then makes the same choice as the crashed run, so CAO can replay
+    or halt the interrupted step. A dispatched step is billed its whole hold; a step that CAO
+    replays, or refuses with a 409, is billed nothing. The budget caps and islands of a
+    resumed run come from the checkpoint. The counts in the summary cover this call; the
+    generations, eval calls, spend and best score the whole run.
 
     :param inputs: the run inputs; a missing one takes its default from :data:`INPUTS`.
     :param step_fn: stand-in for the shim's ``step``, for tests.
     :param clock: monotonic clock of the wall-clock stopper.
     :returns: the summary, as JSON-compatible data.
-    :raises ShimHTTPError: on a 409 from CAO, a halt or a divergence, for CAO to resolve.
+    :raises ShimHTTPError: on a 409 from CAO, a halt or a divergence, for CAO to resolve; the
+        checkpoint is saved first, and an error of a cleanup that ran meanwhile is its context.
+    :raises ValueError: if the checkpoint is invalid or belongs to another run.
+    """
+    try:
+        return _evolve(inputs, step_fn or step, clock)
+    except Exception as exc:
+        halt = _halt(exc)
+        if halt is None or halt is exc:
+            raise
+        raise halt  # a cleanup error was raised over CAO's 409; it stays as the context
+
+
+def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
+    """Run the loop that :func:`run_evolution` describes; a 409 may come out under a cleanup error.
+
+    :param inputs: the run inputs.
+    :param agent_step: the shim's ``step``, or a stand-in.
+    :param clock: monotonic clock of the wall-clock stopper.
+    :returns: the summary.
     """
     start = clock()
     inputs = {name: decl["default"] for name, decl in INPUTS.items() if "default" in decl} | inputs
-    agent_step = step_fn or step
-    repo, state_path = Path(inputs["repo_dir"]).resolve(), Path(inputs["state_path"]).resolve()
-    search_path = state_path.with_suffix(".search.json")
-    patches = state_path.with_suffix(".patches")
-    patches.mkdir(parents=True, exist_ok=True)
-    task = (
-        f"Improve {inputs['target_file']} in this git checkout; `{inputs['public_eval_cmd']}` "
-        "scores it, higher is better. Change only that file, and do not commit. End your reply "
-        "with one line that says what you changed. The diff of each accepted candidate is in "
-        f"{patches}, as <candidate>.diff.\nA first review says:\n"
-        + _preflight(agent_step, inputs, repo)
-    )
+    target, hold = inputs["target_file"], inputs["attempt_hold_usd"]
+    path = Path(inputs["state_path"]).resolve()
+    patches = path.with_name(path.name + ".patches")  # not the stem: run.json, run.state differ
     public_cmd = shlex.split(inputs["public_eval_cmd"])
-    # The judge files that the public command names are protected, with digests from repo.
-    judged = [arg for arg in public_cmd if not Path(arg).is_absolute() and (repo / arg).is_file()]
-    manifest = EvaluatorManifest(repo, judged)
     public = BoundedEvaluator(public_cmd, EVAL_TIMEOUT_S)
     gate = HoldoutGate(BoundedEvaluator(shlex.split(inputs["holdout_eval_cmd"]), EVAL_TIMEOUT_S))
-    hold = inputs["attempt_hold_usd"]
-    ledger = BudgetLedger(inputs["max_eval_calls"], inputs["max_usd"])
-    state = EvolutionState.load(state_path) if state_path.exists() else EvolutionState(ledger)
-    if search_path.exists():
-        archive, controller, stale = _load_search(search_path)
-    else:
-        archive = IslandArchive(inputs["num_islands"], MAX_PER_ISLAND, inputs["migrate_every"])
-        controller, stale = ABMCTSController(inputs["seed"]), 0
-    for attempt_id, held in list(state.ledger.reserved.items()):
-        state.ledger.settle(attempt_id, held)
-    stoppers = (inputs["max_generations"], inputs["wall_clock_s"], inputs["plateau_generations"])
-    policy, first, counts = StopPolicy(*stoppers, hold), state.generation, Counter[str]()
-    with WorktreeManager(repo, Path(inputs["work_base"])) as manager:
+    with WorktreeManager(Path(inputs["repo_dir"]), Path(inputs["work_base"])) as manager:
+        repo = manager.repo
+        run = {
+            "run_id": os.environ.get("CAO_WORKFLOW_RUN_ID"),
+            "repo": str(repo),
+            "head": manager.head(),
+            "target_file": target,
+            "public_eval_cmd": inputs["public_eval_cmd"],
+            # A digest: agents can read the checkpoint, and must not learn the hidden judge.
+            "holdout_eval_cmd": hashlib.sha256(inputs["holdout_eval_cmd"].encode()).hexdigest(),
+        }
+        if path.exists():
+            state, archive, controller, stale = _load(path, run)
+        else:
+            state = EvolutionState(BudgetLedger(inputs["max_eval_calls"], inputs["max_usd"]))
+            archive = IslandArchive(inputs["num_islands"], MAX_PER_ISLAND, inputs["migrate_every"])
+            controller, stale = ABMCTSController(inputs["seed"]), 0
+
+        def snapshot() -> dict:
+            """Describe the search as it stands: archive, controller and plateau count."""
+            return {
+                "archive": archive.to_dict(),
+                "controller": controller.to_dict(),
+                "stale": stale,
+            }
+
+        # Taken at generation ends only: a draw moves the controller before the step's save.
+        search = snapshot()
+
+        def save() -> None:
+            """Write the checkpoint: the run, the state now, the search of the last generation."""
+            strict_json.save(path, {"run": run, "state": state.to_dict(), "search": search})
+
+        for attempt_id, held in list(state.ledger.reserved.items()):
+            state.ledger.settle(attempt_id, held)  # a crash left its spend unknown
+        patches.mkdir(parents=True, exist_ok=True)
+        save()
+        task = (
+            f"Improve {target} in this git checkout; `{inputs['public_eval_cmd']}` scores it, "
+            "higher is better. Change only that file, and do not commit. End your reply with "
+            "one line that says what you changed. The diff of each accepted candidate is in "
+            f"{patches}, as <candidate>.diff.\nA first review says:\n"
+            + _preflight(agent_step, inputs, repo)
+        )
+        # The judge files that the public command names are protected, with digests from repo.
+        judged = [a for a in public_cmd if not Path(a).is_absolute() and (repo / a).is_file()]
+        manifest = EvaluatorManifest(repo, judged)
+        policy = StopPolicy(
+            inputs["max_generations"], inputs["wall_clock_s"], inputs["plateau_generations"], hold
+        )
+        counts = Counter[str]()
+        used = {inputs["preflight_provider"]}  # and each mutator provider once its step is sent
         while not (reason := policy.check(state.generation, clock() - start, stale, state.ledger)):
             gen = state.generation
             sel = controller.select(gen % archive.num_islands, archive)
-            cid, diff, summary, result, decision = f"g{gen}-i{sel.island}", "", "", None, None
+            cid, provider = f"g{gen}-i{sel.island}", _pick(inputs["mutator_providers"], gen)
+            spent, diff, summary, result, decision = state.ledger.spent_usd, "", "", None, None
             try:
-                with manager.candidate(cid) as checkout, state.ledger.attempt(cid, hold):
-                    state.save(state_path)  # the open hold survives a crash
+                with manager.candidate(cid) as checkout:
                     if sel.parent_id:
                         manager.apply(checkout, patches / f"{sel.parent_id}.diff")
-                    summary = _mutate(agent_step, inputs, gen, sel, task, checkout)
-                    diff = manager.diff(checkout, inputs["target_file"])
+                    used.add(provider)
+                    mutate = partial(
+                        _mutate, agent_step, provider, inputs, gen, sel, task, checkout
+                    )
+                    handle = _dispatch(state.ledger, cid, hold, save, mutate)
+                    summary = (handle.output or "").strip().rpartition("\n")[2][:200]
+                    diff = manager.diff(checkout, target)
                     if diff and not archive.has_diff(diff_fingerprint(diff)):
                         manifest.verify(checkout)
                         state.ledger.charge_eval_call()
+                        save()  # a crash in a judge cannot hand the eval call back
                         result = public.run(checkout)
                         decision = gate.compare(repo, checkout) if result.passed else None
                 accepted = decision is not None and decision.accepted
                 status = "skipped" if result is None else "accepted" if accepted else "rejected"
             except (ShimError, WorktreeError, EvaluationError, IntegrityError) as exc:
-                if getattr(exc, "status", None) == 409:
-                    raise  # a halt or a divergence is for CAO and a person to resolve
+                if _halt(exc):
+                    raise  # saved already; a halt or a divergence is for CAO and a person
                 status, result, decision = "failed", None, None
             counts[status] += 1
             score = result.score if result else 0.0
@@ -227,18 +351,17 @@ def run_evolution(
             controller.update(sel.parent_id, sel.island, sel.action, reward, improved)
             metrics = {k: v for k, v in result.metrics.items() if finite(v)} if result else {}
             if status != "skipped":
-                head = (cid, sel.parent_id, sel.island, score, holdout, diff_fingerprint(diff))
-                archive.add(Candidate(*head, metrics, summary, status, hold))
+                cost = str(state.ledger.spent_usd - spent)  # 0 if the step was never dispatched
+                fields = (cid, sel.parent_id, sel.island, score, holdout, diff_fingerprint(diff))
+                archive.add(Candidate(*fields, metrics, summary, status, cost))
             if status == "accepted":
                 (patches / f"{cid}.diff").write_bytes(os.fsencode(diff))
             state.best_score, stale = (holdout, 0) if improved else (best, stale + 1)
             state.generation += 1
             if state.generation % archive.migrate_every == 0:
                 archive.migrate()
-            state.save(state_path)  # first, so a crash before the next save loses no spend
-            search = dict(archive=archive.to_dict(), controller=controller.to_dict(), stale=stale)
-            strict_json.save(search_path, search)
-    mutators = {_pick(inputs["mutator_providers"], g) for g in range(first, state.generation)}
+            search = snapshot()
+            save()
     return {
         "stop_reason": reason,
         "generations": state.generation,
@@ -249,7 +372,7 @@ def run_evolution(
         "eval_calls": state.ledger.eval_calls,
         "spent_usd": str(state.ledger.spent_usd),
         "archive_size": sum(map(len, archive.islands)),
-        "providers_used": sorted({inputs["preflight_provider"], *mutators}),
+        "providers_used": sorted(used),
     }
 
 

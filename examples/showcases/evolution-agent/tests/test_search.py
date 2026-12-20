@@ -17,10 +17,10 @@ import evolution_workflow
 import pytest
 import strict_json
 from archive import Candidate, IslandArchive, fingerprint
-from controller import ABMCTSController, StopPolicy
+from controller import ABMCTSController, Selection, StopPolicy
 from state import BudgetLedger, EvolutionState
-from test_core import FIXTURE, GENUINE, OVERFIT, init_repo
-from worktree import WorktreeManager
+from test_core import FIXTURE, GENUINE, OVERFIT, git, init_repo
+from worktree import WorktreeError, WorktreeManager
 
 from cao_workflow import ShimError, ShimHTTPError
 from cao_workflow.models import StepHandle
@@ -371,13 +371,20 @@ def test_stop_policy_names_the_stopper_that_fires(generation, elapsed_s, stale, 
 # --- evolution_workflow.py ------------------------------------------------------------
 
 BRIEF = "is_prime calls every odd number prime."
+REPLAYED = object()  # an action: CAO replays the step's stored result, and nothing runs
+
+
+def halt() -> ShimHTTPError:
+    """A fresh 409 from CAO: the run halts until a person decides."""
+    return ShimHTTPError(409, '{"detail": {"kind": "decision_required"}}')
 
 
 class Agents:
     """Stand-in for the shim's ``step``: records each call and plays one action per generation.
 
-    :param actions: what each generation's mutator does: code to write to target.py, ``None``
-        to change nothing, or an exception to raise.
+    :param actions: what each generation's mutator does: code to write to target.py, a callable
+        that gets the checkout, ``None`` to change nothing, an exception to raise, or
+        :data:`REPLAYED`.
     """
 
     def __init__(self, actions: list) -> None:
@@ -386,20 +393,21 @@ class Agents:
 
     def __call__(self, provider, agent, prompt, *, recovery, step_id, timeout, working_directory):
         """Record the call, then answer the preflight or play the generation's action."""
-        target = Path(working_directory) / "target.py"
+        checkout = Path(working_directory)
         call = {"provider": provider, "agent": agent, "prompt": prompt, "recovery": recovery}
-        self.calls.append(call | {"step_id": step_id, "seen": target.read_text()})
+        self.calls.append(call | {"step_id": step_id, "seen": (checkout / "target.py").read_text()})
         assert re.fullmatch(WORKFLOW_NAME_RE, step_id) and timeout > 0
         if step_id == "preflight":
             return StepHandle(step_id, "t-0", BRIEF, "completed")
         action = self.actions[int(re.fullmatch(r"mutate_g(\d+)_i\d+", step_id)[1])]
         if isinstance(action, Exception):
             raise action
-        if action is not None:
-            target.write_text(action)
-        return StepHandle(
-            step_id, "t-1", f"Read the brief.\nRewrote is_prime in {step_id}.", "done"
-        )
+        if callable(action):
+            action(checkout)
+        elif isinstance(action, str):
+            (checkout / "target.py").write_text(action)
+        output = f"Read the brief.\nRewrote is_prime in {step_id}."
+        return StepHandle(step_id, "t-1", output, "done", replayed=action is REPLAYED)
 
     def mutations(self) -> list[dict]:
         """The recorded mutator calls, in order."""
@@ -426,7 +434,30 @@ def run_inputs(tmp_path: Path, repo: Path, **changes) -> dict:
     }
 
 
+def checkpoint(root: Path, name: str = "state.json") -> tuple[EvolutionState, IslandArchive, int]:
+    """The state, archive and plateau count that the run under ``root`` saved last."""
+    data = strict_json.loads((root / "run" / name).read_bytes())
+    search = data["search"]
+    archive = IslandArchive.from_dict(search["archive"])
+    return EvolutionState.from_dict(data["state"]), archive, search["stale"]
+
+
+def edit_search(root: Path, **changes) -> None:
+    """Change fields of the search that the run under ``root`` saved."""
+    path = root / "run" / "state.json"
+    data = json.loads(path.read_text())
+    data["search"].update(changes)
+    path.write_text(json.dumps(data))
+
+
+def calls(agents: Agents, root: Path) -> list[tuple]:
+    """The mutator calls as (step id, prompt, target seen), with the run folder masked."""
+    masked = (c["prompt"].replace(str(root), "<root>") for c in agents.mutations())
+    return [(c["step_id"], p, c["seen"]) for c, p in zip(agents.mutations(), masked)]
+
+
 def test_a_run_skips_repeats_rejects_overfit_bills_failures_and_accepts_a_real_fix(tmp_path):
+    """Seven generations with every outcome, checked in the summary, calls, archive and files."""
     repo = init_repo(tmp_path / "src")
     baseline = (repo / "target.py").read_text()
     agents = Agents([OVERFIT, OVERFIT, ShimError("terminal lost"), GENUINE, None, None, None])
@@ -441,7 +472,7 @@ def test_a_run_skips_repeats_rejects_overfit_bills_failures_and_accepts_a_real_f
         "failed_count": 1,  # the shim error of generation 2
         "best_score": 1.0,
         "eval_calls": 2,  # only generations 0 and 3 reached the public evaluator
-        "spent_usd": "1.75",  # each attempt is billed its whole hold, the failed one too
+        "spent_usd": "1.75",  # each dispatched step is billed its whole hold, the failed one too
         "archive_size": 4,  # 0 rejected, 2 failed, 3 accepted, 3 migrated to island 0
         "providers_used": ["claude_code", "codex", "mistral_vibe"],
     }
@@ -458,39 +489,249 @@ def test_a_run_skips_repeats_rejects_overfit_bills_failures_and_accepts_a_real_f
     assert refined and all(c["seen"] == GENUINE for c in refined)
     assert all(c["seen"] == baseline for c in mutations if c not in refined)
 
-    state = EvolutionState.load(tmp_path / "run" / "state.json")
+    state, archive, _ = checkpoint(tmp_path)
     assert (state.generation, state.best_score, state.ledger.reserved) == (7, 1.0, {})
-    search = strict_json.loads((tmp_path / "run" / "state.search.json").read_bytes())
-    archive = IslandArchive.from_dict(search["archive"])
     by_id = {c.candidate_id: c for members in archive.islands for c in members}
     assert by_id["g0-i0"].status == "rejected" and by_id["g0-i0"].score == 1.0  # overfit
     assert by_id["g0-i0"].holdout_score < 1.0 and by_id["g2-i0"].status == "failed"
     assert by_id["g3-i1"].status == "accepted" and by_id["g3-i1"].holdout_score == 1.0
     assert by_id["g3-i1"].patch_summary == "Rewrote is_prime in mutate_g3_i1."
-    assert os.listdir(tmp_path / "run" / "state.patches") == ["g3-i1.diff"]
+    assert {c.cost_usd for c in by_id.values()} == {"0.25"}
+    assert sorted(os.listdir(tmp_path / "run")) == ["state.json", "state.json.patches"]
+    assert os.listdir(tmp_path / "run" / "state.json.patches") == ["g3-i1.diff"]
     assert os.listdir(tmp_path / "wt") == []  # every candidate worktree is gone
     with WorktreeManager(repo, tmp_path / "check") as manager:
         with manager.candidate("replay") as checkout:
-            manager.apply(checkout, tmp_path / "run" / "state.patches" / "g3-i1.diff")
+            manager.apply(checkout, tmp_path / "run" / "state.json.patches" / "g3-i1.diff")
             assert (checkout / "target.py").read_text() == GENUINE
 
 
-def test_a_halt_from_cao_stops_the_run_and_a_resume_bills_the_hold_and_repeats_the_step(
-    tmp_path,
-):
+def test_a_cao_halt_is_billed_nothing_and_saved_before_it_propagates(tmp_path):
+    """A 409 releases the open hold, a repeated halt adds nothing, and a resume repeats the step."""
     repo = init_repo(tmp_path / "src")
     inputs = run_inputs(tmp_path, repo, max_generations=2)
-    halted = Agents([ShimHTTPError(409, '{"detail": {"kind": "decision_required"}}')])
-    with pytest.raises(ShimHTTPError):
-        evolution_workflow.run_evolution(inputs, step_fn=halted)
-    saved = EvolutionState.load(tmp_path / "run" / "state.json")
-    assert saved.generation == 0 and saved.ledger.reserved == {"g0-i0": Decimal("0.25")}
-
-    resumed = Agents([None, None])
+    for _ in range(2):  # a halt, then the same halt again on a resume
+        stop = halt()
+        halted = Agents([stop])
+        with pytest.raises(ShimHTTPError) as raised:
+            evolution_workflow.run_evolution(inputs, step_fn=halted)
+        assert raised.value is stop
+        state = checkpoint(tmp_path)[0]
+        assert (state.generation, state.ledger.reserved, state.ledger.spent_usd) == (0, {}, 0)
+    resumed = Agents([None, REPLAYED])  # a person allowed the rerun; CAO replays step 2
     summary = evolution_workflow.run_evolution(inputs, step_fn=resumed)
-    assert resumed.mutations()[0]["prompt"] == halted.mutations()[0]["prompt"]
-    assert resumed.mutations()[0]["step_id"] == "mutate_g0_i0"
-    assert (summary["generations"], summary["spent_usd"]) == (2, "0.75")  # the old hold, then 2
+    assert calls(resumed, tmp_path)[0] == calls(halted, tmp_path)[0]
+    assert (summary["generations"], summary["spent_usd"]) == (2, "0.25")  # the rerun alone
+    assert str(checkpoint(tmp_path)[0].ledger.spent_usd) == summary["spent_usd"]
+
+
+def test_a_crash_hold_is_billed_once_and_saved_even_if_the_resume_stops_at_once(tmp_path):
+    """The hold that a crash left open is billed in full on resume, saved, and not billed again."""
+    repo = init_repo(tmp_path / "src")
+    inputs = run_inputs(tmp_path, repo, max_usd="0.25")  # room for one hold
+    with pytest.raises(RuntimeError):  # no handler in the workflow catches it: a crash
+        evolution_workflow.run_evolution(inputs, step_fn=Agents([RuntimeError("killed")]))
+    assert checkpoint(tmp_path)[0].ledger.reserved == {"g0-i0": Decimal("0.25")}
+    for _ in range(2):
+        summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([]))
+        ledger = checkpoint(tmp_path)[0].ledger
+        assert (summary["stop_reason"], summary["generations"]) == ("budget", 0)
+        assert (summary["spent_usd"], str(ledger.spent_usd), ledger.reserved) == (
+            "0.25",
+            "0.25",
+            {},
+        )
+
+
+def test_the_eval_charge_is_saved_before_the_judges_run(tmp_path, monkeypatch):
+    """A crash in the holdout gate leaves the eval call billed, so a resume cannot run another."""
+    repo = init_repo(tmp_path / "src")
+    inputs = run_inputs(tmp_path, repo, max_eval_calls=1)
+
+    def crash(gate, baseline, candidate):
+        """Die in the holdout gate, as a killed process would."""
+        raise RuntimeError("killed in the holdout gate")
+
+    monkeypatch.setattr(evolution_workflow.HoldoutGate, "compare", crash)
+    with pytest.raises(RuntimeError):
+        evolution_workflow.run_evolution(inputs, step_fn=Agents([GENUINE]))
+    assert checkpoint(tmp_path)[0].ledger.eval_calls == 1
+    resumed = Agents([REPLAYED])
+    summary = evolution_workflow.run_evolution(inputs, step_fn=resumed)
+    assert (summary["stop_reason"], summary["eval_calls"], resumed.mutations()) == ("budget", 1, [])
+
+
+@pytest.mark.parametrize("lost", ["g0-i0", "g1-i1"])  # generation 1 ends with a migration
+def test_a_failed_checkpoint_write_leaves_one_generation_that_a_resume_redoes(
+    tmp_path, monkeypatch, lost
+):
+    """The resume chooses, dedups and scores as an unbroken run; the redone attempt bills again.
+
+    Its hold and eval call were spent, and saved, before the generation's last write failed.
+    """
+    actions, repo = [GENUINE, OVERFIT, None, None], init_repo(tmp_path / "src")
+    whole = Agents(actions)
+    evolution_workflow.run_evolution(
+        run_inputs(tmp_path / "a", repo, max_generations=4), step_fn=whole
+    )
+    inputs, real, failed = run_inputs(tmp_path / "b", repo, max_generations=4), strict_json.save, []
+
+    def fail_once(path, data):
+        """Fail the first write of a search that holds the lost generation's candidate."""
+        archive = data["search"]["archive"] if "search" in data else data.get("archive")
+        if not failed and archive and lost in json.dumps(archive):
+            failed.append(path)
+            raise OSError("disk full")
+        real(path, data)
+
+    monkeypatch.setattr(strict_json, "save", fail_once)
+    with pytest.raises(OSError):
+        evolution_workflow.run_evolution(inputs, step_fn=Agents(actions))
+    resumed = Agents(actions)
+    evolution_workflow.run_evolution(inputs, step_fn=resumed)
+    assert calls(resumed, tmp_path / "b") == calls(whole, tmp_path / "a")[int(lost[1]) :]
+    (state, archive, stale), (expected, unbroken, plateau) = (
+        checkpoint(tmp_path / "b"),
+        checkpoint(tmp_path / "a"),
+    )
+    assert (archive.to_dict(), stale, state.best_score) == (
+        unbroken.to_dict(),
+        plateau,
+        expected.best_score,
+    )
+    assert state.ledger.spent_usd == expected.ledger.spent_usd + Decimal("0.25")
+    assert state.ledger.eval_calls == expected.ledger.eval_calls + 1
+
+
+def test_a_halt_after_a_contested_draw_resumes_with_the_choices_of_an_unbroken_run(tmp_path):
+    """Halted at generation 2, where an accepted candidate competes, the resume decides alike."""
+    actions, repo = [GENUINE, None, None, None, None], init_repo(tmp_path / "src")
+    whole = Agents(actions)
+    evolution_workflow.run_evolution(
+        run_inputs(tmp_path / "a", repo, max_generations=5), step_fn=whole
+    )
+    inputs = run_inputs(tmp_path / "b", repo, max_generations=5)
+    with pytest.raises(ShimHTTPError):
+        evolution_workflow.run_evolution(inputs, step_fn=Agents([*actions[:2], halt()]))
+    resumed = Agents(actions)
+    evolution_workflow.run_evolution(inputs, step_fn=resumed)
+    assert calls(resumed, tmp_path / "b") == calls(whole, tmp_path / "a")[2:]
+    (state, archive, stale), (expected, unbroken, plateau) = (
+        checkpoint(tmp_path / "b"),
+        checkpoint(tmp_path / "a"),
+    )
+    assert (archive.to_dict(), stale) == (unbroken.to_dict(), plateau)
+    assert state == expected  # a halt is billed nothing, so even the ledgers match
+
+
+def test_a_cao_halt_survives_a_failing_cleanup_and_ends_the_run(tmp_path):
+    """A cleanup error raised over a 409 stays attached as its context; nothing runs after."""
+    repo = init_repo(tmp_path / "src")
+    stop = halt()
+
+    def tamper_then_halt(checkout):
+        """Change the shared repo config, so the checkout's exit check fails, then halt."""
+        git(repo, "remote", "add", "rogue", "https://example.invalid/r.git")
+        raise stop
+
+    agents = Agents([tamper_then_halt, None])
+    with pytest.raises(ShimHTTPError) as raised:
+        evolution_workflow.run_evolution(
+            run_inputs(tmp_path, repo, max_generations=2), step_fn=agents
+        )
+    assert raised.value is stop and isinstance(raised.value.__context__, WorktreeError)
+    assert len(agents.mutations()) == 1
+    state = checkpoint(tmp_path)[0]
+    assert (state.generation, state.ledger.reserved, state.ledger.spent_usd) == (0, {}, 0)
+
+
+def test_a_checkpoint_serves_only_its_own_run_and_evaluation(tmp_path, monkeypatch):
+    """Another CAO run, target or hidden judge on the same state path is refused before preflight."""
+    repo = init_repo(tmp_path / "src")
+    monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", "run-a")
+    evolution_workflow.run_evolution(
+        run_inputs(tmp_path, repo, max_generations=1), step_fn=Agents([None])
+    )
+    holdout = shlex.join([sys.executable, str(FIXTURE / "eval_holdout.py")])
+    for run_id, change, field in (
+        ("run-b", {}, "run_id"),
+        ("run-a", {"target_file": "eval_public.py"}, "target_file"),
+        ("run-a", {"holdout_eval_cmd": holdout}, "holdout_eval_cmd"),
+    ):
+        monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", run_id)
+        stranger = Agents([None, None])
+        with pytest.raises(ValueError, match=f"another {field}"):
+            inputs = run_inputs(tmp_path, repo, max_generations=2, **change)
+            evolution_workflow.run_evolution(inputs, step_fn=stranger)
+        assert stranger.calls == []
+    monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", "run-a")
+    resumed = Agents([None, None])
+    summary = evolution_workflow.run_evolution(
+        run_inputs(tmp_path, repo, max_generations=2), step_fn=resumed
+    )
+    assert summary["generations"] == 2
+    assert [c["step_id"] for c in resumed.mutations()] == ["mutate_g1_i1"]
+
+
+def test_state_files_that_share_a_stem_keep_their_own_search_and_patches(tmp_path):
+    """run.json and run.state are two runs: neither reads the other's search or patches."""
+    repo = init_repo(tmp_path / "src")
+    for name in ("run.json", "run.state"):
+        inputs = run_inputs(tmp_path, repo, state_path=str(tmp_path / "run" / name))
+        summary = evolution_workflow.run_evolution(
+            inputs | {"max_generations": 1}, step_fn=Agents([GENUINE])
+        )
+        assert summary["accepted_count"] == 1  # a shared search would skip the fix as a repeat
+        assert os.listdir(tmp_path / "run" / f"{name}.patches") == ["g0-i0.diff"]
+
+
+@pytest.mark.parametrize("stale", [-1, True, "0", 2])  # 2 is past the generations done
+def test_a_corrupt_plateau_count_is_refused_before_any_step(tmp_path, stale):
+    """The plateau count must be an int from 0 to the generations done."""
+    repo = init_repo(tmp_path / "src")
+    evolution_workflow.run_evolution(
+        run_inputs(tmp_path, repo, max_generations=1), step_fn=Agents([None])
+    )
+    edit_search(tmp_path, stale=stale)
+    agents = Agents([None, None])
+    with pytest.raises(ValueError, match="plateau"):
+        evolution_workflow.run_evolution(
+            run_inputs(tmp_path, repo, max_generations=2), step_fn=agents
+        )
+    assert agents.calls == []
+
+
+def test_an_attempt_that_never_reaches_its_agent_costs_nothing_and_names_no_provider(
+    tmp_path, monkeypatch
+):
+    """A taken checkout path or a lost parent patch stops an attempt before its step."""
+    repo = init_repo(tmp_path / "src")
+    inputs = run_inputs(tmp_path, repo, num_islands=1, preflight_provider="kiro_cli")
+    (tmp_path / "wt" / "g0-i0").mkdir(parents=True)  # left behind, say, by a killed run
+    summary = evolution_workflow.run_evolution(
+        inputs | {"max_generations": 1}, step_fn=Agents([GENUINE])
+    )
+    assert (summary["failed_count"], summary["providers_used"]) == (1, ["kiro_cli"])
+    (tmp_path / "wt" / "g0-i0").rmdir()
+    evolution_workflow.run_evolution(
+        inputs | {"max_generations": 2}, step_fn=Agents([None, GENUINE])
+    )
+    (tmp_path / "run" / "state.json.patches" / "g1-i0.diff").unlink()
+    draw = ABMCTSController.select
+
+    def refine(controller, island, archive, inspiration_k=2):
+        """Draw as usual, then refine g1-i0, whose patch is gone."""
+        draw(controller, island, archive, inspiration_k)
+        return Selection("CONT", "g1-i0", island, ())
+
+    monkeypatch.setattr(ABMCTSController, "select", refine)
+    summary = evolution_workflow.run_evolution(
+        inputs | {"max_generations": 3}, step_fn=Agents([None] * 3)
+    )
+    assert (summary["failed_count"], summary["providers_used"]) == (1, ["kiro_cli"])
+    by_id = {c.candidate_id: c for c in checkpoint(tmp_path)[1].islands[0]}
+    assert Decimal(by_id["g0-i0"].cost_usd) == Decimal(by_id["g2-i0"].cost_usd) == 0
+    assert by_id["g1-i0"].cost_usd == "0.25"
 
 
 @pytest.mark.parametrize(
