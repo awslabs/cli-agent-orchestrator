@@ -1749,6 +1749,7 @@ def init_db() -> None:
     # Appended LAST (reply-delivery-failure). Three additive columns on inbox and
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
+    _migrate_tasks()
     from cli_agent_orchestrator.services.memory_entities import configuration, ensure_tables
 
     enabled, _ = configuration()
@@ -1798,6 +1799,39 @@ def _migrate_memory_receipts() -> None:
             "Memory receipt migration failed (%s); delegation edge reads and receipt snapshots may fail",
             type(exc).__name__,
         )
+
+
+def _migrate_tasks() -> None:
+    """Add task records and their transactionally coupled local history."""
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    with closing_transaction(__import__("sqlite3").connect(str(DATABASE_FILE))) as conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, expected_output TEXT NOT NULL,
+                working_directory TEXT NOT NULL, owner TEXT NOT NULL, assignee TEXT,
+                state TEXT NOT NULL, worker_status TEXT, depends_on TEXT NOT NULL,
+                done_check TEXT, check_hash TEXT, approved_by TEXT, check_result TEXT,
+                check_event_id TEXT, evidence TEXT NOT NULL, correlation TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1, tenant_id TEXT, owner_id TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_events (
+                id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL,
+                actor TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, created_at);
+            CREATE TABLE IF NOT EXISTS task_assignment_acceptances (
+                task_id TEXT NOT NULL, assignment_id TEXT NOT NULL, report_id TEXT NOT NULL,
+                who TEXT NOT NULL, channel TEXT NOT NULL, trust TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, assignment_id, report_id, who)
+            );
+            CREATE TABLE IF NOT EXISTS task_baselines (
+                task_id TEXT PRIMARY KEY, assignment_id TEXT NOT NULL, check_hash TEXT NOT NULL,
+                facts TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            """)
 
 
 def _migrate_event_store() -> None:
@@ -4406,6 +4440,29 @@ def _delete_kept_rows(db: Any, terminal_ids: List[str]) -> None:
         ).delete(synchronize_session=False)
 
 
+def _release_tasks_best_effort(terminal_ids: List[str]) -> None:
+    """Release linked tasks after the terminal deletion has committed."""
+    if not terminal_ids:
+        return
+    try:
+        from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+        if not is_tasks_enabled():
+            return
+    except Exception as exc:
+        logger.warning("Task release setting check failed: %s", type(exc).__name__)
+        return
+    for terminal_id in terminal_ids:
+        try:
+            from cli_agent_orchestrator.services.task_service import terminal_ended
+
+            terminal_ended(terminal_id)
+        except Exception as exc:
+            logger.warning(
+                "Task release failed for terminal %s: %s", terminal_id, type(exc).__name__
+            )
+
+
 def mark_terminal_kept(
     terminal_id: str,
     session_name: str,
@@ -4530,6 +4587,7 @@ def delete_terminal(terminal_id: str, *, end_reason: str) -> bool:
         db.commit()
     if deleted:
         _finalize_launch_records_best_effort([terminal_id], end_reason)
+        _release_tasks_best_effort([terminal_id])
         _event(
             "terminal.ended",
             subject_type="terminal",
@@ -4572,6 +4630,7 @@ def delete_terminals_by_session(tmux_session: str, *, end_reason: str) -> int:
             )
         maybe_emit_session_ended(tmux_session, existed=True)
         _finalize_launch_records_best_effort(ids, end_reason)
+        _release_tasks_best_effort(ids)
     return deleted
 
 
@@ -4650,6 +4709,7 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
             maybe_emit_session_ended(session_name, existed=True)
     if deleted_ids:
         _finalize_launch_records_best_effort(deleted_ids, end_reason)
+        _release_tasks_best_effort(deleted_ids)
     return len(deleted_ids)
 
 

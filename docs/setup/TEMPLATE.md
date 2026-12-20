@@ -193,7 +193,7 @@ Each of these writes settings or restarts the server, so get the user's OK.
 1. <reverse each change, newest first>.
 2. Record the [restart plan](snippets.md#restart-the-server-and-wait-for-health) and obtain the
    user's approval before stopping the server. After the approved stop, follow
-   [Restore `settings.json`](snippets.md#back-up-settingsjson) with step 1's printed artifact path.
+   [settings Undo](snippets.md#back-up-settingsjson) with step 1's printed artifact path.
    Remove settings only for a recorded absence.
 
 These are **the user's** steps: <revoke consent, delete keys, uninstall>.
@@ -225,7 +225,7 @@ user step they did, any warning they must remember (for example "re-check after 
   not a check.
 - **After a settings write, check through the server API that the server sees it.** For memory
   settings, use `GET /settings/memory`.
-  `cao config path` reflects the agent's shell, not the server's `CAO_HOME_DIR`; ask the user whether the
+  `cao config path` reflects the agent's shell, not the server's `CAO_HOME_DIR`; ask the operator whether the
   server was started with `CAO_HOME_DIR` if the API disagrees.
 - **Quote error text exactly**, so the agent can match it.
 - **Probe commands, don't trust versions.**

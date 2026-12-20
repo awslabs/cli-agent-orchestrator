@@ -33,6 +33,9 @@ jobs:
   changed-paths:
     name: Changed paths for filtered jobs
     runs-on: ubuntu-latest
+    # Seconds of work, but Unit Tests and every filtered job wait on it, so a hung
+    # checkout must not hold them for GitHub's 360-min default (#1726).
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
