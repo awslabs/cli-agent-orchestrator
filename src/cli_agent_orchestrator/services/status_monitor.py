@@ -1877,7 +1877,17 @@ class StatusMonitor:
             )
             _wait_for_status_write_off_loop(revoke_write)
 
-        if cached == TerminalStatus.PROCESSING and buffer:
+        recheck_empty = False
+        if cached == TerminalStatus.PROCESSING and not buffer:
+            # A provider whose verdict does not come from the buffer can change it on an
+            # empty one (see status_recheck_on_empty_buffer).
+            try:
+                provider = provider_manager.get_provider(terminal_id)
+            except Exception:
+                provider = None
+            recheck_empty = getattr(provider, "status_recheck_on_empty_buffer", False) is True
+
+        if cached == TerminalStatus.PROCESSING and (buffer or recheck_empty):
             fresh, generation = self._redetect(terminal_id, buffer)
             logger.debug(
                 f"get_status [{terminal_id}]: cached=PROCESSING, "

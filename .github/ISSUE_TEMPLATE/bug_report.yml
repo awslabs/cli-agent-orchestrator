@@ -41,6 +41,7 @@ body:
         - omp (Oh My Pi)
         - grok_cli (Grok Build CLI)
         - mcode (MiniMax Code)
+        - vibe (Mistral Vibe)
         - Other
     validations:
       required: true

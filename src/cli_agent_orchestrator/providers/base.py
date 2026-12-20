@@ -265,6 +265,15 @@ class BaseProvider(ABC):
     # built around.
     status_recheck_uses_screen: bool = False
 
+    # Opt-in for the same re-check in StatusMonitor.get_status() while the
+    # rolling buffer is empty. By default a cached PROCESSING is re-checked only
+    # once output has landed, and dispatch_input clears the buffer, so a pane
+    # that stays silent after a send keeps PROCESSING. Set True when
+    # get_status() reads out-of-band state and monotonic deadlines rather than
+    # the buffer: Vibe's wait for the turn report of a message must expire to
+    # ERROR also when the pane stays silent.
+    status_recheck_on_empty_buffer: bool = False
+
     # Opt-in for the deferred-init direct status probe (capture-pane bypass).
     # Set True on providers whose get_status() detector is line-oriented and
     # works correctly on a rendered capture-pane snapshot. Providers whose

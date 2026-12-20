@@ -1037,6 +1037,7 @@ RUNTIME_SKILL_PROMPT_PROVIDERS = {
     ProviderType.OMP.value,
     ProviderType.GROK_CLI.value,
     ProviderType.MINIMAX_CODE.value,
+    ProviderType.VIBE.value,
 }
 
 # Providers that cannot enforce a restricted tool policy natively: either the
@@ -4540,6 +4541,13 @@ def should_retain_deferred_failure_tombstone(
     return False
 
 
+#: Providers whose stale rows are deleted only after ``provider_manager.cleanup_provider``
+#: succeeded. Only that cleanup deletes their private launch files (Grok's home, Vibe's
+#: ``tmp/vibe/<terminal-id>/`` with the MCP servers' ``env``), and after a restart the row
+#: is the only way back to those files.
+STALE_ROW_CLEANUP_PROVIDERS = frozenset({ProviderType.GROK_CLI.value, ProviderType.VIBE.value})
+
+
 def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
     """Remove stale rows for a reused session name without erasing tombstones.
 
@@ -4548,7 +4556,9 @@ def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
     provider session, so a later replacement session may legitimately reuse the
     same label while those rows still carry unacknowledged failure truth.  Keep
     such rows and remove only ordinary stale records; row deletion goes through
-    ``delete_terminal_row`` so any lifecycle sidecars are reclaimed too.
+    ``delete_terminal_row`` so any lifecycle sidecars are reclaimed too.  A row of a
+    provider in ``STALE_ROW_CLEANUP_PROVIDERS`` is deleted only after its provider
+    cleanup; a deferred cleanup keeps the row for a later retry.
     """
 
     for terminal in list_terminals_by_session(session_name):
@@ -4557,6 +4567,19 @@ def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
         if should_retain_deferred_failure_tombstone(terminal_id, metadata):
             logger.info(
                 "Preserving deferred-init tombstone %s while recreating session %s",
+                terminal_id,
+                session_name,
+            )
+            continue
+        provider = metadata.get("provider") if metadata else None
+        if (
+            provider in STALE_ROW_CLEANUP_PROVIDERS
+            and provider_manager.cleanup_provider(terminal_id) is False
+        ):
+            logger.warning(
+                "Retaining stale %s terminal %s while recreating session %s: "
+                "cleanup is deferred",
+                provider,
                 terminal_id,
                 session_name,
             )
@@ -6225,10 +6248,11 @@ def _schedule_deferred_init(
                 # issued so a poller's evidence was now downstream of the send. It
                 # isn't. dispatch_input only calls status_monitor.notify_input_sent(),
                 # which ARMS the next transition without changing the cached
-                # status, and no current provider enables
-                # assume_processing_on_dispatch. The status a poller reads right
-                # after this line is therefore still the pre-send IDLE, and stays
-                # that way until the agent's first output chunk is detected. The
+                # status (a provider with assume_processing_on_dispatch, such as
+                # Vibe, gets an optimistic PROCESSING that is no evidence either).
+                # The status a poller reads right after this line is therefore
+                # still the pre-send IDLE, and stays that way until the agent's
+                # first output chunk is detected. The
                 # reviewer measured ~1.4s of it against a real worker; the
                 # regression test here reproduced 0.93s. Either way it is far
                 # longer than idle_stable_polls samples, so releasing at this line
@@ -7054,6 +7078,19 @@ class TerminalRowMissingError(InputNotSentError, ValueError):
     """
 
 
+def _mark_dispatched(provider: BaseProvider, redelivery: bool) -> None:
+    """Tell ``provider`` that CAO sends it input.
+
+    :param provider: The terminal's provider.
+    :param redelivery: The input re-sends the dispatch that CAO still waits on, so it starts
+        no new logical turn.
+    """
+    if redelivery:
+        provider.mark_redelivery_received()
+    else:
+        provider.mark_input_received()
+
+
 def dispatch_input(
     terminal_id: str,
     message: str,
@@ -7208,7 +7245,14 @@ def dispatch_input(
         # IDLE/COMPLETED). Without this, sticky ready-status would block
         # the genuine PROCESSING signal that arrives once the agent starts
         # working on the new message.
-        if provider and provider.assume_processing_on_dispatch is True:
+        #
+        # A provider that assumes PROCESSING on dispatch is marked first: a poll right after
+        # notify_input_sent re-checks that PROCESSING with the provider, which must already
+        # wait for this message's turn, not read the last turn's answer as COMPLETED.
+        mark_first = False
+        if provider is not None and provider.assume_processing_on_dispatch is True:
+            mark_first = True
+            _mark_dispatched(provider, redelivery)
             status_monitor.notify_input_sent(terminal_id, assume_processing=True)
         else:
             status_monitor.notify_input_sent(terminal_id)
@@ -7255,11 +7299,10 @@ def dispatch_input(
         #
         # A redelivery re-sends the dispatch CAO is still waiting on, so it gets
         # the same boundary but must not be counted as a new logical turn.
+        # (A provider that assumes PROCESSING on dispatch was marked above.)
         if provider:
-            if redelivery:
-                provider.mark_redelivery_received()
-            else:
-                provider.mark_input_received()
+            if not mark_first:
+                _mark_dispatched(provider, redelivery)
             provider.record_dispatched_message(message)
 
         backend = get_backend()
