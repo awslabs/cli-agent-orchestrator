@@ -182,13 +182,11 @@ a permanently stale protected PR exactly 7.
 This example is deliberately conservative about APIs it does not have, and these
 gaps are recorded rather than guessed around:
 
-- **Step recovery policy.** The reviewer step uses `run_step()`, which declares
-  no recovery policy. Newer CAO releases add `step(..., recovery=...)` to the
-  `cao_workflow` shim, which is the correct surface for a read-only
-  `idempotent` analysis step. The shim vendored with this checkout exports only
-  `run_step`, so migrating would break the example here; the call is left on
-  `run_step` and the reviewer step is idempotent by construction (it reads two
-  artifact files and writes one).
+- **Step recovery policy.** The reviewer step uses `step(...,
+  recovery="idempotent")`, because it is a read-only analysis step (it reads two
+  artifact files and writes one). On an older CAO release whose `cao_workflow`
+  shim exports only `run_step`, switch the call back to `run_step` and drop the
+  `recovery` argument.
 - **Plan approval enforcement.** `cao workflow approve` and
   `workflow.require_approval` are the gate described above. They are not present
   in every CAO release; on a build without them, apply mode has no platform gate
@@ -284,6 +282,17 @@ cao workflow run pr_health \
 Apply mode only posts eligible comments. Draft and close recommendations remain
 advisory; maintainers must make any PR-status change separately. Decisions at a
 lifetime cap are reported as `report_only` and are never commented.
+
+### How to contest a notification
+
+A PR author who thinks a health comment is wrong should reply on the PR and
+mention a maintainer. A comment by the PR author after the notice counts as
+owner activity, so later runs settle that notice into a cooldown instead of
+escalating it. A maintainer checks the PR's row
+in `decisions.json` and `report.md` for that `as_of` date; if the score is wrong,
+they fix the signal (for example by re-running CI or updating the review state)
+rather than editing or deleting the comment's `cao-pr-health` marker, which the
+workflow uses to avoid repeat comments.
 
 `importance_provider` and `importance_agent` select the headless CAO reviewer
 step used for advisory importance synthesis. They do not affect deterministic
