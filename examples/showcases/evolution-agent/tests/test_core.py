@@ -725,31 +725,64 @@ def test_nothing_planted_in_the_shared_dotgit_runs_or_changes_a_later_checkout(
     assert not log.exists()
 
 
-def test_diff_holds_every_change_against_the_source_head_and_apply_replays_it(manager, tmp_path):
-    blob, latin1 = bytes(range(256)), b"caf\xe9\n"
+def test_diff_holds_the_target_alone_against_the_checkout_commit_and_apply_replays_it(
+    manager, tmp_path
+):
+    """The diff carries the target's bytes exactly, and leaves untracked files out."""
+    content = GENUINE.encode() + b"# caf\xe9\n"  # Latin-1 bytes in a comment
     with manager.candidate("first") as first:
-        (first / "target.py").write_text(GENUINE)
-        (first / "eval_public.py").unlink()
+        (first / "target.py").write_bytes(content)
         git(first, "commit", "-qam", "a commit in the checkout hides nothing")
         (first / "helper.py").write_text("LIMIT = 7\n")  # new and never added
-        (first / "blob.bin").write_bytes(blob)
-        (first / "latin1.txt").write_bytes(latin1)
-        patch = manager.diff(first)
-    assert "+++ b/target.py" in patch and "+++ b/helper.py" in patch
-    assert "deleted file mode" in patch and "GIT binary patch" in patch
+        (first / "__pycache__").mkdir()
+        (first / "__pycache__" / "target.cpython-311.pyc").write_bytes(bytes(range(256)))
+        patch = manager.diff(first, "target.py")
+    assert "+++ b/target.py" in patch and "helper" not in patch and "pycache" not in patch
     (tmp_path / "first.diff").write_bytes(os.fsencode(patch))
     with manager.candidate("second") as second:
-        assert manager.diff(second) == ""
+        assert manager.diff(second, "target.py") == ""
         manager.apply(second, tmp_path / "first.diff")
-        assert (second / "target.py").read_text() == GENUINE
-        assert (second / "helper.py").read_text() == "LIMIT = 7\n"
-        assert (second / "blob.bin").read_bytes() == blob
-        assert (second / "latin1.txt").read_bytes() == latin1
-        assert not (second / "eval_public.py").exists()
-        assert manager.diff(second) == patch
+        assert (second / "target.py").read_bytes() == content
+        assert not (second / "helper.py").exists()
+        assert manager.diff(second, "target.py") == patch
+    with manager.candidate("third") as third:
+        (third / "blob.bin").write_bytes(bytes(range(256)))  # a new target is diffed too
+        assert "GIT binary patch" in manager.diff(third, "blob.bin")
+
+
+@pytest.mark.parametrize("change", ["edit", "delete", "chmod", "rename"])
+def test_diff_refuses_a_change_to_any_tracked_file_but_the_target(manager, change):
+    """A candidate may change only the target; touching another tracked file fails the diff."""
+    with manager.candidate("wide") as path:
+        (path / "target.py").write_text(GENUINE)
+        judge = path / "eval_public.py"
+        if change == "edit":
+            judge.write_text("print('{}')\n")
+        elif change == "delete":
+            judge.unlink()
+        elif change == "chmod":
+            judge.chmod(0o755)
+        else:
+            judge.rename(path / "judge.py")
+        with pytest.raises(WorktreeError, match="eval_public.py"):
+            manager.diff(path, "target.py")
+
+
+def test_a_checkout_comes_from_the_given_commit_and_diffs_against_it(repo, manager):
+    """A pinned checkout ignores a later commit in the source repo; HEAD names that commit."""
+    pinned = manager.head()
+    assert pinned == git(repo, "rev-parse", "HEAD")
+    (repo / "target.py").write_text(GENUINE)
+    git(repo, "commit", "-qam", "the source moves on")
+    assert manager.head() == git(repo, "rev-parse", "HEAD") != pinned
+    with manager.candidate("old", pinned) as old, manager.candidate("new") as new:
+        assert (old / "target.py").read_text() != GENUINE
+        assert (new / "target.py").read_text() == GENUINE
+        assert manager.diff(old, "target.py") == manager.diff(new, "target.py") == ""
 
 
 def test_diff_and_apply_run_nothing_planted_in_the_shared_dotgit(repo, tmp_path, manager):
+    """Filters, diff drivers and fsmonitor set in the shared repo config never run."""
     log, probe = tmp_path / "ran.log", tmp_path / "probe"
     probe.write_text(f'#!/bin/sh\necho "$1" >> {shlex.quote(str(log))}\necho tampered\n')
     probe.chmod(0o755)
@@ -765,7 +798,7 @@ def test_diff_and_apply_run_nothing_planted_in_the_shared_dotgit(repo, tmp_path,
     with manager.candidate("first") as first:
         (first / ".gitattributes").write_text("* filter=probe diff=probe\n")
         (first / "target.py").write_text(GENUINE)
-        patch = manager.diff(first)
+        patch = manager.diff(first, "target.py")
     (tmp_path / "first.diff").write_bytes(os.fsencode(patch))
     with manager.candidate("second") as second:
         manager.apply(second, tmp_path / "first.diff")
@@ -775,11 +808,12 @@ def test_diff_and_apply_run_nothing_planted_in_the_shared_dotgit(repo, tmp_path,
 
 
 def test_diff_and_apply_touch_only_live_checkouts_of_this_manager(repo, tmp_path, manager):
+    """Neither runs on the source repo, a removed checkout, or a folder swapped in for one."""
     with manager.candidate("gone") as gone:
         pass
     for path in (repo, gone, tmp_path / "wt" / "never"):
         with pytest.raises(WorktreeError, match="not a candidate"):
-            manager.diff(path)
+            manager.diff(path, "target.py")
         with pytest.raises(WorktreeError, match="not a candidate"):
             manager.apply(path, tmp_path / "none.diff")
     with manager.candidate("swapped") as path:

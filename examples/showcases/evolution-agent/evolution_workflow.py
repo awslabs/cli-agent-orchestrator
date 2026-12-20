@@ -207,7 +207,7 @@ def run_evolution(
                     if sel.parent_id:
                         manager.apply(checkout, patches / f"{sel.parent_id}.diff")
                     summary = _mutate(agent_step, inputs, gen, sel, task, checkout)
-                    diff = manager.diff(checkout)
+                    diff = manager.diff(checkout, inputs["target_file"])
                     if diff and not archive.has_diff(diff_fingerprint(diff)):
                         manifest.verify(checkout)
                         state.ledger.charge_eval_call()

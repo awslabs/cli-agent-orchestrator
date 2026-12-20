@@ -66,7 +66,7 @@ def _git(repo: Path, *args: str, extra: dict[str, str] | None = None) -> str:
     return os.fsdecode(stdout)
 
 
-def _fill(path: Path) -> None:
+def _fill(path: Path) -> str:
     """Write the files and index of a new checkout, as ``git worktree add`` would.
 
     Git cannot switch filter drivers off, and any candidate can plant one in the shared
@@ -75,6 +75,7 @@ def _fill(path: Path) -> None:
     and git writes each file as it is stored.
 
     :param path: a checkout that ``git worktree add --no-checkout`` made.
+    :returns: the commit that it checked out.
     :raises WorktreeError: if git fails.
     """
     where = ("rev-parse", "--path-format=absolute", "--git-path", "index", "--git-path", "objects")
@@ -82,6 +83,7 @@ def _fill(path: Path) -> None:
     with _empty_repo(objects, fmt) as empty:
         work = ("--git-dir", empty, "--work-tree", ".")
         _git(path, *work, "read-tree", "--reset", "-u", commit, extra={"GIT_INDEX_FILE": index})
+    return commit
 
 
 @contextmanager
@@ -140,6 +142,7 @@ class WorktreeManager:
             raise WorktreeError(f"worktree base {self.base} overlaps the source repo {self.repo}")
         self.base.mkdir(parents=True, exist_ok=True)
         self._live: dict[Path, int] = {}
+        self._commits: dict[Path, str] = {}  # the commit that each live checkout came from
         self._owner = f"evolution candidate {uuid.uuid4().hex}"
         # Open descriptors pin the inodes of the base folder and of each live checkout, so a
         # folder made later at one of their paths can never pass for it. Opened last, so a
@@ -171,8 +174,16 @@ class WorktreeManager:
                 os.close(self._base_fd)
                 self._base_fd = None
 
-    def create(self, name: str) -> Path:
-        """Add a detached worktree of the source ``HEAD`` at ``base/name``; no branch is made.
+    def head(self) -> str:
+        """Name the commit that the source ``HEAD`` points at now.
+
+        :returns: the full commit id.
+        :raises WorktreeError: if git fails, as in a repo without a commit.
+        """
+        return _git(self.repo, "rev-parse", "--verify", "HEAD^{commit}").strip()
+
+    def create(self, name: str, commit: str = "HEAD") -> Path:
+        """Add a detached worktree of ``commit`` at ``base/name``; no branch is made.
 
         Git writes its files from the source repo's objects alone, so no filter driver runs,
         not even one of your own such as Git LFS. If git fails after it made the checkout, as
@@ -183,6 +194,7 @@ class WorktreeManager:
         for recovery.
 
         :param name: new entry directly in the base folder.
+        :param commit: commit to check out, such as one that :meth:`head` named.
         :returns: the worktree path.
         :raises WorktreeError: if the manager is closed, the base folder is not the one it
             made, the path is outside the base, the base itself, nested, or already on disk or
@@ -195,11 +207,12 @@ class WorktreeManager:
                 raise WorktreeError(f"unsafe candidate path {name!r} for base {self.base}")
             try:
                 add = ("add", "--no-checkout", "--lock", "--reason", self._owner, "--detach")
-                _git(self.repo, "worktree", *add, str(path), "HEAD")
+                _git(self.repo, "worktree", *add, str(path), commit)
                 self._check_base()  # before git writes files at the path
-                _fill(path)
+                checked_out = _fill(path)
                 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
                 self._live[path] = os.open(path.name, flags, dir_fd=self._check_base())
+                self._commits[path] = checked_out
             except BaseException:
                 if self._owned(path):
                     self._check_base()  # raises if the base folder was replaced: keep it all
@@ -227,24 +240,33 @@ class WorktreeManager:
                 raise WorktreeError(f"{path} is not a candidate worktree of this manager")
             self._delete(path, self._live[path])
             os.close(self._live.pop(path))
+            del self._commits[path]
 
-    def diff(self, path: Path) -> str:
-        """Diff a live checkout against the source ``HEAD``: changed, new and deleted files.
+    def diff(self, path: Path, target: str) -> str:
+        """Diff the target file of a live checkout against the commit that it came from.
 
-        Git runs from an empty repo that borrows the source objects, as when it wrote the
-        checkout, so nothing planted in the shared ``.git`` folder runs or shapes the diff.
-        The diff is taken against the source ``HEAD``, so a commit made in the checkout hides
-        nothing. New files that a ``.gitignore`` in the checkout lists are left out.
+        The diff holds ``target`` alone, and no other tracked file may differ from the commit;
+        files that git does not track, such as ``__pycache__``, are left out. Git runs from an
+        empty repo that borrows the source objects, as when it wrote the checkout, so nothing
+        planted in the shared ``.git`` folder runs or shapes the diff. The diff is taken
+        against the checkout's commit, so a commit made in the checkout hides nothing.
 
         :param path: a path that :meth:`create` returned and that is not removed yet.
-        :returns: the diff, binary changes included, decoded as file names are; empty if
-            nothing changed.
-        :raises WorktreeError: as :meth:`_borrowed` does, or if git fails.
+        :param target: the file to diff, relative to the checkout; it may be new or deleted.
+        :returns: the diff of the target, binary changes included, decoded as file names are;
+            empty if it did not change.
+        :raises WorktreeError: as :meth:`_borrowed` does, if git fails, or if a tracked file
+            other than ``target`` changed.
         """
         with self._borrowed(path) as (git, commit):
             git("read-tree", commit)
-            git("add", "-A")
-            return git("diff", "--cached", "--binary", commit)
+            git("add", "--update")  # tracked files only, deletions included
+            if os.path.lexists(path / target):
+                git("add", "--", target)  # a new target, too
+            changed = git("diff", "--cached", "--name-only", "-z", "--no-renames", commit)
+            if others := sorted(set(changed.split("\0")) - {"", target}):
+                raise WorktreeError(f"{path}: tracked files other than {target} changed: {others}")
+            return git("diff", "--cached", "--binary", commit, "--", target)
 
     def apply(self, path: Path, patch: Path) -> None:
         """Apply a patch file that holds a :meth:`diff` to a live checkout, with git run as there.
@@ -263,7 +285,7 @@ class WorktreeManager:
 
         :param path: a path that :meth:`create` returned and that is not removed yet.
         :returns: a context manager that yields a git runner for the checkout with an index
-            of its own, and the source ``HEAD`` commit.
+            of its own and literal pathspecs, and the commit that the checkout came from.
         :raises WorktreeError: if this manager did not create the path, or the base folder or
             the folder at the path is not the one it made.
         """
@@ -274,13 +296,11 @@ class WorktreeManager:
             if found is None or not os.path.samestat(found, os.fstat(self._live[path])):
                 raise WorktreeError(f"{path} is not the checkout this manager made")
             where = ("rev-parse", "--path-format=absolute", "--git-path", "objects")
-            objects, fmt, commit = _git(
-                self.repo, *where, "--show-object-format", "HEAD"
-            ).splitlines()
+            objects, fmt = _git(self.repo, *where, "--show-object-format").splitlines()
             with _empty_repo(objects, fmt) as empty:
                 index = {"GIT_INDEX_FILE": str(Path(empty, "index"))}
-                work = ("--git-dir", empty, "--work-tree", ".")
-                yield partial(_git, path, *work, extra=index), commit
+                work = ("--git-dir", empty, "--work-tree", ".", "--literal-pathspecs")
+                yield partial(_git, path, *work, extra=index), self._commits[path]
 
     def _delete(self, path: Path, fd: int) -> None:
         """Delete the checkout at ``path`` and git's record of it, as :meth:`remove` describes.
@@ -325,7 +345,7 @@ class WorktreeManager:
         return self._base_fd
 
     @contextmanager
-    def candidate(self, name: str) -> Iterator[Path]:
+    def candidate(self, name: str, commit: str = "HEAD") -> Iterator[Path]:
         """Yield a fresh candidate worktree and remove it on every exit path.
 
         A candidate shares refs and config with the source repo, so on exit this also
@@ -333,12 +353,13 @@ class WorktreeManager:
         reports a change; it does not undo it.
 
         :param name: worktree name, as for :meth:`create`.
+        :param commit: commit to check out, as for :meth:`create`.
         :returns: a context manager that yields the worktree path.
         :raises WorktreeError: as :meth:`create` and :meth:`remove` do, or on exit if the
             source repo changed.
         """
         before = self._source_state()
-        path = self.create(name)
+        path = self.create(name, commit)
         try:
             yield path
         finally:
