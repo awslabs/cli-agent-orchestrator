@@ -139,8 +139,9 @@ def _load_search(path: Path) -> tuple[IslandArchive, ABMCTSController, int]:
     data = strict_json.loads(path.read_bytes())
     if type(data) is not dict or data.keys() != {"archive", "controller", "stale"}:
         raise ValueError(f"{path}: invalid search checkpoint")
-    controller = ABMCTSController.from_dict(data["controller"])
-    return IslandArchive.from_dict(data["archive"]), controller, data["stale"]
+    archive = IslandArchive.from_dict(data["archive"])
+    controller = ABMCTSController.from_dict(data["controller"], archive.num_islands)
+    return archive, controller, data["stale"]
 
 
 def run_evolution(

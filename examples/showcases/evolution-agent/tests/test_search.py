@@ -3,7 +3,6 @@
 The workflow tests drive real git repos and the fixture judges; only the agent steps are stubbed.
 """
 
-import hashlib
 import json
 import math
 import os
@@ -17,7 +16,7 @@ from pathlib import Path
 import evolution_workflow
 import pytest
 import strict_json
-from archive import Candidate, IslandArchive, diff_fingerprint
+from archive import Candidate, IslandArchive, fingerprint
 from controller import ABMCTSController, StopPolicy
 from state import BudgetLedger, EvolutionState
 from test_core import FIXTURE, GENUINE, OVERFIT, init_repo
@@ -28,11 +27,15 @@ from cao_workflow.models import StepHandle
 from cli_agent_orchestrator.constants import WORKFLOW_NAME_RE
 
 
+def fp(text: str) -> str:
+    """The fingerprint of target.py holding ``text``."""
+    return fingerprint("target.py", "100644", text.encode())
+
+
 def cand(cid, island=0, score=0.5, status="accepted", metrics=None, diff=None) -> Candidate:
-    """A candidate whose diff fingerprint is that of ``diff``, or of its own id."""
-    fingerprint = diff_fingerprint(diff or cid)
+    """A candidate whose fingerprint is that of target.py holding ``diff``, or its own id."""
     return Candidate(
-        cid, None, island, score, None, fingerprint, metrics or {}, cid, status, "0.25"
+        cid, None, island, score, None, fp(diff or cid), metrics or {}, cid, status, "0.25"
     )
 
 
@@ -44,25 +47,29 @@ def ids(candidates) -> set[str]:
 # --- archive.py -----------------------------------------------------------------------
 
 
-def test_fingerprint_is_the_same_for_lf_crlf_and_cr_line_endings():
-    lf = "--- a/target.py\n+++ b/target.py\n@@ -1 +1 @@\n-old\n+new\n"
-    crlf, cr = lf.replace("\n", "\r\n"), lf.replace("\n", "\r")
-    assert diff_fingerprint(lf) == diff_fingerprint(crlf) == diff_fingerprint(cr)
-    assert diff_fingerprint(lf) == hashlib.sha256(lf.encode()).hexdigest()
-    assert diff_fingerprint(lf) != diff_fingerprint(lf.replace("+new", "+other"))
+def test_fingerprint_is_the_same_for_text_with_lf_crlf_or_cr_line_endings():
+    """The same text change with other line endings is a duplicate; other content is not."""
+    lf = b"def is_prime(n):\n    return n > 1\n"
+    crlf, cr = lf.replace(b"\n", b"\r\n"), lf.replace(b"\n", b"\r")
+    assert fingerprint("target.py", "100644", crlf) == fingerprint("target.py", "100644", lf)
+    assert fingerprint("target.py", "100644", cr) == fingerprint("target.py", "100644", lf)
+    assert fingerprint("target.py", "100644", lf.replace(b"1", b"2")) != fp(lf.decode())
 
 
-def test_fingerprint_hashes_undecodable_diff_bytes_as_they_were():
-    raw = b"+caf\xe9\n"  # Latin-1 text: git output carries it as a surrogate escape
-    assert diff_fingerprint(os.fsdecode(raw)) == hashlib.sha256(raw).hexdigest()
+def test_fingerprint_keeps_binary_bytes_and_tells_paths_and_modes_apart():
+    """Content with a NUL byte is hashed as it is; another path or mode is another change."""
+    assert fingerprint("a.bin", "100644", b"\0\r\n") != fingerprint("a.bin", "100644", b"\0\n")
+    assert fp("x\n") != fingerprint("other.py", "100644", b"x\n")
+    assert fp("x\n") != fingerprint("target.py", "100755", b"x\n")
+    assert fingerprint("target.py", "deleted", b"") != fp("")
 
 
 def test_every_status_registers_its_diff_for_dedup():
     archive = IslandArchive(num_islands=2, max_per_island=4, migrate_every=2)
     for i, status in enumerate(("accepted", "rejected", "failed")):
         archive.add(cand(f"c{i}", island=i % 2, status=status, diff=f"diff {i}"))
-    assert all(archive.has_diff(diff_fingerprint(f"diff {i}")) for i in range(3))
-    assert not archive.has_diff(diff_fingerprint("never seen"))
+    assert all(archive.has_diff(fp(f"diff {i}")) for i in range(3))
+    assert not archive.has_diff(fp("never seen"))
 
 
 @pytest.mark.parametrize(
@@ -117,7 +124,7 @@ def test_trimming_keeps_the_elite_and_drops_failed_then_rejected_then_weak_candi
     assert ids(archive.islands[0]) == {"best", "weak", "good"}
     archive.add(cand("better", score=0.7))
     assert ids(archive.islands[0]) == {"best", "good", "better"}
-    assert all(archive.has_diff(diff_fingerprint(c)) for c in ("lost", "overfit", "weak"))
+    assert all(archive.has_diff(fp(c)) for c in ("lost", "overfit", "weak"))
 
 
 def test_pareto_elites_stay_even_past_the_cap():
@@ -160,6 +167,15 @@ def test_ring_migration_copies_each_best_elite_once_and_skips_known_diffs():
     assert IslandArchive(num_islands=1, max_per_island=8, migrate_every=2).migrate() == 0
 
 
+def test_migration_counts_only_the_copies_that_the_next_island_keeps():
+    """A copy that trimming drops at once from a full island is not counted as moved."""
+    archive = IslandArchive(num_islands=2, max_per_island=1, migrate_every=2)
+    archive.add(cand("weak", island=0, score=0.4))
+    archive.add(cand("strong", island=1, score=0.9))
+    assert archive.migrate() == 1  # weak's copy loses island 1 to strong at once
+    assert ids(archive.islands[0]) == ids(archive.islands[1]) == {"strong"}
+
+
 def sample_archive() -> IslandArchive:
     """An archive with every status, a parent link, a holdout score and a trimmed-away diff."""
     archive = IslandArchive(num_islands=2, max_per_island=2, migrate_every=3)
@@ -175,7 +191,7 @@ def test_checkpoint_round_trips_through_strict_json():
     data = strict_json.loads(json.dumps(archive.to_dict()).encode())
     loaded = IslandArchive.from_dict(data)
     assert loaded.to_dict() == archive.to_dict()
-    assert loaded.has_diff(diff_fingerprint("trimmed"))
+    assert loaded.has_diff(fp("trimmed"))
     assert loaded.islands[1][0].parent_id == "root"
 
 
@@ -202,6 +218,13 @@ def test_checkpoint_load_refuses_corrupt_data(corrupt):
     corrupt(data)
     with pytest.raises(ValueError):
         IslandArchive.from_dict(data)
+
+
+def test_checkpoint_load_refuses_seen_entries_that_are_not_text_even_in_an_empty_archive():
+    """An empty archive writes back any sorted list, so the types of seen are checked first."""
+    data = IslandArchive(num_islands=1, max_per_island=8, migrate_every=2).to_dict()
+    with pytest.raises(ValueError, match="seen"):
+        IslandArchive.from_dict(data | {"seen": [7]})
 
 
 # --- controller.py --------------------------------------------------------------------
@@ -280,9 +303,21 @@ def test_controller_checkpoint_resumes_the_same_draws():
     controller = ABMCTSController(seed=5)
     picks(controller, archive, 4)
     resumed = ABMCTSController.from_dict(
-        strict_json.loads(json.dumps(controller.to_dict()).encode())
+        strict_json.loads(json.dumps(controller.to_dict()).encode()), num_islands=1
     )
     assert picks(resumed, archive, 10) == picks(controller, archive, 10)
+
+
+def test_controller_checkpoint_is_a_copy_that_later_draws_and_updates_leave_alone():
+    """A checkpoint taken before a draw still describes the controller as it was then."""
+    archive = two_elites()
+    controller = ABMCTSController(seed=5)
+    picks(controller, archive, 2)
+    saved = controller.to_dict()
+    before = json.dumps(saved)
+    picks(controller, archive, 3)
+    controller.update("a", 0, "CONT", 1.0, improved=True)
+    assert json.dumps(saved) == before
 
 
 @pytest.mark.parametrize(
@@ -292,6 +327,9 @@ def test_controller_checkpoint_resumes_the_same_draws():
         lambda d: d.pop("rng"),
         lambda d: d["gen_arms"].update({"0": [0.5]}),
         lambda d: d["gen_arms"].update({"x": [0.5, 0.5]}),
+        lambda d: d["gen_arms"].update({"00": [0.5, 0.5]}),  # would collide with island 0
+        lambda d: d["gen_arms"].update({"-1": [0.5, 0.5]}),
+        lambda d: d["gen_arms"].update({"1": [0.5, 0.5]}),  # the run has one island
         lambda d: d["cont_arms"].update(a=[0.5, -1.0]),
         lambda d: d["cont_arms"].update(a=[0.5, 10**400]),
         lambda d: d.update(rng=[3, [1, 2], None]),
@@ -303,7 +341,7 @@ def test_controller_checkpoint_load_refuses_corrupt_data(corrupt):
     data = json.loads(json.dumps(controller.to_dict()))
     corrupt(data)
     with pytest.raises(ValueError):
-        ABMCTSController.from_dict(data)
+        ABMCTSController.from_dict(data, num_islands=1)
 
 
 POLICY = StopPolicy(

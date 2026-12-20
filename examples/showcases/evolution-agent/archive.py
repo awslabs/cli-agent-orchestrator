@@ -1,13 +1,32 @@
-"""Island archive of candidates: Pareto elites, dedup by diff fingerprint, ring migration."""
+"""Island archive of candidates: Pareto elites, dedup by content fingerprint, ring migration."""
 
 import hashlib
 import math
+import os
 import sys
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Literal
 
 STATUSES = ("accepted", "rejected", "failed")
+
+
+def fingerprint(path: str, mode: str, content: bytes) -> str:
+    """Fingerprint a file as a candidate left it, so that the same change is evaluated only once.
+
+    Text, content without a NUL byte, is hashed with its CRLF and CR line endings as LF, so a
+    change that differs only in its line endings counts as the same change. Binary content is
+    hashed as it is. A diff could not serve: its blob ids and its hunks change with the line
+    endings.
+
+    :param path: the file's path in the repo.
+    :param mode: its git mode, such as ``100644``, or ``deleted``.
+    :param content: its bytes; the link text for a symlink.
+    :returns: the SHA-256 hex digest.
+    """
+    if b"\0" not in content:
+        content = content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.sha256(b"\0".join([os.fsencode(path), mode.encode(), content])).hexdigest()
 
 
 def diff_fingerprint(diff_text: str) -> str:
@@ -177,7 +196,8 @@ class IslandArchive:
         The bests are taken before any copy, so one call moves a candidate one island at
         most. A copy is skipped if its diff is already on the next island.
 
-        :returns: the number of candidates copied.
+        :returns: the number of copies that the next island keeps; trimming a full island can
+            drop a copy at once.
         """
         bests = [
             max(self.elites(i), key=lambda c: c.score, default=None)
@@ -188,8 +208,9 @@ class IslandArchive:
             to = (i + 1) % self.num_islands
             if best is None or any(c.diff_sha256 == best.diff_sha256 for c in self.islands[to]):
                 continue
-            self.add(replace(best, island=to))
-            moved += 1
+            migrant = replace(best, island=to)
+            self.add(migrant)
+            moved += any(c is migrant for c in self.islands[to])
         return moved
 
     def to_dict(self) -> dict:
@@ -222,7 +243,11 @@ class IslandArchive:
             for members in data["islands"]:
                 for row in members:
                     archive.add(Candidate(**row))
-            archive._seen.update(data["seen"])
+            seen = data["seen"]
+            # Checked here: to_dict writes an empty archive's seen back as it came, any types.
+            if type(seen) is not list or not all(type(s) is str for s in seen):
+                raise ValueError("seen must be a list of fingerprints")
+            archive._seen.update(seen)
             same = archive.to_dict() == data
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"invalid archive checkpoint: {exc}") from None

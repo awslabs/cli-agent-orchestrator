@@ -45,6 +45,20 @@ def _arm(value: object) -> list[float]:
     raise ValueError(f"invalid posterior {value!r}")
 
 
+def _island(key: str, num_islands: int) -> int:
+    """Check one saved island key.
+
+    :param key: the key, which JSON keeps as text.
+    :param num_islands: islands of the run.
+    :returns: the island.
+    :raises ValueError: unless the key is the number of an island written as
+        :meth:`ABMCTSController.to_dict` writes it, so ``"00"`` cannot pass for ``"0"``.
+    """
+    if key.isdecimal() and str(int(key)) == key and int(key) < num_islands:
+        return int(key)
+    raise ValueError(f"invalid island key {key!r}")
+
+
 class ABMCTSController:
     """Choose between a new candidate and a refinement by Thompson sampling, as AB-MCTS does.
 
@@ -110,23 +124,26 @@ class ABMCTSController:
     def to_dict(self) -> dict:
         """Describe the posteriors and the random state as JSON-compatible data.
 
-        :returns: the checkpoint data; :meth:`from_dict` resumes the same draws from it.
+        :returns: the checkpoint data, a copy that later draws and updates leave unchanged;
+            :meth:`from_dict` resumes the same draws from it.
         """
         version, internal, gauss = self.rng.getstate()
         return {
-            "gen_arms": {str(island): arm for island, arm in self.gen_arms.items()},
-            "cont_arms": self.cont_arms,
+            "gen_arms": {str(island): list(arm) for island, arm in self.gen_arms.items()},
+            "cont_arms": {node: list(arm) for node, arm in self.cont_arms.items()},
             "rng": [version, list(internal), gauss],
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "ABMCTSController":
+    def from_dict(cls, data: dict, num_islands: int) -> "ABMCTSController":
         """Rebuild a controller that :meth:`to_dict` described, and refuse anything else.
 
         :param data: the checkpoint data.
+        :param num_islands: islands of the run; every GEN arm must belong to one.
         :returns: the controller, which continues the saved draws.
-        :raises ValueError: if a key is missing or extra, a posterior is invalid, or the
-            random state does not load.
+        :raises ValueError: if a key is missing or extra, an island key is not as
+            :meth:`to_dict` writes an island of the run, a posterior is invalid, or the random
+            state does not load.
         """
         if type(data) is not dict or data.keys() != {"gen_arms", "cont_arms", "rng"}:
             raise ValueError("a controller checkpoint needs exactly gen_arms, cont_arms and rng")
@@ -134,7 +151,8 @@ class ABMCTSController:
         try:
             version, internal, gauss = data["rng"]
             controller.rng.setstate((version, tuple(internal), gauss))
-            controller.gen_arms = {int(i): _arm(arm) for i, arm in data["gen_arms"].items()}
+            gen_arms = data["gen_arms"].items()
+            controller.gen_arms = {_island(i, num_islands): _arm(arm) for i, arm in gen_arms}
             controller.cont_arms = {str(c): _arm(arm) for c, arm in data["cont_arms"].items()}
         except (AttributeError, TypeError, ValueError) as exc:
             raise ValueError(f"invalid controller checkpoint: {exc}") from None
