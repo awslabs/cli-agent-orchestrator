@@ -241,30 +241,29 @@ class WorktreeManager:
             nothing changed.
         :raises WorktreeError: as :meth:`_borrowed` does, or if git fails.
         """
-        with self._borrowed(path) as (git, commit, _):
+        with self._borrowed(path) as (git, commit):
             git("read-tree", commit)
             git("add", "-A")
             return git("diff", "--cached", "--binary", commit)
 
-    def apply(self, path: Path, patch: str) -> None:
-        """Apply a diff that :meth:`diff` returned to a live checkout, with git run as there.
+    def apply(self, path: Path, patch: Path) -> None:
+        """Apply a patch file that holds a :meth:`diff` to a live checkout, with git run as there.
 
         :param path: a path that :meth:`create` returned and that is not removed yet.
-        :param patch: the diff.
+        :param patch: the patch file; a relative path is taken from the current folder.
         :raises WorktreeError: as :meth:`_borrowed` does, or if the patch does not apply, as
             one with a path outside the checkout does not.
         """
-        with self._borrowed(path) as (git, _, empty):
-            Path(empty, "patch").write_bytes(os.fsencode(patch))
-            git("apply", str(Path(empty, "patch")))
+        with self._borrowed(path) as (git, _):
+            git("apply", str(Path(patch).resolve()))
 
     @contextmanager
-    def _borrowed(self, path: Path) -> Iterator[tuple[Callable[..., str], str, str]]:
+    def _borrowed(self, path: Path) -> Iterator[tuple[Callable[..., str], str]]:
         """Run git on a live checkout through an empty repo that borrows the source objects.
 
         :param path: a path that :meth:`create` returned and that is not removed yet.
         :returns: a context manager that yields a git runner for the checkout with an index
-            of its own, the source ``HEAD`` commit, and the empty repo's folder.
+            of its own, and the source ``HEAD`` commit.
         :raises WorktreeError: if this manager did not create the path, or the base folder or
             the folder at the path is not the one it made.
         """
@@ -281,7 +280,7 @@ class WorktreeManager:
             with _empty_repo(objects, fmt) as empty:
                 index = {"GIT_INDEX_FILE": str(Path(empty, "index"))}
                 work = ("--git-dir", empty, "--work-tree", ".")
-                yield partial(_git, path, *work, extra=index), commit, empty
+                yield partial(_git, path, *work, extra=index), commit
 
     def _delete(self, path: Path, fd: int) -> None:
         """Delete the checkout at ``path`` and git's record of it, as :meth:`remove` describes.

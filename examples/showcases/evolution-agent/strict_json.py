@@ -1,4 +1,4 @@
-"""Strict JSON for state files and evaluator results, which a candidate could forge, and atomic writes."""
+"""Strict JSON for state files and evaluator output that a candidate could forge; atomic writes."""
 
 import json
 import math

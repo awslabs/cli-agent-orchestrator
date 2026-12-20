@@ -86,16 +86,6 @@ def gone(pid: int) -> bool:
     return False
 
 
-@pytest.fixture(autouse=True)
-def isolated_git(monkeypatch):
-    """Keep the user's git config out, so signing or hooks cannot change a test."""
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    for role in ("AUTHOR", "COMMITTER"):
-        monkeypatch.setenv(f"GIT_{role}_NAME", "evo-test")
-        monkeypatch.setenv(f"GIT_{role}_EMAIL", "evo-test@example.invalid")
-
-
 def init_repo(path: Path) -> Path:
     """Make a source repo at ``path`` on main with the fixture target and its public evaluator.
 
@@ -735,7 +725,7 @@ def test_nothing_planted_in_the_shared_dotgit_runs_or_changes_a_later_checkout(
     assert not log.exists()
 
 
-def test_diff_holds_every_change_against_the_source_head_and_apply_replays_it(manager):
+def test_diff_holds_every_change_against_the_source_head_and_apply_replays_it(manager, tmp_path):
     blob, latin1 = bytes(range(256)), b"caf\xe9\n"
     with manager.candidate("first") as first:
         (first / "target.py").write_text(GENUINE)
@@ -747,9 +737,10 @@ def test_diff_holds_every_change_against_the_source_head_and_apply_replays_it(ma
         patch = manager.diff(first)
     assert "+++ b/target.py" in patch and "+++ b/helper.py" in patch
     assert "deleted file mode" in patch and "GIT binary patch" in patch
+    (tmp_path / "first.diff").write_bytes(os.fsencode(patch))
     with manager.candidate("second") as second:
         assert manager.diff(second) == ""
-        manager.apply(second, patch)
+        manager.apply(second, tmp_path / "first.diff")
         assert (second / "target.py").read_text() == GENUINE
         assert (second / "helper.py").read_text() == "LIMIT = 7\n"
         assert (second / "blob.bin").read_bytes() == blob
@@ -775,8 +766,9 @@ def test_diff_and_apply_run_nothing_planted_in_the_shared_dotgit(repo, tmp_path,
         (first / ".gitattributes").write_text("* filter=probe diff=probe\n")
         (first / "target.py").write_text(GENUINE)
         patch = manager.diff(first)
+    (tmp_path / "first.diff").write_bytes(os.fsencode(patch))
     with manager.candidate("second") as second:
-        manager.apply(second, patch)
+        manager.apply(second, tmp_path / "first.diff")
         assert (second / "target.py").read_text() == GENUINE
     assert "tampered" not in patch
     assert not log.exists()
@@ -789,12 +781,12 @@ def test_diff_and_apply_touch_only_live_checkouts_of_this_manager(repo, tmp_path
         with pytest.raises(WorktreeError, match="not a candidate"):
             manager.diff(path)
         with pytest.raises(WorktreeError, match="not a candidate"):
-            manager.apply(path, "")
+            manager.apply(path, tmp_path / "none.diff")
     with manager.candidate("swapped") as path:
         path.rename(tmp_path / "moved")
         path.mkdir()  # a folder that took the checkout's place
         with pytest.raises(WorktreeError, match="not the checkout"):
-            manager.apply(path, "")
+            manager.apply(path, tmp_path / "none.diff")
         path.rmdir()
         (tmp_path / "moved").rename(path)
 
