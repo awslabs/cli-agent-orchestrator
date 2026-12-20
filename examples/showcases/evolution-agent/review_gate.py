@@ -4,8 +4,10 @@ The evidence has the layout that ``.github/pr-review/pr_review.py`` reads, so th
 also go to a full PR review. Nothing is pushed, and no pull request is opened.
 """
 
+import errno
 import os
 import re
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -77,6 +79,9 @@ def build_local_review_evidence(
     the source repo's object store, where no ref names them, so a checkout of ``head_sha`` can
     be made for a full PR review; no ref, index or file of the repo changes. ``html_url`` only
     has the form that ``pr_review.py`` checks: nothing is pushed, and no pull request is opened.
+    The files are written to a staging folder beside ``evidence_dir`` and published with one
+    rename, which refuses a folder that holds files; so a reader, or a second writer, finds the
+    whole bundle or none.
 
     :param repo_dir: the source repo; its commit ids must be SHA-1, as ``pr_review.py`` reads.
     :param pinned_head: the base commit, such as the one that the evolution run pinned.
@@ -87,9 +92,10 @@ def build_local_review_evidence(
     :param pr_number: the pull request number, at least 1.
     :returns: the evidence folder, resolved.
     :raises ValueError: if ``repo`` or ``pr_number`` is invalid, ``evidence_dir`` overlaps the
-        repo or holds files, the repo has no SHA-1 ids, or the patch changes another file; then
-        no evidence file is written.
+        repo or holds files (another writer's bundle, too), the repo has no SHA-1 ids, or the
+        patch changes another file; then no evidence file is published.
     :raises WorktreeError: if git fails, as when the patch does not apply.
+    :raises OSError: if a file cannot be written; then no evidence file is published.
     """
     if type(repo) is not str or not _REPO.fullmatch(repo):
         raise ValueError(f"invalid repo {repo!r}: not owner/name")
@@ -119,10 +125,7 @@ def build_local_review_evidence(
             raise ValueError(f"the patch must change {target} alone, not {changed[1::2]}")
         binary = git(*_DIFF, "--numstat", "-z", base, head).startswith("-\t-\t")
         patch = git(*_DIFF, "--unified=3", "--src-prefix=a/", "--dst-prefix=b/", base, head)
-    evidence.mkdir(parents=True, exist_ok=True)
-    (evidence / "diff.patch").write_bytes(os.fsencode(patch))
     entry = {"index": 1, "path": target, "status": changed[0], "old_path": "", "binary": binary}
-    strict_json.save(evidence / "changed_files.json", {"schema_version": 1, "files": [entry]})
     pr = {
         "schema_version": 1,
         "repo": repo,
@@ -135,7 +138,19 @@ def build_local_review_evidence(
         "base_ref": "main",
         "html_url": f"https://github.com/{repo}/pull/{pr_number}",
     }
-    strict_json.save(evidence / "pr.json", pr)
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=evidence.parent, prefix=f".{evidence.name}-") as tmp:
+        stage = Path(tmp, "bundle")
+        stage.mkdir()
+        (stage / "diff.patch").write_bytes(os.fsencode(patch))
+        strict_json.save(stage / "changed_files.json", {"schema_version": 1, "files": [entry]})
+        strict_json.save(stage / "pr.json", pr)
+        try:
+            os.rename(stage, evidence)  # replaces an empty folder; refuses one that holds files
+        except OSError as exc:
+            if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+            raise ValueError(f"evidence_dir {evidence} is not empty") from exc
     return evidence
 
 

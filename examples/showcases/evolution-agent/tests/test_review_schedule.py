@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 import evolution_schedule_guard as guard
 import evolution_workflow
 import pytest
+import review_gate
 import strict_json
 from distiller import DistillResult, count_changed_code_lines, distill_patch
 from evaluator import BoundedEvaluator, HoldoutGate
@@ -521,6 +523,80 @@ def test_review_evidence_refuses_a_patch_that_changes_another_file(repo, tmp_pat
     with pytest.raises(ValueError, match="target.py alone"):
         build(repo, tmp_path, {"target.py": GENUINE, "eval_public.py": "print('forged')\n"})
     assert not (tmp_path / "evidence").exists()
+
+
+def test_review_evidence_flags_a_binary_target(repo, tmp_path):
+    """A patch that makes the target binary is recorded with ``binary`` true."""
+    base = git(repo, "rev-parse", "HEAD")
+    (repo / "target.py").write_bytes(b"\x00\x01binary\n")
+    patch = tmp_path / "binary.diff"
+    patch.write_text(git(repo, "diff", "--binary") + "\n\n")  # git() strips the closing blank line
+    git(repo, "checkout", "--", ".")
+    evidence = build_local_review_evidence(repo, base, patch, "target.py", tmp_path / "evidence")
+    files = json.loads((evidence / "changed_files.json").read_text())["files"]
+    assert files == [
+        {"index": 1, "path": "target.py", "status": "M", "old_path": "", "binary": True}
+    ]
+
+
+def test_review_evidence_publishes_one_whole_bundle_when_two_writers_race(
+    repo, tmp_path, monkeypatch
+):
+    """Two builds that both found the folder empty race to publish; one whole bundle wins, and
+    the other build fails, so the files never mix two patches.
+    """
+    base = git(repo, "rev-parse", "HEAD")
+    patches = [
+        patch_of(repo, tmp_path / f"{name}.diff", {"target.py": text})
+        for name, text in (("a", GENUINE), ("b", OVERFIT))
+    ]
+    barrier, real = threading.Barrier(2, timeout=30), review_gate._git
+
+    def synced(cwd, *args, **options):
+        """Hold each writer after its emptiness check until both are there, then run git."""
+        if args[:1] == ("read-tree",):
+            barrier.wait()
+        return real(cwd, *args, **options)
+
+    monkeypatch.setattr(review_gate, "_git", synced)
+    evidence, outcomes = tmp_path / "evidence", []
+
+    def write(patch):
+        """Build the bundle of one patch, and keep the outcome."""
+        try:
+            outcomes.append(build_local_review_evidence(repo, base, patch, "target.py", evidence))
+        except ValueError as exc:
+            outcomes.append(exc)
+
+    threads = [threading.Thread(target=write, args=(patch,)) for patch in patches]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    [refused] = [outcome for outcome in outcomes if isinstance(outcome, ValueError)]
+    assert len(outcomes) == 2 and "not empty" in str(refused)
+    head = json.loads((evidence / "pr.json").read_text())["head_sha"]
+    assert (evidence / "diff.patch").read_text() == git(repo, "diff", "--text", base, head) + "\n"
+    assert [path for path in tmp_path.iterdir() if path.name.startswith(".")] == []
+
+
+def test_review_evidence_leaves_no_partial_bundle_when_a_write_fails(repo, tmp_path, monkeypatch):
+    """A failure before the last file leaves no evidence folder and no staging, so a retry works."""
+    real = strict_json.save
+
+    def fail_on_pr(path, *args, **options):
+        """Fail the write of pr.json, the last file."""
+        if Path(path).name == "pr.json":
+            raise OSError("disk full")
+        real(path, *args, **options)
+
+    monkeypatch.setattr(strict_json, "save", fail_on_pr)
+    with pytest.raises(OSError, match="disk full"):
+        build(repo, tmp_path)
+    assert not (tmp_path / "evidence").exists()
+    assert [path for path in tmp_path.iterdir() if path.name.startswith(".")] == []
+    monkeypatch.setattr(strict_json, "save", real)
+    assert (build(repo, tmp_path) / "pr.json").exists()
 
 
 def test_review_evidence_refuses_a_repo_with_sha256_commit_ids(tmp_path):
