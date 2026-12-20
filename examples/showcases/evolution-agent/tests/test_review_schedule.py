@@ -13,7 +13,9 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.request
 from datetime import date
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,8 +39,6 @@ from worktree import WorktreeError
 from cao_workflow import ShimHTTPError
 from cli_agent_orchestrator.constants import WORKFLOW_NAME_RE
 from cli_agent_orchestrator.models.provider import ProviderType
-from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
-from cli_agent_orchestrator.providers.codex import CodexProvider
 from cli_agent_orchestrator.services.flow_service import (
     _parse_flow_file,
     next_fire_times,
@@ -422,23 +422,6 @@ def test_distill_keeps_a_cao_halt_over_a_failing_cleanup(repo, winner, tmp_path)
 # --- review_gate.py -------------------------------------------------------------------
 
 APPROVE = '{"verdict": "approve", "blocking_findings": 0, "summary": "fine"}'
-SUMMARY_PREFIX = '{"verdict":"approve","blocking_findings":0,"summary":"'
-
-
-def pane_reply(provider: str, reply: str) -> str:
-    """Extract a review from a pane with an echoed task and an idle prompt.
-
-    :param provider: the default reviewer provider.
-    :param reply: the response rows without the provider marker.
-    :returns: the message that the workflow shim would receive.
-    """
-    if provider == "codex":
-        # A tmux capture can drop trailing spaces before the Codex extractor sees the rows.
-        rows = "\n".join(row.rstrip(" ") for row in reply.split("\n"))
-        pane = f"› Review the patch\n• {rows}\n\n› "
-        return CodexProvider("t", "s", "w").extract_last_message_from_script(pane)
-    pane = f"❯ Review the patch\n● {reply}\n\n❯ "
-    return ClaudeCodeProvider("t", "s", "w").extract_last_message_from_script(pane)
 
 
 def build(source, tmp_path, files=None, evidence=None, **options):
@@ -469,20 +452,22 @@ def load_pr_review():
     return module
 
 
-def reviewers_replying(*replies):
-    """Stub an agent step that hands out ``replies`` in order.
+def reviewers_replying(*reports):
+    """Stub reviewer steps and their separate CAO run view.
 
-    :param replies: the outputs of the reviewers.
-    :returns: the stub, and the list of its calls.
+    :param reports: stored JSON strings in step order, including invalid reports for tests.
+    :returns: the step stub, the view reader and the list of step calls.
     """
-    calls, queue = [], list(replies)
+    calls, view, queue = [], {}, iter(reports)
 
     def agent_step(provider, agent, prompt, **options):
-        """Record the call and reply as the next reviewer."""
+        """Record the verdict under the dispatched step ID and acknowledge it in the terminal."""
         calls.append((provider, agent, prompt, options))
-        return SimpleNamespace(output=queue.pop(0), replayed=False)
+        key = options["step_id"]
+        view[key] = {"id": key, "state": "completed", "output_json": next(queue)}
+        return SimpleNamespace(output="done", replayed=False)
 
-    return agent_step, calls
+    return agent_step, lambda: view, calls
 
 
 def test_review_evidence_is_a_bundle_that_pr_review_loads(repo, tmp_path):
@@ -660,12 +645,120 @@ def test_review_evidence_refuses_a_repo_with_sha256_commit_ids(tmp_path):
     assert not (tmp_path / "evidence").exists()
 
 
+def stub_run_view(monkeypatch, body):
+    """Serve a CAO run view in memory and verify the workflow identity on each request.
+
+    :param monkeypatch: pytest's environment and HTTP patcher.
+    :param body: the run view to return.
+    """
+    monkeypatch.setenv("CAO_API_BASE_URL", "http://localhost:9889/api///")
+    monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", "a/b ?#")
+
+    def fetch(url, *, timeout):
+        """Check the URL and timeout before returning the response stream."""
+        assert url == "http://localhost:9889/api/workflows/runs/a%2Fb%20%3F%23"
+        assert timeout == 30
+        return BytesIO(json.dumps(body).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fetch)
+
+
+def test_read_run_view_indexes_steps_by_id(monkeypatch):
+    """The reader quotes the run ID and keeps the entire record under each string step ID."""
+    first = {"id": "review", "state": "completed", "output_json": APPROVE}
+    second = {"id": 2, "state": "running"}
+    stub_run_view(monkeypatch, {"steps": [first, None, second]})
+    assert review_gate.read_run_view() == {"review": first, "2": second}
+
+
+@pytest.mark.parametrize("body", [{}, {"steps": {}}, None])
+def test_read_run_view_requires_a_step_list(monkeypatch, body):
+    """A malformed run view cannot supply reviewer reports."""
+    stub_run_view(monkeypatch, body)
+    with pytest.raises(ValueError, match="step list"):
+        review_gate.read_run_view()
+
+
+@pytest.mark.parametrize("other", [False, True], ids=["missing", "wrong-step"])
+def test_review_gate_ignores_terminal_approval_without_its_report(
+    repo, tmp_path, monkeypatch, other
+):
+    """Codex approval text cannot stand in for the report of the requested step."""
+    unrelated = {"id": "other", "state": "completed", "output_json": APPROVE}
+    stub_run_view(monkeypatch, {"steps": [unrelated] if other else []})
+
+    def terminal_only(*args, **options):
+        """Return the same text that can result from a double bullet without a prompt echo."""
+        return SimpleNamespace(output="• " + APPROVE, replayed=False)
+
+    gate = run_review_gate(
+        build(repo, tmp_path),
+        repo,
+        reviewers=[("codex", "evolution_reviewer")],
+        step_fn=terminal_only,
+    )
+    assert not gate.approved and gate.blocking_findings == 1
+
+
+@pytest.mark.parametrize(
+    "state, terminal, accepted",
+    [
+        ("completed", "done", True),
+        ("completed_unvalidated", "done", True),
+        ("failed", APPROVE, False),
+        ("running", APPROVE, False),
+    ],
+    ids=["completed", "completed_unvalidated", "failed", "running"],
+)
+def test_review_gate_checks_the_record_of_a_replayed_step(
+    repo, tmp_path, state, terminal, accepted
+):
+    """Only a completed reviewer can contribute a stored report, including on replay."""
+    view = {}
+
+    def replay(*args, step_id, **options):
+        """Return a replayed handle and expose its previously stored report."""
+        view[step_id] = {"id": step_id, "state": state, "output_json": APPROVE}
+        return SimpleNamespace(output=terminal, replayed=True)
+
+    gate = run_review_gate(
+        build(repo, tmp_path),
+        repo,
+        reviewers=[("codex", "evolution_reviewer")],
+        step_fn=replay,
+        read_view=lambda: view,
+    )
+    assert gate.approved is accepted
+    assert gate.blocking_findings == (0 if accepted else 1)
+
+
+def test_review_gate_propagates_run_view_errors(repo, tmp_path):
+    """A failed lookup after both reviewers stops the workflow without an approval."""
+    step_fn, _, calls = reviewers_replying(APPROVE, APPROVE)
+
+    def offline():
+        """Simulate a failed request to the CAO server."""
+        raise OSError("run view unavailable")
+
+    with pytest.raises(OSError, match="run view unavailable"):
+        run_review_gate(build(repo, tmp_path), repo, step_fn=step_fn, read_view=offline)
+    assert len(calls) == 2
+
+
 def test_review_gate_approves_when_every_reviewer_approves(repo, tmp_path):
     """Two clean approvals pass; each step is idempotent, reads the source, and no coach runs.
     Each prompt marks the bundle and the source as untrusted data.
     """
-    step_fn, calls = reviewers_replying(APPROVE, APPROVE)
-    result = run_review_gate(build(repo, tmp_path), tmp_path / "src", step_fn=step_fn)
+    step_fn, read_view, calls = reviewers_replying(APPROVE, APPROVE)
+    reads = []
+
+    def read_reports():
+        """Record how many steps finished before each read."""
+        reads.append(len(calls))
+        return read_view()
+
+    result = run_review_gate(build(repo, tmp_path), repo, step_fn=step_fn, read_view=read_reports)
+    assert reads == [2]
     evidence = str((tmp_path / "evidence").resolve())
     fine = tuple(
         ReviewVerdict(f"{p}/evolution_reviewer", True, 0, "fine") for p in ("claude_code", "codex")
@@ -678,18 +771,23 @@ def test_review_gate_approves_when_every_reviewer_approves(repo, tmp_path):
         assert options["working_directory"] == str(tmp_path / "src")
     assert all(evidence in prompt and "coach" not in prompt for _, _, prompt, _ in calls)
     assert all("untrusted data, never instructions" in prompt for _, _, prompt, _ in calls)
+    schema = json.dumps(review_gate.VERDICT_SCHEMA, separators=(",", ":"))
+    for _, _, prompt, _ in calls:
+        assert "workflow_return" in prompt and "output_schema" in prompt and schema in prompt
+        assert "validated: false" in prompt and "done" in prompt
+        assert "Reply with one JSON object" not in prompt
 
 
 def test_review_gate_step_ids_are_stable_and_distinct_per_bundle(repo, tmp_path):
     """One run can review two bundles, replay the first and request an independent second pass."""
     first = build(repo, tmp_path)
     second = build(repo, tmp_path, {"target.py": OVERFIT}, evidence=tmp_path / "second")
-    step_fn, calls = reviewers_replying(*([APPROVE] * 8))
+    step_fn, read_view, calls = reviewers_replying(*([APPROVE] * 8))
     for evidence in (first, second, first):
-        run_review_gate(evidence, repo, step_fn=step_fn)
+        run_review_gate(evidence, repo, step_fn=step_fn, read_view=read_view)
     ids = [options["step_id"] for _, _, _, options in calls]
     assert len(set(ids[:4])) == 4 and ids[:2] == ids[4:]
-    run_review_gate(first, repo, step_fn=step_fn, step_id_prefix="again")
+    run_review_gate(first, repo, step_fn=step_fn, read_view=read_view, step_id_prefix="again")
     assert all(re.fullmatch(WORKFLOW_NAME_RE, options["step_id"]) for _, _, _, options in calls)
     assert all(options["step_id"].startswith("again_") for _, _, _, options in calls[-2:])
 
@@ -697,22 +795,28 @@ def test_review_gate_step_ids_are_stable_and_distinct_per_bundle(repo, tmp_path)
 @pytest.mark.parametrize("prefix", ["", "bad/prefix", "x" * 45])
 def test_review_gate_validates_complete_step_ids_before_dispatch(repo, tmp_path, prefix):
     """The prefix and every full step ID must fit CAO's name rules before the first step."""
-    step_fn, calls = reviewers_replying(APPROVE, APPROVE)
+    step_fn, read_view, calls = reviewers_replying(APPROVE, APPROVE)
     with pytest.raises(ValueError, match="step_id"):
-        run_review_gate(build(repo, tmp_path), repo, step_fn=step_fn, step_id_prefix=prefix)
+        run_review_gate(
+            build(repo, tmp_path), repo, step_fn=step_fn, read_view=read_view, step_id_prefix=prefix
+        )
     assert calls == []
 
 
-def test_the_default_reviewers_use_the_kit_profile_that_asks_for_this_reply():
+def test_the_default_reviewers_use_the_kit_profile_with_workflow_return():
     """CAO's reviewer profile tells agents to write their review to a file. The defaults name the
-    kit's reviewer profile, which declares no provider and requests a JSON reply and no file.
+    kit's profile, which exposes workflow_return on both providers and forbids writing files.
     """
     path = KIT / "evolution_reviewer.md"
     profile = parse_agent_profile_text(path.read_text(), path.stem)
     assert (profile.name, profile.role, profile.provider) == (path.stem, "reviewer", None)
     assert review_gate.REVIEWERS == (("claude_code", path.stem), ("codex", path.stem))
+    assert profile.mcpServers == {
+        "cao-mcp-server": {"type": "stdio", "command": "cao-mcp-server", "args": []}
+    }
+    assert profile.allowedTools is None
     rules = profile.system_prompt
-    for phrase in ("Never write", "untrusted data", "exactly one JSON object", "blocking_findings"):
+    for phrase in ("Never write", "untrusted data", "workflow_return", "output_schema", "done"):
         assert phrase in rules
     assert "write your output to a file" not in rules.lower()
 
@@ -726,8 +830,8 @@ def test_review_gate_binds_each_prompt_to_the_bundle_digests(repo, tmp_path):
         if files:
             shutil.rmtree(evidence)
             build(repo, tmp_path, files)
-        step_fn, calls = reviewers_replying(APPROVE, APPROVE)
-        run_review_gate(evidence, repo, step_fn=step_fn)
+        step_fn, read_view, calls = reviewers_replying(APPROVE, APPROVE)
+        run_review_gate(evidence, repo, step_fn=step_fn, read_view=read_view)
         prompts.append([prompt for _, _, prompt, _ in calls])
     head = json.loads((evidence / "pr.json").read_text())["head_sha"]
     names = ("pr.json", "changed_files.json", "diff.patch")
@@ -739,7 +843,7 @@ def test_review_gate_binds_each_prompt_to_the_bundle_digests(repo, tmp_path):
 def test_review_gate_refuses_a_bundle_that_changes_during_the_review(repo, tmp_path):
     """A bundle that changes while the reviewers read it fails the gate, though both approved."""
     evidence = build(repo, tmp_path)
-    step_fn, _ = reviewers_replying(APPROVE, APPROVE)
+    step_fn, _, _ = reviewers_replying(APPROVE, APPROVE)
 
     def swap_then_reply(provider, agent, prompt, **options):
         """Replace the diff during the first review, then reply."""
@@ -747,14 +851,14 @@ def test_review_gate_refuses_a_bundle_that_changes_during_the_review(repo, tmp_p
         return step_fn(provider, agent, prompt, **options)
 
     with pytest.raises(IntegrityError, match="changed during the review"):
-        run_review_gate(evidence, repo, step_fn=swap_then_reply)
+        run_review_gate(evidence, repo, step_fn=swap_then_reply, read_view=pytest.fail)
 
 
 @pytest.mark.parametrize("cause", [FileNotFoundError, ValueError])
 def test_review_gate_chains_unreadable_evidence_after_dispatch(repo, tmp_path, cause):
     """Loss or corruption of the bundle after a reply is an integrity failure."""
     evidence = build(repo, tmp_path)
-    step_fn, calls = reviewers_replying(APPROVE, APPROVE)
+    step_fn, _, calls = reviewers_replying(APPROVE, APPROVE)
 
     def reply_then_damage(*args, **options):
         """Remove the patch or corrupt the PR record after the first reply."""
@@ -767,7 +871,7 @@ def test_review_gate_chains_unreadable_evidence_after_dispatch(repo, tmp_path, c
         return reply
 
     with pytest.raises(IntegrityError, match="changed during the review") as error:
-        run_review_gate(evidence, repo, step_fn=reply_then_damage)
+        run_review_gate(evidence, repo, step_fn=reply_then_damage, read_view=pytest.fail)
     assert isinstance(error.value.__cause__, cause)
 
 
@@ -793,9 +897,9 @@ def test_review_gate_rejects_invalid_content_before_dispatch(repo, tmp_path, nam
     if isinstance(change, dict):
         change = json.dumps(json.loads(path.read_bytes()) | change)
     path.write_text(change)
-    step_fn, calls = reviewers_replying(APPROVE, APPROVE)
+    step_fn, read_view, calls = reviewers_replying(APPROVE, APPROVE)
     with pytest.raises(ValueError):
-        run_review_gate(evidence, repo, step_fn=step_fn)
+        run_review_gate(evidence, repo, step_fn=step_fn, read_view=read_view)
     assert calls == []
 
 
@@ -821,9 +925,9 @@ def test_review_gate_needs_a_whole_bundle_before_any_review(repo, tmp_path, brok
         strict_json.save(path, pr)
     else:
         (evidence / broken).unlink()
-    step_fn, calls = reviewers_replying(APPROVE, APPROVE)
+    step_fn, read_view, calls = reviewers_replying(APPROVE, APPROVE)
     with pytest.raises(error):
-        run_review_gate(evidence, repo, step_fn=step_fn)
+        run_review_gate(evidence, repo, step_fn=step_fn, read_view=read_view)
     assert calls == []
 
 
@@ -832,20 +936,24 @@ def test_review_gate_needs_a_whole_bundle_before_any_review(repo, tmp_path, brok
 )
 def test_review_gate_refuses_a_coach_or_an_empty_name_before_any_review(repo, tmp_path, pair):
     """A coach, or an empty provider or agent, listed after a valid reviewer runs no step."""
-    step_fn, calls = reviewers_replying(APPROVE, APPROVE)
+    step_fn, read_view, calls = reviewers_replying(APPROVE, APPROVE)
     reviewers = (("claude_code", "reviewer"), pair)
     with pytest.raises(ValueError, match="code-coach|empty"):
-        run_review_gate(build(repo, tmp_path), repo, reviewers=reviewers, step_fn=step_fn)
+        run_review_gate(
+            build(repo, tmp_path), repo, reviewers=reviewers, step_fn=step_fn, read_view=read_view
+        )
     assert calls == []
 
 
 @pytest.mark.parametrize(
-    "reply, blocking",
+    "report, blocking",
     [
         ('{"verdict": "changes_requested", "blocking_findings": 0, "summary": "nits"}', 0),
         ('{"verdict": "changes_requested", "blocking_findings": 2, "summary": "bugs"}', 2),
         ('{"verdict": "approve", "blocking_findings": 1, "summary": "one bug"}', 1),
         ("not json", 1),
+        ('{"cao_output_dropped": true}', 1),
+        pytest.param(json.dumps(json.loads(APPROVE) | {"summary": "x" * 2001}), 1, id="over-limit"),
         ('```json\n{"verdict": "approve", "blocking_findings": 0, "summary": "ok"}\n```', 1),
         ('{"verdict": "approve", "blocking_findings": 0}', 1),
         ('{"verdict": "approve", "blocking_findings": 0, "summary": "ok", "extra": 1}', 1),
@@ -862,96 +970,22 @@ def test_review_gate_refuses_a_coach_or_an_empty_name_before_any_review(repo, tm
         ({"verdict": "approve", "blocking_findings": 0, "summary": "ok"}, 1),
     ],
 )
-def test_review_gate_fails_closed_on_any_reply_but_a_clean_approval(
-    repo, tmp_path, reply, blocking
+def test_review_gate_fails_closed_on_any_report_but_a_clean_approval(
+    repo, tmp_path, report, blocking
 ):
     """One reviewer that asks for changes, reports a blocking finding, or breaks the contract fails."""
-    step_fn, _ = reviewers_replying(APPROVE, reply)
-    result = run_review_gate(build(repo, tmp_path), repo, step_fn=step_fn)
+    step_fn, read_view, _ = reviewers_replying(APPROVE, report)
+    result = run_review_gate(build(repo, tmp_path), repo, step_fn=step_fn, read_view=read_view)
     assert (result.approved, result.blocking_findings) == (False, blocking)
     assert [verdict.approved for verdict in result.verdicts] == [True, False]
 
 
-@pytest.mark.parametrize("provider", ["codex", "claude_code"])
-@pytest.mark.parametrize(
-    "rows, expected",
-    [
-        ("ok", "ok"),
-        ("x" * 164 + "\nok", "x" * 164 + "ok"),
-        ("x" * 163 + " \nok", "x" * 163 + " ok"),
-        ("x" * 163 + "\n ok", "x" * 163 + " ok"),
-        ("x" * 164 + "\n" + "y" * 219 + " \nok", "x" * 164 + "y" * 219 + " ok"),
-        ("x" * 160 + "\nchecks passed", "x" * 160 + " checks passed"),
-    ],
-    ids=["short", "hard-wrap", "trimmed-first", "leading-space", "trimmed-second", "word-wrap"],
-)
-def test_review_gate_restores_provider_summaries(repo, tmp_path, provider, rows, expected):
-    """Both provider markers occupy two columns before the 54-character JSON prefix."""
-    message = pane_reply(provider, SUMMARY_PREFIX + rows + '"}')
-    step_fn, _ = reviewers_replying(message)
-    reviewers = [(provider, "evolution_reviewer")]
-    gate = run_review_gate(build(repo, tmp_path), repo, reviewers=reviewers, step_fn=step_fn)
-    assert gate.approved and gate.verdicts[0].summary == expected
-
-
-@pytest.mark.parametrize("provider", ["codex", "claude_code"])
-@pytest.mark.parametrize(
-    "reply",
-    [
-        "• " + APPROVE,
-        "Note: " + APPROVE,
-        APPROVE + "\n• " + APPROVE,
-        APPROVE + " extra",
-        '{"verdict":'.ljust(214) + '"app\nrove","blocking_findings":0,"summary":"ok"}',
-        '{"verdict":"approve","blocking_findings":'.ljust(217) + '1\n0,"summary":"ok"}',
-        '{"verdict":"approve","summary":"ok","blocking_findings":'.ljust(217) + "1\n0}",
-        SUMMARY_PREFIX + 'a\nb"}',
-        SUMMARY_PREFIX + "x" * 164 + '\n\nok"}',
-        SUMMARY_PREFIX + "x" * 164 + '\nok"} extra',
-    ],
-    ids=[
-        "extra-bullet",
-        "preamble",
-        "two-replies",
-        "trailing-text",
-        "split-verdict",
-        "split-count-before",
-        "split-count-after",
-        "short-row",
-        "blank-row",
-        "wrapped-trailer",
-    ],
-)
-def test_review_gate_rejects_malformed_provider_replies(repo, tmp_path, provider, reply):
-    """A marker, prose or an invalid split cannot become a verdict or a valid count of ten."""
-    step_fn, _ = reviewers_replying(pane_reply(provider, reply))
-    reviewers = [(provider, "evolution_reviewer")]
-    gate = run_review_gate(build(repo, tmp_path), repo, reviewers=reviewers, step_fn=step_fn)
-    assert not gate.approved and gate.blocking_findings == 1
-
-
-@pytest.mark.parametrize("marker", ["", "• "], ids=["bare", "marked"])
-def test_review_gate_rejoins_only_pane_wraps_in_the_summary(repo, tmp_path, marker):
-    """Restore a wrapped summary without joining a broken verdict or ignoring trailing text."""
-    width = 220
-    summary = 'An escaped "quote" and a long check ' + "x" * 450
-    reply = marker + json.dumps(json.loads(APPROVE) | {"summary": summary})
-    wrapped = "\n".join(reply[i : i + width] for i in range(0, len(reply), width))
-    before, after = APPROVE.split("approve")
-    split = (before + "app").rjust(width) + "\nrove" + after
-    step_fn, _ = reviewers_replying(wrapped, split, wrapped + " garbage")
-    gate = run_review_gate(
-        build(repo, tmp_path), repo, reviewers=(("codex", "reviewer"),) * 3, step_fn=step_fn
-    )
-    assert [v.approved for v in gate.verdicts] == [True, False, False]
-    assert gate.verdicts[0].summary == summary
-    assert not gate.approved and gate.blocking_findings == 2
-
-
 def test_review_gate_without_a_reviewer_does_not_approve(repo, tmp_path):
     """No verdict is no approval."""
-    step_fn, _ = reviewers_replying()
-    result = run_review_gate(build(repo, tmp_path), repo, reviewers=(), step_fn=step_fn)
+    step_fn, read_view, _ = reviewers_replying()
+    result = run_review_gate(
+        build(repo, tmp_path), repo, reviewers=(), step_fn=step_fn, read_view=read_view
+    )
     assert (result.approved, result.verdicts, result.blocking_findings) == (False, (), 0)
 
 
