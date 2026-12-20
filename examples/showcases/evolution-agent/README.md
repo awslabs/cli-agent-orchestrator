@@ -3,8 +3,8 @@
 An evolution agent as a CAO workflow: coding agents propose changes to one file,
 a public evaluator scores them, and a hidden holdout gate keeps only real
 improvements. The safety core holds the guards that keep such a loop honest; the
-search decides what to try next. The tests drive real git repos, files and
-subprocesses, and stub only the agent steps.
+search decides what to try next. The tests use real git repos, files and
+subprocesses. They stub the agent steps and the CAO run view.
 
 | Module | What it guarantees |
 |--------|--------------------|
@@ -61,7 +61,10 @@ The folder name has a hyphen, so it is not a Python package: put the folder on
   the inputs name (by default `reviewer` on `claude_code`, and `developer` on
   `claude_code` and `codex`)
 - For the review gate, install `evolution_reviewer` for the default reviewers
-  on `claude_code` and `codex`. Read [Limits](#limits) before using Codex.
+  on `claude_code` and `codex`. The profile needs `cao-mcp-server` on the
+  reviewers' `PATH`. The default reader must be able to fetch the CAO run
+  view without authentication headers. Read [Limits](#limits) before using
+  Codex.
 
 ## How to run it
 
@@ -282,13 +285,13 @@ them from a CAO workflow script.
   that commit later. `html_url` only has the form that `pr_review.py` checks.
   The three files are staged beside the evidence folder and published with one
   rename, so a reader or a second writer finds the whole bundle or none.
-  `run_review_gate` asks each reviewer (`evolution_reviewer` on `claude_code`
-  and `codex`, `idempotent` steps) for one JSON object with exactly the keys
-  `verdict`, `blocking_findings` and `summary`. CAO's own `reviewer` profile
-  tells agents to write their review to a file, so the kit ships
-  `evolution_reviewer.md` with `role: reviewer`. Install it with
+  `run_review_gate` runs `evolution_reviewer` on `claude_code` and `codex`
+  as `idempotent` steps. Install the kit's reviewer profile with
   `cao install examples/showcases/evolution-agent/evolution_reviewer.md`.
-  The profile asks reviewers to read only and reply without writing a file.
+  Reviewers submit reports through the `workflow_return` tool from
+  `cao-mcp-server`. Each report must contain exactly `verdict`,
+  `blocking_findings` and `summary` (up to 2,000 characters).
+  The profile tells reviewers to leave all files unchanged.
   **On Codex this is a Soft, prompt-only restriction.** CAO starts Codex
   with `--yolo` for this profile. See [Limits](#limits).
   Before dispatch, the gate checks the PR metadata and requires a valid,
@@ -298,17 +301,17 @@ them from a CAO workflow script.
   `step_id_prefix` for another pass over the same bundle. If the evidence
   changes or becomes unreadable during review, the gate raises `IntegrityError`.
   The prompt directs reviewers to treat the source and evidence as untrusted
-  data. The workflow shim returns the last message as text. The gate removes
-  at most one leading `•` marker from Codex replies only. It rejoins rows
-  from a 220-column pane only inside `summary`, restoring a trimmed space
-  when the next word would not fit. The entire reply must then parse as one
-  strict JSON object. For structured reports via `workflow_return`, see
-  [`pr_review.py`](../../../.github/pr-review/pr_review.py).
-  The gate approves only if every reviewer replies `"approve"` with 0
-  blocking findings.
-  A malformed reply counts as 1 blocking finding. A valid
-  `changes_requested` reply keeps the reported count, even 0. A
-  `code-coach` reviewer, or an empty provider or agent name, is refused
+  data. After all steps finish and the evidence passes the final check,
+  the gate reads the CAO run view once. It matches each reviewer by step ID
+  and checks the `workflow_return` report stored in `output_json`, even on
+  replay. It ignores terminal text. If the run view cannot be read, the
+  error stops the review.
+  Only steps in `completed` or `completed_unvalidated` can supply a report.
+  An incomplete step or a missing, dropped or invalid report counts as 1
+  blocking finding. A valid `changes_requested` report keeps its count,
+  even 0. The gate requires at least one reviewer and approves only if
+  every reviewer reports `"approve"` with 0 blocking findings. The gate
+  refuses a `code-coach` reviewer or an empty provider or agent name
   before any step runs.
 - `evolution-weekly.md` and `evolution_schedule_guard.py`: a CAO flow that runs
   the workflow every Sunday at 03:00, server local time, for local patches

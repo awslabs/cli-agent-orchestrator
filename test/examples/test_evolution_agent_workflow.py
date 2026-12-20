@@ -21,8 +21,6 @@ from types import SimpleNamespace
 import pytest
 
 from cli_agent_orchestrator.models.provider import ProviderType
-from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
-from cli_agent_orchestrator.providers.codex import CodexProvider
 from cli_agent_orchestrator.services.flow_service import (
     _parse_flow_file,
     next_fire_times,
@@ -177,7 +175,7 @@ def test_a_stubbed_run_stops_and_reports_every_summary_key(tmp_path, target_repo
 
 
 def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
-    """Distil a winning patch and review its actual head with stubbed agent replies."""
+    """Distil a winning patch and read the two reports on its actual review checkout."""
     from distiller import distill_patch
     from evaluator import BoundedEvaluator, HoldoutGate
     from integrity import EvaluatorManifest
@@ -187,27 +185,20 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
     repo, fixture = target_repo
     work, patch = tmp_path / "wt", tmp_path / "target.diff"
     fix = "def is_prime(n):\n    return n > 1 and all(n % d for d in range(2, n))\n"
-    summary = "x" * 163 + " ok"
+    view = {}
+    summary = "x" * 218 + "a test passed"
 
     def agent_step(provider, agent, prompt, *, recovery, step_id, timeout, working_directory):
-        """Trim the winner or review the trimmed source with a pane-wrapped reply."""
+        """Trim the winner or file a structured report on the trimmed source."""
         target = Path(working_directory) / "target.py"
         if agent == "developer":
             assert target.read_text() == fix + "# unused\n"
             target.write_text(fix)
             return SimpleNamespace(replayed=False)
         assert agent == "evolution_reviewer" and target.read_text() == fix
-        reply = '{"verdict":"approve","blocking_findings":0,"summary":"' + summary + '"}'
-        rows = reply[:218] + "\n" + reply[218:]
-        if provider == "codex":
-            output = CodexProvider("t", "s", "w").extract_last_message_from_script(
-                f"› Review the patch\n• {rows}\n\n› "
-            )
-        else:
-            output = ClaudeCodeProvider("t", "s", "w").extract_last_message_from_script(
-                f"❯ Review the patch\n● {rows}\n\n❯ "
-            )
-        return SimpleNamespace(output=output)
+        report = {"verdict": "approve", "blocking_findings": 0, "summary": f"{provider} {summary}"}
+        view[step_id] = {"id": step_id, "state": "completed", "output_json": json.dumps(report)}
+        return SimpleNamespace(output="done")
 
     with WorktreeManager(repo, work) as manager:
         head = manager.head()
@@ -232,8 +223,11 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
         evidence = build_local_review_evidence(repo, head, patch, "target.py", tmp_path / "review")
         reviewed = json.loads((evidence / "pr.json").read_bytes())["head_sha"]
         with manager.candidate("review", reviewed) as checkout:
-            gate = run_review_gate(evidence, checkout, step_fn=agent_step)
-        assert gate.approved and [v.summary for v in gate.verdicts] == [summary, summary]
+            gate = run_review_gate(evidence, checkout, step_fn=agent_step, read_view=lambda: view)
+        assert gate.approved and [v.summary for v in gate.verdicts] == [
+            f"claude_code {summary}",
+            f"codex {summary}",
+        ]
 
 
 def test_the_weekly_flow_passes_cao_flow_checks_with_a_provider_that_cao_knows():
