@@ -498,12 +498,32 @@ def _project_identity_enabled() -> bool:
 _SSH_CONFIG_LOOKUP_TIMEOUT_SECONDS = 2
 
 
-def _ssh_hostname(host: str) -> str:
-    """Use the cached hostname only when SSH configuration was read successfully."""
+_SSH_FAILURE_TTL_SECONDS = 60
+_ssh_failed_until: dict[str, float] = {}
+_ssh_clock: Callable[[], float] = time.monotonic
+
+
+def _ssh_hostname_lookup(host: str) -> Optional[str]:
+    """Return the configured hostname, or ``None`` when ``ssh -G`` failed.
+
+    A failed or timed-out lookup is remembered for a short time (per process) so a
+    slow ``Match exec`` does not delay every resolution; a later call retries.
+    """
+    until = _ssh_failed_until.get(host)
+    if until is not None:
+        if _ssh_clock() < until:
+            return None
+        _ssh_failed_until.pop(host, None)
     try:
         return _successful_ssh_hostname(host)
     except (OSError, subprocess.TimeoutExpired, ValueError):
-        return host
+        _ssh_failed_until[host] = _ssh_clock() + _SSH_FAILURE_TTL_SECONDS
+        return None
+
+
+def _ssh_hostname(host: str) -> str:
+    """Use the cached hostname only when SSH configuration was read successfully."""
+    return _ssh_hostname_lookup(host) or host
 
 
 @lru_cache(maxsize=None)
@@ -530,22 +550,39 @@ def _successful_ssh_hostname(host: str) -> str:
     return actual
 
 
-def _canonical_remote_id(url: str) -> str:
-    """Resolve dotless SSH aliases without connecting, using the two-second budget."""
+def _canonical_remote_lookup(url: str) -> tuple[str, bool]:
+    """Return the canonical ID and whether a needed ``ssh -G`` lookup failed.
+
+    An ``ssh://`` port is dropped (SCP-style and HTTPS spellings have none that
+    matters); HTTPS ports are kept.
+    """
     stripped = url.strip()
     is_ssh_uri = stripped.lower().startswith(("ssh://", "git+ssh://"))
     if is_ssh_uri:
         parsed = urlsplit(stripped)
         host = parsed.hostname
+        try:
+            has_port = parsed.port is not None
+        except ValueError:
+            has_port = False
+        if has_port and host and ":" not in host:
+            userinfo, separator, host_port = parsed.netloc.rpartition("@")
+            stripped = parsed._replace(
+                netloc=f"{userinfo}{separator}{host_port.rsplit(':', 1)[0]}"
+            ).geturl()
+            url = stripped
+            parsed = urlsplit(stripped)
     elif ":" in stripped and "://" not in stripped:
         host = stripped.split("@")[-1].split(":", 1)[0]
     else:
         host = None
     if not host or "." in host or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", host):
-        return _normalize_git_remote(url)
-    actual = _ssh_hostname(host)
+        return _normalize_git_remote(url), False
+    actual = _ssh_hostname_lookup(host)
+    if actual is None:
+        return _normalize_git_remote(url), True
     if actual.lower() == host.lower():
-        return _normalize_git_remote(url)
+        return _normalize_git_remote(url), False
     if is_ssh_uri:
         host_port = parsed.netloc.rsplit("@", 1)[-1]
         prefix = parsed.netloc[: -len(host_port)]
@@ -553,7 +590,12 @@ def _canonical_remote_id(url: str) -> str:
     else:
         username, separator, host_path = stripped.rpartition("@")
         rewritten = f"{username}{separator}{actual}{host_path[len(host):]}"
-    return _normalize_git_remote(rewritten)
+    return _normalize_git_remote(rewritten), False
+
+
+def _canonical_remote_id(url: str) -> str:
+    """Resolve dotless SSH aliases without connecting, using the two-second budget."""
+    return _canonical_remote_lookup(url)[0]
 
 
 def _project_bookkeeping_safe(operation: Callable[..., Any], *args: Any) -> Any:
@@ -579,7 +621,11 @@ def _resolve_project_id_v2(
     )
 
     remote = _git_remote_identity(cwd) if cwd is not None and not override else None
-    project_id = override or (_canonical_remote_id(remote) if remote else cwd_hash)
+    lookup_failed = False
+    if override or not remote:
+        project_id: Optional[str] = override or cwd_hash
+    else:
+        project_id, lookup_failed = _canonical_remote_lookup(remote)
     if project_id is None:
         raise ProjectIdentityResolutionError(
             "Cannot resolve project identity: no override, no git remote, and no cwd provided"
@@ -605,11 +651,11 @@ def _resolve_project_id_v2(
         old_spelling = _normalize_git_remote(remote)
         scheme = remote.strip().split("://", 1)[0].lower() if "://" in remote else "ssh"
         _project_bookkeeping_safe(record_project_spelling, project_id, f"{scheme}:{old_spelling}")
-        if old_spelling != project_id:
+        if old_spelling != project_id and not lookup_failed:
             _project_bookkeeping_safe(
                 record_project_join, project_id, old_spelling, "remote_spelling"
             )
-    if cwd_hash and cwd_hash != project_id:
+    if cwd_hash and cwd_hash != project_id and not lookup_failed:
         previous = (
             _project_bookkeeping_safe(get_project_join_target, cwd_hash)
             or _project_bookkeeping_safe(get_project_id_by_alias, cwd_hash)
@@ -651,6 +697,16 @@ def resolve_project_id(cwd: Optional[Path]) -> str:
     recallable. The raw git remote URL is never persisted — it can embed
     credentials, and the auth-stripped ``canonical`` id covers identity.
     Alias writes never block.
+
+    With ``memory.project_identity.enabled`` the legacy chain above is bypassed:
+    the ID comes from the override, else the canonical origin remote (``ssh://``
+    ports dropped; a dotless SSH alias resolved through ``ssh -G``, a failed
+    lookup cached for 60 s and the alias spelling used as written), else the
+    folder hash. That branch records no ``ProjectAliasModel`` rows. It records
+    the display name, the folder path, the remote spelling and provenance-backed
+    joins (``remote_spelling``, ``known_path``, ``folder_hash``) in the
+    ``project_identity_*`` tables, and skips joins while the ``ssh -G`` lookup
+    has failed. Every write is best-effort and never blocks resolution.
 
     Raises ``ProjectIdentityResolutionError`` when all three sources fail.
     """

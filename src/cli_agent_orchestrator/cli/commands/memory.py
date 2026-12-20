@@ -78,6 +78,11 @@ def _validate_key(key: str) -> str:
     return key
 
 
+_JOINS_NOT_SEARCHED_NOTE = (
+    "Note: joined identities are not searched while memory.project_identity.enabled is off."
+)
+
+
 @click.group()
 def memory():
     """Manage CAO memories."""
@@ -93,12 +98,17 @@ def memory_which() -> None:
         list_project_paths,
         list_project_spellings,
     )
-    from cli_agent_orchestrator.services.memory_service import resolve_project_id
+    from cli_agent_orchestrator.services.memory_service import (
+        _project_identity_enabled,
+        resolve_project_id,
+    )
 
     project_id = resolve_project_id(Path.cwd())
     identities = {project_id}
     owners = {project_id}
-    for join in _identity_query(list_project_joins, project_id):
+    searching_joins = _project_identity_enabled()
+    joins = _identity_query(list_project_joins, project_id) if searching_joins else []
+    for join in joins:
         identities.add(join["source_id"])
         owners.add(join["source_id"])
         identities.update(alias["alias"] for alias in list_aliases_for_project(join["source_id"]))
@@ -110,6 +120,8 @@ def memory_which() -> None:
     click.echo(f"Project: {project_id}\nDisplay name: {_safe_report_name(display_name)}")
     for identity in sorted(identities):
         click.echo(f"  {_safe_report_name(identity)}")
+    if not searching_joins and _identity_query(list_project_joins, project_id):
+        click.echo(_JOINS_NOT_SEARCHED_NOTE)
 
 
 @memory.group(name="project")
@@ -124,6 +136,7 @@ def memory_project_list() -> None:
         get_project_display_name,
         list_all_project_joins,
     )
+    from cli_agent_orchestrator.services.memory_service import _project_identity_enabled
 
     service = _get_memory_service()
     ids = (
@@ -132,12 +145,15 @@ def memory_project_list() -> None:
             for child in service.base_dir.iterdir()
             if child.is_dir()
             and child.name not in {"global", "federated"}
+            and not child.name.startswith(".")
             and not child.is_symlink()
         }
         if service.base_dir.exists()
         else set()
     )
     joins = _identity_query(list_all_project_joins)
+    if joins and not _project_identity_enabled():
+        click.echo(_JOINS_NOT_SEARCHED_NOTE)
     ids.update(join["project_id"] for join in joins)
     for project_id in sorted(ids):
         display_name = _identity_query(get_project_display_name, project_id)
@@ -159,7 +175,7 @@ def memory_project_split(join_id: str) -> None:
 
     if not _project_identity_enabled():
         raise click.ClickException("Enable memory.project_identity.enabled before splitting a join")
-    if not split_project_join(join_id):
+    if not _identity_query(split_project_join, join_id):
         raise click.ClickException("Unknown or already split join")
     click.echo(f"Split: {join_id}")
 
@@ -173,10 +189,12 @@ def memory_project_link(join_id: str) -> None:
 
     if not _project_identity_enabled():
         raise click.ClickException("Enable memory.project_identity.enabled before linking a join")
-    join = next((row for row in list_all_project_joins() if row["id"] == join_id), None)
+    join = next(
+        (row for row in _identity_query(list_all_project_joins) if row["id"] == join_id), None
+    )
     if join is None:
         raise click.ClickException("Unknown join receipt")
-    if not join["undone"] or not link_project_join(join_id):
+    if not join["undone"] or not _identity_query(link_project_join, join_id):
         raise click.ClickException("Join is already active")
     click.echo(f"Linked: {join_id}")
 
@@ -1051,7 +1069,13 @@ def delete(key, scope, yes):
             f"Deleted native memory '{key}' and de-indexed the retained vault file at {deleted.path}."
         )
     else:
-        raise click.ClickException(f"Memory '{key}' not found in scope '{scope}'.")
+        message = f"Memory '{key}' not found in scope '{scope}'."
+        if scope == "project":
+            message += (
+                " Delete acts only on this checkout's own project: a note that recall finds"
+                " through a joined project must be deleted from a checkout that owns it."
+            )
+        raise click.ClickException(message)
 
 
 @memory.command()
