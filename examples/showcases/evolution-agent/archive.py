@@ -29,20 +29,6 @@ def fingerprint(path: str, mode: str, content: bytes) -> str:
     return hashlib.sha256(b"\0".join([os.fsencode(path), mode.encode(), content])).hexdigest()
 
 
-def diff_fingerprint(diff_text: str) -> str:
-    """Fingerprint a candidate's diff, so that the same change is evaluated only once.
-
-    CRLF and CR line endings become LF first, so a change that differs only in its line
-    endings counts as the same change. Bytes that git output carries as surrogate escapes
-    are hashed as the original bytes.
-
-    :param diff_text: the diff against the baseline.
-    :returns: the SHA-256 hex digest.
-    """
-    text = diff_text.replace("\r\n", "\n").replace("\r", "\n")
-    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
-
-
 @dataclass(frozen=True)
 class Candidate:
     """One attempt of the evolution loop, scored or not.
@@ -52,7 +38,7 @@ class Candidate:
     :param island: island that holds it.
     :param score: public evaluator score, higher is better; 0 if it was never scored.
     :param holdout_score: holdout mean if the holdout gate ran, else ``None``.
-    :param diff_sha256: :func:`diff_fingerprint` of its diff against the baseline.
+    :param diff_sha256: :func:`fingerprint` of its change, or ``""`` if it failed before one.
     :param metrics: numeric metrics from the public evaluator.
     :param patch_summary: one line about the change.
     :param status: ``accepted`` by the holdout gate, ``rejected``, or ``failed`` without a score.
@@ -101,7 +87,7 @@ class IslandArchive:
     def has_diff(self, diff_sha256: str) -> bool:
         """Tell whether a diff was added before, with any status, even if trimmed since.
 
-        :param diff_sha256: :func:`diff_fingerprint` of the diff.
+        :param diff_sha256: :func:`fingerprint` of the change.
         :returns: ``True`` if the archive has seen it.
         """
         return diff_sha256 in self._seen

@@ -2,17 +2,20 @@
 
 ``cao workflow run evolution_workflow`` drives it. One preflight agent step reads the target and
 writes a brief. Each generation then asks a mutator agent, the providers taking turns, to change
-``target_file`` in a fresh git worktree. The AB-MCTS controller decides whether an attempt starts
-from the baseline (GEN) or refines an accepted candidate (CONT), and the island archive skips
-diffs it has seen. A candidate is accepted only if the public evaluator passes it and the hidden
-holdout gate finds a gain larger than noise; its diff is then kept as a patch file.
+``target_file`` in a fresh git worktree of the run's pinned commit. The AB-MCTS controller decides
+whether an attempt starts from that commit (GEN) or refines an accepted candidate (CONT). The
+diff of the target alone is replayed on a clean checkout and scored there, and the island
+archive skips content it has seen. A candidate is accepted only if the public evaluator passes
+it and the hidden holdout gate finds a gain over the pinned commit larger than noise; its diff
+is then kept as a patch file.
 
-The run saves its state after every generation, so ``cao workflow resume`` goes on from there.
+The run saves one checkpoint file as it goes, so ``cao workflow resume`` goes on from there.
 """
 
 import hashlib
 import os
 import shlex
+import stat
 import sys
 import time
 from collections import Counter
@@ -30,7 +33,7 @@ if KIT_DIR not in sys.path:
     sys.path.insert(0, KIT_DIR)
 
 import strict_json
-from archive import Candidate, IslandArchive, diff_fingerprint, finite
+from archive import Candidate, IslandArchive, fingerprint, finite
 from controller import ABMCTSController, Selection, StopPolicy
 from evaluator import BoundedEvaluator, EvaluationError, HoldoutGate
 from integrity import EvaluatorManifest, IntegrityError
@@ -133,6 +136,44 @@ def _mutate(
     )
 
 
+def _fingerprint(checkout: Path, target: str) -> str:
+    """Fingerprint the target as a replayed patch left it in a clean checkout.
+
+    :param checkout: the checkout.
+    :param target: the target file, relative to it.
+    :returns: :func:`archive.fingerprint` of its git mode and content.
+    :raises IntegrityError: if the target is there but is neither a file nor a symlink.
+    """
+    path = checkout / target
+    if path.is_symlink():
+        return fingerprint(target, "120000", os.fsencode(os.readlink(path)))
+    if not path.exists():
+        return fingerprint(target, "deleted", b"")
+    if not path.is_file():
+        raise IntegrityError(f"{target} is not a file in {checkout}")
+    mode = "100755" if path.stat().st_mode & stat.S_IXUSR else "100644"
+    return fingerprint(target, mode, path.read_bytes())
+
+
+def _hidden(command: list[str], repo: Path) -> EvaluatorManifest | None:
+    """Guard the holdout judge: refuse a path in the repo, and hash the files the command names.
+
+    Candidates can read the repo, and a relative argument names a file of the checkout that the
+    judge runs in, so no argument may name a path in the repo.
+
+    :param command: argv of the holdout evaluator.
+    :param repo: the source repo.
+    :returns: digests of the absolute files that the command names, such as the judge script,
+        or ``None`` if it names none.
+    :raises ValueError: if an argument names a path in the repo.
+    """
+    for arg in command:
+        if os.path.lexists(repo / arg) and (repo / arg).resolve().is_relative_to(repo):
+            raise ValueError(f"holdout_eval_cmd names {arg}, in the repo, where candidates read")
+    files = [Path(a).resolve() for a in command if Path(a).is_absolute() and Path(a).is_file()]
+    return EvaluatorManifest(Path("/"), [f.relative_to("/") for f in files]) if files else None
+
+
 def _dispatch(
     ledger: BudgetLedger, cid: str, hold: str, save: Callable[[], None], call: Callable[[], Any]
 ) -> Any:
@@ -218,6 +259,11 @@ def run_evolution(
 ) -> dict:
     """Run the evolution loop until a stopper fires, and summarise the run.
 
+    The run pins the source repo's ``HEAD``: every checkout comes from that commit, the gate's
+    baseline and the judge digests too, and the run stops if ``HEAD`` moves. A candidate's
+    target diff is replayed alone on a clean checkout, where it is scored; a candidate that
+    changed another tracked file or a judge fails.
+
     One checkpoint file at ``state_path`` holds the run's identity, its state, and its search:
     archive, controller and plateau count. It is written atomically before each agent step and
     eval charge, so an open hold or a charge survives a crash, and after each generation; its
@@ -236,7 +282,9 @@ def run_evolution(
     :returns: the summary, as JSON-compatible data.
     :raises ShimHTTPError: on a 409 from CAO, a halt or a divergence, for CAO to resolve; the
         checkpoint is saved first, and an error of a cleanup that ran meanwhile is its context.
-    :raises ValueError: if the checkpoint is invalid or belongs to another run.
+    :raises ValueError: if the holdout command names a path in the repo, or the checkpoint is
+        invalid or belongs to another run.
+    :raises WorktreeError: if the source repo's ``HEAD`` moves during the run.
     """
     try:
         return _evolve(inputs, step_fn or step, clock)
@@ -261,14 +309,16 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
     path = Path(inputs["state_path"]).resolve()
     patches = path.with_name(path.name + ".patches")  # not the stem: run.json, run.state differ
     public_cmd = shlex.split(inputs["public_eval_cmd"])
+    holdout_cmd = shlex.split(inputs["holdout_eval_cmd"])
     public = BoundedEvaluator(public_cmd, EVAL_TIMEOUT_S)
-    gate = HoldoutGate(BoundedEvaluator(shlex.split(inputs["holdout_eval_cmd"]), EVAL_TIMEOUT_S))
+    gate = HoldoutGate(BoundedEvaluator(holdout_cmd, EVAL_TIMEOUT_S))
     with WorktreeManager(Path(inputs["repo_dir"]), Path(inputs["work_base"])) as manager:
-        repo = manager.repo
+        repo, head = manager.repo, manager.head()
+        hidden = _hidden(holdout_cmd, repo)
         run = {
             "run_id": os.environ.get("CAO_WORKFLOW_RUN_ID"),
             "repo": str(repo),
-            "head": manager.head(),
+            "head": head,
             "target_file": target,
             "public_eval_cmd": inputs["public_eval_cmd"],
             # A digest: agents can read the checkpoint, and must not learn the hidden judge.
@@ -300,6 +350,11 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
             state.ledger.settle(attempt_id, held)  # a crash left its spend unknown
         patches.mkdir(parents=True, exist_ok=True)
         save()
+        # The judge files that the public command names are protected. Their digests come from
+        # a clean checkout of the pinned commit: repo_dir may hold uncommitted edits.
+        with manager.candidate("manifest", head) as clean:
+            judged = [a for a in public_cmd if not Path(a).is_absolute() and (clean / a).is_file()]
+            manifest = EvaluatorManifest(clean, judged)
         task = (
             f"Improve {target} in this git checkout; `{inputs['public_eval_cmd']}` scores it, "
             "higher is better. Change only that file, and do not commit. End your reply with "
@@ -307,42 +362,53 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
             f"{patches}, as <candidate>.diff.\nA first review says:\n"
             + _preflight(agent_step, inputs, repo)
         )
-        # The judge files that the public command names are protected, with digests from repo.
-        judged = [a for a in public_cmd if not Path(a).is_absolute() and (repo / a).is_file()]
-        manifest = EvaluatorManifest(repo, judged)
         policy = StopPolicy(
             inputs["max_generations"], inputs["wall_clock_s"], inputs["plateau_generations"], hold
         )
-        counts = Counter[str]()
+        counts, causes = Counter[str](), Counter[str]()
         used = {inputs["preflight_provider"]}  # and each mutator provider once its step is sent
         while not (reason := policy.check(state.generation, clock() - start, stale, state.ledger)):
+            if manager.head() != head:
+                raise WorktreeError(f"the source repo HEAD moved from {head}; start a new run")
             gen = state.generation
             sel = controller.select(gen % archive.num_islands, archive)
             cid, provider = f"g{gen}-i{sel.island}", _pick(inputs["mutator_providers"], gen)
-            spent, diff, summary, result, decision = state.ledger.spent_usd, "", "", None, None
+            patch_file = patches / f"{cid}.diff"
+            spent, fp, summary, result, decision = state.ledger.spent_usd, "", "", None, None
             try:
-                with manager.candidate(cid) as checkout:
+                with manager.candidate(cid, head) as work:
                     if sel.parent_id:
-                        manager.apply(checkout, patches / f"{sel.parent_id}.diff")
+                        manager.apply(work, patches / f"{sel.parent_id}.diff")
                     used.add(provider)
-                    mutate = partial(
-                        _mutate, agent_step, provider, inputs, gen, sel, task, checkout
-                    )
+                    mutate = partial(_mutate, agent_step, provider, inputs, gen, sel, task, work)
                     handle = _dispatch(state.ledger, cid, hold, save, mutate)
                     summary = (handle.output or "").strip().rpartition("\n")[2][:200]
-                    diff = manager.diff(checkout, target)
-                    if diff and not archive.has_diff(diff_fingerprint(diff)):
-                        manifest.verify(checkout)
-                        state.ledger.charge_eval_call()
-                        save()  # a crash in a judge cannot hand the eval call back
-                        result = public.run(checkout)
-                        decision = gate.compare(repo, checkout) if result.passed else None
+                    manifest.verify(work)  # the agent may change no judge file
+                    patch = manager.diff(work, target)
+                if patch:  # replayed alone on a clean checkout, so only the target counts
+                    patch_file.write_bytes(os.fsencode(patch))
+                    with manager.candidate(f"{cid}-scored", head) as scored:
+                        manager.apply(scored, patch_file)
+                        fp = _fingerprint(scored, target)
+                        if not archive.has_diff(fp):
+                            manifest.verify(scored)
+                            state.ledger.charge_eval_call()
+                            save()  # a crash in a judge cannot hand the eval call back
+                            result = public.run(scored)
+                            if result.passed:
+                                if hidden:
+                                    hidden.verify(Path("/"))  # the hidden judge is as it was
+                                with manager.candidate(f"{cid}-base", head) as base:
+                                    decision = gate.compare(base, scored)
                 accepted = decision is not None and decision.accepted
                 status = "skipped" if result is None else "accepted" if accepted else "rejected"
             except (ShimError, WorktreeError, EvaluationError, IntegrityError) as exc:
                 if _halt(exc):
                     raise  # saved already; a halt or a divergence is for CAO and a person
                 status, result, decision = "failed", None, None
+                summary = f"{type(exc).__name__}: {exc}"[:200]
+                causes[type(exc).__name__] += 1
+                print(f"candidate {cid} failed: {summary}", file=sys.stderr)
             counts[status] += 1
             score = result.score if result else 0.0
             holdout = decision.candidate_mean if decision else None
@@ -352,10 +418,10 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
             metrics = {k: v for k, v in result.metrics.items() if finite(v)} if result else {}
             if status != "skipped":
                 cost = str(state.ledger.spent_usd - spent)  # 0 if the step was never dispatched
-                fields = (cid, sel.parent_id, sel.island, score, holdout, diff_fingerprint(diff))
+                fields = (cid, sel.parent_id, sel.island, score, holdout, fp)
                 archive.add(Candidate(*fields, metrics, summary, status, cost))
-            if status == "accepted":
-                (patches / f"{cid}.diff").write_bytes(os.fsencode(diff))
+            if status != "accepted":
+                patch_file.unlink(missing_ok=True)  # only an accepted candidate keeps its patch
             state.best_score, stale = (holdout, 0) if improved else (best, stale + 1)
             state.generation += 1
             if state.generation % archive.migrate_every == 0:
@@ -373,6 +439,7 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
         "spent_usd": str(state.ledger.spent_usd),
         "archive_size": sum(map(len, archive.islands)),
         "providers_used": sorted(used),
+        "failure_causes": dict(causes),
     }
 
 

@@ -4,7 +4,7 @@ The folder name has a hyphen, so it is not importable as a package: put the fold
 on ``sys.path`` and import the modules by their plain names, as this file does.
 """
 
-from archive import Candidate, IslandArchive, diff_fingerprint
+from archive import Candidate, IslandArchive, fingerprint
 from controller import ABMCTSController, Selection, StopPolicy
 from evaluator import BoundedEvaluator, EvalResult, EvaluationError, GateDecision, HoldoutGate
 from integrity import EvaluatorManifest, IntegrityError
@@ -31,5 +31,5 @@ __all__ = [
     "StopPolicy",
     "WorktreeError",
     "WorktreeManager",
-    "diff_fingerprint",
+    "fingerprint",
 ]

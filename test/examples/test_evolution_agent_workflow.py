@@ -58,6 +58,7 @@ SUMMARY_KEYS = {
     "spent_usd",
     "archive_size",
     "providers_used",
+    "failure_causes",
 }
 
 

@@ -8,6 +8,8 @@ import math
 import os
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 from dataclasses import replace
 from decimal import Decimal
@@ -19,7 +21,7 @@ import strict_json
 from archive import Candidate, IslandArchive, fingerprint
 from controller import ABMCTSController, Selection, StopPolicy
 from state import BudgetLedger, EvolutionState
-from test_core import FIXTURE, GENUINE, OVERFIT, git, init_repo
+from test_core import FIXTURE, GENUINE, OVERFIT, PUBLIC, git, init_repo
 from worktree import WorktreeError, WorktreeManager
 
 from cao_workflow import ShimError, ShimHTTPError
@@ -475,6 +477,7 @@ def test_a_run_skips_repeats_rejects_overfit_bills_failures_and_accepts_a_real_f
         "spent_usd": "1.75",  # each dispatched step is billed its whole hold, the failed one too
         "archive_size": 4,  # 0 rejected, 2 failed, 3 accepted, 3 migrated to island 0
         "providers_used": ["claude_code", "codex", "mistral_vibe"],
+        "failure_causes": {"ShimError": 1},
     }
     preflight, mutations = agents.calls[0], agents.mutations()
     assert len(agents.calls) == 8 and preflight["step_id"] == "preflight"
@@ -646,7 +649,7 @@ def test_a_cao_halt_survives_a_failing_cleanup_and_ends_the_run(tmp_path):
 
 
 def test_a_checkpoint_serves_only_its_own_run_and_evaluation(tmp_path, monkeypatch):
-    """Another CAO run, target or hidden judge on the same state path is refused before preflight."""
+    """Another CAO run, target or hidden judge on one state path is refused before preflight."""
     repo = init_repo(tmp_path / "src")
     monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", "run-a")
     evolution_workflow.run_evolution(
@@ -732,6 +735,165 @@ def test_an_attempt_that_never_reaches_its_agent_costs_nothing_and_names_no_prov
     by_id = {c.candidate_id: c for c in checkpoint(tmp_path)[1].islands[0]}
     assert Decimal(by_id["g0-i0"].cost_usd) == Decimal(by_id["g2-i0"].cost_usd) == 0
     assert by_id["g1-i0"].cost_usd == "0.25"
+
+
+@pytest.mark.parametrize("dirty", ["target.py", "eval_public.py"])
+def test_uncommitted_edits_in_repo_dir_shape_neither_the_baseline_nor_the_judge(tmp_path, dirty):
+    """The gate baseline and the judge digests come from a clean checkout of the pinned commit."""
+    repo = init_repo(tmp_path / "src")
+    committed, path = (repo / "target.py").read_text(), repo / dirty
+    path.write_text(GENUINE if dirty == "target.py" else path.read_text() + "# a local note\n")
+    agents = Agents([GENUINE])
+    inputs = run_inputs(tmp_path, repo, max_generations=1)
+    summary = evolution_workflow.run_evolution(inputs, step_fn=agents)
+    assert summary["accepted_count"] == 1  # the fix beats the committed code, not the local edit
+    assert agents.mutations()[0]["seen"] == committed
+
+
+def test_the_run_stops_when_the_source_head_moves_and_a_resume_refuses_it(tmp_path):
+    """Checkouts keep the pinned commit; a moved HEAD ends the run, and a resume refuses it."""
+    repo = init_repo(tmp_path / "src")
+
+    def commit_upstream(checkout):
+        """Commit to the source repo meanwhile, as a person might."""
+        (repo / "notes.txt").write_text("moved on\n")
+        git(repo, "add", "notes.txt")
+        git(repo, "commit", "-qm", "moved on")
+
+    agents, inputs = Agents([commit_upstream, None]), run_inputs(tmp_path, repo, max_generations=2)
+    with pytest.raises(WorktreeError, match="HEAD moved"):
+        evolution_workflow.run_evolution(inputs, step_fn=agents)
+    assert len(agents.mutations()) == 1 and checkpoint(tmp_path)[0].generation == 1
+    with pytest.raises(ValueError, match="another head"):
+        evolution_workflow.run_evolution(inputs, step_fn=Agents([None, None]))
+
+
+def test_a_change_to_a_tracked_file_beside_the_target_fails_the_candidate(tmp_path):
+    """Only the target may change: an edit to another tracked file fails before any eval."""
+    repo = init_repo(tmp_path / "src")
+    (repo / "helper.py").write_text("LIMIT = 7\n")
+    git(repo, "add", "helper.py")
+    git(repo, "commit", "-qm", "a helper")
+
+    def widen(checkout):
+        """Fix the target, and change a helper too."""
+        (checkout / "target.py").write_text(GENUINE)
+        (checkout / "helper.py").write_text("LIMIT = 8\n")
+
+    inputs = run_inputs(tmp_path, repo, max_generations=1)
+    summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([widen]))
+    assert (summary["failure_causes"], summary["eval_calls"]) == ({"WorktreeError": 1}, 0)
+
+
+def test_scoring_replays_the_target_diff_alone_on_a_clean_checkout(tmp_path):
+    """A target that needs a file the agent made, which git ignores, fails on the clean replay."""
+    repo = init_repo(tmp_path / "src")
+    (repo / ".gitignore").write_text("data.txt\n")
+    git(repo, "add", ".gitignore")
+    git(repo, "commit", "-qm", "ignore generated data")
+    primes = [n for n in range(1100) if n > 1 and all(n % d for d in range(2, int(n**0.5) + 1))]
+    reads_data = "PRIMES = set(map(int, open('data.txt').read().split()))\n\n\ndef is_prime(n):\n"
+
+    def generate(checkout):
+        """Write a lookup table, and a target that reads it."""
+        (checkout / "data.txt").write_text(" ".join(map(str, primes)))
+        (checkout / "target.py").write_text(reads_data + "    return n in PRIMES\n")
+
+    inputs = run_inputs(tmp_path, repo, max_generations=1)
+    summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([generate]))
+    assert (summary["accepted_count"], summary["eval_calls"]) == (0, 1)
+    assert checkpoint(tmp_path)[1].islands[0][0].score == 0.0  # it could not read data.txt
+
+
+def test_the_same_fix_with_crlf_endings_is_a_repeat_and_bytecode_is_left_out(tmp_path):
+    """LF and CRLF copies of one fix cost one eval; __pycache__ is not part of a change."""
+    repo = init_repo(tmp_path / "src")
+
+    def fix_and_judge(checkout):
+        """Write the fix, then run the public judge there, which leaves __pycache__ behind."""
+        (checkout / "target.py").write_text(GENUINE)
+        subprocess.run(PUBLIC, cwd=checkout, check=True, capture_output=True)
+        assert (checkout / "__pycache__").is_dir()
+
+    crlf = GENUINE.replace("\n", "\r\n")
+    agents = Agents([fix_and_judge, crlf, OVERFIT])
+    inputs = run_inputs(tmp_path, repo, max_generations=3)
+    summary = evolution_workflow.run_evolution(inputs, step_fn=agents)
+    assert (summary["eval_calls"], summary["skipped_dups"]) == (2, 1)  # the overfit still runs
+    patch = (tmp_path / "run" / "state.json.patches" / "g0-i0.diff").read_text()
+    assert "target.py" in patch and "pycache" not in patch
+
+
+@pytest.mark.parametrize("where", ["absolute", "relative"])
+def test_a_holdout_judge_inside_the_repo_is_refused_before_any_step(tmp_path, where):
+    """A judge that candidates could read is refused, whether named by path or from the cwd."""
+    repo = init_repo(tmp_path / "src")
+    shutil.copy(FIXTURE / "eval_holdout.py", repo / "hidden.py")  # untracked, yet in the repo
+    judge = str(repo / "hidden.py") if where == "absolute" else "hidden.py"
+    holdout = shlex.join([sys.executable, "-I", judge])
+    agents = Agents([GENUINE])
+    with pytest.raises(ValueError, match="hidden.py"):
+        inputs = run_inputs(tmp_path, repo, holdout_eval_cmd=holdout)
+        evolution_workflow.run_evolution(inputs, step_fn=agents)
+    assert agents.calls == []
+
+
+def test_a_holdout_judge_that_changes_during_the_run_fails_the_gate(tmp_path):
+    """The holdout files that the command names are hashed at the start and checked per gate."""
+    repo, judges = init_repo(tmp_path / "src"), tmp_path / "judges"
+    judges.mkdir()
+    for name in ("eval_holdout.py", "eval_public.py"):  # the holdout loads its sibling
+        shutil.copy(FIXTURE / name, judges / name)
+
+    def fix_and_tamper(checkout):
+        """Write the fix, and change the hidden judge, which runs as the same user."""
+        (checkout / "target.py").write_text(GENUINE)
+        with (judges / "eval_holdout.py").open("a") as judge:
+            judge.write("# tampered\n")
+
+    holdout = shlex.join([sys.executable, "-I", str(judges / "eval_holdout.py")])
+    inputs = run_inputs(tmp_path, repo, max_generations=1, holdout_eval_cmd=holdout)
+    summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([fix_and_tamper]))
+    assert (summary["accepted_count"], summary["failure_causes"]) == (0, {"IntegrityError": 1})
+
+
+def test_failure_causes_reach_the_archive_stderr_and_summary(tmp_path, capsys):
+    """An edited judge, a lost agent and a failing holdout are told apart; none keeps a patch."""
+    repo = init_repo(tmp_path / "src")
+
+    def edit_judge(checkout):
+        """Fix the target, and make the public judge print a verdict of its own."""
+        (checkout / "target.py").write_text(GENUINE)
+        (checkout / "eval_public.py").write_text("print('forged')\n")
+
+    failing_holdout = shlex.join([sys.executable, "-I", "-c", "raise SystemExit(3)"])
+    inputs = run_inputs(tmp_path, repo, max_generations=3, holdout_eval_cmd=failing_holdout)
+    agents = Agents([edit_judge, ShimError("terminal lost"), GENUINE])
+    summary = evolution_workflow.run_evolution(inputs, step_fn=agents)
+    causes = {"IntegrityError": 1, "ShimError": 1, "EvaluationError": 1}
+    assert (summary["failure_causes"], summary["failed_count"]) == (causes, 3)
+    assert summary["eval_calls"] == 1  # only the plain fix reached the public judge
+    err = capsys.readouterr().err
+    by_id = {c.candidate_id: c for members in checkpoint(tmp_path)[1].islands for c in members}
+    for cid, cause in zip(("g0-i0", "g1-i1", "g2-i0"), causes):
+        assert by_id[cid].patch_summary.startswith(f"{cause}: ")
+        assert f"candidate {cid} failed: {cause}: " in err
+    assert os.listdir(tmp_path / "run" / "state.json.patches") == []
+
+
+def test_only_finite_numbers_among_the_metrics_reach_the_archive(tmp_path):
+    """Text, bool and nested metrics from a public judge are dropped; numbers are kept."""
+    repo = init_repo(tmp_path / "src")
+    metrics = {"correct": 25, "ratio": 0.5, "label": "half", "flag": True, "nested": {"a": 1}}
+    verdict = {"score": 0.5, "passed": False, "metrics": metrics}
+    (repo / "eval_mixed.py").write_text(f"import json\nprint(json.dumps({verdict!r}))\n")
+    git(repo, "add", "eval_mixed.py")
+    git(repo, "commit", "-qm", "a judge with mixed metrics")
+    public = shlex.join([sys.executable, "-I", "eval_mixed.py"])
+    inputs = run_inputs(tmp_path, repo, max_generations=1, public_eval_cmd=public)
+    evolution_workflow.run_evolution(inputs, step_fn=Agents([GENUINE]))
+    candidate = checkpoint(tmp_path)[1].islands[0][0]
+    assert (candidate.status, candidate.metrics) == ("rejected", {"correct": 25, "ratio": 0.5})
 
 
 @pytest.mark.parametrize(
