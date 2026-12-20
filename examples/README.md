@@ -71,7 +71,7 @@ start with **basics**, end with **showcases**.
 - [`robotics/`](showcases/robotics/README.md): agent teams running simulated robots
 - [`pr-health/`](showcases/pr-health/README.md): a pull request health workflow
 - [`super-agent/`](showcases/super-agent/README.md): one conductor and a PR shepherd
-- [`evolution-agent/`](showcases/evolution-agent/README.md): the safety core of an evolution agent
+- [`evolution-agent/`](showcases/evolution-agent/README.md): an evolution agent as a CAO workflow, with its safety core
 
 ## Adding an example
 

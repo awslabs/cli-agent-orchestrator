@@ -266,8 +266,8 @@ def run_evolution(
 
     One checkpoint file at ``state_path`` holds the run's identity, its state, and its search:
     archive, controller and plateau count. It is written atomically before each agent step and
-    eval charge, so an open hold or a charge survives a crash, and after each generation; its
-    state and search always come from the same generation. A resumed run, one whose checkpoint
+    after each eval charge, so an open hold or a charge survives a crash, and after each
+    generation; its state and search always come from the same generation. A resumed run, one whose checkpoint
     exists, refuses a checkpoint of another CAO run, repo HEAD, target or evaluator before it
     dispatches anything. It bills a hold that a crash left open in full, as its spend is
     unknown, saves that, and then makes the same choice as the crashed run, so CAO can replay

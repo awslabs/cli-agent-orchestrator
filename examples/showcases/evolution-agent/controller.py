@@ -164,7 +164,8 @@ class StopPolicy:
     """GigaEvo-style stoppers, checked before each generation.
 
     :param max_generations: generations of the whole run.
-    :param wall_clock_s: seconds that one drive of the workflow may run.
+    :param wall_clock_s: seconds that one drive of the workflow may run. It is a soft limit:
+        it is checked only before each generation, so a generation that started runs to its end.
     :param plateau_generations: generations without a new best score that end the run.
     :param attempt_hold_usd: USD that one attempt holds, as a decimal string.
     """

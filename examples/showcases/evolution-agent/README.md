@@ -9,13 +9,13 @@ subprocesses, and stub only the agent steps.
 | Module | What it guarantees |
 |--------|--------------------|
 | `state.py` | Run state with a schema version and exactly its fields, written atomically; a budget ledger in exact decimal USD (at most 12 decimal places) with an eval-call cap, a USD cap, holds for running attempts, and billing for failed, cancelled or misreported ones |
-| `worktree.py` | Each candidate gets a detached, locked git worktree inside one base folder. The manager makes and removes it only while that folder is still the one it opened, and it never deletes a folder that took a checkout's place. Git runs with a time limit, without hooks or filter drivers, and with only `PATH`, `HOME`, `LANG` and `LC_ALL` from your environment, so each checkout holds its files as git stores them |
-| `integrity.py` | SHA-256 digests of the evaluator files, taken from a trusted tree such as the source repo and checked in each candidate's checkout, without following any symlink |
+| `worktree.py` | Each candidate gets a detached, locked git worktree of a given commit inside one base folder. The manager makes and removes it only while that folder is still the one it opened, and it never deletes a folder that took a checkout's place. A candidate's diff holds the target file alone, and a change to any other tracked file is refused. Git runs with a time limit, without hooks or filter drivers, and with only `PATH`, `HOME`, `LANG` and `LC_ALL` from your environment, so each checkout holds its files as git stores them |
+| `integrity.py` | SHA-256 digests of the evaluator files, taken from a trusted tree, such as a clean checkout of the source commit, and checked in each candidate's checkout, without following any symlink |
 | `evaluator.py` | The evaluator runs in its own session without the listed credential variables, with a time limit, an output cap, an optional memory limit and a strict JSON result. A hidden holdout gate accepts a candidate only if every run passed and the gain is larger than noise |
 | `strict_json.py` | Strict JSON for the state file and evaluator results: no repeated keys, no NaN or infinities. Files are written atomically |
-| `archive.py` | Candidates on islands. Every diff added, with any status, is registered by a fingerprint that ignores line endings, so the same change is evaluated once. Trimming keeps the Pareto elites, and ring migration copies the best accepted candidate of each island to the next one. A checkpoint loads only if it is exactly what `to_dict` writes |
+| `archive.py` | Candidates on islands. Every candidate added, with any status, is registered by a fingerprint of its target's path, mode and content, with the line endings of text made equal, so the same change is evaluated once. Trimming keeps the Pareto elites, and ring migration copies the best accepted candidate of each island to the next one. A checkpoint loads only if it is exactly what `to_dict` writes |
 | `controller.py` | AB-MCTS by Thompson sampling. On each island, a GEN arm (a new candidate from the baseline) competes with a CONT arm for each accepted candidate (refine it). The Beta posteriors start at the Jeffreys prior, and one seeded random generator draws, so a seed and a checkpoint repeat the choices. GigaEvo-style stoppers: wall clock, generations, plateau and budget |
-| `evolution_workflow.py` | The CAO script workflow that joins the parts. `cao workflow validate` passes it with one warning, `nondeterminism`, for the clock that the wall-clock stopper reads |
+| `evolution_workflow.py` | The CAO script workflow that joins the parts. It pins the source commit, scores each target diff alone on a clean checkout, and keeps one checkpoint per run. `cao workflow validate` passes it with one warning, `nondeterminism`, for the clock that the wall-clock stopper reads |
 
 `tests/fixture_target/` is a synthetic target. Its judges send only the inputs,
 through a pipe, to the candidate's code, which runs in a child process and
@@ -34,7 +34,7 @@ The folder name has a hyphen, so it is not a Python package: put the folder on
 - Python 3.11 or later, Git 2.36 or later (for `git worktree list --porcelain -z`), and [uv](https://docs.astral.sh/uv/) (set up as in [DEVELOPMENT.md](../../../DEVELOPMENT.md))
 - Linux or macOS (the memory-limit test runs on Linux only)
 - For the workflow: a running `cao-server`, and the profiles and providers that
-  the inputs name (by default `reviewer` on `mistral_vibe`, and `developer` on
+  the inputs name (by default `reviewer` on `claude_code`, and `developer` on
   `claude_code` and `codex`)
 
 ## How to run it
@@ -52,35 +52,55 @@ A passing run ends with `N passed` and no failures or errors. Among the tests:
 - a folder that takes a candidate's place is left in place, not deleted
 - a workflow run skips a repeated diff without an eval call, bills a failed
   agent step its hold, rejects the overfit candidate and accepts the real fix
-- a halt from CAO stops the run, and the resumed run bills the open hold and
-  sends the same prompt again
+- a halt from CAO stops the run and bills the halted step nothing; after a
+  crash, the resumed run bills the open hold once and sends the same prompt again
+- a change to a judge or to a file beside the target fails the candidate, and
+  the target diff is scored alone on a clean checkout of the pinned commit
 
 ## Run it as a CAO workflow
 
-Install and check the script:
+1. Start `cao-server`, and check that the profiles and providers that the
+   inputs name exist. By default, the preflight agent is `reviewer` on
+   `claude_code`, and the mutators are `developer` on `claude_code` and
+   `codex`. Each provider must be a CAO `ProviderType`: one that is not, such
+   as `mistral_vibe`, must be registered with CAO before a run can name it.
+2. Commit the target and the public evaluator in `repo_dir`. The run pins the
+   commit at `HEAD` when it starts and works on that commit alone, so
+   uncommitted edits in `repo_dir` do not count.
+3. Put the holdout judge outside `repo_dir`. The run refuses a
+   `holdout_eval_cmd` with an argument that names a path in `repo_dir`.
+4. Install and check the script:
 
-```bash
-mkdir -p ~/.aws/cli-agent-orchestrator/workflows
-install -m 0644 examples/showcases/evolution-agent/evolution_workflow.py \
-  ~/.aws/cli-agent-orchestrator/workflows/evolution_workflow.py
-cao workflow validate ~/.aws/cli-agent-orchestrator/workflows/evolution_workflow.py
-```
+   ```bash
+   mkdir -p ~/.aws/cli-agent-orchestrator/workflows
+   install -m 0644 examples/showcases/evolution-agent/evolution_workflow.py \
+     ~/.aws/cli-agent-orchestrator/workflows/evolution_workflow.py
+   cao workflow validate ~/.aws/cli-agent-orchestrator/workflows/evolution_workflow.py
+   ```
 
-CAO runs a copy of the script from a scratch folder, so `kit_dir` names this
-folder, where the modules that the script imports are. From the repository root:
+5. Start the run from the repository root. CAO runs a copy of the script from a
+   scratch folder, so `kit_dir` names this folder, where the modules that the
+   script imports are:
 
-```bash
-cao workflow run evolution_workflow --run-id evo-1 \
-  --input kit_dir="$PWD/examples/showcases/evolution-agent" \
-  --input repo_dir="$HOME/src/target" \
-  --input work_base="$HOME/evo/evo-1/worktrees" \
-  --input state_path="$HOME/evo/evo-1/state.json" \
-  --input target_file=target.py \
-  --input public_eval_cmd="python3 -I eval_public.py" \
-  --input holdout_eval_cmd="python3 -I $HOME/evo/judges/eval_holdout.py" \
-  --input max_usd=5.00 \
-  --input attempt_hold_usd=0.25
-```
+   ```bash
+   cao workflow run evolution_workflow --run-id evo-1 --wait --json \
+     --input kit_dir="$PWD/examples/showcases/evolution-agent" \
+     --input repo_dir="$HOME/src/target" \
+     --input work_base="$HOME/evo/evo-1/worktrees" \
+     --input state_path="$HOME/evo/evo-1/state.json" \
+     --input target_file=target.py \
+     --input public_eval_cmd="python3 -I eval_public.py" \
+     --input holdout_eval_cmd="python3 -I $HOME/evo/judges/eval_holdout.py" \
+     --input max_usd=5.00 \
+     --input attempt_hold_usd=0.25
+   ```
+
+   With `--wait --json`, the command prints the run result as JSON when the run
+   ends. Its `output` field holds the run's summary; the plain result does not
+   show it.
+6. If CAO refuses the run because its plan needs approval, the message names a
+   `plan_id`. CAO refuses a new or changed plan once. Approve it with
+   `cao workflow approve <plan_id>`, and then start the run again.
 
 The agents:
 
@@ -88,47 +108,86 @@ The agents:
   target and the public evaluator in `repo_dir`, changes no file, and writes a
   brief. Its step is `idempotent`.
 - The mutators, `mutator_agents` on `mutator_providers`, take turns by
-  generation. Each works in its own candidate checkout. Its prompt holds the
-  brief, the candidate that it refines (CONT), and up to two accepted candidates
-  as inspirations. Its step is `manual`, because its checkout is gone after a
-  crash.
+  generation. Each works in its own checkout of the pinned commit. Its prompt
+  holds the brief, the candidate that it refines (CONT), and up to two accepted
+  candidates as inspirations. Its step is `manual`, because its checkout is
+  gone after a crash.
+
+How the run scores a candidate:
+
+1. It checks the judge files in the mutator's checkout, and takes the diff of
+   `target_file` alone. A change to a judge or to any other tracked file fails
+   the candidate. Untracked and ignored files are left out.
+2. It applies that diff to a clean checkout of the pinned commit. If the
+   archive already holds the same target (path, mode and content, whatever its
+   line endings), the candidate is a skipped repeat, with no eval call. A
+   candidate that changes nothing is skipped too.
+3. The public evaluator scores the clean checkout. If it passes, the holdout
+   gate compares it with another clean checkout of the pinned commit.
 
 The inputs:
 
 - Lists are comma-separated strings. Write USD amounts with a decimal point:
   `--input` turns `5` into an integer, and these inputs are strings.
 - The run protects each file that `public_eval_cmd` names by a relative path
-  that exists in `repo_dir`: it takes their digests from `repo_dir` and checks
-  each checkout before it scores it. Keep the holdout judge outside `repo_dir`,
-  so that no checkout holds it (but see Limits).
+  that exists in the pinned commit. It takes their digests from a clean
+  checkout of that commit, and checks each checkout before it scores it.
+- The run hashes each absolute file that `holdout_eval_cmd` names, such as the
+  judge script, when it starts, and checks them before each holdout run.
 - Each attempt is billed its whole `attempt_hold_usd`, as agent steps report no
-  spend. `max_eval_calls` caps the public evaluator runs; a skipped repeat uses
-  none.
+  spend. A step that CAO replays, or refuses with a 409, is billed nothing.
+  `max_eval_calls` caps the public evaluator runs; a skipped repeat uses none.
+- `wall_clock_s` is a soft limit: the run checks it before each generation, so
+  a generation that started runs to its end.
 
 The run keeps its files next to `state_path`:
 
-- `state.json`: the generation, the best holdout score and the budget ledger,
-  saved before each agent step and after each generation.
-- `state.search.json`: the archive, the controller's posteriors and random
-  state, and the plateau count, saved after the state file.
-- `state.patches/<candidate>.diff`: the diff of each accepted candidate against
-  the source `HEAD`. Apply one with `git -C <repo> apply <file>`.
+- `state.json`: one checkpoint. It holds the run's identity (the CAO run id,
+  the repo, the pinned commit, the target and the evaluators), the generation,
+  the best holdout score, the budget ledger, the archive, the controller's
+  posteriors and random state, and the plateau count. The run writes it
+  atomically before each agent step, after each eval charge, and after each
+  generation.
+- `state.json.patches/<candidate>.diff`: the diff of `target_file` of each
+  accepted candidate against the pinned commit. Apply one with
+  `git -C <repo> apply <file>`.
 
 The run's output is a summary: `stop_reason`, `generations`, `accepted_count`,
 `skipped_dups`, `failed_count`, `best_score`, `eval_calls`, `spent_usd`,
-`archive_size` and `providers_used`. The counts cover one drive of the
-workflow; the generations, eval calls, spend and best score cover the whole run.
+`archive_size`, `providers_used` and `failure_causes`. `failure_causes` counts
+the failed candidates by error type, such as `IntegrityError`. Each failed
+candidate also keeps its error in the archive, and the run prints it to stderr.
+The counts cover one drive of the workflow; the generations, eval calls, spend
+and best score cover the whole run.
 
-To go on after a crash, run `cao workflow resume evo-1`. The resumed run bills
-a hold that the crash left open, in full, and then makes the same choices again,
-so CAO replays the steps that ended. If a mutator step was running, CAO halts at
-it: decide with `--decide mutate_g<N>_i<K>=rerun` or `=skip`. The budget caps
-and islands come from the saved files.
+To go on after a crash:
+
+1. Remove the checkouts that the crash left under `work_base`, locked. List
+   them with `git -C <repo_dir> worktree list`, and remove each one with
+   `git -C <repo_dir> worktree remove -f -f <work_base>/<name>`. A leftover
+   candidate checkout fails the resumed attempt of that name, and a leftover
+   `manifest` checkout stops the run before its first step.
+2. Run `cao workflow resume evo-1`. The resumed run refuses a checkpoint of
+   another CAO run, pinned commit, target or evaluator. It bills a hold that the
+   crash left open, in full and once, and then makes the same choices again, so
+   CAO replays the steps that ended.
+3. If the mutator step of the interrupted generation had started, CAO halts at
+   it. Decide with `--decide mutate_g<N>_i<K>=rerun` or `=skip`:
+   - `rerun` if you want that attempt: the mutator works again in a new
+     checkout, and the run bills it a new hold.
+   - `skip` if the step ended before the crash and you do not want to pay
+     again: CAO hands back the stored reply, the run bills nothing more, and it
+     records the attempt as skipped, as its changes are gone.
+
+The budget caps and islands come from the checkpoint. If the source repo's
+`HEAD` moves during a run, the run stops: start a new run with a new
+`state_path`.
 
 ## What the caller must do
 
-- Take an `EvaluatorManifest` from the source repo before any candidate runs, and
-  call `verify(checkout)` right before each run that scores a candidate.
+- Take an `EvaluatorManifest` from a trusted tree, such as a clean checkout of
+  the source commit, before any candidate runs, and call `verify(checkout)`
+  right before each run that scores a candidate.
 - Use `WorktreeManager` in a `with` block, or call `close()` once every candidate
   is removed. The manager holds its base folder open until then.
 - Write each evaluator as the fixture judges are written: the verdict comes from
@@ -153,10 +212,16 @@ and islands come from the saved files.
   with your whole environment.
 - Filter drivers of your own, such as Git LFS, do not run in candidate checkouts
   either. Such files stay as git stores them, for example as LFS pointer files.
-- After a hard crash (the process killed), the checkout of the running attempt
-  stays under `work_base`, locked. Remove it before you resume, or the resumed
-  attempt of that name fails:
-  `git -C <repo_dir> worktree remove -f -f <work_base>/<candidate>`.
+- Agents run as your user, so they can read the checkpoint, the holdout scores
+  of past candidates included, and could use them to fit later candidates to
+  the holdout.
+- The run hashes only the files that `holdout_eval_cmd` names. A file that the
+  judge loads itself, such as the `eval_public.py` next to the fixture's holdout
+  judge, is not checked.
+- The preflight agent reads `repo_dir` as it is, uncommitted edits included.
+  The mutators and the judges see only the pinned commit.
+- After a hard crash (the process killed), checkouts stay under `work_base`,
+  locked. Remove them before you resume, as step 1 of the resume says.
 - A resume never restores an agent's changes. CAO replays the reply of a mutator
   step that ended, but the changes were in a checkout that is gone, so the run
   records that attempt as skipped.
