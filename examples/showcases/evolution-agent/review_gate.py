@@ -3,7 +3,7 @@
 The evidence has the layout that ``.github/pr-review/pr_review.py`` reads, so the same bundle can
 also go to a full PR review. Reviewers submit their verdicts with ``workflow_return``. The gate
 reads the stored reports from the CAO run view and ignores terminal text. A missing or invalid
-report counts as one blocking finding. With the supplied profile, CAO launches
+report counts as one blocking finding. With the supplied Codex profile, CAO launches
 Codex with ``--yolo``. The read-only instruction is a Soft, prompt-only restriction on Codex.
 """
 
@@ -38,8 +38,8 @@ _IDENTITY = {
 _DIFF = ("-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv")
 _BUNDLE = ("pr.json", "changed_files.json", "diff.patch")
 _STEP_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # CAO's WORKFLOW_NAME_RE without server imports
-# CAO's general reviewer profile asks for a file. This profile uses workflow_return.
-REVIEWERS = (("claude_code", "evolution_reviewer"), ("codex", "evolution_reviewer"))
+# Each provider forwards the workflow IDs to cao-mcp-server differently.
+REVIEWERS = (("claude_code", "evolution_reviewer"), ("codex", "evolution_reviewer_codex"))
 _MAX_SUMMARY = 2_000
 VERDICT_SCHEMA = {
     "type": "object",
@@ -234,8 +234,8 @@ def run_review_gate(
 
     :param evidence_dir: the folder that :func:`build_local_review_evidence` wrote.
     :param source_dir: a checkout for the reviewers to read, such as one of ``head_sha``.
-    :param reviewers: the ``(provider, agent)`` pairs, in order; by default the kit's
-        ``evolution_reviewer`` profile, which ``cao install`` must have installed, on two providers.
+    :param reviewers: the ``(provider, agent)`` pairs, in order. The defaults require the kit's
+        ``evolution_reviewer`` for Claude Code and ``evolution_reviewer_codex`` for Codex.
     :param timeout_s: time limit of each reviewer step.
     :param step_fn: the shim's ``step``, or a stand-in for tests.
     :param step_id_prefix: change this for a second pass over the same bundle in one run.
