@@ -8,8 +8,8 @@ files and subprocesses.
 | Module | What it guarantees |
 |--------|--------------------|
 | `state.py` | Run state with a schema version and exactly its fields, written atomically; a budget ledger in exact decimal USD (at most 12 decimal places) with an eval-call cap, a USD cap, holds for running attempts, and billing for failed, cancelled or misreported ones |
-| `worktree.py` | Each candidate gets a detached, locked git worktree inside one base folder. It is removed on every exit path, but only while the base folder and the path still hold what the manager made. Git runs with a time limit, without hooks, and with only `PATH`, `HOME`, `LANG` and `LC_ALL` from your environment |
-| `integrity.py` | SHA-256 digests of the evaluator files, read without following any symlink |
+| `worktree.py` | Each candidate gets a detached, locked git worktree inside one base folder. It is removed on every exit path, but only while the base folder and the path still hold what the manager made. Git runs with a time limit, without hooks or filter drivers, and with only `PATH`, `HOME`, `LANG` and `LC_ALL` from your environment, so each checkout holds its files as git stores them |
+| `integrity.py` | SHA-256 digests of the evaluator files, taken from a trusted tree such as the source repo and checked in each candidate's checkout, without following any symlink |
 | `evaluator.py` | The evaluator runs in its own session without the listed credential variables, with a time limit, an output cap, an optional memory limit and a strict JSON result. A hidden holdout gate accepts a candidate only if every run passed and the gain is larger than noise |
 | `strict_json.py` | Strict JSON for the state file and evaluator results: no repeated keys, no NaN or infinities |
 
@@ -45,8 +45,8 @@ A passing run ends with `N passed` and no failures or errors. Among the tests:
 
 ## What the caller must do
 
-- Take an `EvaluatorManifest` before a candidate changes anything, and call
-  `verify()` right before each run that scores the candidate.
+- Take an `EvaluatorManifest` from the source repo before any candidate runs, and
+  call `verify(checkout)` right before each run that scores a candidate.
 - Write each evaluator as the fixture judges are written: the verdict comes from
   the evaluator's own process, never from candidate code.
 - Give candidate code no storage that outlives a run. It sees the holdout inputs
@@ -63,11 +63,12 @@ A passing run ends with `N passed` and no failures or errors. Among the tests:
 - The evaluator's environment drops the listed credential variables only. Other
   secrets in the environment or in files stay readable.
 - Candidates share the source repo's `.git` folder, and a candidate can add hooks
-  or config there. The manager's git commands run no hooks, fsmonitor, pager or
-  ssh command, and get only `PATH`, `HOME`, `LANG` and `LC_ALL` from your
-  environment. Other config, such as a filter driver, still runs during later
-  checkouts. Git commands that you run in that repo yourself run all of it, with
-  your whole environment.
+  or config there. The manager's git commands run no hooks, fsmonitor, pager, ssh
+  command or filter driver, and get only `PATH`, `HOME`, `LANG` and `LC_ALL` from
+  your environment. Git commands that you run in that repo yourself run all of it,
+  with your whole environment.
+- Filter drivers of your own, such as Git LFS, do not run in candidate checkouts
+  either. Such files stay as git stores them, for example as LFS pointer files.
 
 ## Clean up
 

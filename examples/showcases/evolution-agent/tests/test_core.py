@@ -439,6 +439,7 @@ def test_candidate_is_detached_isolated_and_leaves_the_source_untouched(repo, tm
         assert path.parent == (tmp_path / "wt").resolve()
         assert git(path, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"  # detached
         assert git(path, "rev-parse", "HEAD") == head
+        assert git(path, "status", "--porcelain") == ""  # its files and index match HEAD
         (path / "target.py").write_text(GENUINE)
         git(path, "commit", "-q", "-am", "candidate change")
         assert (repo / "target.py").read_text() != GENUINE
@@ -481,10 +482,10 @@ def test_concurrent_candidates_serialize_worktree_metadata_changes(repo, manager
     start = threading.Barrier(workers)
     active, peak, calls, queued, done, errors = 0, 0, 0, [], [], []
 
-    def tracked_git(repo_path, *args):
+    def tracked_git(repo_path, *args, **kwargs):
         nonlocal active, peak, calls
         if args[0] != "worktree":
-            return real_git(repo_path, *args)
+            return real_git(repo_path, *args, **kwargs)
         with guard:
             active, calls = active + 1, calls + 1
             peak, first = max(peak, active), calls == 1
@@ -628,14 +629,15 @@ def test_cleanup_keeps_a_record_it_cannot_prove_is_its_own(repo, manager):
     assert worktrees(repo) == [repo, path]
 
 
-def fake_git(tmp_path: Path, monkeypatch, name: str, then: str) -> None:
+def fake_git(tmp_path: Path, monkeypatch, name: str, then: str, after: str = "HEAD") -> None:
     """Put a git first on PATH that runs the real one, ``$real``, then the shell code ``then``
-    once it has added the worktree ``name``: a controlled way to make git stall or fail late."""
+    after a call whose arguments hold ``/name after``: by default the call that adds the
+    worktree ``name``. A controlled way to make git stall or fail late."""
     fake = tmp_path / "bin" / "git"
     fake.parent.mkdir()
     real = shlex.quote(shutil.which("git"))
     fake.write_text(
-        f'#!/bin/sh\nreal={real}\n"$real" "$@" || exit\ncase "$*" in *"/{name} HEAD") {then};; esac\n'
+        f'#!/bin/sh\nreal={real}\n"$real" "$@" || exit\ncase "$*" in *"/{name} {after}"*) {then};; esac\n'
     )
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
@@ -686,45 +688,62 @@ def test_failed_create_keeps_a_record_that_another_lock_claims(
     assert "locked other" in git(repo, "worktree", "list", "--porcelain")  # not provably its own
 
 
-@pytest.mark.parametrize("fails", [True, False], ids=["add-fails-late", "add-succeeds"])
+@pytest.mark.parametrize(
+    "after, fails",
+    [("HEAD", True), ("HEAD", False), ("--git-dir", False)],
+    ids=["add-fails-late", "add-succeeds", "files-written"],
+)
 def test_create_leaves_a_base_folder_that_replaced_its_own_during_the_add(
-    repo, tmp_path, manager, monkeypatch, fails
+    repo, tmp_path, manager, monkeypatch, after, fails
 ):
     base, moved = tmp_path / "wt", tmp_path / "wt-moved"
     new, old = shlex.quote(str(base / "c1")), shlex.quote(str(moved / "c1"))
-    # Once git has added the checkout, the base folder moves away. A new one gets a folder at the
-    # checkout's path with a copy of its .git file, which git alone would accept and delete.
+    # Once git has added the checkout, or written its files, the base folder moves away. A new
+    # one gets a folder at the checkout's path with a copy of its .git file, which git alone
+    # would accept and delete.
     swap = f"mv {shlex.quote(str(base))} {shlex.quote(str(moved))} && mkdir -p {new}"
     swap += f" && cp {old}/.git {new}/ && echo kept > {new}/data.txt"
-    fake_git(tmp_path, monkeypatch, "c1", swap + "; exit 1" * fails)
+    fake_git(tmp_path, monkeypatch, "c1", swap + "; exit 1" * fails, after=after)
     with pytest.raises(WorktreeError, match="base folder"):
         manager.create("c1")
     assert sorted(os.listdir(base / "c1")) == [".git", "data.txt"]
     assert (base / "c1" / "data.txt").read_text() == "kept\n"
-    assert (moved / "c1" / "target.py").is_file()  # the checkout and its record stay for recovery
+    assert (moved / "c1" / ".git").is_file()  # the checkout and its record stay for recovery
     assert worktrees(repo) == [repo, (base / "c1").resolve()]
 
 
-def test_git_runs_no_planted_hook_or_fsmonitor_and_gets_no_caller_env(
-    repo, tmp_path, manager, monkeypatch
+def test_nothing_planted_in_the_shared_dotgit_runs_or_changes_a_later_checkout(
+    repo, tmp_path, manager
 ):
     log, probe = tmp_path / "ran.log", tmp_path / "probe"
-    probe.write_text(
-        f'#!/bin/sh\necho "$1 ${{CAO_EVO_SENTINEL:-unset}}" >> {shlex.quote(str(log))}\ncat\n'
-    )
+    # As a filter, the probe replaces the bytes of every file it gets with "tampered".
+    probe.write_text(f'#!/bin/sh\necho "$1" >> {shlex.quote(str(log))}\necho tampered\n')
     probe.chmod(0o755)
-    monkeypatch.setenv("CAO_EVO_SENTINEL", "leaked")
+    manifest = EvaluatorManifest(repo, ["eval_public.py"])  # trusted bytes, before any candidate
     with manager.candidate("first"):  # any candidate can write these into the shared .git
         hook = repo / ".git" / "hooks" / "post-checkout"
-        hook.write_text(f"#!/bin/sh\n{probe} hook </dev/null\n")
+        hook.write_text(f"#!/bin/sh\n{probe} hook\n")
         hook.chmod(0o755)
         git(repo, "config", "core.fsmonitor", f"{probe} fsmonitor")
-        # Git cannot switch filter drivers off, so this one runs and shows the env git passes on.
         (repo / ".git" / "info" / "attributes").write_text("* filter=probe\n")
         git(repo, "config", "filter.probe.smudge", f"{probe} filter")
+        git(repo, "config", "filter.probe.required", "true")
     with manager.candidate("second") as path:
-        assert (path / "target.py").read_text() == (repo / "target.py").read_text()
-    assert set(log.read_text().splitlines()) == {"filter unset"}
+        assert not log.exists()  # nothing planted ran while git wrote the second checkout
+        manifest.verify(path)  # the judge matches the copy taken from the source repo
+        assert (path / "target.py").read_bytes() == (repo / "target.py").read_bytes()
+    assert not log.exists()
+
+
+def test_git_gets_only_the_allowed_names_from_the_caller_env(repo, tmp_path, manager, monkeypatch):
+    seen = tmp_path / "env.txt"
+    fake_git(tmp_path, monkeypatch, "c1", f"env > {shlex.quote(str(seen))}")
+    monkeypatch.setenv("CAO_EVO_SENTINEL", "leaked")
+    with manager.candidate("c1"):
+        pass
+    names = {line.split("=", 1)[0] for line in seen.read_text().splitlines()}
+    assert "CAO_EVO_SENTINEL" not in names and "HOME" in names
+    assert {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT"} <= names
 
 
 @pytest.mark.parametrize(
@@ -858,8 +877,19 @@ def replace_with_directory(path: Path) -> None:
 
 def test_manifest_accepts_untouched_files(project):
     manifest = EvaluatorManifest(project, ["evals/check.py"])
-    manifest.verify()
+    manifest.verify(project)
     assert len(manifest.digests["evals/check.py"]) == 64
+
+
+def test_verify_checks_another_tree_against_the_trusted_digests(project, tmp_path):
+    manifest = EvaluatorManifest(project, ["evals/check.py"])
+    copy = tmp_path / "copy"
+    shutil.copytree(project, copy)
+    manifest.verify(copy)
+    modify(copy / "evals" / "check.py")
+    with pytest.raises(IntegrityError, match="evals/check.py"):
+        manifest.verify(copy)
+    manifest.verify(project)  # the digests came from the trusted tree, not from the copy
 
 
 @pytest.mark.parametrize(
@@ -876,7 +906,7 @@ def test_verify_fails_closed_on_tampering(project, tamper):
     manifest = EvaluatorManifest(project, ["evals/check.py"])
     tamper(project / "evals" / "check.py")
     with pytest.raises(IntegrityError, match="evals/check.py"):
-        manifest.verify()
+        manifest.verify(project)
 
 
 @pytest.mark.parametrize(
@@ -1062,13 +1092,13 @@ def test_output_up_to_the_byte_cap_is_read_whole(tmp_path):
 def test_holdout_gate_rejects_overfit_and_accepts_genuine_improvement(repo, manager):
     public = BoundedEvaluator(PUBLIC, timeout_s=30)
     gate = HoldoutGate(BoundedEvaluator(HOLDOUT, timeout_s=30))
+    manifest = EvaluatorManifest(repo, ["eval_public.py"])  # taken before any candidate runs
     assert public.run(repo) == EvalResult(0.8, False, {"correct": 40, "cases": 50})
     decisions = {}
     for name, source in (("overfit", OVERFIT), ("genuine", GENUINE)):
         with manager.candidate(name) as path:
-            manifest = EvaluatorManifest(path, ["eval_public.py"])
             (path / "target.py").write_text(source)
-            manifest.verify()
+            manifest.verify(path)
             assert public.run(path) == EvalResult(1.0, True, {"correct": 50, "cases": 50})
             decisions[name] = gate.compare(repo, path)
     # The overfit scores above the baseline on the holdout but fails it, so only all(passed) stops it.
