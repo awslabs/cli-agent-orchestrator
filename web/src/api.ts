@@ -437,6 +437,12 @@ export interface AgentDirsSettings {
   disabled_dirs?: string[]
 }
 
+export interface DirectoryListing {
+  path: string
+  parent: string | null
+  dirs: string[]
+}
+
 export interface InboxMessage {
   id: string
   sender_id: string
@@ -1198,6 +1204,8 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     }),
+  listDirs: (path?: string) =>
+    fetchJSON<DirectoryListing>(`/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
 
   // Sessions
   listSessions: () => fetchJSON<Session[]>('/sessions'),

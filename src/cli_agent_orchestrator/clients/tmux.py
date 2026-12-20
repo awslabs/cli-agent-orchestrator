@@ -1425,6 +1425,9 @@ class TmuxClient:
                 or k in cls._BLOCKED_PREFIX_ALLOWLIST
                 or (
                     not cls._is_blocked_env_key(k)
+                    # The server's own terminal id, if it runs inside one, is
+                    # never a new session's: each terminal gets its own.
+                    and k != "CAO_TERMINAL_ID"
                     and k.startswith(("CAO_", "KIRO_", "MISE_", "AWS_"))
                     and len(v.encode("utf-8")) < cls._MAX_ENV_VALUE_BYTES
                 )
