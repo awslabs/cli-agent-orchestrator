@@ -836,8 +836,11 @@ A native topic with a valid metadata header and non-empty body remains recallabl
 it has no canonical `## YYYY-MM-DDTHH:MM:SSZ` entry heading. This lenient parser is enabled by
 default. Compiled topics use only CAO's exact canonical heading. Other topics first use the
 legacy unanchored `## YYYY-MM-DDTHH:MM:SSZ` match; only when no such match exists does the
-lenient grammar recognize a timestamp, at minute or second precision, anywhere in a level-2
-or deeper heading. Header-only files remain invisible.
+lenient grammar recognize a timestamp, at minute or second precision, at the start of a
+level-2 or deeper heading (`## 2026-01-02T03:04Z` or `### 2026-01-02T03:04Z (edited)`). A
+heading with a time later in it, such as `## Status (2026-01-02T03:04Z)`, is part of the body:
+a topic whose only timed heading is of that kind keeps its whole body as one section, with
+its dates taken from the index or the file. Header-only files remain invisible.
 
 In the default (lenient) mode, recall omits exact `## See Also` sections for every topic,
 including topics with canonical entry headings. With content links on, recall also hides

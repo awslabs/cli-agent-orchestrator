@@ -758,11 +758,14 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         Headings and link-list lines (the See-Also shape, ``- [key](...)``)
         are skipped: the description is derived pre-normalization, and raw
         ``../<scope_id>/`` link targets must never leak into frontmatter or
-        index.md.
+        index.md. A line with no word character (a stray ``)`` or ``...``)
+        is skipped too, so the description is always a real line (#1859).
         """
         for line in body.splitlines():
             stripped = line.strip()
             if not stripped or stripped.startswith("#") or stripped.startswith("- ["):
+                continue
+            if not re.search(r"\w", stripped):
                 continue
             match = re.match(r"(.+?[.!?])(?:\s|$)", stripped)
             return (match.group(1) if match else stripped)[:200]
