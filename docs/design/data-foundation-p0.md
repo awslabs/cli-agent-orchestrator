@@ -20,7 +20,7 @@ This design meets each clause like this:
 
 ## 2. Decisions taken as given (not reopened)
 
-1. Lineage goes in a new `spawn_edges` table keyed on `launch_records.id`. `launch_records` and `terminals.caller_id` stay unchanged. `caller_id` (`clients/database.py:219`) drives callback routing, and its NULL is load-bearing.
+1. Lineage goes in a new `spawn_edges` table keyed on `launch_records.id`. `launch_records` and `terminals.caller_id` stay unchanged. `caller_id` (`clients/database.py:219`) drives callback routing, and its NULL is load-bearing. (**Superseded** for `cao launch` from a CAO terminal, which now sets `caller_id`: see 12.1.)
 2. `spawn_edges`, `events` and `agent_usage` each get a configurable retention window.
 3. Cross-node parent links (remote handoff/assign, k8s elastic assign) are out of P0. Section 11 lists the follow-up.
 4. CAO's SQLite is the source of truth. OTel (`telemetry/`) is a second output with the same names. No custom dashboards in P0.
@@ -168,7 +168,7 @@ Section 12.2 names the test that drives each path on the PR1 head.
 
 | # | Path | Entry | Reaches `create_terminal` at | Parent resolved by | Row (`primitive`, parent) | Verified |
 |---|---|---|---|---|---|---|
-| 1 | `cao launch` | `cli/commands/launch.py:227` -> `POST /sessions` (`api/main.py:4888`) | `services/session_service.py:154` | step 4 (new `launched_from_terminal_id`), else 5 | `operator_launch`; shell terminal or root `operator` | R (`session_service.py:154`), T (CLI) |
+| 1 | `cao launch` | `cli/commands/launch.py:227` -> `POST /sessions` (`api/main.py:4888`) | `services/session_service.py:154` | step 1 (`caller_id` from a CAO terminal), else 4 (`launched_from_terminal_id`), else 5 | `operator_launch`; shell terminal or root `operator` (**Superseded** for a launch from a CAO terminal: see 12.1) | R (`session_service.py:154`), T (CLI) |
 | 1b | Memory sidecar (`cao launch --memory`) | `api/main.py:5092` | `api/main.py:5148` (`delegating_terminal_id=result.id`) | step 2 | `sidecar`; parent = primary terminal | R |
 | 1c | TUI / Web UI "new session" | `web/src/api.ts:1222`, `tui/src/server.rs:1141` -> `POST /sessions` | `session_service.py:154` | step 5 (the UI has no shell id) | `operator_launch`; root `operator` | T |
 | 2 | Web UI "Add Agent" | `web/src/api.ts:1283` -> `api/main.py:5673` | `api/main.py:5762` (no caller keys, comment `:5759-5761`) | step 5 | `operator_add`; root `operator` | R |
@@ -414,6 +414,7 @@ The follow-up needs:
 | New `spawn_primitive` field sent by clients | The HTTP create routes derive it from the request shape they already validate: `delegation_kind="handoff"` -> `handoff`, an ASSIGN first message -> `assign`, else the route default (`operator_launch` for `POST /sessions`, `operator_add` for the operator in-session form, `unknown` otherwise); run-step -> `workflow_step` for a script step, else `handoff` | No new client-asserted field; every in-process call still passes `spawn_primitive=` explicitly (structural test) |
 | `remote_handoff` / `remote_assign` set by callers | `create_terminal` maps `handoff`/`assign` to `remote_*` whenever `caller_ceiling` is set | One place, and `caller_ceiling` is exactly the cross-node inbound marker |
 | Root reason: operator first, then `caller_ceiling` | `caller_ceiling` is checked first | A remote operator-shaped create has no local operator |
+| `cao launch` from a CAO terminal records that terminal as lineage only (`shell_env`), with a NULL `caller_id` (decision 1, path 1) | `POST /sessions` takes an optional `caller_id`, and `cao launch` sends its `CAO_TERMINAL_ID` there as well as in `launched_from_terminal_id`, so the edge's parent source is `caller` | The launching terminal must be able to `send_message` to what it launched, and the launch must be bounded by that terminal's delegation ceiling ([#1830](https://github.com/awslabs/cli-agent-orchestrator/pull/1830)) |
 | `utils/orchestration.py` `POST /sessions` fallback sets `launched_from_terminal_id` | Not set there | That branch runs only when `CAO_TERMINAL_ID` is unset, so it has nothing to send |
 | Workflow-run steps without a caller: new trace each | Steps of one run share the run's first edge `trace_id` | One run reads as one trace |
 | `GET /terminals/{id}/lineage` read route | Not in PR1 | Not needed by the acceptance bar; item 1 can add it on top of `database.list_spawn_edges` |
@@ -441,7 +442,7 @@ Every path below is driven from its real entry point; the launch kwargs it produ
 
 | # | Path | Test | Row |
 |---|---|---|---|
-| 1 | `cao launch` (CLI sends `CAO_TERMINAL_ID`; route) | `test_1_cao_launch_cli_sends_its_shell_terminal_id`, `test_1_cao_launch_from_a_cao_terminal_records_the_shell_parent`, `test_1_unknown_shell_id_falls_to_root` | `operator_launch`, `shell_env` parent or root `operator` |
+| 1 | `cao launch` (CLI sends `CAO_TERMINAL_ID` as `launched_from_terminal_id` and `caller_id`; route) | `test_1_cao_launch_cli_sends_its_shell_terminal_id`, `test_1_cao_launch_with_caller_id_records_the_creator`, `test_1_cao_launch_from_a_cao_terminal_records_the_shell_parent`, `test_1_unknown_shell_id_falls_to_root` | `operator_launch`; `caller` parent from a CAO terminal (`shell_env` for a create that sends only `launched_from_terminal_id`), or root `operator` |
 | 1b | memory sidecar | `test_1b_memory_sidecar_hangs_under_the_primary` | `sidecar`, `delegating` = primary; `caller_id` NULL |
 | 1c | TUI / Web new session | `test_1c_ui_new_session_is_an_operator_root` | `operator_launch`, root `operator` |
 | 2 | Web "Add Agent" | `test_2_add_agent_is_an_operator_add_root` | `operator_add`, root `operator` |
@@ -457,7 +458,7 @@ Every path below is driven from its real entry point; the launch kwargs it produ
 | 8 | ops MCP `launch_session` | `test_8_ops_mcp_launch_sends_the_shell_id_when_it_has_one` (+ route as path 1) | `operator_launch` |
 | 9 | memory services | structural site set (no launch call outside the sidecar) | no row |
 
-`TestResolution` covers the fallback order, a forged/unknown shell id, an unknown primitive (fails closed to `unknown`), a resolver error (root `unknown`, launch succeeds), an edge-insert failure (launch record kept, no edge row, launch succeeds, warning logged) and a reused terminal id (two launches, two edges). `TestTerminalCreatedParent` checks the `terminal.created` parent for `cao launch` and a workflow step (both with a NULL `caller_id`), for a root, and the payload schema. `test/services/test_spawn_edges_store.py` covers the retention setting, retention (ended edges pruned, a live launch's edge kept, `0` keeps all, the startup sweep, a huge window) and the migration (a database from before PR1, run twice, UNIQUE `launch_id`).
+`TestResolution` covers the fallback order, a forged/unknown shell id, an unknown primitive (fails closed to `unknown`), a resolver error (root `unknown`, launch succeeds), an edge-insert failure (launch record kept, no edge row, launch succeeds, warning logged) and a reused terminal id (two launches, two edges). `TestTerminalCreatedParent` checks the `terminal.created` parent for a create that sends only `launched_from_terminal_id`, such as the ops MCP `launch_session`, and for a workflow step (both with a NULL `caller_id`; `cao launch` from a CAO terminal also sends `caller_id` and records `caller`), for a root, and the payload schema. `test/services/test_spawn_edges_store.py` covers the retention setting, retention (ended edges pruned, a live launch's edge kept, `0` keeps all, the startup sweep, a huge window) and the migration (a database from before PR1, run twice, UNIQUE `launch_id`).
 
 ### 12.3 Sample rows
 

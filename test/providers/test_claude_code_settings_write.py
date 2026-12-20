@@ -21,6 +21,7 @@ import shlex
 import stat
 from pathlib import Path
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, frames
+from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -243,7 +244,7 @@ class TestAnExplicitFalseStaysFalse:
         dialog = (_FIXTURES / "claude_code_1781_bypass_dialog.txt").read_text()
         assert "Yes, I accept" in dialog and "No, exit" in dialog
         backend = MagicMock()
-        backend.get_history.side_effect = frames(dialog, "Welcome to Claude Code v2.1.352")
+        backend.get_history.side_effect = frames(dialog, READY_SCREEN)
 
         provider = ClaudeCodeProvider("t1781", "sess", "win")
         with patch("cli_agent_orchestrator.backends.registry._backend", backend):
