@@ -298,8 +298,11 @@ uv run pytest test/providers/test_kiro_cli_unit.py::TestKiroCliProviderHandoffSc
 
 5. **Trust Prompt Handling (6 tests)**
    - Trust prompt detected and auto-accepted via Enter key
-   - Early return when Claude starts without trust prompt (Welcome banner)
-   - Timeout handling when neither prompt nor banner appears
+   - Fresh launch returns early on the empty composer (the Welcome banner alone is not ready);
+     a resumed session returns on the banner or the composer
+   - On a fresh launch the banner starts the idle-gap clock, so a screen with no two-rail
+     composer ends after the idle gap; with neither a prompt nor the banner, the handler
+     waits out its outer cap
    - Empty output followed by trust prompt detection
    - Trust prompt NOT misdetected as `WAITING_USER_ANSWER` in `get_status()`
    - `initialize()` integration with trust prompt acceptance flow
