@@ -5,6 +5,7 @@ about what those do, not about mocks of them.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -218,6 +219,8 @@ def test_load_refuses_missing_or_unknown_schema_version(tmp_path, version):
         lambda d: d["ledger"]["reserved"].update(late="1.2.3"),
         lambda d: d.update(generation=-1),
         lambda d: d.update(best_score="high"),
+        lambda d: d.update(best_score=10**400),
+        lambda d: d.update(best_score=-(10**400)),
         lambda d: d.update(surprise=1),
         lambda d: d["ledger"].update(surprise=1),
     ],
@@ -230,6 +233,8 @@ def test_load_refuses_missing_or_unknown_schema_version(tmp_path, version):
         "malformed-hold",
         "negative-generation",
         "string-score",
+        "score-past-float-range",
+        "negative-score-past-float-range",
         "unknown-field",
         "unknown-ledger-field",
     ],
@@ -279,16 +284,23 @@ def test_money_is_exact_decimal_before_and_after_a_reload(tmp_path):
     fresh = BudgetLedger(max_eval_calls=1, max_usd="0.30", spent_usd="0.10")
     for ledger in (fresh, EvolutionState.load(path).ledger):
         with pytest.raises(BudgetExceeded):
-            ledger.reserve("over", "0.2000000000000000001")  # 1e-19 past what is left
+            ledger.reserve(
+                "over", "0.200000000001"
+            )  # 1e-12 USD, the finest step, past what is left
         ledger.reserve("fit", "0.20")  # binary floats leave only 0.19999999999999998 here
         assert ledger.reserved == {"fit": Decimal("0.20")}
 
 
-def test_a_sum_that_would_round_is_refused_instead():
-    ledger = BudgetLedger(max_eval_calls=1, max_usd="1e30", spent_usd="1e30")
-    with pytest.raises(ArithmeticError):  # rounded to 28 digits, 1e30 + 0.01 would fit the cap
-        ledger.reserve("a", "0.01")
-    assert ledger.reserved == {}
+def test_amounts_need_at_most_12_places_and_sums_never_round():
+    big = "1" + "0" * 30  # 1e30 written out: 31 digits, past the 28 that decimal keeps by default
+    ledger = BudgetLedger(max_eval_calls=1, max_usd=big + ".000000000001", spent_usd=big)
+    for bad in ("0.0000000000001", "1e-28", "1E+3"):  # finer than 1e-12 USD, or not plain digits
+        with pytest.raises(ValueError):
+            ledger.reserve("bad", bad)
+    ledger.reserve("fits", "0.000000000001")  # exact: rounded to 28 digits, more holds would fit
+    with pytest.raises(BudgetExceeded):
+        ledger.reserve("over", "0.000000000001")
+    assert ledger.reserved == {"fits": Decimal("1e-12")}
 
 
 def test_bad_holds_and_spends_are_refused_and_keep_the_hold():
@@ -314,7 +326,8 @@ def test_bad_holds_and_spends_are_refused_and_keep_the_hold():
 def test_overspend_is_billed_in_full_and_blocks_the_next_hold():
     ledger = BudgetLedger(max_eval_calls=5, max_usd="1.00")
     ledger.reserve("a", "0.25")
-    assert ledger.settle("a", "1.50") == 0
+    released = ledger.settle("a", "1.50")
+    assert (released, type(released)) == (0, Decimal)
     assert ledger.spent_usd == Decimal("1.50")
     with pytest.raises(BudgetExceeded):
         ledger.reserve("b", "0")
@@ -353,6 +366,32 @@ def test_an_invalid_spend_report_bills_at_least_the_hold(bad):
             report(bad)  # an invalid report never lowers a valid spend past the hold
     assert ledger.reserved == {}
     assert ledger.spent_usd == Decimal("1.00") + Decimal("0.75")
+
+
+@pytest.mark.parametrize(
+    "reports, billed",
+    [
+        (["1", "1e-28"], "1"),
+        (["10000000000000000", "0.000000000001"], "10000000000000000.000000000001"),
+    ],
+    ids=["report-finer-than-1e-12", "sum-past-28-digits"],
+)
+@pytest.mark.parametrize("cancel", [False, True], ids=["normal-exit", "cancelled"])
+def test_reported_overspend_survives_every_exit_and_a_reload(tmp_path, reports, billed, cancel):
+    ledger = BudgetLedger(max_eval_calls=5, max_usd="1.00")
+    with pytest.raises(asyncio.CancelledError) if cancel else contextlib.nullcontext():
+        with ledger.attempt("a", "0.25") as report:
+            for amount in reports:
+                with contextlib.suppress(ValueError):  # 1e-28 is refused, so the hold is the floor
+                    report(amount)
+            if cancel:
+                raise asyncio.CancelledError
+    path = tmp_path / "state.json"
+    EvolutionState(ledger).save(path)
+    reloaded = EvolutionState.load(path).ledger
+    assert (reloaded.spent_usd, reloaded.reserved) == (Decimal(billed), {})
+    with pytest.raises(BudgetExceeded):
+        reloaded.reserve("next", "0.75")  # 0.75 would fit if the overspend were lost
 
 
 def test_eval_call_cap():

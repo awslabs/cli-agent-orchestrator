@@ -1,21 +1,24 @@
 """Versioned evolution state and a budget ledger in exact decimal USD, saved as atomic JSON."""
 
 import json
-import math
 import os
+import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields
-from decimal import Context, Decimal, Inexact, InvalidOperation
+from decimal import MAX_EMAX, MAX_PREC, Context, Decimal, Inexact, InvalidOperation
 from functools import reduce
 from pathlib import Path
 
 import strict_json
 
 SCHEMA_VERSION = 1
-# Raises decimal.Inexact instead of rounding, so a sum of USD amounts is exact or refused.
-_EXACT = Context(traps=[Inexact, InvalidOperation])
+# Precision without a practical limit, so a sum of amounts that _usd accepts never rounds. The
+# traps make any rounding an error instead, which _usd uses to refuse amounts finer than _STEP.
+_EXACT = Context(prec=MAX_PREC, Emax=MAX_EMAX, traps=[Inexact, InvalidOperation])
+# The finest amount the ledger counts: a pico-dollar, far below any real price.
+_STEP = Decimal("1e-12")
 
 Usd = Decimal | int | str
 
@@ -31,24 +34,27 @@ class BudgetExceeded(RuntimeError):
 def _usd(value: object) -> Decimal:
     """Read an exact USD amount. A float is refused, as binary fractions such as 0.1 are not exact.
 
+    The amount has at most 12 decimal places and no positive exponent, such as the one in
+    ``1E+3``. So its written digits bound its size, and every sum of amounts is exact.
+
     :param value: a ``Decimal``, an ``int`` or a decimal string.
     :returns: the amount as a finite ``Decimal`` of at least 0.
     :raises ValueError: if ``value`` is not such an amount.
     """
     if type(value) in (Decimal, int, str):
-        with suppress(InvalidOperation):  # a string that is not a number
+        with suppress(InvalidOperation, Inexact):  # not a number, or finer than _STEP
             amount = Decimal(value)
-            if amount.is_finite() and amount >= 0:
+            if amount.is_finite() and amount >= 0 and amount.as_tuple().exponent <= 0:
+                amount.quantize(_STEP, context=_EXACT)
                 return amount
-    raise ValueError(f"{value!r} is not an exact USD amount >= 0")
+    raise ValueError(f"{value!r} is not a USD amount >= 0 with at most 12 decimal places")
 
 
 def _total(*amounts: Decimal) -> Decimal:
     """Add USD amounts exactly.
 
-    :param amounts: amounts to add.
-    :returns: their exact sum.
-    :raises decimal.Inexact: if the sum needs more than 28 digits, instead of rounding it.
+    :param amounts: amounts that :func:`_usd` accepted, or sums of them.
+    :returns: their exact sum, as the context's precision has no practical limit.
     """
     return reduce(_EXACT.add, amounts, Decimal(0))
 
@@ -57,8 +63,8 @@ def _total(*amounts: Decimal) -> Decimal:
 class BudgetLedger:
     """Eval-call and USD budget with holds for attempts in flight. Not thread-safe.
 
-    Amounts are exact: pass a ``Decimal``, an ``int`` or a decimal string, never a float.
-    They are kept as ``Decimal`` and saved as decimal strings.
+    Amounts are exact: pass a ``Decimal``, an ``int`` or a decimal string, never a float,
+    with at most 12 decimal places. They are kept as ``Decimal`` and saved as decimal strings.
 
     :param max_eval_calls: cap on evaluator runs.
     :param max_usd: cap on USD spent plus USD held.
@@ -121,7 +127,8 @@ class BudgetLedger:
         """
         spent = _usd(spent_usd)
         held = self.reserved[attempt_id]
-        total, released = _total(self.spent_usd, spent), max(_EXACT.subtract(held, spent), 0)
+        total = _total(self.spent_usd, spent)
+        released = max(_EXACT.subtract(held, spent), Decimal(0))
         del self.reserved[attempt_id]
         self.spent_usd = total
         return released
@@ -173,7 +180,8 @@ class EvolutionState:
     :param ledger: budget of the run.
     :param generation: generations completed.
     :param best_score: holdout mean of the accepted baseline, ``None`` before one is measured.
-    :raises ValueError: if ``generation`` is not an int >= 0 or ``best_score`` not finite.
+    :raises ValueError: if ``generation`` is not an int >= 0 or ``best_score`` is not a
+        number within the float range.
     """
 
     ledger: BudgetLedger
@@ -181,9 +189,12 @@ class EvolutionState:
     best_score: float | None = None
 
     def __post_init__(self) -> None:
-        """Refuse a negative generation or a non-finite score, as a corrupt save could hold."""
+        """Refuse a negative generation or a score past the float range, as a corrupt save could hold."""
         score = self.best_score
-        score_ok = score is None or (type(score) in (int, float) and math.isfinite(score))
+        # abs() compares an int exactly, so an int too large for a float is refused, not an overflow.
+        score_ok = score is None or (
+            type(score) in (int, float) and abs(score) <= sys.float_info.max
+        )
         if type(self.generation) is not int or self.generation < 0 or not score_ok:
             raise ValueError(f"invalid evolution state {self!r}")
 
