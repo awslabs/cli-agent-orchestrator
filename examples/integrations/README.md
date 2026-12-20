@@ -13,6 +13,7 @@ CAO working with an outside service, an MCP server or a plugin.
 | [`serply-research/`](serply-research/README.md) | A researcher that cites Scholar and News results | Serply API key |
 | [`firecrawl-research/`](firecrawl-research/README.md) | A researcher that cites web pages and Firecrawl Alexandria data | Firecrawl API key |
 | [`tinyfish-research/`](tinyfish-research/README.md) | A researcher that cites web, news and research-paper results, reading full pages when needed | TinyFish API key |
+| [`health-vietnam/`](health-vietnam/README.md) | A clinical reference assistant using zero-auth medical search and 41 validated calculators | Nothing extra |
 | [`obsidian-vault-demo/`](obsidian-vault-demo/README.md) | An Obsidian vault as a memory source, in a scratch home | Nothing extra |
 | [`plugins/`](plugins/README.md) | Server-side event plugins, such as forwarding messages to Discord | Discord webhook |
 | [`agent-plugins/`](agent-plugins/README.md) | Install agent plugins, with a benchmark and a dog-food run | `claude`, `kiro-cli` |
