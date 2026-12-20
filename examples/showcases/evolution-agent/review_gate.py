@@ -1,0 +1,209 @@
+"""Local review evidence for an evolution patch, and a gate that every reviewer must approve.
+
+The evidence has the layout that ``.github/pr-review/pr_review.py`` reads, so the same bundle can
+also go to a full PR review. Nothing is pushed, and no pull request is opened.
+"""
+
+import os
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import strict_json
+from worktree import _empty_repo, _git
+
+from cao_workflow import step
+
+Step = Callable[..., Any]  # the shim's step, or a stand-in with its signature
+_REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")  # as pr_review.py reads it
+_IDENTITY = {
+    "GIT_AUTHOR_NAME": "evolution-agent",
+    "GIT_AUTHOR_EMAIL": "evolution-agent@localhost",
+    "GIT_COMMITTER_NAME": "evolution-agent",
+    "GIT_COMMITTER_EMAIL": "evolution-agent@localhost",
+}
+_DIFF = ("-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv")
+
+
+@dataclass(frozen=True)
+class ReviewVerdict:
+    """One reviewer's verdict.
+
+    :param reviewer: the reviewer, as ``provider/agent``.
+    :param approved: whether the reviewer approved with no blocking finding.
+    :param blocking_findings: the blocking findings; 1 if the reply broke the contract.
+    :param summary: the reviewer's summary, or why the reply was refused.
+    """
+
+    reviewer: str
+    approved: bool
+    blocking_findings: int
+    summary: str
+
+
+@dataclass(frozen=True)
+class ReviewGateResult:
+    """Outcome of the review gate.
+
+    :param approved: whether at least one reviewer ran and every reviewer approved.
+    :param verdicts: the verdicts, in the order of the reviewers.
+    :param blocking_findings: the blocking findings of all reviewers.
+    :param evidence_dir: the evidence folder that the reviewers read.
+    """
+
+    approved: bool
+    verdicts: tuple[ReviewVerdict, ...]
+    blocking_findings: int
+    evidence_dir: str
+
+
+def build_local_review_evidence(
+    repo_dir: Path,
+    pinned_head: str,
+    patch_path: Path,
+    target_file: str,
+    evidence_dir: Path,
+    *,
+    repo: str = "owner/repo",
+    pr_number: int = 1,
+) -> Path:
+    """Write ``pr.json``, ``changed_files.json`` and ``diff.patch`` for a patch of the target.
+
+    Git commits the patch on ``pinned_head`` and diffs the two commits from an empty repo, so
+    no config, attribute or hook of the source repo shapes the evidence. The new objects go to
+    the source repo's object store, where no ref names them, so a checkout of ``head_sha`` can
+    be made for a full PR review; no ref, index or file of the repo changes. ``html_url`` has
+    the form that ``pr_review.py`` checks, but no such pull request exists.
+
+    :param repo_dir: the source repo; its commit ids must be SHA-1, as ``pr_review.py`` reads.
+    :param pinned_head: the base commit, such as the one that the evolution run pinned.
+    :param patch_path: the patch, such as a distilled diff; it may change the target alone.
+    :param target_file: the target, relative to the repo.
+    :param evidence_dir: a missing or empty folder outside the repo, for the three files.
+    :param repo: the GitHub repository, as ``owner/name``.
+    :param pr_number: the pull request number, at least 1.
+    :returns: the evidence folder, resolved.
+    :raises ValueError: if ``repo`` or ``pr_number`` is invalid, ``evidence_dir`` overlaps the
+        repo or holds files, the repo has no SHA-1 ids, or the patch changes another file; then
+        nothing is written.
+    :raises WorktreeError: if git fails, as when the patch does not apply.
+    """
+    if type(repo) is not str or not _REPO.fullmatch(repo):
+        raise ValueError(f"invalid repo {repo!r}: not owner/name")
+    if type(pr_number) is not int or pr_number < 1:
+        raise ValueError(f"invalid pr_number {pr_number!r}: not an int of at least 1")
+    root = Path(_git(Path(repo_dir), "rev-parse", "--show-toplevel").strip()).resolve()
+    evidence = Path(evidence_dir).resolve()
+    if evidence.is_relative_to(root) or root.is_relative_to(evidence):
+        raise ValueError(f"evidence_dir {evidence} overlaps the source repo {root}")
+    if evidence.exists() and any(evidence.iterdir()):
+        raise ValueError(f"evidence_dir {evidence} is not empty")
+    where = ("rev-parse", "--path-format=absolute", "--git-path", "objects", "--show-object-format")
+    objects, fmt = _git(root, *where).splitlines()
+    if fmt != "sha1":
+        raise ValueError(f"pr_review.py reads SHA-1 commit ids, and {root} uses {fmt}")
+    target = str(PurePosixPath(target_file))
+    base = _git(root, "rev-parse", "--verify", f"{pinned_head}^{{commit}}").strip()
+    title = f"Evolution agent: change to {target}"
+    with _empty_repo(objects, fmt) as empty:
+        env = {"GIT_INDEX_FILE": str(Path(empty, "index")), "GIT_OBJECT_DIRECTORY": objects}
+        git = partial(_git, Path(empty), extra=env | _IDENTITY)
+        git("read-tree", base)
+        git("apply", "--cached", str(Path(patch_path).resolve()))
+        head = git("commit-tree", git("write-tree").strip(), "-p", base, "-m", title).strip()
+        changed = git(*_DIFF, "--no-renames", "--name-status", "-z", base, head).split("\0")
+        if changed[1:] != [target, ""]:
+            raise ValueError(f"the patch must change {target} alone, not {changed[1::2]}")
+        binary = git(*_DIFF, "--numstat", "-z", base, head).startswith("-\t-\t")
+        patch = git(*_DIFF, "--unified=3", "--src-prefix=a/", "--dst-prefix=b/", base, head)
+    evidence.mkdir(parents=True, exist_ok=True)
+    (evidence / "diff.patch").write_bytes(os.fsencode(patch))
+    entry = {"index": 1, "path": target, "status": changed[0], "old_path": "", "binary": binary}
+    strict_json.save(evidence / "changed_files.json", {"schema_version": 1, "files": [entry]})
+    pr = {
+        "schema_version": 1,
+        "repo": repo,
+        "number": pr_number,
+        "title": title,
+        "body": f"A local evolution-agent patch of {target}, for review before anyone pushes it.",
+        "head_sha": head,
+        "base_sha": base,
+        "merge_base": base,
+        "base_ref": "main",
+        "html_url": f"https://github.com/{repo}/pull/{pr_number}",
+    }
+    strict_json.save(evidence / "pr.json", pr)
+    return evidence
+
+
+def run_review_gate(
+    evidence_dir: Path,
+    source_dir: Path,
+    *,
+    reviewers: Sequence[tuple[str, str]] = (("claude_code", "reviewer"), ("codex", "reviewer")),
+    timeout_s: float = 900,
+    step_fn: Step = step,
+) -> ReviewGateResult:
+    """Ask each reviewer for a strict JSON verdict on the evidence; approve only if all approve.
+
+    Each reviewer runs as an ``idempotent`` agent step in ``source_dir``, as it only reads.
+
+    :param evidence_dir: the folder that :func:`build_local_review_evidence` wrote.
+    :param source_dir: a checkout for the reviewers to read, such as one of ``head_sha``.
+    :param reviewers: the ``(provider, agent)`` pairs, in order.
+    :param timeout_s: time limit of each reviewer step.
+    :param step_fn: the shim's ``step``, or a stand-in for tests.
+    :returns: the verdicts. A reply that is not exactly the verdict object counts as one
+        blocking finding.
+    :raises ShimError: if a reviewer step fails, such as on CAO's 409.
+    """
+    evidence = Path(evidence_dir).resolve()
+    prompt = (
+        f"Review the code change that the files in {evidence} describe: pr.json is its record, "
+        "changed_files.json lists the changed files, and diff.patch is its unified diff. Your "
+        "working directory holds the source. Change no file. A blocking finding is a bug, a "
+        "security problem or a regression that must be fixed before the change can merge. "
+        "Reply with one JSON object and nothing else, with exactly these keys: verdict, either "
+        '"approve" or "changes_requested"; blocking_findings, the number of blocking findings, '
+        "as an integer; summary, a short text. Approve only with 0 blocking findings."
+    )
+    verdicts = []
+    for index, (provider, agent) in enumerate(reviewers, 1):
+        handle = step_fn(
+            provider,
+            agent,
+            prompt,
+            recovery="idempotent",  # it only reads and reports
+            step_id=f"review_{index}_{provider}",
+            timeout=timeout_s,
+            working_directory=str(source_dir),
+        )
+        verdicts.append(_verdict(f"{provider}/{agent}", handle.output))
+    blocking = sum(verdict.blocking_findings for verdict in verdicts)
+    approved = bool(verdicts) and all(verdict.approved for verdict in verdicts)
+    return ReviewGateResult(approved, tuple(verdicts), blocking, str(evidence))
+
+
+def _verdict(reviewer: str, output: object) -> ReviewVerdict:
+    """Read one reviewer's reply; anything but the exact verdict object fails closed.
+
+    :param reviewer: the reviewer, as ``provider/agent``.
+    :param output: the output of the reviewer's step.
+    :returns: the verdict.
+    """
+    try:
+        data = strict_json.loads(str(output).encode())
+    except ValueError as exc:
+        return ReviewVerdict(reviewer, False, 1, f"the reply is not strict JSON: {exc}")
+    if type(data) is not dict or data.keys() != {"verdict", "blocking_findings", "summary"}:
+        return ReviewVerdict(reviewer, False, 1, "the reply needs exactly the verdict keys")
+    verdict, count, summary = data["verdict"], data["blocking_findings"], data["summary"]
+    # A tuple, not a set: a list as the verdict must not raise as unhashable.
+    if verdict not in ("approve", "changes_requested") or type(count) is not int or count < 0:
+        return ReviewVerdict(reviewer, False, 1, "the reply has an invalid verdict or count")
+    if type(summary) is not str:
+        return ReviewVerdict(reviewer, False, 1, "the reply's summary is not a string")
+    return ReviewVerdict(reviewer, verdict == "approve" and count == 0, count, summary)

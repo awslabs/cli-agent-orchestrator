@@ -3,6 +3,10 @@
 They drive real git repos, files and the fixture judges; only the agent steps are stubbed.
 """
 
+import importlib.util
+import json
+import re
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,10 +15,17 @@ import pytest
 from distiller import DistillResult, count_changed_code_lines, distill_patch
 from evaluator import BoundedEvaluator, HoldoutGate
 from integrity import EvaluatorManifest
+from review_gate import (
+    ReviewGateResult,
+    ReviewVerdict,
+    build_local_review_evidence,
+    run_review_gate,
+)
 from test_core import FIXTURE, GENUINE, HOLDOUT, OVERFIT, PUBLIC, git, init_repo
 
 from cao_workflow import ShimHTTPError
 
+REPO_ROOT = Path(__file__).resolve().parents[4]
 BASELINE = (FIXTURE / "target.py").read_text()
 # An accepted candidate: the genuine fix, plus an import and a helper that the fix does not need.
 WINNER = "import sys\n\n\ndef unused_helper():\n    return sys.maxsize\n\n\n" + GENUINE
@@ -239,3 +250,204 @@ def test_distill_lets_a_halt_from_cao_through(repo, winner, tmp_path):
         distill(repo, winner, tmp_path, GENUINE, fail=halt)
     assert raised.value is halt
     assert list((tmp_path / "wt").iterdir()) == []
+
+
+# --- review_gate.py -------------------------------------------------------------------
+
+APPROVE = '{"verdict": "approve", "blocking_findings": 0, "summary": "fine"}'
+
+
+def build(source, tmp_path, files=None, evidence=None, **options):
+    """Build review evidence for the diff that new file contents make, against the repo's HEAD.
+
+    :param source: the source repo.
+    :param tmp_path: the test's folder, for the patch file and, by default, the evidence.
+    :param files: new content by file name; by default the genuine fix of the target.
+    :param evidence: the evidence folder.
+    :param options: the ``repo`` and ``pr_number`` options.
+    :returns: the evidence folder.
+    """
+    patch = patch_of(source, tmp_path / "change.diff", files or {"target.py": GENUINE})
+    head = git(source, "rev-parse", "HEAD")
+    evidence = evidence or tmp_path / "evidence"
+    return build_local_review_evidence(source, head, patch, "target.py", evidence, **options)
+
+
+def load_pr_review():
+    """Import the PR review workflow script, whose loader the evidence must pass.
+
+    :returns: the module.
+    """
+    path = REPO_ROOT / ".github" / "pr-review" / "pr_review.py"
+    spec = importlib.util.spec_from_file_location("pr_review", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def reviewers_replying(*replies):
+    """Stub an agent step that hands out ``replies`` in order.
+
+    :param replies: the outputs of the reviewers.
+    :returns: the stub, and the list of its calls.
+    """
+    calls, queue = [], list(replies)
+
+    def agent_step(provider, agent, prompt, **options):
+        """Record the call and reply as the next reviewer."""
+        calls.append((provider, agent, prompt, options))
+        return SimpleNamespace(output=queue.pop(0), replayed=False)
+
+    return agent_step, calls
+
+
+def test_review_evidence_is_a_bundle_that_pr_review_loads(repo, tmp_path):
+    """pr_review.py's loader reads the bundle; its head commit holds the patch, on the base."""
+    base = git(repo, "rev-parse", "HEAD")
+    patch = patch_of(repo, tmp_path / "change.diff", {"target.py": GENUINE})
+    # A candidate can plant attributes in the shared .git folder; they must not shape the diff.
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "attributes").write_text("target.py -diff\n")
+    before = snapshot(repo)
+    evidence = build_local_review_evidence(
+        repo, base, patch, "target.py", tmp_path / "evidence", repo="octo/demo", pr_number=7
+    )
+    assert sorted(p.name for p in evidence.iterdir()) == [
+        "changed_files.json",
+        "diff.patch",
+        "pr.json",
+    ]
+    pr = json.loads((evidence / "pr.json").read_text())
+    head = pr.pop("head_sha")
+    assert re.fullmatch("[0-9a-f]{40}", head) and pr.pop("title") and pr.pop("body")
+    assert pr == {
+        "schema_version": 1,
+        "repo": "octo/demo",
+        "number": 7,
+        "base_sha": base,
+        "merge_base": base,
+        "base_ref": "main",
+        "html_url": "https://github.com/octo/demo/pull/7",
+    }
+    files = json.loads((evidence / "changed_files.json").read_text())["files"]
+    assert files == [
+        {"index": 1, "path": "target.py", "status": "M", "old_path": "", "binary": False}
+    ]
+    assert (evidence / "diff.patch").read_text() == git(repo, "diff", "--text", base, head) + "\n"
+    assert git(repo, "show", f"{head}:target.py") == GENUINE.strip()
+    assert git(repo, "rev-parse", f"{head}^") == base
+    assert load_pr_review().load_evidence(evidence)["files"] == files
+    assert snapshot(repo) == before
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"repo": "no-slash"},
+        {"repo": "a/b/c"},
+        {"repo": "with space/x"},
+        {"pr_number": 0},
+        {"pr_number": True},
+        {"pr_number": "1"},
+    ],
+)
+def test_review_evidence_refuses_an_invalid_repo_or_pr_number(repo, tmp_path, options):
+    """A repo that is not owner/name, or a PR number that is not an int of at least 1, is refused."""
+    with pytest.raises(ValueError, match="invalid (repo|pr_number)"):
+        build(repo, tmp_path, **options)
+    assert not (tmp_path / "evidence").exists()
+
+
+@pytest.mark.parametrize(
+    "where, why", [("in-repo", "overlaps"), ("above-repo", "overlaps"), ("full", "not empty")]
+)
+def test_review_evidence_refuses_an_overlapping_or_full_evidence_dir(repo, tmp_path, where, why):
+    """An evidence folder in the repo, above it, or with a file in it is refused, and none is written."""
+    evidence = {"in-repo": repo / "evidence", "above-repo": tmp_path, "full": tmp_path / "full"}[
+        where
+    ]
+    if where == "full":
+        evidence.mkdir()
+        (evidence / "old.txt").write_text("old\n")
+    with pytest.raises(ValueError, match=why):
+        build(repo, tmp_path, evidence=evidence)
+    assert not (repo / "evidence").exists() and not (evidence / "pr.json").exists()
+
+
+def test_review_evidence_refuses_a_patch_that_changes_another_file(repo, tmp_path):
+    """The bundle describes a change of the target alone; a patch that changes a judge too is refused."""
+    with pytest.raises(ValueError, match="target.py alone"):
+        build(repo, tmp_path, {"target.py": GENUINE, "eval_public.py": "print('forged')\n"})
+    assert not (tmp_path / "evidence").exists()
+
+
+def test_review_evidence_refuses_a_repo_with_sha256_commit_ids(tmp_path):
+    """pr_review.py reads 40-digit commit ids, so a repo with SHA-256 ids is refused."""
+    repo = tmp_path / "src"
+    shutil.copytree(FIXTURE, repo, ignore=shutil.ignore_patterns("eval_holdout.py", "__pycache__"))
+    git(repo, "init", "-q", "--object-format=sha256", "-b", "main")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "baseline")
+    with pytest.raises(ValueError, match="SHA-1"):
+        build(repo, tmp_path)
+    assert not (tmp_path / "evidence").exists()
+
+
+def test_review_gate_approves_when_every_reviewer_approves(tmp_path):
+    """Two clean approvals pass; each step is idempotent, reads the source, and no coach runs."""
+    step_fn, calls = reviewers_replying(APPROVE, APPROVE)
+    result = run_review_gate(tmp_path / "evidence", tmp_path / "src", step_fn=step_fn)
+    evidence = str((tmp_path / "evidence").resolve())
+    fine = tuple(ReviewVerdict(f"{p}/reviewer", True, 0, "fine") for p in ("claude_code", "codex"))
+    assert result == ReviewGateResult(True, fine, 0, evidence)
+    assert [(provider, agent, options) for provider, agent, _, options in calls] == [
+        (
+            provider,
+            "reviewer",
+            {
+                "recovery": "idempotent",
+                "step_id": f"review_{index}_{provider}",
+                "timeout": 900,
+                "working_directory": str(tmp_path / "src"),
+            },
+        )
+        for index, provider in enumerate(("claude_code", "codex"), 1)
+    ]
+    assert all(evidence in prompt and "coach" not in prompt for _, _, prompt, _ in calls)
+
+
+@pytest.mark.parametrize(
+    "reply, blocking",
+    [
+        ('{"verdict": "changes_requested", "blocking_findings": 0, "summary": "nits"}', 0),
+        ('{"verdict": "changes_requested", "blocking_findings": 2, "summary": "bugs"}', 2),
+        ('{"verdict": "approve", "blocking_findings": 1, "summary": "one bug"}', 1),
+        ("not json", 1),
+        ('```json\n{"verdict": "approve", "blocking_findings": 0, "summary": "ok"}\n```', 1),
+        ('{"verdict": "approve", "blocking_findings": 0}', 1),
+        ('{"verdict": "approve", "blocking_findings": 0, "summary": "ok", "extra": 1}', 1),
+        ('{"verdict": "approve", "blocking_findings": 0, "summary": "a", "summary": "b"}', 1),
+        ('{"verdict": "approve", "blocking_findings": false, "summary": "ok"}', 1),
+        ('{"verdict": "approve", "blocking_findings": -1, "summary": "ok"}', 1),
+        ('{"verdict": "approve", "blocking_findings": 0.0, "summary": "ok"}', 1),
+        ('{"verdict": "APPROVE", "blocking_findings": 0, "summary": "ok"}', 1),
+        ('{"verdict": ["approve"], "blocking_findings": 0, "summary": "ok"}', 1),
+        ('{"verdict": "approve", "blocking_findings": 0, "summary": 7}', 1),
+        ('["approve", 0, "ok"]', 1),
+        ("", 1),
+        (None, 1),
+        ({"verdict": "approve", "blocking_findings": 0, "summary": "ok"}, 1),
+    ],
+)
+def test_review_gate_fails_closed_on_any_reply_but_a_clean_approval(tmp_path, reply, blocking):
+    """One reviewer that asks for changes, reports a blocking finding, or breaks the contract fails."""
+    step_fn, _ = reviewers_replying(APPROVE, reply)
+    result = run_review_gate(tmp_path, tmp_path, step_fn=step_fn)
+    assert (result.approved, result.blocking_findings) == (False, blocking)
+    assert [verdict.approved for verdict in result.verdicts] == [True, False]
+
+
+def test_review_gate_without_a_reviewer_does_not_approve(tmp_path):
+    """No verdict is no approval."""
+    result = run_review_gate(tmp_path, tmp_path, reviewers=(), step_fn=reviewers_replying()[0])
+    assert (result.approved, result.verdicts, result.blocking_findings) == (False, (), 0)
