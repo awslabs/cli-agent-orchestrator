@@ -533,7 +533,11 @@ def test_only_the_3_12_unit_leg_measures_coverage():
 
 
 # Bare names too: `from sys import version_info`, `platform.python_version_tuple()`.
-_READS_PYTHON_VERSION = re.compile(r"\b(?:version_info|hexversion|python_version(?:_tuple)?)\b")
+# Known limit: feature detection (a 3.11-only `except ImportError` fallback) reads
+# no version name, so this cannot see it.
+_READS_PYTHON_VERSION = re.compile(
+    r"\b(?:version_info|hexversion|python_version(?:_tuple)?)\b|\bsys\.version\b"
+)
 
 
 def test_no_source_module_branches_on_the_python_version():
@@ -560,7 +564,22 @@ def test_no_source_module_branches_on_the_python_version():
         "import sys\nNEW = sys.hexversion > 0x030C0000\n",
         "import platform\nV = platform.python_version_tuple()\n",
         "from platform import python_version\n",
+        "import sys\nOLD = sys.version.startswith('3.11')\n",
     ],
 )
 def test_the_version_guard_catches_each_way_to_read_the_python_version(source: str):
     assert _READS_PYTHON_VERSION.search(source)
+
+
+def test_every_codecov_upload_names_its_report_with_files():
+    """codecov-action v5+ takes `files`; `file` is ignored with a warning (#1726)."""
+    uploads = [
+        (job_id, step)
+        for job_id, job in _ci_jobs().items()
+        for step in job.get("steps", [])
+        if step.get("uses", "").startswith("codecov/codecov-action@")
+    ]
+    assert uploads
+    for job_id, step in uploads:
+        assert "file" not in step.get("with", {}), job_id
+        assert step["with"]["files"] == "./coverage.xml", job_id
