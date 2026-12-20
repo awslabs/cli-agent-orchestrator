@@ -298,17 +298,61 @@ them from a CAO workflow script.
   the workflow every Sunday at 03:00, server local time, for local patches
   only. The schedule is `0 3 * * sun`, because CAO's APScheduler reads weekday
   `0` as Monday. The guard runs on dates 7 days apart from `ANCHOR`, by the
-  local date. It skips the run while a checkpoint is at the state path: an open
-  hold means a drive runs or crashed, and the workflow refuses a checkpoint of
-  another run. The state path is `EVOLUTION_STATE_PATH` in the `cao-server`
-  environment, or `~/evo/weekly/state.json`.
+  local date. It skips the run while a checkpoint is at the state path, or
+  while it cannot look that path up: an open hold means a drive runs or
+  crashed, and the workflow refuses a checkpoint of another run. The state
+  path is `EVOLUTION_STATE_PATH` in the `cao-server` environment, or
+  `~/evo/weekly/run/state.json`. CAO drops the guard's stderr when it exits
+  0, and logs only `Flow evolution-weekly: skipped (execute=false)`. To see
+  why a due Sunday was skipped, run the guard by hand, with the server's
+  `EVOLUTION_STATE_PATH` if it sets one. On any day, its stderr names what
+  blocks the next due date:
 
-To register the flow:
+  ```bash
+  ~/.cao/flows/evolution_schedule_guard.py
+  ```
+
+The flow's agent may start the command, but CAO still refuses a workflow plan
+that no person approved. The plan covers the script, its inputs, the working
+directory and the installed agent profiles. So approve the exact weekly plan
+once, before the first Sunday:
 
 1. Edit the paths in the command of `evolution-weekly.md` for your setup, and
-   `ANCHOR` or `STATE_PATH` in the guard if you need to.
-2. Copy both files to one folder. CAO runs `./evolution_schedule_guard.py` from
-   the folder of the flow file, so the guard must be there and executable:
+   `ANCHOR` or `STATE_PATH` in the guard if you need to. Install the agent
+   profiles that you use first, such as `evolution_reviewer.md`: a change to
+   the installed profiles changes every plan.
+2. Make the working directory of the command, and keep it. CAO identifies a
+   folder outside git by its device and inode, so a moved or new folder makes
+   a new plan:
+
+   ```bash
+   mkdir -p ~/evo/weekly
+   ```
+
+3. Run the weekly command once by hand, exactly as the flow runs it, with a
+   new run ID and the guard's state path:
+
+   ```bash
+   cao workflow run evolution_workflow --run-id weekly-setup --wait --json \
+     --working-directory "$HOME/evo/weekly" \
+     --input kit_dir="$HOME/cli-agent-orchestrator/examples/showcases/evolution-agent" \
+     --input repo_dir="$HOME/src/target" \
+     --input work_base="$HOME/evo/weekly/run/worktrees" \
+     --input state_path="$HOME/evo/weekly/run/state.json" \
+     --input target_file=target.py \
+     --input public_eval_cmd="python3 -I eval_public.py" \
+     --input holdout_eval_cmd="python3 -I $HOME/evo/judges/eval_holdout.py" \
+     --input max_usd=5.00 \
+     --input attempt_hold_usd=0.25
+   ```
+
+   CAO refuses the new plan and prints its `plan_id` (`plan-v2:<digest>`).
+   If CAO starts the run instead, as when approval is off, let it end, and do
+   step 6 before the next Sunday.
+4. Approve the plan: `cao workflow approve <plan_id>`.
+5. Copy both flow files to one folder, and register the flow. CAO runs
+   `./evolution_schedule_guard.py` from the folder of the flow file, so the
+   guard must be there and executable:
 
    ```bash
    mkdir -p ~/.cao/flows
@@ -320,9 +364,11 @@ To register the flow:
    ```
 
    `cao flow add` is a deprecated alias of `cao schedule add`. `cao-server` must
-   run for the flow to fire.
-3. After you review a run's patches, move the folder of its state path away,
-   such as `~/evo/weekly`. The next due Sunday then starts a fresh run.
+   run for the flow to fire. If CAO refuses a scheduled run, the flow's agent
+   reports the `plan_id` and stops. Approve it as in step 4 only if you expect
+   the change.
+6. After you review a run's patches, move `~/evo/weekly/run` away. The next
+   due Sunday then starts a fresh run. Keep `~/evo/weekly` itself.
 
 ## What the caller must do
 

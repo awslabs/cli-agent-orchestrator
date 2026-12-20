@@ -841,12 +841,27 @@ def test_guard_runs_on_a_due_date_only_and_never_over_a_checkpoint(checkpoints, 
     capsys.readouterr()
     for day, path, why in (
         (monday, fresh, "not a due date"),
+        (monday, held, "not a due date; an open hold"),
         (sunday, garbled, "unreadable checkpoint"),
         (sunday, held, "open hold"),
         (sunday, done, "a run's checkpoint"),
     ):
         assert guard.decide(day, path)["execute"] is False
         assert why in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can look up any path")
+def test_guard_blocks_when_it_cannot_look_up_the_state_path(tmp_path, capsys):
+    """A lookup that fails with PermissionError blocks the run: only a missing path lets it start."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        verdict = guard.decide(date(2026, 1, 4), locked / "state.json")
+    finally:
+        locked.chmod(0o700)
+    assert verdict["execute"] is False
+    assert "cannot look up" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("source", ["argument", "variable", "default"])
@@ -859,7 +874,7 @@ def test_cao_runs_the_guard_file_itself_and_reads_one_json_verdict(tmp_path, sou
     elif source == "variable":
         env["EVOLUTION_STATE_PATH"] = str(state)
     else:
-        state = Path.home() / "evo" / "weekly" / "state.json"
+        state = Path.home() / "evo" / "weekly" / "run" / "state.json"
     run = subprocess.run(argv, env=env, capture_output=True, check=True)
     today = date.today()
     output = {"as_of": f"{today}", "run_id": f"evolution-weekly-{today}", "state_path": str(state)}
@@ -881,6 +896,11 @@ def test_weekly_flow_is_valid_due_on_each_fire_date_and_filled_by_the_guard(tmp_
     )
     assert command in rendered and f'state_path="{tmp_path / "s.json"}"' in rendered
     assert "[[" not in rendered
+    # The plan that a person approved covers the working directory, so the command pins it,
+    # and the agent reports a refusal instead of approving.
+    assert '--working-directory "$HOME/evo/weekly"' in rendered
+    assert "pre-authorized" not in prompt
+    assert "plan_id" in prompt and "Never run `cao workflow approve`" in prompt
 
 
 # --- __init__.py ----------------------------------------------------------------------
