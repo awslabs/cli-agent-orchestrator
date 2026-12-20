@@ -624,9 +624,76 @@ def test_the_eval_charge_is_saved_before_the_judges_run(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         evolution_workflow.run_evolution(inputs, step_fn=Agents([GENUINE]))
     assert checkpoint(tmp_path)[0].ledger.eval_calls == 1
+    patches = tmp_path / "run" / "state.json.patches"
+    assert os.listdir(patches) == []  # the diff in scoring was never accepted
     resumed = Agents([REPLAYED])
     summary = evolution_workflow.run_evolution(inputs, step_fn=resumed)
     assert (summary["stop_reason"], summary["eval_calls"], resumed.mutations()) == ("budget", 1, [])
+    assert sorted(os.listdir(tmp_path / "run")) == ["state.json", "state.json.patches"]
+    assert os.listdir(patches) == []
+
+
+def test_a_publication_cut_off_after_the_generation_save_is_finished_by_the_resume(
+    tmp_path, monkeypatch
+):
+    """The saved generation names its accepted candidate, so a resume moves the staged diff."""
+    repo = init_repo(tmp_path / "src")
+    inputs = run_inputs(tmp_path, repo, num_islands=1)
+    real, crashes = strict_json.save, [True]
+
+    def save(path, data):
+        """Write the checkpoint, then die once, right after the first generation's last write."""
+        real(path, data)
+        if data["state"]["generation"] == 1 and crashes and crashes.pop():
+            raise RuntimeError("killed before the diff was published")
+
+    monkeypatch.setattr(strict_json, "save", save)
+    with pytest.raises(RuntimeError):
+        evolution_workflow.run_evolution(inputs | {"max_generations": 1}, step_fn=Agents([GENUINE]))
+    patches = tmp_path / "run" / "state.json.patches"
+    assert os.listdir(patches) == []
+    draw = ABMCTSController.select
+
+    def refine(controller, island, archive, inspiration_k=2):
+        """Draw as usual, then refine g0-i0, whose diff the cut-off drive never published."""
+        draw(controller, island, archive, inspiration_k)
+        return Selection("CONT", "g0-i0", island, ())
+
+    monkeypatch.setattr(ABMCTSController, "select", refine)
+    agents = Agents([None, None])
+    summary = evolution_workflow.run_evolution(inputs | {"max_generations": 2}, step_fn=agents)
+    assert ([c["seen"] for c in agents.mutations()], summary["failure_causes"]) == ([GENUINE], {})
+    assert sorted(os.listdir(tmp_path / "run")) == ["state.json", "state.json.patches"]
+    assert os.listdir(patches) == ["g0-i0.diff"]
+
+
+@pytest.mark.parametrize("stray", ["state.json.patches/g0-i0.diff", "state.json.staged"])
+def test_a_start_without_a_checkpoint_refuses_files_that_another_run_left(tmp_path, stray):
+    """A patch or a staged diff with no checkpoint is another run's: no step runs, it stays."""
+    repo, left = init_repo(tmp_path / "src"), tmp_path / "run" / stray
+    left.parent.mkdir(parents=True)
+    left.write_bytes(b"another run's diff\n")
+    agents = Agents([None])  # a first generation that changes nothing once removed g0-i0.diff
+    for _ in range(2):  # the refused start wrote nothing that the second one would resume
+        with pytest.raises(ValueError, match="no checkpoint"):
+            inputs = run_inputs(tmp_path, repo, max_generations=1)
+            evolution_workflow.run_evolution(inputs, step_fn=agents)
+    assert agents.calls == [] and left.read_bytes() == b"another run's diff\n"
+    assert not (tmp_path / "run" / "state.json").exists()
+
+
+@pytest.mark.parametrize("pending", ["../escape", "g5-i0", ["g0-i0"]])
+def test_a_checkpoint_that_names_another_waiting_diff_is_refused(tmp_path, pending):
+    """Only the last generation's candidate may wait to be published, so no path leaves .patches."""
+    repo = init_repo(tmp_path / "src")
+    inputs = run_inputs(tmp_path, repo, max_generations=1)
+    evolution_workflow.run_evolution(inputs, step_fn=Agents([GENUINE]))
+    path = tmp_path / "run" / "state.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"pending": pending}))
+    agents = Agents([None, None])
+    with pytest.raises(ValueError, match="invalid pending"):
+        evolution_workflow.run_evolution(inputs | {"max_generations": 2}, step_fn=agents)
+    assert agents.calls == []
 
 
 @pytest.mark.parametrize("lost", ["g0-i0", "g1-i1"])  # generation 1 ends with a migration

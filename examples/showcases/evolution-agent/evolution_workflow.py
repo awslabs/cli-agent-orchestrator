@@ -279,13 +279,13 @@ def _load(path: Path, run: dict) -> tuple[EvolutionState, IslandArchive, ABMCTSC
 
     :param path: the checkpoint file.
     :param run: the identity of this run, which the checkpoint must hold.
-    :returns: the state, the archive, the controller, and the generations since the best score
-        last rose.
+    :returns: the state, the archive, the controller, the generations since the best score
+        last rose, and the accepted candidate whose staged diff may still wait to be published.
     :raises ValueError: if the file is not strict JSON, belongs to another run, or holds
         invalid content.
     """
     data = strict_json.loads(path.read_bytes())
-    if type(data) is not dict or data.keys() != {"run", "state", "search"}:
+    if type(data) is not dict or data.keys() != {"run", "state", "search", "pending"}:
         raise ValueError(f"{path}: not a checkpoint of this workflow")
     saved, search = data["run"], data["search"]
     if saved != run:
@@ -301,7 +301,11 @@ def _load(path: Path, run: dict) -> tuple[EvolutionState, IslandArchive, ABMCTSC
     stale = search["stale"]
     if type(stale) is not int or not 0 <= stale <= state.generation:
         raise ValueError(f"{path}: invalid plateau count {stale!r}")
-    return state, archive, controller, stale
+    # Only the save that ends a generation names a candidate: one of that generation.
+    last = [f"g{state.generation - 1}-i{island}" for island in range(archive.num_islands)]
+    if data["pending"] not in [None, *last]:
+        raise ValueError(f"{path}: invalid pending candidate {data['pending']!r}")
+    return state, archive, controller, stale, data["pending"]
 
 
 def run_evolution(
@@ -317,14 +321,19 @@ def run_evolution(
     One checkpoint file at ``state_path`` holds the run's identity, its state, and its search:
     archive, controller and plateau count. It is written atomically before each agent step and
     after each eval charge, so an open hold or a charge survives a crash, and after each
-    generation; its state and search always come from the same generation. A resumed run, one whose checkpoint
-    exists, refuses a checkpoint of another CAO run, repo HEAD, target or evaluator before it
-    dispatches anything. It bills a hold that a crash left open in full, as its spend is
-    unknown, saves that, and then makes the same choice as the crashed run, so CAO can replay
-    or halt the interrupted step. A dispatched step is billed its whole hold; a step that CAO
-    replays, or refuses with a 409, is billed nothing. The budget caps and islands of a
-    resumed run come from the checkpoint. The counts in the summary cover this call; the
+    generation; its state and search always come from the same generation. A resumed run, one
+    whose checkpoint exists, refuses a checkpoint of another CAO run, repo HEAD, target or
+    evaluator before it dispatches anything. It bills a hold that a crash left open in full, as
+    its spend is unknown, saves that, and then makes the same choice as the crashed run, so CAO
+    can replay or halt the interrupted step. A dispatched step is billed its whole hold; a step
+    that CAO replays, or refuses with a 409, is billed nothing. The budget caps and islands of
+    a resumed run come from the checkpoint. The counts in the summary cover this call; the
     generations, eval calls, spend and best score the whole run.
+
+    A candidate's diff is scored from ``<state_path>.staged``. Only an accepted diff moves to
+    ``<state_path>.patches``, once the save that ends its generation names it, so a resume can
+    finish a move that a crash cut off. Nothing in the patch folder is deleted, and a first run
+    refuses to start if the patch folder or the staged file holds files.
 
     :param inputs: the run inputs; a missing one takes its default from :data:`INPUTS`.
     :param step_fn: stand-in for the shim's ``step``, for tests.
@@ -332,8 +341,8 @@ def run_evolution(
     :returns: the summary, as JSON-compatible data.
     :raises ShimHTTPError: on a 409 from CAO, a halt or a divergence, for CAO to resolve; the
         checkpoint is saved first, and an error of a cleanup that ran meanwhile is its context.
-    :raises ValueError: if the holdout command names a path in the repo, or the checkpoint is
-        invalid or belongs to another run.
+    :raises ValueError: if the holdout command names a path in the repo, the checkpoint is
+        invalid or belongs to another run, or a first run finds files of another run.
     :raises WorktreeError: if the source repo's ``HEAD`` moves during the run.
     """
     try:
@@ -359,6 +368,7 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
     hold = inputs["attempt_hold_usd"]
     path = Path(inputs["state_path"]).resolve()
     patches = path.with_name(path.name + ".patches")  # not the stem: run.json, run.state differ
+    staged = path.with_name(path.name + ".staged")  # the diff in scoring
     public_cmd = shlex.split(inputs["public_eval_cmd"])
     holdout_cmd = shlex.split(inputs["holdout_eval_cmd"])
     public = BoundedEvaluator(public_cmd, EVAL_TIMEOUT_S)
@@ -376,8 +386,14 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
             "holdout_judge": judge_id,
         }
         if path.exists():
-            state, archive, controller, stale = _load(path, run)
+            state, archive, controller, stale, pending = _load(path, run)
+        elif os.path.lexists(staged) or patches.is_dir() and any(patches.iterdir()):
+            raise ValueError(
+                f"there is no checkpoint {path}, yet {patches} or {staged} holds files; "
+                "move them away, or use a new state_path"
+            )
         else:
+            pending = None
             state = EvolutionState(BudgetLedger(inputs["max_eval_calls"], inputs["max_usd"]))
             archive = IslandArchive(inputs["num_islands"], MAX_PER_ISLAND, inputs["migrate_every"])
             controller, stale = ABMCTSController(inputs["seed"]), 0
@@ -415,12 +431,20 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
         search = snapshot()
 
         def save() -> None:
-            """Write the checkpoint: the run, the state now, the search of the last generation."""
-            strict_json.save(path, {"run": run, "state": state.to_dict(), "search": search})
+            """Write the checkpoint: the run, the state now, the search of the last generation.
+
+            It names an accepted candidate whose diff waits in the staged file, if one does.
+            """
+            doc = {"run": run, "state": state.to_dict(), "search": search, "pending": pending}
+            strict_json.save(path, doc)
 
         for attempt_id, held in list(state.ledger.reserved.items()):
             state.ledger.settle(attempt_id, held)  # a crash left its spend unknown
         patches.mkdir(parents=True, exist_ok=True)
+        if pending and staged.exists() and not (patches / f"{pending}.diff").exists():
+            os.replace(staged, patches / f"{pending}.diff")  # a crash cut its publication off
+        staged.unlink(missing_ok=True)  # an earlier drive of this run staged it, unaccepted
+        pending = None
         save()
         task = (
             f"Improve {target} in this git checkout; `{inputs['public_eval_cmd']}` scores it, "
@@ -443,7 +467,6 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
             gen = state.generation
             sel = controller.select(gen % archive.num_islands, archive)
             cid, provider = f"g{gen}-i{sel.island}", _pick(inputs["mutator_providers"], gen)
-            patch_file = patches / f"{cid}.diff"
             spent, fp, summary, result, decision = state.ledger.spent_usd, "", "", None, None
             try:
                 with manager.candidate(cid, head) as work:
@@ -456,9 +479,9 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
                     manifest.verify(work)  # the agent may change no judge file
                     patch = manager.diff(work, target)
                 if patch:  # replayed alone on a clean checkout, so only the target counts
-                    patch_file.write_bytes(os.fsencode(patch))
+                    staged.write_bytes(os.fsencode(patch))
                     with manager.candidate(f"{cid}-scored", head) as scored:
-                        manager.apply(scored, patch_file)
+                        manager.apply(scored, staged)
                         fp = _fingerprint(scored, target)
                         if not archive.has_diff(fp):
                             manifest.verify(scored)
@@ -489,14 +512,17 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
                 cost = str(state.ledger.spent_since(spent))  # 0 if the step was never dispatched
                 fields = (cid, sel.parent_id, sel.island, score, holdout, fp)
                 archive.add(Candidate(*fields, metrics, summary, status, cost))
-            if status != "accepted":
-                patch_file.unlink(missing_ok=True)  # only an accepted candidate keeps its patch
+            pending = cid if status == "accepted" else None  # only it is published
             state.best_score, stale = (holdout, 0) if improved else (best, stale + 1)
             state.generation += 1
             if state.generation % archive.migrate_every == 0:
                 archive.migrate()
             search = snapshot()
-            save()
+            save()  # it names the accepted candidate, so a resume can finish the move below
+            if pending:
+                os.replace(staged, patches / f"{pending}.diff")
+                pending = None
+            staged.unlink(missing_ok=True)
     return {
         "stop_reason": reason,
         "generations": state.generation,
