@@ -13,7 +13,8 @@ import re
 #   (e.g. ``\x1b[46;1H›``), so without normalising CUP-to-col-1 the ``›`` idle
 #   prompt stays glued mid-stream and the per-line idle check at
 #   codex.py:get_status never matches.
-_LINE_START_CSI = re.compile(r"\x1b\[(?:1?G|\d*A|\d*E|\d+;1H)")
+# CUP defaults to column 1 when the column or both coordinates are omitted.
+_LINE_START_CSI = re.compile(r"\x1b\[(?:1?G|\d*A|\d*E|\d*(?:;1?)?H)")
 
 # Forward horizontal positioning on the SAME line: CHA to a column > 1
 # (\x1b[<n>G with n != 1) or cursor-forward (\x1b[<n>C). The TUI lays out spaced
