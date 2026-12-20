@@ -4,6 +4,11 @@ Agent profiles are Markdown files with YAML frontmatter. The frontmatter
 configures CAO and the provider; the Markdown body becomes the agent's system
 prompt.
 
+Run `cao profile validate path/to/agent.md` to check the frontmatter before
+installation. The CLI and `POST /agents/profiles/validate` apply the schema
+and then check the profile model used at load time. For example, write
+`kimiSwarmMaxConcurrency: 1` as an integer. The model rejects `1.0`.
+
 ## Structure
 
 ```markdown

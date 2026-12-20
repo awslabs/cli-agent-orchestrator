@@ -9,6 +9,7 @@ import threading
 import time
 from pathlib import Path
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
+from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import MagicMock, patch
 
 import pyte
@@ -76,8 +77,8 @@ class TestClaudeCodeProviderInitialization:
         # First call is the pre-launch snapshot, subsequent calls return Claude output
         mock_tmux.get_history.side_effect = [
             "",
-            "Welcome to Claude Code v2.0",
-            "Welcome to Claude Code v2.0",
+            READY_SCREEN,
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -145,8 +146,8 @@ class TestClaudeCodeProviderInitialization:
         mock_wait_status.return_value = True
         mock_tmux.get_history.side_effect = [
             "",
-            "Welcome to Claude Code v2.0",
-            "Welcome to Claude Code v2.0",
+            READY_SCREEN,
+            READY_SCREEN,
         ]
         mock_profile = MagicMock()
         mock_profile.model = None
@@ -178,8 +179,8 @@ class TestClaudeCodeProviderInitialization:
         mock_load.side_effect = FileNotFoundError("Profile not found")
         mock_tmux.get_history.side_effect = [
             "",
-            "Welcome to Claude Code v2.0",
-            "Welcome to Claude Code v2.0",
+            READY_SCREEN,
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0", "my-native-agent")
@@ -242,8 +243,8 @@ class TestClaudeCodeProviderInitialization:
         mock_wait_status.return_value = True
         mock_tmux.get_history.side_effect = [
             "",
-            "Welcome to Claude Code v2.0",
-            "Welcome to Claude Code v2.0",
+            READY_SCREEN,
+            READY_SCREEN,
         ]
         mock_profile = MagicMock()
         mock_profile.model = None
@@ -272,8 +273,8 @@ class TestClaudeCodeProviderInitialization:
         mock_wait_status.return_value = True
         mock_tmux.get_history.side_effect = [
             "",
-            "Welcome to Claude Code v2.0",
-            "Welcome to Claude Code v2.0",
+            READY_SCREEN,
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -2381,7 +2382,7 @@ class TestClaudeCodeProviderStartupPrompts:
             "❯ No, exit\n"
             "  Yes, I trust this folder\n"
             "Enter to confirm · Esc to cancel\n",
-            "Welcome to Claude Code v2.1.250",
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -2396,7 +2397,7 @@ class TestClaudeCodeProviderStartupPrompts:
     @patch("cli_agent_orchestrator.backends.registry._backend")
     async def test_handle_startup_prompts_not_needed(self, mock_tmux):
         """Test early return when Claude Code starts without prompts."""
-        mock_tmux.get_history.return_value = "Welcome to Claude Code v2.1.0"
+        mock_tmux.get_history.return_value = READY_SCREEN
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
         await provider._handle_startup_prompts(idle_gap=2.0)
@@ -2442,12 +2443,12 @@ class TestClaudeCodeProviderStartupPrompts:
     @patch("cli_agent_orchestrator.backends.registry._backend")
     async def test_handle_startup_prompts_empty_output_then_detected(self, mock_tmux):
         """Test trust prompt detection after initially empty output."""
-        # Banner frame last: accepting trust keeps the loop polling (the
-        # model-upgrade nudge can follow it), so the banner is what ends it.
+        # Ready frame last: accepting trust keeps the loop polling (the
+        # model-upgrade nudge can follow it), so the ready screen (the composer) ends it.
         mock_tmux.get_history.side_effect = [
             "",
             "❯ 1. Yes, I trust this folder\n  2. No",
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -2459,8 +2460,8 @@ class TestClaudeCodeProviderStartupPrompts:
     @patch("cli_agent_orchestrator.backends.registry._backend")
     async def test_handle_bypass_prompt_detected_and_accepted(self, mock_tmux):
         """Test that bypass permissions prompt is detected and auto-accepted."""
-        # First poll: bypass prompt; second poll: welcome banner (after dismissal)
-        mock_tmux.get_history.side_effect = frames(DIALOG, "Welcome to Claude Code v2.1.74")
+        # First poll: bypass prompt; second poll: the ready screen (after dismissal)
+        mock_tmux.get_history.side_effect = frames(DIALOG, READY_SCREEN)
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
         await provider._handle_startup_prompts(idle_gap=5.0, command=ASKS_FOR_BYPASS)
@@ -2476,12 +2477,12 @@ class TestClaudeCodeProviderStartupPrompts:
     async def test_handle_bypass_then_trust_prompt(self, mock_tmux):
         """Test that bypass prompt is handled, then trust prompt follows."""
         # Poll 1: bypass prompt; Poll 2: trust prompt (after bypass dismissed);
-        # Poll 3: banner, which is now what ends the loop — accepting trust only
+        # Poll 3: the ready screen, which is now what ends the loop — accepting trust only
         # continues it, since the model-upgrade nudge may render next.
         mock_tmux.get_history.side_effect = frames(
             DIALOG,
             "❯ 1. Yes, I trust this folder\n  2. No",
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         )
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -2506,7 +2507,7 @@ class TestClaudeCodeProviderStartupPrompts:
         """
         mock_tmux.get_history.side_effect = [
             _UPGRADE_NUDGE_FRAME,
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -2531,7 +2532,7 @@ class TestClaudeCodeProviderStartupPrompts:
             # in the scrollback below the new Sonnet one.
             _UPGRADE_NUDGE_FRAME + sonnet_frame,
             _UPGRADE_NUDGE_FRAME + sonnet_frame,
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -2598,7 +2599,7 @@ class TestClaudeCodeProviderStartupPrompts:
         mock_tmux.get_history.side_effect = [
             "",
             trust_output,
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
         with patch.object(provider, "get_status", return_value=TerminalStatus.IDLE):
@@ -2670,7 +2671,7 @@ class TestClaudeCodeProviderStartupPrompts:
         terminal_service.create_terminal tore the session down before the operator ever saw it."""
         mock_wait_shell.return_value = True
         mock_wait_status.return_value = True
-        mock_tmux.get_history.return_value = "Welcome to Claude Code v2.1.211"
+        mock_tmux.get_history.return_value = READY_SCREEN
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
         result = await provider.initialize()
