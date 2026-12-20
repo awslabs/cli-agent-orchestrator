@@ -1,15 +1,23 @@
-"""Versioned evolution state and a budget ledger, saved as atomic JSON."""
+"""Versioned evolution state and a budget ledger in exact decimal USD, saved as atomic JSON."""
 
 import json
+import math
 import os
-import sys
 import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from contextlib import contextmanager, suppress
+from dataclasses import asdict, dataclass, field, fields
+from decimal import Context, Decimal, Inexact, InvalidOperation
+from functools import reduce
 from pathlib import Path
 
+import strict_json
+
 SCHEMA_VERSION = 1
+# Raises decimal.Inexact instead of rounding, so a sum of USD amounts is exact or refused.
+_EXACT = Context(traps=[Inexact, InvalidOperation])
+
+Usd = Decimal | int | str
 
 
 class StateError(ValueError):
@@ -20,41 +28,62 @@ class BudgetExceeded(RuntimeError):
     """An action would pass the eval-call cap or the USD cap."""
 
 
-def _finite(value: object, low: float = -sys.float_info.max) -> bool:
-    """Tell if ``value`` is a finite int or float of at least ``low``; a bool is neither.
+def _usd(value: object) -> Decimal:
+    """Read an exact USD amount. A float is refused, as binary fractions such as 0.1 are not exact.
 
-    :param value: value to check.
-    :param low: smallest allowed value.
-    :returns: ``True`` if the value is a usable number.
+    :param value: a ``Decimal``, an ``int`` or a decimal string.
+    :returns: the amount as a finite ``Decimal`` of at least 0.
+    :raises ValueError: if ``value`` is not such an amount.
     """
-    return type(value) in (int, float) and low <= value <= sys.float_info.max
+    if type(value) in (Decimal, int, str):
+        with suppress(InvalidOperation):  # a string that is not a number
+            amount = Decimal(value)
+            if amount.is_finite() and amount >= 0:
+                return amount
+    raise ValueError(f"{value!r} is not an exact USD amount >= 0")
+
+
+def _total(*amounts: Decimal) -> Decimal:
+    """Add USD amounts exactly.
+
+    :param amounts: amounts to add.
+    :returns: their exact sum.
+    :raises decimal.Inexact: if the sum needs more than 28 digits, instead of rounding it.
+    """
+    return reduce(_EXACT.add, amounts, Decimal(0))
 
 
 @dataclass
 class BudgetLedger:
     """Eval-call and USD budget with holds for attempts in flight. Not thread-safe.
 
+    Amounts are exact: pass a ``Decimal``, an ``int`` or a decimal string, never a float.
+    They are kept as ``Decimal`` and saved as decimal strings.
+
     :param max_eval_calls: cap on evaluator runs.
     :param max_usd: cap on USD spent plus USD held.
     :param eval_calls: evaluator runs charged so far.
-    :param spent_usd: USD charged so far.
+    :param spent_usd: USD charged so far; it may pass the cap, as an overspend is billed in full.
     :param reserved: open holds by attempt id. They are saved with the state, so a
         hold left by a crash keeps counting against the cap.
-    :raises ValueError: if a count is not an int >= 0 or an amount not a finite number >= 0.
+    :raises ValueError: if a count is not an int >= 0, an amount is not exact, or an
+        attempt id is not a string.
     """
 
     max_eval_calls: int
-    max_usd: float
+    max_usd: Usd
     eval_calls: int = 0
-    spent_usd: float = 0.0
-    reserved: dict[str, float] = field(default_factory=dict)
+    spent_usd: Usd = Decimal(0)
+    reserved: dict[str, Usd] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Refuse counts and amounts out of range, as a corrupt or edited save could hold."""
+        """Check the counts and attempt ids, and keep every amount as an exact ``Decimal``."""
         counts_ok = all(type(c) is int and c >= 0 for c in (self.max_eval_calls, self.eval_calls))
-        holds = self.reserved.values() if type(self.reserved) is dict else [None]
-        if not counts_ok or not all(_finite(a, 0) for a in (self.max_usd, self.spent_usd, *holds)):
+        ids_ok = type(self.reserved) is dict and all(type(k) is str for k in self.reserved)
+        if not counts_ok or not ids_ok:
             raise ValueError(f"invalid budget ledger {self!r}")
+        self.max_usd, self.spent_usd = _usd(self.max_usd), _usd(self.spent_usd)
+        self.reserved = {k: _usd(v) for k, v in self.reserved.items()}
 
     def charge_eval_call(self) -> None:
         """Count one evaluator run; call it before the run starts.
@@ -65,54 +94,76 @@ class BudgetLedger:
             raise BudgetExceeded(f"eval-call cap {self.max_eval_calls} reached")
         self.eval_calls += 1
 
-    def reserve(self, attempt_id: str, usd: float) -> None:
+    def reserve(self, attempt_id: str, usd: Usd) -> None:
         """Hold ``usd`` for an attempt before it launches.
 
         :param attempt_id: attempt without an open hold.
         :param usd: most the attempt may spend.
-        :raises ValueError: if the attempt has an open hold or ``usd`` is not an amount.
+        :raises ValueError: if the id is not a string or has an open hold, or ``usd`` is not exact.
         :raises BudgetExceeded: if charges plus open holds would pass the cap.
         """
-        if attempt_id in self.reserved or not _finite(usd, 0):
-            raise ValueError(f"cannot hold {usd!r} USD for {attempt_id!r}")
-        available = self.max_usd - self.spent_usd - sum(self.reserved.values())
-        if usd > available:
-            raise BudgetExceeded(f"hold of {usd} USD exceeds the {available} USD left")
+        usd = _usd(usd)
+        if type(attempt_id) is not str or attempt_id in self.reserved:
+            raise ValueError(f"cannot hold USD for attempt {attempt_id!r}")
+        committed = _total(self.spent_usd, usd, *self.reserved.values())
+        if committed > self.max_usd:
+            raise BudgetExceeded(f"a hold of {usd} USD would commit {committed} of {self.max_usd}")
         self.reserved[attempt_id] = usd
 
-    def settle(self, attempt_id: str, spent_usd: float) -> float:
+    def settle(self, attempt_id: str, spent_usd: Usd) -> Decimal:
         """Close a hold: charge what the attempt spent, failed or not, and release the rest.
 
         :param attempt_id: attempt with an open hold.
         :param spent_usd: USD spent; charged in full even past the hold, as it is gone.
         :returns: the USD released from the hold.
-        :raises ValueError: if ``spent_usd`` is not an amount; the hold stays open.
+        :raises ValueError: if ``spent_usd`` is not exact; the hold then stays open.
         :raises KeyError: if the attempt has no open hold.
         """
-        if not _finite(spent_usd, 0):
-            raise ValueError(f"cannot charge {spent_usd!r} USD")
-        held = self.reserved.pop(attempt_id)
-        self.spent_usd += spent_usd
-        return max(held - spent_usd, 0.0)
+        spent = _usd(spent_usd)
+        held = self.reserved[attempt_id]
+        total, released = _total(self.spent_usd, spent), max(_EXACT.subtract(held, spent), 0)
+        del self.reserved[attempt_id]
+        self.spent_usd = total
+        return released
 
     @contextmanager
-    def attempt(self, attempt_id: str, usd: float) -> Iterator[Callable[[float], None]]:
+    def attempt(self, attempt_id: str, usd: Usd) -> Iterator[Callable[[object], None]]:
         """Hold ``usd`` for the block and settle on every exit, failure and cancel included.
 
-        The block reports each spend through the yielded callable. If it reports
-        none, the whole hold is charged, because the real spend is unknown.
+        The block reports each spend through the yielded callable, which refuses an amount
+        that is not exact. The reported total is charged only if the block ends normally
+        after reporting and every report was valid. Otherwise the real spend is unknown,
+        so the larger of the valid total and the whole hold is charged.
 
         :param attempt_id: attempt without an open hold.
         :param usd: most the attempt may spend.
         :returns: a context manager that yields the spend reporter.
         :raises BudgetExceeded: if the hold does not fit.
         """
-        spends: list[float] = []
+        spends: list[Decimal] = []
+
+        def report(spent_usd: object) -> None:
+            """Record one spend of the attempt.
+
+            :param spent_usd: an exact USD amount.
+            :raises ValueError: if the amount is not exact; the attempt's total is then unknown.
+            """
+            nonlocal valid
+            try:
+                spends.append(_usd(spent_usd))
+            except ValueError:
+                valid = False
+                raise
+
         self.reserve(attempt_id, usd)
+        hold, valid, finished = self.reserved[attempt_id], True, False
         try:
-            yield spends.append
+            yield report
+            finished = True
         finally:
-            self.settle(attempt_id, sum(spends) if spends else usd)
+            reported = _total(*spends)
+            exact = finished and valid and spends
+            self.settle(attempt_id, reported if exact else max(reported, hold))
 
 
 @dataclass
@@ -131,12 +182,15 @@ class EvolutionState:
 
     def __post_init__(self) -> None:
         """Refuse a negative generation or a non-finite score, as a corrupt save could hold."""
-        score_ok = self.best_score is None or _finite(self.best_score)
+        score = self.best_score
+        score_ok = score is None or (type(score) in (int, float) and math.isfinite(score))
         if type(self.generation) is not int or self.generation < 0 or not score_ok:
             raise ValueError(f"invalid evolution state {self!r}")
 
     def save(self, path: Path) -> None:
         """Write the state atomically: a temp file in the same folder, fsync, ``os.replace``.
+
+        USD amounts are written as decimal strings, so they load back exactly.
 
         :param path: target file; its folder must exist.
         :raises ValueError: if a value is not strict JSON; the old file then stays as it was.
@@ -144,7 +198,8 @@ class EvolutionState:
         fd, tmp = tempfile.mkstemp(dir=Path(path).parent, prefix=".state-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({"schema_version": SCHEMA_VERSION, **asdict(self)}, fh, allow_nan=False)
+                state = {"schema_version": SCHEMA_VERSION, **asdict(self)}
+                json.dump(state, fh, allow_nan=False, default=Decimal.__str__)
                 fh.flush()
                 os.fsync(fh.fileno())
             os.replace(tmp, path)
@@ -158,17 +213,30 @@ class EvolutionState:
 
         :param path: state file.
         :returns: the loaded state.
-        :raises StateError: if the file is not JSON, its schema version is missing or
-            unknown, or a field is missing, unknown or invalid.
+        :raises StateError: if the file is not strict JSON (a repeated key included), its
+            schema version is missing or unknown, or a field is missing, unknown or invalid.
         """
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-        except ValueError as exc:  # UnicodeDecodeError is a ValueError too
+            data = strict_json.loads(Path(path).read_bytes())
+        except ValueError as exc:
             raise StateError(f"{path}: corrupt state file ({exc})") from exc
-        version = data.pop("schema_version", None) if type(data) is dict else None
+        version = data.get("schema_version") if type(data) is dict else None
         if type(version) is not int or version != SCHEMA_VERSION:
             raise StateError(f"{path}: schema version {version!r} is not {SCHEMA_VERSION}")
+        # Every field must be there: a default would silently give back spent or held budget.
+        ledger = data["ledger"] if data.keys() == {"schema_version", *_names(cls)} else None
+        if type(ledger) is not dict or ledger.keys() != _names(BudgetLedger):
+            raise StateError(f"{path}: invalid state: its fields differ from schema version 1")
         try:
-            return cls(ledger=BudgetLedger(**data.pop("ledger")), **data)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise StateError(f"{path}: invalid state ({exc!r})") from exc
+            return cls(BudgetLedger(**ledger), data["generation"], data["best_score"])
+        except ValueError as exc:
+            raise StateError(f"{path}: invalid state ({exc})") from exc
+
+
+def _names(cls: type) -> set[str]:
+    """List the field names of a dataclass.
+
+    :param cls: the dataclass.
+    :returns: its field names.
+    """
+    return {f.name for f in fields(cls)}

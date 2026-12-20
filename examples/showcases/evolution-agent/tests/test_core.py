@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from decimal import Decimal
 from pathlib import Path
 
 import evaluator
@@ -99,9 +100,13 @@ def repo(tmp_path: Path) -> Path:
 
 
 def make_state() -> EvolutionState:
-    """A state with every field off its default and one open hold."""
+    """A state with every field off its default, an overspend and one open hold."""
     ledger = BudgetLedger(
-        max_eval_calls=10, max_usd=2.0, eval_calls=3, spent_usd=0.5, reserved={"cand-7": 0.25}
+        max_eval_calls=10,
+        max_usd="2.00",
+        eval_calls=3,
+        spent_usd="2.50",  # past the cap: an overspend is billed in full and must survive a reload
+        reserved={"cand-7": "0.25"},
     )
     return EvolutionState(ledger=ledger, generation=4, best_score=0.66)
 
@@ -117,6 +122,7 @@ def test_state_round_trips_through_an_atomic_save(tmp_path):
     path, data = saved_json(tmp_path)
     assert EvolutionState.load(path) == make_state()
     assert data["schema_version"] == SCHEMA_VERSION
+    assert data["ledger"]["spent_usd"] == "2.50"  # money is saved as exact decimal text
     assert os.listdir(tmp_path) == ["state.json"]
 
 
@@ -140,12 +146,37 @@ def test_failed_save_keeps_the_old_file_and_no_temp_file(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize(
-    "raw", [b"{not json", b"", b'{"schema_version": 1, "generation": ', b"\xff\xfe"]
+    "raw",
+    [
+        b"{not json",
+        b"",
+        b'{"schema_version": 1, "generation": ',
+        b"\xff\xfe",
+        b'{"schema_version": 1, "best_score": NaN}',
+        b"[" * 100_000,  # nested past the recursion limit
+    ],
 )
 def test_load_refuses_corrupt_json(tmp_path, raw):
     path = tmp_path / "state.json"
     path.write_bytes(raw)
     with pytest.raises(StateError, match="corrupt"):
+        EvolutionState.load(path)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ('"schema_version": 1', '"schema_version": 2, "schema_version": 1'),
+        ('"cand-7": "0.25"', '"cand-7": "0.25", "cand-7": "0.00"'),
+    ],
+    ids=["schema-version", "hold-id"],
+)
+def test_load_refuses_a_repeated_key_instead_of_keeping_the_last(tmp_path, old, new):
+    path, _ = saved_json(tmp_path)
+    text = path.read_text()
+    assert old in text
+    path.write_text(text.replace(old, new))
+    with pytest.raises(StateError, match="repeated key"):
         EvolutionState.load(path)
 
 
@@ -164,89 +195,146 @@ def test_load_refuses_missing_or_unknown_schema_version(tmp_path, version):
 @pytest.mark.parametrize(
     "corrupt",
     [
-        lambda d: d["ledger"].update(spent_usd=-1.0),
+        lambda d: d["ledger"].update(spent_usd="-1.00"),
+        lambda d: d["ledger"].update(spent_usd=0.5),
         lambda d: d["ledger"].update(eval_calls="3"),
-        lambda d: d["ledger"].update(max_usd=float("nan")),
-        lambda d: d["ledger"]["reserved"].update(late=float("inf")),
+        lambda d: d["ledger"].update(max_usd="NaN"),
+        lambda d: d["ledger"]["reserved"].update(late="Infinity"),
+        lambda d: d["ledger"]["reserved"].update(late="1.2.3"),
         lambda d: d.update(generation=-1),
         lambda d: d.update(best_score="high"),
         lambda d: d.update(surprise=1),
-        lambda d: d.pop("ledger"),
+        lambda d: d["ledger"].update(surprise=1),
     ],
     ids=[
         "negative-spend",
+        "float-spend",
         "string-count",
         "nan-cap",
-        "inf-hold",
+        "infinite-hold",
+        "malformed-hold",
         "negative-generation",
         "string-score",
         "unknown-field",
-        "no-ledger",
+        "unknown-ledger-field",
     ],
 )
 def test_load_refuses_invalid_fields(tmp_path, corrupt):
     path, data = saved_json(tmp_path)
     corrupt(data)
-    path.write_text(json.dumps(data))  # json.dumps writes NaN and Infinity as bare literals
+    path.write_text(json.dumps(data))
+    with pytest.raises(StateError, match="invalid"):
+        EvolutionState.load(path)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["ledger", "generation", "best_score"]
+    + [
+        f"ledger.{key}"
+        for key in ("max_eval_calls", "max_usd", "eval_calls", "spent_usd", "reserved")
+    ],
+)
+def test_load_refuses_a_state_with_any_field_missing(tmp_path, field):
+    path, data = saved_json(tmp_path)
+    *parent, key = field.split(".")
+    (data[parent[0]] if parent else data).pop(key)  # a default must never refill it
+    path.write_text(json.dumps(data))
     with pytest.raises(StateError, match="invalid"):
         EvolutionState.load(path)
 
 
 def test_holds_block_over_budget_dispatch_and_settle_releases_the_rest():
-    ledger = BudgetLedger(max_eval_calls=5, max_usd=1.0)
-    ledger.reserve("a", 0.75)
+    ledger = BudgetLedger(max_eval_calls=5, max_usd="1.00")
+    ledger.reserve("a", "0.75")
     with pytest.raises(BudgetExceeded):
-        ledger.reserve("b", 0.5)  # 0.75 is still in flight
-    assert ledger.settle("a", 0.25) == 0.5
-    ledger.reserve("b", 0.5)
-    ledger.reserve("c", 0.25)  # fills the cap exactly
+        ledger.reserve("b", "0.50")  # 0.75 is still in flight
+    assert ledger.settle("a", "0.25") == Decimal("0.50")
+    ledger.reserve("b", "0.50")
+    ledger.reserve("c", "0.25")  # fills the cap exactly
     with pytest.raises(BudgetExceeded):
-        ledger.reserve("d", 0.125)
-    assert (ledger.spent_usd, ledger.reserved) == (0.25, {"b": 0.5, "c": 0.25})
+        ledger.reserve("d", "0.01")
+    assert ledger.spent_usd == Decimal("0.25")
+    assert ledger.reserved == {"b": Decimal("0.50"), "c": Decimal("0.25")}
+
+
+def test_money_is_exact_decimal_before_and_after_a_reload(tmp_path):
+    path = tmp_path / "state.json"
+    EvolutionState(BudgetLedger(max_eval_calls=1, max_usd="0.30", spent_usd="0.10")).save(path)
+    fresh = BudgetLedger(max_eval_calls=1, max_usd="0.30", spent_usd="0.10")
+    for ledger in (fresh, EvolutionState.load(path).ledger):
+        with pytest.raises(BudgetExceeded):
+            ledger.reserve("over", "0.2000000000000000001")  # 1e-19 past what is left
+        ledger.reserve("fit", "0.20")  # binary floats leave only 0.19999999999999998 here
+        assert ledger.reserved == {"fit": Decimal("0.20")}
 
 
 def test_bad_holds_and_spends_are_refused_and_keep_the_hold():
-    ledger = BudgetLedger(max_eval_calls=5, max_usd=1.0)
-    ledger.reserve("a", 0.25)
+    ledger = BudgetLedger(max_eval_calls=5, max_usd="1.00")
+    ledger.reserve("a", "0.25")
     for bad in (
-        lambda: ledger.reserve("a", 0.25),
-        lambda: ledger.reserve("b", -0.1),
-        lambda: ledger.reserve("c", float("nan")),
-        lambda: ledger.settle("a", -1.0),
+        lambda: ledger.reserve("a", "0.25"),
+        lambda: ledger.reserve("b", "-0.10"),
+        lambda: ledger.reserve("c", "NaN"),
+        lambda: ledger.reserve("d", 0.25),  # a float is not exact money
+        lambda: ledger.reserve("e", True),
+        lambda: ledger.reserve(7, "0.25"),  # attempt ids are strings, as JSON keys are
+        lambda: ledger.settle("a", "-1"),
+        lambda: BudgetLedger(max_eval_calls=5, max_usd=1.0),
     ):
         with pytest.raises(ValueError):
             bad()
     with pytest.raises(KeyError):
-        ledger.settle("never-reserved", 0.0)
-    assert (ledger.spent_usd, ledger.reserved) == (0.0, {"a": 0.25})
+        ledger.settle("never-reserved", "0")
+    assert (ledger.spent_usd, ledger.reserved) == (0, {"a": Decimal("0.25")})
 
 
 def test_overspend_is_billed_in_full_and_blocks_the_next_hold():
-    ledger = BudgetLedger(max_eval_calls=5, max_usd=1.0)
-    ledger.reserve("a", 0.25)
-    assert ledger.settle("a", 1.5) == 0.0
-    assert ledger.spent_usd == 1.5
+    ledger = BudgetLedger(max_eval_calls=5, max_usd="1.00")
+    ledger.reserve("a", "0.25")
+    assert ledger.settle("a", "1.50") == 0
+    assert ledger.spent_usd == Decimal("1.50")
     with pytest.raises(BudgetExceeded):
-        ledger.reserve("b", 0.0)
+        ledger.reserve("b", "0")
 
 
-def test_failed_or_cancelled_attempts_are_still_billed():
-    ledger = BudgetLedger(max_eval_calls=5, max_usd=1.0)
-    with ledger.attempt("ok", 0.5) as report:
-        report(0.125)
+def test_failed_or_cancelled_attempts_are_billed_at_least_their_hold():
+    ledger = BudgetLedger(max_eval_calls=5, max_usd="2.00")
+    with ledger.attempt("ok", "0.50") as report:
+        report("0.125")
     with pytest.raises(RuntimeError):
-        with ledger.attempt("crashed", 0.5) as report:
-            report(0.25)
-            raise RuntimeError("proposal crashed")
+        with ledger.attempt("crashed", "0.50") as report:
+            report("0.25")
+            raise RuntimeError("proposal crashed")  # it may have spent more than it reported
     with pytest.raises(asyncio.CancelledError):
-        with ledger.attempt("cancelled", 0.125):
+        with ledger.attempt("cancelled", "0.50") as report:
+            report("0.75")  # past the hold before the cancel: the larger amount is billed
             raise asyncio.CancelledError
+    with ledger.attempt("silent", "0.125"):
+        pass  # nothing reported: the spend is unknown
     assert ledger.reserved == {}
-    assert ledger.spent_usd == 0.125 + 0.25 + 0.125  # nothing reported: the whole hold is billed
+    assert ledger.spent_usd == Decimal("0.125") + Decimal("0.50") + Decimal("0.75") + Decimal(
+        "0.125"
+    )
+
+
+@pytest.mark.parametrize("bad", ["-0.50", True, 0.5, float("nan"), "NaN", None])
+def test_an_invalid_spend_report_bills_at_least_the_hold(bad):
+    ledger = BudgetLedger(max_eval_calls=5, max_usd="5.00")
+    with ledger.attempt("mixed", "1.00") as report:
+        report("0.75")
+        with pytest.raises(ValueError):
+            report(bad)  # refused; the block goes on, but its real spend is now unknown
+    with pytest.raises(ValueError):
+        with ledger.attempt("overspent", "0.50") as report:
+            report("0.75")
+            report(bad)  # an invalid report never lowers a valid spend past the hold
+    assert ledger.reserved == {}
+    assert ledger.spent_usd == Decimal("1.00") + Decimal("0.75")
 
 
 def test_eval_call_cap():
-    ledger = BudgetLedger(max_eval_calls=2, max_usd=1.0)
+    ledger = BudgetLedger(max_eval_calls=2, max_usd="1.00")
     ledger.charge_eval_call()
     ledger.charge_eval_call()
     with pytest.raises(BudgetExceeded):
