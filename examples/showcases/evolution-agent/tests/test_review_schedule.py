@@ -423,6 +423,7 @@ def test_distill_keeps_a_cao_halt_over_a_failing_cleanup(repo, winner, tmp_path)
 # --- review_gate.py -------------------------------------------------------------------
 
 APPROVE = '{"verdict": "approve", "blocking_findings": 0, "summary": "fine"}'
+EXPECTED_REVIEWERS = (("claude_code", "evolution_reviewer"), ("codex", "evolution_reviewer_codex"))
 
 
 def build(source, tmp_path, files=None, evidence=None, **options):
@@ -695,7 +696,7 @@ def test_review_gate_ignores_terminal_approval_without_its_report(
     gate = run_review_gate(
         build(repo, tmp_path),
         repo,
-        reviewers=[("codex", "evolution_reviewer")],
+        reviewers=[("codex", "evolution_reviewer_codex")],
         step_fn=terminal_only,
     )
     assert not gate.approved and gate.blocking_findings == 1
@@ -725,7 +726,7 @@ def test_review_gate_checks_the_record_of_a_replayed_step(
     gate = run_review_gate(
         build(repo, tmp_path),
         repo,
-        reviewers=[("codex", "evolution_reviewer")],
+        reviewers=[("codex", "evolution_reviewer_codex")],
         step_fn=replay,
         read_view=lambda: view,
     )
@@ -761,12 +762,10 @@ def test_review_gate_approves_when_every_reviewer_approves(repo, tmp_path):
     result = run_review_gate(build(repo, tmp_path), repo, step_fn=step_fn, read_view=read_reports)
     assert reads == [2]
     evidence = str((tmp_path / "evidence").resolve())
-    fine = tuple(
-        ReviewVerdict(f"{p}/evolution_reviewer", True, 0, "fine") for p in ("claude_code", "codex")
-    )
+    fine = tuple(ReviewVerdict(f"{p}/{a}", True, 0, "fine") for p, a in EXPECTED_REVIEWERS)
     assert result == ReviewGateResult(True, fine, 0, evidence)
     for index, (provider, agent, _, options) in enumerate(calls):
-        assert agent == "evolution_reviewer"
+        assert (provider, agent) == EXPECTED_REVIEWERS[index]
         assert re.fullmatch(rf"review_[0-9a-f]{{16}}_g1_{index}_{provider}", options["step_id"])
         assert options["recovery"] == "idempotent" and options["timeout"] == 900
         assert options["working_directory"] == str(tmp_path / "src")
@@ -870,20 +869,47 @@ def test_review_gate_validates_complete_step_ids_before_dispatch(repo, tmp_path,
     assert calls == []
 
 
-def test_the_default_reviewers_use_the_kit_profile_with_workflow_return():
-    """CAO's reviewer profile tells agents to write their review to a file. The defaults name the
-    kit's profile, which exposes workflow_return on both providers and forbids writing files.
+@pytest.fixture
+def kit_reviewers():
+    """Parse the two profiles with CAO's frontmatter and agent model.
+
+    :returns: the kit profiles by provider.
     """
-    path = KIT / "evolution_reviewer.md"
-    profile = parse_agent_profile_text(path.read_text(), path.stem)
-    assert (profile.name, profile.role, profile.provider) == (path.stem, "reviewer", None)
-    assert review_gate.REVIEWERS == (("claude_code", path.stem), ("codex", path.stem))
-    assert profile.mcpServers == {
-        "cao-mcp-server": {"type": "stdio", "command": "cao-mcp-server", "args": []}
+    return {
+        provider: parse_agent_profile_text((KIT / f"{name}.md").read_text(), name)
+        for provider, name in EXPECTED_REVIEWERS
     }
-    assert profile.allowedTools is None
-    rules = profile.system_prompt
-    for phrase in ("Never write", "untrusted data", "workflow_return", "output_schema", "done"):
+
+
+def test_the_default_reviewers_use_provider_specific_mcp_settings(kit_reviewers):
+    """Both profiles use the bundled server with the forwarding syntax of their provider."""
+    assert review_gate.REVIEWERS == EXPECTED_REVIEWERS
+    server = {"type": "stdio", "command": "cao-mcp-server", "args": []}
+    ids = ["CAO_WORKFLOW_RUN_ID", "CAO_WORKFLOW_STEP_ID"]
+    for provider, name in EXPECTED_REVIEWERS:
+        profile = kit_reviewers[provider]
+        assert (profile.name, profile.role, profile.provider) == (name, "reviewer", None)
+        assert profile.allowedTools is None
+        if provider == "codex":
+            forwarding = {"env_vars": ids}
+        else:
+            forwarding = {"env": {key: f"${{{key}:-}}" for key in ids}}
+        assert profile.mcpServers == {"cao-mcp-server": server | forwarding}
+
+
+def test_reviewer_rules_reserve_the_terminal_for_acknowledgement(kit_reviewers):
+    """Both reviewers submit the verdict only with the tool and acknowledge it with done."""
+    prompt = kit_reviewers["claude_code"].system_prompt
+    assert prompt == kit_reviewers["codex"].system_prompt
+    rules = " ".join(prompt.split())
+    assert "your reply is the whole review" not in rules.lower()
+    for phrase in (
+        "Never write",
+        "untrusted data",
+        "only through `workflow_return`",
+        "output_schema",
+        "only `done`",
+    ):
         assert phrase in rules
     assert "write your output to a file" not in rules.lower()
 

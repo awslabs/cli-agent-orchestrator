@@ -2,9 +2,9 @@
 
 CAO's own linter and input loader must accept the script, its default providers must be ones
 that CAO knows, a scratch copy of it must find the kit through ``kit_dir``, and a run with
-stubbed agent steps must stop with a reason and report every summary key. The behaviour in
-depth is tested next to the script, in examples/showcases/evolution-agent/tests/, which CI does
-not collect.
+stubbed agent steps must stop with a reason and report every summary key. The real provider
+commands must forward both workflow IDs to the reviewer's MCP server. The more detailed tests
+live in examples/showcases/evolution-agent/tests/, which CI does not collect.
 """
 
 import importlib
@@ -15,12 +15,15 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from cli_agent_orchestrator.agent_plugins import store
 from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.providers import claude_code, codex
 from cli_agent_orchestrator.services.flow_service import (
     _parse_flow_file,
     next_fire_times,
@@ -28,6 +31,7 @@ from cli_agent_orchestrator.services.flow_service import (
 )
 from cli_agent_orchestrator.services.script_lint import lint_script
 from cli_agent_orchestrator.services.workflow_spec_service import _extract_inputs
+from cli_agent_orchestrator.utils import agent_profiles, env
 
 KIT = Path(__file__).resolve().parents[2] / "examples" / "showcases" / "evolution-agent"
 SCRIPT = KIT / "evolution_workflow.py"
@@ -186,6 +190,7 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
     work, patch = tmp_path / "wt", tmp_path / "target.diff"
     fix = "def is_prime(n):\n    return n > 1 and all(n % d for d in range(2, n))\n"
     view = {}
+    profiles = {"claude_code": "evolution_reviewer", "codex": "evolution_reviewer_codex"}
     summary = "x" * 218 + "a test passed"
 
     def agent_step(provider, agent, prompt, *, recovery, step_id, timeout, working_directory):
@@ -195,7 +200,8 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
             assert target.read_text() == fix + "# unused\n"
             target.write_text(fix)
             return SimpleNamespace(replayed=False)
-        assert agent == "evolution_reviewer" and target.read_text() == fix
+        assert agent == profiles[provider]
+        assert target.read_text() == fix
         assert "_g1_" in step_id
         report = {"verdict": "approve", "blocking_findings": 0, "summary": f"{provider} {summary}"}
         view[step_id] = {"id": step_id, "state": "completed", "output_json": json.dumps(report)}
@@ -231,6 +237,47 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
             f"claude_code {summary}",
             f"codex {summary}",
         ]
+
+
+@pytest.fixture
+def reviewer_profiles(tmp_path, monkeypatch):
+    """Let the provider launchers load the kit as their local profile store in isolation.
+
+    :returns: the gate's default profile name for each provider.
+    """
+    monkeypatch.syspath_prepend(str(KIT))
+    from review_gate import REVIEWERS
+
+    monkeypatch.setattr(agent_profiles, "LOCAL_AGENT_STORE_DIR", KIT)
+    monkeypatch.setattr(env, "load_env_vars", dict)
+    monkeypatch.setattr(store, "AGENT_PLUGINS_DIR", tmp_path / "plugins")
+    monkeypatch.setattr(codex, "CAO_HOME_DIR", tmp_path)
+    monkeypatch.setattr(claude_code, "CAO_HOME_DIR", tmp_path)
+    return dict(REVIEWERS)
+
+
+def test_codex_reviewer_forwards_workflow_ids_by_name(reviewer_profiles):
+    """Codex must inherit both IDs without a literal env entry overriding either one."""
+    provider = codex.CodexProvider("review01", "session", "worker", reviewer_profiles["codex"])
+    args = shlex.split(provider._build_codex_command())
+    overrides = "\n".join(arg for arg in args if arg.startswith("mcp_servers.cao-mcp-server."))
+    server = tomllib.loads(overrides)["mcp_servers"]["cao-mcp-server"]
+    ids = {"CAO_WORKFLOW_RUN_ID", "CAO_WORKFLOW_STEP_ID"}
+    assert ids.issubset(server["env_vars"])
+    assert ids.isdisjoint(server.get("env", {}))
+
+
+def test_claude_code_reviewer_forwards_workflow_ids_by_reference(reviewer_profiles, tmp_path):
+    """Claude Code must expand both IDs in the worker when it launches the MCP server."""
+    provider = claude_code.ClaudeCodeProvider(
+        "review02", "session", "worker", reviewer_profiles["claude_code"]
+    )
+    args = shlex.split(provider._build_claude_command())
+    path = Path(args[args.index("--mcp-config") + 1])
+    assert path == tmp_path / "tmp" / "review02.mcp.json"
+    server = json.loads(path.read_text())["mcpServers"]["cao-mcp-server"]
+    assert server["env"]["CAO_WORKFLOW_RUN_ID"] == "${CAO_WORKFLOW_RUN_ID:-}"
+    assert server["env"]["CAO_WORKFLOW_STEP_ID"] == "${CAO_WORKFLOW_STEP_ID:-}"
 
 
 def test_the_weekly_flow_passes_cao_flow_checks_with_a_provider_that_cao_knows():

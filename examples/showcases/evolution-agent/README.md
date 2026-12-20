@@ -17,7 +17,8 @@ subprocesses. They stub the agent steps and the CAO run view.
 | `controller.py` | AB-MCTS by Thompson sampling. On each island, a GEN arm (a new candidate from the baseline) competes with a CONT arm for each accepted candidate (refine it). The Beta posteriors start at the Jeffreys prior, and one seeded random generator draws, so a seed and a checkpoint repeat the choices. GigaEvo-style stoppers: wall clock, generations, plateau and budget |
 | `evolution_workflow.py` | The CAO script workflow that joins the parts. It pins the source commit, scores each target diff alone on a clean checkout, and keeps one checkpoint per run. `cao workflow validate` passes it with one warning, `nondeterminism`, for the clock that the wall-clock stopper reads |
 | `distiller.py` | Reduces an accepted patch, counts changed lines and tests the target diff again on a clean checkout |
-| `review_gate.py` | Builds local review evidence, checks its contents and requires a clean approval from every reviewer |
+| `review_gate.py` | Builds and checks local review evidence and requires a clean approval from every reviewer in the current workflow generation |
+| `evolution_reviewer.md` and `evolution_reviewer_codex.md` | Forward the workflow run and step IDs to `cao-mcp-server` for Claude Code and Codex, respectively |
 | `evolution_schedule_guard.py` | Allows a weekly run only on a due date with no checkpoint, staged diff or leftover patches |
 
 Terms used above:
@@ -60,11 +61,16 @@ The folder name has a hyphen, so it is not a Python package: put the folder on
 - For the workflow: a running `cao-server`, and the profiles and providers that
   the inputs name (by default `reviewer` on `claude_code`, and `developer` on
   `claude_code` and `codex`)
-- For the review gate, install `evolution_reviewer` for the default reviewers
-  on `claude_code` and `codex`. The profile needs `cao-mcp-server` on the
-  reviewers' `PATH`. The default reader must be able to fetch the CAO run
-  view without authentication headers. Read [Limits](#limits) before using
-  Codex.
+- For the default review gate, install both reviewer profiles from the
+  repository root. CAO must be able to launch its bundled `cao-mcp-server`.
+  It looks next to its interpreter, then on `PATH`, and falls back to the
+  Python module. The default reader must be able to fetch the CAO run view
+  without authentication headers. Read [Limits](#limits) before using Codex.
+
+  ```bash
+  cao install examples/showcases/evolution-agent/evolution_reviewer.md --provider claude_code
+  cao install examples/showcases/evolution-agent/evolution_reviewer_codex.md --provider codex
+  ```
 
 ## How to run it
 
@@ -285,13 +291,16 @@ them from a CAO workflow script.
   that commit later. `html_url` only has the form that `pr_review.py` checks.
   The three files are staged beside the evidence folder and published with one
   rename, so a reader or a second writer finds the whole bundle or none.
-  `run_review_gate` runs `evolution_reviewer` on `claude_code` and `codex`
-  as `idempotent` steps. Install the kit's reviewer profile with
-  `cao install examples/showcases/evolution-agent/evolution_reviewer.md`.
-  Reviewers submit reports through the `workflow_return` tool from
-  `cao-mcp-server`. Each report must contain exactly `verdict`,
-  `blocking_findings` and `summary` (up to 2,000 characters).
-  The profile tells reviewers to leave all files unchanged.
+  `run_review_gate` runs `evolution_reviewer` on `claude_code` and
+  `evolution_reviewer_codex` on `codex` as `idempotent` steps.
+  [Install both profiles](#what-it-needs) so each provider forwards
+  `CAO_WORKFLOW_RUN_ID` and `CAO_WORKFLOW_STEP_ID` to `cao-mcp-server`.
+  Claude Code expands references in `env`. Codex inherits the variables
+  named in `env_vars`. Reviewers submit the verdict only through
+  `workflow_return` and reply in the terminal with only `done`.
+  Each report must contain exactly `verdict`, `blocking_findings` and
+  `summary` (up to 2,000 characters).
+  Both profiles tell reviewers to leave all files unchanged.
   **On Codex this is a Soft, prompt-only restriction.** CAO starts Codex
   with `--yolo` for this profile. See [Limits](#limits).
   Before dispatch, the gate checks the PR metadata and requires a valid,
@@ -393,8 +402,9 @@ once, before the first Sunday:
 
 1. Edit the paths in the command of `evolution-weekly.md` for your setup, and
    `ANCHOR` or `STATE_PATH` in the guard if you need to. Install the agent
-   profiles that you use first, such as `evolution_reviewer.md`: a change to
-   the installed profiles changes every plan.
+   profiles you use before approval, including [both reviewer profiles](#what-it-needs)
+   if you use the default review gate. Changing the installed profiles
+   changes every plan.
 2. Make the working directory of the command, and keep it. CAO identifies a
    folder outside git by its device and inode, so a moved or new folder makes
    a new plan:
@@ -463,7 +473,7 @@ once, before the first Sunday:
 
 ## Limits
 
-- The supplied `evolution_reviewer` profile sets no `codexProfile`. CAO
+- The supplied `evolution_reviewer_codex` profile sets no `codexProfile`. CAO
   launches Codex with `--yolo`, which bypasses sandboxing and approvals.
   Its read-only rule is [Soft](../../../docs/tool-restrictions.md) and
   prompt-only. Codex can run commands and write files as your user. If you
