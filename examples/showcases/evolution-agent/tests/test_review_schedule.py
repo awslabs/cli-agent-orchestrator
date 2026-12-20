@@ -5,13 +5,20 @@ They drive real git repos, files and the fixture judges; only the agent steps ar
 
 import importlib.util
 import json
+import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
+import evolution_schedule_guard as guard
+import evolution_workflow
 import pytest
+import strict_json
 from distiller import DistillResult, count_changed_code_lines, distill_patch
 from evaluator import BoundedEvaluator, HoldoutGate
 from integrity import EvaluatorManifest
@@ -21,11 +28,20 @@ from review_gate import (
     build_local_review_evidence,
     run_review_gate,
 )
-from test_core import FIXTURE, GENUINE, HOLDOUT, OVERFIT, PUBLIC, git, init_repo
+from test_core import FIXTURE, GENUINE, HOLDOUT, KIT, OVERFIT, PUBLIC, git, init_repo
 
 from cao_workflow import ShimHTTPError
+from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.services.flow_service import (
+    _parse_flow_file,
+    next_fire_times,
+    validate_flow_definition,
+)
+from cli_agent_orchestrator.utils.template import render_template
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+GUARD = KIT / "evolution_schedule_guard.py"
+FLOW = KIT / "evolution-weekly.md"
 BASELINE = (FIXTURE / "target.py").read_text()
 # An accepted candidate: the genuine fix, plus an import and a helper that the fix does not need.
 WINNER = "import sys\n\n\ndef unused_helper():\n    return sys.maxsize\n\n\n" + GENUINE
@@ -451,3 +467,109 @@ def test_review_gate_without_a_reviewer_does_not_approve(tmp_path):
     """No verdict is no approval."""
     result = run_review_gate(tmp_path, tmp_path, reviewers=(), step_fn=reviewers_replying()[0])
     assert (result.approved, result.verdicts, result.blocking_findings) == (False, (), 0)
+
+
+# --- evolution_schedule_guard.py and evolution-weekly.md -------------------------------
+
+
+@pytest.mark.parametrize(
+    "day, due",
+    [
+        ("2026-01-04", True),
+        ("2026-01-11", True),
+        ("2026-12-20", True),
+        ("2026-01-05", False),
+        ("2026-01-10", False),
+        ("2025-12-28", False),
+    ],
+)
+def test_guard_is_due_every_seventh_day_from_the_anchor_and_never_before_it(day, due):
+    """Due dates repeat every seven days from the Sunday anchor; a Sunday before it is not due."""
+    assert guard.is_due(date.fromisoformat(day)) is due
+
+
+@pytest.fixture
+def checkpoints(repo, tmp_path):
+    """Drive one stubbed generation, and copy the checkpoint during the mutator step.
+
+    :returns: the copy, which holds the step's open hold, and the final checkpoint, which holds
+        none.
+    """
+    held = tmp_path / "held.json"
+
+    def agent_step(provider, agent, prompt, *, recovery, step_id, **options):
+        """Copy the checkpoint while the mutator step holds its budget, and change nothing."""
+        if step_id.startswith("mutate"):
+            shutil.copy(tmp_path / "state.json", held)
+        return SimpleNamespace(output="changed nothing", replayed=False)
+
+    inputs = {
+        "repo_dir": str(repo),
+        "work_base": str(tmp_path / "wt"),
+        "state_path": str(tmp_path / "state.json"),
+        "target_file": "target.py",
+        "public_eval_cmd": shlex.join(PUBLIC),
+        "holdout_eval_cmd": shlex.join(HOLDOUT),
+        "max_generations": 1,
+    }
+    evolution_workflow.run_evolution(inputs, step_fn=agent_step)
+    return held, tmp_path / "state.json"
+
+
+def test_guard_runs_on_a_due_date_only_and_never_over_a_checkpoint(checkpoints, tmp_path, capsys):
+    """A due date without a checkpoint runs; an unreadable checkpoint, an open hold or a run blocks."""
+    held, done = checkpoints
+    assert json.loads(held.read_text())["state"]["ledger"]["reserved"]
+    assert json.loads(done.read_text())["state"]["ledger"]["reserved"] == {}
+    sunday, monday, fresh = date(2026, 1, 4), date(2026, 1, 5), tmp_path / "fresh.json"
+    output = {
+        "as_of": "2026-01-04",
+        "run_id": "evolution-weekly-2026-01-04",
+        "state_path": str(fresh),
+    }
+    assert guard.decide(sunday, fresh) == {"execute": True, "output": output}
+    garbled = tmp_path / "garbled.json"
+    garbled.write_text("{not json")
+    capsys.readouterr()
+    for day, path, why in (
+        (monday, fresh, "not a due date"),
+        (sunday, garbled, "unreadable checkpoint"),
+        (sunday, held, "open hold"),
+        (sunday, done, "a run's checkpoint"),
+    ):
+        assert guard.decide(day, path)["execute"] is False
+        assert why in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("source", ["argument", "variable", "default"])
+def test_cao_runs_the_guard_file_itself_and_reads_one_json_verdict(tmp_path, source):
+    """CAO executes the file with no argument: it is executable, exits 0 and prints the verdict."""
+    env = {k: v for k, v in os.environ.items() if k != "EVOLUTION_STATE_PATH"}
+    state, argv = tmp_path / "state.json", [str(GUARD)]
+    if source == "argument":
+        argv.append(str(state))
+    elif source == "variable":
+        env["EVOLUTION_STATE_PATH"] = str(state)
+    else:
+        state = Path.home() / "evo" / "weekly" / "state.json"
+    run = subprocess.run(argv, env=env, capture_output=True, check=True)
+    today = date.today()
+    output = {"as_of": f"{today}", "run_id": f"evolution-weekly-{today}", "state_path": str(state)}
+    assert strict_json.loads(run.stdout) == {"execute": guard.is_due(today), "output": output}
+
+
+def test_weekly_flow_is_valid_due_on_each_fire_date_and_filled_by_the_guard(tmp_path):
+    """CAO parses and validates the flow, each fire date is due, and the guard fills its command."""
+    metadata, prompt = _parse_flow_file(FLOW)
+    assert validate_flow_definition(metadata, must_be_new=False) == []
+    assert metadata["provider"] in {provider.value for provider in ProviderType}
+    assert (FLOW.parent / metadata["script"]).resolve() == GUARD
+    assert all(guard.is_due(fire.date()) for fire in next_fire_times(metadata["schedule"], 10))
+    rendered = render_template(
+        prompt, guard.decide(date(2026, 1, 4), tmp_path / "s.json")["output"]
+    )
+    command = (
+        "cao workflow run evolution_workflow --run-id evolution-weekly-2026-01-04 --wait --json"
+    )
+    assert command in rendered and f'state_path="{tmp_path / "s.json"}"' in rendered
+    assert "[[" not in rendered

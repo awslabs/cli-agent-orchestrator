@@ -1,4 +1,4 @@
-"""CI checks of the evolution-agent workflow script.
+"""CI checks of the evolution-agent workflow script and its weekly flow.
 
 CAO's own linter and input loader must accept the script, its default providers must be ones
 that CAO knows, a scratch copy of it must find the kit through ``kit_dir``, and a run with
@@ -20,11 +20,13 @@ from types import SimpleNamespace
 import pytest
 
 from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.services.flow_service import _parse_flow_file, validate_flow_definition
 from cli_agent_orchestrator.services.script_lint import lint_script
 from cli_agent_orchestrator.services.workflow_spec_service import _extract_inputs
 
 KIT = Path(__file__).resolve().parents[2] / "examples" / "showcases" / "evolution-agent"
 SCRIPT = KIT / "evolution_workflow.py"
+FLOW = KIT / "evolution-weekly.md"
 SOURCE = SCRIPT.read_text(encoding="utf-8")
 REQUIRED = {
     "kit_dir",
@@ -155,3 +157,13 @@ def test_a_stubbed_run_stops_and_reports_every_summary_key(tmp_path, monkeypatch
         ("claude_code", "preflight", "idempotent"),
         ("claude_code", "mutate_g0_i0", "manual"),
     ]
+
+
+def test_the_weekly_flow_passes_cao_flow_checks_with_a_provider_that_cao_knows():
+    """CAO's flow parser reads evolution-weekly.md, its fields pass CAO's checks, its provider is a
+    ProviderType value, and its guard script is executable, as CAO runs that file itself.
+    """
+    metadata, _ = _parse_flow_file(FLOW)
+    assert validate_flow_definition(metadata, must_be_new=False) == []
+    assert metadata["provider"] in {provider.value for provider in ProviderType}
+    assert os.access(KIT / metadata["script"], os.X_OK)
