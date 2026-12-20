@@ -4837,6 +4837,31 @@ def list_project_spellings(project_id: str) -> List[str]:
         ]
 
 
+def is_known_project_identity(project_id: str) -> bool:
+    """Report whether the project identity tables know this ID (as a project or a join source).
+
+    Read-only status helper: it never makes any lookup follow a join.
+    """
+    if not project_id:
+        return False
+    try:
+        with SessionLocal() as db:
+            if db.get(ProjectRecordModel, project_id) is not None:
+                return True
+            return (
+                db.query(ProjectJoinModel.id)
+                .filter(
+                    (ProjectJoinModel.source_id == project_id)
+                    | (ProjectJoinModel.project_id == project_id)
+                )
+                .first()
+                is not None
+            )
+    except Exception as e:
+        logger.debug(f"is_known_project_identity failed (non-fatal): {e}")
+        return False
+
+
 def get_project_join_target(source_id: str) -> Optional[str]:
     """Return the existing join target without changing its history."""
     with SessionLocal() as db:
