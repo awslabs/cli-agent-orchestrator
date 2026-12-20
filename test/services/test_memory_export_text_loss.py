@@ -129,6 +129,19 @@ class TestRoundTrip:
             2026, 6, 1, tzinfo=timezone.utc
         )
 
+    def test_created_is_never_later_than_updated(self, round_trip):
+        # rt-delta has no entry heading and its file is written after its
+        # store, so the file mtime is later than the index date (#1859 F4).
+        meta, _ = _bundle_body(round_trip["dest"] / "rt-delta.md")
+        recalled = {
+            m.key: m
+            for m in _run(round_trip["source"].recall(scope="global", limit=10, scan_all=True))
+        }
+
+        assert meta["created"] <= meta["timestamp"]
+        assert meta["timestamp"] == datetime(2026, 1, 1, tzinfo=timezone.utc)
+        assert recalled["rt-delta"].created_at <= recalled["rt-delta"].updated_at
+
     @pytest.mark.xfail(
         strict=True,
         reason="by design: import treats `created` as informational "
@@ -402,6 +415,14 @@ class TestHeaderInvalidTimedHeading:
         assert split.latest_section == DELTA_BODY
         assert split.history_range is None
         assert memory.memory_type == "reference"
+
+    def test_created_is_never_later_than_updated(self, tmp_path):
+        # The file is written now; the index date is older (#1859 F4).
+        memory, _ = _parse(tmp_path, "bad-dates", MALFORMED_HEADER, DELTA_BODY)
+
+        assert memory is not None
+        assert memory.updated_at == datetime(2026, 11, 14, 5, 54, tzinfo=timezone.utc)
+        assert memory.created_at == memory.updated_at
 
     def test_without_any_timed_heading_it_stays_invisible(self, tmp_path):
         memory, split = _parse(
