@@ -98,6 +98,10 @@ class RankingConfig(BaseModel):
     default_sort: Literal["recency", "bm25"] = "recency"
 
 
+class DreamConfig(BaseModel):
+    retention_days: int = 7
+
+
 class RelationshipsConfig(BaseModel):
     content_links: bool = False
 
@@ -108,6 +112,7 @@ class SupersedeConfig(BaseModel):
 
 class MemoryConfig(BaseModel):
     enabled: bool = True
+    receipt: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     explain_enabled: bool = True
     non_accessing_inspection: bool = True
     parser: MemoryParserConfig = Field(default_factory=MemoryParserConfig)
@@ -118,6 +123,7 @@ class MemoryConfig(BaseModel):
     lifecycle: LifecycleConfig = Field(default_factory=LifecycleConfig)
     injection: InjectionConfig = Field(default_factory=InjectionConfig)
     ranking: RankingConfig = Field(default_factory=RankingConfig)
+    dream: DreamConfig = Field(default_factory=DreamConfig)
     compile_mode: str = "llm"
     flush_threshold: float = 0.85
     compile_timeout_s: float = 120.0
@@ -536,6 +542,8 @@ def _get_owned_section(path: str, default: Any) -> Any:
     if section == "memory":
         if key == "briefing.enabled":
             return settings_service.is_memory_briefing_enabled()
+        if key == "receipt.enabled":
+            return settings_service.is_memory_receipt_enabled()
         if key == "lifecycle.enabled":
             return settings_service.is_memory_lifecycle_enabled()
         if key == "parser.lenient":
@@ -565,6 +573,9 @@ def _get_owned_section(path: str, default: Any) -> Any:
         if key == "ranking.default_sort":
             ranking = settings_service.get_memory_settings().get("ranking", {})
             return ranking.get("default_sort", default) if isinstance(ranking, dict) else default
+        if key == "dream.retention_days":
+            dream = settings_service.get_memory_settings().get("dream", {})
+            return dream.get("retention_days", 7) if isinstance(dream, dict) else 7
         if key == "enabled":
             return settings_service.is_memory_enabled()
         if key == "lint_enabled":
@@ -770,6 +781,7 @@ _ALL_PATHS = sorted(
         "server.startup_prompt_handler_timeout",
         "memory.enabled",
         "memory.briefing.enabled",
+        "memory.receipt.enabled",
         "memory.lint_enabled",
         "memory.compile_mode",
         "memory.flush_threshold",
@@ -780,6 +792,7 @@ _ALL_PATHS = sorted(
         "memory.supersede.auto",
         "memory.entities.enabled",
         "memory.ranking.default_sort",
+        "memory.dream.retention_days",
         "memory.vault",
         "terminal.keep_finished.enabled",
         "terminal.keep_finished.idle_window_minutes",
@@ -867,6 +880,7 @@ class ConfigService:
             ),
             memory=MemoryConfig(
                 enabled=_get_value("memory.enabled", default=True),
+                receipt={"enabled": settings_service.is_memory_receipt_enabled()},
                 explain_enabled=settings_service.is_memory_explain_enabled(),
                 non_accessing_inspection=settings_service.is_non_accessing_inspection_enabled(),
                 parser=MemoryParserConfig(lenient=settings_service.is_memory_parser_lenient()),
@@ -889,6 +903,9 @@ class ConfigService:
                 ),
                 ranking=RankingConfig(
                     default_sort=_get_value("memory.ranking.default_sort", default="recency")
+                ),
+                dream=DreamConfig(
+                    retention_days=_get_value("memory.dream.retention_days", default=7)
                 ),
                 lint_enabled=_get_value("memory.lint_enabled", default=True),
                 compile_mode=_get_value("memory.compile_mode", default="llm"),

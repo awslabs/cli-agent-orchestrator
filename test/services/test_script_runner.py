@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import json
 import logging
 import os
@@ -472,6 +473,58 @@ async def test_blocking_run_persists_launch_guard(monkeypatch, tmp_path):
     snapshot = json.loads(workflow_journal.get_run("run-guard-persisted").spec_snapshot)
     assert snapshot["launch_guard"]["memory_enabled"] is True
     assert set(snapshot["launch_guard"]["profiles"]) == {"developer"}
+
+
+@pytest.mark.asyncio
+async def test_run_without_a_terminal_stores_only_admission_digest(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import execution_manifest, memory_gateway
+
+    content = "<cao-memory>admitted</cao-memory>"
+    monkeypatch.setattr(memory_gateway, "memory_context_for_run", lambda root: content)
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0))
+    await run_script_workflow(_FakeScriptSpec(), {}, "no-terminal", working_directory=str(tmp_path))
+    row = workflow_journal.get_run("no-terminal")
+    assert row.memory_digest == hashlib.sha256(content.encode()).hexdigest()
+    manifest = execution_manifest.parse(row.manifest_json)
+    assert manifest.memory.source == ""
+    assert manifest.memory.content == ""
+
+
+@pytest.mark.asyncio
+async def test_run_script_workflow_clears_the_held_admission_block(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import frozen_run_memory, memory_gateway
+
+    content = "<cao-memory>admitted</cao-memory>"
+    held = []
+    original_hold = frozen_run_memory.hold_admission
+
+    def spy_hold(run_id, block):
+        held.append(run_id)
+        original_hold(run_id, block)
+
+    monkeypatch.setattr(memory_gateway, "memory_context_for_run", lambda root: content)
+    monkeypatch.setattr(frozen_run_memory, "hold_admission", spy_hold)
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0))
+    await run_script_workflow(
+        _FakeScriptSpec(), {}, "clears-admission", working_directory=str(tmp_path)
+    )
+    assert held == ["clears-admission"]
+    assert "clears-admission" not in frozen_run_memory._admission_blocks
+
+
+@pytest.mark.asyncio
+async def test_resolve_error_at_admission_freezes_empty_block(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import memory_gateway
+
+    def unavailable(root):
+        raise RuntimeError("memory owner unavailable")
+
+    monkeypatch.setattr(memory_gateway, "memory_context_for_run", unavailable)
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0))
+    await run_script_workflow(
+        _FakeScriptSpec(), {}, "memory-error", working_directory=str(tmp_path)
+    )
+    assert workflow_journal.get_run("memory-error").memory_digest == hashlib.sha256(b"").hexdigest()
 
 
 @pytest.mark.asyncio
@@ -1741,6 +1794,43 @@ async def test_superseded_queued_background_script_does_not_spawn(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_background_drive_clears_the_held_admission_block(monkeypatch):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-held-admission"
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=True,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+    frozen_run_memory.hold_admission(run_id, "<cao-memory>admitted</cao-memory>")
+
+    await api_main._run_in_background(
+        record, SimpleNamespace(source="print('queued')\n"), run_id, "script", {}
+    )
+
+    assert spawned == []
+    assert run_id not in frozen_run_memory._admission_blocks
+
+
+@pytest.mark.asyncio
 async def test_queued_background_script_does_not_spawn_during_long_resume(monkeypatch, caplog):
     from cli_agent_orchestrator.api import main as api_main
     from cli_agent_orchestrator.services import workflow_service
@@ -2343,6 +2433,46 @@ async def test_resume_with_the_root_intact_is_unchanged(monkeypatch, tmp_path):
     assert row is not None and row.generation == "4"
     assert captured["cwd"] == str(root)
     assert captured["env"]["CAO_WORKFLOW_RESUME"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_resume_preserves_frozen_plan_after_operator_policy_changes(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import approval_store, manifest_freeze, settings_service
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    root = tmp_path / "work"
+    root.mkdir()
+    _resumable_run_bound_to(monkeypatch, tmp_path, "run-policy-frozen", root)
+    frozen = workflow_journal.get_run("run-policy-frozen")
+    assert frozen is not None and frozen.manifest_json is not None
+    frozen_plan = json.loads(frozen.manifest_json)["plan_id"]
+    settings_service.SETTINGS_FILE.write_text(
+        json.dumps(
+            {
+                "workflow": {"require_approval": True},
+                "ephemeral": {"workflow_tool_ceiling": ["fs_read"]},
+                "model_tiers": {"claude_code": {"small": "new-model"}},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        manifest_freeze,
+        "freeze_manifest",
+        lambda **kwargs: pytest.fail("resume must not recompute a plan"),
+    )
+    seen = []
+
+    def approved(plan):
+        seen.append(plan)
+        return approval_store.APPROVED
+
+    monkeypatch.setattr(approval_store, "approval_state", approved)
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n"))
+    result = await resume_script_run("run-policy-frozen")
+    assert result.state == RunState.COMPLETED
+    assert seen == [frozen_plan]
+    resumed = workflow_journal.get_run("run-policy-frozen")
+    assert resumed is not None and resumed.manifest_json == frozen.manifest_json
 
 
 @pytest.mark.asyncio

@@ -146,6 +146,8 @@ from the `dependencies` / `devDependencies` labels in `package.json`:
 | `web/package-lock.json`, `cao_mcp_apps/package-lock.json` | a Vite plugin ([`scripts/shipped-packages.mjs`](scripts/shipped-packages.mjs)) that records, per build config, the npm packages of every bundled module, the packages named in `build.rollupOptions.external`, and the owners of bundler-injected virtual helpers, to `<project>/.shipped/bundled-packages.<config>.json`; an injected module it cannot attribute fails the build |
 | `docusaurus/package-lock.json` | the same record from both webpack passes (the **client** bundle and the **server** pass that renders every page's HTML), plus every locked package matching the build-time HTML writers in the policy file (remark, rehype, MDX, Prism and friends) |
 | `tui/Cargo.lock` | `cargo tree --locked -e normal --target all` (the release build, `cargo build --release --locked`, uses default features and the package has none) |
+| `apps/cao-shelf/kiro-crew/ui/package-lock.json` | the same Vite record, from the Kiro Crew page's build (config `kiro-crew-page`): the bundled packages and the externals this project installs; externals only the Kiro Crew host supplies through its import map are not installed here and are not recorded |
+| `apps/cao-shelf/hermes/tests/page/package-lock.json` | the packages `apps/cao-shelf/hermes/desktop/plugin.js` imports (the page has no build), each with its locked runtime dependencies, dev flag or not; `@hermes/plugin-sdk` comes from Hermes. An import the gate cannot read whole, a relative import, or one this lockfile does not install fails |
 | `examples/**` | nothing: examples ship nothing (one list, `NO_SHIP_PREFIXES`), except the named exceptions in `SHIPPED_EXAMPLES` |
 | `examples/deploy/decision-model-host/aws/cdk/package-lock.json` | the lockfile's non-dev packages: a deployable CDK app, whose runtime dependencies run in the deployed stack |
 | `.github/pr-review/copilot/package-lock.json` | the lockfile's non-dev packages: CAO does not ship this Copilot CLI, but the [PR Review workflow](.github/workflows/pr-review.yml) runs it with a credential on untrusted PR text (`PR_REVIEW_TOOL_LOCKFILE`) |
@@ -165,7 +167,12 @@ while toolchain HIGH/CRITICAL findings remain. UNKNOWN-severity advisories do no
 
 **Completeness checks (exit 2).** [`.github/dependency-security/policy.json`](.github/dependency-security/policy.json)
 lists every build that must have recorded a manifest (web, the four MCP App views, Docusaurus
-client and server); a missing or empty record fails. Every `.js`, `.mjs`, `.css` and `.html`
+client and server, and the Kiro Crew page of the CAO Shelf App,
+`apps/cao-shelf/kiro-crew/ui`, config `kiro-crew-page`); a missing or empty record fails. The
+Hermes page of the CAO Shelf (`apps/cao-shelf/hermes/desktop/plugin.js`) has no build: its
+shipped set is the packages it imports, at the versions in
+`apps/cao-shelf/hermes/tests/page/package-lock.json`, and an import the gate cannot read whole
+fails. Both CAO Shelf lockfiles have the sentinel `react`. Every `.js`, `.mjs`, `.css` and `.html`
 file under `src/cli_agent_orchestrator/web_ui/` and `src/cli_agent_orchestrator/ext_apps/apps_static/`
 must be listed in some record's `outputs`, so a new bundle with no producer fails. Trivy's
 inventory for every lockfile must be non-empty and contain the policy's sentinel packages
@@ -190,7 +197,8 @@ The gate **fails closed**: a producer failure, an empty set, a tracked lockfile 
 pull request, or any unexpected error is exit 2, never "nothing shipped, so pass". Adding a
 project that ships code means adding a producer and a policy entry. Build locally first
 (`npm run build` in `web/`, `npm run build:all` in `cao_mcp_apps/`, `npm run build` in
-`docusaurus/`), or pass `--shipped-set <file>`.
+`docusaurus/`, `npm ci && npm run build` in `apps/cao-shelf/kiro-crew/ui/`), or pass
+`--shipped-set <file>`.
 
 The cargo-deny advisory ignores (stage B) in `tui/deny.toml`
 (`[advisories].ignore`). Each ID needs its own line as a double-quoted string

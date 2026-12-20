@@ -52,6 +52,8 @@ For what ephemeral agents and decisions are, see [Ephemeral agents](ephemeral-ag
 
 ### Rules for the agent
 
+The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
+
 1. **Stop at the first failed check** and report it to the user. Don't guess past a refusal.
 2. **Ask for the user's explicit OK before** you install into cao-server's environment (step 3),
    write `settings.json` (steps 4, 7, 8 and 9) or restart the shared server (step 6). A restart
@@ -81,17 +83,19 @@ links to. If your shell drops variables between commands, start each later comma
 
 ## 1. Back up `settings.json`
 
-Follow [Back up `settings.json`](setup/snippets.md#back-up-settingsjson). Keep the backup path
-for step 9.
+Before any backup or write, have the operator confirm the server's effective settings path from its launch environment.
+It is `settings.json` under the server's `CAO_HOME_DIR`, which defaults to the launch account's
+`~/.aws/cli-agent-orchestrator` if the override is unset or empty.
+Run `cao config path` in this shell and stop and ask unless it prints the confirmed path.
+Follow [Back up `settings.json`](setup/snippets.md#back-up-settingsjson) and keep the printed artifact path for step 9.
 
 ## 2. Preflight
 
 **Find the Python interpreter the running `cao-server` really uses**, and check the `cao` on
 your `PATH` is that server's own CLI: follow
 [Find the server's Python](setup/snippets.md#find-the-servers-python). Every later check runs
-in that `"$CAO_PY"`. Keep its `ps` line for step 6, and find out how the server is started
-(step 6 restarts it the same way). If no server was running, tell the user the path is a guess
-until step 6 confirms it.
+in that `"$CAO_PY"`. Have the operator verify the listener and original launch plan locally and report only the result.
+If the port is idle, the interpreter stays unconfirmed until step 6.
 
 **Check the build has the decision platform.** The version number can't tell you, so probe the
 commands this runbook uses:
@@ -183,13 +187,14 @@ whether the receipt records it. Upgrade behavior depends on the source:
   index under `[tool.options]` and any decider is carried, since uv would resolve it, or the
   packages a wheel or directory decider requires, without that index. An unpinned
   PyPI install runs `uv tool upgrade`, which keeps recorded deciders;
-- on a local install, `cao update` changes nothing and prints a reinstall command that has no
-  `--with`;
+- on a local install, `cao update` changes nothing and prints a reinstall command
+  carrying recorded deciders as `--with` arguments; if a source cannot be
+  reconstructed safely, it names the receipt and requests a manual fix;
 - after pattern B, any upgrade removes it.
 
 So the user (or you, with their OK) must re-run the check above after **any** CAO upgrade or
-reinstall, reinstall the decider if `jev` is missing, and restart the server. Losing it on a
-local install or after pattern B is a current CAO limitation.
+reinstall, reinstall the decider if `jev` is missing, and restart the server. Losing it
+after pattern B remains a current CAO limitation.
 
 ## 4. Turn on helpers and fill the tier table
 
@@ -302,11 +307,11 @@ its key.
 
 ## 6. Restart the server and reconnect your MCP
 
-`cao-server` only looks for deciders when it starts. Get the user's OK, then follow
-[Restart the server and wait for `/health`](setup/snippets.md#restart-the-server-and-wait-for-health),
-restarting it the way step 2 found it running. If step 2 printed a `ps` line, the new line
-must match it. Otherwise, follow the snippet's no-server check against `"$CAO_PY"` to confirm
-the server runs the Python you installed into. Then check the server loaded the decider:
+`cao-server` only looks for deciders when it starts. Follow the approved plan in
+[Restart the server and wait for `/health`](setup/snippets.md#restart-the-server-and-wait-for-health).
+If step 2 found the port idle, run [Find the server's Python](setup/snippets.md#find-the-servers-python) again
+and stop unless it confirms `CAO_PY`. Otherwise, have the operator confirm the listener matches the original
+launch plan locally and report only the result. Then check the server loaded the decider:
 
 ```bash
 "$(dirname "$CAO_PY")/cao" decisions status | "$CAO_PY" -c "import json,sys; print([d['name'] for d in json.load(sys.stdin)['installed_deciders']])"
@@ -407,14 +412,13 @@ Each of these writes settings or restarts the server, so get the user's OK.
    cao decisions off
    ```
    It stays in force until a point is set again.
-2. Put `settings.json` back the way it was. With the server stopped, follow the guarded
-   [restore or removal blocks](setup/snippets.md#back-up-settingsjson). Remove only if step 1
-   printed `no settings.json at <path>: nothing to back up` and the current `cao config path`
-   matches that printed path. Otherwise, never delete it. If the user wants to keep later,
-   unrelated settings changes, undo only this setup's keys instead:
+2. Record the [restart plan](setup/snippets.md#restart-the-server-and-wait-for-health)
+   and get the user's approval before stopping the server. After the approved stop, use the shared
+   [settings Undo](setup/snippets.md#back-up-settingsjson) with step 1's printed artifact path.
+   If the user wants to keep later, unrelated settings changes, undo only this setup's keys instead:
    `cao config set ephemeral.enabled false`, then
    `cao decisions tier <provider> <tier> --unset` for each mapping this setup added.
-3. Start the server again (step 6's checks), and tell other connected agents that they keep
+3. Start the server with the approved command (step 6's checks), and tell other connected agents that they keep
    seeing `create_ephemeral_agent` until they reconnect MCP.
 
 > **User step.** These are **the user's** steps:
@@ -426,7 +430,7 @@ Each of these writes settings or restarts the server, so get the user's OK.
 - uninstall the package: run pattern A again without the decider's `--with`, or
   `uv pip uninstall --python "$CAO_PY" cao-decider-jev` for pattern B.
 
-Delete the `settings.json.bak.*` files once the user no longer needs them.
+Once rollback is ruled out, [delete only the recorded settings artifact](setup/snippets.md#back-up-settingsjson) with the user's OK.
 
 ## Symptom → fix
 

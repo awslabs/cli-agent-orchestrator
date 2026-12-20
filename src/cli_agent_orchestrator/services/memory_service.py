@@ -356,6 +356,32 @@ class MemoryPartialWriteError(RuntimeError):
         super().__init__(f"{message}Run `{self.repair_command}`.")
 
 
+class MemoryReceiptPartialWriteError(MemoryPartialWriteError):
+    """The note and projection survived, but the receipt insert failed."""
+
+    error_kind = "memory_receipt_partial_write"
+
+    def __init__(
+        self,
+        *,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        file_path: str,
+        completed_phases: Optional[list[str]] = None,
+    ) -> None:
+        super().__init__(
+            key=key,
+            scope=scope,
+            scope_id=scope_id,
+            file_path=file_path,
+            completed_phases=completed_phases or ["vault", "projection"],
+        )
+        if completed_phases is None:
+            self.repair_command = ""
+            self.args = ("Receipt recording failed; the note is saved; do not retry.",)
+
+
 @dataclass(frozen=True)
 class ForgetResult:
     """Content-free outcome of removing native or vault-backed memory state.
@@ -658,6 +684,8 @@ class MemoryService:
         preserve_provenance: bool = False,
         *,
         source_kind: str = "native",
+        receipt_op: Optional[str] = None,
+        receipt_undo: Optional[str] = None,
     ) -> None:
         """Insert or update the metadata row for (key, scope, scope_id).
 
@@ -716,6 +744,10 @@ class MemoryService:
                     existing.updated_at = datetime.now(timezone.utc)
                 if related_keys is not None:
                     existing.related_keys = related_keys
+                if source_terminal_id and receipt_op:
+                    from cli_agent_orchestrator.services.memory_write_receipt import record_event
+
+                    record_event(db, source_terminal_id, key, scope, receipt_op, receipt_undo)
                 db.commit()
             else:
                 row = MemoryMetadataModel(
@@ -734,6 +766,10 @@ class MemoryService:
                     related_keys=related_keys,
                 )
                 db.add(row)
+                if source_terminal_id and receipt_op:
+                    from cli_agent_orchestrator.services.memory_write_receipt import record_event
+
+                    record_event(db, source_terminal_id, key, scope, receipt_op, receipt_undo)
                 db.commit()
 
     def _delete_metadata(
@@ -1132,6 +1168,7 @@ class MemoryService:
         occurred_at: Optional[datetime] = None,
         *,
         auto_supersede: bool = True,
+        receipt_source_verified: bool = True,
         _restore_expected_content: Optional[str] = None,
         _allow_provider_import: bool = False,
     ) -> Memory:
@@ -1198,7 +1235,7 @@ class MemoryService:
                 # Cancellation after dispatch means outcome unknown. The
                 # thread-confined worker still commits or fails atomically and
                 # releases the lock before it exits.
-                return await _offload_vault_projection(
+                stored = await _offload_vault_projection(
                     vault,
                     self._store_vault_memory,
                     content=content,
@@ -1210,6 +1247,45 @@ class MemoryService:
                     binding=scope_binding,
                     vault_config=vault_config,
                 )
+                from cli_agent_orchestrator.services.settings_service import (
+                    is_memory_receipt_enabled,
+                )
+
+                source_id = (terminal_context or {}).get("terminal_id")
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
+                    from cli_agent_orchestrator.services.memory_write_receipt import (
+                        record_after_store,
+                    )
+
+                    try:
+                        record_after_store(
+                            source_id,
+                            stored.key,
+                            stored.scope,
+                            "created" if stored.action == "created" else "updated",
+                            None,
+                            session_factory=self._get_db_session,
+                        )
+                    except Exception as exc:
+                        from cli_agent_orchestrator.services.memory_write_receipt import (
+                            mark_receipt_unavailable,
+                        )
+
+                        try:
+                            mark_receipt_unavailable(
+                                source_id, session_factory=self._get_db_session
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Could not persist memory receipt failure marker", exc_info=True
+                            )
+                        raise MemoryReceiptPartialWriteError(
+                            key=stored.key,
+                            scope=stored.scope,
+                            scope_id=stored.scope_id,
+                            file_path=stored.file_path,
+                        ) from exc
+                return stored
             assert isinstance(scope_binding, NativeBinding)
             scope_id = scope_binding.scope_id
             if scope == MemoryScope.PROJECT.value:
@@ -1492,6 +1568,22 @@ class MemoryService:
                     scope, scope_id, key, memory_type, tags, content, timestamp, action
                 )
             except OSError as error:
+                from cli_agent_orchestrator.services.settings_service import (
+                    is_memory_receipt_enabled,
+                )
+
+                source_id = (terminal_context or {}).get("terminal_id")
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
+                    from cli_agent_orchestrator.services.memory_write_receipt import (
+                        mark_receipt_unavailable,
+                    )
+
+                    try:
+                        mark_receipt_unavailable(source_id, session_factory=self._get_db_session)
+                    except Exception:
+                        logger.warning(
+                            "Could not persist memory receipt failure marker", exc_info=True
+                        )
                 partial_error = MemoryPartialWriteError(
                     key=key,
                     scope=scope,
@@ -1514,6 +1606,16 @@ class MemoryService:
             if imported_update:
                 source_provider_in_ctx = "claude_code"
             try:
+                from cli_agent_orchestrator.services.settings_service import (
+                    is_memory_receipt_enabled,
+                )
+
+                receipt_op = None
+                source_id = source_terminal_id_in_ctx
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
+                    receipt_op = (
+                        "superseded" if superseded else "updated" if is_update else "created"
+                    )
                 self._upsert_metadata(
                     key=key,
                     memory_type=memory_type,
@@ -1526,6 +1628,8 @@ class MemoryService:
                     preserve_provenance=imported_update,
                     token_estimate=len(content) // 4,
                     last_compiled_at=last_compiled_at,
+                    receipt_op=receipt_op,
+                    receipt_undo=superseded[0].undo if superseded else None,
                 )
             except Exception as e:
                 logger.error(
@@ -1535,13 +1639,27 @@ class MemoryService:
                     scope,
                     scope_id,
                 )
-                partial_error = MemoryPartialWriteError(
+                partial_error = (
+                    MemoryReceiptPartialWriteError if receipt_op else MemoryPartialWriteError
+                )(
                     key=key,
                     scope=scope,
                     scope_id=scope_id,
                     file_path=str(wiki_path),
+                    **({"completed_phases": ["wiki", "index"]} if receipt_op else {}),
                 )
                 partial_error.superseded = superseded
+                if receipt_op and source_id:
+                    from cli_agent_orchestrator.services.memory_write_receipt import (
+                        mark_receipt_unavailable,
+                    )
+
+                    try:
+                        mark_receipt_unavailable(source_id, session_factory=self._get_db_session)
+                    except Exception:
+                        logger.warning(
+                            "Could not persist memory receipt failure marker", exc_info=True
+                        )
                 raise partial_error from e
             try:
                 self._sync_content_link_edges(key, scope, scope_id, new_content)
@@ -1720,6 +1838,7 @@ class MemoryService:
         terminal_context: Optional[dict] = None,
         version: Optional[str] = None,
         *,
+        receipt_source_verified: bool = True,
         _conflict_retries: int = 2,
     ) -> dict[str, Any]:
         """Undo an automatic supersede of a native note (#1335 change 5).
@@ -1875,6 +1994,7 @@ class MemoryService:
                 tags=metadata["tags"] if metadata else (header.group("tags") if header else ""),
                 terminal_context=terminal_context,
                 auto_supersede=False,
+                receipt_source_verified=receipt_source_verified,
                 _restore_expected_content=text,
             )
         except MemoryRestoreConflict:
@@ -1884,6 +2004,7 @@ class MemoryService:
                     scope=scope,
                     terminal_context=terminal_context,
                     version=version,
+                    receipt_source_verified=receipt_source_verified,
                     _conflict_retries=_conflict_retries - 1,
                 )
             return {
@@ -6507,6 +6628,7 @@ class MemoryService:
         candidate_limit: Optional[int] = None,
         candidate_query: Optional[str] = None,
         include_agent_scope: bool = True,
+        include_session_scope: bool = True,
     ) -> str:
         """Build an injection block from explicit caller context.
 
@@ -6524,11 +6646,10 @@ class MemoryService:
         if candidate_limit is None:
             candidate_limit = MEMORY_MAX_PER_SCOPE
 
-        scopes_in_order = [
-            MemoryScope.SESSION.value,
-            MemoryScope.PROJECT.value,
-            MemoryScope.GLOBAL.value,
-        ]
+        scopes_in_order = []
+        if include_session_scope:
+            scopes_in_order.append(MemoryScope.SESSION.value)
+        scopes_in_order.extend((MemoryScope.PROJECT.value, MemoryScope.GLOBAL.value))
         if collector is not None and include_agent_scope:
             scopes_in_order.append(MemoryScope.AGENT.value)
 

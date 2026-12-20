@@ -116,6 +116,32 @@ def test_post_stream_without_the_agui_extra_is_501(monkeypatch: pytest.MonkeyPat
     assert "ag-ui-protocol is not installed" in resp.json()["detail"]
 
 
+def test_get_stream_without_the_agui_extra_is_501(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default ambient GET returns HTTP 501 with the same install hint when ag-ui-protocol is missing."""
+    install(monkeypatch)
+    monkeypatch.setattr("cli_agent_orchestrator.services.agui.run_plane.AG_UI_AVAILABLE", False)
+    resp = client.get("/agui/v1/stream")
+    assert resp.status_code == 501
+    assert resp.json() == {
+        "detail": (
+            "ag-ui-protocol is not installed. "
+            "Install with: pip install cli-agent-orchestrator[agui]"
+        )
+    }
+
+
+def test_get_stream_legacy_framing_works_without_the_agui_extra(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Explicit legacy framing continues to stream without the optional ag-ui-protocol extra."""
+    install(monkeypatch, live=[R.OTHER])
+    monkeypatch.setattr("cli_agent_orchestrator.services.agui.run_plane.AG_UI_AVAILABLE", False)
+    code, body = _get({"framing": "cao-legacy"})
+    assert code == 200
+    assert "event: STATE_SNAPSHOT" in body
+    assert "event: RAW" in body
+
+
 def test_post_stream_snapshot_skips_a_session_whose_terminal_listing_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

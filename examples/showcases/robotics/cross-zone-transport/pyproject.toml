@@ -9,14 +9,14 @@ dependencies = [
     # and only 2.9.2 and later are fixed. The lock pins it; this floor holds for pip installs too.
     "dnspython>=2.9.2",
     "fastmcp==4.2.7",
-    "httpx2==2.18.0",
+    "httpx2==2.18.1",
     "mujoco==4.1.0",
     "pydantic>=2.11,<3",
     "pyyaml==6.0.4",
 ]
 
 [dependency-groups]
-dev = ["jsonschema==4.26.0", "pytest==9.2.0", "uvicorn==0.55.0"]
+dev = ["jsonschema==4.26.0", "pytest==9.2.0", "uvicorn==0.56.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

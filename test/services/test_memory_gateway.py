@@ -38,6 +38,20 @@ def test_remote_memory_is_opt_in(monkeypatch):
     assert memory_gateway.remote_memory_url() is None
 
 
+def test_run_admission_remote_request_excludes_session_and_curator(monkeypatch):
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: "http://owner")
+    post = Mock(return_value={"context": "run root memory"})
+    monkeypatch.setattr(memory_gateway, "_post", post)
+    assert memory_gateway.memory_context_for_run("/synthetic/root") == "run root memory"
+    post.assert_called_once_with(
+        "/internal/memory/context",
+        {"terminal_context": {"cwd": "/synthetic/root"}, "include_session_scope": False},
+    )
+
+
 def test_remote_memory_url_normalized(monkeypatch):
     monkeypatch.setenv("CAO_MEMORY_API_URL", "http://cao-supervisor:9889/")
     assert memory_gateway.remote_memory_url() == "http://cao-supervisor:9889"

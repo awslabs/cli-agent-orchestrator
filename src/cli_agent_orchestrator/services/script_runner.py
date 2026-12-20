@@ -1248,6 +1248,9 @@ async def _finalize(
     failure/timeout/cancel NEVER raises — it returns a FAILED/CANCELLED result.
     """
     record.state = state
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    frozen_run_memory.clear_admission(record.run_id)
     record.current_step_id = None
     record.finished_at = _now()
     await asyncio.to_thread(_journal_run_state, record, _sanitise_error(error), kind)
@@ -1529,11 +1532,16 @@ async def run_script_workflow(
         )
     except approval_gate.PlanIdentityUnavailableError as exc:
         capture_error = exc
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    admitted_memory = await asyncio.to_thread(frozen_run_memory.resolve_at_admission, root)
+    memory_digest = frozen_run_memory.digest(admitted_memory)
     manifest_json = frozen.manifest_json
-    approval_gate.ensure_plan_approved(
+    await approval_gate.ensure_plan_approved_recorded(
         tier="script",
         manifest_json=manifest_json,
         unavailable_reason=frozen.unavailable_reason or "internal",
+        workflow_name=spec.name,
     )
     if capture_error is not None:
         raise capture_error
@@ -1570,6 +1578,7 @@ async def run_script_workflow(
         working_directory=root,
         launch_guard=guard,
     )
+    inserted = False
     try:
         await asyncio.to_thread(
             workflow_journal.insert_run,
@@ -1591,7 +1600,9 @@ async def run_script_workflow(
             # it; reusing it rather than rebuilding is what makes checked-equals-stored true.
             manifest_json,
             **({"caller_id": caller_id} if caller_id else {}),
+            memory_digest=memory_digest,
         )
+        inserted = True
     except sqlite3.IntegrityError:
         # Remove only our publication; a replacement belongs to the winner.
         # Never finalize or write through the winning run's journal row.
@@ -1617,6 +1628,9 @@ async def run_script_workflow(
             run_id,
             type(e).__name__,
         )
+
+    if inserted:
+        frozen_run_memory.hold_admission(run_id, admitted_memory)
 
     if record.cancelled:
         # A cancel before the INSERT could not persist its generation yet. Honour
@@ -1808,14 +1822,20 @@ async def resume_script_run(
         #   * BEFORE ``apply_decisions`` below and BEFORE the generation bump further down. The bump
         #     fences out any still-live process for this run, so bumping and then refusing would kill
         #     a possibly-healthy run on behalf of a resume that was itself rejected — two losses from
-        #     one refusal. ``apply_decisions`` writes, and a refused resume must leave nothing behind.
+        #     one refusal. ``apply_decisions`` writes, and a refused resume must leave nothing behind
+        #     OF THE RUN: the run row and its generation stay exactly as they were.
+        #   * ONE DELIBERATE EXCEPTION (issue #1669). A refusal for a plan that has no approval is
+        #     remembered in ``workflow_plan_request`` (a row per plan, not per run) so ``GET
+        #     /needs-you`` can list the plan until someone approves it. That row is written by
+        #     ``ensure_plan_approved_recorded`` and touches neither the run row nor the generation.
         # ``plan_id`` comes from the manifest ALREADY on the row and is never recomputed: recomputing
         # would re-read the script from disk, so an edit between start and resume would refuse a run
         # whose approval is perfectly valid for what it actually froze.
-        approval_gate.ensure_plan_approved(
+        await approval_gate.ensure_plan_approved_recorded(
             tier=row.tier,
             manifest_json=row.manifest_json,
             unavailable_reason="no_recorded_identity",
+            workflow_name=row.workflow_name,
         )
 
         # --- Gate 7: the working-directory root is still the one that was approved -> 409

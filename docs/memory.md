@@ -57,6 +57,73 @@ Without an explicit pack, API responses omit `memory_briefing`.
 The `memory.enabled` switch takes precedence. Remote placement and remote
 memory owners do not support a pack.
 
+## Worker write receipts
+
+Run `cao config set memory.receipt.enabled true` to opt in (default: `false`).
+When a worker calls the existing `memory_store` tool, CAO persists a
+content-free event under that worker's terminal ID after the memory write. A
+delegation receipt includes only events newer than its opening fence: the
+latest event ID recorded when CAO starts tracking that delegation. An edge is
+the pending caller-to-worker request that awaits a reply; a reused terminal's
+handoff includes only its current step.
+At most 50 entries are shown, followed by `{"truncated":"at least 1"}`
+if necessary; the marker does not include a total count.
+The successful `handoff` result and timed-out `get_handoff_result` retrieval
+carry `memory_written: [{"key": "...", "scope": "...", "op": "created"}]`;
+`op` may be `created`, `updated`, or `superseded`. A same-key supersede
+includes the exact version-pinned `undo` hint when available. The receipt
+never includes the note body, tags, file path, or scope ID.
+
+Result paths when tracking is enabled:
+
+- **Handoff:** A local completed step returns `memory_written` with writes since
+  this step's opening fence. A timed-out request's persisted result includes
+  the same snapshot through `get_handoff_result`.
+- **Assign reply:** The supervisor who created the worker sees a server-generated
+  `[CAO memory receipt]` block on the existing reply. If that worker sends
+  another reply while the assign edge remains open and no prior reply is
+  pending, the next block covers only subsequent writes. A peer's
+  `expect_reply` edge gets no receipt.
+- **Auto-forward:** If the worker ends without replying, the existing
+  supervisor notice carries the same block. No extra notification is sent.
+- **Remote and elastic:** A bound cross-node receipt would need to prove that
+  events on another node belong to this exact worker step; CAO does not do
+  that yet. Remote-placed `assign` and `assign_elastic` report
+  `memory_receipt_error="memory_receipt_unavailable"` once at launch. If a local
+  worker's memory owner is remote, the supervisor's copy of the worker's reply
+  carries an unavailable block. Elastic `complete_assignment` returns
+  `success: true` with `error_kind: "memory_receipt_unavailable"` and still
+  delivers and releases the worker.
+- **Failures:** A reply sent while an earlier reply remains undelivered, or
+  after a delivery failure, carries an unavailable block. A local handoff with
+  a failed receipt read preserves its result and returns
+  `memory_receipt_error="memory_receipt_unavailable"`. A failed receipt insert
+  or index update after a durable note write records an unavailable marker when
+  the database permits it; later receipt reads then report unavailable instead
+  of an empty success. If the database rejects the marker too, `memory_store`
+  still reports the partial write, but a later receipt cannot prove the failure
+  occurred.
+
+CAO neutralizes lookalike delimiters, including Unicode formatting characters
+and selected Cyrillic and Greek lookalikes, in inbox messages and notices. Other
+Unicode lookalikes are not covered. The unavailable marker is enclosed in the
+same server block; a worker cannot close that block.
+No second message or mid-task notice is sent, and disabling the setting leaves
+the original result shape intact. This switch never grants `memory_store` to a
+worker whose tool allowlist excludes it.
+
+If a native note survives a failed metadata/receipt transaction,
+`memory_store` returns `success=false`,
+`error_kind="memory_receipt_partial_write"`, and `partial_write` repair
+details. If a vault note and its projection are saved but only receipt
+insertion fails, the same named outcome carries completed phases `vault` and
+`projection`, no repair command, and "the note is saved; do not retry".
+Neither case claims an empty successful receipt. Restore a superseded note
+with the existing `memory_restore` tool and its pinned `undo` hint.
+The `/internal/memory/store`, `/internal/memory/restore`, and `/lessons` routes
+retain source provenance but do not record a receipt event for an unverified
+client-supplied terminal ID.
+
 ## How It Works
 
 1. **Agent stores a memory** via `memory_store` MCP tool during a session
@@ -775,6 +842,10 @@ cao memory heal --scope project              # dry-run plan
 cao memory heal --scope project --apply
 cao memory heal --scope project --apply --aggressive   # also heal poison_frequency
 
+# Deterministic dream on an isolated snapshot (never applies to the source)
+cao memory dream --scope global --dry-run
+cao memory dream --scope project --dry-run --staging-root ./scratch-dream
+
 # Export a scope as an OKF archive bundle (directory, or .tar.gz file path)
 cao memory export --scope global -o ./memory-bundle
 cao memory export --scope global -o ./memory-bundle.tar.gz
@@ -850,10 +921,37 @@ shift. A later memory-v2 phase adds BM25 as the default ranking mode.
 ### Typed relationships
 
 Memories are linked by typed, provenance-tagged edges (`relates_to`,
-`contradiction`, `supersedes`) held in a durable store rather than inferred at
+`contradiction`, `supersedes`, `derived_from`, `part_of`) held in a durable store rather than inferred at
 read time. Each edge records its `origin` — `compiler`, `wiki_lint`, `human`,
-`legacy_related_keys`, `external_import`, `vault`, or `content_link` — and a
+`legacy_related_keys`, `external_import`, `vault`, `dream`, or `content_link` — and a
 `status`.
+
+### Dream dry run
+
+`cao memory dream --scope global|project --dry-run` snapshots the selected
+scope into a dream-owned staging directory, by default `<CAO home>/memory-dream/`
+(outside the memory wiki tree). `--staging-root` selects an alternative isolated
+directory. The source wiki and database are read-only; staging contains only
+the selected native scope's files and rows. A dream never reads transcripts or
+provider memory directories. `--dry-run` is required: there is no apply or
+proposal-accept command. Automatic application, one journal and one undo for
+the workflow arrive with the later memory workflow, not this dry run.
+
+It stages headings for truly invisible notes, unambiguous corrected links,
+episode pages for date-suffix families, new notes for exact duplicate bodies
+(with `derived_from` links; source notes stay intact), and `applies_to`
+annotations for host-local paths. Other possible duplicates and ambiguous
+links remain unchanged and appear as deferred findings. It scores original and candidate copies separately
+using the store's configured ranking, one change at a time. Any decrease in
+p@3 or, when scored, multi-hop coverage blocks that change; p@1 is reported
+but does not block, because visibility can lower recency-ranked p@1. Frozen
+three stable queries sampled from the original keys are proxy checks, not independent
+human-labelled quality judgments. A disabled memory store refuses the dry run;
+with no valid probes or zero baseline p@3, the gate approves nothing and reports
+the reason. The report shows counts, up to 20 changes with evidence, blocked changes and
+before/after scores. Runtime logs contain no note bodies. Staged runs are
+removed after `memory.dream.retention_days` (default 7); only directories
+owned by this feature are eligible for retention cleanup.
 
 With `memory.relationships.content_links=true` (opt-in), native topic content
 is also a relationship producer. On store and repair, same-scope

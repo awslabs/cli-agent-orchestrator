@@ -374,3 +374,20 @@ def memory_context_for_terminal(terminal_id: str, task_description: str = "") ->
         request.update({"mode": "v2", "task_description": task_description[:1000]})
     payload = _post("/internal/memory/context", request)
     return str(payload.get("context", ""))
+
+
+def memory_context_for_run(root: str) -> str:
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    if not is_memory_enabled():
+        return ""
+    context = {"cwd": root}
+    if not remote_memory_url():
+        return MemoryService().get_memory_context(
+            context, include_session_scope=False, include_agent_scope=False
+        )
+    payload = _post(
+        "/internal/memory/context",
+        {"terminal_context": context, "include_session_scope": False},
+    )
+    return str(payload.get("context", ""))

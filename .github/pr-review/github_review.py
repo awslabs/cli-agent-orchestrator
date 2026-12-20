@@ -116,9 +116,8 @@ DEFAULT_REVIEWER_LOGIN = "github-actions[bot]"
 MARKER_PREFIX = "<!-- cao-pr-review: "
 MARKER_RE = re.compile(r"<!-- cao-pr-review: (\{[^\n]*?\}) -->")
 FIRST_LINE = (
-    "AI-assisted review run by the `pr-review` workflow (CAO, `{engine}`, "
-    "reviewers `{reviewers}`), started by @{actor}. This is not an approval. "
-    "A later run of the workflow posts a new comment and does not change this one."
+    "AI-assisted review by the `pr-review` workflow (`{engine}`, `{reviewers}`), "
+    "started by @{actor}. It is not an approval."
 )
 SUMMARY_FIRST_LINE = (
     "AI-assisted review of {repo}#{number} at `{head_sha}`, run by the `pr-review` "
@@ -165,11 +164,11 @@ FAILURE_SUMMARY = (
 CHANGE_REQUEST_MARKER = "<!-- cao-pr-review-change-request -->"
 # Only fixed text and validated values, never agent text.
 CHANGE_REQUEST_BODY = (
-    "The `pr-review` workflow accepted a P1 or P2 finding at `{head_sha}`. "
-    "The review comment lists the findings: {comment_url}\n"
+    "The `pr-review` workflow found a P1 or P2 defect at `{head_sha}`. "
+    "See the findings: {comment_url}\n"
     "\n"
-    "This workflow never approves a PR. A later complete review that accepts no P1 "
-    "or P2 finding dismisses this change request, or a maintainer can dismiss it.\n"
+    "A later complete review that accepts no P1 or P2 finding, or a maintainer, "
+    "dismisses this request.\n"
     "\n"
     f"{CHANGE_REQUEST_MARKER}\n"
 )
@@ -960,7 +959,7 @@ def compose_body(
     parts = [FIRST_LINE.format(engine=engine, reviewers=reviewers, actor=actor)]
     if warning:
         parts.append(warning)
-    parts.append(f"Workflow run: {run_url}")
+    parts.append(f"[Workflow run]({run_url})")
     parts.append(review["sections"].strip())
     parts.append(marker)
     body = "\n\n".join(parts) + "\n"

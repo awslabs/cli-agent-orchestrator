@@ -53,6 +53,30 @@ def test_briefing_reader_requires_explicit_boolean_opt_in(_isolated_settings, me
     assert settings_service.is_memory_briefing_enabled() is expected
 
 
+@pytest.mark.parametrize(
+    ("memory", "expected"),
+    [
+        ({"receipt": {"enabled": True}}, True),
+        ({"receipt": {"enabled": False}}, False),
+        ({}, False),
+        ({"receipt": {"enabled": "true"}}, False),
+        ({"receipt": "true"}, False),
+    ],
+)
+def test_receipt_reader_requires_explicit_boolean_opt_in(_isolated_settings, memory, expected):
+    _isolated_settings["settings"].write_text(json.dumps({"memory": memory}))
+    assert settings_service.is_memory_receipt_enabled() is expected
+
+
+def test_receipt_reader_fails_closed_on_read_error(monkeypatch):
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_settings",
+        lambda: (_ for _ in ()).throw(OSError("read failed")),
+    )
+    assert settings_service.is_memory_receipt_enabled() is False
+
+
 def test_briefing_reader_fails_closed_on_read_error(monkeypatch):
     def fail_read():
         raise OSError("synthetic read failure")
@@ -68,6 +92,7 @@ class TestPrecedence:
         assert ConfigService.get("memory.briefing.enabled") is False
         ConfigService.set("memory.briefing.enabled", True)
         assert ConfigService.get("memory.briefing.enabled") is True
+
         assert settings_service.is_memory_briefing_enabled() is True
         assert json.loads(_isolated_settings["settings"].read_text())["memory"]["briefing"] == {
             "enabled": True
@@ -75,6 +100,29 @@ class TestPrecedence:
         with pytest.raises(ValueError, match="briefing.enabled must be a bool"):
             ConfigService.set("memory.briefing.enabled", "true")
         assert ConfigService.get("memory.briefing.enabled") is True
+
+    def test_dream_retention_is_visible_and_round_trips(self, _isolated_settings):
+        assert ConfigService.get("memory.dream.retention_days") == 7
+        assert ConfigService.list_all()["memory.dream.retention_days"] == 7
+        assert ConfigService.get_config().memory.dream.retention_days == 7
+        ConfigService.set("memory.dream.retention_days", 14)
+        assert ConfigService.get("memory.dream.retention_days") == 14
+        assert ConfigService.list_all()["memory.dream.retention_days"] == 14
+        assert ConfigService.get_config().memory.dream.retention_days == 14
+
+    def test_receipt_opt_in_round_trip_and_invalid_value(self, _isolated_settings):
+        assert ConfigService.get("memory.receipt.enabled") is False
+        assert ConfigService.get_config().memory.receipt == {"enabled": False}
+        ConfigService.set("memory.receipt.enabled", True)
+        assert ConfigService.get("memory.receipt.enabled") is True
+        assert ConfigService.get_config().memory.receipt == {"enabled": True}
+        assert settings_service.is_memory_receipt_enabled() is True
+        assert json.loads(_isolated_settings["settings"].read_text())["memory"]["receipt"] == {
+            "enabled": True
+        }
+        with pytest.raises(ValueError, match="receipt.enabled must be a bool"):
+            ConfigService.set("memory.receipt.enabled", "true")
+        assert ConfigService.get("memory.receipt.enabled") is True
 
     def test_returns_builtin_default_when_nothing_set(self, _isolated_settings):
         assert ConfigService.get("terminal.backend") == "tmux"

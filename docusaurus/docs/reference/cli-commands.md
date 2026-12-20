@@ -28,6 +28,7 @@ cao --version           # Show version
 |---------|-------------|
 | `cao launch` | Launch a session with an agent profile |
 | `cao session` | Manage CAO sessions (list, status, send) |
+| `cao setup` | Browse packaged setup guides (list, show) |
 | `cao shutdown` | Shutdown sessions |
 | `cao profile` | Manage agent profiles (list, show, find, validate, remove, templates, create) |
 | `cao schedule` | Manage scheduled flows (add, list, remove, disable, enable, run) |
@@ -218,8 +219,12 @@ Manage agent profiles. Profiles define agent behavior, tools, and configuration.
 List all installed profiles.
 
 ```bash
-cao profile list
+cao profile list [--json]
 ```
+
+| Option | Description |
+|--------|-------------|
+| `--json` | Output in JSON format: a list of objects with `name`, `source`, and `description` fields, sorted by name. Prints `[]` when no profiles are installed. |
 
 ### cao profile show
 
