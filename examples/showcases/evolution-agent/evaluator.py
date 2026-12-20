@@ -1,6 +1,5 @@
 """Bounded evaluator subprocesses and a hidden-holdout acceptance gate."""
 
-import math
 import os
 import resource
 import selectors
@@ -214,8 +213,8 @@ class HoldoutGate:
         runs = [self.evaluator.run(candidate) for _ in range(self.repeats)]
         cand = [run.score for run in runs]
         # statistics.mean sums exactly, so finite scores give a finite mean. The range of scores
-        # near the float limit can still overflow to inf; no gain can beat such a margin.
+        # near the float limit can overflow to inf; the bar is then inf, and nothing passes it.
         margin = max(max(base) - min(base), max(cand) - min(cand))
         base_mean, cand_mean = statistics.mean(base), statistics.mean(cand)
-        beats = math.isfinite(margin) and cand_mean > base_mean + margin
-        return GateDecision(all(run.passed for run in runs) and beats, base_mean, cand_mean, margin)
+        accepted = all(run.passed for run in runs) and cand_mean > base_mean + margin
+        return GateDecision(accepted, base_mean, cand_mean, margin)

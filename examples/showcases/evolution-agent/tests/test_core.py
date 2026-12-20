@@ -284,6 +284,13 @@ def test_money_is_exact_decimal_before_and_after_a_reload(tmp_path):
         assert ledger.reserved == {"fit": Decimal("0.20")}
 
 
+def test_a_sum_that_would_round_is_refused_instead():
+    ledger = BudgetLedger(max_eval_calls=1, max_usd="1e30", spent_usd="1e30")
+    with pytest.raises(ArithmeticError):  # rounded to 28 digits, 1e30 + 0.01 would fit the cap
+        ledger.reserve("a", "0.01")
+    assert ledger.reserved == {}
+
+
 def test_bad_holds_and_spends_are_refused_and_keep_the_hold():
     ledger = BudgetLedger(max_eval_calls=5, max_usd="1.00")
     ledger.reserve("a", "0.25")
@@ -515,7 +522,10 @@ def test_a_stalled_git_hook_times_out_and_frees_the_lock(repo, tmp_path, monkeyp
 
 @pytest.mark.parametrize(
     "hook, fails",
-    [("printf '\\377 diagnostics\\n' >&2", False), ("exit 1", True)],
+    [
+        ("printf '\\377 diagnostics\\n' >&2", False),
+        ("printf '\\377 diagnostics\\n' >&2; exit 1", True),
+    ],
     ids=["undecodable-hook-output", "hook-fails-after-the-checkout"],
 )
 def test_hook_output_and_failures_after_the_checkout_leave_nothing(repo, tmp_path, hook, fails):
@@ -794,6 +804,17 @@ def test_output_past_the_byte_cap_stops_the_evaluator(tmp_path, stream):
     with pytest.raises(EvaluationError, match="passed 1048576 bytes"):
         BoundedEvaluator(python(code), timeout_s=60, max_output_bytes=1 << 20).run(tmp_path)
     assert time.monotonic() - started < 15  # stopped at the cap, long before the timeout
+
+
+@pytest.mark.parametrize("sleep_s, ok", [(0.5, True), (30, False)], ids=["exits-soon", "runs-on"])
+def test_the_exit_is_awaited_after_the_output_closes(tmp_path, sleep_s, ok):
+    code = f"import os, time; print({VALID!r}, flush=True); os.close(1); os.close(2); time.sleep({sleep_s}); os._exit(0)"
+    bounded = BoundedEvaluator(python(code), timeout_s=3)
+    if ok:
+        assert bounded.run(tmp_path) == EvalResult(0.5, True, {})
+    else:
+        with pytest.raises(EvaluationError, match="timed out"):
+            bounded.run(tmp_path)
 
 
 def test_output_up_to_the_byte_cap_is_read_whole(tmp_path):
