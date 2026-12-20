@@ -29,6 +29,7 @@ from review_gate import (
     run_review_gate,
 )
 from test_core import FIXTURE, GENUINE, HOLDOUT, KIT, OVERFIT, PUBLIC, git, init_repo
+from worktree import WorktreeError
 
 from cao_workflow import ShimHTTPError
 from cli_agent_orchestrator.models.provider import ProviderType
@@ -134,7 +135,19 @@ def snapshot(repo: Path) -> tuple[str, ...]:
     )
 
 
-def distill(repo, winner, tmp_path, source, *, also=None, holdout=HOLDOUT, cap=400, fail=None):
+def distill(
+    repo,
+    winner,
+    tmp_path,
+    source,
+    *,
+    also=None,
+    holdout=HOLDOUT,
+    cap=400,
+    fail=None,
+    act=None,
+    replayed=False,
+):
     """Distil ``winner`` with a stub agent that writes ``source`` to the target.
 
     :param repo: the source repo.
@@ -145,6 +158,8 @@ def distill(repo, winner, tmp_path, source, *, also=None, holdout=HOLDOUT, cap=4
     :param holdout: argv of the holdout judge.
     :param cap: the most changed lines that the distilled diff may have.
     :param fail: an error that the agent step raises instead.
+    :param act: a call that the agent step makes first, with its checkout.
+    :param replayed: whether the step replays a stored reply, as CAO does, and writes nothing.
     :returns: the result, and each call of the agent step with the target that it found.
     """
     calls = []
@@ -153,11 +168,14 @@ def distill(repo, winner, tmp_path, source, *, also=None, holdout=HOLDOUT, cap=4
         """Record the call and the target found, then write the distilled files or fail."""
         work = Path(options["working_directory"])
         calls.append((provider, agent, prompt, options, (work / "target.py").read_text()))
+        if act:
+            act(work)
         if fail:
             raise fail
-        for name, text in {"target.py": source, **(also or {})}.items():
-            (work / name).write_text(text)
-        return SimpleNamespace(output="removed the helper", replayed=False)
+        if not replayed:
+            for name, text in {"target.py": source, **(also or {})}.items():
+                (work / name).write_text(text)
+        return SimpleNamespace(output="removed the helper", replayed=replayed)
 
     result = distill_patch(
         repo,
@@ -266,6 +284,29 @@ def test_distill_lets_a_halt_from_cao_through(repo, winner, tmp_path):
         distill(repo, winner, tmp_path, GENUINE, fail=halt)
     assert raised.value is halt
     assert list((tmp_path / "wt").iterdir()) == []
+
+
+def test_distill_fails_a_replayed_step_whose_edits_are_gone(repo, winner, tmp_path):
+    """On a resume, a skipped manual step replays its stored reply, and no agent edits the new
+    checkout, which holds the undistilled winner; so the distillation fails and asks for a re-run.
+    """
+    result, calls = distill(repo, winner, tmp_path, GENUINE, replayed=True)
+    notes = "replayed: agent edits are gone; rerun distill_patch"
+    assert result == DistillResult("", 0, False, False, notes)
+    assert len(calls) == 1 and list((tmp_path / "wt").iterdir()) == []
+
+
+def test_distill_keeps_a_cao_halt_over_a_failing_cleanup(repo, winner, tmp_path):
+    """A cleanup error raised over a 409 stays attached as its context, and the 409 propagates."""
+    halt = ShimHTTPError(409, '{"detail": {"kind": "decision_required"}}')
+
+    def tamper(work):
+        """Add a remote to the source repo, so the checkout's exit check fails."""
+        git(repo, "remote", "add", "rogue", "https://example.invalid/r.git")
+
+    with pytest.raises(ShimHTTPError) as raised:
+        distill(repo, winner, tmp_path, GENUINE, act=tamper, fail=halt)
+    assert raised.value is halt and isinstance(raised.value.__context__, WorktreeError)
 
 
 # --- review_gate.py -------------------------------------------------------------------

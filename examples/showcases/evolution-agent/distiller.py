@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from evaluator import BoundedEvaluator, EvalResult, EvaluationError, HoldoutGate
+from evolution_workflow import _halt
 from integrity import EvaluatorManifest, IntegrityError
 from worktree import WorktreeError, WorktreeManager
 
@@ -30,7 +31,8 @@ class DistillResult:
     """Outcome of one distillation.
 
     :param distilled_diff: the diff of the target alone against the pinned commit; empty if the
-        agent changed another tracked file or left no change to the target.
+        step replayed a stored reply, or the agent changed another tracked file or left no
+        change to the target.
     :param changed_lines: the added and removed lines of the diff that are not blank.
     :param within_cap: whether there is a diff and it has at most the cap's changed lines.
     :param passed_holdout: whether the diff, replayed alone on a clean checkout of the pinned
@@ -113,11 +115,13 @@ def distill_patch(
     :param step_fn: the shim's ``step``, or a stand-in for tests.
     :param step_id: id of the agent step in the CAO run.
     :returns: the distilled diff and its checks. ``passed_holdout`` is ``False``, with the reason
-        in ``notes``, if the agent changed another tracked file or left no change to the target,
-        or if git, a judge file or a judge failed while the diff was judged.
+        in ``notes``, if the step replayed a stored reply (no agent edited the new checkout, so
+        rerun the step), if the agent changed another tracked file or left no change to the
+        target, or if git, a judge file or a judge failed while the diff was judged.
     :raises WorktreeError: if a checkout cannot be made or removed, or the winning patch does
         not apply to ``pinned_head``.
-    :raises ShimError: if the agent step fails, such as on CAO's 409.
+    :raises ShimError: if the agent step fails, such as on CAO's 409; the 409 comes out even if
+        a checkout's cleanup then fails, with that error as its context.
     """
     target = str(PurePosixPath(target_file))
     prompt = (
@@ -127,31 +131,40 @@ def distill_patch(
         "does not need, and comments that repeat the code. Keep the change within "
         f"{max_changed_lines} changed lines. Change only {target}, and do not commit."
     )
-    with WorktreeManager(Path(repo_dir), Path(work_base)) as manager:
-        with manager.candidate("distill", pinned_head) as work:
-            manager.apply(work, Path(winning_patch_path))
-            step_fn(
-                provider,
-                agent,
-                prompt,
-                recovery="manual",  # its checkout is gone afterwards, so a re-run needs a person
-                step_id=step_id,
-                timeout=timeout_s,
-                working_directory=str(work),
-            )
+    try:
+        with WorktreeManager(Path(repo_dir), Path(work_base)) as manager:
+            with manager.candidate("distill", pinned_head) as work:
+                manager.apply(work, Path(winning_patch_path))
+                handle = step_fn(
+                    provider,
+                    agent,
+                    prompt,
+                    recovery="manual",  # the checkout is gone afterwards: a re-run needs a person
+                    step_id=step_id,
+                    timeout=timeout_s,
+                    working_directory=str(work),
+                )
+                if handle.replayed:  # a stored reply: no agent edited this checkout
+                    notes = "replayed: agent edits are gone; rerun distill_patch"
+                    return DistillResult("", 0, False, False, notes)
+                try:
+                    diff = manager.diff(work, target)
+                except WorktreeError as exc:
+                    return DistillResult("", 0, False, False, f"refused: {exc}")
+            if not diff:
+                return DistillResult("", 0, False, False, f"the agent left no change to {target}")
+            changed = count_changed_code_lines(diff)
             try:
-                diff = manager.diff(work, target)
-            except WorktreeError as exc:
-                return DistillResult("", 0, False, False, f"refused: {exc}")
-        if not diff:
-            return DistillResult("", 0, False, False, f"the agent left no change to {target}")
-        changed = count_changed_code_lines(diff)
-        try:
-            passed, notes = _judge(
-                manager, pinned_head, diff, public_eval, holdout_gate, public_manifest
-            )
-        except (WorktreeError, EvaluationError, IntegrityError) as exc:
-            passed, notes = False, f"{type(exc).__name__}: {exc}"
+                passed, notes = _judge(
+                    manager, pinned_head, diff, public_eval, holdout_gate, public_manifest
+                )
+            except (WorktreeError, EvaluationError, IntegrityError) as exc:
+                passed, notes = False, f"{type(exc).__name__}: {exc}"
+    except Exception as exc:
+        halt = _halt(exc)
+        if halt is None or halt is exc:
+            raise
+        raise halt  # a cleanup error was raised over CAO's 409; it stays as the context
     return DistillResult(diff, changed, changed <= max_changed_lines, passed, notes)
 
 

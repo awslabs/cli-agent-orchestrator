@@ -261,7 +261,10 @@ them from a CAO workflow script.
   pinned commit's by more than the noise margin. `within_cap` tells whether the
   diff has at most `max_changed_lines` (400) changed lines, as
   `count_changed_code_lines` counts them. A change to another tracked file, or
-  no change, fails closed. `repo_dir` does not change.
+  no change, fails closed. So does a replayed step, as after a `skip` decision
+  on a resume: no agent edited the new checkout, so rerun `distill_patch`.
+  CAO's 409 comes out even if a checkout's cleanup fails meanwhile.
+  `repo_dir` does not change.
 - `review_gate.py`: `build_local_review_evidence` writes `pr.json`,
   `changed_files.json` and `diff.patch` in the layout that
   [`pr_review.py`](../../../.github/pr-review/pr_review.py) loads. It commits the
