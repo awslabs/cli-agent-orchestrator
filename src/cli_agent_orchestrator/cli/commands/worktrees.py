@@ -15,6 +15,7 @@ from cli_agent_orchestrator.services.worktree_service import (
     list_worktrees,
     parse_worktree_path,
     remove_worktree,
+    worktree_path_for,
 )
 
 # A terminal's worktree is created before its database row is written
@@ -103,6 +104,16 @@ def clean(yes: bool) -> None:
         if parsed is None or not isinstance(path, str):
             continue
         entry_root, terminal_id = parsed
+        # parse_worktree_path also accepts subdirectories of a worktree
+        # (teardown recognises a pane that cd'd inside one). Here that
+        # would be a bypass: a worktree registered at
+        # .cao/worktrees/A/x parses as terminal A, but the skip checks
+        # would run against x (its age, its branch) while removal
+        # force-deletes parent A itself -- defeating A's own live /
+        # detached / still-starting protection. Only sweep entries that
+        # are exactly a CAO worktree root.
+        if os.path.realpath(path) != os.path.realpath(worktree_path_for(entry_root, terminal_id)):
+            continue
         branch = entry.get("branch")
         if isinstance(branch, str):
             branch_name: str | None = branch.removeprefix("refs/heads/")
