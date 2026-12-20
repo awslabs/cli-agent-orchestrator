@@ -760,6 +760,22 @@ class TestWorkflowJournalSettingsWritePath:
             settings_service.set_memory_setting("workflow_journal_retention_dayz", 30)
 
 
+@pytest.mark.parametrize("key, value", [("vault", {"enabled": True}), ("vault.enabled", True)])
+def test_vault_settings_point_to_manual_configuration(settings_file, key, value):
+    with pytest.raises(ValueError) as exc:
+        settings_service.set_memory_setting(key, value)
+    message = str(exc.value)
+    assert "memory.vault" in message
+    assert str(settings_file) in message
+    assert "cao memory vault status" in message
+    assert not settings_file.exists()
+
+
+def test_vault_prefix_alone_does_not_trigger_vault_guidance(settings_file):
+    with pytest.raises(ValueError, match="Unknown memory setting: vaulted"):
+        settings_service.set_memory_setting("vaulted", True)
+
+
 class TestSavePrivateAndSymlinkSafe:
     """settings.json is CAO-owned and may hold credentials: 0600, never via a symlink."""
 

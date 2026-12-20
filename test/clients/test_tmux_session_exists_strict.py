@@ -210,6 +210,21 @@ def _process_is_alive(pid):
     return True
 
 
+def _socket_is_unbound(socket_path):
+    """True once the socket table answers and no longer lists ``socket_path``.
+
+    A dead server pid is not enough to make an unlinked socket a confirmed
+    absence. tmux creates its listening socket without close-on-exec, and each
+    pane child keeps a copy of it from the fork until its ``closefrom`` just
+    before exec. If the server is killed in that window, the pane child keeps
+    the socket bound after the server is gone, and the table rightly answers
+    ALIVE until the child closes it. Delaying a pane child in that window
+    reproduces the CI failure of the dead-server tests below exactly.
+    """
+    paths = tmux_module._bound_unix_socket_paths()
+    return paths is not None and str(socket_path) not in paths
+
+
 class TestConfirmedAnswers:
     """The two cases the check is allowed to answer."""
 
@@ -390,6 +405,7 @@ class TestUnlinkedSocketUnderALiveServer:
         os.unlink(tmux_socket)
         os.kill(server_pid, signal.SIGKILL)
         assert _wait_until(lambda: not _process_is_alive(server_pid))
+        assert _wait_until(lambda: _socket_is_unbound(tmux_socket))
 
         assert client.session_exists_strict("cao-doomed") is False
 
@@ -539,6 +555,7 @@ class TestPortableServerDetection:
         os.unlink(tmux_socket)
         os.kill(server_pid, signal.SIGKILL)
         assert _wait_until(lambda: not _process_is_alive(server_pid))
+        assert _wait_until(lambda: _socket_is_unbound(tmux_socket))
 
         assert client.session_exists_strict("cao-doomed") is False
 

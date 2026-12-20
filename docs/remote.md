@@ -6,7 +6,7 @@ Remote CAO moves CAO to one always-on Linux box in AWS. The agents run there, un
 
 This page is the user guide. The reference setup is the sample in [`examples/deploy/ec2/`](../examples/deploy/ec2/README.md) (PR #1316). The guide links its files for the details.
 
-> **What exists today.** This guide uses **herdr mode**. The sample also has a tmux mode. The experimental [`cao remote add/list/remove/check` commands](remote-cli.md) register boxes and check prerequisites; `cao remote connect` does **not** exist yet. See [Coming next](#coming-next).
+> **What exists today.** This guide uses **herdr mode**. The sample also has a tmux mode. The experimental [`cao remote` commands](remote-cli.md) register boxes, check prerequisites and connect after explicit consent.
 
 ## Why run CAO on a box
 
@@ -373,7 +373,7 @@ aws ec2 start-instances --profile <profile> --region <region> --instance-ids <in
 
 - **No inbound port.** SSH runs inside SSM. Session Manager doesn't record what you type inside an SSH session, so it isn't an audit trail.
 - **Laptop credentials stay on the laptop.** The SSH block has `ForwardAgent no` (check it with `ssh -G`) and adds no `SendEnv`.
-- **Run Command is root.** Anyone with `ssm:SendCommand` on the instance can run anything on it as root. Give it to your admin profile only, scoped to this instance.
+- **Run Command is root.** Anyone with `ssm:SendCommand` on the instance can run anything on it as root. `cao remote connect` uses the registered profile, which is also the profile in every managed SSH `ProxyCommand`, for the first host-key read, `--rekey`, and the public-key install. That profile needs `ssm:SendCommand`, scoped to this instance, only for those Run Command steps; don't grant it where it isn't needed. To keep it off that profile, set the box up by hand as in [step 4](#4-connect-ssh-inside-ssm) and read the host key with a profile that has the permission. Of the cao commands, only `cao remote connect` uses Run Command; everyday SSH goes through Session Manager. Once connect has pinned the host key and installed the public key, you may take `ssm:SendCommand` off that profile. Then `--rekey`, a connect with no pin yet, and the public-key install (offered when SSH refuses the key, for example after a new key) stop at their Run Command and exit 1. Add the permission back for that connect. Setting the box up by hand as in [step 4](#4-connect-ssh-inside-ssm) is a full manual setup that you then use without `cao remote connect`: it accepts the host key into ssh's normal known_hosts, not as a `cao-<box>` pin in `~/.ssh/cao_known_hosts`, so a later connect still runs Run Command. The admin steps in this guide run through Run Command when Session Manager Run As is on (step 3, the step 5 service check, and Day 2 "Upgrade CAO"), so they still need `ssm:SendCommand` on some profile. The [Remote CLI reference](remote-cli.md) has the details.
 - **The instance role is the limit on what an agent can do in your account.** Every agent on the box can use it. The sample's role allows the SSM agent's actions, Bedrock on named profiles, and one backup prefix with one KMS key. It allows nothing for IAM, EC2, Secrets Manager or Parameter Store.
 - **A login stored on the box can be read by any agent.** That includes `gh auth login` and `codex login`. Claude Code with Bedrock through the role stores no secret.
 - **cao-server is on loopback only.** You reach it through `ssh -L`.
@@ -419,9 +419,8 @@ Run `ssh cao-box true`. The box may be stopped, your AWS login may have expired 
 
 ## Coming next
 
-`cao remote add`, `list`, `check` and `remove` exist now; see the [Remote CLI reference](remote-cli.md). The items below are still **proposals** in issue [#1385](https://github.com/awslabs/cli-agent-orchestrator/issues/1385). They don't exist yet, and this guide doesn't depend on them:
+`cao remote add`, `list`, `check`, `connect` and `remove` exist now; see the [Remote CLI reference](remote-cli.md). The items below are still **proposals** in issue [#1385](https://github.com/awslabs/cli-agent-orchestrator/issues/1385). They don't exist yet, and this guide doesn't depend on them:
 
-- `cao remote connect`: the AWS login, the SSH key, the pinned host key and the SSH config, done for you with your OK.
 - An optional CloudFormation template for step 2.
 
 Say what you'd like in #1385.

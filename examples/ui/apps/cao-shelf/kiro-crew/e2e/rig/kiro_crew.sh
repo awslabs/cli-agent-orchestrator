@@ -5,7 +5,7 @@
 #   kiro_crew.sh start       start the scratch gateway on 127.0.0.1:$SHELF_KC_PORT (default 5499)
 #   kiro_crew.sh status      pid, port, token URL host (no secret printed)
 #   kiro_crew.sh token       print the dashboard URL with an access token (a secret; scratch only)
-#   kiro_crew.sh install-app run ./install.sh against the scratch home and enable the App
+#   kiro_crew.sh install-app run apps/cao-shelf/kiro-crew/install.sh against the scratch home and enable the App
 #   kiro_crew.sh stop        stop the scratch gateway by its recorded pid
 #   kiro_crew.sh teardown    stop, then uninstall the App from the scratch home (data kept; --purge-data)
 #   kiro_crew.sh model-start start only the scripted model (SHELF_MODEL_SCRIPT=<json> selects behaviours)
@@ -330,12 +330,12 @@ do_install_app() {
     # The ops server of the installed agent must address the SCRATCH CAO, never the owner's 9889.
     local cao_url="http://127.0.0.1:$CAO_PORT"
     if [[ "$DRY" -eq 1 ]]; then
-        echo "+ $KC $EXAMPLE_DIR/install.sh --no-build --cao-url $cao_url ${args[*]}"
+        echo "+ $KC $APP_DIR/install.sh --no-build --cao-url $cao_url ${args[*]}"
         echo "+ on exit 7: owner_enable.py --port $KC_PORT --app cao-shelf (owner session from the scratch login link)"
         return 0
     fi
     local rc=0
-    "$KC" "$EXAMPLE_DIR/install.sh" --no-build --cao-url "$cao_url" "${args[@]}" || rc=$?
+    "$KC" "$APP_DIR/install.sh" --no-build --cao-url "$cao_url" "${args[@]}" || rc=$?
     if [[ "$rc" -eq 7 ]]; then
         # Kiro Crew's CLI refuses session-approval consent by design; the rig owns this scratch gateway and
         # gives it through the owner API, like the dashboard would.
@@ -358,10 +358,10 @@ owner_enable() {
 do_teardown() {
     do_stop
     if [[ "$DRY" -eq 1 ]]; then
-        echo "+ kc.sh $EXAMPLE_DIR/install.sh --uninstall"
+        echo "+ kc.sh $APP_DIR/install.sh --uninstall"
         return 0
     fi
-    "$KC" "$EXAMPLE_DIR/install.sh" --uninstall "$@" || true
+    "$KC" "$APP_DIR/install.sh" --uninstall "$@" || true
 }
 
 case "$cmd" in

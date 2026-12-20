@@ -2612,6 +2612,35 @@ def journal(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@app.get("/needs-you")
+async def needs_you(
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """List what is waiting for a person, oldest first (issue #1669).
+
+    Two kinds of item, metadata only. ``worker_question``: a terminal whose cached status (the
+    status monitor's last reading, never a re-detection; on Herdr and Herdr app the newest
+    ``launch_status_events`` row of its current launch) is ``waiting_user_answer``, with
+    ``waiting_since`` from ``launch_status_events`` (``null`` when no time was recorded).
+    ``plan_approval``: a refused script plan that has no approval yet, with its ``workflow_name``
+    and ``last_requested_at``. No prompt, answer, input or plan is ever returned.
+
+    There is no limit and no paging. An unreadable store is a 503, never a shorter list. Read
+    scope, like ``GET /journal``.
+    """
+    from cli_agent_orchestrator.services import needs_you as needs_you_service
+
+    try:
+        items = await asyncio.to_thread(needs_you_service.collect)
+    except needs_you_service.NeedsYouUnavailable as exc:
+        logger.warning("GET /needs-you could not read a source: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The needs-you list could not be read; try again.",
+        ) from exc
+    return {"items": items}
+
+
 @app.get("/events/history")
 async def events_history(
     limit: int = Query(default=RING_CAPACITY, ge=0, le=RING_CAPACITY),
@@ -2785,6 +2814,19 @@ def _agui_fleet_snapshot(scopes: List[str], *, profiles: bool = True) -> Dict:
     return snapshot
 
 
+def _agui_sdk_missing_response() -> JSONResponse:
+    """Return HTTP 501 with the ``[agui]`` install hint when ``ag-ui-protocol`` is absent."""
+    return JSONResponse(
+        status_code=501,
+        content={
+            "detail": (
+                "ag-ui-protocol is not installed. "
+                "Install with: pip install cli-agent-orchestrator[agui]"
+            )
+        },
+    )
+
+
 def _agui_ambient_response(
     *,
     thread_id: str,
@@ -2952,7 +2994,10 @@ async def agui_stream(
     Default-off: returns 404 unless the AG-UI surface is enabled via
     ``CAO_AGUI_ENABLED`` (or the MCP Apps surface is on). When auth is enabled,
     a ``cao:read``-bearing JWT must be supplied via ``?access_token=`` (native
-    EventSource cannot send Authorization headers).
+    EventSource cannot send Authorization headers). Returns 501 for non-legacy
+    framing when the ``ag-ui-protocol`` package is not installed (the
+    ``[agui]`` optional extra was not included at install time);
+    ``?framing=cao-legacy`` continues to work without the extra.
     """
     _require_agui_enabled()
 
@@ -3028,6 +3073,11 @@ async def agui_stream(
         return _agui_fleet_snapshot(list(scopes), profiles=framing != AGUI_FRAMING_LEGACY)
 
     if framing != AGUI_FRAMING_LEGACY:
+        from cli_agent_orchestrator.services.agui.run_plane import AG_UI_AVAILABLE
+
+        if not AG_UI_AVAILABLE:
+            return _agui_sdk_missing_response()
+
         import uuid
 
         from cli_agent_orchestrator.services.agui.ambient_run import DEFAULT_THREAD_ID
@@ -3234,15 +3284,7 @@ async def agui_stream_post(
     from cli_agent_orchestrator.services.agui.run_plane import AG_UI_AVAILABLE
 
     if not AG_UI_AVAILABLE:
-        return JSONResponse(
-            status_code=501,
-            content={
-                "detail": (
-                    "ag-ui-protocol is not installed. "
-                    "Install with: pip install cli-agent-orchestrator[agui]"
-                )
-            },
-        )
+        return _agui_sdk_missing_response()
 
     try:
         body = await request.json()
@@ -3593,15 +3635,7 @@ async def agui_run(
     from cli_agent_orchestrator.services.agui.run_plane import AG_UI_AVAILABLE
 
     if not AG_UI_AVAILABLE:
-        return JSONResponse(
-            status_code=501,
-            content={
-                "detail": (
-                    "ag-ui-protocol is not installed. "
-                    "Install with: pip install cli-agent-orchestrator[agui]"
-                )
-            },
-        )
+        return _agui_sdk_missing_response()
 
     # Parse the body. An empty or non-JSON body raises JSONDecodeError (a
     # ValueError); answer 422 json_invalid as FastAPI Body() routes do, not 500.
@@ -4327,6 +4361,7 @@ async def list_providers_endpoint(
         "omp": "omp",
         "grok_cli": "grok",
         "mcode": "mcode",
+        "vibe": "vibe",
     }
     result = []
     for provider, binary in provider_binaries.items():
@@ -4593,7 +4628,7 @@ async def get_skill_content(
 # Added inline next to the /skills and /settings/skill-dirs handlers because
 # api/main.py is flat (no routers package). The naming is decision M1, recorded
 # by the issue author in #573; the surface does not ship to end users until it
-# graduates (#1244), so every route below is gated on
+# graduates (#1393), so every route below is gated on
 # CAO_AGENT_PLUGINS_ENABLED (default off) and 404s without it — the routes are
 # constructed but not executable, mirroring the AG-UI gate above. The scope
 # dependencies are authorization, not the gate: they are a no-op when auth is
@@ -4990,10 +5025,19 @@ async def create_session(
     lookup_only: bool = False,
     resume_session_id: Optional[str] = None,
     create_working_directory: bool = False,
+    caller_id: Optional[TerminalId] = None,
     body: Optional[CreateSessionBody] = None,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Terminal | JSONResponse:
     """Create a new session with exactly one terminal.
+
+    ``caller_id`` (optional): the terminal that ran ``cao launch``. It is
+    recorded as the new terminal's creator and the caller's recorded delegation
+    ceiling bounds the new terminal, as on ``POST /sessions/{name}/terminals``
+    (403 when the requested tools exceed it, or when the caller has no row on
+    this node). Omitted: an operator launch, unchanged. Rejected (400) together
+    with a body ``caller_ceiling``. It is a client assertion under the shared
+    bearer.
 
     When ``memory_manager`` is truthy, a sidecar ``memory_manager`` terminal is
     spawned asynchronously in the same tmux session — provider initialization
@@ -5127,6 +5171,8 @@ async def create_session(
         # Passed only when set, so the ordinary create call stays
         # byte-identical for every existing caller (review on PR #773).
         optional_kwargs: Dict[str, Any] = {"lookup_only": True} if lookup_only else {}
+        if caller_id is not None:
+            optional_kwargs["caller_id"] = caller_id
         launch_provider = provider
         if body and body.delegation_message is not None and not lookup_only:
             decision_provider = provider
@@ -6362,7 +6408,9 @@ async def send_terminal_input(
 
     ``dispatch_boundary`` is ``status_monitor.output_generation()`` sampled inside
     the dispatch, after the monitor is armed and the rolling buffer cleared but
-    before any key reaches the pane. A client that must know whether a later
+    before any key reaches the pane. It counts output that changed the screen, in the
+    same units as ``status_generation`` and the ``output_generation`` on
+    ``GET /terminals/{id}``. A client that must know whether a later
     reading describes THIS send compares it against the ``status_generation`` on
     ``GET /terminals/{id}``: only a status earned at a strictly greater generation
     is evidence for this turn. Without it a caller cannot distinguish the previous
@@ -8331,9 +8379,12 @@ async def get_workflow_run_plan_endpoint(
 # -> run -> observe", and that centre link was not executable before this. Three facts composed into
 # a dead end:
 #
-#   1. A refused start writes NO run row -- ``ensure_plan_approved`` runs at ``script_runner``:1183
-#      and ``insert_run`` at :1215, deliberately, because "every first run of every new plan is
-#      refused by design, so recording them would durably record runs that never happened".
+#   1. A refused start writes NO run row -- ``approval_gate.ensure_plan_approved_recorded`` runs in
+#      ``script_runner`` before ``workflow_journal.insert_run`` is called, deliberately, because
+#      "every first run of every new plan is refused by design, so recording them would durably
+#      record runs that never happened".
+#      (Since issue #1669 the refusal itself is remembered in ``workflow_plan_request``, one row
+#      per plan, so ``GET /needs-you`` can list it. That is not a run row and not an approval.)
 #   2. So ``workflow_plan_approval(run_id)`` -- the only surface that reports a ``plan_id`` as a
 #      FIELD -- has nothing to read on the first run of a new plan. It works from the SECOND run
 #      onward, i.e. never when the sequence needs it.
@@ -8730,10 +8781,11 @@ async def submit_workflow_run_endpoint(
                 )
             except approval_gate.PlanIdentityUnavailableError as exc:
                 capture_error = exc
-            approval_gate.ensure_plan_approved(
+            await approval_gate.ensure_plan_approved_recorded(
                 tier="script",
                 manifest_json=manifest_json,
                 unavailable_reason=frozen.unavailable_reason or "internal",
+                workflow_name=spec.name,
             )
             if capture_error is not None:
                 raise capture_error

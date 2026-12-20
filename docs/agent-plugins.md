@@ -250,23 +250,45 @@ citing the specification clause it enforces:
 | `fatal` | The plugin is rejected. Nothing is installed. |
 | `skipped` | One skill, component type, or server entry was dropped. The rest still load. |
 
-**A plugin never widens an agent's tool allowlist.** A plugin-provided MCP server
-reaches an agent only if that agent's profile names it — `"*"`, an explicit
-`@server-name`, or a matching glob in `allowedTools`. A glob is matched
+**A plugin never widens an agent's tool allowlist.** Delivering a plugin's MCP
+server and granting it are separate steps. CAO merges each mapped
+plugin-provided server into the agent profile's `mcpServers` at install time or
+at launch time, depending on the provider, whether or not the profile grants it.
+CAO never grants one on its own: it does not append `@<server>` for a
+plugin-provided server to any `allowedTools` list, and the server is granted
+only if that agent's profile names it — `"*"`, an explicit `@server-name`, or a
+matching glob in `allowedTools`. A glob is matched
 **case-sensitively** against the servers actually delivered to that agent, so
 `@plugin-*` grants a delivered `plugin-tools`, `@PLUGIN-*` grants nothing, and a
-pattern matching nothing delivered grants nothing. Servers you declare in the
-profile yourself are still granted automatically; only plugin-provided ones are
-excluded.
+pattern matching nothing delivered grants nothing. CAO still appends
+`@<server>` for a server you declare in the profile yourself, but only to an
+allowlist it chose for you (a role default, or the developer default when the
+profile sets neither `role` nor `allowedTools`), never to an explicit
+`allowedTools`.
+
+Whether an ungranted server's tools can still run depends on how the provider
+enforces `allowedTools` (see
+[Provider Enforcement](tool-restrictions.md#provider-enforcement)). On Kiro
+CLI's default v2 engine, CAO derives the agent's `tools` list from
+`allowedTools`, which leaves an ungranted server out. An explicit `tools` list
+in the profile replaces that derived list, though, and CAO launches Kiro with
+`--trust-all-tools`, so the tools of a server that list names, or of every
+server when it holds `"*"`, run even when `allowedTools` does not name the
+server. A v3-enabled install ([Kiro v3](kiro-cli.md#kiro-v3-preview)) does not
+configure an ungranted server at all. OpenCode CLI denies an ungranted server's
+tools by default and grants them per agent, and Grok Build CLI's deny-by-default
+mode gives it no `MCPTool` allow rule. A prompt-only provider such as `vibe`,
+which runs with `--auto-approve`, still receives and starts the delivered
+server; only CAO's security prompt tells the agent not to call its tools.
 
 This is deliberate and fail-closed. Role defaults enumerate what they trust by
 name, and a plugin appears in no role default — so a `supervisor`
 (`@cao-mcp-server`, `fs_read`, `fs_list`, with no `fs_write` and no
 `execute_bash`, precisely so it must delegate) and a `reviewer` (read-only) keep
-exactly their designed posture when you install a plugin. Plugin servers obey the
-same rule every other tool obeys: appear in the allowlist or do not run.
+exactly their designed allowlists when you install a plugin. Plugin servers obey
+the same rule every other tool obeys: appear in the allowlist or stay ungranted.
 
-The cost is that a freshly installed plugin is **inert until you name its
+The cost is that a freshly installed plugin stays **ungranted until you name its
 server**. That is the intended trade: you are present at the install, whereas the
 silent widening it replaces was not visible at all. To grant one:
 
@@ -348,7 +370,7 @@ OpenCode's `opencode.json` with no per-provider work.
 | When | Providers |
 |---|---|
 | **Install time** — written into a config file the CLI reads later | `kiro_cli`, `opencode_cli` |
-| **Launch time** — recomputed each time a terminal is created | `claude_code`, `codex`, `kimi_cli`, `cursor_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`, `mcode`, `qwen_cli` |
+| **Launch time** — recomputed each time a terminal is created | `claude_code`, `codex`, `kimi_cli`, `cursor_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`, `mcode`, `qwen_cli`, `vibe` |
 | **Never** — the provider builds no MCP configuration at all | `hermes`, `mock_cli` |
 
 The last row is *reported*, not silent: installing an agent for one of those
@@ -458,15 +480,16 @@ Some entries are rejected, always with a report and never silently:
 
   | Delivery | Providers | How |
   |---|---|---|
-  | Native field | `codex`, `antigravity_cli`, `opencode_cli`, `kimi_cli`, `qwen_cli` | The format documents a working-directory key, so CAO writes it directly. Codex `mcp_servers.<id>.cwd` and Antigravity `cwd` are documented; OpenCode's `McpLocalConfig.cwd`, FastMCP's `StdioMCPServer.cwd` (Kimi), and Qwen's `MCPServerConfig.cwd` are in their schemas. |
+  | Native field | `codex`, `antigravity_cli`, `opencode_cli`, `kimi_cli`, `qwen_cli`, `vibe` | The format documents a working-directory key, so CAO writes it directly. Codex `mcp_servers.<id>.cwd` and Antigravity `cwd` are documented; OpenCode's `McpLocalConfig.cwd`, FastMCP's `StdioMCPServer.cwd` (Kimi), Qwen's `MCPServerConfig.cwd` and Vibe's `MCPStdio.cwd` are in their schemas. |
   | `/bin/sh` wrapper | `grok_cli`, `mcode`, `kiro_cli`, `claude_code`, `cursor_cli`, `copilot_cli`, `omp` | The format has **no** working-directory key, so the command becomes `/bin/sh -c 'cd -- "$1" && shift && exec "$@"' cao-cwd-shim <cwd> <command> <args…>`. `exec` replaces the shell, the environment passes through, and argument boundaries survive because each argument stays a separate argv element. |
   | Nothing to carry | `hermes`, `mock_cli` | These build no MCP configuration at all and already report `mcp.provider_unsupported` per server. |
 
-  Each row was checked against that vendor's own MCP documentation on
-  2026-09-16. The table is exhaustive over CAO's providers and a test asserts
-  that, so a newly added provider cannot silently inherit a policy. Only
-  agent-plugin entries are wrapped — a `cwd` you wrote in a profile yourself is
-  passed through untouched.
+  The table's original entries were checked against each vendor's own MCP
+  documentation or schema on 2026-09-16; the `vibe` entry comes from Vibe
+  3.2.0's `MCPStdio.cwd` config schema, checked on 2026-12-19. The table is
+  exhaustive over CAO's providers and a test asserts that, so a newly added
+  provider cannot silently inherit a policy. Only agent-plugin entries are
+  wrapped — a `cwd` you wrote in a profile yourself is passed through untouched.
 - **A working directory this host cannot honour is reported, not ignored.** On a
   host with no `/bin/sh`, a wrapper provider's stdio servers are skipped with
   `mcp.cwd_unsupported` rather than started in the wrong directory; remote
@@ -595,7 +618,8 @@ want to *change CAO*. Keeping them separate means each package's skills all
 serve one story, rather than every foreign agent carrying repo-development
 instructions it will never act on.
 
-Both packages are generated from CAO's canonical `skills/` tree by
+All four packages (`cao`, `cao-contributor`, `cao-agent-plugin-lifecycle` and
+`cao-ag-ui-builder`) are generated from CAO's canonical `skills/` tree by
 `scripts/build_agent_plugin.py` and committed, with `make check-agent-plugin`
 failing CI on any drift.
 
@@ -692,13 +716,15 @@ cao install developer --provider kiro_cli
 **Delivery is not authorisation, and the difference is deliberate.** A
 plugin-provided MCP server is configured into the profile, but CAO does **not**
 append `@<server>` to an `allowedTools` list that did not name it. Per issue #573
-AC7, the alternative is worse: `resolve_allowed_tools` appends `@<server>` to any
-allowlist that is not `"*"`, so an unrelated `cao plugin add` would silently widen
-every managed agent — including the roles whose defaults exist to *deny*.
-`supervisor` is `@cao-mcp-server, fs_read, fs_list` with no `fs_write` and no
-`execute_bash` precisely so that seat must delegate; `reviewer` is read-only by
-the same design. The rule is fail-closed and is not special-cased by role, because
-role defaults enumerate what they trust **by name**.
+AC7, the alternative is worse: `resolve_allowed_tools` appends `@<server>`, for
+every server it is handed, to an allowlist CAO chose — a role default, or the
+developer default when the profile sets neither `role` nor `allowedTools` — so
+handing it plugin servers would let an unrelated `cao plugin add` silently widen
+every agent on such a default, including the roles whose defaults exist to
+*deny*. `supervisor` is `@cao-mcp-server, fs_read, fs_list` with no `fs_write`
+and no `execute_bash` precisely so that seat must delegate; `reviewer` is
+read-only by the same design. The rule is fail-closed and is not special-cased
+by role, because role defaults enumerate what they trust **by name**.
 
 An operator opts in by naming the server in the profile's `allowedTools`:
 
@@ -902,7 +928,7 @@ corpus case is a directory under `fixtures/corpus/`, and
 
 | # | Requirement | Spec | Status | CAO code | Proven by |
 |---|---|---|---|---|---|
-| 11 | Support at least one of stdio and Streamable HTTP | §7.2.1 (Transport support) | Implemented, per provider. Eight providers carry stdio, Streamable HTTP and SSE; `opencode_cli`, `codex`, `antigravity_cli` and `qwen_cli` carry stdio only; `hermes` and `mock_cli` have no MCP path, which is reported as `mcp.provider_unsupported` | `PROVIDER_TRANSPORTS` (`mcp_mapping.py:103`) | `test_mcp_launch_delivery.py::TestEveryDeliveringProviderIsCovered::test_every_provider_type_has_a_transport_row`; `test_mcp_mapping.py::TestTransportMatrix::test_http_transports_map_for_providers_that_carry_them`, `::test_a_provider_with_no_mcp_path_reports_provider_unsupported` |
+| 11 | Support at least one of stdio and Streamable HTTP | §7.2.1 (Transport support) | Implemented, per provider. Eight providers carry stdio, Streamable HTTP and SSE; `opencode_cli`, `codex`, `antigravity_cli`, `qwen_cli` and `vibe` carry stdio only; `hermes` and `mock_cli` have no MCP path, which is reported as `mcp.provider_unsupported` | `PROVIDER_TRANSPORTS` (`mcp_mapping.py:103`) | `test_mcp_launch_delivery.py::TestEveryDeliveringProviderIsCovered::test_every_provider_type_has_a_transport_row`; `test_mcp_mapping.py::TestTransportMatrix::test_http_transports_map_for_providers_that_carry_them`, `::test_a_provider_with_no_mcp_path_reports_provider_unsupported` |
 | 12 | Use each entry's declared transport for the initial connection attempt | §7.2.1 (Transport support) | Delegated. CAO never substitutes a transport: an unsupported one is skipped with `mcp.transport_unsupported` (`mcp_mapping.py:771`, §7.2.2 rule 4). The connection attempt is the provider CLI's | `_map_entry` (`mcp_mapping.py:719`) | CAO's half: `test_mcp_mapping.py::TestTransportMatrix::test_an_unsupported_transport_is_skipped_not_substituted`; `test_mcp_launch_delivery.py::TestKimiCarriesTheDeclaredTransport::test_an_sse_plugin_server_reaches_kimi_as_transport_sse` |
 | 13 | Validate the closed top-level `mcp.json` and each server entry independently | §7.2.1, §7.2.2 | Implemented | `_document_errors` (`mcp_mapping.py:626`); `_server_errors` (`:646`) | corpus `mcp-invalid`; `test_mcp_mapping.py::TestTheDocumentEntryBoundary::test_one_invalid_server_does_not_drop_its_valid_siblings`; `::TestDocumentLevelFailures::test_an_unknown_top_level_key_still_disables_mcp` |
 | 14a | Keep a stdio `command` as one token, never split or placeholder-expanded, and resolve a `./` command against the plugin root | §7.2.1 (stdio) | Implemented | `_map_stdio` (`mcp_mapping.py:816`); `mcp.command_invalid` (`:835`); `mcp.command_escapes_root` (`:849`) | `test_mcp_mapping.py::TestCommandIsOneToken::test_a_command_with_spaces_is_not_split`, `::test_a_command_is_never_placeholder_expanded`, `::test_a_dot_rooted_command_is_resolved_inside_the_plugin`, `::test_a_dot_rooted_command_escaping_the_root_is_skipped` |

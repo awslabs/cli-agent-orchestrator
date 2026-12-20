@@ -1696,6 +1696,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         if value < min_value:
             raise ValueError(f"{key} must be >= {min_value}, got {value}")
         coerced = value
+    elif key == "vault" or key.startswith("vault."):
+        raise ValueError(
+            f"Edit memory.vault in {SETTINGS_FILE}, then run 'cao memory vault status' "
+            "to check the configuration."
+        )
     else:
         raise ValueError(f"Unknown memory setting: {key}")
 

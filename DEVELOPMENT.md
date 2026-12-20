@@ -13,9 +13,14 @@ This guide covers setting up your development environment and running tests for 
 
 ### 1. Clone the Repository
 
+[Fork the repository](https://github.com/awslabs/cli-agent-orchestrator/fork)
+on GitHub. Replace `<your-username>` with your GitHub username so `origin`
+points to your fork. The `upstream` remote points to the awslabs repository.
+
 ```bash
-git clone https://github.com/awslabs/cli-agent-orchestrator.git
+git clone 'https://github.com/<your-username>/cli-agent-orchestrator.git'
 cd cli-agent-orchestrator/
+git remote add upstream https://github.com/awslabs/cli-agent-orchestrator.git
 ```
 
 ### 2. Install Dependencies
@@ -153,6 +158,18 @@ The tests start an isolated `cao-server` and use a real tmux session with the
 deterministic `mock_cli` fixture; no provider account or secrets are needed. If
 you run pytest from any shell, follow the private-`TMUX_TMPDIR` instructions above
 to avoid leaving a tmux server on the default socket.
+
+The same job then runs the real Claude Code CLI against a fake Anthropic
+endpoint that the test starts on 127.0.0.1 and scripts turn by turn. It needs a
+`claude` binary on `PATH` (or `CAO_E2E_CLAUDE_BIN`), but no key and no model
+call; `$HOME` is redirected, so your own Claude login is never read:
+
+```bash
+CAO_E2E_CLAUDE_BIN="$(command -v claude)" CAO_MUST_RUN=e2e-claude-fake env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_claude_code_fake_llm.py
+```
+
+This test starts its own private tmux server under `/tmp` and stops it when the
+module finishes.
 
 ### Unit Tests
 
@@ -335,7 +352,8 @@ uv run python scripts/validate_markdown_links.py
 ### 1. Create a Feature Branch
 
 ```bash
-git checkout -b feature/your-feature-name
+git fetch upstream
+git checkout -b feat/your-feature-name upstream/main
 ```
 
 ### 2. Make Changes
@@ -371,13 +389,15 @@ uv run python scripts/mypy_ratchet.py
 
 ```bash
 git add .
-git commit -m "Add feature: description"
-git push origin feature/your-feature-name
+git commit -m "feat: add a provider setup check"
+git push -u origin feat/your-feature-name
 ```
 
 ### 7. Create Pull Request
 
-Create a pull request on GitHub. CI will automatically run tests and code quality checks.
+On GitHub, open a pull request from your fork branch into
+`awslabs/cli-agent-orchestrator` on `main`. CI will automatically run tests
+and code quality checks.
 
 ## CI/CD
 
@@ -398,8 +418,8 @@ See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a loc
 ### Comprehensive Workflow (`ci.yml`)
 
 Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:
-- **Unit tests**: Python 3.11, 3.12 matrix with coverage; provider-authenticated E2E tests are excluded
-- **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls)
+- **Unit tests**: Python 3.11, 3.12 matrix with coverage; provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
+- **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls); then the real Claude Code CLI against a scripted fake model, including an MCP `send_message` round trip
 - **Code quality**: black, isort, ruff, mypy — all blocking; mypy via a per-file ratchet (see [SKILL.md](skills/cao-contributing/SKILL.md))
 - **Security scan**: Trivy filesystem scan — fails on a committed secret of any severity, or on a fixable CRITICAL, HIGH or UNKNOWN (not yet scored) vulnerability; fixable MEDIUM and LOW vulnerabilities are uploaded to the Security tab without failing (see [SECURITY.md](SECURITY.md#running-security-scans-locally))
 - **Dependency Security**: Full locked npm, Bun, uv, and Cargo graphs, including dev dependencies and unfixed advisories, scanned; every HIGH/CRITICAL finding in the shipped set (measured from the builds) a malware advisory anywhere, a toolchain HIGH/CRITICAL with a fix that the PR adds or changes, or any scan/producer/completeness error blocks, while other toolchain-only findings are reported without blocking. Also verifies the installed dependency mitigations. The Python 3.12 unit job runs a real-Trivy dev-inventory regression; see [SECURITY.md](SECURITY.md#full-dependency-gate).
