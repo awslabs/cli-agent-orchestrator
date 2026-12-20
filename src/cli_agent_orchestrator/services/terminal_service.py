@@ -2204,6 +2204,20 @@ def _keep_kiro_home_out_of_session(session_name: str, kiro_launch: Optional[Kiro
         )
 
 
+def _keep_terminal_id_out_of_session(session_name: str, terminal_id: str) -> None:
+    """Keep the first terminal's ``CAO_TERMINAL_ID`` out of the session it creates.
+
+    tmux's ``new-session -e`` makes the first window's env the session's own, so
+    every window a person later opens in the session would start with the first
+    terminal's id. Every CLI that reads ``CAO_TERMINAL_ID`` would then act as
+    that terminal there: ``cao launch`` would record it as the creator of what
+    it launches and bound the launch by its ceiling. CAO's own windows set their
+    id explicitly, so none relies on the inherited value. Called inside the
+    create's rollback guard, like ``_keep_kiro_home_out_of_session``.
+    """
+    get_backend().restore_session_env(session_name, "CAO_TERMINAL_ID", terminal_id)
+
+
 def _role_labels(agent_profile: str, caller_id: Optional[str]) -> dict[str, str]:
     """Labels written with a terminal: its profile and, for a worker, its caller.
 
@@ -2476,11 +2490,11 @@ async def create_terminal(
                point the two requests are the same request by every property
                the server can observe, and reuse is the defensible answer.
                This is a REAL case rather than a hypothetical one, and
-               specifically on the fresh-session path: ``caller_id`` is a
-               caller parameter on ``POST /sessions/{name}/terminals`` ONLY --
-               ``POST /sessions`` does not expose it -- so every keyed
-               fresh-session create arrives with ``caller_id=None`` and this
-               residual is the norm there, not the exception.
+               specifically on the fresh-session path: ``POST /sessions``
+               takes an optional ``caller_id`` only from ``cao launch`` run
+               inside a CAO terminal, so every keyed operator launch arrives
+               with ``caller_id=None`` and this residual is the norm there,
+               not the exception.
             2. The DELIVERED PROMPT is not hashed, so two same-shape requests
                carrying different messages reuse one terminal. This is
                deliberate and must not be "fixed" by adding the prompt -- a
@@ -3637,6 +3651,7 @@ async def _create_terminal_unguarded(
                 try:
                     if created_session:
                         _keep_kiro_home_out_of_session(session_name, kiro_launch)
+                        _keep_terminal_id_out_of_session(session_name, terminal_id)
                         # Drop rows a previous incarnation of this session name
                         # left behind. Inside the lock, so it can never race the
                         # row write of a concurrent create for the same name.
@@ -5975,7 +5990,10 @@ async def _wait_for_post_dispatch_start(
 
     ``dispatch_generation`` is ``status_monitor.output_generation()`` sampled at
     the dispatch boundary INSIDE ``dispatch_input`` -- armed, buffer cleared, no
-    key sent yet. Two things are deliberately NOT in it: the arm bump (so a
+    key sent yet. That counter and the stamp are the same one, the screen
+    generation: a chunk that changes no cell (agy's idle mode block) moves neither,
+    so it can never make a send that did not reach the pane look like output after
+    it. Two things are deliberately NOT in it: the arm bump (so a
     redelivery's own ``notify_input_sent`` cannot satisfy the gate on a
     still-cached COMPLETED), and output emitted during ``send_keys``' submit delay
     (so a fast worker that completes before the send returns is confirmed, not
@@ -6737,7 +6755,10 @@ def get_terminal(terminal_id: str) -> Dict:
             observed_status = observation.status
             status_generation = observation.output_generation
             # The current counter, read AFTER the observation so it is never
-            # older than the stamp it is reported with. It lets a client tell
+            # older than the stamp it is reported with. It is the same counter the
+            # stamp and ``dispatch_input``'s boundary are counted in (the screen
+            # generation: a chunk that changes no cell does not move it), so the
+            # three can be compared. It lets a client tell
             # "nothing has landed since my send" from "output landed but the
             # status was never re-earned" -- the latch does not re-stamp
             # COMPLETED -> COMPLETED or the COMPLETED -> IDLE -> COMPLETED
@@ -7048,12 +7069,14 @@ def dispatch_input(
     The return value is ``status_monitor.output_generation()`` sampled at the
     dispatch boundary: after the monitor has been armed and the rolling buffer
     cleared, and before any key reaches the pane. Any output generation strictly
-    greater than it is output the terminal produced after this send -- the
-    evidence ``_wait_for_post_dispatch_start`` needs. It has to be captured here
-    rather than by the caller after this function returns, because ``send_keys``
-    includes the provider's submit delay, during which a fast worker can already
-    emit and complete; sampled afterwards, those chunks would be inside the
-    baseline and a genuine completion would read as pre-dispatch.
+    greater than it is output that changed the screen after this send -- the
+    evidence ``_wait_for_post_dispatch_start`` needs. (It is counted in the same
+    units as the status stamp and the ``output_generation`` that
+    ``GET /terminals/{id}`` reports, which is what lets a client compare them.) It
+    has to be captured here rather than by the caller after this function returns,
+    because ``send_keys`` includes the provider's submit delay, during which a fast
+    worker can already emit and complete; sampled afterwards, those chunks would be
+    inside the baseline and a genuine completion would read as pre-dispatch.
 
     Uses bracketed paste mode (-p) to bypass TUI hotkey handling. The number
     of Enter keys sent after pasting is determined by the provider's
