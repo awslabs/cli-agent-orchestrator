@@ -23,6 +23,7 @@ from cli_agent_orchestrator.cli.commands import memory as command_module
 from cli_agent_orchestrator.cli.commands.memory import memory
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.services import cleanup_service
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
@@ -132,7 +133,7 @@ class Store:
     # -- database and audit log ---------------------------------------------
 
     def sql(self, statement: str, params: tuple = ()) -> None:
-        with sqlite3.connect(self.db_path) as connection:
+        with closing_transaction(sqlite3.connect(self.db_path)) as connection:
             connection.execute(statement, params)
 
     def edge(self, source: str, target: str, *, kind: str = "supersedes", scope: str = "global"):
