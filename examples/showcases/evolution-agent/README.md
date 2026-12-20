@@ -7,24 +7,26 @@ files and subprocesses.
 
 | Module | What it guarantees |
 |--------|--------------------|
-| `state.py` | Run state with a schema version and exactly its fields, written atomically; a budget ledger in exact decimal USD with an eval-call cap, a USD cap, holds for running attempts, and billing for failed, cancelled or misreported ones |
-| `worktree.py` | Each candidate gets a detached git worktree inside one base folder. It is removed on every exit path, but only while the path still holds the folder git made. Every git call has a time limit |
+| `state.py` | Run state with a schema version and exactly its fields, written atomically; a budget ledger in exact decimal USD (at most 12 decimal places) with an eval-call cap, a USD cap, holds for running attempts, and billing for failed, cancelled or misreported ones |
+| `worktree.py` | Each candidate gets a detached, locked git worktree inside one base folder. It is removed on every exit path, but only while the base folder and the path still hold what the manager made. Git runs with a time limit, without hooks, and with only `PATH`, `HOME`, `LANG` and `LC_ALL` from your environment |
 | `integrity.py` | SHA-256 digests of the evaluator files, read without following any symlink |
 | `evaluator.py` | The evaluator runs in its own session without the listed credential variables, with a time limit, an output cap, an optional memory limit and a strict JSON result. A hidden holdout gate accepts a candidate only if every run passed and the gain is larger than noise |
 | `strict_json.py` | Strict JSON for the state file and evaluator results: no repeated keys, no NaN or infinities |
 
-`tests/fixture_target/` is a synthetic target. Its judges keep the cases, the
-answers and the verdict in their own process. They run the candidate's code in
-a child process that only returns answers. A candidate that memorises the
-public answers scores 1.0 on the public evaluator but fails the hidden holdout.
-A real fix passes both. A candidate that prints its own verdict scores 0.
+`tests/fixture_target/` is a synthetic target. Its judges keep the expected
+answers and the verdict in their own process. They send only the inputs to the
+candidate's code, which runs in a child process and returns answers. So the
+candidate sees the inputs, the holdout's included, but not the answers or the
+verdict. A candidate that memorises the public answers scores 1.0 on the public
+evaluator but fails the hidden holdout. A real fix passes both. A candidate
+that prints its own verdict scores 0.
 
 The folder name has a hyphen, so it is not a Python package: put the folder on
 `sys.path` and import the modules by name (`from state import BudgetLedger`).
 
 ## What it needs
 
-- Python 3.11 or later, git, and [uv](https://docs.astral.sh/uv/) (set up as in [DEVELOPMENT.md](../../../DEVELOPMENT.md))
+- Python 3.11 or later, Git 2.36 or later (for `git worktree list --porcelain -z`), and [uv](https://docs.astral.sh/uv/) (set up as in [DEVELOPMENT.md](../../../DEVELOPMENT.md))
 - Linux or macOS (the memory-limit test runs on Linux only)
 
 ## How to run it
@@ -47,6 +49,8 @@ A passing run ends with `N passed` and no failures or errors. Among the tests:
   `verify()` right before each run that scores the candidate.
 - Write each evaluator as the fixture judges are written: the verdict comes from
   the evaluator's own process, never from candidate code.
+- Give candidate code no storage that outlives a run. It sees the holdout inputs
+  while it is judged, and could fit later answers to them.
 - Treat a `WorktreeError` from `candidate()` as a failed candidate. The check of
   the source repo's branch, `HEAD` and remotes reports a change. It does not undo
   it: refs and config are shared with every candidate.
@@ -58,10 +62,13 @@ A passing run ends with `N passed` and no failures or errors. Among the tests:
   user or in a container.
 - The evaluator's environment drops the listed credential variables only. Other
   secrets in the environment or in files stay readable.
-- Candidates share the source repo's `.git` folder. A candidate can add hooks or
-  config there, which later git commands in that repo run.
+- Candidates share the source repo's `.git` folder, and a candidate can add hooks
+  or config there. The manager's git commands run no hooks, fsmonitor, pager or
+  ssh command, and get only `PATH`, `HOME`, `LANG` and `LC_ALL` from your
+  environment. Other config, such as a filter driver, still runs during later
+  checkouts. Git commands that you run in that repo yourself run all of it, with
+  your whole environment.
 
 ## Clean up
 
-Nothing to clean up. The tests work in pytest's temporary folders and remove
-each worktree they create.
+Nothing to clean up. The tests work in pytest's temporary folders.
