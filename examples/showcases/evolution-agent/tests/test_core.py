@@ -5,8 +5,10 @@ about what those do, not about mocks of them.
 """
 
 import asyncio
+import hashlib
 import importlib.util
 import json
+import math
 import os
 import secrets
 import shutil
@@ -554,6 +556,16 @@ def test_credentials_are_stripped_from_the_evaluator_env(tmp_path, monkeypatch):
     assert seen.isdisjoint(stripped)
 
 
+# SHA-256 of json.dumps([sorted(prefixes), sorted(exact names)]) of the reviewed policy. It pins
+# every entry without naming a provider here; changing the policy needs a review and a new digest.
+REVIEWED_POLICY_SHA256 = "4118b5dff6e7ec698f16247922dbf53ce6509cceefa3315c0013df4a3a633ce5"
+
+
+def test_the_stripped_names_match_the_reviewed_policy():
+    policy = [sorted(evaluator.CREDENTIAL_PREFIXES), sorted(evaluator.CREDENTIAL_NAMES)]
+    assert hashlib.sha256(json.dumps(policy).encode()).hexdigest() == REVIEWED_POLICY_SHA256
+
+
 def test_timeout_kills_the_whole_process_group(tmp_path):
     pid_file = tmp_path / "grandchild.pid"
     code = (
@@ -618,6 +630,8 @@ VALID = '{"score": 0.5, "passed": true, "metrics": {}}'
         '{"passed": true, "metrics": {}}',
         VALID.replace("{}", '{}, "extra": 1'),
         VALID + " " + VALID,
+        '{"score": 1, "passed": false, "metrics": {}, "passed": true}',  # a repeated key
+        VALID.replace("{}", '{"m": 1, "m": 2}'),
         VALID.replace("{}", '{"m": "\xff"}').encode("latin-1"),  # not UTF-8
         b"[" * 100_000,  # nested past the recursion limit
     ],
@@ -652,6 +666,22 @@ def test_evaluator_output_goes_through_the_strict_parser(tmp_path):
         BoundedEvaluator(python(code), timeout_s=30).run(tmp_path)
 
 
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_output_past_the_byte_cap_stops_the_evaluator(tmp_path, stream):
+    code = f"import sys\nwhile True:\n    sys.{stream}.buffer.write(b'x' * 65536)\n"
+    started = time.monotonic()
+    with pytest.raises(EvaluationError, match="passed 1048576 bytes"):
+        BoundedEvaluator(python(code), timeout_s=60, max_output_bytes=1 << 20).run(tmp_path)
+    assert time.monotonic() - started < 15  # stopped at the cap, long before the timeout
+
+
+def test_output_up_to_the_byte_cap_is_read_whole(tmp_path):
+    payload = VALID + " " * 1000
+    code = f"import sys; sys.stdout.write({payload!r})"
+    run = BoundedEvaluator(python(code), timeout_s=30, max_output_bytes=len(payload)).run
+    assert run(tmp_path) == EvalResult(0.5, True, {})
+
+
 def test_holdout_gate_rejects_overfit_and_accepts_genuine_improvement(repo, tmp_path):
     public = BoundedEvaluator(PUBLIC, timeout_s=30)
     gate = HoldoutGate(BoundedEvaluator(HOLDOUT, timeout_s=30))
@@ -673,32 +703,61 @@ def test_holdout_gate_rejects_overfit_and_accepts_genuine_improvement(repo, tmp_
 
 
 SCRIPTED = (
-    "import json, pathlib; f = pathlib.Path('scores.txt'); first, *rest = f.read_text().split(); "
-    "f.write_text(' '.join(rest)); print(json.dumps({'score': float(first), 'passed': True, 'metrics': {}}))"
+    "import json, pathlib; f = pathlib.Path('runs.json'); (score, passed), *rest = json.loads(f.read_text()); "
+    "f.write_text(json.dumps(rest)); print(json.dumps({'score': score, 'passed': passed, 'metrics': {}}))"
 )
+
+
+def scripted_gate(tmp_path: Path, baseline: list, candidate: list) -> GateDecision:
+    """Compare two folders whose evaluator replays the listed runs: a score, or (score, passed)."""
+    folders = [tmp_path / "baseline", tmp_path / "candidate"]
+    for folder, runs in zip(folders, (baseline, candidate)):
+        folder.mkdir()
+        replay = [run if isinstance(run, tuple) else (run, True) for run in runs]
+        (folder / "runs.json").write_text(json.dumps(replay))
+    decision = HoldoutGate(BoundedEvaluator(python(SCRIPTED), timeout_s=30)).compare(*folders)
+    assert all((folder / "runs.json").read_text() == "[]" for folder in folders)  # each run once
+    return decision
+
+
+BASELINE = [0.5, 0.75, 0.625]  # mean 0.625, range 0.25, all exact in binary: the bar is 0.875
 
 
 @pytest.mark.parametrize(
-    "candidate_scores, accepted",
+    "candidate, accepted",
     [
-        ("0.75 0.75 0.75", False),
-        ("0.85 0.85 0.85", True),
-        ("0.95 0.65 0.95", False),
-        ("0.6 0.6 0.6", False),
+        ([0.75] * 3, False),
+        ([0.875] * 3, False),
+        ([0.9375] * 3, True),
+        ([1.0, 0.5, 1.0], False),
+        ([0.5] * 3, False),
+        ([(1.0, True), (1.0, False), (1.0, True)], False),
     ],
-    ids=["gain-within-noise", "gain-beyond-noise", "noisy-candidate", "no-gain"],
+    ids=[
+        "gain-within-noise",
+        "exactly-at-the-bar",
+        "gain-beyond-noise",
+        "noisy-candidate",
+        "no-gain",
+        "high-mean-one-failed-run",
+    ],
 )
-def test_holdout_gate_needs_a_gain_beyond_noise(tmp_path, candidate_scores, accepted):
-    baseline, candidate = tmp_path / "baseline", tmp_path / "candidate"
-    for folder, scores in ((baseline, "0.5 0.7 0.6"), (candidate, candidate_scores)):
-        folder.mkdir()
-        (folder / "scores.txt").write_text(scores)
-    decision = HoldoutGate(BoundedEvaluator(python(SCRIPTED), timeout_s=30)).compare(
-        baseline, candidate
-    )
+def test_holdout_gate_needs_every_run_passed_and_a_gain_beyond_noise(tmp_path, candidate, accepted):
+    decision = scripted_gate(tmp_path, BASELINE, candidate)
     assert decision.accepted is accepted
-    assert decision.baseline_mean == pytest.approx(0.6)
-    assert (baseline / "scores.txt").read_text() == "" == (candidate / "scores.txt").read_text()
+    assert decision.baseline_mean == 0.625
+
+
+@pytest.mark.parametrize(
+    "baseline, candidate, expected",
+    [
+        ([1e308] * 3, [1e308] * 3, GateDecision(False, 1e308, 1e308, 0.0)),
+        ([-1e308, 1e308, 0.0], [1e308] * 3, GateDecision(False, 0.0, 1e308, math.inf)),
+    ],
+    ids=["equal-scores-at-the-float-limit", "range-past-the-float-limit"],
+)
+def test_holdout_gate_survives_scores_near_the_float_limit(tmp_path, baseline, candidate, expected):
+    assert scripted_gate(tmp_path, baseline, candidate) == expected
 
 
 def test_holdout_gate_needs_repeats_to_measure_noise():

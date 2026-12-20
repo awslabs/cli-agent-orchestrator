@@ -1,18 +1,21 @@
 """Bounded evaluator subprocesses and a hidden-holdout acceptance gate."""
 
-import json
 import math
 import os
 import resource
+import selectors
 import signal
 import statistics
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+
+import strict_json
 
 # The evaluator runs candidate code, which must not reach model-provider or code-host keys.
 CREDENTIAL_PREFIXES = (
@@ -29,7 +32,7 @@ CREDENTIAL_NAMES = frozenset({"GITHUB_TOKEN", "GH_TOKEN", "SIFT_JUDGE_KEY"})
 
 
 class EvaluationError(RuntimeError):
-    """The evaluator timed out, exited non-zero, or printed a result outside the contract."""
+    """The evaluator timed out, printed too much, exited non-zero, or broke the result contract."""
 
 
 @dataclass(frozen=True)
@@ -46,31 +49,18 @@ class EvalResult:
     metrics: dict
 
 
-def _finite(token: str) -> float:
-    """Parse a JSON number or constant token, refusing ``NaN`` and infinities.
-
-    :param token: text of the token.
-    :returns: the finite float.
-    :raises ValueError: if the value is not finite.
-    """
-    value = float(token)
-    if not math.isfinite(value):
-        raise ValueError(f"non-finite number {token}")
-    return value
-
-
 def parse_result(stdout: bytes) -> EvalResult:
     """Parse evaluator stdout as exactly one strict JSON result in UTF-8.
 
     :param stdout: whole stdout: one object with the keys score, passed and metrics.
     :returns: the result.
     :raises EvaluationError: on bytes that are not UTF-8, malformed or too deeply nested
-        JSON, a non-finite number, missing or extra keys, a score that is not a number,
-        a non-bool ``passed`` or non-object metrics.
+        JSON, a repeated key, a non-finite number, missing or extra keys, a score that is
+        not a number, a non-bool ``passed`` or non-object metrics.
     """
     try:
-        data = json.loads(stdout.decode("utf-8"), parse_float=_finite, parse_constant=_finite)
-    except (ValueError, RecursionError) as exc:  # UnicodeDecodeError is a ValueError
+        data = strict_json.loads(stdout)
+    except ValueError as exc:
         raise EvaluationError(f"evaluator output is not strict JSON: {exc}") from None
     if type(data) is not dict or data.keys() != {"score", "passed", "metrics"}:
         raise EvaluationError("evaluator result needs exactly the keys score, passed and metrics")
@@ -84,24 +74,32 @@ def parse_result(stdout: bytes) -> EvalResult:
 
 @dataclass(frozen=True)
 class BoundedEvaluator:
-    """Run one evaluator command in its own session, bounded in time and optionally memory.
+    """Run one evaluator command in its own session, bounded in time, output and maybe memory.
+
+    The command is trusted and owns the verdict. It keeps the cases, the expected answers
+    and the scoring in its own process, and runs candidate code only in a child process
+    that returns answers, as ``tests/fixture_target`` shows. Candidate code that ran in
+    the evaluator's own process could print a verdict of its own.
 
     :param command: argv of the evaluator; it prints one strict JSON result.
     :param timeout_s: wall-clock limit of one run.
     :param memory_bytes: ``RLIMIT_AS`` of the evaluator and its children, or ``None``;
         Linux enforces it, macOS may not.
+    :param max_output_bytes: cap on stdout and on stderr; more output stops the run.
     """
 
     command: Sequence[str]
     timeout_s: float
     memory_bytes: int | None = None
+    max_output_bytes: int = 1 << 20
 
     def run(self, cwd: Path) -> EvalResult:
         """Run the evaluator once in ``cwd``, without provider credentials.
 
         :param cwd: folder to run in, such as a candidate worktree.
         :returns: the parsed result.
-        :raises EvaluationError: on timeout, a non-zero exit, or a result outside the contract.
+        :raises EvaluationError: on timeout, output past the cap, a non-zero exit, or a
+            result outside the contract.
         """
         env = {
             k: v
@@ -122,7 +120,7 @@ class BoundedEvaluator:
             preexec_fn=limit,
         ) as proc:
             try:
-                stdout, stderr = proc.communicate(timeout=self.timeout_s)
+                stdout, stderr = self._drain(proc)
             except subprocess.TimeoutExpired:
                 raise EvaluationError(f"evaluator timed out after {self.timeout_s} s") from None
             finally:
@@ -135,6 +133,35 @@ class BoundedEvaluator:
             raise EvaluationError(f"evaluator exited {proc.returncode}: {tail}")
         return parse_result(stdout)
 
+    def _drain(self, proc: subprocess.Popen) -> tuple[bytes, bytes]:
+        """Read stdout and stderr as they come, then wait for the exit, under one deadline.
+
+        :param proc: the running evaluator.
+        :returns: its stdout and stderr.
+        :raises subprocess.TimeoutExpired: if the deadline passes first.
+        :raises EvaluationError: if stdout or stderr passes ``max_output_bytes``.
+        """
+        deadline = time.monotonic() + self.timeout_s
+        output = {proc.stdout: bytearray(), proc.stderr: bytearray()}
+        with selectors.DefaultSelector() as selector:
+            for pipe in output:
+                selector.register(pipe, selectors.EVENT_READ)
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(proc.args, self.timeout_s)
+                for key, _ in selector.select(remaining):
+                    chunk = os.read(key.fd, 1 << 16)  # what is there now, unlike a buffered read
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                    output[key.fileobj] += chunk
+                    if len(output[key.fileobj]) > self.max_output_bytes:
+                        raise EvaluationError(
+                            f"evaluator output passed {self.max_output_bytes} bytes"
+                        )
+        proc.wait(max(deadline - time.monotonic(), 0))  # it may close its pipes and run on
+        return bytes(output[proc.stdout]), bytes(output[proc.stderr])
+
 
 @dataclass(frozen=True)
 class GateDecision:
@@ -144,7 +171,8 @@ class GateDecision:
         baseline by more than the noise margin.
     :param baseline_mean: mean holdout score of the baseline.
     :param candidate_mean: mean holdout score of the candidate.
-    :param noise_margin: the larger score range of the two sides' repeats.
+    :param noise_margin: the larger score range of the two sides' repeats; ``inf`` if that
+        range passes the float limit, and then nothing is accepted.
     """
 
     accepted: bool
@@ -185,7 +213,9 @@ class HoldoutGate:
         base = [self.evaluator.run(baseline).score for _ in range(self.repeats)]
         runs = [self.evaluator.run(candidate) for _ in range(self.repeats)]
         cand = [run.score for run in runs]
+        # statistics.mean sums exactly, so finite scores give a finite mean. The range of scores
+        # near the float limit can still overflow to inf; no gain can beat such a margin.
         margin = max(max(base) - min(base), max(cand) - min(cand))
-        base_mean, cand_mean = statistics.fmean(base), statistics.fmean(cand)
-        accepted = all(run.passed for run in runs) and cand_mean > base_mean + margin
-        return GateDecision(accepted, base_mean, cand_mean, margin)
+        base_mean, cand_mean = statistics.mean(base), statistics.mean(cand)
+        beats = math.isfinite(margin) and cand_mean > base_mean + margin
+        return GateDecision(all(run.passed for run in runs) and beats, base_mean, cand_mean, margin)
