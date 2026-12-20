@@ -11,6 +11,7 @@ from state import BudgetExceeded, BudgetLedger
 # Jeffreys prior Beta(0.5, 0.5), the default of the Beta posterior in AB-MCTS (arXiv:2503.04412).
 PRIOR = (0.5, 0.5)
 
+Action = Literal["GEN", "CONT"]
 StopReason = Literal["wall_clock", "max_generations", "plateau", "budget"]
 
 
@@ -25,7 +26,7 @@ class Selection:
         picks them.
     """
 
-    action: Literal["GEN", "CONT"]
+    action: Action
     parent_id: str | None
     island: int
     inspirations: tuple[Candidate, ...]
@@ -81,12 +82,7 @@ class ABMCTSController:
         return Selection(action, parent_id, island, inspirations)
 
     def update(
-        self,
-        node_id: str | None,
-        island: int,
-        action: Literal["GEN", "CONT"],
-        score_01: float,
-        improved: bool,
+        self, node_id: str | None, island: int, action: Action, score_01: float, improved: bool
     ) -> None:
         """Count the outcome of an attempt in the posterior of its arm.
 

@@ -182,6 +182,7 @@ def test_checkpoint_round_trips_through_strict_json():
         lambda d: d["islands"][0][0].update(score=None),
         lambda d: d["islands"][0].append(d["islands"][1][0]),  # listed under the wrong island
         lambda d: d.update(islands=[{}, []]),
+        lambda d: d["seen"].clear(),  # to_dict lists the diff of every candidate it holds
     ],
 )
 def test_checkpoint_load_refuses_corrupt_data(corrupt):

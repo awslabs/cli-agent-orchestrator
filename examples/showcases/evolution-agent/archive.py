@@ -1,10 +1,10 @@
-"""Island archive of evolution candidates: Pareto elites, dedup by diff fingerprint, ring migration."""
+"""Island archive of candidates: Pareto elites, dedup by diff fingerprint, ring migration."""
 
 import hashlib
 import math
 import sys
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Literal
 
 STATUSES = ("accepted", "rejected", "failed")
@@ -52,7 +52,7 @@ class Candidate:
     cost_usd: str
 
 
-def _finite(value: object) -> bool:
+def finite(value: object) -> bool:
     """Tell whether ``value`` is an int or float within the float range; a bool is not.
 
     :param value: value to check.
@@ -106,7 +106,7 @@ class IslandArchive:
             and 0 <= c.island < self.num_islands
             and c.status in STATUSES
             and type(c.metrics) is dict
-            and all(map(_finite, [*scores, *c.metrics.values()]))
+            and all(map(finite, [*scores, *c.metrics.values()]))
             and all(type(text) is str for text in (*texts, *c.metrics))
             and (c.parent_id is None or type(c.parent_id) is str)
         )
@@ -186,11 +186,7 @@ class IslandArchive:
         moved = 0
         for i, best in enumerate(bests):
             to = (i + 1) % self.num_islands
-            if (
-                best is None
-                or to == i
-                or any(c.diff_sha256 == best.diff_sha256 for c in self.islands[to])
-            ):
+            if best is None or any(c.diff_sha256 == best.diff_sha256 for c in self.islands[to]):
                 continue
             self.add(replace(best, island=to))
             moved += 1
@@ -213,29 +209,23 @@ class IslandArchive:
     def from_dict(cls, data: dict) -> "IslandArchive":
         """Rebuild an archive that :meth:`to_dict` described, and refuse anything else.
 
+        Adding the candidates again in their order rebuilds the same islands, so the data
+        must equal what :meth:`to_dict` of the rebuilt archive returns.
+
         :param data: the checkpoint data.
         :returns: the archive.
-        :raises ValueError: if a key is missing or extra, a size or candidate is invalid, or a
-            candidate is listed under another island than its own.
+        :raises ValueError: unless the data is exactly what :meth:`to_dict` writes for some
+            archive.
         """
-        keys = {"num_islands", "max_per_island", "migrate_every", "islands", "seen"}
-        if type(data) is not dict or data.keys() != keys:
-            raise ValueError(f"an archive checkpoint needs exactly the keys {sorted(keys)}")
-        archive = cls(data["num_islands"], data["max_per_island"], data["migrate_every"])
-        islands, seen = data["islands"], data["seen"]
-        if (
-            type(islands) is not list
-            or len(islands) != archive.num_islands
-            or not all(type(members) is list for members in islands)
-            or type(seen) is not list
-            or not all(type(s) is str for s in seen)
-        ):
-            raise ValueError("archive checkpoint islands or seen diffs are malformed")
-        names = {f.name for f in fields(Candidate)}
-        for i, members in enumerate(islands):
-            for row in members:
-                if type(row) is not dict or row.keys() != names or row["island"] != i:
-                    raise ValueError(f"malformed candidate on island {i}: {row!r}")
-                archive.add(Candidate(**row))
-        archive._seen.update(seen)
+        try:
+            archive = cls(data["num_islands"], data["max_per_island"], data["migrate_every"])
+            for members in data["islands"]:
+                for row in members:
+                    archive.add(Candidate(**row))
+            archive._seen.update(data["seen"])
+            same = archive.to_dict() == data
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"invalid archive checkpoint: {exc}") from None
+        if not same:
+            raise ValueError("an archive checkpoint must be exactly what to_dict writes")
         return archive
