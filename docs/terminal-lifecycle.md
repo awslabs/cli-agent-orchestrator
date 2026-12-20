@@ -133,10 +133,11 @@ cao config set terminal.idle_timeout.enabled true
 cao config set terminal.idle_timeout.idle_minutes 120   # default 60, from 1 to 10080
 ```
 
-It is **off by default**, and the window is minutes, not days, so think before
-turning it on: an assigned worker is idle between messages as a matter of course, and
-one closed while its supervisor still means to ask it something loses that work. The
-setting is read again every minute, so turning it on or off needs no restart.
+It is **off by default**. `idle_minutes` is in minutes, up to 10080 (a week). Set it
+longer than the longest pause a supervisor makes between messages to a worker: an
+assigned worker is idle between messages as a matter of course, and one closed while its
+supervisor still means to ask it something loses that work. The setting is read again
+every minute, so turning it on or off needs no restart.
 
 Once a minute, CAO closes a terminal only when all of these hold:
 

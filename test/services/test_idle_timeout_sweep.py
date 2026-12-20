@@ -26,7 +26,7 @@ from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.delegation import EdgeSource, EdgeState
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.manager import provider_manager
-from cli_agent_orchestrator.services import cleanup_service, terminal_service
+from cli_agent_orchestrator.services import cleanup_service, settings_service, terminal_service
 from cli_agent_orchestrator.services.inbox_service import inbox_service
 from cli_agent_orchestrator.services.settings_service import IdleTimeoutSettings
 from cli_agent_orchestrator.services.status_monitor import status_monitor
@@ -75,6 +75,9 @@ class _World:
         return cleanup_service.sweep_idle_terminals()
 
 
+_REAL_IDLE_TIMEOUT_SETTINGS = cleanup_service._idle_timeout_settings
+
+
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     engine = create_engine(
@@ -120,6 +123,26 @@ def test_off_does_nothing(world, monkeypatch):
     monkeypatch.setattr(cleanup_service, "_idle_timeout_settings", lambda: None)
     assert world.sweep() == {}
     assert world.deleted == []
+
+
+@pytest.mark.parametrize(
+    "saved, outcome",
+    [
+        ({}, {}),
+        ({"terminal": {"idle_timeout": {"enabled": False}}}, {}),
+        ({"terminal": {"idle_timeout": {"enabled": True}}}, {"closed": 1}),
+    ],
+    ids=["no block", "enabled false", "enabled true"],
+)
+def test_only_an_enabled_setting_closes_anything(world, monkeypatch, tmp_path, saved, outcome):
+    """The real setting, read from settings.json, on a child the sweep would close."""
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(saved))
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", path)
+    monkeypatch.setattr(cleanup_service, "_idle_timeout_settings", _REAL_IDLE_TIMEOUT_SETTINGS)
+    world.add(quiet=61)
+    assert world.sweep() == outcome
+    assert len(world.deleted) == outcome.get("closed", 0)
 
 
 @pytest.mark.parametrize("status", ["idle", "completed"])

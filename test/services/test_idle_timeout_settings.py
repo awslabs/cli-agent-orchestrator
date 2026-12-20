@@ -74,7 +74,10 @@ def test_range_ends_are_accepted(minutes):
     assert parse_idle_timeout_block({"idle_minutes": minutes}).idle_minutes == minutes
 
 
-def test_an_invalid_block_reads_as_off_for_the_sweep_and_warns_once(settings_file, caplog):
+def test_an_invalid_block_reads_as_off_for_the_sweep_and_warns_once(
+    settings_file, caplog, monkeypatch
+):
+    monkeypatch.setattr(cleanup_service, "_last_invalid_idle_setting", None)
     _write(settings_file, {"enabled": True, "idle_minutes": 0})
     with caplog.at_level("WARNING"):
         assert cleanup_service.sweep_idle_terminals() == {}
