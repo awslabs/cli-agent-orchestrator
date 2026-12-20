@@ -7,21 +7,24 @@ files and subprocesses.
 
 | Module | What it guarantees |
 |--------|--------------------|
-| `state.py` | Run state with a schema version, written atomically; a budget ledger with an eval-call cap, a USD cap, holds for running attempts, and billing for failed or cancelled ones |
-| `worktree.py` | Each candidate gets a detached git worktree inside one base folder, removed on every exit path; the source repo's branch, `HEAD` and remotes must not change |
-| `integrity.py` | SHA-256 digests of the evaluator files, taken before a candidate changes anything and checked before it is scored |
-| `evaluator.py` | The evaluator runs in its own session without provider credentials, with a time limit, an optional memory limit and a strict JSON result; a hidden holdout gate accepts only a gain larger than noise |
+| `state.py` | Run state with a schema version and exactly its fields, written atomically; a budget ledger in exact decimal USD with an eval-call cap, a USD cap, holds for running attempts, and billing for failed, cancelled or misreported ones |
+| `worktree.py` | Each candidate gets a detached git worktree inside one base folder. It is removed on every exit path, but only while the path still holds the folder git made. Every git call has a time limit |
+| `integrity.py` | SHA-256 digests of the evaluator files, read without following any symlink |
+| `evaluator.py` | The evaluator runs in its own session without the listed credential variables, with a time limit, an output cap, an optional memory limit and a strict JSON result. A hidden holdout gate accepts a candidate only if every run passed and the gain is larger than noise |
+| `strict_json.py` | Strict JSON for the state file and evaluator results: no repeated keys, no NaN or infinities |
 
-`tests/fixture_target/` is a synthetic target. A candidate that memorises the
-public answers scores 1.0 on the public evaluator but fails the hidden holdout;
-a real fix passes both.
+`tests/fixture_target/` is a synthetic target. Its judges keep the cases, the
+answers and the verdict in their own process. They run the candidate's code in
+a child process that only returns answers. A candidate that memorises the
+public answers scores 1.0 on the public evaluator but fails the hidden holdout.
+A real fix passes both. A candidate that prints its own verdict scores 0.
 
 The folder name has a hyphen, so it is not a Python package: put the folder on
 `sys.path` and import the modules by name (`from state import BudgetLedger`).
 
 ## What it needs
 
-- Python 3.11 or later, and git
+- Python 3.11 or later, git, and [uv](https://docs.astral.sh/uv/) (set up as in [DEVELOPMENT.md](../../../DEVELOPMENT.md))
 - Linux or macOS (the memory-limit test runs on Linux only)
 
 ## How to run it
@@ -31,6 +34,32 @@ From the repository root:
 ```bash
 uv run pytest examples/showcases/evolution-agent/tests -q --no-cov
 ```
+
+A passing run ends with `N passed` and no failures or errors. Among the tests:
+
+- the overfit candidate scores 1.0 on the public evaluator, and the holdout gate rejects it
+- a candidate that prints a verdict of its own and exits scores 0
+- a folder that takes a candidate's place is left in place, not deleted
+
+## What the caller must do
+
+- Take an `EvaluatorManifest` before a candidate changes anything, and call
+  `verify()` right before each run that scores the candidate.
+- Write each evaluator as the fixture judges are written: the verdict comes from
+  the evaluator's own process, never from candidate code.
+- Treat a `WorktreeError` from `candidate()` as a failed candidate. The check of
+  the source repo's branch, `HEAD` and remotes reports a change. It does not undo
+  it: refs and config are shared with every candidate.
+
+## Limits
+
+- This is not a sandbox. Candidate code runs as your user, so it can read your
+  files and signal your processes. For real isolation, run candidates as another
+  user or in a container.
+- The evaluator's environment drops the listed credential variables only. Other
+  secrets in the environment or in files stay readable.
+- Candidates share the source repo's `.git` folder. A candidate can add hooks or
+  config there, which later git commands in that repo run.
 
 ## Clean up
 
