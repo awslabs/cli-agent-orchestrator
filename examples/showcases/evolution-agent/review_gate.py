@@ -1,7 +1,8 @@
 """Local review evidence for an evolution patch, and a gate that every reviewer must approve.
 
 The evidence has the layout that ``.github/pr-review/pr_review.py`` reads, so the same bundle can
-also go to a full PR review. Nothing is pushed, and no pull request is opened.
+also go to a full PR review. The builder works locally. With the supplied profile, CAO launches
+Codex with ``--yolo``. The read-only instruction is a Soft, prompt-only restriction on Codex.
 """
 
 import errno
@@ -32,7 +33,7 @@ _IDENTITY = {
 _DIFF = ("-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv")
 _BUNDLE = ("pr.json", "changed_files.json", "diff.patch")
 _STEP_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # CAO's WORKFLOW_NAME_RE without server imports
-# The kit's read-only profile: CAO's reviewer profile asks for a file, not this JSON reply.
+# CAO's general reviewer profile asks for a file. This profile requests a JSON reply.
 REVIEWERS = (("claude_code", "evolution_reviewer"), ("codex", "evolution_reviewer"))
 
 
@@ -183,7 +184,8 @@ def run_review_gate(
 ) -> ReviewGateResult:
     """Ask each reviewer for a strict JSON verdict on the evidence; approve only if all approve.
 
-    Each reviewer runs as an ``idempotent`` agent step in ``source_dir``, as it only reads. The
+    Each reviewer runs as an ``idempotent`` step and is asked to read ``source_dir`` without
+    writing. On Codex this is prompt-only by default because CAO uses ``--yolo``. The
     prompt names ``head_sha`` and the SHA-256 digest of each bundle file, so CAO replays a stored
     verdict only for the same bundle, and the digests are checked again after the last review.
 
@@ -235,7 +237,7 @@ def run_review_gate(
             provider,
             agent,
             prompt,
-            recovery="idempotent",  # it only reads and reports
+            recovery="idempotent",
             step_id=step_id,
             timeout=timeout_s,
             working_directory=str(source_dir),

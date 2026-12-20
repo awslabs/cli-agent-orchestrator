@@ -1,6 +1,6 @@
 ---
 name: evolution_reviewer
-description: Read-only reviewer for the evolution-agent review gate; replies with one JSON verdict
+description: Reviews evolution-agent evidence and replies with one JSON verdict
 role: reviewer
 ---
 
