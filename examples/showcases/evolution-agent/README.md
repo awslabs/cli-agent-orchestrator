@@ -299,11 +299,11 @@ them from a CAO workflow script.
   the workflow every Sunday at 03:00, server local time, for local patches
   only. The schedule is `0 3 * * sun`, because CAO's APScheduler reads weekday
   `0` as Monday. The guard runs on dates 7 days apart from `ANCHOR`, by the
-  local date. It skips the run while a checkpoint is at the state path, or
-  while it cannot look that path up: an open hold means a drive runs or
-  crashed, and the workflow refuses a checkpoint of another run. The state
-  path is `EVOLUTION_STATE_PATH` in the `cao-server` environment, or
-  `~/evo/weekly/run/state.json`. CAO drops the guard's stderr when it exits
+  local date. The guard skips a run if it finds a checkpoint, a staged diff,
+  a non-empty patch folder or a failed lookup. It uses `EVOLUTION_STATE_PATH`
+  in the `cao-server` environment or defaults to `~/evo/weekly/run/state.json`.
+  It resolves relative overrides from `~/evo/weekly` and passes the same
+  absolute path to the workflow. CAO drops the guard's stderr when it exits
   0, and logs only `Flow evolution-weekly: skipped (execute=false)`. To see
   why a due Sunday was skipped, run the guard by hand, with the server's
   `EVOLUTION_STATE_PATH` if it sets one. On any day, its stderr names what
@@ -368,8 +368,10 @@ once, before the first Sunday:
    run for the flow to fire. If CAO refuses a scheduled run, the flow's agent
    reports the `plan_id` and stops. Approve it as in step 4 only if you expect
    the change.
-6. After you review a run's patches, move `~/evo/weekly/run` away. The next
-   due Sunday then starts a fresh run. Keep `~/evo/weekly` itself.
+6. Check `cao workflow status <run-id>` first. A running drive can have no
+   open hold between steps. After it ends, review the patches and move the
+   whole `~/evo/weekly/run/` folder. Keep `~/evo/weekly` itself. The next
+   due Sunday then starts a fresh run.
 
 ## What the caller must do
 

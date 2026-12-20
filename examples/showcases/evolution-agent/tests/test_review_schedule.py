@@ -918,6 +918,47 @@ def test_guard_runs_on_a_due_date_only_and_never_over_a_checkpoint(checkpoints, 
         assert why in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("source", ["argument", "variable"])
+def test_guard_resolves_relative_override_in_the_weekly_directory(tmp_path, source):
+    """The guard must see a weekly hold from a different server cwd and emit that exact path."""
+    weekly = tmp_path / "evo" / "weekly"
+    state = weekly / "custom" / "state.json"
+    state.parent.mkdir(parents=True)
+    strict_json.save(state, {"state": {"ledger": {"reserved": {"attempt": "0.50"}}}})
+    env = os.environ | {"HOME": str(tmp_path), "EVOLUTION_STATE_PATH": "custom/state.json"}
+    argv = [str(GUARD)]
+    if source == "argument":
+        argv.append(env["EVOLUTION_STATE_PATH"])
+        env["EVOLUTION_STATE_PATH"] = "ignored.json"
+    run = subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, check=True)
+    verdict = strict_json.loads(run.stdout)
+    assert verdict["output"]["state_path"] == str(state)
+    assert verdict["execute"] is False and b"open hold" in run.stderr
+
+
+@pytest.mark.parametrize("suffix", [".patches", ".staged"])
+def test_guard_blocks_on_leftovers_even_without_a_checkpoint(tmp_path, capsys, suffix):
+    """Files that prevent a fresh workflow must also prevent its scheduled start."""
+    state = tmp_path / "state.json"
+    leftover = tmp_path / f"state.json{suffix}"
+    if suffix == ".patches":
+        leftover.mkdir()
+        assert guard.decide(guard.ANCHOR, state)["execute"] is True
+        (leftover / "winner.diff").touch()
+    else:
+        leftover.touch()
+    assert guard.decide(guard.ANCHOR, state)["execute"] is False
+    assert str(leftover) in capsys.readouterr().err
+
+
+def test_guard_warns_about_a_live_run_even_without_an_open_hold(checkpoints):
+    """A checkpoint between steps may be live, so check status before moving the whole run."""
+    _, checkpoint = checkpoints
+    reason = guard.blocker(checkpoint)
+    assert "still running" in reason
+    assert reason.index("cao workflow status") < reason.index("move the whole run/")
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can look up any path")
 def test_guard_blocks_when_it_cannot_look_up_the_state_path(tmp_path, capsys):
     """A lookup that fails with PermissionError blocks the run: only a missing path lets it start."""
