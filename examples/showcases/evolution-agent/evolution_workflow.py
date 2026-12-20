@@ -168,23 +168,57 @@ def _fingerprint(checkout: Path, target: str) -> str:
     return fingerprint(target, mode, path.read_bytes())
 
 
-def _hidden(command: list[str], repo: Path) -> EvaluatorManifest | None:
-    """Guard the holdout judge: refuse a path in the repo, and hash the files the command names.
+def _inside(command: list[str], tree: Path) -> str | None:
+    """Find an argument that names a path in ``tree``, where candidates can read it.
 
-    Candidates can read the repo, and a relative argument names a file of the checkout that the
-    judge runs in, so no argument may name a path in the repo.
+    A relative argument names a file of the checkout that the judge runs in, so it counts if the
+    source repo or the pinned commit holds that path.
+
+    :param command: argv of the holdout evaluator.
+    :param tree: the source repo, or a clean checkout of the pinned commit.
+    :returns: the first such argument, or ``None``.
+    """
+    tree = tree.resolve()
+    for arg in command:
+        if arg and os.path.lexists(tree / arg) and (tree / arg).resolve().is_relative_to(tree):
+            return arg
+    return None
+
+
+def _holdout(command: list[str], repo: Path) -> tuple[str, Callable[[], None]]:
+    """Guard the holdout judge: refuse a path in the repo, and pin the files the command names.
+
+    Each absolute file argument, such as the judge script or the interpreter, is resolved and
+    hashed now. The checkpoint keeps one digest of the command and of those files, so a resume
+    can refuse another judge without the checkpoint naming where the judge lives.
 
     :param command: argv of the holdout evaluator.
     :param repo: the source repo.
-    :returns: digests of the absolute files that the command names, such as the judge script,
-        or ``None`` if it names none.
+    :returns: that digest, and a check to call before each gate comparison.
     :raises ValueError: if an argument names a path in the repo.
     """
-    for arg in command:
-        if os.path.lexists(repo / arg) and (repo / arg).resolve().is_relative_to(repo):
-            raise ValueError(f"holdout_eval_cmd names {arg}, in the repo, where candidates read")
-    files = [Path(a).resolve() for a in command if Path(a).is_absolute() and Path(a).is_file()]
-    return EvaluatorManifest(Path("/"), [f.relative_to("/") for f in files]) if files else None
+    if arg := _inside(command, repo):
+        raise ValueError(f"holdout_eval_cmd names {arg}, in the repo, where candidates read")
+    named = {a: Path(a).resolve() for a in command if Path(a).is_absolute() and Path(a).is_file()}
+    rels = [p.relative_to("/") for p in named.values()]
+    manifest = EvaluatorManifest(Path("/"), rels) if named else None
+    files = [(a, str(p), manifest.digests[str(p.relative_to("/"))]) for a, p in named.items()]
+    identity = hashlib.sha256(repr((command, files)).encode()).hexdigest()
+
+    def check() -> None:
+        """Refuse a file that changed, or an argument that now resolves to another file.
+
+        :raises IntegrityError: if so; the message names no path, as the archive keeps it.
+        """
+        try:
+            if any(Path(a).resolve() != p for a, p in named.items()):
+                raise IntegrityError("an argument resolves to another file")
+            if manifest:
+                manifest.verify(Path("/"))
+        except IntegrityError:
+            raise IntegrityError("a file that holdout_eval_cmd names changed") from None
+
+    return identity, check
 
 
 def _dispatch(
@@ -331,7 +365,7 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
     gate = HoldoutGate(BoundedEvaluator(holdout_cmd, EVAL_TIMEOUT_S))
     with WorktreeManager(Path(inputs["repo_dir"]), Path(inputs["work_base"])) as manager:
         repo, head = manager.repo, manager.head()
-        hidden = _hidden(holdout_cmd, repo)
+        judge_id, check_judge = _holdout(holdout_cmd, repo)
         run = {
             "run_id": os.environ.get("CAO_WORKFLOW_RUN_ID"),
             "repo": str(repo),
@@ -339,7 +373,7 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
             "target_file": target,
             "public_eval_cmd": inputs["public_eval_cmd"],
             # A digest: agents can read the checkpoint, and must not learn the hidden judge.
-            "holdout_eval_cmd": hashlib.sha256(inputs["holdout_eval_cmd"].encode()).hexdigest(),
+            "holdout_judge": judge_id,
         }
         if path.exists():
             state, archive, controller, stale = _load(path, run)
@@ -351,6 +385,8 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
         # files that the public command names are protected; their digests come from a clean
         # checkout of the pinned commit, as repo_dir may hold uncommitted edits.
         with manager.candidate("manifest", head) as clean:
+            if arg := _inside(holdout_cmd, clean):
+                raise ValueError(f"holdout_eval_cmd names {arg}, which candidate checkouts hold")
             if (clean / target).is_dir():
                 raise ValueError(f"target_file {target} is a folder in the pinned commit")
             judged = [
@@ -430,8 +466,7 @@ def _evolve(inputs: dict, agent_step: Step, clock: Callable[[], float]) -> dict:
                             save()  # a crash in a judge cannot hand the eval call back
                             result = public.run(scored)
                             if result.passed:
-                                if hidden:
-                                    hidden.verify(Path("/"))  # the hidden judge is as it was
+                                check_judge()  # the hidden judge is as it was
                                 with manager.candidate(f"{cid}-base", head) as base:
                                     decision = gate.compare(base, scored)
                 accepted = decision is not None and decision.accepted

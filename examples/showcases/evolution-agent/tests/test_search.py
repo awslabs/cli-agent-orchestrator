@@ -466,6 +466,14 @@ def run_inputs(tmp_path: Path, repo: Path, **changes) -> dict:
     }
 
 
+def copy_judges(folder: Path) -> Path:
+    """Copy the fixture's holdout judge and the public judge that it loads into ``folder``."""
+    folder.mkdir(parents=True)
+    for name in ("eval_holdout.py", "eval_public.py"):
+        shutil.copy(FIXTURE / name, folder / name)
+    return folder
+
+
 def checkpoint(root: Path, name: str = "state.json") -> tuple[EvolutionState, IslandArchive, int]:
     """The state, archive and plateau count that the run under ``root`` saved last."""
     data = strict_json.loads((root / "run" / name).read_bytes())
@@ -716,7 +724,7 @@ def test_a_checkpoint_serves_only_its_own_run_and_evaluation(tmp_path, monkeypat
     for run_id, change, field in (
         ("run-b", {}, "run_id"),
         ("run-a", {"target_file": "eval_public.py"}, "target_file"),
-        ("run-a", {"holdout_eval_cmd": holdout}, "holdout_eval_cmd"),
+        ("run-a", {"holdout_eval_cmd": holdout}, "holdout_judge"),
     ):
         monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", run_id)
         stranger = Agents([None, None])
@@ -961,11 +969,15 @@ def test_the_same_fix_with_crlf_endings_is_a_repeat_and_bytecode_is_left_out(tmp
     assert "target.py" in patch and "pycache" not in patch
 
 
-@pytest.mark.parametrize("where", ["absolute", "relative"])
+@pytest.mark.parametrize("where", ["absolute", "relative", "committed"])
 def test_a_holdout_judge_inside_the_repo_is_refused_before_any_step(tmp_path, where):
-    """A judge that candidates could read is refused, whether named by path or from the cwd."""
+    """A judge that candidates could read is refused: by path, from the cwd, or in the commit."""
     repo = init_repo(tmp_path / "src")
     shutil.copy(FIXTURE / "eval_holdout.py", repo / "hidden.py")  # untracked, yet in the repo
+    if where == "committed":  # each checkout holds it, though the working tree lost it
+        git(repo, "add", "hidden.py")
+        git(repo, "commit", "-qm", "a hidden judge")
+        (repo / "hidden.py").unlink()
     judge = str(repo / "hidden.py") if where == "absolute" else "hidden.py"
     holdout = shlex.join([sys.executable, "-I", judge])
     agents = Agents([GENUINE])
@@ -977,10 +989,7 @@ def test_a_holdout_judge_inside_the_repo_is_refused_before_any_step(tmp_path, wh
 
 def test_a_holdout_judge_that_changes_during_the_run_fails_the_gate(tmp_path):
     """The holdout files that the command names are hashed at the start and checked per gate."""
-    repo, judges = init_repo(tmp_path / "src"), tmp_path / "judges"
-    judges.mkdir()
-    for name in ("eval_holdout.py", "eval_public.py"):  # the holdout loads its sibling
-        shutil.copy(FIXTURE / name, judges / name)
+    repo, judges = init_repo(tmp_path / "src"), copy_judges(tmp_path / "judges")
 
     def fix_and_tamper(checkout):
         """Write the fix, and change the hidden judge, which runs as the same user."""
@@ -992,6 +1001,51 @@ def test_a_holdout_judge_that_changes_during_the_run_fails_the_gate(tmp_path):
     inputs = run_inputs(tmp_path, repo, max_generations=1, holdout_eval_cmd=holdout)
     summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([fix_and_tamper]))
     assert (summary["accepted_count"], summary["failure_causes"]) == (0, {"IntegrityError": 1})
+
+
+def test_a_resume_refuses_a_holdout_judge_that_changed_behind_the_same_command(tmp_path):
+    """The checkpoint binds the judge files' digests, so an edit between drives stops a resume."""
+    repo, judges = init_repo(tmp_path / "src"), copy_judges(tmp_path / "judges")
+    holdout = shlex.join([sys.executable, "-I", str(judges / "eval_holdout.py")])
+    inputs = run_inputs(tmp_path, repo, holdout_eval_cmd=holdout)
+    evolution_workflow.run_evolution(inputs | {"max_generations": 1}, step_fn=Agents([None]))
+    with (judges / "eval_holdout.py").open("a") as judge:
+        judge.write("# a new release\n")
+    agents = Agents([None, None])
+    with pytest.raises(ValueError, match="another holdout_judge"):
+        evolution_workflow.run_evolution(inputs | {"max_generations": 2}, step_fn=agents)
+    assert agents.calls == []
+    assert str(judges) not in (tmp_path / "run" / "state.json").read_text()  # a digest only
+
+
+def test_a_holdout_judge_link_that_points_elsewhere_during_the_run_fails_the_gate(tmp_path):
+    """Each check resolves the judge argument again, so a moved link cannot swap the judge."""
+    repo, judges = init_repo(tmp_path / "src"), tmp_path / "judges"
+    for release in ("v1", "v2"):  # the same bytes: only the link changes
+        copy_judges(judges / release)
+    (judges / "current").symlink_to("v1")
+
+    def fix_and_relink(checkout):
+        """Write the fix, and point current at v2, as a release script might."""
+        (checkout / "target.py").write_text(GENUINE)
+        (judges / "next").symlink_to("v2")
+        os.replace(judges / "next", judges / "current")
+
+    holdout = shlex.join([sys.executable, "-I", str(judges / "current" / "eval_holdout.py")])
+    inputs = run_inputs(tmp_path, repo, max_generations=1, holdout_eval_cmd=holdout)
+    summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([fix_and_relink]))
+    assert (summary["accepted_count"], summary["failure_causes"]) == (0, {"IntegrityError": 1})
+    assert str(judges) not in checkpoint(tmp_path)[1].islands[0][0].patch_summary
+
+
+def test_a_holdout_command_that_names_no_absolute_file_still_runs_its_gate(tmp_path, monkeypatch):
+    """With no file to pin, such as a judge found on PATH, the run starts and the gate runs it."""
+    repo = init_repo(tmp_path / "src")
+    monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
+    holdout = shlex.join([Path(sys.executable).name, "-I", "-c", "raise SystemExit(3)"])
+    inputs = run_inputs(tmp_path, repo, max_generations=1, holdout_eval_cmd=holdout)
+    summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([GENUINE]))
+    assert summary["failure_causes"] == {"EvaluationError": 1}
 
 
 def test_failure_causes_reach_the_archive_stderr_and_summary(tmp_path, capsys):
