@@ -19,7 +19,8 @@ What the checker reads in the skill (front matter excluded):
   be a parameter of a tool named in the same paragraph, or of any memory tool
   when the paragraph names none.
 * **Reply fields:** prose of the form ``\\`memory_x\\` reply \\`field\\``` (also
-  ``reply's`` / ``result`` / ``result's``) must name a key the tool function
+  ``reply's`` / ``result`` / ``result's``, optionally with one verb between, as
+  in ``reply lists``) must name a key the tool function
   builds into its reply (dict keys and ``result["..."]`` targets in its body).
 * **Setting-gated tools:** a tool that is registered only behind a setting must
   be described with ``only when \\`<setting>\\` is on`` in the same sentence that
@@ -196,7 +197,7 @@ _SPAN = re.compile(r"`([^`\n]+)`")
 _CALL = re.compile(r"\b(memory_\w+)\(")
 _TOOL_TOKEN = re.compile(r"\b(memory_\w+)\b")
 _LOOSE_PARAM = re.compile(r"^(\w+)(?:\s*=|:\s+\S)")
-_REPLY_FIELD = re.compile(r"`(memory_\w+)` (?:reply|result)(?:'s)? `(\w+)`")
+_REPLY_FIELD = re.compile(r"`(memory_\w+)` (?:reply|result)(?:'s)?(?: [a-z]+)? `(\w+)`")
 
 
 def _strip_front_matter(text: str) -> str:
@@ -308,7 +309,7 @@ def check_skill(text: str, surface: Dict[str, ToolFacts]) -> List[str]:
                     )
         named_tools |= paragraph_tools
 
-        for tool, reply_field in _REPLY_FIELD.findall(prose):
+        for tool, reply_field in _REPLY_FIELD.findall(re.sub(r"\s+", " ", prose)):
             if tool in surface and reply_field not in surface[tool].reply_keys:
                 problems.append(f"`{tool}` reply has no `{reply_field}`")
 
@@ -411,6 +412,10 @@ _FIXTURE_SURFACE = {
         (
             "The `memory_forget` reply's `deleted_path` says where.",
             "`memory_forget` reply has no `deleted_path`",
+        ),
+        (
+            "If the `memory_store` reply\nlists `undo_hint`, run it.",
+            "`memory_store` reply has no `undo_hint`",
         ),
         (
             "`memory_gated` is always there.",
