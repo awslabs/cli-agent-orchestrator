@@ -88,7 +88,7 @@ def build_local_review_evidence(
     :returns: the evidence folder, resolved.
     :raises ValueError: if ``repo`` or ``pr_number`` is invalid, ``evidence_dir`` overlaps the
         repo or holds files, the repo has no SHA-1 ids, or the patch changes another file; then
-        nothing is written.
+        no evidence file is written.
     :raises WorktreeError: if git fails, as when the patch does not apply.
     """
     if type(repo) is not str or not _REPO.fullmatch(repo):
@@ -171,7 +171,7 @@ def run_review_gate(
         "as an integer; summary, a short text. Approve only with 0 blocking findings."
     )
     verdicts = []
-    for index, (provider, agent) in enumerate(reviewers, 1):
+    for index, (provider, agent) in enumerate(reviewers):
         handle = step_fn(
             provider,
             agent,
