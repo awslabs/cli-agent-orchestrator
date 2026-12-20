@@ -838,6 +838,23 @@ def test_review_gate_fails_closed_on_any_reply_but_a_clean_approval(
     assert [verdict.approved for verdict in result.verdicts] == [True, False]
 
 
+@pytest.mark.parametrize("width", [220, 218])
+def test_review_gate_rejoins_only_pane_wraps_in_the_summary(repo, tmp_path, width):
+    """Restore a wrapped summary without joining a broken verdict or ignoring trailing text."""
+    summary = 'An escaped "quote" and a long check ' + "x" * 450
+    reply = json.dumps(json.loads(APPROVE) | {"summary": summary})
+    wrapped = "\n".join(reply[i : i + width] for i in range(0, len(reply), width))
+    before, after = APPROVE.split("approve")
+    split = (before + "app").rjust(width) + "\nrove" + after
+    step_fn, _ = reviewers_replying(wrapped, split, wrapped + " garbage")
+    gate = run_review_gate(
+        build(repo, tmp_path), repo, reviewers=(("codex", "reviewer"),) * 3, step_fn=step_fn
+    )
+    assert [v.approved for v in gate.verdicts] == [True, False, False]
+    assert gate.verdicts[0].summary == summary
+    assert not gate.approved and gate.blocking_findings == 2
+
+
 def test_review_gate_without_a_reviewer_does_not_approve(repo, tmp_path):
     """No verdict is no approval."""
     step_fn, _ = reviewers_replying()

@@ -287,6 +287,27 @@ def _identity(evidence: Path) -> str:
     return f"head_sha {head}; SHA-256 {digests}"
 
 
+def _unwrap_summary(text: str) -> str:
+    """Restore terminal rows only when every wrap falls inside the summary string.
+
+    :param text: the shim's last message from a 220-column pane. A response marker and
+        space can take two columns before the provider strips them.
+    :returns: the rejoined text, or the original for strict parsing if the wraps are ambiguous.
+    """
+    rows = text.split("\n")
+    if len(rows) == 1 or not all(218 <= len(row) <= 220 for row in rows[:-1]):
+        return text
+    joined = "".join(rows)
+    summary = re.search(r'"summary"\s*:\s*"((?:[^"\\]|\\.)*)"', joined)
+    if (
+        summary
+        and summary.start(1) <= len(rows[0])
+        and len(joined) - len(rows[-1]) <= summary.end(1)
+    ):
+        return joined
+    return text
+
+
 def _verdict(reviewer: str, output: object) -> ReviewVerdict:
     """Read one reviewer's reply; anything but the exact verdict object fails closed.
 
@@ -294,8 +315,10 @@ def _verdict(reviewer: str, output: object) -> ReviewVerdict:
     :param output: the output of the reviewer's step.
     :returns: the verdict.
     """
+    if type(output) is not str:
+        return ReviewVerdict(reviewer, False, 1, "the reply is not JSON text")
     try:
-        data = strict_json.loads(str(output).encode())
+        data = strict_json.loads(_unwrap_summary(output).encode())
     except ValueError as exc:
         return ReviewVerdict(reviewer, False, 1, f"the reply is not strict JSON: {exc}")
     if type(data) is not dict or data.keys() != {"verdict", "blocking_findings", "summary"}:
