@@ -1540,7 +1540,7 @@ def _terminal_id_from_detail(detail: str) -> Optional[str]:
     Fallback for an older server that returns a plain-string ``detail`` instead
     of the structured object. The current run-step endpoint returns terminal_id
     as a structured field (see ``_parse_run_step_error``); this regex is only
-    used when that field is absent.
+    used when that field is absent, and never for a 5xx (issue #1261).
     """
     match = re.search(r"terminal ([a-f0-9]{8})\b", detail)
     return match.group(1) if match else None
@@ -1559,7 +1559,11 @@ def _parse_run_step_error(
     (+ regex terminal-id scrape) when the structured shape is absent, so a
     newer client still works against an older server. Callers can disable the
     scrape for untrusted launch text without discarding structured worker ids.
+    A 5xx is never scraped: the server names a 5xx's worker as a field, so
+    ``terminal <id>`` text in a plain-string 5xx (the catch-all 500, a proxy)
+    does not name the step's worker (issue #1261).
     """
+    scrape_terminal_id = scrape_terminal_id and response.status_code < 500
     try:
         payload = response.json()
     except ValueError:
@@ -1571,7 +1575,14 @@ def _parse_run_step_error(
         message = detail.get("message") or f"status {response.status_code}"
         kind = detail.get("kind")
         rule = detail.get("rule", "unexpected_failure") if kind == "ephemeral_policy" else None
-        return kind, message, detail.get("terminal_id"), rule
+        field_tid = detail.get("terminal_id")
+        if response.status_code >= 500 and not (
+            isinstance(field_tid, str) and _TERMINAL_ID_PATTERN.fullmatch(field_tid)
+        ):
+            # A 5xx names its worker only through this field (issue #1261), and the
+            # caller may DELETE that id on a remote node: accept only a well-formed id.
+            field_tid = None
+        return kind, message, field_tid, rule
     if isinstance(detail, str) and detail:
         tid = _terminal_id_from_detail(detail) if scrape_terminal_id else None
         return None, detail, tid, None
