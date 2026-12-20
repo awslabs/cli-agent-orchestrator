@@ -21,12 +21,13 @@ SKILL_MD = CANONICAL / "SKILL.md"
 # Each a whole line of the skill: a reworded rule, or one with an added exception, fails.
 RULE_LINES = (
     '- **Standalone** (`load_skill(name="cao-code-coach")`, the primary path in CAO, or `/cao-code-coach [ref]`, which works only where the client installs the skill natively): coach the commit, diff, or files the user names. Skip Phase 3 if no Reviewer report exists. Send no callbacks.',
+    "If the slice has more than about 120 changed code lines, ask the user, instead of Question 1, to split it into parts. In Standalone mode, coach the sub-slice that the user picks. In the CAO Gate, report `STOPPED_BEFORE_MASTERY (slice too large: <the user's split>)`, so that the supervisor assigns each part as its own gate.",
     "1. Strictly read-only: never edit, write, move, or delete repository files, and never run mutating shell commands (file writes, installs, `git commit`, `git checkout`, network calls).",
     "2. Call only two CAO MCP tools: `load_skill`, to load a skill, and `send_message`, only for the two logical CAO callbacks. Every other CAO MCP tool is forbidden, including `memory_*`, `store_lesson`, `report_outcome`, `update_metadata`, `delete_terminal`, `assign*`, `handoff`, `workflow_*`, and `emit_ui`.",
     "3. Ask strictly one question per turn, then stop. A partial answer, reflection, or clarification request does not permit a new question: reply to it and stop. Ask the next question only when the user asks to continue.",
     '4. Never accept a bare "I get it", a self-rating, or an agent-written answer as mastery evidence. Certify only the user\'s own reasoning at score `>= 3` on each Phase 2 area.',
     "`COACH_READY` and the final `GATE_STATUS` report are the two logical callbacks of one gate. Use the supervisor terminal ID only as `receiver_id`, or omit `receiver_id` to reach the assigning terminal.",
-    "2. Before you show anything, call `send_message` with `COACH_READY | terminal=<CAO_TERMINAL_ID> | slice=<ref> | status=WAITING_FOR_USER_MASTERY`. Write `terminal=unknown` unless the task explicitly names your own terminal ID; never put the supervisor ID in `terminal=`.",
+    "2. Before you show anything, call `send_message` with `COACH_READY | terminal=<CAO_TERMINAL_ID> | slice=<ref> | status=WAITING_FOR_USER_MASTERY (not the result; wait for GATE_STATUS)`. Write `terminal=unknown` unless the task explicitly names your own terminal ID; never put the supervisor ID in `terminal=`.",
     "**Final turn (`GATE_STATUS`)**: call `send_message` with the report below. Report `MASTERY_CERTIFIED` only when the user scored `>= 3` on each Phase 2 area and every Reviewer finding has a decision. For a purely mechanical slice (lockfile, rename), the user may write `SKIP_GATE: <reason>`; then report `SKIPPED_MECHANICAL (<user reason>)`. If the user stops before mastery, report `STOPPED_BEFORE_MASTERY (<gaps>)` with the strengths and gaps in `MASTERY_EVIDENCE`; to resume, the supervisor assigns the gate again. The gate closes when the supervisor has the final report.",
     "GATE_STATUS: MASTERY_CERTIFIED | SKIPPED_MECHANICAL (<user reason>) | STOPPED_BEFORE_MASTERY (<gaps>)",
     "ACTION_REQUIRED: NONE | REVISE_SLICE",
@@ -71,13 +72,13 @@ def _delivery_rules_hold(text: str) -> bool:
 
 @pytest.mark.parametrize("skill_dir", [CANONICAL, PACKAGE], ids=["canonical", "package"])
 def test_each_copy_loads_within_limits_and_names_no_private_setup(skill_dir: Path) -> None:
-    """Each copy loads in CAO, fits the Agent Skills limits, and names no personal home path."""
+    """Each copy loads within limits, leaves invocation to Modes, and names no home path."""
     metadata = skills.validate_skill_folder(skill_dir)
     text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     assert metadata.name == "cao-code-coach"
     assert 0 < len(metadata.description) <= skills.AGENT_SKILLS_DESCRIPTION_MAX
     assert "Not for" in metadata.description
-    assert metadata.description.index("load_skill") < metadata.description.index("/cao-code-coach")
+    assert [p for p in ("load_skill", "/cao-code-coach") if p in metadata.description] == []
     assert len(text.splitlines()) <= skills.AGENT_SKILLS_BODY_MAX_LINES
     assert [token for token in BANNED if token.lower() in text.lower()] == []
 

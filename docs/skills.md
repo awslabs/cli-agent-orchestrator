@@ -104,6 +104,13 @@ cao init
 
 `cao init` seeds only missing skills, so it restores the removed one with the current text and leaves every other skill as it is. Do not do this for a skill you edited: removing it deletes your edits.
 
+An install seeded before the release that added the Optional Comprehension Gate section to `cao-supervisor-protocols` keeps the old text of that skill, so its supervisor has no rules for waiting on the `cao-code-coach` gate and routing its report. To use the gate on such an install, refresh the skill the same way, if you did not edit it:
+
+```bash
+cao skills remove cao-supervisor-protocols
+cao init
+```
+
 CAO ships with built-in skills including:
 
 | Skill | Description |
@@ -111,6 +118,7 @@ CAO ships with built-in skills including:
 | `cao-agent-routing` | Finds the best installed profile for specialist work before delegation |
 | `cao-supervisor-protocols` | Multi-agent orchestration patterns for supervisors: `assign`, `handoff`, idle-based message delivery |
 | `cao-worker-protocols` | Worker-side callback and completion rules for assigned and handed-off tasks |
+| `cao-code-coach` | Read-only comprehension gate: teaches the user one small reviewed code slice, one question per turn, and reports the result to the supervisor |
 | `cao-agent-plugin-creator` | Authors a new Agent Plugins 1.0.0 package from an empty directory: the `plugin.json` manifest, `skills/`, and an optional `mcp.json` |
 | `cao-agent-plugin-audit` | Audits an existing Agent Plugins 1.0.0 package against the vendored schemas and the Agent Skills limits that `cao plugin validate` only warns about, using a bundled validator that needs no CAO install |
 
