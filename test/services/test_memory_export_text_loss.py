@@ -353,3 +353,93 @@ class TestImportReportCounters:
         assert report.history_not_imported == 0
         assert "created dates not carried" not in output
         assert "history files not imported" not in output
+
+
+# The header line does not match the topic header shape (here the tags field is
+# missing). Before #1859 the wide timed-heading match made such a note visible.
+MALFORMED_HEADER = "<!-- id: {id} | scope: global | type: reference -->"
+# The header line has the shape, but its type is not a MemoryType. Before #1859
+# this raised a ValidationError out of recall; it must stay invisible, not raise.
+INVALID_TYPE_HEADER = "<!-- id: {id} | scope: global | type: bogus | tags: hand -->"
+
+
+def _bad_topic(path: Path, key: str, header: str, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"# {key}\n{header.format(id=uuid.uuid4())}\n\n{body}\n", encoding="utf-8")
+
+
+def _parse(tmp_path: Path, key: str, header: str, body: str) -> tuple[Any, Any]:
+    path = tmp_path / "global" / "wiki" / "global" / f"{key}.md"
+    _bad_topic(path, key, header, body)
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'bad.db'}", connect_args={"check_same_thread": False}
+    )
+    Base.metadata.create_all(bind=engine)
+    entry = {
+        "key": key,
+        "scope": "global",
+        "scope_id": None,
+        "memory_type": "reference",
+        "tags": "split",
+        "updated_at": "2026-11-14T05:54:00Z",
+        "relative_path": f"global/{key}.md",
+    }
+    return MemoryService(tmp_path, engine)._parse_wiki_file_with_split(
+        path, path.read_text(encoding="utf-8"), entry
+    )
+
+
+class TestHeaderInvalidTimedHeading:
+    """#1859 F3: a note whose header line is not a topic header and whose only
+    timed heading has the time later in it (``## Status (<ts>)``) was visible
+    before the narrowing. It must stay visible and keep every body line."""
+
+    def test_parse_keeps_the_whole_body(self, tmp_path):
+        memory, split = _parse(tmp_path, "bad-header", MALFORMED_HEADER, DELTA_BODY)
+
+        assert memory is not None and split is not None
+        assert memory.content == DELTA_BODY
+        assert split.latest_section == DELTA_BODY
+        assert split.history_range is None
+        assert memory.memory_type == "reference"
+
+    def test_without_any_timed_heading_it_stays_invisible(self, tmp_path):
+        memory, split = _parse(
+            tmp_path, "bad-plain", MALFORMED_HEADER, "Just text.\n## Notes\nMore."
+        )
+
+        assert memory is None and split is None
+
+    def test_invalid_type_stays_invisible_without_raising(self, tmp_path):
+        memory, split = _parse(tmp_path, "bad-type", INVALID_TYPE_HEADER, DELTA_BODY)
+
+        assert memory is None and split is None
+
+    def test_recall_export_and_import_keep_it_whole(self, tmp_path):
+        source = _service(tmp_path, "bad-source")
+        _run(source.store(content="placeholder", scope="global", key="rt-bad"))
+        _bad_topic(
+            source.get_wiki_path("global", None, "rt-bad"), "rt-bad", MALFORMED_HEADER, DELTA_BODY
+        )
+
+        recalled = {m.key: m for m in _run(source.recall(scope="global", limit=10, scan_all=True))}
+        dest = tmp_path / "bad-bundle"
+        export = OkfArchiveBackend(source).export_bundle("global", None, dest, True, False)
+        imported = _service(tmp_path, "bad-imported")
+        report = OkfArchiveBackend(imported).import_bundle(dest, "global", "skip", False)
+        reimported = {
+            m.key: m for m in _run(imported.recall(scope="global", limit=10, scan_all=True))
+        }
+
+        assert recalled["rt-bad"].content == DELTA_BODY
+        assert export.exported == 1
+        meta, lines = _bundle_body(dest / "rt-bad.md")
+        assert not any(line.startswith("<!--") for line in lines)
+        assert meta["description"] == "Delta summary paragraph."
+        assert report.imported == 1
+        content = reimported["rt-bad"].content.splitlines()
+        for line in DELTA_BODY_LINES:
+            if line:
+                assert line in lines
+                assert line in content
+        assert ")" not in content
