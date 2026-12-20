@@ -57,7 +57,7 @@ INPUTS = {
     "num_islands": {"type": "int", "required": False, "default": 2},
     "migrate_every": {"type": "int", "required": False, "default": 4},
     "seed": {"type": "int", "required": False, "default": 0},
-    "preflight_provider": {"type": "string", "required": False, "default": "mistral_vibe"},
+    "preflight_provider": {"type": "string", "required": False, "default": "claude_code"},
     "preflight_agent": {"type": "string", "required": False, "default": "reviewer"},
     "mutator_providers": {"type": "string", "required": False, "default": "claude_code,codex"},
     "mutator_agents": {"type": "string", "required": False, "default": "developer"},

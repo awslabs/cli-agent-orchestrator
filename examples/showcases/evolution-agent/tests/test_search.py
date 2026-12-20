@@ -67,6 +67,7 @@ def test_fingerprint_keeps_binary_bytes_and_tells_paths_and_modes_apart():
 
 
 def test_every_status_registers_its_diff_for_dedup():
+    """Accepted, rejected and failed candidates all register their fingerprint for dedup."""
     archive = IslandArchive(num_islands=2, max_per_island=4, migrate_every=2)
     for i, status in enumerate(("accepted", "rejected", "failed")):
         archive.add(cand(f"c{i}", island=i % 2, status=status, diff=f"diff {i}"))
@@ -95,6 +96,7 @@ def test_every_status_registers_its_diff_for_dedup():
     ],
 )
 def test_add_refuses_an_invalid_candidate_and_registers_nothing(change):
+    """An invalid candidate is refused, and the islands and seen fingerprints stay as they were."""
     archive = IslandArchive(num_islands=2, max_per_island=4, migrate_every=2)
     with pytest.raises(ValueError):
         archive.add(replace(cand("c"), **change))
@@ -103,6 +105,7 @@ def test_add_refuses_an_invalid_candidate_and_registers_nothing(change):
 
 
 def test_pareto_front_holds_the_non_dominated_accepted_candidates():
+    """The front holds the accepted candidates that no other one beats on score and the metrics."""
     archive = IslandArchive(num_islands=1, max_per_island=8, migrate_every=2)
     for c in (
         cand("fast", score=0.9, metrics={"speed": 0.1}),
@@ -117,6 +120,7 @@ def test_pareto_front_holds_the_non_dominated_accepted_candidates():
 
 
 def test_trimming_keeps_the_elite_and_drops_failed_then_rejected_then_weak_candidates():
+    """A full island drops failed, then rejected, then weak candidates; their fingerprints stay."""
     archive = IslandArchive(num_islands=1, max_per_island=3, migrate_every=2)
     for c in (cand("best", score=0.9), cand("weak", score=0.2), cand("lost", 0, 0.0, "failed")):
         archive.add(c)
@@ -130,6 +134,7 @@ def test_trimming_keeps_the_elite_and_drops_failed_then_rejected_then_weak_candi
 
 
 def test_pareto_elites_stay_even_past_the_cap():
+    """Candidates on the Pareto front stay, even when they hold the island above its cap."""
     archive = IslandArchive(num_islands=1, max_per_island=1, migrate_every=2)
     archive.add(cand("tie-a", score=0.9))
     archive.add(cand("tie-b", score=0.9))
@@ -138,6 +143,7 @@ def test_pareto_elites_stay_even_past_the_cap():
 
 
 def test_inspirations_are_the_top_elite_then_a_spread_of_the_rest():
+    """Inspirations are the best accepted candidate, then others spread over the rank order."""
     archive = IslandArchive(num_islands=2, max_per_island=8, migrate_every=2)
     for i, score in enumerate((0.9, 0.8, 0.7, 0.6, 0.5)):
         archive.add(cand(f"e{i}", score=score))
@@ -145,6 +151,7 @@ def test_inspirations_are_the_top_elite_then_a_spread_of_the_rest():
     archive.add(cand("elsewhere", island=1, score=1.0))
 
     def pick(**kwargs):
+        """List the ids of the inspirations of island 0 for these arguments."""
         return [c.candidate_id for c in archive.sample_inspirations(0, **kwargs)]
 
     assert pick() == ["e0", "e4"]
@@ -154,6 +161,7 @@ def test_inspirations_are_the_top_elite_then_a_spread_of_the_rest():
 
 
 def test_ring_migration_copies_each_best_elite_once_and_skips_known_diffs():
+    """Each island's best goes to the next island once, unless that island has its fingerprint."""
     archive = IslandArchive(num_islands=3, max_per_island=8, migrate_every=2)
     archive.add(cand("a", island=0, score=0.9))
     archive.add(cand("a-weak", island=0, score=0.1))
@@ -189,6 +197,7 @@ def sample_archive() -> IslandArchive:
 
 
 def test_checkpoint_round_trips_through_strict_json():
+    """An archive survives to_dict, strict JSON and from_dict, its seen fingerprints too."""
     archive = sample_archive()
     data = strict_json.loads(json.dumps(archive.to_dict()).encode())
     loaded = IslandArchive.from_dict(data)
@@ -216,6 +225,7 @@ def test_checkpoint_round_trips_through_strict_json():
     ],
 )
 def test_checkpoint_load_refuses_corrupt_data(corrupt):
+    """from_dict refuses each kind of corrupt archive data with a ValueError."""
     data = json.loads(json.dumps(sample_archive().to_dict()))
     corrupt(data)
     with pytest.raises(ValueError):
@@ -251,6 +261,7 @@ def picks(controller: ABMCTSController, archive: IslandArchive, n: int) -> list[
 
 
 def test_thompson_selection_repeats_for_a_seed_and_pits_gen_against_cont():
+    """One seed repeats its draws, another seed differs, and GEN and CONT arms are both drawn."""
     archive = two_elites()
     first, again, other = (picks(ABMCTSController(seed), archive, 30) for seed in (7, 7, 8))
     assert first == again
@@ -259,6 +270,7 @@ def test_thompson_selection_repeats_for_a_seed_and_pits_gen_against_cont():
 
 
 def test_selection_carries_inspirations_without_its_parent():
+    """A selection brings k inspirations from its island, and never its parent among them."""
     archive = two_elites()
     archive.add(cand("c", score=0.2))
     controller = ABMCTSController(seed=0)
@@ -270,6 +282,7 @@ def test_selection_carries_inspirations_without_its_parent():
 
 
 def test_an_attempt_without_improvement_counts_as_a_failure_of_its_arm():
+    """A high reward without an improvement counts as a failure, so that arm is drawn less."""
     archive = two_elites()
     rewarded, penalised = ABMCTSController(seed=3), ABMCTSController(seed=3)
     for controller, improved in ((rewarded, True), (penalised, False)):
@@ -286,6 +299,7 @@ def test_an_attempt_without_improvement_counts_as_a_failure_of_its_arm():
 
 
 def test_failed_gen_attempts_hand_the_island_to_cont():
+    """After many failed GEN attempts, an island draws CONT almost every time."""
     archive = two_elites()
     controller = ABMCTSController(seed=4)
     for _ in range(30):
@@ -296,11 +310,13 @@ def test_failed_gen_attempts_hand_the_island_to_cont():
 
 @pytest.mark.parametrize("score", [-0.1, 1.5, math.nan])
 def test_update_refuses_a_score_outside_zero_to_one(score):
+    """update refuses a reward below 0, above 1, or NaN."""
     with pytest.raises(ValueError):
         ABMCTSController(seed=0).update(None, 0, "GEN", score, improved=True)
 
 
 def test_controller_checkpoint_resumes_the_same_draws():
+    """A controller restored from its checkpoint makes the same draws as the original."""
     archive = two_elites()
     controller = ABMCTSController(seed=5)
     picks(controller, archive, 4)
@@ -338,6 +354,7 @@ def test_controller_checkpoint_is_a_copy_that_later_draws_and_updates_leave_alon
     ],
 )
 def test_controller_checkpoint_load_refuses_corrupt_data(corrupt):
+    """from_dict refuses each kind of corrupt controller data with a ValueError."""
     controller = ABMCTSController(seed=5)
     picks(controller, two_elites(), 3)
     data = json.loads(json.dumps(controller.to_dict()))
@@ -364,6 +381,7 @@ POLICY = StopPolicy(
     ],
 )
 def test_stop_policy_names_the_stopper_that_fires(generation, elapsed_s, stale, ledger, reason):
+    """check names the stopper that fires, or None, and spends nothing."""
     budget = BudgetLedger(max_eval_calls=5, max_usd="1.00", **ledger)
     before = replace(budget, reserved=dict(budget.reserved))
     assert POLICY.check(generation, elapsed_s, stale, budget) == reason
@@ -476,12 +494,12 @@ def test_a_run_skips_repeats_rejects_overfit_bills_failures_and_accepts_a_real_f
         "eval_calls": 2,  # only generations 0 and 3 reached the public evaluator
         "spent_usd": "1.75",  # each dispatched step is billed its whole hold, the failed one too
         "archive_size": 4,  # 0 rejected, 2 failed, 3 accepted, 3 migrated to island 0
-        "providers_used": ["claude_code", "codex", "mistral_vibe"],
+        "providers_used": ["claude_code", "codex"],
         "failure_causes": {"ShimError": 1},
     }
     preflight, mutations = agents.calls[0], agents.mutations()
     assert len(agents.calls) == 8 and preflight["step_id"] == "preflight"
-    assert (preflight["provider"], preflight["recovery"]) == ("mistral_vibe", "idempotent")
+    assert (preflight["provider"], preflight["recovery"]) == ("claude_code", "idempotent")
     assert [c["step_id"] for c in mutations] == [f"mutate_g{g}_i{g % 2}" for g in range(7)]
     assert {c["recovery"] for c in mutations} == {"manual"}
     assert [c["provider"] for c in mutations] == ["claude_code", "codex"] * 3 + ["claude_code"]
@@ -906,6 +924,7 @@ def test_only_finite_numbers_among_the_metrics_reach_the_archive(tmp_path):
     ],
 )
 def test_each_stopper_ends_a_run(tmp_path, changes, reason, generations):
+    """Each stopper ends a run with its own reason, after the generations it allows."""
     repo = init_repo(tmp_path / "src")
     inputs = run_inputs(tmp_path, repo, max_generations=5, **changes)
     summary = evolution_workflow.run_evolution(inputs, step_fn=Agents([None] * 5))
@@ -913,6 +932,7 @@ def test_each_stopper_ends_a_run(tmp_path, changes, reason, generations):
 
 
 def test_main_reads_the_inputs_and_prints_the_summary_for_cao(tmp_path, monkeypatch, capsys):
+    """main reads CAO_WORKFLOW_INPUTS and prints the summary as the CAO output line."""
     repo = init_repo(tmp_path / "src")
     inputs = run_inputs(tmp_path, repo, max_generations=1)
     monkeypatch.setenv("CAO_WORKFLOW_INPUTS", json.dumps(inputs))
