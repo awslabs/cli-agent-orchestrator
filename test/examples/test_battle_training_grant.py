@@ -18,6 +18,8 @@ from unittest.mock import patch
 
 import frontmatter
 import pytest
+from fastmcp import Client, FastMCP
+
 from cli_agent_orchestrator.agent_plugins.mcp_delivery import grantable_server_names
 from cli_agent_orchestrator.mcp_server import server
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
@@ -30,7 +32,6 @@ from cli_agent_orchestrator.utils.tool_mapping import (
     mcp_reference_covers,
     resolve_allowed_tools,
 )
-from fastmcp import Client, FastMCP
 
 PROFILE_PATH = (
     Path(__file__).resolve().parents[2]

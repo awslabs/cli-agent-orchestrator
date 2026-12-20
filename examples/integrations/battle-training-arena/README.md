@@ -41,10 +41,11 @@ the profile pins `provider: claude_code` so remote `type: http` MCP servers pass
 through cleanly. `allowedTools` grants `["@battle-training"]` only — no native
 file, shell, or web tools and no `@cao-mcp-server` grant — while
 `cao-mcp-server` stays in `mcpServers`. On `claude_code`, CAO blocks native
-file-reading tools (`Read`, `Glob`, `Grep`), a supervisor can still `handoff`
-to this agent, and an assigned worker can still report via callback-exempt
-`send_message`, while CAO's allowlist gate denies `memory_store`,
-`memory_forget`, `store_lesson`, `handoff`, and `assign`.
+file-reading tools (`Read`, `Glob`, `Grep`), and the allowlist gate prevents
+this agent from calling `memory_store`, `memory_forget`, `store_lesson`,
+`handoff`, or `assign`. A separate supervisor with `@cao-mcp-server` can still
+hand off work to this agent, and this agent can still report back via
+callback-exempt `send_message`.
 
 ## Security Notes
 

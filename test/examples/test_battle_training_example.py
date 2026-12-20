@@ -239,3 +239,16 @@ class TestFetchBriefing:
             assert run.main(["--url", "https://example.test/mcp", "--limit", "2", "--json"]) == 0
             json_out = json.loads(capsys.readouterr().out)
             assert json_out == sample
+
+    def test_main_sanitizes_runtime_error_escape_sequences(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        async def _failing_fetch(url: str, limit: int) -> dict[str, Any]:
+            raise RuntimeError("server\x1b[31mboom\x07")
+
+        with patch.object(run, "fetch_briefing", side_effect=_failing_fetch):
+            assert run.main(["--url", "https://example.test/mcp", "--limit", "1"]) == 1
+            err_out = capsys.readouterr().err
+            assert "\x1b" not in err_out
+            assert "\x07" not in err_out
+            assert "\\x1b[31mboom\\x07" in err_out

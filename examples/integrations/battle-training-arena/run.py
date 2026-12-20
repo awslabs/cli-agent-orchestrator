@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 from typing import Any
 
 from mcp import ClientSession
@@ -48,9 +49,7 @@ def _sanitize_terminal_text(value: Any) -> str:
 
 def _expect_dict_list(value: Any, label: str) -> list[dict[str, Any]]:
     if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
-        raise RuntimeError(
-            f"Expected a list of objects for {label}, got {type(value).__name__}"
-        )
+        raise RuntimeError(f"Expected a list of objects for {label}, got {type(value).__name__}")
     return value
 
 
@@ -72,9 +71,7 @@ def parse_tool_result(result: CallToolResult) -> Any:
         structured = getattr(result, "structured_content", None)
     if getattr(result, "isError", False) or getattr(result, "is_error", False):
         detail = text or (
-            json.dumps(structured)
-            if structured is not None
-            else "MCP tool returned an error"
+            json.dumps(structured) if structured is not None else "MCP tool returned an error"
         )
         raise RuntimeError(detail)
     if structured is not None:
@@ -85,17 +82,13 @@ def parse_tool_result(result: CallToolResult) -> Any:
         return text
 
 
-async def fetch_briefing_from_session(
-    session: Any, url: str, limit: int
-) -> dict[str, Any]:
+async def fetch_briefing_from_session(session: Any, url: str, limit: int) -> dict[str, Any]:
     """Pull public arena state using an already-initialized MCP session."""
     if limit < 1:
         raise ValueError("limit must be >= 1")
     tools = await session.list_tools()
     ladders_raw = parse_tool_result(await session.call_tool("list_ladders", {}))
-    leaderboard_raw = parse_tool_result(
-        await session.call_tool("get_ladder", {"limit": limit})
-    )
+    leaderboard_raw = parse_tool_result(await session.call_tool("get_ladder", {"limit": limit}))
     ladders_val = _extract_expected_list(ladders_raw, "ladders", "list_ladders")
     entries_val = _extract_expected_list(leaderboard_raw, "entries", "get_ladder")
     ladders = _expect_dict_list(ladders_val, "ladders")
@@ -154,7 +147,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit raw JSON briefing")
     args = parser.parse_args(argv)
 
-    briefing = asyncio.run(fetch_briefing(args.url, args.limit))
+    try:
+        briefing = asyncio.run(fetch_briefing(args.url, args.limit))
+    except RuntimeError as exc:
+        print(f"Error: {_sanitize_terminal_text(exc)}", file=sys.stderr)
+        return 1
     if args.json:
         print(json.dumps(briefing, indent=2))
     else:
