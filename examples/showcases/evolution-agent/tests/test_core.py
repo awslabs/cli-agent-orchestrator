@@ -584,6 +584,18 @@ def test_cleanup_touches_nothing_in_a_base_folder_that_replaced_its_own(repo, tm
     assert (os.listdir(base), worktrees(repo)) == ([], [repo])
 
 
+def test_create_refuses_a_base_folder_that_replaced_its_own(repo, tmp_path):
+    base = tmp_path / "wt"
+    manager = WorktreeManager(repo, base)
+    base.rename(tmp_path / "wt-moved")
+    base.mkdir()
+    (base / "data.txt").write_text("must survive\n")
+    with pytest.raises(WorktreeError, match="base folder"):
+        manager.create("c1")
+    assert (os.listdir(base), worktrees(repo)) == (["data.txt"], [repo])
+    assert (base / "data.txt").read_text() == "must survive\n"
+
+
 def test_a_locked_checkout_without_its_dotgit_file_is_cleared_and_its_name_freed(repo, tmp_path):
     manager = WorktreeManager(repo, tmp_path / "wt")
     for _ in range(2):  # the second round reuses the name, so nothing of the first may be left
@@ -666,6 +678,26 @@ def test_failed_create_keeps_a_record_that_another_lock_claims(repo, tmp_path, m
     with pytest.raises(WorktreeError, match="worktree add"):
         WorktreeManager(repo, tmp_path / "wt").create("c1")
     assert "locked other" in git(repo, "worktree", "list", "--porcelain")  # not provably its own
+
+
+@pytest.mark.parametrize("fails", [True, False], ids=["add-fails-late", "add-succeeds"])
+def test_create_leaves_a_base_folder_that_replaced_its_own_during_the_add(
+    repo, tmp_path, monkeypatch, fails
+):
+    base, moved = tmp_path / "wt", tmp_path / "wt-moved"
+    new, old = shlex.quote(str(base / "c1")), shlex.quote(str(moved / "c1"))
+    # Once git has added the checkout, the base folder moves away. A new one gets a folder at the
+    # checkout's path with a copy of its .git file, which git alone would accept and delete.
+    swap = f"mv {shlex.quote(str(base))} {shlex.quote(str(moved))} && mkdir -p {new}"
+    swap += f" && cp {old}/.git {new}/ && echo kept > {new}/data.txt"
+    fake_git(tmp_path, monkeypatch, "c1", swap + "; exit 1" * fails)
+    manager = WorktreeManager(repo, base)
+    with pytest.raises(WorktreeError, match="base folder"):
+        manager.create("c1")
+    assert sorted(os.listdir(base / "c1")) == [".git", "data.txt"]
+    assert (base / "c1" / "data.txt").read_text() == "kept\n"
+    assert (moved / "c1" / "target.py").is_file()  # the checkout and its record stay for recovery
+    assert worktrees(repo) == [repo, (base / "c1").resolve()]
 
 
 def test_git_runs_no_planted_hook_or_fsmonitor_and_gets_no_caller_env(repo, tmp_path, monkeypatch):

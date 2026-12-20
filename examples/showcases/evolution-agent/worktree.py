@@ -110,23 +110,29 @@ class WorktreeManager:
 
         If git fails after it made the checkout, as when it times out, the checkout is
         removed again before the error is raised. Only a record with this manager's lock
-        reason is removed, so a record that another checkout left there stays.
+        reason is removed, so a record that another checkout left there stays. Nothing is
+        added, adopted or removed unless the base folder is still the one this manager made;
+        a checkout that git made in a replacement stays for recovery.
 
         :param name: new entry directly in the base folder.
         :returns: the worktree path.
-        :raises WorktreeError: if the path is outside the base, the base itself, nested, or
-            already on disk or in git's records, or if git fails.
+        :raises WorktreeError: if the base folder is not the one this manager made, the path
+            is outside the base, the base itself, nested, or already on disk or in git's
+            records, or if git fails.
         """
         path = (self.base / name).resolve()
         with self._lock:
+            self._check_base()
             if path.parent != self.base or os.path.lexists(path) or path in self._registered():
                 raise WorktreeError(f"unsafe candidate path {name!r} for base {self.base}")
             try:
                 add = ("add", "--lock", "--reason", self._owner, "--detach", str(path), "HEAD")
                 _git(self.repo, "worktree", *add)
-                self._live[path] = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                self._live[path] = os.open(path.name, flags, dir_fd=self._check_base())
             except BaseException:
                 if self._owned(path):
+                    self._check_base()  # raises if the base folder was replaced: keep it all
                     _git(self.repo, "worktree", "remove", "--force", "--force", str(path))
                 raise
         return path
@@ -159,12 +165,7 @@ class WorktreeManager:
         :param fd: open descriptor of the folder that git made there.
         :raises WorktreeError: as :meth:`remove` does.
         """
-        base, name = self._base_fd, path.name
-        here = _lstat(self.base)
-        if here is None or not os.path.samestat(here, os.fstat(base)):
-            raise WorktreeError(
-                f"{self.base} is not the base folder this manager made; left in place"
-            )
+        base, name = self._check_base(), path.name
         found = _lstat(name, base)
         if found is not None and stat.S_ISLNK(found.st_mode):
             # A symlink swapped in for the checkout: drop it, never follow it.
@@ -182,6 +183,19 @@ class WorktreeManager:
         _git(self.repo, "worktree", "remove", "--force", "--force", str(path))
         if path in self._registered():
             raise WorktreeError(f"git still records {path} after removing it")
+
+    def _check_base(self) -> int:
+        """Check that the base folder path still names the folder this manager opened.
+
+        :returns: the open descriptor of that folder.
+        :raises WorktreeError: if the folder was moved, deleted or replaced.
+        """
+        here = _lstat(self.base)
+        if here is None or not os.path.samestat(here, os.fstat(self._base_fd)):
+            raise WorktreeError(
+                f"{self.base} is not the base folder this manager made; left in place"
+            )
+        return self._base_fd
 
     @contextmanager
     def candidate(self, name: str) -> Iterator[Path]:
