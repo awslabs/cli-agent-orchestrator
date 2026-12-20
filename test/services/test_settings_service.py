@@ -746,15 +746,219 @@ class TestWorkflowJournalSettingsWritePath:
             settings_service.set_memory_setting("workflow_journal_retention_dayz", 30)
 
 
-@pytest.mark.parametrize("key, value", [("vault", {"enabled": True}), ("vault.enabled", True)])
-def test_vault_settings_point_to_manual_configuration(settings_file, key, value):
+def _valid_vault_object(root):
+    return {
+        "enabled": True,
+        "vaults": [
+            {
+                "id": "primary",
+                "root": str(root),
+                "managed_folder": "CAO",
+                "mappings": [
+                    {
+                        "folder": "CAO",
+                        "scope": "agent",
+                        "scope_id": "writer",
+                        "writable": True,
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def test_vault_subkey_settings_point_to_manual_configuration(settings_file):
     with pytest.raises(ValueError) as exc:
-        settings_service.set_memory_setting(key, value)
+        settings_service.set_memory_setting("vault.enabled", True)
     message = str(exc.value)
     assert "memory.vault" in message
+    assert "cao config set memory.vault '<json object>'" in message
     assert str(settings_file) in message
     assert "cao memory vault status" in message
     assert not settings_file.exists()
+
+
+def test_vault_malformed_json_string_reports_parse_error(settings_file):
+    with pytest.raises(ValueError, match="vault value is not valid JSON"):
+        settings_service.set_memory_setting("vault", '{"enabled": true,}')
+    assert not settings_file.exists()
+
+
+def test_vault_valid_json_string_is_parsed_and_stored(settings_file, tmp_path):
+    # Leading whitespace keeps the CLI _coerce from parsing the value, so the
+    # setter receives the raw string and must parse it itself.
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+
+    result = settings_service.set_memory_setting(
+        "vault", " " + json.dumps(_valid_vault_object(vault_root))
+    )
+
+    stored = json.loads(settings_file.read_text())["memory"]["vault"]
+    assert result["vault"] == stored
+    assert stored["enabled"] is True
+    assert stored["vaults"][0]["root"] == str(vault_root)
+
+
+def _vault_object_with_project_mappings(root):
+    obj = _valid_vault_object(root)
+    obj["vaults"][0]["mappings"] += [
+        {"folder": "Projects/a", "scope": "project", "scope_id": "alias-a"},
+        {"folder": "Projects/b", "scope": "project", "scope_id": "alias-b"},
+    ]
+    return obj
+
+
+def test_vault_set_rejects_mappings_that_alias_to_one_project(settings_file, tmp_path, monkeypatch):
+    # The load path refuses mappings that canonicalize onto one
+    # (scope, scope_id); the setter must refuse them too instead of echoing
+    # success for a config no load will accept.
+    from cli_agent_orchestrator.services.vault import binding
+
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    monkeypatch.setattr(binding, "get_project_id_by_alias", lambda *_a, **_k: "same-project")
+
+    with pytest.raises(ValueError, match="same \(scope, scope_id\)"):
+        settings_service.set_memory_setting(
+            "vault", _vault_object_with_project_mappings(vault_root)
+        )
+    assert not settings_file.exists()
+
+
+def test_vault_set_proceeds_when_alias_table_unavailable(settings_file, tmp_path, monkeypatch):
+    # Fresh home, no database yet: authoring must not be blocked; the load
+    # path still fails closed if the alias table stays unavailable.
+    from cli_agent_orchestrator.clients.database import (
+        ProjectAliasLookupUnavailableError,
+    )
+    from cli_agent_orchestrator.services.vault import binding
+
+    def _unavailable(*_a, **_k):
+        raise ProjectAliasLookupUnavailableError("no database")
+
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    monkeypatch.setattr(binding, "get_project_id_by_alias", _unavailable)
+
+    result = settings_service.set_memory_setting(
+        "vault", _vault_object_with_project_mappings(vault_root)
+    )
+    assert result["vault"]["enabled"] is True
+
+
+def test_vault_set_log_redacts_object(settings_file, tmp_path, caplog):
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+
+    with caplog.at_level("INFO", logger="cli_agent_orchestrator.services.settings_service"):
+        settings_service.set_memory_setting("vault", _valid_vault_object(vault_root))
+
+    assert "vault=<redacted>" in caplog.text
+    assert str(vault_root) not in caplog.text
+
+
+def test_vault_whole_object_round_trips_canonicalized(settings_file, tmp_path):
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+
+    result = settings_service.set_memory_setting("vault", _valid_vault_object(vault_root))
+
+    stored = json.loads(settings_file.read_text())["memory"]["vault"]
+    assert result["vault"] == stored
+    assert stored["enabled"] is True
+    assert stored["max_recall_body_chars"] == 4096
+    assert stored["vaults"][0]["root"] == str(vault_root)
+    assert stored["vaults"][0]["mappings"][0]["index"] is True
+    assert stored["vaults"][0]["mappings"][0]["secret_gate"] == "reject"
+    assert settings_service.get_vault_config(canonicalize=False).enabled is True
+
+
+def test_vault_whole_object_replaces_wholesale_and_preserves_unrelated(settings_file, tmp_path):
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    settings_file.write_text(
+        json.dumps(
+            {
+                "logging": {"level": "DEBUG"},
+                "memory": {
+                    "enabled": False,
+                    "vault": {"enabled": False, "max_recall_body_chars": 1234, "vaults": []},
+                },
+            }
+        )
+    )
+
+    settings_service.set_memory_setting("vault", _valid_vault_object(vault_root))
+
+    stored = json.loads(settings_file.read_text())
+    assert stored["logging"] == {"level": "DEBUG"}
+    assert stored["memory"]["enabled"] is False
+    # Wholesale replace: the old max_recall_body_chars does not survive.
+    assert stored["memory"]["vault"]["max_recall_body_chars"] == 4096
+    assert stored["memory"]["vault"]["enabled"] is True
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not-an-object",
+        ["enabled"],
+        None,
+        True,
+        {"enabled": True},
+        {"enabled": False, "unknown_field": 1},
+        {
+            "enabled": True,
+            "vaults": [
+                {
+                    "id": "primary",
+                    "root": "/definitely/not/a/real/vault/path",
+                    "managed_folder": "CAO",
+                    "mappings": [
+                        {
+                            "folder": "CAO",
+                            "scope": "agent",
+                            "scope_id": "writer",
+                            "writable": True,
+                        }
+                    ],
+                }
+            ],
+        },
+    ],
+)
+def test_vault_invalid_object_leaves_settings_unchanged(settings_file, bad):
+    original = {"memory": {"enabled": False}}
+    settings_file.write_text(json.dumps(original))
+
+    with pytest.raises(ValueError):
+        settings_service.set_memory_setting("vault", bad)
+
+    assert json.loads(settings_file.read_text()) == original
+
+
+def test_vault_whole_object_works_without_memory_section(settings_file, tmp_path):
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    settings_file.write_text(json.dumps({"logging": {"level": "INFO"}}))
+
+    settings_service.set_memory_setting("vault", _valid_vault_object(vault_root))
+
+    stored = json.loads(settings_file.read_text())
+    assert stored["logging"] == {"level": "INFO"}
+    assert stored["memory"]["vault"]["enabled"] is True
+
+
+def test_vault_whole_object_fails_closed_on_corrupt_settings(settings_file, tmp_path):
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    settings_file.write_text("not valid json {{{")
+
+    with pytest.raises(settings_service.SettingsUnreadableError):
+        settings_service.set_memory_setting("vault", _valid_vault_object(vault_root))
+
+    assert settings_file.read_text() == "not valid json {{{"
 
 
 def test_vault_prefix_alone_does_not_trigger_vault_guidance(settings_file):
