@@ -209,7 +209,7 @@ class TestAgentProviders:
 
         assert response.status_code == 200
         data = response.json()
-        assert len(data) == 13
+        assert len(data) == 14
         names = [p["name"] for p in data]
         assert "kiro_cli" in names
         assert "claude_code" in names
@@ -224,6 +224,7 @@ class TestAgentProviders:
         assert "omp" in names
         assert "grok_cli" in names
         assert "mcode" in names
+        assert "vibe" in names
         for p in data:
             assert p["installed"] is True
 
@@ -454,6 +455,27 @@ class TestCreateSession:
             spawn_primitive="operator_launch",
             launched_from_terminal_id=None,
         )
+
+    def test_create_session_forwards_caller_id_only_when_sent(self, client):
+        stub = Terminal(
+            id="abcd1234",
+            name="w",
+            session_name="s",
+            provider="kiro_cli",
+            agent_profile="developer",
+        )
+        with patch(
+            "cli_agent_orchestrator.api.main.session_service.create_session",
+            new=AsyncMock(return_value=stub),
+        ) as mock_create:
+            client.post("/sessions", params={"agent_profile": "dev", "caller_id": "abcd1234"})
+            assert mock_create.call_args.kwargs["caller_id"] == "abcd1234"
+            client.post("/sessions", params={"agent_profile": "dev"})
+            assert "caller_id" not in mock_create.call_args.kwargs
+
+    def test_create_session_rejects_a_malformed_caller_id(self, client):
+        response = client.post("/sessions", params={"agent_profile": "dev", "caller_id": "x"})
+        assert response.status_code == 422
 
     def test_create_session_forwards_use_worktree_true(self, client):
         """Regression (review on PR #634): a fresh session used to have

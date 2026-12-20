@@ -1,9 +1,7 @@
 # memory-and-graph
 
-Existing code citations in this partial entry were checked against commit
-`2e802c681d3124c5d9fb3dec0cd30698b8f6f669`; the worker-briefing
-citations below were checked against `4fb35264c764eef712da5b54dce938b3e033fdc3`.
-Worker write receipt citations were checked against `79dcd118b6820f877526ff2322634dfeb9084735`.
+The code citations in this partial entry were checked against commit
+`ce854a8b3fb06bc8dc8ff7e7bbb11073c22df895`.
 Relationship editing and vault operations are not covered by this drive step.
 
 ## What exists
@@ -13,7 +11,7 @@ tree, tests typed reversible changes against recall, and never changes the sourc
 The bundled workflow that applies these changes automatically with undo is not
 yet available.
 
-`src/cli_agent_orchestrator/services/memory_service.py:1066` stores scoped wiki notes.
+`src/cli_agent_orchestrator/services/memory_service.py:1102` stores scoped wiki notes.
 The native OKF archive backend exports and imports bundles
 (`src/cli_agent_orchestrator/services/memory_archive/okf.py:193`);
 `src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py:109`
@@ -38,6 +36,12 @@ and the first agent terminal persists the bounded, redacted manifest block befor
 (`src/cli_agent_orchestrator/services/frozen_run_memory.py`).
 
 ## How a user reaches it
+
+To keep notes in an Obsidian vault, set the whole
+[`memory.vault`](../obsidian-vault.md#configure-a-vault) object with
+`cao config set memory.vault '<json object>'` (subkeys are rejected), or edit
+it in `settings.json`, then run `cao memory vault status` to check the
+configuration.
 
 Run `cao memory dream --scope global|project --dry-run`; choose a separate
 scratch directory with `--staging-root` when testing. There is no apply mode.
@@ -124,13 +128,13 @@ version-pinned restore hint is available. With the flag off, there is no block.
   detector, then check access history; a legacy tag without the marker is ordinary.
   **Fix:** Use MCP `memory_recall` or `POST /internal/memory/recall` to explicitly
   recall the note; CLI `cao memory list/show` do not count by default
-  (`src/cli_agent_orchestrator/mcp_server/server.py:2092`,
-  `src/cli_agent_orchestrator/services/memory_service.py:3578`,
-  `src/cli_agent_orchestrator/api/main.py:11948`,
-  `src/cli_agent_orchestrator/api/main.py:11875`,
-  `src/cli_agent_orchestrator/services/settings_service.py:1103`,
-  `src/cli_agent_orchestrator/cli/commands/memory.py:750`,
-  `src/cli_agent_orchestrator/cli/commands/memory.py:815`).
+  (`src/cli_agent_orchestrator/mcp_server/server.py:2146`,
+  `src/cli_agent_orchestrator/services/memory_service.py:3747`,
+  `src/cli_agent_orchestrator/api/main.py:12303`,
+  `src/cli_agent_orchestrator/api/main.py:12220`,
+  `src/cli_agent_orchestrator/services/settings_service.py:1178`,
+  `src/cli_agent_orchestrator/cli/commands/memory.py:826`,
+  `src/cli_agent_orchestrator/cli/commands/memory.py:891`).
 - **Symptom:** Curator recall suddenly returns no native notes.
   **Cause:** The `provider.import` metadata DB query failed, so its entire native
   candidate batch is excluded. **Fix:** Restore database access and retry;
@@ -141,8 +145,8 @@ version-pinned restore hint is available. With the flag off, there is no block.
   genuine import retains provenance. **Fix:** Choose the intended conflict policy
   rather than expecting an OKF import to reconstruct provider identity
   (`src/cli_agent_orchestrator/services/memory_archive/okf.py:338`,
-  `docs/memory.md:845`). A successful replace starts a new note, losing access
-  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5710`).
+  `docs/memory.md:1067`). A successful replace starts a new note, losing access
+  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5908`).
 - **Symptom:** A directory with more than 500 candidate notes imports fewer than
   its file count. **Cause:** The importer limits direct candidate notes and skips
   `MEMORY.md`. **Fix:** Check the skipped-limit field and split the batch

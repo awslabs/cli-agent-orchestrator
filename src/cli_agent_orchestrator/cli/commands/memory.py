@@ -1478,6 +1478,13 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
     for rel, reason in sorted(report.errors.items()):
         click.echo(f"  rejected '{_safe_report_name(rel)}': {reason}")
     if fmt == "okf":
+        # Lossy by design; one line each, only when something was not carried (#1859).
+        created_not_carried = getattr(report, "created_not_carried", 0)
+        if created_not_carried:
+            click.echo(f"  created dates not carried: {created_not_carried}")
+        history_not_imported = getattr(report, "history_not_imported", 0)
+        if history_not_imported:
+            click.echo(f"  history files not imported: {history_not_imported}")
         for rel, warning in sorted(getattr(report, "warnings", {}).items()):
             click.echo(f"  warning '{_safe_report_name(rel)}': {warning}")
 

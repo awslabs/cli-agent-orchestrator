@@ -13,7 +13,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Tuple, TypeVar, Un
 import libtmux
 import psutil
 from libtmux.constants import PaneDirection
-from libtmux.exc import LibTmuxException
+from libtmux.exc import LibTmuxException, TmuxObjectDoesNotExist
 from libtmux.pane import Pane
 from libtmux.session import Session
 from libtmux.window import Window
@@ -1425,6 +1425,9 @@ class TmuxClient:
                 or k in cls._BLOCKED_PREFIX_ALLOWLIST
                 or (
                     not cls._is_blocked_env_key(k)
+                    # The server's own terminal id, if it runs inside one, is
+                    # never a new session's: each terminal gets its own.
+                    and k != "CAO_TERMINAL_ID"
                     and k.startswith(("CAO_", "KIRO_", "MISE_", "AWS_"))
                     and len(v.encode("utf-8")) < cls._MAX_ENV_VALUE_BYTES
                 )
@@ -1478,25 +1481,43 @@ class TmuxClient:
                     x=220,
                     y=50,
                 )
-            except ValueError as e:
-                # new_session() lists the server to build its Session object,
-                # so it can fail to PARSE output for a session tmux has
-                # ALREADY created (see TmuxLookupError). tmux refusing a
-                # duplicate name raises LibTmuxException, not ValueError, so a
-                # ValueError here means "our session may exist but we cannot
-                # see it". Tear it down through the parse-free CLI: otherwise
+            except (ValueError, IndexError, TmuxObjectDoesNotExist) as e:
+                # new_session() builds its Session object from what tmux
+                # printed, so it can fail to READ BACK a session tmux has
+                # ALREADY created: a parse failure is a ValueError (see
+                # TmuxLookupError), an empty `new-session -P` output is an
+                # IndexError, and libtmux 0.51-0.53 list the sessions again
+                # and raise TmuxObjectDoesNotExist when the new id is missing
+                # (#1305). It is named explicitly because it is not a
+                # LibTmuxException on those versions. tmux refusing a
+                # duplicate name raises LibTmuxException (TmuxSessionExists,
+                # or new-session's stderr) and must never land here: that
+                # session belongs to someone else. So any of these three
+                # means "our session may exist but we cannot see it".
+                # Tear it down through the parse-free CLI: otherwise
                 # the caller's rollback never fires (it only knows the session
                 # was created once this method RETURNS) and the retry is
                 # blocked by "Session already exists" with a dead pane.
                 logger.error(
-                    f"tmux listing failed while creating session {session_name}: {e} — "
-                    "removing any session tmux created before re-raising"
+                    f"Could not read back new tmux session {session_name}: {e}. "
+                    "Removing any session tmux created before re-raising"
                 )
-                self._kill_via_cli(session_name)
+                # The kill also fails when there is nothing to kill, so ask
+                # tmux before telling the caller a retry is blocked.
+                removed = (
+                    self._kill_via_cli(session_name)
+                    or self._has_session_via_cli(session_name) is False
+                )
+                if not removed:
+                    raise TmuxLookupError(
+                        f"Could not read back new tmux session '{session_name}': {e}. "
+                        "It could not be removed, so a retry with the same name may be "
+                        f"refused; run `tmux kill-session -t '={session_name}'` first."
+                    ) from e
                 raise TmuxLookupError(
-                    f"Could not read tmux listing while creating session "
-                    f"'{session_name}': {e}. Any partially created session has "
-                    "been removed; the launch can be retried with the same name."
+                    f"Could not read back new tmux session '{session_name}': {e}. "
+                    "Any partially created session has been removed; the launch "
+                    "can be retried with the same name."
                 ) from e
 
             # Keep mouse-wheel input inside tmux. With mouse mode disabled,

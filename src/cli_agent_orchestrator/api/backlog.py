@@ -1,0 +1,363 @@
+"""Scoped HTTP surfaces and lifespan integration for the manual backlog."""
+
+import asyncio
+import hashlib
+import ipaddress
+import json
+import sqlite3
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import AsyncIterator, TypeVar, cast
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import TypeAdapter, ValidationError
+from starlette.routing import Mount
+
+from cli_agent_orchestrator.security import auth
+from cli_agent_orchestrator.services.backlog.models import (
+    ATTEMPT_STATE_ADAPTER,
+    DIGEST_ADAPTER,
+    IDEMPOTENCY_ADAPTER,
+    KEY_ADAPTER,
+    LOCAL_OPERATOR,
+    SLUG_ADAPTER,
+    STATE_ADAPTER,
+    Accept,
+    AcceptBody,
+    Add,
+    Approve,
+    CloseAttempt,
+    ObserveAttempt,
+    ObserveSource,
+    Principal,
+    RegisterWorkplace,
+    parse_any_intent,
+    parse_intent,
+)
+from cli_agent_orchestrator.services.backlog.refresh import (
+    AttemptSettings,
+    InvalidRoot,
+    RefreshConflict,
+    RefreshCoordinator,
+    RefreshLoop,
+    RegistrationConflict,
+)
+from cli_agent_orchestrator.services.backlog.requests import RequestConflict, canonical
+from cli_agent_orchestrator.services.backlog.store import MAX_PAGE, PAGE_SIZE, NotFound
+
+READ = Depends(auth.require_any_scope(auth.SCOPE_READ, auth.SCOPE_WRITE, auth.SCOPE_ADMIN))
+WRITE = Depends(auth.require_any_scope(auth.SCOPE_WRITE, auth.SCOPE_ADMIN))
+MAX_BODY = 32 * 1024
+T = TypeVar("T")
+WPATH = "/workplaces/{workplace}"
+FORWARDED_HEADERS = {"forwarded", "x-real-ip", "x-original-forwarded-for"}
+
+
+def _local_installation() -> bool:
+    return not auth.is_auth_enabled() or auth.is_local_token_mode()
+
+
+def _require_direct_local(request: Request) -> Principal:
+    try:
+        direct = (
+            request.client is not None and ipaddress.ip_address(request.client.host).is_loopback
+        )
+        local_host = request.url.hostname in {"localhost", "127.0.0.1", "::1"}
+    except ValueError:
+        direct = local_host = False
+    if not (direct and local_host) or any(
+        key in FORWARDED_HEADERS or key.startswith("x-forwarded-") for key in request.headers
+    ):
+        raise HTTPException(403, "direct local backlog access required")
+    return LOCAL_OPERATOR
+
+
+def _operator(request: Request) -> Principal:
+    if not _local_installation():
+        raise HTTPException(403, "advisory local operator required")
+    return _require_direct_local(request)
+
+
+def _read_access(request: Request) -> None:
+    if _local_installation():
+        _require_direct_local(request)
+
+
+def _intent_actor(request: Request) -> Principal:
+    if _local_installation():
+        return _require_direct_local(request)
+    token = auth._extract_bearer(request.headers.get("authorization"))
+    if token is None:
+        raise HTTPException(401, "bearer required")
+    try:
+        claims = auth.verified_claims(token)
+    except Exception:
+        raise HTTPException(401, "invalid bearer") from None
+    issuer, subject = claims.get("iss"), claims.get("sub")
+    if not auth.get_authorization_servers() or not all(
+        isinstance(value, str) and value and len(value) <= 1024 for value in (issuer, subject)
+    ):
+        raise HTTPException(403, "verified issuer and subject required")
+    identity = hashlib.sha256(canonical([issuer, subject]).encode()).hexdigest()
+    return Principal(identity, "authenticated", "http")
+
+
+def _value(adapter: TypeAdapter[T], value: object) -> T:
+    try:
+        return adapter.validate_python(value, strict=True)
+    except ValidationError:
+        raise HTTPException(422, "invalid backlog input") from None
+
+
+def _uuid(raw: str) -> str:
+    try:
+        if len(raw) == 36 and str(UUID(raw)) == raw:
+            return raw
+    except ValueError:
+        pass
+    raise HTTPException(422, "invalid item ID")
+
+
+def _idempotency_key(request: Request) -> str:
+    return _value(IDEMPOTENCY_ADAPTER, request.headers.get("idempotency-key"))
+
+
+async def _body(request: Request) -> object:
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_BODY:
+            raise HTTPException(413, "backlog request exceeds size limit")
+        data.extend(chunk)
+    try:
+        return json.loads(data)
+    except (ValueError, UnicodeError, RecursionError):
+        raise HTTPException(422, "invalid backlog input") from None
+
+
+def _model(model, data):
+    try:
+        return model(data)
+    except ValidationError:
+        raise HTTPException(422, "invalid backlog input") from None
+
+
+def _call(action, *args, **kwargs):
+    try:
+        return action(*args, **kwargs)
+    except NotFound:
+        raise HTTPException(404, "backlog record missing") from None
+    except (RefreshConflict, RequestConflict, RegistrationConflict):
+        raise HTTPException(409, "backlog conflict") from None
+    except InvalidRoot:
+        raise HTTPException(422, "existing absolute root directory required") from None
+    except sqlite3.Error:
+        raise HTTPException(503, "backlog storage unavailable") from None
+
+
+def _page_number(raw: str, start: int, end: int) -> int:
+    if len(raw) <= 19 and raw.isascii() and raw.isdecimal() and start <= int(raw) <= end:
+        return int(raw)
+    raise HTTPException(422, "invalid backlog page")
+
+
+def _receipt(value: dict) -> JSONResponse:
+    return JSONResponse(value, status_code=202 if value["status"] == "pending" else 200)
+
+
+def _router(loop: RefreshLoop | None) -> APIRouter:
+    router = APIRouter(prefix="/backlog", tags=["backlog"])
+
+    @router.get("/status", dependencies=[READ])
+    def status(request: Request, workplace: str | None = None):
+        _read_access(request)
+        if loop is None:
+            return {"mode": "diagnostic", "reason": "tasks_required"}
+        slug = _value(SLUG_ADAPTER, workplace) if workplace is not None else None
+        return _call(loop.coordinator.status, slug)
+
+    if loop is None:
+        return router
+
+    engine = loop.coordinator
+    attempts = engine.attempts
+    states: TypeAdapter[str] = cast(
+        TypeAdapter[str], ATTEMPT_STATE_ADAPTER if attempts is not None else STATE_ADAPTER
+    )
+
+    @router.post("/workplaces", dependencies=[WRITE], status_code=201)
+    async def register(request: Request):
+        actor = _operator(request)
+        data: RegisterWorkplace = _model(RegisterWorkplace.model_validate, await _body(request))
+        result, created = await asyncio.to_thread(
+            _call, engine.register, data.slug, data.root, actor
+        )
+        return JSONResponse(result, status_code=201 if created else 200)
+
+    @router.get(WPATH, dependencies=[READ])
+    def workplace_info(request: Request, workplace: str):
+        _read_access(request)
+        return _call(engine.workplace, _value(SLUG_ADAPTER, workplace))
+
+    @router.get(WPATH + "/items", dependencies=[READ])
+    def items(
+        request: Request,
+        workplace: str,
+        key: str | None = None,
+        state: str | None = None,
+        after: str | None = None,
+        limit: str = str(PAGE_SIZE),
+    ):
+        _read_access(request)
+        return _call(
+            engine.list_items,
+            _value(SLUG_ADAPTER, workplace),
+            key=_value(KEY_ADAPTER, key) if key is not None else None,
+            state=_value(states, state) if state is not None else None,
+            after=_value(KEY_ADAPTER, after) if after is not None else None,
+            limit=_page_number(limit, 1, MAX_PAGE),
+        )
+
+    @router.get(WPATH + "/items/{item_id}", dependencies=[READ])
+    def item(request: Request, workplace: str, item_id: str):
+        _read_access(request)
+        return _call(engine.show, _value(SLUG_ADAPTER, workplace), _uuid(item_id))
+
+    @router.get(WPATH + "/items/{item_id}/history", dependencies=[READ])
+    def history(
+        request: Request,
+        workplace: str,
+        item_id: str,
+        after: str = "0",
+        limit: str = str(PAGE_SIZE),
+    ):
+        _read_access(request)
+        return _call(
+            engine.item_history,
+            _value(SLUG_ADAPTER, workplace),
+            _uuid(item_id),
+            _page_number(after, 0, 2**63 - 1),
+            _page_number(limit, 1, MAX_PAGE),
+        )
+
+    @router.post(WPATH + "/requests", dependencies=[WRITE], status_code=202)
+    async def add_request(request: Request, workplace: str):
+        _read_access(request)
+        intent = _model(parse_any_intent if attempts else parse_intent, await _body(request))
+        if isinstance(intent, (ObserveAttempt, CloseAttempt)):
+            # Operator only. Agent paths and IdP writes wait for later parts and #1674.
+            if "caller_id" in request.query_params:
+                raise HTTPException(403, "advisory local operator required")
+            if attempts is None or not attempts.writes:
+                raise HTTPException(403, "backlog attempts are read-only here")
+            actor = _operator(request)
+        elif isinstance(intent, (Approve, ObserveSource)) or (
+            isinstance(intent, Add) and intent.source_key is not None
+        ):
+            actor = _operator(request)
+        else:
+            actor = _intent_actor(request)
+        slug = _value(SLUG_ADAPTER, workplace)
+        value = await asyncio.to_thread(
+            _call,
+            engine.enqueue,
+            slug,
+            _idempotency_key(request),
+            intent,
+            actor,
+        )
+        if value["status"] == "pending":
+            loop.request(slug)
+        return _receipt(value)
+
+    @router.get(WPATH + "/requests/{request_id}", dependencies=[READ])
+    def request_info(request: Request, workplace: str, request_id: str):
+        _read_access(request)
+        return _call(
+            engine.request,
+            _value(SLUG_ADAPTER, workplace),
+            _value(DIGEST_ADAPTER, request_id),
+        )
+
+    @router.post(WPATH + "/items/{item_id}/accept", dependencies=[WRITE], status_code=202)
+    async def accept(request: Request, workplace: str, item_id: str):
+        actor = _operator(request)
+        data: AcceptBody = _model(AcceptBody.model_validate, await _body(request))
+        slug = _value(SLUG_ADAPTER, workplace)
+        value = await asyncio.to_thread(
+            _call,
+            engine.enqueue,
+            slug,
+            _idempotency_key(request),
+            Accept(item_id=_uuid(item_id), check_hash=data.check_hash),
+            actor,
+        )
+        if value["status"] == "pending":
+            loop.request(slug)
+        return _receipt(value)
+
+    @router.post(WPATH + "/refresh", dependencies=[WRITE])
+    async def refresh(request: Request, workplace: str):
+        _read_access(request)
+        return await asyncio.to_thread(_call, engine.refresh, _value(SLUG_ADAPTER, workplace))
+
+    if attempts is None:
+        return router
+
+    @router.get(WPATH + "/items/{item_id}/attempts", dependencies=[READ])
+    def item_attempts(
+        request: Request,
+        workplace: str,
+        item_id: str,
+        after: str | None = None,
+        limit: str = str(PAGE_SIZE),
+    ):
+        _read_access(request)
+        return _call(
+            engine.item_attempts,
+            _value(SLUG_ADAPTER, workplace),
+            _uuid(item_id),
+            _value(DIGEST_ADAPTER, after) if after is not None else None,
+            _page_number(limit, 1, MAX_PAGE),
+        )
+
+    @router.get(WPATH + "/attempts/{attempt_id}", dependencies=[READ])
+    def attempt(request: Request, workplace: str, attempt_id: str):
+        _read_access(request)
+        return _call(
+            engine.attempt, _value(SLUG_ADAPTER, workplace), _value(DIGEST_ADAPTER, attempt_id)
+        )
+
+    return router
+
+
+@asynccontextmanager
+async def serve(
+    mode: str, app: FastAPI, database: Path, attempts: AttemptSettings | None = None
+) -> AsyncIterator[None]:
+    loop = RefreshLoop(RefreshCoordinator(database, attempts)) if mode == "effective" else None
+    before = tuple(app.router.routes)
+    app.include_router(_router(loop))
+    added = tuple(app.router.routes[len(before) :])
+    # A wheel's root static mount matches every path. Keep feature routes ahead of it.
+    mount = next(
+        (
+            index
+            for index, route in enumerate(before)
+            if isinstance(route, Mount) and route.path in ("", "/")
+        ),
+        len(before),
+    )
+    app.router.routes[mount:] = [*added, *before[mount:]]
+    app.openapi_schema = None
+    job = asyncio.create_task(loop.run()) if loop is not None else None
+    try:
+        yield
+    finally:
+        for route in added:
+            app.router.routes.remove(route)
+        app.openapi_schema = None
+        if loop is not None and job is not None:
+            loop.stop()
+            await job

@@ -1,6 +1,7 @@
 """Claude Code provider implementation."""
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -25,6 +26,7 @@ from cli_agent_orchestrator.providers.base import BaseProvider
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
+    forward_local_token_ref,
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
@@ -35,10 +37,30 @@ logger = logging.getLogger(__name__)
 
 # Serializes concurrent _ensure_skip_bypass_prompt_setting() read-modify-writes to
 # ~/.claude/settings.json -- after the async conversion, N concurrent inits can run this
-# in N threads (via asyncio.to_thread), and an unlocked read-modify-write can race: one
-# thread reads while another is mid-write, decodes a truncated file, falls back to {}, and
-# clobbers the user's global settings with just the one key.
+# in N threads (via asyncio.to_thread). An unlocked read-modify-write can race: one
+# thread reads while another is mid-write, or two threads read the same pre-image and
+# the later write drops the earlier one's key.
 _SETTINGS_WRITE_LOCK = threading.Lock()
+
+# The flag that makes Claude Code show its "Bypass Permissions mode" warning, and
+# the only reason CAO ever writes ~/.claude/settings.json.
+BYPASS_PERMISSIONS_FLAG = "--dangerously-skip-permissions"
+
+
+class _SettingsUnusable(Exception):
+    """``~/.claude/settings.json`` exists but CAO must not write it.
+
+    Raised, never swallowed, by the code that handles that file: the caller
+    leaves the file exactly as it is. The message never carries the file's
+    content. ``claude_code_complains`` is True when Claude Code reads the same
+    fault itself (a file it cannot parse), False when it does not (a read-only
+    file is fine to read).
+    """
+
+    def __init__(self, message: str, claude_code_complains: bool = True):
+        super().__init__(message)
+        self.claude_code_complains = claude_code_complains
+
 
 # Sentinel so _build_claude_command can tell "caller passed no profile, load it"
 # from "caller explicitly passed None" (native/missing profile). initialize()
@@ -183,12 +205,85 @@ IDLE_PROMPT_PATTERN = r"[>❯][\s\xa0]"  # Handle both old ">" and new "❯" pro
 # "↑/↓ to navigate" or "Enter to confirm ·". Anchored to the same-line "[ \t]*·[ \t]*Tab to amend"
 # chrome structure so completed prose mentioning "Esc to cancel" or "Tab to amend" without the
 # "·" separator does not false-match.
+#
+# Claude Code 2.1.330 multi-question AskUserQuestion pages without previews render the footer
+# "Enter to select · Tab/Arrow keys to navigate · Esc to cancel" (#896, captured live through
+# herdr: test/providers/fixtures/claude_code_896_herdr_two_question_page1.txt), which none of the
+# arms above match. The new arm does not match a bare "... to navigate" phrase: it requires the
+# select hint, the chrome separator and the navigate hint in that order on ONE line
+# ("Enter to select · <keys> to navigate"), the same same-line "[ \t]*·" anchoring as the
+# "Enter to confirm" and "Tab to amend" arms. That adjacency is the stable part of the footer
+# ("Esc to cancel" is not adjacent once "n to add notes" or "Tab to switch questions" sit between
+# them), and prose has to quote the whole footer to trip it, not just mention arrow keys.
+# "Tab/Arrow keys" is the captured wording. "Arrow keys", "Arrows" and "↑↓" are not captured
+# here: they are the other navigate hints herdr's own Claude Code detection manifest
+# (2026.10.11.1, rule live_blocked_form) pairs with "enter to select" for the same footer, and
+# they ride on the same anchor.
 WAITING_USER_ANSWER_PATTERN = (
     r"↑/↓ to navigate|Enter to confirm[ \t]*·|Esc to cancel[ \t]*·[ \t]*Tab to amend"
+    r"|Enter to select[ \t]*·[ \t]*(?:Tab/Arrow keys|[Aa]rrow keys|[Aa]rrows|↑↓) to navigate"
 )
 PLAN_APPROVAL_PATTERN = r"Would you like to proceed\?"
+# The last page of a multi-question AskUserQuestion (#896, Claude Code 2.1.330):
+#
+#   ←  ☒ Color  ☒ Size  ✔ Submit  →
+#
+#   Review your answers
+#
+#    ● Pick a color:
+#      → Red
+#    ● Pick a size:
+#      → Small
+#
+#   ❯ 1. Submit answers
+#     2. Cancel
+#
+# It has NO footer, so no arm of WAITING_USER_ANSWER_PATTERN can see it, and an Enter typed
+# into it submits the answers. Matched by structure, not by phrase (see
+# ``_review_answers_page_at_bottom``): the heading alone on a row, then the two choices as
+# consecutive numbered rows.
+REVIEW_ANSWERS_HEADING_PATTERN = re.compile(r"^[ \t]*Review your answers[ \t]*$")
+REVIEW_ANSWERS_SUBMIT_PATTERN = re.compile(
+    r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]+)?1\.[ \t]+Submit answers[ \t]*$"
+)
+REVIEW_ANSWERS_CANCEL_PATTERN = re.compile(
+    r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]+)?2\.[ \t]+Cancel[ \t]*$"
+)
+# A row that starts with the prompt glyph: the input box, or an echoed user turn.
+_PROMPT_ROW_PATTERN = re.compile(r"^[ \t]*[❯>](?:[\s\xa0]|$)")
+# The tab row that heads every page of a multi-question AskUserQuestion, e.g.
+# "←  ☒ Layout  ☒ Theme  ✔ Submit  →". The review page's heading is below it.
+_ASK_TAB_ROW_PATTERN = re.compile(r"^[ \t]*←.*→[ \t]*$")
+# How many NON-BLANK rows from the bottom the review page's two choices are looked for in:
+# "1. Submit answers", "2. Cancel", the session-name rule a named session draws under them,
+# and three rows for anything drawn under that. Counted in non-blank rows, not screen rows,
+# because the page keeps the height of the tallest question page before it: the named-session
+# capture (claude_code_896_herdr_review_page_named_session.txt) has 8 blank rows between
+# "2. Cancel" and the rule. The heading above the choices has NO row budget: the page prints
+# every question and answer in full, and a long one wraps, so its height is not bounded by
+# the number of questions. The search for it stops at the dialog's own top instead (the tab
+# row, or the rule above it), or at the first row of a read too short to show that top.
+_REVIEW_ANSWERS_CHOICES_BOTTOM_ROWS = 6
+# The rule a NAMED session draws as the last row under a dialog, e.g. "──────── my-session ─"
+# (claude_code_896_herdr_named_session_*.txt). A plain rule has no text in it.
+_SESSION_NAME_RULE_PATTERN = re.compile(r"^[ \t]*─{8,}[ \t]+\S(?:.*\S)?[ \t]+─+[ \t]*$")
 TRUST_PROMPT_PATTERN = r"Yes, I trust this folder"  # Workspace trust dialog
 BYPASS_PROMPT_PATTERN = r"Yes, I accept"  # Bypass permissions confirmation dialog
+# Claude Code's startup banner. A resumed session is ready on it; on a fresh launch it
+# only starts the startup handler's idle-gap clock (see _handle_startup_prompts).
+STARTUP_BANNER_PATTERN = r"Welcome to|Claude Code v\d+"
+# The rest of that dialog's shape, as recorded from Claude Code 2.1.352
+# (test/providers/fixtures/claude_code_1781_bypass_dialog.txt): the title row is a
+# "WARNING: ... Bypass Permissions mode" line, and the two options are a list with a
+# choice cursor on one of them. The words are matched exactly as drawn (no case folding):
+# "bypass permissions on" in the status line of a running session is a different thing,
+# and so is the body text under the title, which says "In Bypass Permissions mode, ...".
+# Literal words only, so the ReDoS guard has nothing to object to; the row logic is in
+# _bypass_dialog_on_screen.
+BYPASS_DIALOG_WARNING_WORD = "WARNING:"
+BYPASS_DIALOG_MODE_WORDS = "Bypass Permissions mode"
+BYPASS_DIALOG_OPTION_WORDS = ("No, exit", "Yes, I accept")
+BYPASS_DIALOG_CURSOR_GLYPHS = "❯>"
 # Bedrock model-upgrade nudge, e.g.
 #
 #   Newer Opus model available
@@ -205,6 +300,10 @@ BYPASS_PROMPT_PATTERN = r"Yes, I accept"  # Bypass permissions confirmation dial
 # the tier name varies and up to three of these can queue up back to back.
 MODEL_UPGRADE_PROMPT_PATTERN = r"Newer \S+ model available"
 _DIALOG_BOTTOM_LINES = 15
+# Non-blank rows the bypass dialog may have from its "Yes, I accept" option to the bottom of
+# the screen: the option itself and its one footer row ("enter to confirm · esc to cancel"),
+# with one row of slack for a footer that wraps.
+_BYPASS_DIALOG_ROWS_BELOW_OPTION = 3
 IDLE_PROMPT_PATTERN_LOG = r"[>❯][\s\xa0]"  # Same pattern for log files
 # New Claude Code TUI completion summary, e.g. "✻ Sautéed for 1s" /
 # "✶ Cultivated for 12s". Unlike the active spinner (PROCESSING_PATTERN, which
@@ -729,7 +828,7 @@ class ClaudeCodeProvider(BaseProvider):
             # Root users cannot use --dangerously-skip-permissions; omit it entirely.
             command_parts = ["claude"]
         else:
-            command_parts = ["claude", "--dangerously-skip-permissions"]
+            command_parts = ["claude", BYPASS_PERMISSIONS_FLAG]
 
         # Resume a prior Claude Code conversation. Applied for every profile
         # branch below -- resume is orthogonal to profile decomposition; the
@@ -821,9 +920,12 @@ class ClaudeCodeProvider(BaseProvider):
             # and authorize them (#1062). Claude Code does not automatically
             # forward parent shell env vars to MCP subprocesses, so we inject it
             # explicitly via the env field.
-            if profile.mcpServers:
+            # An ephemeral helper always gets the strict config, empty when its
+            # profile names no server, so no user or project MCP server loads
+            # in place of the ones CAO configured.
+            if profile.mcpServers or self._ephemeral:
                 mcp_config = {}
-                for server_name, server_config in profile.mcpServers.items():
+                for server_name, server_config in (profile.mcpServers or {}).items():
                     if isinstance(server_config, dict):
                         mcp_config[server_name] = dict(server_config)
                     else:
@@ -838,6 +940,9 @@ class ClaudeCodeProvider(BaseProvider):
                     mcp_config[server_name] = forward_terminal_identity(
                         mcp_config[server_name], self.terminal_id, server_name=server_name
                     )
+                    # Local-token mode (#1776): the bundled server's bearer, by
+                    # reference, so the token is not written to the mcp.json.
+                    mcp_config[server_name] = forward_local_token_ref(mcp_config[server_name])
 
                 tmp_dir = CAO_HOME_DIR / "tmp"
                 tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -893,14 +998,206 @@ class ClaudeCodeProvider(BaseProvider):
         return f"{unset_cmd}; {claude_cmd}"
 
     @staticmethod
+    def _command_args(command: Optional[str]) -> List[str]:
+        """The arguments of *command* after shell quoting, or none if it cannot be split."""
+        if not command:
+            return []
+        try:
+            return shlex.split(command)
+        except ValueError:
+            return []
+
+    @staticmethod
+    def _command_bypasses_permissions(command: str) -> bool:
+        """True when *command* starts Claude Code with ``--dangerously-skip-permissions``.
+
+        This is what decides whether CAO touches ``~/.claude/settings.json`` at
+        all (#1781), and it reads the command :meth:`_build_claude_command`
+        produced rather than repeating that method's permission-mode rules, so
+        the two cannot drift apart. The match is on a whole argument, after the
+        shell quoting ``shlex.join`` applied, so text that merely mentions the
+        flag (a name, a path) does not count. A command that cannot be split is
+        treated as not asking for it: leaving the file alone is the safe answer.
+        """
+        return BYPASS_PERMISSIONS_FLAG in ClaudeCodeProvider._command_args(command)
+
+    @staticmethod
+    def _command_asks_for_bypass_mode(command: Optional[str]) -> bool:
+        """True when *command* starts Claude Code in bypass mode, either way it can.
+
+        That is ``--dangerously-skip-permissions``, or ``--permission-mode
+        bypassPermissions`` (a profile's ``permissionMode``). Both end at the same
+        "Bypass Permissions mode" dialog, so this decides whether that dialog is
+        one this launch can have caused. It is deliberately wider than
+        :meth:`_command_bypasses_permissions`, which only decides the settings write.
+        """
+        args = ClaudeCodeProvider._command_args(command)
+        return BYPASS_PERMISSIONS_FLAG in args or any(
+            flag == "--permission-mode" and value == "bypassPermissions"
+            for flag, value in zip(args, args[1:])
+        )
+
+    @staticmethod
+    def _bypass_dialog_on_screen(screen: str) -> bool:
+        """True when the "Bypass Permissions mode" dialog is what *screen* ends with."""
+        return ClaudeCodeProvider._bypass_dialog_cursor_option(screen) is not None
+
+    @staticmethod
+    def _bypass_dialog_cursor_option(screen: str) -> Optional[str]:
+        """The option the choice cursor is on, when the bypass dialog is what *screen* ends with.
+
+        *screen* is the rendered viewport. The "Yes, I accept" option must be among its
+        last non-blank rows, with the choice cursor on that option or on the one above
+        it, and the title must be above it. The title is searched in the whole
+        viewport and may be wrapped over two adjacent rows, because a narrow pane splits
+        "WARNING: Claude Code running in Bypass Permissions mode". The same words in
+        scrollback, in a file preview, or in a shell banner do not have that shape at
+        the bottom. Returns ``"No, exit"`` or ``"Yes, I accept"``, or ``None`` when the
+        dialog is not there.
+        """
+        plain = re.sub(ANSI_CODE_PATTERN, "", screen)
+        rows = [row for row in plain.split("\n") if row.strip()]
+        for index in range(max(len(rows) - _BYPASS_DIALOG_ROWS_BELOW_OPTION, 0), len(rows)):
+            if not re.search(BYPASS_PROMPT_PATTERN, rows[index]):
+                continue
+            # The option is among the last rows (the range above), so only the dialog's
+            # own footer can follow it: a preview of these words printed higher up has
+            # a prompt box under it.
+            if not ClaudeCodeProvider._bypass_title_above(rows[:index]):
+                continue
+            for candidate in rows[max(index - 1, 0) : index + 1]:
+                option = ClaudeCodeProvider._bypass_option_with_cursor(candidate)
+                if option is not None:
+                    return option
+        return None
+
+    @staticmethod
+    def _bypass_dialog_mismatch(screen: str) -> Optional[str]:
+        """Why *screen* shows the bypass dialog's option but not a dialog CAO answers.
+
+        ``None`` when no viewport row holds the option words (the phrase is only in
+        scrollback, which is deliberately left alone). Otherwise a short description of
+        the last such row's surroundings. It states counts and yes/no facts only, never
+        screen text, so the log line stays bounded and carries nothing the user typed.
+        """
+        plain = re.sub(ANSI_CODE_PATTERN, "", screen)
+        rows = [row for row in plain.split("\n") if row.strip()]
+        found = [i for i, row in enumerate(rows) if re.search(BYPASS_PROMPT_PATTERN, row)]
+        if not found:
+            return None
+        index = found[-1]
+        below = len(rows) - 1 - index
+        title = ClaudeCodeProvider._bypass_title_above(rows[:index])
+        cursor = any(
+            ClaudeCodeProvider._bypass_option_with_cursor(row) is not None
+            for row in rows[max(index - 1, 0) : index + 1]
+        )
+        return (
+            f"the option row has {below} non-blank rows below it "
+            f"(at most {_BYPASS_DIALOG_ROWS_BELOW_OPTION - 1} are allowed), "
+            f"the WARNING title is {'above it' if title else 'not above it'}, "
+            f"a choice cursor is {'on' if cursor else 'not on'} the option"
+        )
+
+    @staticmethod
+    def _bypass_title_above(rows: List[str]) -> bool:
+        """True when *rows* hold the dialog's title, on one row or wrapped over two."""
+
+        def is_title(text: str) -> bool:
+            return BYPASS_DIALOG_WARNING_WORD in text and BYPASS_DIALOG_MODE_WORDS in text
+
+        for index, row in enumerate(rows):
+            if is_title(row):
+                return True
+            if index + 1 < len(rows):
+                first, second = row.rstrip(), rows[index + 1].lstrip()
+                # Wrapped at a space, or (a hard wrap) in the middle of a word.
+                if is_title(first + " " + second) or is_title(first + second):
+                    return True
+        return False
+
+    @staticmethod
+    def _bypass_option_with_cursor(row: str) -> Optional[str]:
+        """The option of the dialog's list that the choice cursor is on in *row*, if any.
+
+        ``❯ No, exit`` and ``❯ 2. Yes, I accept`` (a numbered rendering) both count.
+        """
+        text = row.lstrip()
+        if text[:1] not in tuple(BYPASS_DIALOG_CURSOR_GLYPHS):
+            return None
+        text = text[1:].lstrip()
+        number = re.match(r"\d+\. ?", text)
+        if number:
+            text = text[number.end() :]
+        for option in BYPASS_DIALOG_OPTION_WORDS:
+            if text.startswith(option):
+                return option
+        return None
+
+    @staticmethod
     def _ensure_skip_bypass_prompt_setting() -> None:
-        """Ensure ``skipDangerousModePermissionPrompt`` is set in settings.
+        """Add ``skipDangerousModePermissionPrompt: true`` to settings if it is missing.
 
         Claude Code (v2.1.41+) shows a bypass permissions confirmation dialog
         on every launch with ``--dangerously-skip-permissions`` unless
         ``skipDangerousModePermissionPrompt: true`` is persisted in
-        ``~/.claude/settings.json``.  CAO already uses the flag intentionally,
+        ``~/.claude/settings.json``. CAO already uses the flag intentionally,
         so the confirmation is redundant and blocks initialization.
+
+        Only called for a launch whose command carries that flag (see
+        :meth:`_command_bypasses_permissions`). It is the user's own file, so
+        it is touched as little as possible:
+
+        * A key that is already there, ``false`` included, is left alone. The
+          startup handler answers the dialog when it appears.
+        * A file that exists but cannot be read, is not valid JSON, or is not a
+          JSON object is never written: it is the user's data and CAO cannot
+          tell what it would be discarding. Only a missing file counts as empty.
+        * A read-only file is left alone too: one with no write bit in its mode (root
+          included), or one the user running CAO cannot write.
+        * A symlink (a dotfiles manager's) is followed: the target is replaced
+          and the link stays.
+        * The file is read and written as UTF-8 whatever the locale says, and
+          non-ASCII values are kept as they are.
+
+        Whatever goes wrong here costs one warning, never the file's content, and
+        the launch goes on. For a file CAO leaves alone because it is unusable, Claude
+        Code reports the same fault itself (a "Settings Error" dialog that CAO does
+        not answer, so the terminal waits for a person); for a failed write the
+        bypass dialog is the only consequence, and the startup handler answers it.
+        """
+        try:
+            ClaudeCodeProvider._add_skip_bypass_prompt_key()
+        except _SettingsUnusable as e:
+            if e.claude_code_complains:
+                logger.warning(
+                    "Not changing ~/.claude/settings.json: %s. Claude Code reads the same file "
+                    "and shows its own settings error at startup, which waits for a person: "
+                    "fix the file.",
+                    e,
+                )
+            else:
+                logger.warning(
+                    "Not changing ~/.claude/settings.json: %s. "
+                    "Claude Code will ask about bypass mode itself; CAO answers it.",
+                    e,
+                )
+        except OSError as e:
+            # A link into a read-only place (a managed dotfile) used to be
+            # replaced by a plain file; it is followed now, so a target that
+            # cannot be written must not fail the launch over a convenience.
+            logger.warning(
+                "Could not update ~/.claude/settings.json (%s). "
+                "Claude Code will ask about bypass mode itself; CAO answers it.",
+                type(e).__name__,
+            )
+
+    @staticmethod
+    def _add_skip_bypass_prompt_key() -> None:
+        """The read-modify-write behind :meth:`_ensure_skip_bypass_prompt_setting`.
+
+        Raises :class:`_SettingsUnusable` for a file it must not rewrite, and
+        lets a write failure propagate, so nothing here publishes a fallback.
 
         After the async conversion, N concurrent inits may run this
         read-modify-write in N threads. ``_SETTINGS_WRITE_LOCK`` serializes
@@ -909,22 +1206,48 @@ class ClaudeCodeProvider(BaseProvider):
         still a last-writer-wins lost update); ``os.replace`` only guarantees
         no torn reads for anything outside CAO.
         """
-        settings_path = Path.home() / ".claude" / "settings.json"
+        link_path = Path.home() / ".claude" / "settings.json"
         with _SETTINGS_WRITE_LOCK:
             settings: dict = {}
             existing_mode: Optional[int] = None
-            if settings_path.exists():
-                existing_mode = stat.S_IMODE(os.stat(settings_path).st_mode)
-                try:
-                    with open(settings_path) as f:
-                        settings = json.load(f)
-                except (json.JSONDecodeError, OSError):
-                    pass
+            try:
+                existing_mode = stat.S_IMODE(os.stat(link_path).st_mode)
+                with open(link_path, encoding="utf-8") as f:
+                    loaded = json.load(f)
+            except FileNotFoundError:
+                # Absent (or a link to nothing): nothing to lose, start empty.
+                existing_mode = None
+            except OSError as e:
+                raise _SettingsUnusable(f"it could not be read ({type(e).__name__})") from None
+            except (ValueError, RecursionError) as e:  # not JSON, not text, nested too deep
+                raise _SettingsUnusable(f"it is not valid JSON ({type(e).__name__})") from None
+            else:
+                if not isinstance(loaded, dict):
+                    raise _SettingsUnusable("it is not a JSON object")
+                settings = loaded
 
-            if settings.get("skipDangerousModePermissionPrompt") is True:
+            if "skipDangerousModePermissionPrompt" in settings:
                 return
 
+            # Write through a symlink to its target, so a managed dotfile stays
+            # a link; the temp file sits beside the target for an atomic replace.
+            settings_path = link_path.resolve()
+            # os.replace ignores the target's mode, so a file the user made read-only
+            # would be replaced, and its old mode put back, without a word. Root passes
+            # os.access(W_OK) for any file, so a mode with no write bit counts too.
+            if existing_mode is not None and (
+                not existing_mode & 0o222 or not os.access(settings_path, os.W_OK)
+            ):
+                raise _SettingsUnusable("it is read-only", claude_code_complains=False)
+
             settings["skipDangerousModePermissionPrompt"] = True
+            try:
+                text = json.dumps(settings, indent=2, ensure_ascii=False)
+                text.encode("utf-8")
+            except UnicodeEncodeError:
+                # A lone surrogate escape in a value (legal JSON) cannot be UTF-8 text;
+                # keep it as the escape it was.
+                text = json.dumps(settings, indent=2)
             settings_path.parent.mkdir(parents=True, exist_ok=True)
             # PID-suffixed so a stale tmp file from a prior crashed process
             # can never collide with -- or be clobbered by -- this write.
@@ -936,20 +1259,24 @@ class ClaudeCodeProvider(BaseProvider):
                 # up the process umask (typically 0644) and os.replace would
                 # make the target adopt that on every launch that toggles
                 # this flag.
-                with open(tmp_path, "w") as f:
-                    json.dump(settings, f, indent=2)
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    f.write(text)
                 os.chmod(tmp_path, existing_mode if existing_mode is not None else 0o600)
                 os.replace(tmp_path, settings_path)
             except BaseException:
                 # An exception between tmp-file creation and the replace
                 # (e.g. a chmod/disk-full failure) would otherwise orphan
                 # the tmp file indefinitely.
-                tmp_path.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
                 raise
         logger.info("Set skipDangerousModePermissionPrompt in ~/.claude/settings.json")
 
     async def _handle_startup_prompts(
-        self, idle_gap: Optional[float] = None, outer_timeout: Optional[float] = None
+        self,
+        idle_gap: Optional[float] = None,
+        outer_timeout: Optional[float] = None,
+        command: Optional[str] = None,
     ) -> None:
         """Answer startup prompts that may appear before the REPL is ready.
 
@@ -957,8 +1284,14 @@ class ClaudeCodeProvider(BaseProvider):
 
         1. **Bypass permissions confirmation** (``--dangerously-skip-permissions``)
            – shows "Yes, I accept" as option 2; requires ``Down`` + ``Enter``.
-           The settings-based fix (``_ensure_skip_bypass_prompt_setting``) prevents
-           this in most cases; this handler is a defensive fallback.
+           ``_ensure_skip_bypass_prompt_setting`` adds the setting that hides it,
+           but only when the key is missing and the file can be used, so a user
+           who set it to ``false`` sees the dialog and this handler answers it
+           (Claude Code itself then records ``true``). It is answered only when
+           the launch asked for bypass mode (*command* carries the flag or
+           ``--permission-mode bypassPermissions``) and the dialog is on the
+           visible screen now (:meth:`_bypass_dialog_on_screen`); the phrase in
+           scrollback, a file preview or a shell banner is not the dialog.
         2. **Workspace trust dialog** – shows "Yes, I trust this folder".
            Older releases preselect "Yes"; v2.1.250 preselects "No, exit".
            The handler moves to "Yes" only when needed, then presses ``Enter``.
@@ -997,6 +1330,11 @@ class ClaudeCodeProvider(BaseProvider):
         loop would exit at the idle-gap boundary having never seen it. Before
         any prompt has been observed, only ``outer_timeout`` can end the loop;
         the idle-gap clock starts only once a prompt has actually been handled.
+        On a fresh launch the version banner also starts that clock (it proves
+        Claude Code is drawing), so a screen that never shows a two-rail
+        composer, such as the older one-separator TUI, ends one ``idle_gap``
+        after the banner instead of at ``outer_timeout``. Each dialog answered
+        after the banner resets the clock as usual.
 
         This method is awaited directly from initialize(), which runs on
         cao-server's single asyncio event loop. Every tmux-backed call here
@@ -1012,6 +1350,8 @@ class ClaudeCodeProvider(BaseProvider):
                 to the ``provider_init_timeout`` setting; initialize() passes the
                 per-profile-resolved value so a containerized profile's longer
                 init budget also governs this handler.
+            command: The command this launch runs. Without it, no launch is known
+                to have asked for bypass mode, so the bypass dialog is not answered.
         """
         if idle_gap is None:
             idle_gap = get_server_settings()["startup_prompt_handler_timeout"]
@@ -1020,7 +1360,13 @@ class ClaudeCodeProvider(BaseProvider):
         outer_deadline = time.monotonic() + outer_timeout
         last_prompt_time = time.monotonic()
         any_prompt_handled = False
+        # Fresh launch only: the banner was seen, so the idle-gap clock runs even
+        # before any prompt is handled (see the docstring).
+        banner_clock_started = False
+        asked_for_bypass = self._command_asks_for_bypass_mode(command)
         bypass_accepted = False
+        bypass_mismatch_logged = False
+        bypass_mismatch_polls = 0  # consecutive polls that saw the words in an unknown shape
         trust_accepted = False
         # Keyed on the matched title ("Newer Opus model available"), not a bool:
         # one nudge can be shown PER TIER, so a single flag would swallow the
@@ -1033,7 +1379,14 @@ class ClaudeCodeProvider(BaseProvider):
             if now >= outer_deadline:
                 logger.warning("Startup prompt handler hit provider_init_timeout outer cap")
                 return
-            if any_prompt_handled and now - last_prompt_time >= idle_gap:
+            if (any_prompt_handled or banner_clock_started) and now - last_prompt_time >= idle_gap:
+                if not any_prompt_handled:
+                    logger.info(
+                        "Terminal %s: Claude Code banner shown but no composer drawn within "
+                        "%ss; leaving readiness to wait_until_status",
+                        self.terminal_id,
+                        idle_gap,
+                    )
                 return  # no new prompt within the idle gap — startup settled
 
             output = await asyncio.to_thread(
@@ -1045,21 +1398,60 @@ class ClaudeCodeProvider(BaseProvider):
 
             clean_output = re.sub(ANSI_CODE_PATTERN, "", output)
 
-            # 1) Handle bypass permissions prompt (appears before trust prompt).
-            #    Only act once — the text stays in the buffer after dismissal.
-            if not bypass_accepted and re.search(BYPASS_PROMPT_PATTERN, clean_output):
+            # 1) Handle bypass permissions prompt (before or after the trust prompt,
+            #    by version). Only act once — the text stays in the buffer after
+            #    dismissal. The phrase alone is not enough (#1781): the launch must
+            #    have asked for bypass mode, and the dialog must be what the screen
+            #    shows now, read from the viewport and not from the history above
+            #    it. The viewport is only read when the history has the phrase.
+            bypass_cursor_on: Optional[str] = None
+            bypass_mismatched_now = False
+            if (
+                not bypass_accepted
+                and asked_for_bypass
+                and re.search(BYPASS_PROMPT_PATTERN, clean_output)
+            ):
+                viewport = await asyncio.to_thread(
+                    get_backend().get_history,
+                    self.session_name,
+                    self.window_name,
+                    visible_only=True,
+                )
+                bypass_cursor_on = self._bypass_dialog_cursor_option(viewport)
+                if bypass_cursor_on is None:
+                    mismatch = self._bypass_dialog_mismatch(viewport)
+                    bypass_mismatched_now = mismatch is not None
+                    # The words are on the screen but not in a shape CAO answers. A dialog
+                    # that is half drawn fails one poll and passes the next, so say so only
+                    # when two polls in a row fail, and once: otherwise the launch just
+                    # waits out provider_init_timeout in silence.
+                    if mismatch is not None and bypass_mismatch_polls >= 1:
+                        if not bypass_mismatch_logged:
+                            bypass_mismatch_logged = True
+                            logger.warning(
+                                "Terminal %s: the screen shows the bypass permissions words, "
+                                "but CAO did not answer them: %s. If this is Claude Code's "
+                                "dialog, answer it by hand.",
+                                self.terminal_id,
+                                mismatch,
+                            )
+            bypass_mismatch_polls = bypass_mismatch_polls + 1 if bypass_mismatched_now else 0
+            if bypass_cursor_on is not None:
                 from cli_agent_orchestrator.services.status_monitor import status_monitor
 
                 logger.info("Bypass permissions prompt detected, auto-accepting")
-                # Send Down arrow to move cursor to "Yes, I accept", then Enter.
-                status_monitor.notify_input_sent(self.terminal_id)
-                await asyncio.to_thread(
-                    get_backend().send_special_key,
-                    self.session_name,
-                    self.window_name,
-                    "Down",
-                )
-                await asyncio.sleep(0.5)
+                # The cursor starts on "No, exit": Down moves it to "Yes, I accept", then
+                # Enter. A cursor already on "Yes, I accept" gets Enter only; a Down there
+                # could wrap the list round to "No, exit" (as the trust branch avoids too).
+                if bypass_cursor_on != BYPASS_DIALOG_OPTION_WORDS[1]:
+                    status_monitor.notify_input_sent(self.terminal_id)
+                    await asyncio.to_thread(
+                        get_backend().send_special_key,
+                        self.session_name,
+                        self.window_name,
+                        "Down",
+                    )
+                    await asyncio.sleep(0.5)
                 status_monitor.notify_input_sent(self.terminal_id)
                 await asyncio.to_thread(
                     get_backend().send_special_key, self.session_name, self.window_name, "Enter"
@@ -1152,20 +1544,42 @@ class ClaudeCodeProvider(BaseProvider):
                 await asyncio.sleep(1.0)
                 continue
 
-            # 4) Claude Code fully started — no prompts needed.
-            #    The version banner is the ONLY reliable "ready" signal here: it
-            #    renders only once the REPL is up and cannot appear in the echoed
-            #    launch command. The old bare IDLE_PROMPT_PATTERN ("> "/"❯ ") check
-            #    was removed: the injected --append-system-prompt text contains
-            #    "> `memory_store`" (start of a line), which the echoed command
-            #    surfaces in the capture buffer within ~300ms and false-matches as
-            #    "idle". The handler then returned BEFORE the workspace-trust dialog
-            #    rendered, leaving it unaccepted; initialize() then blocked on
-            #    {IDLE, COMPLETED} for 30s and the session was killed. Trust/bypass
-            #    dialogs are handled explicitly above; if no banner ever appears the
-            #    loop just waits out its idle gap and the downstream
-            #    wait_until_status() remains the real readiness gate.
-            if re.search(r"Welcome to|Claude Code v\d+", clean_output):
+            # 4) Claude Code fully started: the EMPTY composer is drawn.
+            #    A fresh launch is ready only once the input box is on screen
+            #    (bare ❯ or its ``Try "..."`` placeholder between two rails;
+            #    extract_current_composer returns "" for exactly that). The
+            #    version banner alone is not ready: on a first run Claude Code
+            #    draws "Welcome to Claude Code" / "Claude Code v…" BEFORE the
+            #    folder-trust dialog, so returning on the banner left that dialog
+            #    unanswered and init timed out behind it. Keep polling and
+            #    answering the dialogs above until the composer shows. The echoed
+            #    launch command cannot pass this check either: its quoted "> "
+            #    lines have no rail above AND below them (the reason the old bare
+            #    IDLE_PROMPT_PATTERN check was removed), and no dialog above has
+            #    a prompt row right under its top rail. If no composer ever shows,
+            #    the loop ends one idle gap after the banner (or at its cap when
+            #    no banner shows either), and wait_until_status() remains the
+            #    real readiness gate. The banner is never the ready signal here:
+            #    it only starts the idle-gap clock, so a screen without a two-rail
+            #    composer (the older one-separator TUI) does not wait out the
+            #    whole cap. A resumed session keeps its own rule below.
+            if not self._resume_session_id:
+                if self.extract_current_composer(clean_output) == "":
+                    logger.info("Claude Code started (composer drawn)")
+                    self._startup_ready_seen = True
+                    return
+                if (
+                    not banner_clock_started
+                    and not any_prompt_handled
+                    and re.search(STARTUP_BANNER_PATTERN, clean_output)
+                ):
+                    banner_clock_started = True
+                    last_prompt_time = time.monotonic()
+                await asyncio.sleep(1.0)
+                continue
+
+            # A resumed session still counts the banner as ready, as before.
+            if re.search(STARTUP_BANNER_PATTERN, clean_output):
                 logger.info("Claude Code started without prompts")
                 self._startup_ready_seen = True
                 return
@@ -1181,8 +1595,8 @@ class ClaudeCodeProvider(BaseProvider):
             #    The echoed launch command cannot satisfy it (no rules around a
             #    bare prompt), and neither can a choice dialog ("❯ No, exit" is
             #    not an empty prompt); every dialog above is also checked first
-            #    in the same pass. Only a resume uses it: a fresh launch always
-            #    draws the banner, so the narrower rule costs nothing there.
+            #    in the same pass. Only a resume uses this check; a fresh launch
+            #    uses the composer check in step 4.
             if self._resume_session_id and NEW_TUI_BOX_PATTERN.search(clean_output):
                 logger.info("Resumed Claude Code session ready (composer drawn)")
                 self._startup_ready_seen = True
@@ -1212,17 +1626,20 @@ class ClaudeCodeProvider(BaseProvider):
         # a busy start is never accepted, the pre-#1277 behaviour.
         self._launch_shell = await asyncio.to_thread(self._read_pane_command)
 
-        # Prevent bypass permissions dialog from appearing (settings-based fix).
+        # Build properly escaped command string
+        command = self._build_claude_command(profile)
+
+        # Prevent the bypass permissions dialog from appearing (settings-based
+        # fix), but only when this command can show it, and never by replacing a
+        # settings file that could not be read (#1781).
         # This does blocking file I/O (~/.claude/settings.json read+write)
         # directly on the event loop this coroutine runs on -- small in
         # practice, but offloaded for the same reason as the calls below (#451).
         # Not exhaustive: wait_for_shell's own backend polling, _load_profile(),
         # and _build_claude_command's temp-file I/O above/below are still
         # loop-side -- tens of ms each, not the multi-second pileup #451 fixes.
-        await asyncio.to_thread(self._ensure_skip_bypass_prompt_setting)
-
-        # Build properly escaped command string
-        command = self._build_claude_command(profile)
+        if self._command_bypasses_permissions(command):
+            await asyncio.to_thread(self._ensure_skip_bypass_prompt_setting)
 
         # Send Claude Code command using the backend. Arm the StatusMonitor
         # stickiness gate so the launching command can drive a fresh
@@ -1238,7 +1655,7 @@ class ClaudeCodeProvider(BaseProvider):
         # Handle startup prompts (bypass permissions + workspace trust).
         # Pass the resolved timeout as the outer cap so a containerized profile's
         # longer init budget also governs the startup-prompt handler.
-        await self._handle_startup_prompts(outer_timeout=init_timeout)
+        await self._handle_startup_prompts(outer_timeout=init_timeout, command=command)
 
         # Wait for Claude Code prompt to be ready.
         # Accept IDLE, COMPLETED, and WAITING_USER_ANSWER — some CLI versions show a startup
@@ -1418,6 +1835,147 @@ class ClaudeCodeProvider(BaseProvider):
         )
         return False
 
+    @staticmethod
+    def _without_session_name_rule(lines: List[str]) -> List[str]:
+        """``lines`` without a trailing session-name rule and the blank rows above it.
+
+        A named session draws "──────── <name> ─" as the last row under a dialog.
+        All pages of one AskUserQuestion call keep the height of the tallest page,
+        and the padding goes under the footer, above that rule: a page shorter
+        than an earlier one has blank rows there that no ``rstrip`` can reach.
+        Returns ``lines`` unchanged when the last non-blank row is anything else,
+        so an idle input box (whose last rule is plain) is not touched.
+        """
+        last = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
+        if last is None or not _SESSION_NAME_RULE_PATTERN.match(lines[last]):
+            return lines
+        while last > 0 and not lines[last - 1].strip():
+            last -= 1
+        return lines[:last]
+
+    @staticmethod
+    def _review_answers_page_at_bottom(rows: List[str]) -> bool:
+        """Whether escape-free screen rows end in AskUserQuestion's "Review your answers" page.
+
+        Structure, blank rows dropped first:
+
+        - "1. Submit answers" directly followed by "2. Cancel", each alone on its
+          row, within the last ``_REVIEW_ANSWERS_CHOICES_BOTTOM_ROWS`` rows, and
+          exactly one of the two carrying the selection cursor. A numbered list an
+          agent wrote has no cursor; a live Select always has exactly one.
+        - the heading "Review your answers", alone on a row, above them, with no
+          rule and no tab row between: the search goes up from the choices and
+          stops at the dialog's own top, however many rows the answers take.
+        - below them no prompt row and no response marker: either means the screen
+          has moved on and the page is transcript, not a live dialog. The
+          session-name rule a named session draws under the page is neither.
+
+        ``rows`` is a bounded read (the visible screen, or the last 50 lines on
+        herdr), and the page is not bounded, so the read can start below the
+        heading: inside the answers, with the heading, the tab row and the rule
+        above them all cut off. When the search reaches the first row of
+        ``rows`` having met none of the three, the dialog's top was never in
+        the read, and the answer is True: a missed page gets a message typed
+        into it and its Enter submits a person's answers, while a wrong True
+        only holds a message. A read that does show the dialog's top (a tab row
+        or a rule) and no heading under it is still not the page.
+        """
+        region = [ln for ln in rows if ln.strip()]
+        floor = max(len(region) - _REVIEW_ANSWERS_CHOICES_BOTTOM_ROWS + 1, 1)
+        for i in range(len(region) - 1, floor - 1, -1):
+            submit = REVIEW_ANSWERS_SUBMIT_PATTERN.match(region[i - 1])
+            cancel = REVIEW_ANSWERS_CANCEL_PATTERN.match(region[i])
+            if submit and cancel:
+                break
+        else:
+            return False
+        if bool(submit.group("cursor")) == bool(cancel.group("cursor")):
+            return False
+        for row in reversed(region[: i - 1]):
+            if REVIEW_ANSWERS_HEADING_PATTERN.match(row):
+                break
+            if _ASK_TAB_ROW_PATTERN.match(row) or re.match(r"[ \t]*─{20,}", row):
+                return False
+        # No ``else``: running off the top of a read that never showed the
+        # dialog's top is a page taller than the read. See the docstring.
+        return not any(
+            _PROMPT_ROW_PATTERN.match(ln) or EXTRACTION_RESPONSE_PATTERN.search(ln)
+            for ln in region[i + 1 :]
+        )
+
+    @staticmethod
+    def _user_answer_dialog_at_bottom(output: str) -> bool:
+        """Whether escape-free pane text ends in a dialog only a user may answer.
+
+        The one definition of the AskUserQuestion / permission / plan-approval
+        detection, shared by ``get_status``'s buffer path and
+        ``shows_user_answer_dialog`` so the two cannot drift.
+        """
+        # Anchor dialog detection to the bottom region only. Dialog chrome is
+        # always rendered at the bottom; matching the full buffer false-positives
+        # on stale scrollback containing "↑/↓ to navigate" (issue #405).
+        # A named session's rule under the dialog, and the padding a shorter page
+        # leaves above it, would push the footer out of the windows below (#896).
+        lines = ClaudeCodeProvider._without_session_name_rule(output.split("\n"))
+        bottom_region = "\n".join(lines[-_DIALOG_BOTTOM_LINES:])
+        # AskUserQuestion footer can be pushed down by notes-hint, error banner,
+        # or IDE status line — use a 6-line anchor.
+        # Deliberately asymmetric window sizes (round-3 review, gutosantos82): the trust/bypass
+        # exclusion below reads the wider 15-line bottom_region while the WAITING match itself
+        # reads only the narrower 6-line bottom_chrome. This is fail-closed, not a bug -- the
+        # exclusion window being a strict superset of the match window means a trust/bypass dialog
+        # can only ever be excluded MORE often, never less, so it can't accidentally let a real
+        # trust/bypass dialog through as WAITING_USER_ANSWER.
+        bottom_chrome = "\n".join(lines[-6:])
+
+        if (
+            not re.search(TRUST_PROMPT_PATTERN, bottom_region)
+            and not re.search(BYPASS_PROMPT_PATTERN, bottom_region)
+            # Same reason as trust/bypass: _handle_startup_prompts declines this
+            # one itself, so surfacing it as WAITING_USER_ANSWER would ask an
+            # operator to answer a dialog that is about to answer itself. Its
+            # footer is "Enter to confirm · Esc to cancel", which the WAITING
+            # match below would otherwise hit.
+            and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, bottom_region)
+        ):
+            # AskUserQuestion: "↑/↓ to navigate" in bottom chrome (last 6 lines).
+            # Known residual: agent prose containing this exact string in the
+            # 6-line footer window of an idle prompt will false-positive as
+            # WAITING. Full fix needs structural composer detection (out of scope).
+            if re.search(WAITING_USER_ANSWER_PATTERN, bottom_chrome):
+                return True
+            # Plan-approval: "Would you like to proceed?" with no nav footer.
+            # Guard against dismissed dialog in scrollback: only classify as
+            # WAITING if option markers appear AFTER the plan text AND neither
+            # a separator (────) nor a response marker (⏺/●) follows them —
+            # either indicates the agent proceeded past the dialog.
+            plan_match = re.search(PLAN_APPROVAL_PATTERN, bottom_region)
+            if plan_match:
+                after_plan = bottom_region[plan_match.end() :]
+                has_option_markers = re.search(r"^\s*(?:[❯>]\s*)?\d+\.", after_plan, re.MULTILINE)
+                sep_after_plan = re.search(r"─{20,}", after_plan)
+                response_after_options = False
+                if has_option_markers:
+                    last_option = None
+                    for m in re.finditer(r"^\s*(?:[❯>]\s*)?\d+\.", after_plan, re.MULTILINE):
+                        last_option = m
+                    if last_option:
+                        after_options = after_plan[last_option.end() :]
+                        # EXTRACTION_RESPONSE_PATTERN (not RESPONSE_PATTERN):
+                        # the newest TUI's response marker is ● which
+                        # RESPONSE_PATTERN deliberately excludes, and its
+                        # effort-footer lookahead keeps a "● high · /effort"
+                        # line from counting as dismissal evidence.
+                        response_after_options = bool(
+                            EXTRACTION_RESPONSE_PATTERN.search(after_options)
+                        )
+                if has_option_markers and not sep_after_plan and not response_after_options:
+                    return True
+            # AskUserQuestion "Review your answers": no footer either (#896).
+            if ClaudeCodeProvider._review_answers_page_at_bottom(lines):
+                return True
+        return False
+
     def get_status(self, output: str) -> TerminalStatus:
         """Get Claude Code status.
 
@@ -1541,64 +2099,8 @@ class ClaudeCodeProvider(BaseProvider):
             if last_idle is None or last_processing.start() > last_idle.start():
                 return TerminalStatus.PROCESSING
 
-        # Anchor dialog detection to the bottom region only. Dialog chrome is
-        # always rendered at the bottom; matching the full buffer false-positives
-        # on stale scrollback containing "↑/↓ to navigate" (issue #405).
-        lines = output.split("\n")
-        bottom_region = "\n".join(lines[-_DIALOG_BOTTOM_LINES:])
-        # AskUserQuestion footer can be pushed down by notes-hint, error banner,
-        # or IDE status line — use a 6-line anchor.
-        # Deliberately asymmetric window sizes (round-3 review, gutosantos82): the trust/bypass
-        # exclusion below reads the wider 15-line bottom_region while the WAITING match itself
-        # reads only the narrower 6-line bottom_chrome. This is fail-closed, not a bug -- the
-        # exclusion window being a strict superset of the match window means a trust/bypass dialog
-        # can only ever be excluded MORE often, never less, so it can't accidentally let a real
-        # trust/bypass dialog through as WAITING_USER_ANSWER.
-        bottom_chrome = "\n".join(lines[-6:])
-
-        if (
-            not re.search(TRUST_PROMPT_PATTERN, bottom_region)
-            and not re.search(BYPASS_PROMPT_PATTERN, bottom_region)
-            # Same reason as trust/bypass: _handle_startup_prompts declines this
-            # one itself, so surfacing it as WAITING_USER_ANSWER would ask an
-            # operator to answer a dialog that is about to answer itself. Its
-            # footer is "Enter to confirm · Esc to cancel", which the WAITING
-            # match below would otherwise hit.
-            and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, bottom_region)
-        ):
-            # AskUserQuestion: "↑/↓ to navigate" in bottom chrome (last 6 lines).
-            # Known residual: agent prose containing this exact string in the
-            # 6-line footer window of an idle prompt will false-positive as
-            # WAITING. Full fix needs structural composer detection (out of scope).
-            if re.search(WAITING_USER_ANSWER_PATTERN, bottom_chrome):
-                return TerminalStatus.WAITING_USER_ANSWER
-            # Plan-approval: "Would you like to proceed?" with no nav footer.
-            # Guard against dismissed dialog in scrollback: only classify as
-            # WAITING if option markers appear AFTER the plan text AND neither
-            # a separator (────) nor a response marker (⏺/●) follows them —
-            # either indicates the agent proceeded past the dialog.
-            plan_match = re.search(PLAN_APPROVAL_PATTERN, bottom_region)
-            if plan_match:
-                after_plan = bottom_region[plan_match.end() :]
-                has_option_markers = re.search(r"^\s*(?:[❯>]\s*)?\d+\.", after_plan, re.MULTILINE)
-                sep_after_plan = re.search(r"─{20,}", after_plan)
-                response_after_options = False
-                if has_option_markers:
-                    last_option = None
-                    for m in re.finditer(r"^\s*(?:[❯>]\s*)?\d+\.", after_plan, re.MULTILINE):
-                        last_option = m
-                    if last_option:
-                        after_options = after_plan[last_option.end() :]
-                        # EXTRACTION_RESPONSE_PATTERN (not RESPONSE_PATTERN):
-                        # the newest TUI's response marker is ● which
-                        # RESPONSE_PATTERN deliberately excludes, and its
-                        # effort-footer lookahead keeps a "● high · /effort"
-                        # line from counting as dismissal evidence.
-                        response_after_options = bool(
-                            EXTRACTION_RESPONSE_PATTERN.search(after_options)
-                        )
-                if has_option_markers and not sep_after_plan and not response_after_options:
-                    return TerminalStatus.WAITING_USER_ANSWER
+        if self._user_answer_dialog_at_bottom(output):
+            return TerminalStatus.WAITING_USER_ANSWER
 
         # New Claude Code TUI PROCESSING: the input prompt is BOXED between two
         # separators, and the live spinner renders on the line DIRECTLY ABOVE the
@@ -1899,7 +2401,12 @@ class ClaudeCodeProvider(BaseProvider):
 
         bottom_joined = "\n".join(bottom)
         if (
-            re.search(WAITING_USER_ANSWER_PATTERN, bottom_joined)
+            (
+                re.search(WAITING_USER_ANSWER_PATTERN, bottom_joined)
+                # The "Review your answers" page has no footer (#896); the same
+                # structural check the raw path and the herdr pane check run.
+                or self._review_answers_page_at_bottom(rows)
+            )
             and not re.search(TRUST_PROMPT_PATTERN, joined)
             and not re.search(BYPASS_PROMPT_PATTERN, joined)
             and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, joined)
@@ -1999,6 +2506,23 @@ class ClaudeCodeProvider(BaseProvider):
         worker alive for answer_user_prompt rather than auto-pasting into it.
         """
         return True
+
+    def shows_user_answer_dialog(self, pane_text: str) -> bool:
+        """Whether a fresh pane read ends in a dialog that would swallow a paste (#896).
+
+        Runs the buffer path's detection rather than ``get_status_from_screen``:
+        it is the only one that knows the plan-approval dialog (#405), and its
+        6-line footer window is the tighter of the two against agent prose that
+        merely quotes a footer. A rendered pane pads the rows under the TUI with
+        blanks, which the buffer path never sees, so they are dropped first to
+        keep the footer inside that window. The shared helper then drops a named
+        session's rule and the padding above it. Trust, bypass and model-upgrade
+        dialogs stay excluded, as in ``get_status``: ``initialize`` answers those.
+        """
+        clean = strip_terminal_escapes(pane_text).rstrip()
+        if not clean:
+            return False
+        return self._user_answer_dialog_at_bottom(clean)
 
     def mark_input_received(self) -> None:
         """Capture content-based snapshots for the staleness guard (issue #407).

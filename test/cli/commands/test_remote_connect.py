@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import stat
@@ -16,6 +17,9 @@ from click.testing import CliRunner
 from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.services.remote.connect import (
     ConnectError,
+    _check_ssh_config,
+    _existing_user,
+    _fingerprint,
     _run_command,
     attach_argv,
     connect,
@@ -178,12 +182,16 @@ def test_two_boxes_keep_separate_managed_markers(box, tmp_path):
 def test_global_options_cannot_override_managed_trust(box, tmp_path):
     config = tmp_path / ".ssh" / "config"
     config.parent.mkdir()
-    original = "ForwardAgent yes\nStrictHostKeyChecking no\nUserKnownHostsFile /tmp/other\nHost personal\n  User me\n"
+    original = (
+        "ForwardAgent yes\nForwardX11 yes\nStrictHostKeyChecking no\n"
+        "UserKnownHostsFile /tmp/other\nHost personal\n  User me\n"
+    )
     config.write_text(original, encoding="utf-8")
     update_ssh_config(box, tmp_path)
     content = config.read_text(encoding="utf-8")
     assert content.endswith(original)
     assert content.index("Host *\n") < content.index(original)
+    assert "  ForwardX11 no\n" in content
     if shutil.which("ssh"):
         output = subprocess.run(
             ["ssh", "-G", "-F", str(config), "cao-box-1"],
@@ -192,10 +200,61 @@ def test_global_options_cannot_override_managed_trust(box, tmp_path):
             check=True,
         ).stdout.lower()
         assert "forwardagent no\n" in output
+        assert "forwardx11 no\n" in output
         assert "stricthostkeychecking true\n" in output
         assert "cao_known_hosts" in next(
             line for line in output.splitlines() if line.startswith("userknownhostsfile ")
         )
+
+
+def test_managed_blocks_force_identities_only(box, tmp_path):
+    update_ssh_config(box, tmp_path)
+    config = tmp_path / ".ssh" / "config"
+    assert "  IdentitiesOnly yes\n" in config.read_text(encoding="utf-8")
+    if shutil.which("ssh"):
+        output = subprocess.run(
+            ["ssh", "-G", "-F", str(config), "cao-box-1"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.lower()
+        assert "identitiesonly yes\n" in output
+
+
+@pytest.mark.parametrize("separator", ["\x0c", "\r", "\u2028"])
+def test_config_markers_do_not_start_after_non_lf_line_breaks(box, tmp_path, separator):
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    original = (
+        f"# note{separator}# >>> cao remote: cao-box-1 (managed by CAO; edits are replaced) >>>\n"
+        "Host personal\n  User me\n"
+    )
+    config.write_bytes(original.encode("utf-8"))
+    assert update_ssh_config(box, tmp_path)
+    content = config.read_bytes().decode("utf-8")
+    assert f"# note{separator}# >>> cao remote:" in content
+    assert content.endswith("Host personal\n  User me\n")
+
+
+@pytest.mark.parametrize("separator", ["\x0c", "\r", "\u2028"])
+def test_config_markers_inside_managed_region_ignore_non_lf_line_breaks(box, tmp_path, separator):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    update_ssh_config(box, tmp_path)
+    managed = config.read_bytes().decode("utf-8")
+    end_marker = "# <<< cao remote: cao-box-1 "
+    index = managed.index(end_marker)
+    fake = (
+        f"# note{separator}# >>> cao remote: cao-box-1 (managed by CAO; edits are replaced) >>>\n"
+    )
+    injected = managed[:index] + fake + managed[index:]
+    config.write_bytes(injected.encode("utf-8"))
+    assert update_ssh_config(box, tmp_path)
+    assert "note" not in config.read_bytes().decode("utf-8")
+    config.write_bytes(injected.encode("utf-8"))
+    assert remove_ssh_artifacts(box, tmp_path)
+    assert config.read_bytes() == b""
 
 
 def test_dashboard_forward_is_loopback_even_with_global_gatewayports(box, tmp_path, monkeypatch):
@@ -242,7 +301,7 @@ def test_declined_pin_does_not_write_config(box, tmp_path, monkeypatch):
         box,
         FakeRunner(),
         tmp_path,
-        lambda action: not action.startswith("Pin host"),
+        lambda action: not action.startswith("Read the host key"),
         lambda _: None,
     )
     assert result == 1
@@ -684,6 +743,46 @@ def test_ssm_deadline_cancels_command_and_limits_delivery(box, monkeypatch, canc
     assert any("cancel-command" in command and "cmd-1" in command for command in commands)
 
 
+def test_ssm_missing_command_id_is_clear(box):
+    runner = FakeRunner()
+    runner.run = lambda argv, timeout=15.0: RunResult(0, "{}")
+    with pytest.raises(ConnectError, match="could not obtain SSM command id"):
+        _run_command(runner, box, "true")
+
+
+def test_ssm_invalid_invocation_json_is_clear(box):
+    runner = FakeRunner()
+    original_run = runner.run
+
+    def invalid_json(argv, timeout=15.0):
+        if "get-command-invocation" in argv:
+            return RunResult(0, "not json")
+        return original_run(argv, timeout)
+
+    runner.run = invalid_json
+    with pytest.raises(ConnectError, match="SSM returned invalid command output"):
+        _run_command(runner, box, "true")
+
+
+def test_ssm_deadline_cancel_exception_is_reported(box, monkeypatch):
+    import cli_agent_orchestrator.services.remote.connect as writer
+
+    runner = FakeRunner()
+    original_run = runner.run
+
+    def cancel_raises(argv, timeout=15.0):
+        if "get-command-invocation" in argv:
+            return RunResult(0, json.dumps({"Status": "InProgress"}))
+        if "cancel-command" in argv:
+            raise OSError("cancel failed")
+        return original_run(argv, timeout)
+
+    runner.run = cancel_raises
+    monkeypatch.setattr(writer.time, "sleep", lambda _: None)
+    with pytest.raises(ConnectError, match="cancellation failed: exception"):
+        _run_command(runner, box, "true", timeout=0.01)
+
+
 def test_encrypted_key_prompts_for_agent_not_install(box, tmp_path, monkeypatch):
     monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
     key = tmp_path / ".ssh" / "cao-box-1_ed25519"
@@ -780,6 +879,162 @@ def test_pinned_host_skips_root_ssm_read(box, tmp_path):
     assert any("send-command" in command for command in runner.argv)
 
 
+def test_current_config_and_pin_ask_nothing(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8")
+    actions = []
+
+    def ask(action):
+        actions.append(action)
+        return True
+
+    assert connect(box, FakeRunner(), tmp_path, ask, lambda _: None, no_attach=True) == 0
+    assert actions == []
+
+
+def test_unchanged_pin_does_not_prompt_for_ssm(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8")
+    actions = []
+
+    def ask(action):
+        actions.append(action)
+        return True
+
+    assert connect(box, FakeRunner(), tmp_path, ask, lambda _: None, no_attach=True) == 0
+    assert actions == [f"Update managed SSH entries for cao-{box.name}"]
+
+
+def test_current_config_only_prompts_to_pin(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    actions = []
+
+    def ask(action):
+        actions.append(action)
+        return True
+
+    assert connect(box, FakeRunner(), tmp_path, ask, lambda _: None, no_attach=True) == 0
+    assert actions == [
+        f"Read the host key of cao-{box.name} as root through SSM Run Command "
+        "and pin it in ~/.ssh/cao_known_hosts"
+    ]
+
+
+def test_rekey_prompt_says_the_key_is_read_to_check_the_pin(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8")
+    actions = []
+
+    def ask(action):
+        actions.append(action)
+        return True
+
+    runner = FakeRunner()
+    assert connect(box, runner, tmp_path, ask, lambda _: None, no_attach=True, rekey=True) == 0
+    assert actions == [
+        f"Read the host key of cao-{box.name} as root through SSM Run Command "
+        "to check its pin in ~/.ssh/cao_known_hosts"
+    ]
+    assert any("send-command" in command for command in runner.argv)
+
+
+def test_ready_rerun_skips_probe_and_final_checks(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 0
+    assert sum(command[0] == "ssh" and "true" in command for command in runner.argv) == 1
+    assert "Ready:" in messages
+
+
+def _ready_box_with_failing_first_check(box, tmp_path, stderr):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    (ssh / f"cao-{box.name}_ed25519.pub").write_text(
+        "ssh-ed25519 cHVibGljLWtleQ== workstation\n", encoding="utf-8"
+    )
+    update_ssh_config(box, tmp_path)
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+    original_interactive = runner.run_interactive
+    events: list[str] = []
+    installed = False
+
+    def run(argv, timeout=15.0):
+        nonlocal installed
+        command = tuple(argv)
+        if "send-command" in command and "authorized_keys" in " ".join(command):
+            installed = True
+        if command[0] == "ssh" and "true" in command:
+            runner.argv.append(command)
+            events.append("probe" if command[2] == "ForwardAgent=no" else "first-check")
+            return RunResult(0 if installed else 255, stderr=stderr)
+        return original_run(argv, timeout)
+
+    def run_interactive(argv):
+        if list(argv) == attach_argv(box):
+            events.append("attach")
+        return original_interactive(argv)
+
+    runner.run = run
+    runner.run_interactive = run_interactive
+    return runner, events, lambda: installed
+
+
+def test_ready_rerun_with_publickey_failure_probes_and_offers_install(box, tmp_path):
+    runner, events, installed = _ready_box_with_failing_first_check(
+        box, tmp_path, "Permission denied (publickey)."
+    )
+    actions = []
+
+    def ask(action):
+        actions.append(action)
+        return True
+
+    assert connect(box, runner, tmp_path, ask, lambda _: None) == 0
+    assert actions == [f"Install SSH public key for {box.user} through SSM Run Command"]
+    assert installed()
+    assert events[:2] == ["first-check", "probe"]
+    assert events[-1] == "attach" and events.count("attach") == 1
+
+
+@pytest.mark.parametrize(
+    "stderr", ["Host key verification failed", "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"]
+)
+def test_ready_rerun_with_host_key_failure_probes_and_suggests_rekey(box, tmp_path, stderr):
+    runner, events, installed = _ready_box_with_failing_first_check(box, tmp_path, stderr)
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append) == 1
+    assert any("--rekey" in message and "verify" in message.lower() for message in messages)
+    assert not any("send-command" in command for command in runner.argv)
+    assert not installed()
+    assert events == ["first-check", "probe"]
+    assert (tmp_path / ".ssh" / "cao_known_hosts").read_text(
+        encoding="utf-8"
+    ) == "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n"
+
+
 def test_existing_custom_user_stops_before_writing(box, tmp_path):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
@@ -874,6 +1129,41 @@ def test_matching_existing_user_connects(box, tmp_path):
     assert connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True) == 0
     assert "(managed by CAO" in config.read_text(encoding="utf-8")
     assert (ssh / "cao_known_hosts").exists()
+
+
+def test_existing_user_resolution_applies_system_config_after_host_block(
+    box, tmp_path, monkeypatch
+):
+    binary = shutil.which("ssh")
+    if binary is None:
+        pytest.skip("OpenSSH client unavailable")
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    config.write_text("Host other\n  User x\n", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    system = tmp_path / "system-ssh-config"
+    system.write_text(
+        f"Host cao-{box.name}\n  HostName {box.instance_id}\n  User system-user\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.SYSTEM_SSH_CONFIG", system)
+    temporary = []
+
+    class RealSshRunner:
+        def run(self, argv, timeout=15.0):
+            del timeout
+            command = tuple(argv)
+            assert command[:4] == ("ssh", "-o", "ForwardAgent=no", "-G")
+            assert "-F" in command
+            temporary.append(Path(command[command.index("-F") + 1]))
+            result = subprocess.run(
+                [binary, *command[1:]], capture_output=True, text=True, timeout=5, check=False
+            )
+            return RunResult(result.returncode, result.stdout, result.stderr)
+
+    assert _existing_user(box, RealSshRunner(), tmp_path) == "system-user"
+    assert temporary and all(not path.exists() for path in temporary)
 
 
 def test_stale_managed_block_does_not_hide_custom_user(box, tmp_path):
@@ -1176,6 +1466,54 @@ def test_unusable_config_cli_exits_cleanly(box, tmp_path, monkeypatch, damage):
     assert not any("send-command" in command for command in runner.argv)
 
 
+def test_dangling_ssh_config_symlink_is_refused(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "config").symlink_to(tmp_path / "missing-target")
+    with pytest.raises(ConnectError, match="link has no target"):
+        _check_ssh_config(box, tmp_path)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses file permission checks")
+def test_unwritable_ssh_config_directory_is_refused(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    ssh.chmod(0o500)
+    try:
+        with pytest.raises(ConnectError, match="directory is not writable"):
+            _check_ssh_config(box, tmp_path)
+    finally:
+        ssh.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses file permission checks")
+@pytest.mark.parametrize(
+    ("target", "mode", "message"),
+    [
+        # Group-writable only: a write bit is set, but the owner cannot write.
+        ("config", 0o464, "SSH config is not writable"),
+        ("directory", 0o575, "SSH config directory is not writable"),
+    ],
+)
+def test_config_preflight_checks_access_for_this_user(box, tmp_path, target, mode, message):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "cao-box-1_ed25519").write_text("private", encoding="utf-8")
+    config = ssh / "config"
+    config.write_text("Host personal\n", encoding="utf-8")
+    changed = config if target == "config" else ssh
+    runner = CheckRunner(box, tmp_path)
+    changed.chmod(mode)
+    try:
+        with pytest.raises(ConnectError, match=message):
+            connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
+    finally:
+        changed.chmod(0o700 if target == "directory" else 0o600)
+    assert not any("send-command" in command for command in runner.argv)
+    assert config.read_text(encoding="utf-8") == "Host personal\n"
+    assert not (ssh / "cao_known_hosts").exists()
+
+
 @pytest.mark.parametrize(
     "stderr", ["Host key verification failed", "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"]
 )
@@ -1207,26 +1545,152 @@ def test_bad_pinned_host_fails_closed_without_root_command(box, tmp_path):
     ssh.mkdir()
     (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 !!!\n", encoding="utf-8")
     runner = CheckRunner(box, tmp_path)
-    with pytest.raises(ConnectError, match="invalid.*host key"):
+    with pytest.raises(ConnectError, match="invalid.*host key") as error:
         connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
+    assert str(ssh / "cao_known_hosts") in str(error.value)
+    assert "--rekey" in str(error.value)
     assert not any("send-command" in command for command in runner.argv)
     assert not (ssh / "config").exists()
 
 
-def test_bad_pinned_host_rekey_asks_without_fingerprinting_invalid_key(box, tmp_path):
+SAFE_PIN = "ssh-ed25519 c2FmZS1rZXk="
+
+
+class _OrderedRunner(FakeRunner):
+    """Record each SSM read in a shared event list next to tells and asks."""
+
+    def __init__(self, events: list[str]) -> None:
+        super().__init__()
+        self.events = events
+
+    def run(self, argv: Sequence[str], timeout: float = 15.0) -> RunResult:
+        if "send-command" in argv:
+            self.events.append("ssm")
+        return super().run(argv, timeout)
+
+
+def _rekey_events(box, tmp_path, answer, events, tell=True):
+    def ask(action):
+        events.append(f"ask:{action}")
+        return answer
+
+    return ensure_host_key(
+        box,
+        _OrderedRunner(events),
+        tmp_path,
+        rekey=True,
+        ask=ask,
+        tell=(lambda message: events.append(f"tell:{message}")) if tell else None,
+    )
+
+
+def _expected_events(old_lines, action):
+    new = f"New host key fingerprint for cao-box-1: {_fingerprint(SAFE_PIN)}"
+    return ["ssm", *[f"tell:{line}" for line in old_lines], f"tell:{new}", f"ask:{action}"]
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_bad_pinned_host_rekey_shows_box_fingerprint_before_asking(box, tmp_path, answer):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
     pin = ssh / "cao_known_hosts"
-    pin.write_text("cao-box-1 ssh-ed25519 !!!\n", encoding="utf-8")
-    runner = FakeRunner()
-    messages = []
+    original = "github.com ssh-ed25519 Z2g=\ncao-box-1 ssh-ed25519 !!!\n"
+    pin.write_text(original, encoding="utf-8")
+    events: list[str] = []
+    if answer:
+        assert _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == (
+            f"github.com ssh-ed25519 Z2g=\ncao-box-1 {SAFE_PIN}\n"
+        )
+    else:
+        with pytest.raises(ConnectError, match="declined"):
+            _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == original
+    assert events == _expected_events(
+        ["The pinned host key for cao-box-1 can't be read, so it has no old fingerprint"],
+        f"Replace invalid pinned host key in {pin} for cao-box-1",
+    )
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_duplicate_pins_rekey_shows_fingerprints_before_asking(box, tmp_path, answer):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    original = (
+        "cao-box-1 ssh-ed25519 b2xkLWtleQ== old\n"
+        "cao-box-1\tssh-ed25519 b3RoZXIta2V5\n"
+        "cao-box-1 ssh-ed25519 !!!\n"
+    )
+    pin.write_text(original, encoding="utf-8")
+    events: list[str] = []
+    if answer:
+        assert _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == f"cao-box-1 {SAFE_PIN}\n"
+    else:
+        with pytest.raises(ConnectError, match="declined"):
+            _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == original
+    assert events == _expected_events(
+        [
+            f"Old host key fingerprint for cao-box-1: {_fingerprint('ssh-ed25519 b2xkLWtleQ==')}",
+            f"Old host key fingerprint for cao-box-1: {_fingerprint('ssh-ed25519 b3RoZXIta2V5')}",
+        ],
+        f"Replace multiple pinned host keys in {pin} for cao-box-1",
+    )
+
+
+@pytest.mark.parametrize(
+    "original",
+    [
+        "cao-box-1 ssh-ed25519 !!!\n",
+        "cao-box-1 ssh-ed25519 b2xkLWtleQ==\ncao-box-1 ssh-ed25519 c2FmZS1rZXk=\n",
+    ],
+    ids=["invalid", "duplicate"],
+)
+def test_bad_or_duplicate_pin_rekey_without_tell_is_declined(box, tmp_path, original):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    pin.write_text(original, encoding="utf-8")
+    events: list[str] = []
+    with pytest.raises(ConnectError, match="declined"):
+        _rekey_events(box, tmp_path, True, events, tell=False)
+    assert not any(event.startswith("ask:") for event in events)
+    assert pin.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize(
+    "original",
+    [
+        "cao-box-1 ssh-ed25519 !!!\n",
+        "cao-box-1 ssh-ed25519 b2xkLWtleQ==\ncao-box-1 ssh-ed25519 c2FmZS1rZXk=\n",
+    ],
+    ids=["invalid", "duplicate"],
+)
+def test_yes_does_not_approve_duplicate_or_invalid_pin_replacement(box, tmp_path, original):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    pin.write_text(original, encoding="utf-8")
+    confirmed = []
+
+    def decline(action):
+        confirmed.append(action)
+        return False
+
     with pytest.raises(ConnectError, match="declined"):
         ensure_host_key(
-            box, runner, tmp_path, rekey=True, ask=lambda _: False, tell=messages.append
+            box,
+            FakeRunner(),
+            tmp_path,
+            rekey=True,
+            ask=lambda _: True,
+            tell=lambda _: None,
+            confirm=decline,
         )
-    assert not any("send-command" in command for command in runner.argv)
-    assert not any("fingerprint" in message.lower() for message in messages)
-    assert "!!!" in pin.read_text(encoding="utf-8")
+    assert len(confirmed) == 1 and "Replace" in confirmed[0]
+    assert pin.read_text(encoding="utf-8") == original
 
 
 def test_bad_pinned_host_rekey_can_replace_after_consent(box, tmp_path):
@@ -1248,7 +1712,9 @@ def test_bad_pinned_host_rekey_removes_tab_separated_pin(box, tmp_path):
     ssh.mkdir()
     pin = ssh / "cao_known_hosts"
     pin.write_text("cao-box-1\tssh-ed25519 !!!\n", encoding="utf-8")
-    assert ensure_host_key(box, FakeRunner(), tmp_path, rekey=True, ask=lambda _: True)
+    assert ensure_host_key(
+        box, FakeRunner(), tmp_path, rekey=True, ask=lambda _: True, tell=lambda _: None
+    )
     assert pin.read_text(encoding="utf-8") == "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n"
 
 
@@ -1260,10 +1726,34 @@ def test_duplicate_pins_fail_closed_without_root_command(box, tmp_path):
         encoding="utf-8",
     )
     runner = CheckRunner(box, tmp_path)
-    with pytest.raises(ConnectError, match="multiple pinned host keys"):
+    with pytest.raises(ConnectError, match="multiple pinned host keys") as error:
         connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
+    message = str(error.value)
+    assert str(ssh / "cao_known_hosts") in message
+    assert "--rekey" in message and "delete" in message
     assert not any("send-command" in command for command in runner.argv)
     assert not (ssh / "config").exists()
+
+
+def test_duplicate_pins_rekey_replaces_all_with_one(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    pin.write_text(
+        "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\ncao-box-1\tssh-ed25519 b2xkLWtleQ==\n",
+        encoding="utf-8",
+    )
+    actions = []
+
+    def approve(action):
+        actions.append(action)
+        return True
+
+    assert ensure_host_key(
+        box, FakeRunner(), tmp_path, rekey=True, ask=approve, tell=lambda _: None
+    )
+    assert pin.read_text(encoding="utf-8") == "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n"
+    assert any("Replace multiple pinned host keys" in action for action in actions)
 
 
 @pytest.mark.parametrize(
@@ -1573,6 +2063,84 @@ def test_rekey_helper_cannot_replace_without_consent(box, tmp_path):
     assert known.read_text(encoding="utf-8") == original
 
 
+def _rekey_cli_setup(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    registry.save(box)
+    runner = FakeRunner()
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Runner", lambda: runner)
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "cao-box-1_ed25519").write_text("private", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    known = ssh / "cao_known_hosts"
+    known.write_text("cao-box-1 ssh-ed25519 b2xkLWtleQ==\n", encoding="utf-8")
+    return runner, known
+
+
+def test_yes_does_not_approve_changed_host_key_without_terminal(box, tmp_path, monkeypatch):
+    runner, known = _rekey_cli_setup(box, tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.remote._stdin_is_terminal",
+        lambda: False,
+        raising=False,
+    )
+    result = CliRunner().invoke(
+        cli, ["remote", "connect", box.name, "--yes", "--rekey", "--no-attach"]
+    )
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert "terminal" in result.output and "--yes" in result.output
+    assert "cao_known_hosts" in result.output
+    assert "Old host key fingerprint" in result.output
+    assert known.read_text(encoding="utf-8") == "cao-box-1 ssh-ed25519 b2xkLWtleQ==\n"
+    assert not runner.interactive
+
+
+@pytest.mark.parametrize(("answer", "exit_code"), [("n\n", 1), ("y\n", 0)])
+def test_yes_still_asks_before_replacing_changed_host_key(
+    box, tmp_path, monkeypatch, answer, exit_code
+):
+    _, known = _rekey_cli_setup(box, tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.remote._stdin_is_terminal",
+        lambda: True,
+        raising=False,
+    )
+    result = CliRunner().invoke(
+        cli, ["remote", "connect", box.name, "--yes", "--rekey", "--no-attach"], input=answer
+    )
+    assert result.exit_code == exit_code, result.output
+    assert "Replace changed host key for cao-box-1? [y/N]" in result.output
+    pinned = known.read_text(encoding="utf-8")
+    if exit_code:
+        assert pinned == "cao-box-1 ssh-ed25519 b2xkLWtleQ==\n"
+    else:
+        assert pinned == "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n"
+
+
+def test_rekey_replacement_uses_confirm_not_ask(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    known = ssh / "cao_known_hosts"
+    original = "cao-box-1 ssh-ed25519 b2xkLWtleQ==\n"
+    known.write_text(original, encoding="utf-8")
+    with pytest.raises(ConnectError, match="declined"):
+        ensure_host_key(
+            box,
+            FakeRunner(),
+            tmp_path,
+            rekey=True,
+            ask=lambda _: True,
+            tell=lambda _: None,
+            confirm=lambda _: False,
+        )
+    assert known.read_text(encoding="utf-8") == original
+
+
 def test_connect_no_consent_leaves_files_unchanged(box, tmp_path, monkeypatch):
     monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
     runner = FakeRunner()
@@ -1611,7 +2179,7 @@ def test_each_declined_action_preserves_its_artifacts(box, tmp_path, monkeypatch
         "login": "Run aws sso login",
         "key": "Create SSH key",
         "config": "Update managed SSH entries",
-        "pin": "Pin host key",
+        "pin": "Read the host key",
         "install": "Install SSH public key",
     }
     assert (
@@ -1982,6 +2550,17 @@ def test_pin_rekey_preserves_other_host_comment_and_crlf(box, tmp_path):
     assert not ensure_host_key(box, FakeRunner(), tmp_path)
 
 
+def test_pin_append_separates_unterminated_foreign_line(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    known = ssh / "cao_known_hosts"
+    known.write_bytes(b"other ssh-ed25519 b3RoZXI=")
+    assert ensure_host_key(box, FakeRunner(), tmp_path)
+    assert known.read_bytes() == (
+        b"other ssh-ed25519 b3RoZXI=\ncao-box-1 ssh-ed25519 c2FmZS1rZXk=\n"
+    )
+
+
 @pytest.mark.parametrize(
     ("arguments", "input_text", "expected_cleanup"),
     [
@@ -2063,3 +2642,108 @@ def test_runtime_connect_error_is_exit_one(box, tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "SSM Run Command failed" in result.output
     assert "Usage:" not in result.output
+
+
+def test_connect_help_says_rekey_covers_invalid_and_duplicate_pins():
+    result = CliRunner().invoke(cli, ["remote", "connect", "--help"])
+    assert result.exit_code == 0
+    assert "changed, invalid or duplicate" in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_commented_pin_rekey_shows_its_old_fingerprint(box, tmp_path, answer):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    original = "cao-box-1 ssh-ed25519 b2xkLWtleQ== note\n"
+    pin.write_text(original, encoding="utf-8")
+    events: list[str] = []
+    if answer:
+        assert _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == f"cao-box-1 {SAFE_PIN}\n"
+    else:
+        with pytest.raises(ConnectError, match="declined"):
+            _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == original
+    assert events == _expected_events(
+        [f"Old host key fingerprint for cao-box-1: {_fingerprint('ssh-ed25519 b2xkLWtleQ==')}"],
+        f"Replace invalid pinned host key in {pin} for cao-box-1",
+    )
+
+
+@pytest.mark.parametrize("separator", ["\x0c", "\r"])
+def test_mid_line_config_marker_is_not_an_artifact(box, tmp_path, monkeypatch, separator):
+    from cli_agent_orchestrator.services.remote import registry
+    from cli_agent_orchestrator.services.remote.connect import MARKER
+
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    original = f"# note{separator}{MARKER.format(host='cao-box-1')}\nHost personal\n  User me\n"
+    config.write_text(original, encoding="utf-8", newline="")
+    assert not has_ssh_artifacts(box, tmp_path)
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+    result = CliRunner().invoke(cli, ["remote", "remove", box.name], input="")
+    assert result.exit_code == 0
+    assert "Remove managed SSH entries" not in result.output
+    assert not registry.path_for(box.name).exists()
+    assert config.read_bytes() == original.encode("utf-8")
+
+
+def test_unparseable_config_markers_count_as_artifacts(box, tmp_path):
+    from cli_agent_orchestrator.services.remote.connect import MARKER
+
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "config").write_text(f"{MARKER.format(host='cao-box-1')}\nHost x\n", encoding="utf-8")
+    assert has_ssh_artifacts(box, tmp_path)
+
+
+def test_remove_end_marker_only_config_refuses_and_says_what_to_fix(box, tmp_path, monkeypatch):
+    # CAO never writes an end marker alone, so the block was edited by hand. Keep the
+    # registration and the file, and name the file and the lines to fix.
+    from cli_agent_orchestrator.services.remote import registry
+    from cli_agent_orchestrator.services.remote.connect import END_MARKER
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    original = (
+        f"Host cao-box-1\n  HostName i-0123456789abcdef\n{END_MARKER.format(host='cao-box-1')}\n"
+    )
+    config.write_text(original, encoding="utf-8")
+    assert has_ssh_artifacts(box, tmp_path)
+    result = CliRunner().invoke(cli, ["remote", "remove", box.name, "--yes"])
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert result.output.count("SSH config has out-of-order CAO markers") == 1
+    assert str(config) in result.output
+    assert "fix or delete the CAO marker lines for cao-box-1" in result.output
+    assert "Removed remote box" not in result.output
+    assert registry.load(box.name) == box
+    assert config.read_text(encoding="utf-8") == original
+    assert not (config.parent / "config.cao-backup").exists()
+
+
+def test_remove_ignores_another_box_end_marker_only(box, tmp_path, monkeypatch):
+    # A stray end marker for a different box is not this box's entry: unregister, exit 0.
+    from cli_agent_orchestrator.services.remote import registry
+    from cli_agent_orchestrator.services.remote.connect import END_MARKER
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    original = f"{END_MARKER.format(host='cao-box-2')}\nHost personal\n  User me\n"
+    config.write_text(original, encoding="utf-8")
+    assert not has_ssh_artifacts(box, tmp_path)
+    result = CliRunner().invoke(cli, ["remote", "remove", box.name], input="")
+    assert result.exit_code == 0, result.output
+    assert "Remove managed SSH entries" not in result.output
+    assert not registry.path_for(box.name).exists()
+    assert config.read_text(encoding="utf-8") == original

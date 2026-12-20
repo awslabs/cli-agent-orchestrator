@@ -886,6 +886,8 @@ class TestCwdDelivery:
         assert PROVIDER_CWD_DELIVERY["antigravity_cli"] == "native"
         assert PROVIDER_CWD_DELIVERY["opencode_cli"] == "native"
         assert PROVIDER_CWD_DELIVERY["kimi_cli"] == "native"
+        # Vibe's MCPStdio has a cwd field in its config schema (3.2.0).
+        assert PROVIDER_CWD_DELIVERY["vibe"] == "native"
         for shimmed in (
             "grok_cli",
             "mcode",
