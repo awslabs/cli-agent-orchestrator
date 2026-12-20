@@ -82,9 +82,8 @@ def clear_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def isolate_ssh_hostname_cache() -> Any:
-    from cli_agent_orchestrator.services.memory_service import _successful_ssh_hostname
-
     from cli_agent_orchestrator.services import memory_service
+    from cli_agent_orchestrator.services.memory_service import _successful_ssh_hostname
 
     _successful_ssh_hostname.cache_clear()
     memory_service._ssh_failed_until.clear()
@@ -1141,7 +1140,9 @@ def test_cli_delete_through_a_join_keeps_note_and_explains(
 
     svc, web_repo = _joined_note_setup(tmp_path, isolated_db, monkeypatch)
     note = svc.base_dir / "github-work-acme-widgets" / "wiki" / "project" / "joined-note.md"
-    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.memory._get_memory_service", lambda: svc)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.memory._get_memory_service", lambda: svc
+    )
     monkeypatch.chdir(web_repo)
     result = CliRunner().invoke(memory, ["delete", "joined-note", "--yes"])
     assert result.exit_code != 0
@@ -1162,7 +1163,9 @@ def test_project_list_skips_quarantine_folder(
     svc = _make_svc(tmp_path / "memory", isolated_db)
     (svc.base_dir / ".quarantine").mkdir(parents=True)
     (svc.base_dir / "real-project").mkdir()
-    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.memory._get_memory_service", lambda: svc)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.memory._get_memory_service", lambda: svc
+    )
     result = CliRunner().invoke(memory, ["project", "list"])
     assert result.exit_code == 0, result.output
     assert "real-project" in result.output
@@ -1255,7 +1258,9 @@ def test_which_and_list_say_joins_are_not_searched_while_setting_is_off(
     project_id = resolve_project_id(repo)
     source = "old-spelling-id"
     assert record_project_join(project_id, source, "remote_spelling")
-    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.memory._get_memory_service", lambda: svc)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.memory._get_memory_service", lambda: svc
+    )
     monkeypatch.chdir(repo)
     runner = CliRunner()
     on = runner.invoke(memory, ["which"])
@@ -1327,9 +1332,7 @@ def test_failed_ssh_lookup_records_no_join(
     assert resolve_project_id(repo) == "github-work-acme-widgets"
     assert list_all_project_joins() == joins_before
     assert not any(j["project_id"] == "github-work-acme-widgets" for j in joins_before)
-    assert not any(
-        j["project_id"] == "github-work-acme-widgets" for j in list_all_project_joins()
-    )
+    assert not any(j["project_id"] == "github-work-acme-widgets" for j in list_all_project_joins())
 
 
 # --- ssh:// with a port (r5 F5, r6 F1) ---
