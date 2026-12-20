@@ -19,10 +19,7 @@ import pytest
 from mcp.types import CallToolResult, TextContent
 
 EXAMPLE_DIR = (
-    Path(__file__).resolve().parents[2]
-    / "examples"
-    / "integrations"
-    / "battle-training-arena"
+    Path(__file__).resolve().parents[2] / "examples" / "integrations" / "battle-training-arena"
 )
 RUN_PY = EXAMPLE_DIR / "run.py"
 
@@ -65,9 +62,7 @@ class FakeBattleTrainingSession:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def list_tools(self) -> Any:
-        return SimpleNamespace(
-            tools=[SimpleNamespace(name=name) for name in self._tool_names]
-        )
+        return SimpleNamespace(tools=[SimpleNamespace(name=name) for name in self._tool_names])
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> CallToolResult:
         self.calls.append((name, arguments))
@@ -88,9 +83,7 @@ class TestParseToolResult:
         assert run.parse_tool_result(result) == {"entries": [{"name": "alpha"}]}
 
     def test_raises_on_is_error_even_with_structured_content(self) -> None:
-        result = _text_result(
-            "rate limited", is_error=True, structured={"code": 429}
-        )
+        result = _text_result("rate limited", is_error=True, structured={"code": 429})
         with pytest.raises(RuntimeError, match="rate limited"):
             run.parse_tool_result(result)
 
@@ -224,9 +217,7 @@ class TestFetchBriefing:
         assert bad_exit.value.code == 2
         assert "invalid int value: 'abc'" in capsys.readouterr().err
 
-    def test_main_outputs_text_and_json(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_main_outputs_text_and_json(self, capsys: pytest.CaptureFixture[str]) -> None:
         sample = {
             "endpoint": "https://example.test/mcp",
             "tool_count": 21,
@@ -245,11 +236,6 @@ class TestFetchBriefing:
             assert "Endpoint: https://example.test/mcp (21 MCP tools)" in text_out
             assert "1. alpha (rating=1450)" in text_out
 
-            assert (
-                run.main(
-                    ["--url", "https://example.test/mcp", "--limit", "2", "--json"]
-                )
-                == 0
-            )
+            assert run.main(["--url", "https://example.test/mcp", "--limit", "2", "--json"]) == 0
             json_out = json.loads(capsys.readouterr().out)
             assert json_out == sample
