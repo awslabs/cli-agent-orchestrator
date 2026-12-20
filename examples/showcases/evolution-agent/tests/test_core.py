@@ -21,6 +21,7 @@ from pathlib import Path
 
 import evaluator
 import pytest
+import worktree
 from evaluator import (
     BoundedEvaluator,
     EvalResult,
@@ -92,18 +93,22 @@ def isolated_git(monkeypatch):
         monkeypatch.setenv(f"GIT_{role}_EMAIL", "evo-test@example.invalid")
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Path:
-    """A source repo on main with the fixture target and its public evaluator.
+def init_repo(path: Path) -> Path:
+    """Make a source repo at ``path`` on main with the fixture target and its public evaluator.
 
     The holdout evaluator stays outside the repo: a candidate must never see it.
     """
-    src = tmp_path / "src"
-    shutil.copytree(FIXTURE, src, ignore=shutil.ignore_patterns("eval_holdout.py", "__pycache__"))
-    git(src, "init", "-q", "-b", "main")
-    git(src, "add", ".")
-    git(src, "commit", "-q", "-m", "baseline")
-    return src.resolve()
+    shutil.copytree(FIXTURE, path, ignore=shutil.ignore_patterns("eval_holdout.py", "__pycache__"))
+    git(path, "init", "-q", "-b", "main")
+    git(path, "add", ".")
+    git(path, "commit", "-q", "-m", "baseline")
+    return path.resolve()
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A source repo, as :func:`init_repo` makes it."""
+    return init_repo(tmp_path / "src")
 
 
 # --- state.py -------------------------------------------------------------------------
@@ -373,40 +378,72 @@ def test_candidate_is_detached_isolated_and_leaves_the_source_untouched(repo, tm
     assert git(repo, "status", "--porcelain") == ""
 
 
-def test_concurrent_candidates_serialize_worktree_metadata_changes(repo, tmp_path, monkeypatch):
-    manager = WorktreeManager(repo, tmp_path / "wt")
-    real_run, guard = subprocess.run, threading.Lock()
-    active, peak, errors = 0, 0, []
+class CountingLock:
+    """A re-entrant lock that counts the threads waiting for it."""
 
-    def tracked_run(cmd, *args, **kwargs):
-        nonlocal active, peak
-        if "worktree" not in cmd:
-            return real_run(cmd, *args, **kwargs)
+    def __init__(self) -> None:
+        self._lock, self._state = threading.RLock(), threading.Condition()
+        self.waiting = self.most_waiting = 0
+
+    def __enter__(self) -> None:
+        with self._state:
+            self.waiting += 1
+            self.most_waiting = max(self.most_waiting, self.waiting)
+            self._state.notify_all()
+        self._lock.acquire()
+        with self._state:
+            self.waiting -= 1
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
+
+    def wait_for_waiters(self, count: int) -> bool:
+        """Wait up to 10 s until ``count`` threads wait for the lock at once."""
+        with self._state:
+            return self._state.wait_for(lambda: self.waiting >= count, timeout=10)
+
+
+def test_concurrent_candidates_serialize_worktree_metadata_changes(repo, tmp_path, monkeypatch):
+    lock, real_git, guard, workers = CountingLock(), worktree._git, threading.Lock(), 4
+    monkeypatch.setattr(WorktreeManager, "_lock", lock)
+    manager, start = WorktreeManager(repo, tmp_path / "wt"), threading.Barrier(workers)
+    active, peak, calls, done, errors = 0, 0, 0, [], []
+
+    def tracked_git(repo_path, *args):
+        nonlocal active, peak, calls
+        if args[0] != "worktree":
+            return real_git(repo_path, *args)
         with guard:
-            active += 1
-            peak = max(peak, active)
+            active, calls = active + 1, calls + 1
+            peak, first = max(peak, active), calls == 1
         try:
-            time.sleep(0.05)  # widen the window in which unserialized calls would overlap
-            return real_run(cmd, *args, **kwargs)
+            # Hold the first metadata change until every other worker queues on the lock, so
+            # an unserialized change would run beside it instead of after it.
+            assert not first or lock.wait_for_waiters(workers - 1)
+            return real_git(repo_path, *args)
         finally:
             with guard:
                 active -= 1
 
     def lifecycle(i):
         try:
+            start.wait(timeout=10)
             with manager.candidate(f"c{i}") as path:
                 (path / "target.py").write_text(f"# candidate {i}\n")
+            done.append(i)
         except Exception as exc:  # collected and asserted below; a thread cannot fail the test
             errors.append(exc)
 
-    monkeypatch.setattr(subprocess, "run", tracked_run)
-    threads = [threading.Thread(target=lifecycle, args=(i,)) for i in range(4)]
+    monkeypatch.setattr(worktree, "_git", tracked_git)
+    threads = [threading.Thread(target=lifecycle, args=(i,)) for i in range(workers)]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(timeout=60)
+    assert not any(thread.is_alive() for thread in threads)
     assert errors == []
-    assert peak == 1
+    assert sorted(done) == list(range(workers))
+    assert (peak, lock.most_waiting) == (1, workers - 1)
     assert worktrees(repo) == [repo]
 
 
@@ -432,6 +469,65 @@ def test_cleanup_survives_a_candidate_that_raises_or_damages_its_worktree(repo, 
     assert not os.path.lexists(path)
     assert (keep / "data.txt").read_text() == "must survive\n"  # cleanup never follows a link
     assert worktrees(repo) == [repo]
+
+
+@pytest.mark.parametrize("takeover", ["moved-away-and-dotgit-copied", "deleted-and-recreated"])
+def test_cleanup_leaves_a_folder_that_took_the_checkout_name(repo, tmp_path, takeover):
+    manager = WorktreeManager(repo, tmp_path / "wt")
+    with pytest.raises(WorktreeError, match="left in place"):
+        with manager.candidate("taken") as path:
+            if takeover == "deleted-and-recreated":
+                shutil.rmtree(path)
+                path.mkdir()  # the new folder may even get the freed inode number
+            else:
+                path.rename(tmp_path / "moved")
+                path.mkdir()
+                shutil.copy(tmp_path / "moved" / ".git", path)  # git alone would delete this
+            (path / "data.txt").write_text("must survive\n")
+    assert (path / "data.txt").read_text() == "must survive\n"
+    with pytest.raises(WorktreeError, match="left in place"):
+        manager.remove(path)  # still tracked, as no removal has succeeded yet
+    shutil.rmtree(path)
+    manager.remove(path)
+    assert worktrees(repo) == [repo]
+
+
+def install_hook(repo: Path, body: str) -> None:
+    """Install a post-checkout hook, which git runs at the end of ``worktree add``."""
+    hook = repo / ".git" / "hooks" / "post-checkout"
+    hook.write_text(f"#!/bin/sh\n{body}\n")
+    hook.chmod(0o755)
+
+
+def test_a_stalled_git_hook_times_out_and_frees_the_lock(repo, tmp_path, monkeypatch):
+    pid_file = tmp_path / "hook.pid"
+    install_hook(repo, f"echo $$ > {pid_file}; sleep 30")
+    monkeypatch.setattr(worktree, "GIT_TIMEOUT_S", 3)
+    started = time.monotonic()
+    with pytest.raises(WorktreeError, match="timed out"):
+        WorktreeManager(repo, tmp_path / "wt").create("stalled")
+    assert time.monotonic() - started < 20
+    assert gone(int(pid_file.read_text()))  # killed with git's session, not left to run on
+    assert (os.listdir(tmp_path / "wt"), worktrees(repo)) == ([], [repo])
+    with WorktreeManager(init_repo(tmp_path / "other"), tmp_path / "wt2").candidate("next") as path:
+        assert (path / "target.py").is_file()  # another manager proceeds
+
+
+@pytest.mark.parametrize(
+    "hook, fails",
+    [("printf '\\377 diagnostics\\n' >&2", False), ("exit 1", True)],
+    ids=["undecodable-hook-output", "hook-fails-after-the-checkout"],
+)
+def test_hook_output_and_failures_after_the_checkout_leave_nothing(repo, tmp_path, hook, fails):
+    install_hook(repo, hook)
+    manager = WorktreeManager(repo, tmp_path / "wt")
+    if fails:
+        with pytest.raises(WorktreeError, match="worktree add"):
+            manager.create("c1")  # git exits 1, but its checkout already exists
+    else:
+        with manager.candidate("c1") as path:
+            assert (path / "target.py").is_file()
+    assert (os.listdir(tmp_path / "wt"), worktrees(repo)) == ([], [repo])
 
 
 @pytest.mark.parametrize(
