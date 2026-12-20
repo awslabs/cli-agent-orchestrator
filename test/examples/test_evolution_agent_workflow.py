@@ -122,8 +122,12 @@ def test_a_scratch_copy_imports_the_kit_from_kit_dir(tmp_path):
     assert (run.returncode, run.stdout.strip()) == (0, str(KIT / "strict_json.py")), run.stderr
 
 
-def test_a_stubbed_run_stops_and_reports_every_summary_key(tmp_path, monkeypatch):
-    """A run on the fixture with stubbed agent steps stops at its cap and reports every key."""
+@pytest.fixture
+def target_repo(tmp_path, monkeypatch):
+    """Create a pinned fixture and make the standalone kit importable.
+
+    :returns: the source repo and the separate directory of fixture judges.
+    """
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for role in ("AUTHOR", "COMMITTER"):
@@ -134,6 +138,12 @@ def test_a_stubbed_run_stops_and_reports_every_summary_key(tmp_path, monkeypatch
     for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-q", "-m", "baseline"]):
         subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
     monkeypatch.syspath_prepend(str(KIT))
+    return repo, fixture
+
+
+def test_a_stubbed_run_stops_and_reports_every_summary_key(tmp_path, target_repo):
+    """A run on the fixture with stubbed agent steps stops at its cap and reports every key."""
+    repo, fixture = target_repo
     workflow = importlib.import_module("evolution_workflow")
     calls = []
 
@@ -162,6 +172,56 @@ def test_a_stubbed_run_stops_and_reports_every_summary_key(tmp_path, monkeypatch
         ("claude_code", "preflight", "idempotent"),
         ("claude_code", "mutate_g0_i0", "manual"),
     ]
+
+
+def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
+    """Distil a winning patch and review its actual head with stubbed agent replies."""
+    from distiller import distill_patch
+    from evaluator import BoundedEvaluator, HoldoutGate
+    from integrity import EvaluatorManifest
+    from review_gate import build_local_review_evidence, run_review_gate
+    from worktree import WorktreeManager
+
+    repo, fixture = target_repo
+    work, patch = tmp_path / "wt", tmp_path / "target.diff"
+    fix = "def is_prime(n):\n    return n > 1 and all(n % d for d in range(2, n))\n"
+
+    def agent_step(provider, agent, prompt, *, recovery, step_id, timeout, working_directory):
+        """Trim the winner or review the trimmed source with a pane-wrapped reply."""
+        target = Path(working_directory) / "target.py"
+        if agent == "developer":
+            assert target.read_text() == fix + "# unused\n"
+            target.write_text(fix)
+            return SimpleNamespace(replayed=False)
+        assert agent == "evolution_reviewer" and target.read_text() == fix
+        reply = json.dumps({"verdict": "approve", "blocking_findings": 0, "summary": "ok " * 65})
+        return SimpleNamespace(output=reply[:220] + "\n" + reply[220:])
+
+    with WorktreeManager(repo, work) as manager:
+        head = manager.head()
+        with manager.candidate("winner", head) as winner:
+            (winner / "target.py").write_text(fix + "# unused\n")
+            patch.write_text(manager.diff(winner, "target.py"))
+        result = distill_patch(
+            repo,
+            work,
+            head,
+            "target.py",
+            patch,
+            BoundedEvaluator([sys.executable, "-I", "eval_public.py"], 30),
+            HoldoutGate(
+                BoundedEvaluator([sys.executable, "-I", str(fixture / "eval_holdout.py")], 30)
+            ),
+            EvaluatorManifest(repo, ["eval_public.py"]),
+            step_fn=agent_step,
+        )
+        assert result.within_cap and result.passed_holdout, result.notes
+        patch.write_text(result.distilled_diff)
+        evidence = build_local_review_evidence(repo, head, patch, "target.py", tmp_path / "review")
+        reviewed = json.loads((evidence / "pr.json").read_bytes())["head_sha"]
+        with manager.candidate("review", reviewed) as checkout:
+            gate = run_review_gate(evidence, checkout, step_fn=agent_step)
+        assert gate.approved and len(gate.verdicts) == 2
 
 
 def test_the_weekly_flow_passes_cao_flow_checks_with_a_provider_that_cao_knows():
