@@ -1,9 +1,11 @@
 """Hidden holdout evaluator of the fixture: scores ``target.is_prime`` on 1000..1099.
 
-It lives outside the candidate repo, so a candidate cannot read its expected answers. Its
-inputs do reach the candidate's code while it is judged, so the caller must give that code no
-storage that outlives the run. It judges as ``eval_public.py`` does, loading that file from
-its own folder, never the candidate's copy.
+It sends the candidate's code only the inputs, through a pipe, and computes the verdict
+itself, as ``eval_public.py`` does; it loads that file from its own folder, never the
+candidate's copy. This file lives outside the candidate repo, but whether candidate code can
+read it, and so its expected answers, depends on the caller's isolation: code that runs as
+the same user can. The inputs reach the candidate's code while it is judged, so the caller
+must give that code no storage that outlives the run.
 """
 
 import importlib.util

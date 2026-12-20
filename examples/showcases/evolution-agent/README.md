@@ -8,16 +8,17 @@ files and subprocesses.
 | Module | What it guarantees |
 |--------|--------------------|
 | `state.py` | Run state with a schema version and exactly its fields, written atomically; a budget ledger in exact decimal USD (at most 12 decimal places) with an eval-call cap, a USD cap, holds for running attempts, and billing for failed, cancelled or misreported ones |
-| `worktree.py` | Each candidate gets a detached, locked git worktree inside one base folder. It is removed on every exit path, but only while the base folder and the path still hold what the manager made. Git runs with a time limit, without hooks or filter drivers, and with only `PATH`, `HOME`, `LANG` and `LC_ALL` from your environment, so each checkout holds its files as git stores them |
+| `worktree.py` | Each candidate gets a detached, locked git worktree inside one base folder. The manager makes and removes it only while that folder is still the one it opened, and it never deletes a folder that took a checkout's place. Git runs with a time limit, without hooks or filter drivers, and with only `PATH`, `HOME`, `LANG` and `LC_ALL` from your environment, so each checkout holds its files as git stores them |
 | `integrity.py` | SHA-256 digests of the evaluator files, taken from a trusted tree such as the source repo and checked in each candidate's checkout, without following any symlink |
 | `evaluator.py` | The evaluator runs in its own session without the listed credential variables, with a time limit, an output cap, an optional memory limit and a strict JSON result. A hidden holdout gate accepts a candidate only if every run passed and the gain is larger than noise |
 | `strict_json.py` | Strict JSON for the state file and evaluator results: no repeated keys, no NaN or infinities |
 
-`tests/fixture_target/` is a synthetic target. Its judges keep the expected
-answers and the verdict in their own process. They send only the inputs to the
-candidate's code, which runs in a child process and returns answers. So the
-candidate sees the inputs, the holdout's included, but not the answers or the
-verdict. A candidate that memorises the public answers scores 1.0 on the public
+`tests/fixture_target/` is a synthetic target. Its judges send only the inputs,
+through a pipe, to the candidate's code, which runs in a child process and
+returns answers. The judges compute the verdict themselves, so candidate code
+cannot print it. Whether candidate code can read the judge files, and so the
+expected answers, depends on your isolation: run as your user, it can (see
+Limits). A candidate that memorises the public answers scores 1.0 on the public
 evaluator but fails the hidden holdout. A real fix passes both. A candidate
 that prints its own verdict scores 0.
 
@@ -47,6 +48,8 @@ A passing run ends with `N passed` and no failures or errors. Among the tests:
 
 - Take an `EvaluatorManifest` from the source repo before any candidate runs, and
   call `verify(checkout)` right before each run that scores a candidate.
+- Use `WorktreeManager` in a `with` block, or call `close()` once every candidate
+  is removed. The manager holds its base folder open until then.
 - Write each evaluator as the fixture judges are written: the verdict comes from
   the evaluator's own process, never from candidate code.
 - Give candidate code no storage that outlives a run. It sees the holdout inputs
@@ -58,8 +61,8 @@ A passing run ends with `N passed` and no failures or errors. Among the tests:
 ## Limits
 
 - This is not a sandbox. Candidate code runs as your user, so it can read your
-  files and signal your processes. For real isolation, run candidates as another
-  user or in a container.
+  files, the hidden holdout's answers included, and signal your processes. For
+  real isolation, run candidates as another user or in a container.
 - The evaluator's environment drops the listed credential variables only. Other
   secrets in the environment or in files stay readable.
 - Candidates share the source repo's `.git` folder, and a candidate can add hooks
