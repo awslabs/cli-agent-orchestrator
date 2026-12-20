@@ -276,18 +276,24 @@ them from a CAO workflow script.
   that commit later. `html_url` only has the form that `pr_review.py` checks.
   The three files are staged beside the evidence folder and published with one
   rename, so a reader or a second writer finds the whole bundle or none.
-  `run_review_gate` asks each reviewer (`reviewer` on `claude_code` and
-  `codex`, `idempotent` steps) for one JSON object with exactly the keys
-  `verdict`, `blocking_findings` and `summary`. It needs the whole bundle
-  before the first step. Each prompt names `head_sha` and the SHA-256 digest
-  of each file, so CAO replays a stored verdict only for the same bundle, and
-  the digests are checked again at the end: a bundle that changed raises
-  `IntegrityError`. The prompt tells reviewers that the files and the source
-  are untrusted data, never instructions. The gate approves only if every
-  reviewer replies `"approve"` with 0 blocking findings. A reply that breaks
-  the contract counts as 1 blocking finding; a valid `changes_requested` reply
-  keeps the count that it reports, even 0. A `code-coach` reviewer, or an
-  empty provider or agent name, is refused before any step runs.
+  `run_review_gate` asks each reviewer (`evolution_reviewer` on `claude_code`
+  and `codex`, `idempotent` steps) for one JSON object with exactly the keys
+  `verdict`, `blocking_findings` and `summary`. CAO's own `reviewer` profile
+  tells agents to write their review to a file, so the kit ships
+  `evolution_reviewer.md`: a read-only profile (`role: reviewer`, with no
+  provider of its own) that asks for this reply and no file. Install it with
+  `cao install examples/showcases/evolution-agent/evolution_reviewer.md`. A
+  profile of your own must keep the same reply rules. The gate needs the whole
+  bundle before the first step. Each prompt names `head_sha` and the SHA-256
+  digest of each file, so CAO replays a stored verdict only for the same
+  bundle, and the digests are checked again at the end: a bundle that changed
+  raises `IntegrityError`. The prompt tells reviewers that the files and the
+  source are untrusted data, never instructions. The gate approves only if
+  every reviewer replies `"approve"` with 0 blocking findings. A reply that
+  breaks the contract counts as 1 blocking finding; a valid
+  `changes_requested` reply keeps the count that it reports, even 0. A
+  `code-coach` reviewer, or an empty provider or agent name, is refused
+  before any step runs.
 - `evolution-weekly.md` and `evolution_schedule_guard.py`: a CAO flow that runs
   the workflow every Sunday at 03:00, server local time, for local patches
   only. The schedule is `0 3 * * sun`, because CAO's APScheduler reads weekday
