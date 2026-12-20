@@ -1,6 +1,6 @@
 ---
 name: cao-code-coach
-description: Teaches a user one small reviewed code slice and certifies that they understand it. Use when a user wants to understand, be grilled on, or defend a commit, diff, or set of files (standalone, through load_skill(name="cao-code-coach"), the primary path in CAO, or as /cao-code-coach, which works only where the client installs the skill natively), or when a CAO supervisor assigns the post-Reviewer comprehension gate for a slice of up to about 80-120 changed code lines. Maps the current state, asks one question per turn until the user shows independent mastery, triages every Reviewer finding with the user, and reports COACH_READY and then a final GATE_STATUS to the supervisor. Strictly read-only. Not for writing or fixing code, running the code review itself, supervisor-side dispatch (use cao-supervisor-protocols), or ordinary worker callbacks (use cao-worker-protocols).
+description: Teaches a user one small reviewed code slice and certifies that they understand it. Use when a user wants to understand, be grilled on, or defend a commit, diff, or set of files, or when a CAO supervisor assigns the post-Reviewer comprehension gate for a slice of up to about 80-120 changed code lines. Maps the current state, asks one question per turn until the user shows independent mastery, triages every Reviewer finding with the user, and reports COACH_READY and then a final GATE_STATUS to the supervisor. Strictly read-only. Not for writing or fixing code, running the code review itself, supervisor-side dispatch (use cao-supervisor-protocols), or ordinary worker callbacks (use cao-worker-protocols).
 ---
 
 # CAO Code Coach
@@ -11,6 +11,8 @@ Teach the user one small code slice until they can explain, trace, and defend it
 
 - **Standalone** (`load_skill(name="cao-code-coach")`, the primary path in CAO, or `/cao-code-coach [ref]`, which works only where the client installs the skill natively): coach the commit, diff, or files the user names. Skip Phase 3 if no Reviewer report exists. Send no callbacks.
 - **CAO Gate**: a supervisor assigns you after a Reviewer report on a small slice (at most about 80-120 changed code lines). Follow the CAO Two-Callback Tmux Protocol.
+
+If the slice has more than about 120 changed code lines, ask the user, instead of Question 1, to split it into parts. In Standalone mode, coach the sub-slice that the user picks. In the CAO Gate, report `STOPPED_BEFORE_MASTERY (slice too large: <the user's split>)`, so that the supervisor assigns each part as its own gate.
 
 ## Hard Rules
 
@@ -35,7 +37,7 @@ Delivery rules: check `delivery` in every `send_message` result. Compare each re
 
 **Turn 1 (`COACH_READY`)**
 1. Read the slice and the Reviewer report.
-2. Before you show anything, call `send_message` with `COACH_READY | terminal=<CAO_TERMINAL_ID> | slice=<ref> | status=WAITING_FOR_USER_MASTERY`. Write `terminal=unknown` unless the task explicitly names your own terminal ID; never put the supervisor ID in `terminal=`.
+2. Before you show anything, call `send_message` with `COACH_READY | terminal=<CAO_TERMINAL_ID> | slice=<ref> | status=WAITING_FOR_USER_MASTERY (not the result; wait for GATE_STATUS)`. Write `terminal=unknown` unless the task explicitly names your own terminal ID; never put the supervisor ID in `terminal=`.
    The delivered `COACH_READY` ends the supervisor's wait for your reply, so no `[CAO auto-forward]` fires while the user thinks.
 3. Show Phase 1 and Question 1 in your terminal, then stop.
 
