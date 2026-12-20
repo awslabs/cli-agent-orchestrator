@@ -75,7 +75,8 @@ register with the matching `--user`, fix the registration, or fix the
 
 If it fails:
 
-- A changed pinned host key stops setup: verify it and use `--rekey` to replace it.
+- A changed, invalid (a trailing comment included) or duplicate pinned host key
+  stops setup: verify the key and use `--rekey` to replace it.
 - If the SSH probe or key installation fails, or installation is declined after
   writing, connect restores only the config and pin it wrote unless another
   process changed them. A key already installed on the box stays in
