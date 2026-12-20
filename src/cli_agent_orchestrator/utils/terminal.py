@@ -116,6 +116,9 @@ def lineage_terminal_id_from_env() -> Optional[str]:
     Only a value with the terminal-id shape (8 hex chars, ``generate_terminal_id``)
     is sent: the field is a lineage hint, so a stale or nonstandard value in the
     shell is dropped rather than failing the launch on the server's bound.
+    ``cao launch`` also sends the id as ``caller_id`` (from
+    ``_current_terminal_id``), which the server does refuse when the terminal
+    has no row, and which fails the launch when malformed.
     """
     value = os.environ.get("CAO_TERMINAL_ID")
     return value if value and _LINEAGE_TERMINAL_ID_RE.fullmatch(value) else None
