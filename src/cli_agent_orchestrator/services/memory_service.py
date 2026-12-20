@@ -5794,8 +5794,10 @@ class MemoryService:
                 return None, None
 
             file_time = datetime.fromtimestamp(wiki_file.stat().st_mtime, tz=timezone.utc)
-            created_at = _entry_time("created_at") or file_time
             updated_at = _entry_time("updated_at") or file_time
+            # The index has no created date, so it is the file mtime, which is
+            # later than updated for a file edited after its store (#1859).
+            created_at = min(_entry_time("created_at") or file_time, updated_at)
 
         history_range: Optional[tuple[int, int]] = None
         if compiled or not timestamps:
