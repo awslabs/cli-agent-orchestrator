@@ -6,6 +6,7 @@ regression where the echoed launch command false-matched the idle prompt).
 """
 
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG
+from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -94,12 +95,12 @@ class TestHandleStartupPromptsBranches:
         )
         # A third frame is required because accepting trust no longer ends the
         # handler: the model-upgrade nudge can render after it, so the loop keeps
-        # polling until the banner (or the idle gap). Without the banner frame
+        # polling until the composer (or the idle gap). Without the ready frame
         # here the mock's side_effect list runs dry mid-loop.
         mock_backend.get_history.side_effect = [
             echoed_launch_cmd,
             trust_frame,
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
 
         await provider._handle_startup_prompts(idle_gap=5.0)
@@ -113,9 +114,9 @@ class TestHandleStartupPromptsBranches:
     @pytest.mark.asyncio
     @patch("cli_agent_orchestrator.providers.claude_code.asyncio.sleep")
     @patch("cli_agent_orchestrator.backends.registry._backend")
-    async def test_welcome_banner_detected_early_return(self, mock_backend, mock_sleep, provider):
-        """When welcome banner is visible, returns immediately."""
-        mock_backend.get_history.return_value = "Welcome to Claude Code v2.5.0"
+    async def test_ready_screen_detected_early_return(self, mock_backend, mock_sleep, provider):
+        """When the empty composer is drawn, returns immediately."""
+        mock_backend.get_history.return_value = READY_SCREEN
 
         await provider._handle_startup_prompts(idle_gap=1.0)
 
