@@ -75,10 +75,10 @@ def parse_result(stdout: bytes) -> EvalResult:
 class BoundedEvaluator:
     """Run one evaluator command in its own session, bounded in time, output and maybe memory.
 
-    The command is trusted and owns the verdict. It keeps the cases, the expected answers
-    and the scoring in its own process, and runs candidate code only in a child process
-    that returns answers, as ``tests/fixture_target`` shows. Candidate code that ran in
-    the evaluator's own process could print a verdict of its own.
+    The command is trusted and owns the verdict. It keeps the expected answers and the
+    scoring in its own process, and runs candidate code only in a child process that gets
+    the inputs and returns answers, as ``tests/fixture_target`` shows. Candidate code that
+    ran in the evaluator's own process could print a verdict of its own.
 
     :param command: argv of the evaluator; it prints one strict JSON result.
     :param timeout_s: wall-clock limit of one run.

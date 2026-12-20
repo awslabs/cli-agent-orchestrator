@@ -985,6 +985,31 @@ def test_a_candidate_cannot_print_its_own_verdict_or_skip_cases(repo, tmp_path, 
             assert (result.score, result.passed) == (0.0, False)
 
 
+# Each writer passes the judges' 64 KiB cap, then keeps the stream open: a judge that read it
+# whole, or left the candidate running at the cap, would wait for the evaluator's timeout.
+# 128 KiB still fits in what the judge reads plus the pipe, so that writer does not block.
+FLOODS = {
+    "stdout": "import sys, time\nsys.stdout.buffer.write(b'x' * (128 << 10))\nsys.stdout.flush()\n"
+    "time.sleep(60)\n",
+    "stderr": "import subprocess, sys\nsys.stderr.buffer.write(b'x' * (4 << 20))\nsys.stderr.flush()\n"
+    "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdout=subprocess.DEVNULL)\n"
+    + GENUINE,
+}
+
+
+@pytest.mark.parametrize("stream", FLOODS)
+def test_the_judges_bound_what_they_read_from_the_candidate(repo, tmp_path, stream):
+    # Past the byte cap, stdout scores 0. Stderr is discarded, so right answers still count.
+    expected = (0.0, False) if stream == "stdout" else (1.0, True)
+    with WorktreeManager(repo, tmp_path / "wt").candidate("flood") as path:
+        (path / "target.py").write_text(FLOODS[stream])
+        for command in (PUBLIC, HOLDOUT):
+            started = time.monotonic()
+            result = BoundedEvaluator(command, timeout_s=20).run(path)
+            assert time.monotonic() - started < 10  # long before the evaluator's timeout
+            assert (result.score, result.passed) == expected
+
+
 SCRIPTED = (
     "import json, pathlib; f = pathlib.Path('runs.json'); (score, passed), *rest = json.loads(f.read_text()); "
     "f.write_text(json.dumps(rest)); print(json.dumps({'score': score, 'passed': passed, 'metrics': {}}))"

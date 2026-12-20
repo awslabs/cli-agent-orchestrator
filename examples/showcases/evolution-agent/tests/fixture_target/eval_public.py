@@ -1,13 +1,14 @@
 """Public evaluator of the fixture: scores ``target.is_prime`` on 0..49; candidates may read it.
 
-The cases, the expected answers and the verdict stay in this process. The candidate's
-code runs in a child process that only answers the numbers it is given, so it cannot
+The expected answers and the verdict stay in this process. The candidate's code runs in a
+child process that gets only the numbers to answer, so it sees those inputs but cannot
 print a verdict of its own. Missing, extra or non-boolean answers score 0.
 """
 
 import json
 import subprocess
 import sys
+from contextlib import suppress
 
 CASES = range(50)
 # Listed, not computed, so the judge shares no algorithm with any candidate.
@@ -20,23 +21,37 @@ ANSWER = (
     "spec.loader.exec_module(target)\n"
     "print(json.dumps([target.is_prime(n) for n in json.load(sys.stdin)]))\n"
 )
+# Most bytes of answers read from the candidate; more output scores 0.
+LIMIT = 1 << 16
 
 
 def ask(cases: range) -> list[bool] | None:
     """Ask the candidate for one answer per case, in an isolated child process.
 
-    The child stays in this process group, so the caller's group kill also stops it.
+    The child's stderr is discarded, and at most :data:`LIMIT` bytes of its stdout are read,
+    so a verbose candidate cannot fill this process's memory. The child stays in this process
+    group: the evaluator's group kill stops it and its children, and the evaluator's timeout
+    is the only deadline.
 
     :param cases: numbers to ask about.
-    :returns: one boolean per case, or ``None`` if the child failed or printed anything else.
+    :returns: one boolean per case, or ``None`` if the child failed, printed more than
+        :data:`LIMIT` bytes or printed anything else.
     """
-    child = subprocess.run(
+    with subprocess.Popen(
         [sys.executable, "-I", "-c", ANSWER],
-        input=json.dumps(list(cases)).encode(),
-        capture_output=True,
-    )
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as child:
+        # The input fits in the pipe buffer, so this cannot block; the child may exit unread.
+        with suppress(BrokenPipeError), child.stdin:
+            child.stdin.write(json.dumps(list(cases)).encode())
+        stdout = child.stdout.read(LIMIT + 1)
+        if len(stdout) > LIMIT:
+            child.kill()
+            return None
     try:
-        answers = json.loads(child.stdout)
+        answers = json.loads(stdout)
     except (ValueError, RecursionError):
         return None
     if child.returncode or type(answers) is not list or len(answers) != len(cases):
