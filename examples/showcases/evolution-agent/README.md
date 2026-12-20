@@ -298,8 +298,14 @@ them from a CAO workflow script.
   `step_id_prefix` for another pass over the same bundle. If the evidence
   changes or becomes unreadable during review, the gate raises `IntegrityError`.
   The prompt directs reviewers to treat the source and evidence as untrusted
-  data. The gate rejoins terminal wraps only inside `summary`. It approves
-  only if every reviewer replies `"approve"` with 0 blocking findings.
+  data. The workflow shim returns the last message as text. The gate removes
+  at most one leading `•` marker from Codex replies only. It rejoins rows
+  from a 220-column pane only inside `summary`, restoring a trimmed space
+  when the next word would not fit. The entire reply must then parse as one
+  strict JSON object. For structured reports via `workflow_return`, see
+  [`pr_review.py`](../../../.github/pr-review/pr_review.py).
+  The gate approves only if every reviewer replies `"approve"` with 0
+  blocking findings.
   A malformed reply counts as 1 blocking finding. A valid
   `changes_requested` reply keeps the reported count, even 0. A
   `code-coach` reviewer, or an empty provider or agent name, is refused
