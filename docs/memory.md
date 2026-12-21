@@ -1101,6 +1101,9 @@ parse/validate/secret pipeline and reports without writing. An OKF import carrie
 topic's `timestamp` but not its `created` date, does not read `history/` files, and drops
 `## See Also` links. The report counts dropped links on every run, and adds a
 `created dates not carried: N` or `history files not imported: N` line when N is above zero.
+In a note with no canonical entry heading, export also does not carry the text above a
+heading that starts with a time, such as `## 2026-01-02T03:04Z`: that heading starts the
+note's entries, so the text above it is in neither the body nor `history/`.
 
 To import Claude Code auto-memory **one way**, locate the relevant project's
 `~/.claude/projects/<project>/memory/` directory. Preview its direct notes, then
