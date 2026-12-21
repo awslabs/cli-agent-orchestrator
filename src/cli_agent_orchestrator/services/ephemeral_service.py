@@ -616,9 +616,14 @@ def render_profile(
         role_family_enabled = is_memory_role_family_enabled()
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
 
+    # The family lines tell the helper to store lessons, so only a helper with CAO's
+    # server (the mcpServers condition above) gets them.
     family = (
         (spec.memory_family or spec.purpose)
-        if role_family_enabled and is_memory_enabled() and not remote_memory_url()
+        if "@cao-mcp-server" in tools
+        and role_family_enabled
+        and is_memory_enabled()
+        and not remote_memory_url()
         else None
     )
     prefix, suffix = render_prompt_parts(

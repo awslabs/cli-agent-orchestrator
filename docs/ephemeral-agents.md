@@ -461,7 +461,8 @@ such as `builder`, `fixer`, `reviewer`, `publisher`, `researcher`, `probe`, and
 (off by default), local helpers share agent-scope lessons with later helpers
 of the same family. Without a family, the purpose is the fallback. Two lines
 in the generated profile prompt explain this to the helper only when memory is
-enabled and no remote memory owner is configured. While the setting
+enabled, no remote memory owner is configured and the helper has CAO's server
+(`@cao-mcp-server` in its tools). While the setting
 is off, the declared family is retained in the spec but does not alter scope
 or prompt bytes. See [memory scopes](memory.md#memory-scopes) for installed
 profile isolation, collision protection, and remote limitations.
@@ -581,8 +582,9 @@ Claude Code enforces the recorded native-tool list through `--disallowedTools`. 
 contains the creator preamble, the honesty fence, and the brief; its generated MCP config
 contains only the CAO server, or no server for a workflow step declared without it. The
 config is always passed with `--strict-mcp-config`, so no other MCP server loads. With
-`memory.role_family.enabled`, memory enabled and no remote memory owner, two memory-family
-lines appear between the fence and the brief marker. On top of what the list cuts, and of
+`memory.role_family.enabled`, memory enabled, no remote memory owner and CAO's server in the
+helper's tools (`@cao-mcp-server`), two memory-family lines appear between the fence and the
+brief marker. On top of what the list cuts, and of
 [the Claude Code built-ins CAO always removes](tool-restrictions.md#claude-code-built-ins-cao-always-removes),
 a Claude Code helper's `--disallowedTools` always names `Agent`, `Task`, `Monitor`, `Skill`,
 `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`, whatever its grant. A helper is a
