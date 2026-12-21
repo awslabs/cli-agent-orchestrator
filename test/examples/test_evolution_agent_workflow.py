@@ -239,6 +239,32 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
         ]
 
 
+def test_sift_triage_and_holdout_tie_break(tmp_path, monkeypatch):
+    """Rank targets and close passing patches with structured votes under separate step IDs."""
+    monkeypatch.syspath_prepend(str(KIT))
+    from sift import tie_break, triage_targets
+
+    first, second, rejected = (tmp_path / name for name in ("first", "second", "rejected"))
+    for path in (first, second, rejected):
+        path.write_text(path.name)
+    view = {}
+
+    def judge(provider, agent, prompt, *, step_id, **options):
+        """Always prefer the second file regardless of its position."""
+        assert str(rejected) not in prompt
+        winner = "A" if prompt.index(str(second)) < prompt.index(str(first)) else "B"
+        report = {"winner": winner, "reason": "simpler"}
+        view[step_id] = {"id": step_id, "state": "completed", "output_json": json.dumps(report)}
+        return SimpleNamespace(output="done")
+
+    options = {"step_fn": judge, "read_view": lambda: view, "attempt": "2"}
+    ranking = triage_targets([first, second], "Prefer simplicity.", **options)
+    assert ranking.complete and ranking.order == (1, 0)
+    patches = [(first, 0.9, True), (rejected, 1.0, False), (second, 0.85, True)]
+    assert tie_break(0.2, patches, 0.1, "Prefer simplicity.", **options) == second
+    assert len(view) == 4 and all("_g2_" in key for key in view)
+
+
 @pytest.fixture
 def reviewer_profiles(tmp_path, monkeypatch):
     """Let the provider launchers load the kit as their local profile store in isolation.

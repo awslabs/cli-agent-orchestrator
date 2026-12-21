@@ -133,10 +133,7 @@ def pair_schedule(k: int, seed: int = 0) -> list[tuple[int, int]]:
 
 def _score(item: dict[str, Any] | None) -> float | None:
     """Return A's score from a complete, strict report, or ``None`` for an unanswered query."""
-    if not isinstance(item, dict) or item.get("state") not in (
-        "completed",
-        "completed_unvalidated",
-    ):
+    if type(item) is not dict or item.get("state") not in ("completed", "completed_unvalidated"):
         return None
     raw = item.get("output_json")
     if not isinstance(raw, str):
@@ -247,3 +244,50 @@ def run_sift(
     strengths = tuple(bradley_terry(len(paths), outcomes))
     order = tuple(sorted(range(len(paths)), key=strengths.__getitem__, reverse=True))
     return SiftResult(order, strengths, len(queries), len(outcomes))
+
+
+def triage_targets(paths: Sequence[Path], objective: str, **kw: Any) -> SiftResult:
+    """Rank possible targets before starting a search.
+
+    :param paths: target files in input order.
+    :param objective: criterion for choosing a target.
+    :param kw: options for :func:`run_sift`.
+    :returns: the ranking and report counts, even if some judges did not answer.
+    """
+    return run_sift(paths, objective, purpose="triage", **kw)
+
+
+def tie_break(
+    baseline_mean: float,
+    candidates: Sequence[tuple[Path, float, bool]],
+    noise_margin: float,
+    objective: str,
+    **kw: Any,
+) -> Path:
+    """Choose only among passing patches within the noise margin of the best passing mean.
+
+    :param baseline_mean: finite baseline from the mechanical comparison.
+    :param candidates: patch path, holdout mean and the holdout gate's acceptance flag.
+    :param noise_margin: nonnegative distance below the best mean, inclusive.
+    :param objective: criterion for comparing close patches.
+    :param kw: options for :func:`run_sift`.
+    :returns: the panel winner, or the first mechanical maximum for a single eligible
+        patch or an incomplete panel. Failed and out-of-margin patches never qualify.
+    :raises ValueError: for invalid measurements, no passes or more than ten eligible patches.
+    """
+    if not _finite(baseline_mean) or not _finite(noise_margin) or noise_margin < 0:
+        raise ValueError("need a finite baseline and a finite nonnegative noise margin")
+    passing = []
+    for path, mean, passed in candidates:
+        if not _finite(mean):
+            raise ValueError("each holdout mean must be finite")
+        if passed is True:
+            passing.append((path, mean))
+    if not passing:
+        raise ValueError("at least one patch must pass the holdout gate")
+    best, best_mean = max(passing, key=lambda item: item[1])
+    entrants = [path for path, mean in passing if mean >= best_mean - noise_margin]
+    if len(entrants) == 1:
+        return best
+    result = run_sift(entrants, objective, purpose="tiebreak", **kw)
+    return entrants[result.order[0]] if result.complete else best
