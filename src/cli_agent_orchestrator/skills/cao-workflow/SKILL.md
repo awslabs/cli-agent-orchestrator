@@ -230,9 +230,13 @@ approval.** Present the validated file and ask before doing anything in steps dâ
 
 Show a row per step with its ID, task, selected profile, provider, reason for the choice,
 tool and delegation permissions, permission mode, timeouts, fan-out limits and recovery
-policy. Flag wildcard grants and provider limits on enforcement. A null `permissionMode`
-means unset. The provider's documented defaults determine whether it prompts for
-confirmation. These are the requested permissions before any caller ceiling applies.
+policy. Flag wildcard grants. Check the
+[provider enforcement table](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/tool-restrictions.md#provider-enforcement)
+for the installed version. Warn when a provider relies on a prompt, uses its own
+profile or ignores tool restrictions. Mark unknown enforcement explicitly.
+A null `permissionMode` means unset. The provider's documented defaults determine
+whether it prompts for confirmation. Show the requested permissions before any
+caller ceiling applies.
 The preview grants no approval.
 
 Ask **before** step d, not after it: step d learns the plan identifier by *attempting* the run, and if

@@ -17,7 +17,9 @@ check covers authoring up to the approval preview, with no provider calls.
 
 Start a [scratch server](README.md#conventions) with `cao init` and `cao-server`.
 In a shell with the same `CAO_HOME_DIR` and `CAO_API_PORT`, check the top matches
-before inspecting them. This example uses the README's `uv tool install`.
+before inspecting them. This example uses the
+[`uv tool install` instructions in the root README](../../README.md#install-cao).
+Stop if a command fails. Keep the scratch environment active while you diagnose it.
 
 ```bash
 cao profile find --json -- "implement Python API pytest tests"
@@ -30,15 +32,17 @@ cao profile find --json -- "review code security correctness"
 ```
 
 ```bash
-tools="$(uv tool dir)" || exit 1
-py="$tools/cli-agent-orchestrator/bin/python"
-test -x "$py" || exit 1
-skills="$("$py" -I -c 'from cli_agent_orchestrator.constants import SKILLS_DIR; print(SKILLS_DIR)')" || exit 1
-helper="$skills/cao-workflow/scripts/inspect_worker.py"
-test -f "$helper" || exit 1
-for name in developer reviewer; do
-  "$py" -I "$helper" -- "$name" mock_cli || exit 1
-done
+(
+  tools="$(uv tool dir)" || exit 1
+  py="$tools/cli-agent-orchestrator/bin/python"
+  test -x "$py" || exit 1
+  skills="$("$py" -I -c 'from cli_agent_orchestrator.constants import SKILLS_DIR; print(SKILLS_DIR)')" || exit 1
+  helper="$skills/cao-workflow/scripts/inspect_worker.py"
+  test -f "$helper" || exit 1
+  for name in developer reviewer; do
+    "$py" -I "$helper" -- "$name" mock_cli || exit 1
+  done
+)
 ```
 
 ```text
