@@ -198,6 +198,7 @@ def _save_outcome(
                 mirror=mirror,
                 request_id=request.request_id,
                 check_hash=item.check_hash,
+                via="inherited",
                 **({"trust": "advisory"} if advisory else {}),
             )
     elif isinstance(intent, Approve):
