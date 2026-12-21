@@ -249,6 +249,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `enabled` | `true` | Master switch for the memory subsystem. |
 | `briefing.enabled` | `false` | Opt into [worker briefing packs](memory.md#briefing-a-worker) for local assign and handoff. Nested under `memory.briefing`; no environment override. |
 | `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
+| `store_scope_feedback.enabled` | `false` | Opt into a one-line scope reach description on successful MCP stores and an advisory two-call move (store in project, then forget global only after success) for newly created repository-specific global notes. Set with `cao config set memory.store_scope_feedback.enabled true`. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
 | `lifecycle.enabled` | `false` | Opt-in active supersedes exclusion for injection plus recall demotion/labels. Nested under `memory.lifecycle`; env override `CAO_MEMORY_LIFECYCLE_ENABLED`. Read/validation errors leave it off. |
@@ -606,7 +607,11 @@ turns it on, and it takes effect only when the backlog is effective.
 `backlog.attempts.external_ttl_seconds` (default 900, an integer from 60 to
 86400) sets how long an observation keeps an attempt active. An out-of-range
 or non-integer value turns attempts off, and status reports
-`invalid_settings`. Neither setting appears in the config output. Restart the
+`invalid_settings`. `backlog.attempts.reservation_seconds` (default 900, an
+integer from 60 to 3600) is how long a started attempt waits for its task to be
+assigned. `backlog.max_heavy` (default 2, an integer from 0 to 16) caps live
+heavy attempts per workplace. Out-of-range values for either behave the same
+way. None of these settings appears in the config output. Restart the
 server after a change.
 
 ## Environment variable reference

@@ -395,6 +395,92 @@ def test_missing_row_guard_leaves_non_script_launches_unchanged(monkeypatch, run
     launch_guard.check(run_id, "worker")
 
 
+def _journal_read_refusal(run_id: str) -> str:
+    return (
+        "This run's launch state could not be checked: the run journal could not be read; "
+        "no terminal was created. "
+        f"Run `cao workflow resume {run_id} --decide <step_id>=rerun` to retry the step; "
+        "if it keeps failing, start a new run."
+    )
+
+
+def test_a_failed_journal_read_refuses_and_names_the_rerun_command(monkeypatch, caplog):
+    import sqlite3
+    from unittest.mock import Mock
+
+    error = sqlite3.OperationalError("database is locked")
+    get_run = Mock(side_effect=error)
+    monkeypatch.setattr(
+        launch_guard.settings_service, "resolve_workflow_approval_posture", lambda: _posture(True)
+    )
+    monkeypatch.setattr(launch_guard.workflow_journal, "get_run", get_run)
+
+    with pytest.raises(Exception) as excinfo:
+        launch_guard.check("run-7", "worker")
+
+    # The message first: on a build without the guard the raw sqlite error escapes here.
+    assert str(excinfo.value) == _journal_read_refusal("run-7")
+    assert isinstance(excinfo.value, launch_guard.RunJournalUnreadableError)
+    # Not a plan-inputs refusal: the route answers that one with "start a new run" and records no step.
+    assert not isinstance(excinfo.value, launch_guard.PlanInputsChangedError)
+    assert excinfo.value.__cause__ is error
+    get_run.assert_called_once_with("run-7")
+    assert "run-7" in caplog.text
+    assert "OperationalError" in caplog.text
+    assert "database is locked" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("required", "run_id"),
+    [(False, "run-7"), (True, None), (True, "")],
+    ids=["approval-off", "no-run-id", "empty-run-id"],
+)
+def test_no_journal_read_happens_without_approval_or_a_run_id(monkeypatch, required, run_id):
+    from unittest.mock import Mock
+
+    get_run = Mock(side_effect=AssertionError("the journal must not be read"))
+    monkeypatch.setattr(
+        launch_guard.settings_service,
+        "resolve_workflow_approval_posture",
+        lambda: _posture(required),
+    )
+    monkeypatch.setattr(launch_guard.workflow_journal, "get_run", get_run)
+
+    assert launch_guard.check(run_id, "worker") is None
+    get_run.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_journal_read_ends_the_step_as_an_error_before_any_terminal(monkeypatch):
+    import sqlite3
+    from unittest.mock import AsyncMock
+
+    from cli_agent_orchestrator.services import agent_step
+
+    error = sqlite3.OperationalError("database is locked")
+
+    def locked(run_id):
+        raise error
+
+    monkeypatch.setattr(
+        launch_guard.settings_service, "resolve_workflow_approval_posture", lambda: _posture(True)
+    )
+    monkeypatch.setattr(launch_guard.workflow_journal, "get_run", locked)
+    create = AsyncMock(side_effect=AssertionError("terminal creation reached"))
+    monkeypatch.setattr(agent_step.terminal_service, "create_terminal", create)
+
+    with pytest.raises(agent_step.StepExecutionError) as excinfo:
+        await agent_step.run_agent_step(
+            "kiro_cli", "worker", "work", env_vars={"CAO_WORKFLOW_RUN_ID": "run-7"}
+        )
+
+    assert excinfo.value.kind == "error"
+    assert excinfo.value.terminal_id is None
+    assert str(excinfo.value) == _journal_read_refusal("run-7")
+    assert excinfo.value.__cause__.__cause__ is error
+    create.assert_not_called()
+
+
 def _pinned_store(tmp_path, monkeypatch):
     """A real local store and real install sinks under ``tmp_path``; no ``_profile_digest`` stub."""
     from cli_agent_orchestrator.services import install_service, settings_service

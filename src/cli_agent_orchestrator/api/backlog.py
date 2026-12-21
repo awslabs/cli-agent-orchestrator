@@ -29,15 +29,18 @@ from cli_agent_orchestrator.services.backlog.models import (
     Add,
     Approve,
     CloseAttempt,
+    ConductorBody,
     ObserveAttempt,
     ObserveSource,
     Principal,
     RegisterWorkplace,
+    StartBody,
     parse_any_intent,
     parse_intent,
 )
 from cli_agent_orchestrator.services.backlog.refresh import (
     AttemptSettings,
+    Forbidden,
     InvalidRoot,
     RefreshConflict,
     RefreshCoordinator,
@@ -148,6 +151,8 @@ def _call(action, *args, **kwargs):
         return action(*args, **kwargs)
     except NotFound:
         raise HTTPException(404, "backlog record missing") from None
+    except Forbidden as exc:
+        raise HTTPException(403, str(exc)) from None
     except (RefreshConflict, RequestConflict, RegistrationConflict):
         raise HTTPException(409, "backlog conflict") from None
     except InvalidRoot:
@@ -328,6 +333,72 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         return _call(
             engine.attempt, _value(SLUG_ADAPTER, workplace), _value(DIGEST_ADAPTER, attempt_id)
         )
+
+    def _conductor_writer(request: Request) -> Principal:
+        # Binding is the local operator's own request; agent paths wait for #1674.
+        if "caller_id" in request.query_params:
+            raise HTTPException(403, "advisory local operator required")
+        if not attempts.writes:
+            raise HTTPException(403, "backlog attempts are read-only here")
+        return _operator(request)
+
+    @router.post(WPATH + "/items/{item_id}/start", dependencies=[WRITE], status_code=201)
+    async def start(request: Request, workplace: str, item_id: str):
+        if not _local_installation():
+            raise HTTPException(403, "agent identity unavailable")
+        _require_direct_local(request)
+        if not attempts.writes:
+            raise HTTPException(403, "backlog attempts are read-only here")
+        data: StartBody = _model(StartBody.model_validate, await _body(request))
+        slug = _value(SLUG_ADAPTER, workplace)
+        target = _uuid(item_id)
+        key = _idempotency_key(request)
+        # Advisory: it keeps the wrong agent from starting work by mistake, not impersonation.
+        caller = request.query_params.get("caller_id")
+        if not caller:
+            raise HTTPException(403, "conductor required")
+        code, value = await asyncio.to_thread(
+            _call, engine.start, slug, target, key, data.expected_output, caller
+        )
+        if value.get("reason") == "task_refused":
+            loop.request(slug)
+        return JSONResponse(value, status_code=code)
+
+    @router.get(WPATH + "/conductor", dependencies=[READ])
+    def conductor_info(request: Request, workplace: str):
+        _read_access(request)
+        return _call(engine.conductor, _value(SLUG_ADAPTER, workplace))
+
+    @router.get(WPATH + "/conductor/candidates", dependencies=[READ])
+    def conductor_candidates(request: Request, workplace: str):
+        # It shows lineage no other route exposes, so it takes the binding's own guard.
+        if "caller_id" in request.query_params:
+            raise HTTPException(403, "advisory local operator required")
+        _operator(request)
+        return _call(engine.candidates, _value(SLUG_ADAPTER, workplace))
+
+    @router.put(WPATH + "/conductor", dependencies=[WRITE], status_code=202)
+    async def conductor_bind(request: Request, workplace: str):
+        _conductor_writer(request)
+        data: ConductorBody = _model(ConductorBody.model_validate, await _body(request))
+        slug = _value(SLUG_ADAPTER, workplace)
+        code, value = await asyncio.to_thread(
+            _call, engine.bind, slug, _idempotency_key(request), data
+        )
+        if code == 409:
+            return JSONResponse(value, status_code=409)
+        if value["status"] == "pending":
+            loop.request(slug)
+        return _receipt(value)
+
+    @router.delete(WPATH + "/conductor", dependencies=[WRITE], status_code=202)
+    async def conductor_clear(request: Request, workplace: str):
+        _conductor_writer(request)
+        slug = _value(SLUG_ADAPTER, workplace)
+        value = await asyncio.to_thread(_call, engine.clear, slug, _idempotency_key(request))
+        if value["status"] == "pending":
+            loop.request(slug)
+        return _receipt(value)
 
     return router
 

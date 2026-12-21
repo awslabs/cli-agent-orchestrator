@@ -53,6 +53,7 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 | [Set up a Herdr terminal backend](herdr.md) | `herdr` | Pinned binaries, TUI and herdr-core sessions, health and inbox checks, and switching back to tmux | Rehearsed with mock_cli on TUI and headless core; release verification, desktop app, managed services and macOS pending |
 | [Set up the fleet coordinator](fleet.md) | `fleet` | Two or more CAO nodes on a private network, a `fleet.json` registry and the per-node `bin/fleet` helper, the panel with `CAO_PANEL_TOKEN`, launch, reply and removal on the intended node, the optional Claude Code conductor, and one teardown | Rehearsed on one Linux host with two scratch nodes, mock_cli and the panel. The two-machine run, bootstrap on Linux and macOS, the panel service and the AI conductor are pending |
 | [Set up OpenTelemetry for CAO](otel.md) | `otel` | The server's `otel` extra, OTLP export, and a dispatch span and counter in a local Collector | Rehearsed with mock_cli and a loopback OTLP/HTTP receiver; Collector pending |
+| [Run a CAO agent in headless CI](headless-ci.md) | `headless-ci` | Runner setup, a credential-free smoke test, status and cleanup checks, and a GitHub Actions workflow | Rehearsed with mock_cli locally; GitHub Actions pending |
 
 ## Planned guides
 
@@ -60,7 +61,6 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 
 | Planned guide | File | What it will cover | Status |
 | --- | --- | --- | --- |
-| Headless CI and GitHub Actions | `headless-ci.md` | Runner prerequisites, credentials as CI secrets (or the `mock_cli` provider), wait for `/health`, poll with `--json`, clean up, exit codes | Planned |
 | Kiro CLI v3 engine | `kiro-v3.md` | The supported `kiro-cli` versions, workspace `.kiro/` checks, `cao install --engine v3`, and each refusal with its fix | Planned |
 | Agent profiles, tool restrictions and settings | `profiles.md` | Install and verify a profile per provider, `role` or `allowedTools`, which providers enforce, writing settings safely | Planned |
 | Workflows: first run and plan approval | `workflows.md` | A headless provider, create from a draft, the discovery run, your approval, the real run, the result | Planned |

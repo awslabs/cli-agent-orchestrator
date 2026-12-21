@@ -205,6 +205,36 @@ def test_other_changes_do_not_select_the_hermes_shelf_job(path: str):
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "examples/deploy/ec2/cdk/cao_box_stack.py",
+        "examples/deploy/ec2/cdk/requirements.txt",
+        "examples/deploy/ec2/cdk/snapshot/CaoBox.template.json",
+        "examples/deploy/ec2/tests/test_cdk.py",
+        "examples/deploy/ec2/README.md",
+        # the gate the job runs under
+        "test/_must_run.py",
+    ],
+)
+def test_remote_ec2_sample_changes_select_the_cdk_job(path: str):
+    assert matching_filters([path])["remote_ec2_cdk"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "examples/deploy/README.md",
+        "examples/deploy/ec2-other/app.py",
+        "docs/remote.md",
+        "src/cli_agent_orchestrator/cli/commands/remote.py",
+        "README.md",
+    ],
+)
+def test_other_changes_do_not_select_the_cdk_job(path: str):
+    assert not matching_filters([path])["remote_ec2_cdk"]
+
+
+@pytest.mark.parametrize(
     ("event_name", "payload"),
     [
         ("push", {"before": "base", "after": "head", "commits": [{"modified": ["README.md"]}]}),
@@ -500,6 +530,25 @@ def test_a_checkout_of_the_pr_head_itself_never_uses_its_parent(
         ci_changed_paths.merge_base_side("payload-base", stale_base_pr["pr_head"], event)
         == "payload-base"
     )
+
+
+def test_an_unreadable_head_keeps_the_payload_base(
+    stale_base_pr: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    """git cannot read the head (not in the repo): keep base.sha, never guess."""
+    event = {"pull_request": {"head": {"sha": stale_base_pr["pr_head"]}}}
+    monkeypatch.chdir(stale_base_pr["repo"])
+    missing = "f" * 40
+    assert ci_changed_paths.merge_base_side("payload-base", missing, event) == "payload-base"
+
+
+def test_a_missing_git_binary_keeps_the_payload_base(monkeypatch: pytest.MonkeyPatch):
+    def no_git(*args: object, **kwargs: object) -> None:
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(ci_changed_paths.subprocess, "run", no_git)
+    event = {"pull_request": {"head": {"sha": "head"}}}
+    assert ci_changed_paths.merge_base_side("payload-base", "merge", event) == "payload-base"
 
 
 _ALL_FILTER_PATTERNS = sorted({p for patterns in FILTERS.values() for p in patterns})

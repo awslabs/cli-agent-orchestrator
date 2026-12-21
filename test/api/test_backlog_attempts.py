@@ -19,7 +19,6 @@ from test.api.test_backlog import (  # noqa: F401
     submit,
 )
 from typing import get_args
-from uuid import uuid4
 
 import click
 import pytest
@@ -713,59 +712,28 @@ def test_failed_reprojection_fails_startup_and_releases_the_home_lock(
     assert handles and not any(handle.held for handle in handles)
 
 
-def test_component_version_two_database_steps_down(isolated, tmp_path):
+def test_component_version_three_database_steps_down(isolated, tmp_path):
     from cli_agent_orchestrator.services.backlog import migration
 
     database, settings = isolated
     configure(settings)
     with client() as api:
-        ready(api, tmp_path, "one", "two")
-        anchor = submit(api, "prioritise", key="one", priority=1)
-        verified = submit(api, "prioritise", key="two", priority=1)
+        ready(api, tmp_path, "one")
         refresh(api)
-        ids = {key: show(api, key)["item_id"] for key in ("one", "two")}
     with closing_transaction(sqlite3.connect(database)) as connection:
         connection.execute(
-            "UPDATE backlog_component_schema SET version=2 WHERE component='attempts'"
+            "UPDATE backlog_component_schema SET version=3 WHERE component='attempts'"
         )
-        connection.execute(
-            "CREATE TABLE backlog_conductors (workplace TEXT PRIMARY KEY, launch_id INTEGER NOT NULL)"
-        )
-        for key, receipt, state in (("one", anchor, "reserved"), ("two", verified, "active")):
-            connection.execute(
-                """INSERT INTO backlog_attempts
-                   (workplace,attempt_id,item_id,request_id,kind,status,opened_by,weight,actor,trust,
-                    task_id,verified_launch,opened_at,version)
-                   VALUES ('demo',?,?,?,'task',?,'start','light','launch:1','advisory',?,?,1,1)""",
-                (
-                    receipt["request_id"],
-                    ids[key],
-                    receipt["request_id"],
-                    state,
-                    str(uuid4()),
-                    int(state == "active"),
-                ),
-            )
+        connection.execute("CREATE TABLE backlog_future (workplace TEXT PRIMARY KEY)")
         connection.commit()
     schema = migration._schema
     with client() as api:
         refresh(api)
-        for key in ("one", "two"):
-            item = show(api, key)
-            assert (item["state"], item["rule"]) == ("unknown", "attempt_unverified")
-            assert item["attempt"]["status_reason"] == "unsupported_kind"
-        refused = close(api, verified["request_id"], key="two")
-        applied = close(api, anchor["request_id"])
-        refresh(api)
-        assert status(api, refused)["reason"] == "attempt_active"
-        assert status(api, applied)["status"] == "applied"
         assert show(api, "one")["state"] == "ready"
-        assert show(api, "two")["state"] == "unknown"
-    assert rows(database, "SELECT version FROM backlog_component_schema") == [(2,)]
-    assert "backlog_conductors" in tables(database)
+    assert rows(database, "SELECT version FROM backlog_component_schema") == [(3,)]
     with closing_transaction(sqlite3.connect(database)) as connection:
         connection.row_factory = sqlite3.Row
-        assert "backlog_conductors" in schema(connection)
+        assert {"backlog_future", "backlog_conductors"} <= set(schema(connection))
 
 
 def test_cli_leaves_follow_the_attempts_predicate(isolated, tmp_path, monkeypatch):
@@ -966,7 +934,7 @@ def test_no_attempt_ddl_on_real_startup_with_attempts_off(
 
 
 @pytest.mark.parametrize(
-    ("variant", "count"), [("absent", 150), ("false", 150), ("invalid_settings", 150), ("on", 152)]
+    ("variant", "count"), [("absent", 150), ("false", 150), ("invalid_settings", 150), ("on", 154)]
 )
 def test_click_leaf_count_follows_the_attempts_predicate(isolated, variant, count):
     from test.test_command_catalog_matches_click import _click_leaves

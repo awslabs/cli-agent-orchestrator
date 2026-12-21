@@ -714,7 +714,14 @@ class RunStepRequest(BaseModel):
         default=True,
         description="Delete the created terminal after the step (ignored when reusing)",
     )
-    timeout: float = Field(default=600.0, description="Max seconds to wait for completion", gt=0)
+    timeout: float = Field(
+        default=600.0,
+        description=(
+            "Completion budget in seconds; excludes user-answer waiting when "
+            "timeout_excludes_waiting is true"
+        ),
+        gt=0,
+    )
     working_directory: Optional[str] = Field(
         default=None, description="Working directory for a freshly created terminal"
     )
@@ -901,6 +908,25 @@ class RunStepRequest(BaseModel):
     agent_spec: Optional[dict[str, Any]] = Field(
         default=None, description="Ephemeral agent declared by a script step"
     )
+    timeout_excludes_waiting: bool = Field(
+        default=False,
+        description=(
+            "Pause the completion timeout while awaiting a user answer; "
+            "waiting is unlimited unless max_waiting is set"
+        ),
+    )
+    max_waiting: Optional[float] = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="Maximum total seconds awaiting user answers when timeout_excludes_waiting is true",
+    )
+
+    @model_validator(mode="after")
+    def validate_waiting_timeout(self) -> "RunStepRequest":
+        if self.max_waiting is not None and not self.timeout_excludes_waiting:
+            raise ValueError("max_waiting requires timeout_excludes_waiting")
+        return self
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "RunStepRequest":
@@ -976,6 +1002,10 @@ class RunStepResponse(BaseModel):
             "worker: one sentence saying whether it was kept and why, including any "
             "kept agent torn down to stay within the per-session cap. Absent otherwise."
         ),
+    )
+    waited_seconds: Optional[float] = Field(
+        default=None,
+        description="Seconds observed awaiting user answers when timeout_excludes_waiting is true",
     )
 
 
@@ -1866,6 +1896,16 @@ async def _prime_host_sampler_if_enabled() -> None:
         await asyncio.to_thread(prime_host_sampler)
 
 
+def _backlog_hint() -> None:
+    """Best effort: ask the backlog for a debounced refresh. Never fails the caller."""
+    try:
+        from cli_agent_orchestrator.services.backlog import refresh as backlog_refresh
+
+        backlog_refresh.hint()
+    except Exception as exc:
+        logger.debug("Backlog refresh hint failed: %s", type(exc).__name__)
+
+
 def _sweep_tasks_at_startup() -> None:
     try:
         from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
@@ -1961,8 +2001,10 @@ async def lifespan(app: FastAPI):
     init_db()
     from cli_agent_orchestrator.security import auth as backlog_auth
 
-    backlog_mode, backlog_attempts_mode, backlog_ttl = settings_service.get_backlog_activation(
-        not backlog_auth.is_auth_enabled() or backlog_auth.is_local_token_mode()
+    backlog_mode, backlog_attempts_mode, backlog_numbers = (
+        settings_service.get_backlog_activation_settings(
+            not backlog_auth.is_auth_enabled() or backlog_auth.is_local_token_mode()
+        )
     )
     backlog_attempts = None
     if backlog_mode == "effective":
@@ -1973,7 +2015,12 @@ async def lifespan(app: FastAPI):
             RefreshCoordinator,
         )
 
-        backlog_attempts = AttemptSettings(backlog_attempts_mode, (backlog_ttl or 0) * 1000)
+        backlog_attempts = AttemptSettings(
+            backlog_attempts_mode,
+            (backlog_numbers["external_ttl_seconds"] or 0) * 1000,
+            (backlog_numbers["reservation_seconds"] or 0) * 1000,
+            backlog_numbers["max_heavy"] or 0,
+        )
         try:
             migrate(DATABASE_FILE)
             if backlog_attempts.active:
@@ -2113,6 +2160,11 @@ async def lifespan(app: FastAPI):
             # path so approve/deny/edit actually reach the terminal (not just
             # mark the interrupt resolved).
             answer_delivery=TerminalServiceAnswerDelivery(),
+            # The rendered screen now. Three Claude Code approves read the row the cursor
+            # is on when the operator answers: the plan walk to "Yes, manually approve
+            # edits", the trust Enter on "Yes, I trust this folder" and the Enter on a
+            # row that is exactly "Yes". Without it those dialogs are deny only.
+            get_screen_fn=status_monitor.get_screen_text,
         )
         approval_bridge = ApprovalBridge(construct=approval_construct)
         app.state.approval_bridge = approval_bridge
@@ -5859,6 +5911,7 @@ async def create_terminal_in_session(
                             assignee=str(result.id),
                             worker_launch_id=worker_launch_id,
                         )
+                        _backlog_hint()
                 except (ValueError, KeyError, PermissionError) as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
             # Written before the response so the caller cannot go idle before the
@@ -6843,18 +6896,21 @@ async def _record_job_state(job_id: Optional[str], state: str, **fields: Any) ->
     TERMINALS_RUN_STEP_ROUTE,
     response_model=RunStepResponse,
     # This drops the two #1225 keep fields when unset, so every response body without
-    # a keep stays byte-identical to the one before #1225. ``terminal_id`` can be None
-    # only on a replay, and the replay branch builds its own body to keep it as null.
+    # a keep stays byte-identical to the one before #1225; ``waited_seconds`` drops
+    # the same way, so a waiting-unaware caller's body is unchanged too.
+    # ``terminal_id`` can be None only on a replay, and the replay branch builds its
+    # own body to keep it as null.
     response_model_exclude_none=True,
     summary="Run one agent step (shared substrate)",
     description=(
         "Failure contract: a non-2xx body is a structured object "
         "`{message, kind, terminal_id}`. **`kind` is authoritative** — "
         '`kind="error"` means the worker CRASHED (terminal reached ERROR), '
-        '`kind="timeout"` means it RAN LONG, and `kind="provider_error"` means '
+        '`kind="timeout"` means the completion budget or cumulative user-wait cap '
+        'was reached, and `kind="provider_error"` means '
         "the provider refused in band (the CLI exited cleanly with an error "
         "payload sitting where the answer belongs). The HTTP status mirrors "
-        "`kind` (502 = crashed or provider refusal, 504 = ran long) for "
+        "`kind` (502 = crashed or provider refusal, 504 = completion or waiting timeout) for "
         "transport-layer consumers, but a caller MUST branch on `kind`, not the "
         "status code. `terminal_id` names the live terminal (read it as a field; "
         "never regex-scrape `message`)."
@@ -6886,7 +6942,7 @@ async def run_step(
       "terminal_id": str|None}``.
     - ``kind`` is the AUTHORITATIVE discriminator. ``kind="error"`` => the worker
       CRASHED (the terminal reached ``TerminalStatus.ERROR``); ``kind="timeout"``
-      => the worker RAN LONG (readiness/completion wait elapsed);
+      => the readiness, completion, or cumulative user-wait budget elapsed;
       ``kind="provider_error"`` => the provider refused in band (issue #638: a
       model/API error printed where the model's answer belongs). The HTTP status
       is derived FROM ``kind`` (``error``/``provider_error`` -> 502 Bad Gateway,
@@ -7000,6 +7056,7 @@ async def run_step(
         last_message: Optional[str] = None,
         response_status: Optional[str] = None,
         error_kind: Optional[str] = None,
+        waited_seconds: Optional[float] = None,
     ) -> None:
         # ``last_message`` is the step's own text result and defaults to None because
         # every FAILURE arm below has none to give: the step never produced one. Only
@@ -7012,7 +7069,9 @@ async def run_step(
         if terminal_id is None:
             terminal_id = request_terminal_id
         try:
-            on_step_settled(terminal_id, error, last_message, response_status, error_kind)
+            on_step_settled(
+                terminal_id, error, last_message, response_status, error_kind, waited_seconds
+            )
         except Exception:  # noqa: BLE001 — step bookkeeping is best-effort; never fail the step
             logger.warning("run_step: script step completion bookkeeping failed", exc_info=True)
 
@@ -7134,6 +7193,8 @@ async def run_step(
                     # hardcoded so it stays correct if that ever changes.
                     reused_terminal=body.reuse_terminal_id is not None,
                     timeout=body.timeout,
+                    timeout_excludes_waiting=body.timeout_excludes_waiting,
+                    max_waiting=body.max_waiting,
                 )
             ),
         )
@@ -7211,6 +7272,9 @@ async def run_step(
                     last_message=envelope.last_message,
                     status=envelope.status,
                     replayed=True,
+                    waited_seconds=(
+                        envelope.waited_seconds if body.timeout_excludes_waiting else None
+                    ),
                 )
                 return JSONResponse(
                     content={
@@ -7365,6 +7429,8 @@ async def run_step(
                 reuse_terminal_id=body.reuse_terminal_id,
                 teardown=body.teardown,
                 timeout=body.timeout,
+                timeout_excludes_waiting=body.timeout_excludes_waiting,
+                max_waiting=body.max_waiting,
                 # BR-10: the ALREADY-RESOLVED directory rides the existing parameter, so
                 # ``run_agent_step``'s own ``working_directory is None and caller_id is
                 # not None`` guard simply does not fire and the resolution never runs
@@ -7405,7 +7471,14 @@ async def run_step(
         response_status = (
             result.status.value if hasattr(result.status, "value") else str(result.status)
         )
-        _settle_step(result.terminal_id, None, result.last_message, response_status)
+        waited_seconds = result.waited_seconds if body.timeout_excludes_waiting else None
+        _settle_step(
+            result.terminal_id,
+            None,
+            result.last_message,
+            response_status,
+            waited_seconds=waited_seconds,
+        )
         keep_outcome = keep_outcomes[0] if keep_outcomes else keep_service.NOT_APPLICABLE
         _schedule_elastic_terminal_ended(
             background_tasks,
@@ -7430,6 +7503,7 @@ async def run_step(
             memory_briefing=result.memory_briefing,
             memory_written=result.memory_written,
             memory_receipt_error=result.memory_receipt_error,
+            waited_seconds=waited_seconds,
             kept_until=keep_outcome.kept_until if keep_outcome.kept else None,
             keep_note=keep_outcome.note,
         )
