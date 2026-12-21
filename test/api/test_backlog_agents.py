@@ -159,6 +159,14 @@ def test_status_reports_agents_only_when_the_server_honours_caller_id(cao, tmp_p
             assert body["attempts"] == "effective"
 
 
+@pytest.mark.parametrize("mode", ["effective", "read_only", "off", "invalid_settings"])
+@pytest.mark.parametrize("flag", [True, False])
+def test_agents_are_active_only_with_the_flag_and_writable_attempts(mode, flag):
+    from cli_agent_orchestrator.services.backlog.refresh import AttemptSettings
+
+    assert AttemptSettings(mode, agents=flag).agents_active is (flag and mode == "effective")
+
+
 # ------------------------------------------------------------------ roles on the route
 
 

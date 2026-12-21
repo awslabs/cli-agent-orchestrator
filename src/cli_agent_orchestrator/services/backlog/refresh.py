@@ -127,6 +127,11 @@ class AttemptSettings:
     def writes(self) -> bool:
         return self.mode == "effective"
 
+    @property
+    def agents_active(self) -> bool:
+        """2c's one gate for agent principals: the flag, and attempts writable here."""
+        return self.writes and self.agents
+
 
 @dataclass(frozen=True)
 class RefreshFence:
@@ -279,7 +284,7 @@ class RefreshCoordinator:
         }
         if self.attempts_mode != "off":
             result["attempts"] = self.attempts_mode
-        if self.attempts is not None and self.attempts.writes and self.attempts.agents:
+        if self.attempts is not None and self.attempts.agents_active:
             # 2c: the MCP tools file agent requests only where caller_id is honoured.
             result["agents"] = "effective"
         if slug is not None:
@@ -321,7 +326,7 @@ class RefreshCoordinator:
                 slug,
                 attempts=attempts is not None,
                 apply_attempts=attempts is not None and attempts.writes,
-                agents=attempts is not None and attempts.writes and attempts.agents,
+                agents=attempts is not None and attempts.agents_active,
             )
         if attempts is not None:
             snapshot.external_ttl_ms = attempts.external_ttl_ms

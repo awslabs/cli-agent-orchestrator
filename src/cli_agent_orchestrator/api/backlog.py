@@ -188,7 +188,7 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
     engine = loop.coordinator
     attempts = engine.attempts
     # 2c: agent principals, only with attempts effective in a local installation.
-    agents = attempts is not None and attempts.writes and attempts.agents
+    agents = attempts is not None and attempts.agents_active
     states: TypeAdapter[str] = cast(
         TypeAdapter[str], ATTEMPT_STATE_ADAPTER if attempts is not None else STATE_ADAPTER
     )
