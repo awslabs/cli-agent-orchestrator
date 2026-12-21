@@ -2661,16 +2661,12 @@ def test_failed_create_retry_with_the_same_key_creates_a_new_terminal(
         terminal_service.provider_manager, "create_provider", lambda *args, **kwargs: stub
     )
 
-    terminal = _create_in_thread_kw(
-        session_name=name, new_session=True, idempotency_key="retry-me"
-    )
+    terminal = _create_in_thread_kw(session_name=name, new_session=True, idempotency_key="retry-me")
     assert terminal.id != dead_id
     # The recreate purged the retained row (an ordinary stale record), and a
     # further replay of the now-successful create hands back the NEW terminal.
     assert [row["id"] for row in database.list_terminals_by_session(name)] == [terminal.id]
-    replay = _create_in_thread_kw(
-        session_name=name, new_session=True, idempotency_key="retry-me"
-    )
+    replay = _create_in_thread_kw(session_name=name, new_session=True, idempotency_key="retry-me")
     assert replay.id == terminal.id
 
 
