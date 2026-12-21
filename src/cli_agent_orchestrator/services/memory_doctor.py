@@ -860,7 +860,7 @@ def check_recall(store: Store) -> dict[str, Any]:
     }
     return {
         "audit_files": files,
-        # CAO itself writes no [memory_recalled] event today, so no such line is not a count.
+        # CAO itself writes no [memory_recalled] event today, so a log without one has no count to report.
         "recall_events": events or NOT_MEASURABLE_AUDIT,
         "result_bytes": result_bytes,
         "repeats": repeats,
