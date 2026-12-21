@@ -12579,6 +12579,7 @@ async def internal_memory_get(
     """Read one exact memory for a remote CAO worker."""
     from cli_agent_orchestrator.services.memory_service import (
         MemoryAmbiguousScopeError,
+        MemoryDisabledError,
         MemoryNotFoundError,
     )
 
@@ -12614,6 +12615,10 @@ async def internal_memory_get(
                 "error": f"memory not found: {error.key!r}",
                 "key": error.key,
             },
+        )
+    except MemoryDisabledError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Memory system is disabled"
         )
     return {"memory": memory}
 

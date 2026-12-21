@@ -307,6 +307,8 @@ class MemoryDisabledError(RuntimeError):
 
     Read paths (recall, get_memory_context_for_terminal) instead return an
     empty result, since silent empty reads are a safer no-op than raising.
+    The exact-key read (get_memory) raises it too, so a disabled system is
+    not reported as a missing key.
     """
 
 
@@ -4167,7 +4169,7 @@ class MemoryService:
         only the one note returned to an accessing caller does.
         """
         if not _is_memory_enabled():
-            raise MemoryNotFoundError(key)
+            raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
         if scope is not None and scope not in {item.value for item in MemoryScope}:
             raise InvalidRelatedArgument("scope")
         if max_chars < 1:

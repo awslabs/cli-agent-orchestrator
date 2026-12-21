@@ -2001,6 +2001,69 @@ def test_memory_get_sanitizes_long_key(service: MemoryService) -> None:
     assert result["key"] == stored_key
 
 
+def test_memory_get_reports_disabled_memory_as_disabled(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.services.memory_service import (
+        MEMORY_DISABLED_MESSAGE,
+        MemoryDisabledError,
+    )
+
+    _topic(service, "disabled-read", "Body.")
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: False)
+
+    with pytest.raises(MemoryDisabledError) as caught:
+        asyncio.run(service.get_memory("disabled-read", scope="global"))
+
+    assert str(caught.value) == MEMORY_DISABLED_MESSAGE
+
+
+def test_memory_get_tool_maps_a_disabled_race_to_disabled(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.mcp_server import server
+    from cli_agent_orchestrator.services import memory_service
+    from cli_agent_orchestrator.services.memory_service import MEMORY_DISABLED_MESSAGE
+
+    _topic(service, "disabled-race", "Body.")
+    # The tool's own gate passes; the service sees memory switched off.
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: False)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.memory_service.MemoryService",
+        lambda *args, **kwargs: service,
+    )
+    tool = getattr(server.memory_get, "fn", server.memory_get)
+
+    result = asyncio.run(
+        tool(key="disabled-race", scope="global", include_history=False, max_chars=8000)
+    )
+
+    assert result == {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
+
+
+def test_internal_memory_get_maps_a_disabled_race_to_the_disabled_404(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from cli_agent_orchestrator.api import main
+    from cli_agent_orchestrator.services import memory_service
+
+    _topic(service, "disabled-route", "Body.")
+    # The route's gate passes; the service sees memory switched off.
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: False)
+    monkeypatch.setattr(main, "_get_memory_service", lambda: service)
+
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/internal/memory/get", json={"key": "disabled-route", "scope": "global"}
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Memory system is disabled"}
+
+
 def test_recall_v2_setting_defaults_false_and_round_trips() -> None:
     from cli_agent_orchestrator.services.config_service import ConfigService, MemoryConfig
 

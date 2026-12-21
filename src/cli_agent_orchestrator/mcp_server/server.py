@@ -2479,6 +2479,8 @@ async def memory_get(
             "error_kind": error.error_kind,
             "error": f"memory not found: {error.key!r}",
         }
+    except MemoryDisabledError as error:
+        return {"success": False, "disabled": True, "error": str(error)}
     except Exception as error:
         return {"success": False, "error": str(error)}
 
