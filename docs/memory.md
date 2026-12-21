@@ -792,14 +792,17 @@ Options and defaults:
 | `--family-threshold` | `0.4` | Below about 0.4, short notes that only share a topic start to pair. Above it, rewordings of one note are missed. |
 | `--family-lines` | `5` | A note's gist is near its top. |
 | `--key-prefix-tokens` | `3` | With fewer tokens, keys that only share a product or project name pair up. |
-| `--sample` | `30` | Enough pairs to see a false-match rate near 1 in 6. |
+| `--sample` | `30` | Enough pairs to see a false-match rate near 1 in 6. Text pairs come first, then key-prefix pairs fill the rest. |
 | `--seed` | `0` | A rerun picks the same pairs. |
 
-`--sample-out FILE` writes a CSV of family pairs for a person to label. Its
-`label` column is left empty; fill it with `same` or `different`. The file must
-be new, and it must sit outside the memory home and the database folder. Pass it
-back with `--labels FILE` to get the false-match rate. Labels for pairs whose
-notes no longer exist are counted separately and left out of the rate.
+`--sample-out FILE` writes a CSV of family pairs for a person to label. It
+takes every text pair first, then key-prefix pairs to fill the sample, because
+key-prefix pairs far outnumber text pairs and a plain random sample would leave
+almost no text matches to label. Its `label` column is left empty; fill it with
+`same` or `different`. The file must be new, and it must sit outside the
+memory home and the database folder. Pass it back with `--labels FILE` to get
+the false-match rate. Labels for pairs whose notes no longer exist are counted
+separately and left out of the rate.
 
 ```bash
 cao memory doctor --check all --json > doctor.json

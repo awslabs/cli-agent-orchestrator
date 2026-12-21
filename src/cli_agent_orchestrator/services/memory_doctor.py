@@ -440,9 +440,21 @@ def _family_pairs(pairs: list[Pair], options: Options) -> list[Pair]:
 
 
 def _sample_rows(pairs: list[Pair], options: Options) -> list[dict[str, str]]:
+    """Text pairs first, then key-prefix pairs to fill the sample.
+
+    Key-prefix pairs far outnumber text pairs in a real store, and the
+    strong-match gate is about text matches, so the labels must cover them.
+    """
     family = sorted(_family_pairs(pairs, options), key=lambda p: p.pair_id)
+    text: list[Pair] = []
+    rest: list[Pair] = []
+    for pair in family:
+        signals = pair.signals(options.family_threshold, options.key_prefix_tokens)
+        (text if "text" in signals else rest).append(pair)
     rng = random.Random(options.sample_seed)
-    chosen = rng.sample(family, min(options.sample_size, len(family)))
+    if len(text) > options.sample_size:
+        text = rng.sample(text, options.sample_size)
+    chosen = text + rng.sample(rest, min(options.sample_size - len(text), len(rest)))
     rows = []
     for pair in chosen:
         rows.append(

@@ -22,7 +22,7 @@ from sqlalchemy import create_engine
 from cli_agent_orchestrator.cli.commands import memory as command_module
 from cli_agent_orchestrator.cli.commands.memory import memory
 from cli_agent_orchestrator.clients import database
-from cli_agent_orchestrator.services import cleanup_service
+from cli_agent_orchestrator.services import cleanup_service, memory_doctor
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
@@ -441,6 +441,83 @@ def test_no_labels_says_needs_labels_in_text(store):
     _family_store(store, 1)
 
     assert "false-match rate: needs labels" in _text("--check", "families")
+
+
+def _pair(key_a: str, key_b: str, *, text: bool, prefix: bool) -> memory_doctor.Pair:
+    def note(key: str) -> memory_doctor.Note:
+        return memory_doctor.Note(
+            key=key,
+            scope="global",
+            scope_id=None,
+            memory_type="project",
+            path=Path(f"{key}.md"),
+            title=key,
+            first_lines=[],
+            dated_entries=[],
+            lifecycle={},
+        )
+
+    return memory_doctor.Pair(note(key_a), note(key_b), 0.9 if text else 0.1, 3 if prefix else 0)
+
+
+def _sample_options(size: int, seed: int = 0) -> memory_doctor.Options:
+    return memory_doctor.Options(
+        family_threshold=0.5, key_prefix_tokens=2, sample_size=size, sample_seed=seed
+    )
+
+
+def _mixed_pairs(text: int, prefix: int) -> list[memory_doctor.Pair]:
+    pairs = [_pair(f"text-{i}-a", f"text-{i}-b", text=True, prefix=False) for i in range(text)]
+    pairs += [_pair(f"kp-{i}-a", f"kp-{i}-b", text=False, prefix=True) for i in range(prefix)]
+    return pairs
+
+
+def test_family_sample_takes_every_text_pair_first_then_key_prefix_pairs():
+    pairs = _mixed_pairs(2, 40)
+    text_ids = {p.pair_id for p in pairs[:2]}
+
+    rows = memory_doctor._sample_rows(pairs, _sample_options(30))
+
+    assert len(rows) == 30
+    assert {row["pair_id"] for row in rows[:2]} == text_ids
+    assert all(row["signal"] == "key_prefix" for row in rows[2:])
+
+
+def test_family_sample_with_more_text_pairs_than_its_size_holds_only_text_pairs():
+    pairs = _mixed_pairs(35, 40)
+    text_ids = {p.pair_id for p in pairs[:35]}
+
+    rows = memory_doctor._sample_rows(pairs, _sample_options(30))
+
+    assert len(rows) == 30
+    assert len({row["pair_id"] for row in rows}) == 30
+    assert {row["pair_id"] for row in rows} <= text_ids
+    assert all(row["signal"] == "text" for row in rows)
+
+
+def test_family_sample_seed_changes_only_the_random_part():
+    pairs = _mixed_pairs(2, 40)
+
+    first = memory_doctor._sample_rows(pairs, _sample_options(10, seed=0))
+    again = memory_doctor._sample_rows(list(reversed(pairs)), _sample_options(10, seed=0))
+    others = [memory_doctor._sample_rows(pairs, _sample_options(10, seed=s)) for s in (1, 2, 3)]
+
+    assert first == again
+    for other in others:
+        assert other[:2] == first[:2]
+        assert all(row["signal"] == "key_prefix" for row in other[2:])
+    assert any(other[2:] != first[2:] for other in others)
+
+
+def test_family_sample_counts_a_pair_with_both_signals_as_a_text_pair():
+    both = _pair("both-a", "both-b", text=True, prefix=True)
+    pairs = [both, *_mixed_pairs(0, 40)]
+
+    rows = memory_doctor._sample_rows(pairs, _sample_options(5))
+
+    assert rows[0]["pair_id"] == both.pair_id
+    assert rows[0]["signal"] == "text+key_prefix"
+    assert all(row["signal"] == "key_prefix" for row in rows[1:])
 
 
 # =============================================================================
