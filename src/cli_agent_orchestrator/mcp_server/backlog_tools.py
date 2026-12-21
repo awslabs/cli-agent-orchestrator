@@ -87,6 +87,25 @@ def _post(url: str, caller: str, body: Dict[str, Any], request_key: Optional[str
     )
 
 
+def _require_agents() -> None:
+    """Refuse when the server doesn't honour ``caller_id``.
+
+    With attempts on but ``backlog.mcp.enabled`` off on the server (the MCP server read newer
+    settings than the backlog server's last start), the server ignores ``caller_id``, and the
+    request would be recorded as the local operator's own.
+    """
+    response = _get(f"{API_BASE_URL}/backlog/status", {})
+    body = _json(response) if 200 <= response.status_code < 300 else None
+    if not isinstance(body, dict) or body.get("agents") != "effective":
+        raise _Refused(
+            {
+                "ok": False,
+                "error": "backlog agent requests are off on the server; restart it after "
+                "changing backlog.mcp.enabled",
+            }
+        )
+
+
 def _item_id(base: str, caller: str, key: str) -> str:
     response = _get(f"{base}/items", {"key": key, "caller_id": caller})
     if not 200 <= response.status_code < 300:
@@ -168,6 +187,7 @@ async def backlog_request(
         if kind not in AGENT_KINDS:
             return {"ok": False, "error": f"kind {kind!r} is not an agent request kind"}
         caller = _caller()
+        _require_agents()
         fields = {
             "title": title,
             "group": group,

@@ -279,6 +279,9 @@ class RefreshCoordinator:
         }
         if self.attempts_mode != "off":
             result["attempts"] = self.attempts_mode
+        if self.attempts is not None and self.attempts.writes and self.attempts.agents:
+            # 2c: the MCP tools file agent requests only where caller_id is honoured.
+            result["agents"] = "effective"
         if slug is not None:
             with connect(self.database, "read") as connection:
                 result |= store.workplace_status(connection, slug, now_ms())
