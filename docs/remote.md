@@ -15,7 +15,7 @@ This page is the user guide. The reference setup is the sample in [`examples/dep
 - Nothing is open to the internet. There is no inbound port, and cao-server listens on `127.0.0.1` only.
 - Your laptop's cloud credentials never go to the box. The box uses its own narrow instance role.
 
-It costs money while it runs, and you set up AWS resources by hand. If you only need CAO now and then, the laptop is simpler.
+It costs money while it runs, and you set up AWS resources yourself, either by hand or with the optional [CDK Python app](../examples/deploy/ec2/cdk/README.md). If you only need CAO now and then, the laptop is simpler.
 
 ## How it fits together
 
@@ -74,7 +74,7 @@ Use AWS SSO or another short-lived login. Don't put long-lived access keys on th
 
 ### 2. Create the AWS resources
 
-Nothing in the sample creates AWS resources for you. You run every command. The sample's [README](../examples/deploy/ec2/README.md#quick-start) has them all; this is the short form.
+The manual commands below, the short form of those in the sample's [README](../examples/deploy/ec2/README.md#quick-start), are the primary setup; the optional [CDK Python app](../examples/deploy/ec2/cdk/README.md) can create the same resources instead.
 
 **The box type and the image** (Ubuntu 24.04 arm64):
 
@@ -419,9 +419,7 @@ Run `ssh cao-box true`. The box may be stopped, your AWS login may have expired 
 
 ## Coming next
 
-`cao remote add`, `list`, `check`, `connect` and `remove` exist now; see the [Remote CLI reference](remote-cli.md). The items below are still **proposals** in issue [#1385](https://github.com/awslabs/cli-agent-orchestrator/issues/1385). They don't exist yet, and this guide doesn't depend on them:
-
-- An optional CloudFormation template for step 2.
+`cao remote add`, `list`, `check`, `connect` and `remove` exist now; see the [Remote CLI reference](remote-cli.md). The optional [CDK Python app](../examples/deploy/ec2/cdk/README.md) now covers step 2, in place of the CloudFormation template proposed in issue [#1385](https://github.com/awslabs/cli-agent-orchestrator/issues/1385).
 
 Say what you'd like in #1385.
 

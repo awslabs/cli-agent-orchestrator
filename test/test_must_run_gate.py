@@ -20,6 +20,7 @@ from textwrap import dedent
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -404,10 +405,17 @@ def _strip_line_comments(text: str) -> str:
     return re.sub(r"#.*", "", text)
 
 
+def _suite_files() -> list[Path]:
+    """test/ and the example test folders CI runs (examples/<group>/<name>/tests/)."""
+    return sorted((REPO_ROOT / "test").rglob("*.py")) + sorted(
+        REPO_ROOT.glob("examples/*/*/tests/*.py")
+    )
+
+
 def _gates_used_in_the_suite() -> set[str]:
     pattern = re.compile(rf"{MARKER}\(\s*((?:\"[^\"]+\"\s*,?\s*)+)\)")
     gates: set[str] = set()
-    for path in sorted((REPO_ROOT / "test").rglob("*.py")):
+    for path in _suite_files():
         if path.name in {"_must_run.py", Path(__file__).name}:
             continue
         text = _strip_line_comments(path.read_text())
@@ -466,3 +474,20 @@ def test_the_known_gates_are_owned_by_the_expected_jobs():
     assert f"{ENV_VAR}: ${{{{ matrix.python-version == '3.12' && 'unit' || '' }}}}" in ci
     assert f"{ENV_VAR}: gitleaks" in secret_scan
     assert f"{ENV_VAR}: agui-node" in ci
+    assert f"{ENV_VAR}: remote-ec2-cdk" in ci
+
+
+def test_the_remote_ec2_cdk_gate_is_declared_and_owned_by_its_job():
+    """test_cdk.py lives outside test/, so pin that the scan sees it and its job enforces it."""
+    assert "remote-ec2-cdk" in _gates_used_in_the_suite()
+    jobs = yaml.safe_load((WORKFLOWS_DIR / "ci.yml").read_text())["jobs"]
+    owners = [
+        job_id
+        for job_id, job in jobs.items()
+        for step in job.get("steps", [])
+        if (step.get("env") or {}).get(ENV_VAR) == "remote-ec2-cdk"
+    ]
+    assert owners == ["remote-ec2-cdk"]
+    step = next(s for s in jobs["remote-ec2-cdk"]["steps"] if s.get("env"))
+    assert "-p test._must_run" in step["run"]
+    assert "examples/deploy/ec2/tests/test_cdk.py" in step["run"]

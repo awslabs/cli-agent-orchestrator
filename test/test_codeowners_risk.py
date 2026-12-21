@@ -52,6 +52,7 @@ EXPECTED_PATHS = {
     "/scripts/assert_no_ffi.py",
     "/test/_must_run.py",
     "/test/test_codeowners_risk.py",
+    "/test/test_http_only_boundary.py",
     "/apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
     "/apps/cao-shelf/kiro-crew/ui/eslint.config.js",
     "/apps/cao-shelf/kiro-crew/ui/package.json",

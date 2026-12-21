@@ -43,6 +43,7 @@
 /scripts/assert_no_ffi.py @awslabs/multiq
 /test/_must_run.py @awslabs/multiq
 /test/test_codeowners_risk.py @awslabs/multiq
+/test/test_http_only_boundary.py @awslabs/multiq
 # CAO Shelf page gates that the cao-shelf-apps CI job enforces: the coverage floors, the lint
 # safety rules, the type-check settings, the bundle and type guards, and the scripts that run them.
 /apps/cao-shelf/kiro-crew/ui/vitest.config.ts @awslabs/multiq

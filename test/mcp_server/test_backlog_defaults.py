@@ -88,15 +88,15 @@ def test_disabled_config_output_is_byte_identical_to_base(disabled_output):
     _, output = disabled_output
     assert (
         hashlib.sha256(bytes.fromhex(output["config"])).hexdigest()
-        == "5b6b2079642c9d6a15455ed3177e09fe5b956eb87b76729449741dfd789e0df1"
+        == "dc0b49a890a7bfa6a64be529b5a3d09c9de1d59738526b8927cd7062aceb376b"
     )
 
 
 def test_disabled_mcp_descriptions_are_byte_identical_to_base(disabled_output):
     tasks_enabled, output = disabled_output
     expected = {
-        False: "aa420708935a678d303d3ab9d5026628f85efbf77bface85d39496d8c7c2e7a1",
-        True: "fe89632cd9ecc1db60497a244b90877f9973dd3226a6afd7d0f24a46d6b4eae7",
+        False: "102848e1524df6b0e84a4a8a39c3efe3be418f770b38c84b1cb8436e4408b309",
+        True: "3595442577ceb5c9a32929b7bf792653c8315e243c0b02a309ed8cfcb5e69975",
     }
     assert (
         hashlib.sha256(bytes.fromhex(output["descriptions"])).hexdigest() == expected[tasks_enabled]

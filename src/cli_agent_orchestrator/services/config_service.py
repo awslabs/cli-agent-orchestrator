@@ -111,6 +111,7 @@ class SupersedeConfig(BaseModel):
 class MemoryConfig(BaseModel):
     enabled: bool = True
     receipt: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
+    store_scope_feedback: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     explain_enabled: bool = True
     non_accessing_inspection: bool = True
     parser: MemoryParserConfig = Field(default_factory=MemoryParserConfig)
@@ -540,6 +541,8 @@ def _get_owned_section(path: str, default: Any) -> Any:
             return settings_service.is_memory_briefing_enabled()
         if key == "receipt.enabled":
             return settings_service.is_memory_receipt_enabled()
+        if key == "store_scope_feedback.enabled":
+            return settings_service.is_memory_store_scope_feedback_enabled()
         if key == "lifecycle.enabled":
             return settings_service.is_memory_lifecycle_enabled()
         if key == "parser.lenient":
@@ -776,6 +779,7 @@ _ALL_PATHS = sorted(
         "memory.enabled",
         "memory.briefing.enabled",
         "memory.receipt.enabled",
+        "memory.store_scope_feedback.enabled",
         "memory.lint_enabled",
         "memory.compile_mode",
         "memory.flush_threshold",
@@ -874,6 +878,9 @@ class ConfigService:
             memory=MemoryConfig(
                 enabled=_get_value("memory.enabled", default=True),
                 receipt={"enabled": settings_service.is_memory_receipt_enabled()},
+                store_scope_feedback={
+                    "enabled": settings_service.is_memory_store_scope_feedback_enabled()
+                },
                 explain_enabled=settings_service.is_memory_explain_enabled(),
                 non_accessing_inspection=settings_service.is_non_accessing_inspection_enabled(),
                 parser=MemoryParserConfig(lenient=settings_service.is_memory_parser_lenient()),

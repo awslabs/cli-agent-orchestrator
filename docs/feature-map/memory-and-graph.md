@@ -31,6 +31,11 @@ unavailable rather than no writes.
 
 Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes; `memory.injection.note_rulings=["release-check"]` lists approved ruling-note keys, after explicit settings rules. The list defaults to empty.
 
+Use the `memory.store_scope_feedback.enabled` setting (default `false`) for opt-in
+store replies showing the note's audience and a non-blocking project-scope hint.
+Use `project` for facts about one repository; `global` for facts true in every
+project. The existing MCP reply is unchanged when the setting is off.
+
 To keep notes in an Obsidian vault, set the whole
 [`memory.vault`](../obsidian-vault.md#configure-a-vault) object with
 `cao config set memory.vault '<json object>'` (subkeys are rejected), or edit
@@ -59,6 +64,14 @@ Tags:    (none)
 ```
 
 The first line is the store command's output; the remaining lines are the show command's output. Store `--kind state` under another key and verify `show` still returns it but the next first-message block does not. Set `memory.injection.mode=v2` and list `release-check` under `memory.injection.note_rulings`, start a fresh terminal, and verify the global ruling appears under Standing rules; the state note must not appear. An update now needs `cao memory store … --approved-rule`; a listed ruling must fit on one line and at most 300 normalized characters, or the store refuses it. Older unfitting rulings are skipped with a warning rather than partially pinned. An agent with shell access can invoke the flag, so it is not an OS boundary. Remove the key to unpin it.
+
+In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
+store a synthetic new global note naming the current repository with `memory_store`.
+Verify `reach` describes recall across projects and `hint` suggests storing
+in `project` with the resolved key, then forgetting the global copy only after
+success; repeat with the setting off and verify both fields are absent. The targeted
+`test/mcp_server/test_memory_store_scope_feedback.py` performs this drive without
+touching the live memory store.
 
 In an isolated home with two dated synthetic notes and an initialized database,
 run `cao memory dream --scope global --dry-run --staging-root ./scratch-dream`.
