@@ -707,3 +707,297 @@ class TestGrokNativeWorkflowsParsing:
         profile = AgentProfile(name="grok-default", description="Grok agent")
 
         assert profile.grokNativeWorkflows is None
+
+
+class TestMcpServersNonFiniteNumbers:
+    """A non-finite number in ``mcpServers`` is refused once, when the profile loads (#1831).
+
+    YAML reads ``.inf``, ``-.inf``, ``.nan`` and an overflowing float such as
+    ``1.0e+400`` as non-finite floats. Providers write ``mcpServers`` out with
+    ``json.dumps``, which turns them into ``Infinity`` or ``NaN``: not JSON, so the
+    CLI that reads the file starts without its MCP servers.
+    """
+
+    @staticmethod
+    def _profile_text(mcp_block: str) -> str:
+        return (
+            "---\n"
+            "name: nonfinite-agent\n"
+            "description: Agent with an MCP server block\n"
+            "mcpServers:\n"
+            f"{mcp_block}"
+            "---\n"
+            "System prompt content"
+        )
+
+    @pytest.mark.parametrize(
+        "mcp_block, key_path",
+        [
+            pytest.param(
+                "  foo:\n    command: foo-server\n    env:\n      TIMEOUT: .inf\n",
+                "mcpServers.foo.env.TIMEOUT",
+                id="inf-nested-in-env",
+            ),
+            pytest.param(
+                "  foo:\n    command: foo-server\n    env:\n      TIMEOUT: -.inf\n",
+                "mcpServers.foo.env.TIMEOUT",
+                id="negative-inf-nested-in-env",
+            ),
+            pytest.param(
+                "  foo:\n    command: foo-server\n    env:\n      TIMEOUT: .nan\n",
+                "mcpServers.foo.env.TIMEOUT",
+                id="nan-nested-in-env",
+            ),
+            pytest.param(
+                "  foo:\n    command: foo-server\n    env:\n      TIMEOUT: 1.0e+400\n",
+                "mcpServers.foo.env.TIMEOUT",
+                id="overflowing-float-nested-in-env",
+            ),
+            pytest.param(
+                "  foo:\n    command: foo-server\n    timeout: .inf\n",
+                "mcpServers.foo.timeout",
+                id="inf-directly-under-server",
+            ),
+            pytest.param(
+                "  foo:\n    command: foo-server\n    args:\n      - --ok\n      - .nan\n",
+                "mcpServers.foo.args[1]",
+                id="nan-inside-a-list",
+            ),
+            pytest.param(
+                "  foo:\n    command: foo-server\n    args:\n      - - 1\n        - -.inf\n",
+                "mcpServers.foo.args[0][1]",
+                id="negative-inf-inside-nested-lists",
+            ),
+        ],
+    )
+    def test_non_finite_number_is_rejected_with_its_key_path(self, mcp_block, key_path):
+        with pytest.raises(ValueError) as excinfo:
+            parse_agent_profile_text(self._profile_text(mcp_block), "nonfinite-agent")
+
+        message = str(excinfo.value)
+        assert key_path in message
+        assert "nonfinite-agent" in message
+        assert "fix the profile" in message.lower()
+
+    def test_load_agent_profile_keeps_the_error_type_for_invalid_profiles(
+        self, tmp_path, monkeypatch
+    ):
+        """``load_agent_profile`` re-raises a ``ValueError`` as is, so the error type does not change."""
+        local_store = tmp_path / "agent-store"
+        local_store.mkdir()
+        (local_store / "nonfinite-agent.md").write_text(
+            self._profile_text("  foo:\n    command: foo-server\n    timeout: .inf\n")
+        )
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.utils.agent_profiles.LOCAL_AGENT_STORE_DIR", local_store
+        )
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.settings_service.get_agent_dirs", lambda: {}
+        )
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.settings_service.get_extra_agent_dirs", lambda: []
+        )
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.utils.agent_profiles.resolve_env_vars", lambda text: text
+        )
+
+        with pytest.raises(ValueError, match=r"mcpServers\.foo\.timeout"):
+            load_agent_profile("nonfinite-agent")
+
+    def test_model_built_directly_is_checked_too(self):
+        """Every route to ``AgentProfile`` passes the check, not only the text parser."""
+        with pytest.raises(ValueError, match=r"mcpServers\.foo\.timeout"):
+            AgentProfile(
+                name="direct", description="d", mcpServers={"foo": {"timeout": float("inf")}}
+            )
+
+    def test_self_referencing_mcp_servers_do_not_hang_the_check(self):
+        """A YAML anchor can make a mapping contain itself; the walk must still end."""
+        servers: dict = {"foo": {"command": "foo-server"}}
+        servers["foo"]["self"] = servers["foo"]
+
+        profile = AgentProfile(name="cyclic", description="d", mcpServers=servers)
+
+        assert profile.mcpServers is not None
+
+    def test_valid_numbers_booleans_and_strings_still_load(self):
+        text = self._profile_text(
+            "  foo:\n"
+            "    command: foo-server\n"
+            "    timeout: 30\n"
+            "    ratio: 1.5\n"
+            "    negative: -2.25\n"
+            "    enabled: true\n"
+            "    args:\n"
+            "      - --port\n"
+            "      - 8080\n"
+            "      - 0.5\n"
+            "    env:\n"
+            '      NAME: "inf"\n'
+            '      OTHER: ".nan"\n'
+        )
+
+        profile = parse_agent_profile_text(text, "nonfinite-agent")
+
+        assert profile.mcpServers == {
+            "foo": {
+                "command": "foo-server",
+                "timeout": 30,
+                "ratio": 1.5,
+                "negative": -2.25,
+                "enabled": True,
+                "args": ["--port", 8080, 0.5],
+                "env": {"NAME": "inf", "OTHER": ".nan"},
+            }
+        }
+
+    def test_error_message_without_named_profile(self):
+        """When profile name is empty or falsy, the error message does not quote it."""
+        with pytest.raises(ValueError) as excinfo:
+            AgentProfile(name="", description="d", mcpServers={"foo": {"timeout": float("inf")}})
+
+        message = str(excinfo.value)
+        assert "agent profile has" in message
+        assert "agent profile ''" not in message  # Must not quote the empty name
+        assert "mcpServers.foo.timeout" in message
+        assert "fix the profile" in message.lower()
+
+    def test_none_mcp_servers_is_accepted(self):
+        """An explicitly-passed None for mcpServers is accepted and preserved."""
+        profile = AgentProfile(name="demo", description="d", mcpServers=None)
+
+        assert profile.mcpServers is None
+
+    def test_shared_list_object_in_mcp_servers_does_not_hang_check(self):
+        """When the same list object is reused in mcpServers, the cycle walk skips it on second visit."""
+        shared_args = ["--server", "1234"]
+        servers = {
+            "first": {"command": "cmd1", "args": shared_args},
+            "second": {"command": "cmd2", "args": shared_args},
+        }
+
+        profile = AgentProfile(name="shared-list", description="d", mcpServers=servers)
+
+        assert profile.mcpServers is not None
+        assert profile.mcpServers["first"]["args"] is shared_args
+        assert profile.mcpServers["second"]["args"] is shared_args
+
+    def test_tuple_holding_inf_is_rejected_with_path(self):
+        """Tuples containing non-finite numbers are rejected with the correct path."""
+        with pytest.raises(ValueError) as excinfo:
+            AgentProfile(
+                name="tuple-test",
+                description="d",
+                mcpServers={"f": {"t": (float("inf"),)}},
+            )
+
+        message = str(excinfo.value)
+        assert "mcpServers.f.t[0]" in message
+        assert "tuple-test" in message
+        assert "fix the profile" in message.lower()
+
+
+class TestMcpServersErrorsKeepValuesOut:
+    """A validation error never quotes ``mcpServers`` values (review finding on #1840).
+
+    ``load_agent_profile`` resolves ``${VAR}`` from the managed ``.env`` before it builds
+    ``AgentProfile``, so by the time a validator raises, ``mcpServers`` may hold a real
+    credential. Pydantic puts a truncated repr of the failing input into the error text,
+    keeping the start and the end of it, and that text reaches HTTP responses
+    (``detail=str(e)``) and logs.
+
+    ``LEAK_MARKER`` stands in for that credential. It is a deliberately fake, low-entropy
+    string, so the secret scanner has nothing to flag, and its last 12 characters are
+    checked on their own because the truncated repr keeps the end of the input.
+    """
+
+    LEAK_MARKER = "planted-value-zzzzzzzzzzzz-tail-marker"
+    LEAK_TAIL = LEAK_MARKER[-12:]
+
+    @staticmethod
+    def _use_store(tmp_path, monkeypatch, text, env_values=None):
+        """Point ``load_agent_profile`` at one profile; resolve ``${NAME}`` from ``env_values``."""
+        local_store = tmp_path / "agent-store"
+        local_store.mkdir()
+        (local_store / "leaky-agent.md").write_text(text)
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.utils.agent_profiles.LOCAL_AGENT_STORE_DIR", local_store
+        )
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.settings_service.get_agent_dirs", lambda: {}
+        )
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.settings_service.get_extra_agent_dirs", lambda: []
+        )
+
+        def resolve(raw: str) -> str:
+            for name, value in (env_values or {}).items():
+                raw = raw.replace("${" + name + "}", value)
+            return raw
+
+        monkeypatch.setattr("cli_agent_orchestrator.utils.agent_profiles.resolve_env_vars", resolve)
+
+    def test_resolved_env_secret_is_not_in_the_error_for_a_non_finite_number(
+        self, tmp_path, monkeypatch
+    ):
+        """The planted value comes last in the dict, where the truncated repr keeps it."""
+        text = (
+            "---\n"
+            "name: leaky-agent\n"
+            "description: Agent whose MCP block fails validation\n"
+            "mcpServers:\n"
+            "  foo:\n"
+            "    command: foo-server\n"
+            "    timeout: .inf\n"
+            "    env:\n"
+            "      API_TOKEN: ${API_TOKEN}\n"
+            "---\n"
+            "System prompt content"
+        )
+        self._use_store(tmp_path, monkeypatch, text, {"API_TOKEN": self.LEAK_MARKER})
+
+        with pytest.raises(ValueError) as excinfo:
+            load_agent_profile("leaky-agent")
+
+        message = str(excinfo.value)
+        assert "mcpServers.foo.timeout" in message  # the useful part is still there
+        assert self.LEAK_MARKER not in message
+        assert self.LEAK_TAIL not in message  # no tail of it either
+        assert "input_value" not in message
+
+    def test_authorization_header_is_not_in_the_error_for_a_non_finite_number(
+        self, tmp_path, monkeypatch
+    ):
+        text = (
+            "---\n"
+            "name: leaky-agent\n"
+            "description: Agent whose MCP block fails validation\n"
+            "mcpServers:\n"
+            "  remote:\n"
+            "    url: https://mcp.example.com\n"
+            "    retry_delay: -.inf\n"
+            "    headers:\n"
+            "      Authorization: Bearer ${API_TOKEN}\n"
+            "---\n"
+            "System prompt content"
+        )
+        self._use_store(tmp_path, monkeypatch, text, {"API_TOKEN": self.LEAK_MARKER})
+
+        with pytest.raises(ValueError) as excinfo:
+            load_agent_profile("leaky-agent")
+
+        message = str(excinfo.value)
+        assert "mcpServers.remote.retry_delay" in message
+        assert self.LEAK_MARKER not in message
+        assert self.LEAK_TAIL not in message
+        assert "input_value" not in message
+
+    def test_type_error_on_mcp_servers_does_not_quote_the_value(self):
+        """The built-in type check (no custom validator) must not echo the input either."""
+        with pytest.raises(ValueError) as excinfo:
+            AgentProfile(name="typed", description="d", mcpServers=self.LEAK_MARKER)
+
+        message = str(excinfo.value)
+        assert "mcpServers" in message
+        assert self.LEAK_MARKER not in message
+        assert "input_value" not in message

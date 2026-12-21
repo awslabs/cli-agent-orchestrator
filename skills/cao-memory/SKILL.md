@@ -74,9 +74,15 @@ Pick where the fact holds, not where you are:
 |-------|-----------|
 | `project` (default) | this repository or working directory |
 | `global` | every project of this user: who they are, standing preferences |
-| `federated` | every project on this machine: repo-independent lessons; credentials are refused |
+| `federated` | every project on this machine: repo-independent lessons; credentials are refused; recalled across projects, not auto-injected |
 | `session` | this run only |
 | `agent` | this agent profile only |
 
-When in doubt, use `project`. Task state and progress belong in `project` or `session`,
+Choose by who needs to see the note: anything about one repository belongs in `project`.
+When unsure, keep the default `project`, not `global`. Task state and progress belong in `project` or `session`,
 never `global`.
+
+When `memory.store_scope_feedback.enabled` is on, a store also reports `reach`. For a
+`global` note that looks specific to the current repository it adds a `hint`: move it with
+`memory_store(..., scope="project")`, then `memory_forget(key=..., scope="global")` only after the
+store succeeds. The move is not atomic, and the hint is advisory and never blocks the store.

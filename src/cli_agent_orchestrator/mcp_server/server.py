@@ -2164,7 +2164,7 @@ async def memory_store(
         default="project",
         description=(
             'Memory scope: "global", "project", "session", "agent", or '
-            '"federated" (machine-wide shared tier; rejects credentials)'
+            '"federated" (cross-project recall, not auto-injected; rejects credentials)'
         ),
     ),
     memory_type: str = Field(
@@ -2188,10 +2188,20 @@ async def memory_store(
 
     Use this to persist facts, decisions, user preferences, and project conventions
     that should be available across agent sessions.
+
+    Choose scope by who can recall the note: global is for facts true across
+    projects (preferences, standing rules, machine facts); project (the default)
+    is for one repository. Session is for this session, agent for this agent
+    profile, and federated for non-secret lessons ordinary agents can recall
+    across projects on this machine (not auto-injected). Startup injection selects
+    eligible notes from session, project and global; it does not show every stored note.
     """
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, store_memory
     from cli_agent_orchestrator.services.memory_service import MemoryService
-    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+    from cli_agent_orchestrator.services.settings_service import (
+        is_memory_enabled,
+        is_memory_store_scope_feedback_enabled,
+    )
 
     # Checked before the remote branch, as in memory_recall: the owner applies
     # its own switch, never this caller's (#1087).
@@ -2232,6 +2242,25 @@ async def memory_store(
             result["requested_key"] = key
         if memory.superseded:
             result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
+        if is_memory_store_scope_feedback_enabled():
+            try:
+                from cli_agent_orchestrator.services.memory_scope_feedback import (
+                    store_scope_feedback,
+                )
+
+                result.update(
+                    store_scope_feedback(
+                        scope=memory.scope,
+                        action=result["action"],
+                        content=content,
+                        key=memory.key,
+                        memory_type=memory_type,
+                        tags=tags,
+                        terminal_context=terminal_context,
+                    )
+                )
+            except Exception:
+                logger.warning("Memory store scope feedback unavailable")
         return result
     except MemoryPartialWriteError as e:
         partial_write: Dict[str, Any] = {

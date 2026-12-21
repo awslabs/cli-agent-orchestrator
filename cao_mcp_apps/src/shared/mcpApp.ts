@@ -39,6 +39,22 @@ export interface McpAppOptions {
 }
 
 /**
+ * The error text of an `isError` CallToolResult: its text content blocks joined
+ * by newlines. Empty when the result carries none, so the caller can fall back
+ * to its own wording.
+ */
+function toolErrorText(result: { content?: unknown }): string {
+  if (!Array.isArray(result.content)) return "";
+  return result.content
+    .filter(
+      (block): block is { type: "text"; text: string } =>
+        block?.type === "text" && typeof block.text === "string",
+    )
+    .map((block) => block.text)
+    .join("\n");
+}
+
+/**
  * Thin MCP App bridge: a JSON-RPC client over postMessage to the host, plus the
  * CAO-specific tool calls the views use.
  */
@@ -160,12 +176,25 @@ export class McpApp {
 
   // ---- CAO tool calls ----------------------------------------------------
 
-  /** Call a server tool through the host (`tools/call`). */
+  /**
+   * Call a server tool through the host (`tools/call`).
+   *
+   * A tool that raises on the server (FastMCP) does not reject this request:
+   * the host answers with a `CallToolResult` that has `isError: true`, the
+   * error text in `content` and no `structuredContent`. By default that result
+   * is returned as-is, as before. A caller that reads a field off the result
+   * and would otherwise mistake the failure for an empty answer passes
+   * `throwOnToolError` to get a rejection carrying the error text instead.
+   */
   async callServerTool(
     name: string,
     args: Record<string, unknown> = {},
+    options: { throwOnToolError?: boolean } = {},
   ): Promise<any> {
     const result = await this.request("tools/call", { name, arguments: args });
+    if (options.throwOnToolError && result?.isError === true) {
+      throw new Error(toolErrorText(result));
+    }
     // Unwrap structuredContent when present (UI-optimized payload), else content.
     if (result && typeof result === "object" && "structuredContent" in result) {
       return (result as any).structuredContent;
@@ -186,10 +215,13 @@ export class McpApp {
 
   /** Replay recent fleet events from the ring buffer. */
   async fetchHistory(limit = 500, kinds?: string[]): Promise<CaoEvent[]> {
-    const result = await this.callServerTool("cao_fetch_history", {
-      limit,
-      kinds,
-    });
+    // A failed history call must reach the caller as an error. Reading
+    // `.events` off an isError result would give [] and look like "no events".
+    const result = await this.callServerTool(
+      "cao_fetch_history",
+      { limit, kinds },
+      { throwOnToolError: true },
+    );
     return (result?.events ?? []) as CaoEvent[];
   }
 

@@ -242,7 +242,10 @@ def test_keyless_e2e_job_runs_the_real_claude_cli_against_a_fake_model():
     install = script.index("sudo install")
     mismatch = script[compare:install]
     assert "sha256sum claude" in script[:compare]
-    assert "exit 1" in mismatch.split("fi", 1)[0], "a hash mismatch must exit before install"
+    # Split on the `fi` keyword line, not the substring: "file" or "verification"
+    # in the error text must not end the branch early.
+    branch = re.split(r"^\s*fi\s*$", mismatch, maxsplit=1, flags=re.M)[0]
+    assert "exit 1" in branch, "a hash mismatch must exit before install"
     assert "install.sh" not in script and "| bash" not in script and "| sh" not in script
 
 
@@ -273,6 +276,7 @@ def test_every_filtered_condition_and_gate_mapping_refer_to_the_same_filter():
         "docs-build": "docs",
         "hermes-cao-shelf-page": "hermes_shelf",
         "cao-shelf-apps": "cao_shelf",
+        "remote-ec2-cdk": "remote_ec2_cdk",
     }
     assert mapping == expected
     assert set(jobs["filtered-gate"]["needs"]) == set(mapping) | {"changed-paths"}
@@ -502,3 +506,13 @@ def test_unit_tests_always_run_and_drop_only_the_3_11_leg_for_non_python_changes
 def test_changed_paths_is_bounded_because_unit_tests_and_filtered_jobs_wait_on_it():
     timeout = _ci_jobs()["changed-paths"].get("timeout-minutes")
     assert isinstance(timeout, int) and 0 < timeout <= 10, timeout
+
+
+def test_the_pinned_claude_version_lives_only_in_the_install_action():
+    """Docs and ci.yml point at CLAUDE_CODE_VERSION instead of copying it, so a bump
+    that edits only action.yml leaves nothing stale (#1873 review)."""
+    root = CI_WORKFLOW.parents[2]
+    action = yaml.safe_load((root / ".github/actions/install-claude-code/action.yml").read_text())
+    version = action["runs"]["steps"][0]["env"]["CLAUDE_CODE_VERSION"]
+    for relpath in (".github/workflows/ci.yml", "DEVELOPMENT.md"):
+        assert version not in (root / relpath).read_text(), relpath
