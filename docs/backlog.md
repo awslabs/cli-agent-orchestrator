@@ -416,10 +416,18 @@ four MCP tools. Add `backlog.mcp.enabled` and restart the server:
  "tasks": {"enabled": true}}
 ```
 
-Only the exact value `true` turns it on. It takes effect only while attempts
-are effective in a local installation. Otherwise `caller_id` on requests is
-ignored, as before, and the MCP server registers no backlog tool. While it is
-on, `GET /backlog/status` reports `"agents": "effective"`.
+Only the exact value `true` turns it on. The backlog server honours it only
+while attempts are effective in a local installation. Otherwise `caller_id` on
+requests is ignored, as before. While it is on, `GET /backlog/status` reports
+`"agents": "effective"`.
+
+The MCP server registers the backlog tools when the backlog and attempts are
+effective and the flag is `true`. It can't tell whether the installation uses
+an identity provider. So with an identity provider and the flag on, the tools
+are registered, and the backlog server refuses them: attempts are read-only
+there, `backlog_request` refuses because the status reports no `agents`, and
+`backlog_start` gets 403. A request filed there with `caller_id` is recorded
+as the identity provider's caller, and `caller_id` is ignored.
 
 An agent files a request with `POST WPATH/requests?caller_id=TERMINAL_ID`. The
 server resolves the caller's current launch and its role, and records the
