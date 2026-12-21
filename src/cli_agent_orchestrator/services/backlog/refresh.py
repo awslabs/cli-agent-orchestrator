@@ -523,7 +523,7 @@ class RefreshCoordinator:
         with connect(self.database) as connection:
             store.workplace(connection, slug)
             launch = self._caller_launch(connection, caller_id)
-        principal = Principal(f"launch:{launch}", "advisory", "http")
+        principal = agent_principal(launch)
         request_id, fingerprint = requests.identity(slug, key, intent)
         lock = self._lock(slug)
         if not lock.acquire(timeout=REFRESH_WAIT_SECONDS):
