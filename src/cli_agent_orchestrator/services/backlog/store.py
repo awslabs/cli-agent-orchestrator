@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import asdict
 from typing import cast
 
-from . import requests
+from . import conductor, requests
 from .models import (
     ITEM_FINAL,
     Attempt,
@@ -161,8 +161,18 @@ def snapshot(
     *,
     attempts: bool = False,
     apply_attempts: bool = False,
+    agents: bool = False,
 ) -> Snapshot:
     result = Snapshot(workplace(connection, slug))
+    if agents:
+        result.group_approvals = {
+            group: (actor, trust)
+            for group, actor, trust in connection.execute(
+                "SELECT group_name, actor, trust FROM backlog_group_approvals WHERE workplace=?",
+                (slug,),
+            )
+        }
+        result.conductor_launch = conductor.live_binding(connection, slug)
     for row in connection.execute(
         "SELECT * FROM backlog_items WHERE workplace=? ORDER BY item_key", (slug,)
     ):

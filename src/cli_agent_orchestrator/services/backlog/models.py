@@ -65,6 +65,7 @@ Reason = Literal[
     "task_refused",
     "no_worker_check",
     "launch_not_live",
+    "not_own_item",
 ]
 AttemptKind = Literal["task", "external"]
 AttemptStatus = Literal["reserved", "active", "unverified", "stale", "delivered", "closed"]
@@ -397,6 +398,8 @@ def agent_launch(principal: Principal) -> int | None:
         return None
     text = principal.identity.removeprefix(AGENT_PREFIX)
     return int(text) if text.isascii() and text.isdecimal() else None
+
+
 SYSTEM = Principal("system", "system", "system")
 
 
@@ -530,3 +533,7 @@ class Snapshot:
     # None while attempts are off. Otherwise live attempts plus rows named by pending closes.
     attempts: dict[str, Attempt] | None = None
     external_ttl_ms: int = 0
+    # 2c, read only with agent principals on: group receipts (actor, trust) by group, and the
+    # live bound conductor launch. Inheritance and worker holds read them at application.
+    group_approvals: dict[str, tuple[str, str]] = field(default_factory=dict)
+    conductor_launch: int | None = None

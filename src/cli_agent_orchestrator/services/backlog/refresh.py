@@ -318,6 +318,7 @@ class RefreshCoordinator:
                 slug,
                 attempts=attempts is not None,
                 apply_attempts=attempts is not None and attempts.writes,
+                agents=attempts is not None and attempts.writes and attempts.agents,
             )
         if attempts is not None:
             snapshot.external_ttl_ms = attempts.external_ttl_ms

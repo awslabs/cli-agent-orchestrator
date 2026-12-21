@@ -20,6 +20,7 @@ from .models import (
     Hold,
     Item,
     ObserveSource,
+    Principal,
     Projection,
     Result,
     Rule,
@@ -182,6 +183,23 @@ def _save_outcome(
         return
     if isinstance(intent, Add):
         record("item_created", item_version=1)
+        for item in outcome.approved:
+            # Inherited from the group receipt, so the receipt's actor approved it.
+            advisory = item.approval_trust == "advisory"
+            history.record(
+                connection,
+                workplace,
+                now,
+                "approved",
+                item_id=item.item_id,
+                actor=Principal(
+                    str(item.approved_by), "advisory" if advisory else "authenticated", "http"
+                ),
+                mirror=mirror,
+                request_id=request.request_id,
+                check_hash=item.check_hash,
+                **({"trust": "advisory"} if advisory else {}),
+            )
     elif isinstance(intent, Approve):
         if intent.group is not None:
             connection.execute(
