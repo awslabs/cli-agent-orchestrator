@@ -357,6 +357,13 @@ def _first_non_finite_number(value: Any, path: str, seen: set[int]) -> Optional[
 class AgentProfile(BaseModel):
     """Agent profile configuration with Q CLI agent fields."""
 
+    # ``load_agent_profile`` resolves ``${VAR}`` from the managed .env before it builds
+    # this model, so ``mcpServers`` (env values, Authorization headers) can hold real
+    # credentials. Without this, pydantic copies a truncated repr of the failing input
+    # into the error text, which reaches HTTP responses (``detail=str(e)``) and logs.
+    # Our own messages name the profile and the key path, which is all a user needs.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     name: str
     description: str
     provider: Optional[str] = None  # Provider override (e.g. "claude_code", "kiro_cli")

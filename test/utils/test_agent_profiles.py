@@ -895,3 +895,109 @@ class TestMcpServersNonFiniteNumbers:
         assert "mcpServers.f.t[0]" in message
         assert "tuple-test" in message
         assert "fix the profile" in message.lower()
+
+
+class TestMcpServersErrorsKeepValuesOut:
+    """A validation error never quotes ``mcpServers`` values (review finding on #1840).
+
+    ``load_agent_profile`` resolves ``${VAR}`` from the managed ``.env`` before it builds
+    ``AgentProfile``, so by the time a validator raises, ``mcpServers`` may hold a real
+    credential. Pydantic puts a truncated repr of the failing input into the error text,
+    keeping the start and the end of it, and that text reaches HTTP responses
+    (``detail=str(e)``) and logs.
+
+    ``LEAK_MARKER`` stands in for that credential. It is a deliberately fake, low-entropy
+    string, so the secret scanner has nothing to flag, and its last 12 characters are
+    checked on their own because the truncated repr keeps the end of the input.
+    """
+
+    LEAK_MARKER = "planted-value-zzzzzzzzzzzz-tail-marker"
+    LEAK_TAIL = LEAK_MARKER[-12:]
+
+    @staticmethod
+    def _use_store(tmp_path, monkeypatch, text, env_values=None):
+        """Point ``load_agent_profile`` at one profile; resolve ``${NAME}`` from ``env_values``."""
+        local_store = tmp_path / "agent-store"
+        local_store.mkdir()
+        (local_store / "leaky-agent.md").write_text(text)
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.utils.agent_profiles.LOCAL_AGENT_STORE_DIR", local_store
+        )
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.settings_service.get_agent_dirs", lambda: {}
+        )
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.settings_service.get_extra_agent_dirs", lambda: []
+        )
+
+        def resolve(raw: str) -> str:
+            for name, value in (env_values or {}).items():
+                raw = raw.replace("${" + name + "}", value)
+            return raw
+
+        monkeypatch.setattr("cli_agent_orchestrator.utils.agent_profiles.resolve_env_vars", resolve)
+
+    def test_resolved_env_secret_is_not_in_the_error_for_a_non_finite_number(
+        self, tmp_path, monkeypatch
+    ):
+        """The planted value comes last in the dict, where the truncated repr keeps it."""
+        text = (
+            "---\n"
+            "name: leaky-agent\n"
+            "description: Agent whose MCP block fails validation\n"
+            "mcpServers:\n"
+            "  foo:\n"
+            "    command: foo-server\n"
+            "    timeout: .inf\n"
+            "    env:\n"
+            "      API_TOKEN: ${API_TOKEN}\n"
+            "---\n"
+            "System prompt content"
+        )
+        self._use_store(tmp_path, monkeypatch, text, {"API_TOKEN": self.LEAK_MARKER})
+
+        with pytest.raises(ValueError) as excinfo:
+            load_agent_profile("leaky-agent")
+
+        message = str(excinfo.value)
+        assert "mcpServers.foo.timeout" in message  # the useful part is still there
+        assert self.LEAK_MARKER not in message
+        assert self.LEAK_TAIL not in message  # no tail of it either
+        assert "input_value" not in message
+
+    def test_authorization_header_is_not_in_the_error_for_a_non_finite_number(
+        self, tmp_path, monkeypatch
+    ):
+        text = (
+            "---\n"
+            "name: leaky-agent\n"
+            "description: Agent whose MCP block fails validation\n"
+            "mcpServers:\n"
+            "  remote:\n"
+            "    url: https://mcp.example.com\n"
+            "    retry_delay: -.inf\n"
+            "    headers:\n"
+            "      Authorization: Bearer ${API_TOKEN}\n"
+            "---\n"
+            "System prompt content"
+        )
+        self._use_store(tmp_path, monkeypatch, text, {"API_TOKEN": self.LEAK_MARKER})
+
+        with pytest.raises(ValueError) as excinfo:
+            load_agent_profile("leaky-agent")
+
+        message = str(excinfo.value)
+        assert "mcpServers.remote.retry_delay" in message
+        assert self.LEAK_MARKER not in message
+        assert self.LEAK_TAIL not in message
+        assert "input_value" not in message
+
+    def test_type_error_on_mcp_servers_does_not_quote_the_value(self):
+        """The built-in type check (no custom validator) must not echo the input either."""
+        with pytest.raises(ValueError) as excinfo:
+            AgentProfile(name="typed", description="d", mcpServers=self.LEAK_MARKER)
+
+        message = str(excinfo.value)
+        assert "mcpServers" in message
+        assert self.LEAK_MARKER not in message
+        assert "input_value" not in message
