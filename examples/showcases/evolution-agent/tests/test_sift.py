@@ -381,6 +381,45 @@ def test_run_sift_requires_two_to_ten_regular_files(paths, tmp_path, case):
     assert calls == reads == []
 
 
+@pytest.mark.parametrize("via", ["symlink", "dotdot"])
+def test_run_sift_canonicalizes_parent_paths_for_prompts_and_ids(paths, tmp_path, via):
+    """Two spellings of the same file must give judges the same path and replay identity."""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    if via == "symlink":
+        parent = tmp_path / "alias"
+        parent.symlink_to(tmp_path, target_is_directory=True)
+    else:
+        parent = sub / ".."
+    other = sub / paths[0].name
+    other.write_text("same name in another directory")
+    kw, calls, _ = panel()
+    result = sift.triage_targets([parent / paths[0].name, other], OBJECTIVE, **kw)
+    assert result.complete and len(calls) == 2
+    direct, expected, _ = panel()
+    sift.triage_targets([paths[0], other], OBJECTIVE, **direct)
+    assert calls == expected
+    assert str(paths[0].resolve()) in calls[0][2] and str(other.resolve()) in calls[0][2]
+
+
+def test_run_sift_rejects_a_parent_loop_on_older_python(paths, tmp_path, monkeypatch):
+    """Python 3.11 and 3.12 report symlink loops as RuntimeError during strict resolution."""
+    loop = tmp_path / "loop"
+    resolve = Path.resolve
+
+    def resolve_parent(directory, strict=False):
+        """Reproduce the older pathlib exception even on Python 3.13 and later."""
+        if directory == loop:
+            raise RuntimeError("Symlink loop")
+        return resolve(directory, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve_parent)
+    kw, calls, reads = panel()
+    with pytest.raises(ValueError):
+        sift.triage_targets([paths[0], loop / "file"], OBJECTIVE, **kw)
+    assert calls == reads == []
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -417,10 +456,16 @@ def test_run_sift_omits_unusable_reports_instead_of_guessing(paths, bad):
 
 
 @pytest.mark.parametrize("damage", ["change", "remove", "replace"])
-def test_run_sift_rechecks_inputs_after_reading_the_reports(paths, damage):
+@pytest.mark.parametrize("alias", [False, True])
+def test_run_sift_rechecks_inputs_after_reading_the_reports(paths, tmp_path, damage, alias):
     """An edited file, vanished path or replacement link invalidates all answers."""
     kw, _, reads = panel()
     read = kw["read_view"]
+    items = paths[:2]
+    if alias:
+        parent = tmp_path / "alias"
+        parent.symlink_to(tmp_path, target_is_directory=True)
+        items[1] = parent / paths[1].name
 
     def tamper():
         """Change an input as late as the view lookup."""
@@ -434,7 +479,7 @@ def test_run_sift_rechecks_inputs_after_reading_the_reports(paths, damage):
 
     kw["read_view"] = tamper
     with pytest.raises(IntegrityError):
-        sift.run_sift(paths[:2], OBJECTIVE, purpose="triage", **kw)
+        sift.run_sift(items, OBJECTIVE, purpose="triage", **kw)
     assert reads == [2]
 
 
