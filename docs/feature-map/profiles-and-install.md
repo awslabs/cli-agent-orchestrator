@@ -57,18 +57,20 @@ launched.
 
 ## How to drive it
 
-No server and no provider credentials are needed. Use a scratch CAO home so
-nothing real is touched, and `mock_cli` as the provider:
+No server and no model credentials are needed for install; this run used a
+scratch home and a real OpenCode binary (1.19.6) as the provider:
 
 ```bash
-export CAO_HOME_DIR="$(mktemp -d)"
+export HOME="$(mktemp -d)"
+export CAO_HOME_DIR="$HOME/.aws/cli-agent-orchestrator"
 cao profile list
 cao profile validate developer
-cao install developer --provider mock_cli
+cao install developer --provider opencode_cli
 cao profile show developer
+OPENCODE_CONFIG_DIR="$HOME/.aws/opencode" opencode agent list
 cao profile templates
 cao profile find "code review" --limit 3
-find "$CAO_HOME_DIR" -type f
+find "$HOME/.aws" -type f
 ```
 
 Recorded output on commit `e39ca0f3` (scratch home abbreviated as `<home>`):
@@ -85,19 +87,27 @@ workflow_scout      built-in  Read-only locator for existing CAO workflow specs
 6 profile(s) found.
 ✓ developer: valid
 ✓ Agent 'developer' installed successfully
-✓ Context file: <home>/agent-context/developer.md
+✓ Context file: <home>/.aws/cli-agent-orchestrator/agent-context/developer.md
+✓ opencode_cli agent: <home>/.aws/opencode/agents/developer.md
 
-Profile: <home>/agent-store/developer.md
+Profile: <home>/.aws/cli-agent-orchestrator/agent-store/developer.md
   name:         developer
   description:  Developer Agent in a multi-agent system
   role:         developer
-  provider:     mock_cli
+  provider:     opencode_cli
   mcpServers:   cao-mcp-server
   prompt:       3052 chars
 
-<home>/agent-context/developer.md
-<home>/agent-store/developer.md
-<home>/locks/<id>.lock
+$ opencode agent list   # with OPENCODE_CONFIG_DIR=<home>/.aws/opencode
+build (primary)
+...
+developer (all)
+
+<home>/.aws/cli-agent-orchestrator/agent-context/developer.md
+<home>/.aws/cli-agent-orchestrator/agent-store/developer.md
+<home>/.aws/opencode/agents/developer.md
+<home>/.aws/opencode/cao-grants.json
+<home>/.aws/opencode/opencode.json
 
 TEMPLATE                       DESCRIPTION
 aws/cloudwatch-logs            Search and tail CloudWatch log groups
@@ -114,9 +124,12 @@ developer        1.4134   Developer Agent in a multi-agent system
 3 profile(s) matched.
 ```
 
-Two things to notice: after install, `profile show` resolves the local
-`agent-store/` copy (not the built-in), and that copy records
-`provider: mock_cli` — the provider the operator installed it for.
+Three things to notice: install wrote into CAO's own OpenCode config root
+(`~/.aws/opencode/`, with the translated agent, `opencode.json` and
+`cao-grants.json`), not a personal `~/.config/opencode/`; OpenCode itself
+then lists `developer (all)` among its agents, which is what launch needs;
+and after install, `profile show` resolves the local `agent-store/` copy
+(not the built-in), recording `provider: opencode_cli`.
 
 ## What usually lies
 
