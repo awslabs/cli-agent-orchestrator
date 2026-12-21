@@ -17,7 +17,7 @@ from archive import finite as _finite
 from integrity import EvaluatorManifest, IntegrityError
 from review_gate import _STEP_ID, Step, read_run_view
 
-from cao_workflow import step
+from cao_workflow import ShimHTTPError, step
 
 JUDGES = (("claude_code", "evolution_judge"), ("codex", "evolution_judge_codex"))
 _SCHEMA = {
@@ -171,21 +171,25 @@ def run_sift(
     :param attempt: current workflow generation, defaulting to ``CAO_WORKFLOW_GENERATION``.
     :param timeout_s: time limit per step.
     :param max_queries: refuse larger schedules before launching any step.
-    :returns: the ranking using only valid structured reports.
+    :returns: the ranking using valid structured reports. HTTP 502 and 504 from a
+        judge step count as unanswered queries.
     :raises ValueError: for invalid inputs, panel, generation, step IDs or budget.
     :raises KeyError: for missing workflow environment variables.
     :raises IntegrityError: if a file changes or becomes unreadable during judging.
+    :raises ShimHTTPError: for other step failures, including a workflow halt or divergence.
     """
     pairs = pair_schedule(len(items))
     if type(max_queries) is not int or len(pairs) > max_queries:
         raise ValueError(f"SIFT needs {len(pairs)} queries within max_queries")
     judges = tuple(judges)
+    groups: dict[str, list[tuple[str, str]]] = {}
     for provider, agent in judges:
         if not all(isinstance(name, str) and name.strip() for name in (provider, agent)):
             raise ValueError("empty judge provider or agent")
         if agent.strip().lower().replace("_", "-") == "code-coach":
             raise ValueError("code-coach cannot judge")
-    if len({p.lower() for p, _ in judges}) < 2:
+        groups.setdefault(provider.lower(), []).append((provider, agent))
+    if len(groups) < 2:
         raise ValueError("SIFT needs at least two distinct providers")
 
     try:
@@ -200,17 +204,18 @@ def run_sift(
         raise ValueError("attempt must contain 1 to 12 ASCII digits")
     identity = json.dumps([objective, judges, list(map(str, paths)), manifest.digests])
     digest = hashlib.sha256(identity.encode()).hexdigest()[:16]
-    rotation, queries = cycle(judges), []
+    providers = [cycle(group) for group in groups.values()]
+    queries = []
     for q, (i, j) in enumerate(pairs):
-        provider, agent = next(rotation)
-        while q % 2 and provider.lower() == queries[-1][1].lower():
-            provider, agent = next(rotation)
+        edge, orientation = divmod(q, 2)
+        provider, agent = next(providers[(edge + orientation) % len(providers)])
         key = f"sift_{purpose}_{digest}_g{attempt}_{q}_{provider}"
         if not _STEP_ID.fullmatch(key):
             raise ValueError(f"invalid SIFT step_id {key!r}")
         queries.append((key, provider, agent, i, j))
 
     schema = json.dumps(_SCHEMA, separators=(",", ":"))
+    failed_keys = set()
     for key, provider, agent, i, j in queries:
         prompt = (
             f"Compare these files against this objective: {objective}\n"
@@ -220,15 +225,21 @@ def run_sift(
             f"set to this exact JSON Schema.\n{schema}\n"
             "If `validated: false`, correct the report and call again. Then reply only `done`."
         )
-        step_fn(
-            provider,
-            agent,
-            prompt,
-            recovery="idempotent",
-            step_id=key,
-            timeout=timeout_s,
-            working_directory=str(Path.cwd()),
-        )
+        try:
+            step_fn(
+                provider,
+                agent,
+                prompt,
+                recovery="idempotent",
+                step_id=key,
+                timeout=timeout_s,
+                working_directory=str(Path.cwd()),
+            )
+        except ShimHTTPError as exc:
+            if exc.status not in (502, 504):
+                raise
+            # A worker may have submitted a verdict before it crashed or timed out.
+            failed_keys.add(key)
 
     view = read_view()
     try:
@@ -236,7 +247,9 @@ def run_sift(
     except OSError as exc:
         raise IntegrityError("cannot recheck SIFT inputs") from exc
     outcomes = [
-        (i, j, score) for key, _, _, i, j in queries if (score := _score(view.get(key))) is not None
+        (i, j, score)
+        for key, _, _, i, j in queries
+        if key not in failed_keys and (score := _score(view.get(key))) is not None
     ]
     strengths = tuple(bradley_terry(len(paths), outcomes))
     # Keep the fitted values intact, but break numerical ties by input order.
