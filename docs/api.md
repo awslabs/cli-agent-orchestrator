@@ -834,17 +834,15 @@ The spec-route scope checks apply when authentication is enabled.
   `error` text. ⚠️ This is the most payload-bearing read on the surface, and the
   output it returns is **not** gated by `workflow_journal_capture_output`; see the
   retention note in [Configuration](configuration.md#memory-memory). It is a
-  superset of the older status-snapshot shape with the same field types, with one
-  rule: a run whose in-memory state is terminal and that has a journal row reports a
-  terminal state only once the row is terminal; until then it reports the row's
-  `state` and `current_step_id`. A run with no journal row keeps the live-snapshot
-  behaviour. The terminal journal write is made up to three times (two retries). If
-  every attempt fails, the server logs `terminal journal write failed for run
-  '<run_id>'` at ERROR, and this route reports the run's in-memory terminal `state`
-  and `current_step_id`, so `cao workflow wait` and MCP `workflow_wait` end. The
-  journal row stays non-terminal, and nothing repairs it yet (reconciling it is
-  tracked in [#1663](https://github.com/awslabs/cli-agent-orchestrator/issues/1663)).
-  To recover such a run:
+  superset of the older status-snapshot shape, so callers reading only
+  `state`/`current_step_id`/`steps[].{id,state,attempts}` are unaffected.
+  The terminal journal write is made up to three times (two retries). If every
+  attempt fails, the server logs `terminal journal write failed for run '<run_id>'`
+  at ERROR, and this route reports the run's in-memory terminal `state` and
+  `current_step_id`, so `cao workflow wait` and MCP `workflow_wait` end. The journal
+  row stays non-terminal, and nothing repairs it yet (reconciling it is tracked in
+  [#1663](https://github.com/awslabs/cli-agent-orchestrator/issues/1663)). To
+  recover such a run:
 
   1. Check the run. `cao workflow status <run_id>` shows the terminal state.
      `cao workflow result <run_id>`, `GET /workflows/runs` and the result that MCP
