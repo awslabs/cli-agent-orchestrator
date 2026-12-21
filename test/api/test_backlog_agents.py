@@ -222,6 +222,69 @@ def test_inheritance_sees_a_group_approval_applied_earlier_in_the_same_pass(agen
         assert show(api, "child")["rule"] == "eligible"
 
 
+def test_a_group_approval_in_another_workplace_is_not_inherited(agents, tmp_path):
+    from test.api.test_backlog import register
+
+    database, _, _ = agents
+    other = "/backlog/workplaces/beta"
+    roots = tmp_path / "a", tmp_path / "b"
+    for root in roots:
+        root.mkdir()
+
+    def rule_in(path, key):
+        listed = api.get(f"{path}/items", params={"key": key})
+        assert listed.status_code == 200, listed.text
+        return listed.json()["items"][0]["rule"]
+
+    with client() as api:
+        # The user approves group `feature` in workplace A only.
+        register(api, roots[0])
+        group_approved(api)
+        # Workplace B has the same group name and its own bound, live conductor.
+        register(api, roots[1], slug="beta")
+        terminal(CONDUCTOR, profile="cao_conductor", cwd=str(roots[1]))
+        bound = api.put(
+            f"{other}/conductor",
+            json={"session": "cao-conductor"},
+            headers={"Idempotency-Key": uuid4().hex},
+        )
+        assert bound.status_code in {200, 202}, bound.text
+        assert api.post(f"{other}/refresh").status_code == 200
+        assert api.get(f"{other}/conductor").json()["conductor"] == "live"
+        receipt = agent_submit(
+            api,
+            CONDUCTOR,
+            "add",
+            path=other,
+            key="beta-child",
+            title="Beta child",
+            group="feature",
+            check=ARTIFACT,
+        )
+        assert api.post(f"{other}/refresh").status_code == 200
+        applied = api.get(f"{other}/requests/{receipt['request_id']}").json()
+        assert applied["status"] == "applied"
+        # A's receipt never approves B's add: it stays a draft.
+        assert item_row(database, "beta-child")[1] is None
+        assert rule_in(other, "beta-child") == "approval_required"
+        # Once B's own group is approved, B's next add inherits, so the draft above is A's doing.
+        submit(api, "approve", group="feature", path=other)
+        assert api.post(f"{other}/refresh").status_code == 200
+        agent_submit(
+            api,
+            CONDUCTOR,
+            "add",
+            path=other,
+            key="beta-later",
+            title="Beta later",
+            group="feature",
+            check=ARTIFACT,
+        )
+        assert api.post(f"{other}/refresh").status_code == 200
+        assert item_row(database, "beta-later")[1] is not None
+        assert rule_in(other, "beta-later") == "eligible"
+
+
 def test_an_add_from_a_launch_no_longer_bound_creates_a_draft(agents, tmp_path):
     database, _, _ = agents
     with client() as api:
