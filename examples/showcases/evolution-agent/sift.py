@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import strict_json
+from archive import finite as _finite
 from integrity import EvaluatorManifest, IntegrityError
 from review_gate import _STEP_ID, Step, read_run_view
 
@@ -49,11 +50,6 @@ class SiftResult:
     def complete(self) -> bool:
         """Return whether every query supplied a valid judgment."""
         return self.answered == self.asked
-
-
-def _finite(value: object) -> bool:
-    """Check for a finite numeric score, excluding booleans."""
-    return type(value) in (int, float) and math.isfinite(value)
 
 
 def _logadd(a: float, b: float) -> float:
@@ -107,8 +103,9 @@ def bradley_terry(
         updated = []
         for i, row in enumerate(opponents):
             denom = log_prior - _logadd(logs[i], 0.0)
-            for j in row:
-                denom = _logadd(denom, -_logadd(logs[i], logs[j]))
+            # Symmetric opponents must contribute in the same floating-point order.
+            for opponent in sorted(logs[j] for j in row):
+                denom = _logadd(denom, -_logadd(logs[i], opponent))
             updated.append(numerators[i] - denom)
         logs = updated
     center = math.fsum(logs) / n
@@ -242,7 +239,8 @@ def run_sift(
         (i, j, score) for key, _, _, i, j in queries if (score := _score(view.get(key))) is not None
     ]
     strengths = tuple(bradley_terry(len(paths), outcomes))
-    order = tuple(sorted(range(len(paths)), key=strengths.__getitem__, reverse=True))
+    # Keep the fitted values intact, but break numerical ties by input order.
+    order = tuple(sorted(range(len(paths)), key=lambda i: -round(strengths[i], 12)))
     return SiftResult(order, strengths, len(queries), len(outcomes))
 
 
@@ -271,8 +269,9 @@ def tie_break(
     :param noise_margin: nonnegative distance below the best mean, inclusive.
     :param objective: criterion for comparing close patches.
     :param kw: options for :func:`run_sift`.
-    :returns: the panel winner, or the first mechanical maximum for a single eligible
-        patch or an incomplete panel. Failed and out-of-margin patches never qualify.
+    :returns: the panel winner, breaking ties by higher mean then input order. A single
+        eligible patch or an incomplete panel keeps the first mechanical maximum.
+        Failed and out-of-margin patches never qualify.
     :raises ValueError: for invalid measurements, no passes or more than ten eligible patches.
     """
     if not _finite(baseline_mean) or not _finite(noise_margin) or noise_margin < 0:
@@ -285,7 +284,8 @@ def tie_break(
             passing.append((path, mean))
     if not passing:
         raise ValueError("at least one patch must pass the holdout gate")
-    best, best_mean = max(passing, key=lambda item: item[1])
+    passing.sort(key=lambda item: item[1], reverse=True)
+    best, best_mean = passing[0]
     entrants = [path for path, mean in passing if mean >= best_mean - noise_margin]
     if len(entrants) == 1:
         return best
