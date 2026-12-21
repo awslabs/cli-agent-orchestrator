@@ -30,11 +30,12 @@ cao profile find --json -- "review code security correctness"
 ```
 
 ```bash
-helper="${CAO_HOME_DIR:-$HOME/.aws/cli-agent-orchestrator}/skills/cao-workflow/scripts/inspect_worker.py"
-test -f "$helper" || exit 1
 tools="$(uv tool dir)" || exit 1
 py="$tools/cli-agent-orchestrator/bin/python"
 test -x "$py" || exit 1
+skills="$("$py" -I -c 'from cli_agent_orchestrator.constants import SKILLS_DIR; print(SKILLS_DIR)')" || exit 1
+helper="$skills/cao-workflow/scripts/inspect_worker.py"
+test -f "$helper" || exit 1
 for name in developer reviewer; do
   "$py" -I "$helper" -- "$name" mock_cli || exit 1
 done

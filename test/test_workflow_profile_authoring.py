@@ -175,11 +175,25 @@ def test_checker_redacts_expansion_including_legacy_params_warnings(tmp_path, po
         assert "Cannot verify" in result.stderr
 
 
-@pytest.mark.parametrize("relocated", [False, True])
+def test_checker_reports_missing_profile(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-I", str(CHECKER), "--", "absent-worker-8d23", "mock_cli"],
+        env={"HOME": str(tmp_path), "CAO_HOME_DIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 2
+    assert not result.stdout
+    assert "No installed worker" in result.stderr
+
+
+@pytest.mark.parametrize("setting", [None, "  ", "absolute", "  ~/custom home  "])
 def test_text_only_skill_finds_seeded_checker_and_keeps_name_as_data(
-    tmp_path, monkeypatch, relocated
+    tmp_path, monkeypatch, setting
 ):
     """Run the documented command outside the skill directory, with no Python on PATH."""
+    relocated = setting and setting.strip()
     home = tmp_path / "custom home" if relocated else tmp_path / ".aws/cli-agent-orchestrator"
     seeded = home / "skills" / SKILL.name
     shutil.copytree(SKILL, seeded)
@@ -198,8 +212,8 @@ def test_text_only_skill_finds_seeded_checker_and_keeps_name_as_data(
     # Stub only the uv directory query. The interpreter and seeded checker are real.
     command = 'uv() { test "$*" = "tool dir" && echo "$TOOLS"; }\n' + dedent(block)
     env = {"HOME": str(tmp_path), "TOOLS": str(tools), "PATH": ""}
-    if relocated:
-        env["CAO_HOME_DIR"] = str(home)
+    if setting is not None:
+        env["CAO_HOME_DIR"] = str(home) if setting == "absolute" else setting
 
     def check():
         return subprocess.run(

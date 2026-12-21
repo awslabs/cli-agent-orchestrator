@@ -141,11 +141,12 @@ find_profiles(query="reconciliation")
    values in separate arguments even if a name contains quotes or starts with `-`.
 
    ```sh
-   helper="${CAO_HOME_DIR:-$HOME/.aws/cli-agent-orchestrator}/skills/cao-workflow/scripts/inspect_worker.py"
-   test -f "$helper" || exit 1
    tools="$(uv tool dir)" || exit 1
    py="$tools/cli-agent-orchestrator/bin/python"
    test -x "$py" || exit 1
+   skills="$("$py" -I -c 'from cli_agent_orchestrator.constants import SKILLS_DIR; print(SKILLS_DIR)')" || exit 1
+   helper="$skills/cao-workflow/scripts/inspect_worker.py"
+   test -f "$helper" || exit 1
    "$py" -I "$helper" -- "$1" "$2"
    ```
 
