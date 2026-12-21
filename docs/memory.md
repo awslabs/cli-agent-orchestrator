@@ -435,6 +435,11 @@ article, while `edited_at` is the latest.
 For remote recall, the worker's `memory.recall.v2_fields` setting controls whether
 it requests the optional v2 fields when the owner runs this version. An older
 owner does not return those fields, regardless of the worker's setting.
+An older owner also ignores `detail="snippet"` and returns no match terms, so
+the worker cuts each snippet from the first 300 characters, which may not show
+the matched term. `memory_get` needs the owner (and, on EKS, the broker) at
+this version: an older one has no `/internal/memory/get` route, so the call
+fails with that HTTP error. Upgrade them with the worker.
 
 ### `memory_related`
 

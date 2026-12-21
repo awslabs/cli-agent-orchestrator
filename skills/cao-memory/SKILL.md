@@ -31,8 +31,6 @@ short stable `key=` you would search for later. Never save a secret.
 memory_store(content="Use DynamoDB for widgets-api; never SQL.", key="widgets-database")
 ```
 
-For a compact reply, pass `detail="snippet"`; each result carries a `memory_get` hint. `memory_get(key=..., scope=...)` fetches one note's latest entry, and `include_history=True` adds its history.
-
 ## Cues for recall
 
 Recall before you ask the user anything they may have told you before, and at the start of a
@@ -45,6 +43,8 @@ for what it doesn't cover.
   only when you know where it lives.
 - A miss is an answer: if two specific queries find nothing, ask the user or work it out,
   then save what you learned.
+
+For a compact reply, use `memory_recall(query=..., detail="snippet")`; each result carries a `memory_get` hint. `memory_get(key=..., scope=...)` fetches one note's latest entry, and `include_history=True` adds its history.
 
 ## Chains, and when to stop
 
