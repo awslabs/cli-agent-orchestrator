@@ -189,6 +189,8 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
     attempts = engine.attempts
     # 2c: agent principals, only with attempts effective in a local installation.
     agents = attempts is not None and attempts.agents_active
+    # With attempts writable and agents off, a caller_id is refused, never recorded as yours.
+    agents_off = attempts is not None and attempts.writes and not agents
     states: TypeAdapter[str] = cast(
         TypeAdapter[str], ATTEMPT_STATE_ADAPTER if attempts is not None else STATE_ADAPTER
     )
@@ -267,6 +269,8 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
             if attempts is None or not attempts.writes:
                 raise HTTPException(403, "backlog attempts are read-only here")
             actor = _operator(request)
+        elif agents_off and "caller_id" in request.query_params:
+            raise HTTPException(403, "backlog agent requests are off")
         elif isinstance(intent, (Approve, ObserveSource)) or (
             isinstance(intent, Add) and intent.source_key is not None
         ):
@@ -299,6 +303,8 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
     async def accept(request: Request, workplace: str, item_id: str):
         if agents and "caller_id" in request.query_params:
             raise HTTPException(403, "advisory local operator required")
+        if agents_off and "caller_id" in request.query_params:
+            raise HTTPException(403, "backlog agent requests are off")
         actor = _operator(request)
         data: AcceptBody = _model(AcceptBody.model_validate, await _body(request))
         slug = _value(SLUG_ADAPTER, workplace)

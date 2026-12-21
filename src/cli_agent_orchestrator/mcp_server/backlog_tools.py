@@ -114,8 +114,9 @@ def _require_agents() -> None:
     """Refuse when the server doesn't honour ``caller_id``.
 
     With attempts on but ``backlog.mcp.enabled`` off on the server (the MCP server read newer
-    settings than the backlog server's last start), the server ignores ``caller_id``, and the
-    request would be recorded as the local operator's own.
+    settings than the backlog server's last start), the server refuses ``caller_id`` with 403.
+    This check gives the clearer error first, and covers a server with attempts off, which
+    ignores ``caller_id``.
     """
     response = _get("/backlog/status", {})
     body = _json(response) if 200 <= response.status_code < 300 else None

@@ -115,38 +115,78 @@ def group_approved(api, group="feature"):
 # ------------------------------------------------------------------ flag off is exactly 2b
 
 
-@pytest.mark.parametrize(
-    "variant",
-    ["absent", "false", "string", "attempts_off", "attempts_invalid"],
-)
-def test_flag_off_ignores_caller_id_as_2b_does(cao, tmp_path, variant):
+def _caller_setup(api, tmp_path, *, bound=True):
+    from test.api.test_backlog import register
+
+    register(api, tmp_path)
+    launch = terminal(CONDUCTOR, profile="cao_conductor", cwd=str(tmp_path))
+    if bound:
+        bind(api)
+    worker_id, _ = worker(launch)
+    return worker_id
+
+
+@pytest.mark.parametrize("variant", ["absent", "false", "string"])
+@pytest.mark.parametrize("who", ["conductor", "worker", "empty"])
+def test_flag_off_with_attempts_on_refuses_caller_id_with_zero_rows(cao, tmp_path, variant, who):
     database, settings, _ = cao
-    if variant == "absent":
-        configure(settings, mcp=None)
-    elif variant == "false":
-        configure(settings, mcp=False)
-    elif variant == "string":
-        configure(settings, mcp="true")
-    elif variant == "attempts_off":
+    configure(settings, mcp={"absent": None, "false": False, "string": "true"}[variant])
+    with client() as api:
+        worker_id = _caller_setup(api, tmp_path)
+        add(api, "one")
+        approval(api, "one")
+        refresh(api)
+        item = show(api, "one")
+        caller = {"conductor": CONDUCTOR, "worker": worker_id, "empty": ""}[who]
+        before = request_count(database)
+        # Recording it as the operator's would misattribute an agent's request: refuse it.
+        for kind, fields in (
+            ("add", {"key": "two", "title": "Item two", "check": ARTIFACT}),
+            ("unpark", {"key": "one"}),
+            ("approve", {"key": "one"}),
+        ):
+            response = agent_post(api, caller, kind, **fields)
+            assert response.status_code == 403, (kind, response.text)
+            assert response.json()["detail"] == "backlog agent requests are off"
+        accepted = api.post(
+            f"{WORKPLACE}/items/{item['item_id']}/accept",
+            params={"caller_id": caller},
+            json={"check_hash": item["check_hash"]},
+            headers={"Idempotency-Key": uuid4().hex},
+        )
+        assert accepted.status_code == 403, accepted.text
+        assert accepted.json()["detail"] == "backlog agent requests are off"
+        assert request_count(database) == before
+        # Without caller_id, the operator's own requests are 2b's.
+        assert actor_of(database, add(api, "three")) == "local-operator"
+
+
+@pytest.mark.parametrize("variant", ["attempts_off", "attempts_invalid"])
+def test_attempts_off_ignores_caller_id_as_slice_1_does(cao, tmp_path, variant):
+    database, settings, _ = cao
+    if variant == "attempts_off":
         configure(settings, mcp=True, attempts=False)
     else:
         configure(settings, mcp=True, max_heavy=99)
     with client() as api:
-        from test.api.test_backlog import register
-
-        register(api, tmp_path)
-        launch = terminal(CONDUCTOR, profile="cao_conductor", cwd=str(tmp_path))
-        if variant not in {"attempts_off", "attempts_invalid"}:
-            bind(api)
-        worker_id, _ = worker(launch)
-        # A worker's add would be 403 with the flag on; off, caller_id is ignored entirely.
+        worker_id = _caller_setup(api, tmp_path, bound=False)
+        # A worker's add would be 403 with the flag on; here caller_id is ignored entirely.
         receipt = agent_submit(api, worker_id, "add", key="one", title="Item one", check=ARTIFACT)
         assert actor_of(database, receipt) == "local-operator"
-        # An operator-only kind with caller_id is the operator's own request, as in 2b.
+        # An operator-only kind with caller_id is the operator's own request, as in slice 1.
         approved = agent_submit(api, worker_id, "approve", key="one")
         refresh(api)
         assert status(api, approved)["status"] == "applied"
         assert item_row(database, "one")[0] == "local-operator"
+        item = show(api, "one")
+        accepted = api.post(
+            f"{WORKPLACE}/items/{item['item_id']}/accept",
+            params={"caller_id": worker_id},
+            json={"check_hash": item["check_hash"]},
+            headers={"Idempotency-Key": uuid4().hex},
+        )
+        assert accepted.status_code in {200, 202}, accepted.text
+        assert actor_of(database, accepted.json()) == "local-operator"
 
 
 def test_status_reports_agents_only_when_the_server_honours_caller_id(cao, tmp_path):

@@ -417,9 +417,13 @@ four MCP tools. Add `backlog.mcp.enabled` and restart the server:
 ```
 
 Only the exact value `true` turns it on. The backlog server honours it only
-while attempts are effective in a local installation. Otherwise `caller_id` on
-requests is ignored, as before. While it is on, `GET /backlog/status` reports
-`"agents": "effective"`.
+while attempts are effective in a local installation. While it is on,
+`GET /backlog/status` reports `"agents": "effective"`.
+
+With attempts effective and the flag off, a request or accept that carries
+`caller_id`, even an empty one, gets 403 `backlog agent requests are off` and
+writes nothing. The server never records an agent's request as yours. With
+attempts off, or read-only, `caller_id` is ignored, as before.
 
 The MCP server registers the backlog tools when the backlog and attempts are
 effective and the flag is `true`. It can't tell whether the installation uses
@@ -490,7 +494,8 @@ Each tool sends its terminal's `CAO_TERMINAL_ID` as `caller_id`. Pass
 uses a new random key. A `backlog_start` retried after a timeout then meets
 `attempt_live`, whose body carries the task id. The MCP server reads the
 setting when it starts and the backlog server when it starts, so restart both
-after a change. Until then, tools on a server with attempts off answer 404.
+after a change. Until then, tools on a server with attempts off answer 404, and
+`backlog_request` on a server with the flag off refuses before it posts.
 
 Agent attribution is advisory, like the conductor binding. A local process can
 omit `caller_id` and act as you, or present another terminal's id. The role
