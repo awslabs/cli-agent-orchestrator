@@ -1896,6 +1896,16 @@ async def _prime_host_sampler_if_enabled() -> None:
         await asyncio.to_thread(prime_host_sampler)
 
 
+def _backlog_hint() -> None:
+    """Best effort: ask the backlog for a debounced refresh. Never fails the caller."""
+    try:
+        from cli_agent_orchestrator.services.backlog import refresh as backlog_refresh
+
+        backlog_refresh.hint()
+    except Exception as exc:
+        logger.debug("Backlog refresh hint failed: %s", type(exc).__name__)
+
+
 def _sweep_tasks_at_startup() -> None:
     try:
         from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
@@ -1991,8 +2001,10 @@ async def lifespan(app: FastAPI):
     init_db()
     from cli_agent_orchestrator.security import auth as backlog_auth
 
-    backlog_mode, backlog_attempts_mode, backlog_ttl = settings_service.get_backlog_activation(
-        not backlog_auth.is_auth_enabled() or backlog_auth.is_local_token_mode()
+    backlog_mode, backlog_attempts_mode, backlog_numbers = (
+        settings_service.get_backlog_activation_settings(
+            not backlog_auth.is_auth_enabled() or backlog_auth.is_local_token_mode()
+        )
     )
     backlog_attempts = None
     if backlog_mode == "effective":
@@ -2003,7 +2015,12 @@ async def lifespan(app: FastAPI):
             RefreshCoordinator,
         )
 
-        backlog_attempts = AttemptSettings(backlog_attempts_mode, (backlog_ttl or 0) * 1000)
+        backlog_attempts = AttemptSettings(
+            backlog_attempts_mode,
+            (backlog_numbers["external_ttl_seconds"] or 0) * 1000,
+            (backlog_numbers["reservation_seconds"] or 0) * 1000,
+            backlog_numbers["max_heavy"] or 0,
+        )
         try:
             migrate(DATABASE_FILE)
             if backlog_attempts.active:
@@ -5894,6 +5911,7 @@ async def create_terminal_in_session(
                             assignee=str(result.id),
                             worker_launch_id=worker_launch_id,
                         )
+                        _backlog_hint()
                 except (ValueError, KeyError, PermissionError) as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
             # Written before the response so the caller cannot go idle before the
