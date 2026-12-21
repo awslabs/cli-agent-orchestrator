@@ -549,7 +549,10 @@ class TestANumberJsonCannotWriteIsNeverRewritten:
         The error comes before CAO writes any file: neither the ``.mcp.json`` nor the
         system-prompt file is left behind.
         """
-        profile = _profile(
+        # #1840 rejects these at load, so skip validation to reach the provider's own check.
+        profile = AgentProfile.model_construct(
+            name="agent-x",
+            description="d",
             system_prompt="You are a careful agent.",
             mcpServers={"srv": {"command": "x", "timeout": bad}},
         )
