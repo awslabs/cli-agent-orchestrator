@@ -36,7 +36,7 @@ import type {
   SubmitCommandResult,
   TerminalView,
 } from "../shared/types";
-import { MockHost, type MockHostOptions } from "./mockHost";
+import { MockHost, ToolFailure, type MockHostOptions } from "./mockHost";
 
 afterEach(() => cleanup());
 
@@ -219,6 +219,70 @@ describe("EventStreamView — live SSE subscription", () => {
       expect(screen.getAllByTestId("event-row")).toHaveLength(1),
     );
 
+    app.disconnect();
+    view.unmount();
+  });
+
+  it("shows the error when the history tool answers with an isError result", async () => {
+    // FastMCP returns a tool failure (here an HTTPError from cao-server) as a
+    // CallToolResult with isError: true, not as a rejected tools/call.
+    const failure =
+      "Error calling tool 'cao_fetch_history': 500 Server Error: Internal Server Error for url: http://127.0.0.1:9889/events/history";
+    const host = buildHost({
+      tools: {
+        cao_fetch_history: () => new ToolFailure(failure),
+        subscribe_events: () => ({
+          sse_url: "/events",
+          base_url: "http://127.0.0.1:54321",
+        }),
+      },
+    });
+    const app = makeApp(host);
+    const view = render(
+      <EventStreamView
+        app={app}
+        eventSourceFactory={() => ({
+          addEventListener: () => {},
+          close: () => {},
+        })}
+      />,
+    );
+
+    const alert = await screen.findByTestId("history-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toContain(failure);
+
+    // The live subscription still starts, as it does for a rejected call.
+    await waitFor(() =>
+      expect(host.toolCalls.map((c) => c.name)).toContain("subscribe_events"),
+    );
+
+    app.disconnect();
+    view.unmount();
+  });
+
+  it("falls back to a generic message when an isError result carries no text", async () => {
+    const host = buildHost({
+      tools: {
+        cao_fetch_history: () => new ToolFailure(""),
+        subscribe_events: () => ({
+          sse_url: "/events",
+          base_url: "http://127.0.0.1:54321",
+        }),
+      },
+    });
+    const app = makeApp(host);
+    const view = render(
+      <EventStreamView
+        app={app}
+        eventSourceFactory={() => ({
+          addEventListener: () => {},
+          close: () => {},
+        })}
+      />,
+    );
+    const alert = await screen.findByTestId("history-error");
+    expect(alert.textContent).toContain("history unavailable");
     app.disconnect();
     view.unmount();
   });
