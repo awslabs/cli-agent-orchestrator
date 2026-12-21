@@ -6779,7 +6779,6 @@ class MemoryService:
                     if row is not None:
                         memory.access_count = row.access_count
                         memory.source_provider = row.source_provider
-                        memory.source_terminal_id = row.source_terminal_id
 
         v2_check = memory_eligibility.begin_check(
             memory_eligibility.EligibilityRequest.from_context("injected_context", terminal_context)

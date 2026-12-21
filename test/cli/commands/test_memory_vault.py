@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+from test.fixtures.vault_factory import build_vault_fixture
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from click.testing import CliRunner
+from sqlalchemy import create_engine
 
 from cli_agent_orchestrator.cli.commands.memory import memory
+from cli_agent_orchestrator.clients.database import Base
+from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
 from cli_agent_orchestrator.services.vault.migrate import MigrationReport
 from cli_agent_orchestrator.services.vault.reconcile import ReconcileReport
@@ -207,24 +212,38 @@ def test_vault_migrate_delete_source_requires_both_named_flags() -> None:
     assert "--delete-source requires --confirm-delete-source" in missing_confirmation.output
 
 
-def test_vault_migrate_state_refusal_is_content_free_nonzero(monkeypatch) -> None:
+def test_vault_migrate_state_refusal_is_content_free_nonzero(tmp_path, monkeypatch) -> None:
     from cli_agent_orchestrator.services import settings_service
-    from cli_agent_orchestrator.services.vault import binding, migrate
-    from cli_agent_orchestrator.services.vault.migrate import StateNoteMigrationError
+    from cli_agent_orchestrator.services.vault import binding, migrate, vault_lock
+    from cli_agent_orchestrator.utils import atomic_file
 
-    configured_vault = SimpleNamespace(id="vault")
-    monkeypatch.setattr(settings_service, "get_vault_config", lambda: _config(configured_vault))
-    monkeypatch.setattr(binding, "resolve", lambda *_args, **_kwargs: _binding(configured_vault))
-    monkeypatch.setattr(
-        migrate,
-        "migrate_scope",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(StateNoteMigrationError(["state-note"])),
+    lock_dir = tmp_path / "locks"
+    monkeypatch.setattr(atomic_file, "LOCK_DIR", lock_dir)
+    monkeypatch.setattr(vault_lock, "LOCK_DIR", lock_dir)
+    engine = create_engine(f"sqlite:///{tmp_path / 'migration.db'}")
+    Base.metadata.create_all(engine)
+    service = MemoryService(base_dir=tmp_path / "memory", db_engine=engine)
+    monkeypatch.setattr(migrate, "MEMORY_BASE_DIR", service.base_dir)
+    asyncio.run(service.store("ZZ-STATE-MARKER", scope="global", key="state-note", kind="state"))
+    fixture = build_vault_fixture(tmp_path)
+    mapping = next(mapping for mapping in fixture.vault.mappings if mapping.writable)
+    vault_binding = VaultBinding(
+        scope="global",
+        scope_id=None,
+        vault_id=fixture.vault.id,
+        root=fixture.vault.root,
+        mapping=mapping,
     )
-    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.memory._get_memory_service", MagicMock)
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: _config(fixture.vault))
+    monkeypatch.setattr(binding, "resolve", lambda *_args, **_kwargs: vault_binding)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.memory._get_memory_service", lambda: service
+    )
 
     result = CliRunner().invoke(memory, ["vault", "migrate", "--scope", "global", "--apply"])
 
     assert result.exit_code == 1
     assert result.exception.__class__.__name__ == "SystemExit"
-    assert "state-note" in result.output
-    assert "PRIVATE_CONTENT" not in result.output
+    assert "state notes cannot be migrated (keys: state-note)" in result.output
+    assert "ZZ-STATE-MARKER" not in result.output
+    assert not (fixture.root / "CAO" / "state-note.md").exists()
