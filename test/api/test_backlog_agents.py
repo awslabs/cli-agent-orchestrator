@@ -767,7 +767,6 @@ def test_agent_events_carry_no_terminal_id_key_title_or_principal(cao, tmp_path,
 
 
 def test_event_store_mirror_has_the_inherited_approval(agents, tmp_path):
-    database, _, _ = agents
     with client() as api:
         conducted(api, tmp_path)
         group_approved(api)
@@ -776,16 +775,12 @@ def test_event_store_mirror_has_the_inherited_approval(agents, tmp_path):
         )
         refresh(api)
         item_id = show(api, "child")["item_id"]
-    mirrored = [
-        json.loads(payload)
-        for (payload,) in rows(
-            database,
-            "SELECT payload FROM cao_events WHERE kind='backlog.approved' AND subject_id=?",
-            item_id,
-        )
-    ]
-    assert [payload.get("via") for payload in mirrored] == ["inherited"]
-    assert event_store is not None
+    # Read through the event store's own reader, as a consumer of the mirror would.
+    mirrored = event_store.read(
+        kinds=["backlog.approved"], subject_type="backlog_item", subject_id=item_id
+    )["events"]
+    assert [event["payload"].get("via") for event in mirrored] == ["inherited"]
+    assert mirrored[0]["correlation_id"] == "demo"
 
 
 def test_operator_approvals_keep_their_base_payload(agents, tmp_path):
