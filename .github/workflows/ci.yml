@@ -48,6 +48,7 @@ jobs:
       docs: ${{ steps.paths.outputs.docs }}
       hermes_shelf: ${{ steps.paths.outputs.hermes_shelf }}
       cao_shelf: ${{ steps.paths.outputs.cao_shelf }}
+      remote_ec2_cdk: ${{ steps.paths.outputs.remote_ec2_cdk }}
       python: ${{ steps.paths.outputs.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,7 +62,9 @@ jobs:
   e2e-mock:
     name: E2E (mock_cli)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Above the sum of its step timeouts (52), so a step timeout fires first and
+    # the log step below still runs.
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -97,11 +100,17 @@ jobs:
       # fake Anthropic endpoint on 127.0.0.1 (#1489). Keyless: no secret, no model
       # call. It covers what mock_cli cannot: CAO's real launch command, Claude's
       # startup screens, MCP wiring and the status parser on the real CLI.
+      # It covers only the Claude Code version pinned in the action
+      # (CLAUDE_CODE_VERSION). No screen layout that claude_code.py handles from a
+      # later release is exercised here until the pin moves, for example 2.1.212's
+      # own-line effort footer, 2.1.310's permission footer or 2.1.352's bypass dialog.
       - name: Install Claude Code
         timeout-minutes: 4
         uses: ./.github/actions/install-claude-code
       - name: Run real Claude Code e2e against a fake model
-        timeout-minutes: 6
+        # The tests' own HTTP and polling waits add up to about 14 min, so a slow
+        # run fails inside pytest, with its summary, before this fires. ~40 s normally.
+        timeout-minutes: 15
         env:
           CAO_MUST_RUN: e2e-claude-fake
           CAO_E2E_CLAUDE_BIN: /usr/local/bin/claude
@@ -1909,6 +1918,46 @@ jobs:
       - name: Build website
         run: cd docusaurus && npm run build
 
+  # The remote EC2 sample's CDK tests, examples/deploy/ec2/tests/test_cdk.py: a live synth of
+  # cao_box_stack.py, the template checks test_cdk_snapshot.py runs on the committed snapshot, and
+  # the drift test, which fails when the snapshot is out of date with the stack code. Unit Tests
+  # skips them because aws_cdk is not in uv.lock, so this job installs the sample's pinned CDK
+  # requirements as the sample README does. CAO_MUST_RUN makes a skip fail the job. Synthesis is
+  # offline: no AWS credentials, no `cdk deploy`.
+  remote-ec2-cdk:
+    needs: changed-paths
+    if: ${{ needs.changed-paths.outputs.remote_ec2_cdk == 'true' }}
+    name: Remote EC2 CDK drift checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The jsii runtime under the CDK Python libraries needs Node.js; the sample asks for 22.
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install the pinned CDK requirements
+        timeout-minutes: 10
+        run: |
+          python3 -m venv examples/deploy/ec2/cdk/.venv
+          examples/deploy/ec2/cdk/.venv/bin/python -m pip install -r examples/deploy/ec2/cdk/requirements.txt -c examples/deploy/ec2/cdk/constraints.txt pytest==8.4.2
+
+      # `-p test._must_run` loads the gate, which test/conftest.py loads for the main suite. With
+      # aws_cdk missing the module skips, no gated test is collected and the gate fails the job.
+      - name: Run the CDK drift tests
+        timeout-minutes: 5
+        env:
+          CAO_MUST_RUN: remote-ec2-cdk
+        run: env -u PYTEST_ADDOPTS examples/deploy/ec2/cdk/.venv/bin/python -m pytest -p test._must_run -p no:cacheprovider -o addopts='' -q -rs examples/deploy/ec2/tests/test_cdk.py
+
   filtered-gate:
     name: Filtered jobs gate
     if: ${{ always() }}
@@ -1928,6 +1977,7 @@ jobs:
       - docs-build
       - hermes-cao-shelf-page
       - cao-shelf-apps
+      - remote-ec2-cdk
     permissions: {}
     env:
       NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1955,6 +2005,7 @@ jobs:
               "docs-build": "docs",
               "hermes-cao-shelf-page": "hermes_shelf",
               "cao-shelf-apps": "cao_shelf",
+              "remote-ec2-cdk": "remote_ec2_cdk",
           }
           failures = []
           for job_id, outcome in needs.items():
