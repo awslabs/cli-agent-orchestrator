@@ -190,6 +190,20 @@ def test_get_memory_settings_respects_supersede_env_override(settings_file, monk
     assert settings_service.get_memory_settings()["supersede"]["auto"] is False
 
 
+def test_store_scope_feedback_requires_explicit_boolean_opt_in(settings_file):
+    assert settings_service.is_memory_store_scope_feedback_enabled() is False
+    for value, expected in (("true", False), (1, False), (True, True), (False, False)):
+        settings_file.write_text(
+            json.dumps({"memory": {"store_scope_feedback": {"enabled": value}}})
+        )
+        assert settings_service.is_memory_store_scope_feedback_enabled() is expected
+
+    settings_service.set_memory_setting("store_scope_feedback.enabled", True)
+    assert settings_service.is_memory_store_scope_feedback_enabled() is True
+    with pytest.raises(ValueError, match="must be a bool"):
+        settings_service.set_memory_setting("store_scope_feedback.enabled", "true")
+
+
 def test_memory_injection_project_file_writes_default_off_and_round_trip(settings_file):
     assert settings_service.get_memory_settings()["injection"]["write_project_files"] is False
 
