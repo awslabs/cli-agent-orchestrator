@@ -1,0 +1,410 @@
+# Manual backlog
+
+The backlog records long-lived work in a workplace. Each item has an approval,
+a frozen check, and a projection that the server refreshes. Requests record
+operator intent. The server marks an item done when its frozen check passes.
+
+## Enable and run it
+
+Set both flags in the server's settings.json and restart.
+
+```json
+{"backlog": {"enabled": true}, "tasks": {"enabled": true}}
+```
+
+| Startup settings | Available operations |
+|---|---|
+| Backlog absent or off | Backlog routes return 404, OpenAPI omits them, and the CLI group is hidden. |
+| Backlog on, tasks absent or off | Only the status route and CLI command report `tasks_required`. |
+| Both on | The full API and CLI are available and the server runs refreshes. |
+
+Both flags require the JSON boolean `true`. The CLI reads its local settings
+for command discovery. The server uses its startup snapshot. Turning backlog
+off and restarting disables the feature and leaves its data available for
+re-enable.
+
+Run the following commands from a shell outside CAO terminals. Use an existing,
+dedicated directory that the operator controls for checked artifacts.
+
+```bash
+cao backlog workplace add demo --root /path/to/checked-artifacts
+cao backlog add roadmap:demo/example --workplace demo --title "Produce the result" \
+  --check '{"kind":"artifact_present@1","path":"result.txt","min_bytes":1}'
+cao backlog approve roadmap:demo/example --workplace demo
+cao backlog refresh --workplace demo
+cao backlog show roadmap:demo/example --workplace demo
+```
+
+After the first refresh the example is `ready`. Create a nonempty
+`result.txt` under the registered root and refresh again. The item is
+`done`. Use `cao backlog history KEY --workplace SLUG` to inspect its check
+receipt and `cao backlog request REQUEST_ID --workplace SLUG` to inspect a
+pending, applied, or rejected request. The server also refreshes at startup,
+every five minutes, and after a two-second debounce on new requests.
+
+A person check uses `person_accepted@1` with `who` set to
+`local-operator` and a short `ask`. Approve the item, refresh to freeze the
+check, inspect it, and run `cao backlog accept KEY --workplace SLUG`.
+The next refresh evaluates the saved acceptance. Acceptance applies to one
+workplace, item, and frozen check hash.
+
+## Projection rules
+
+The first matching rule wins.
+
+| Condition | State |
+|---|---|
+| Already final | Preserve the previous final state and timestamps. |
+| Cancel applied in the current batch | `cancelled` |
+| Approved, valid frozen check passes | `done` |
+| An approved item's frozen specification is invalid | `unknown` |
+| Required facts or source health are unavailable | `unknown` |
+| A prerequisite has yet to reach `done` | `queued` with `dependency_pending` |
+| The item is parked | `queued` with `parked` |
+| An active structured hold exists | `waiting` on the hold |
+| An otherwise eligible item awaits approval | `waiting` for approval |
+| All eligibility blockers have cleared | `ready` |
+
+The same batch evaluates all final latches before dependencies and referenced
+holds. A verified check can complete an item while a dependency or hold still
+blocks eligibility. An independently verified branch can satisfy an `any`
+check. A missing artifact in a healthy root is a verified negative, and an
+unreadable, replaced, or unsafe source produces unknown. Unknown blocks
+readiness when the check still lacks authoritative completion. An open
+unapproved item lists `approval_required` in `blockers` even when source
+health, a dependency, parking, or a hold supplies the primary rule.
+
+Use `depend KEY DEPENDENCY_KEY` and `undepend KEY DEPENDENCY_KEY` to edit the
+dependency graph. The server rejects cycles and unknown keys at application.
+A hold takes `--waiting-on WHO --on item:KEY|none --ask TEXT`. An item
+reference clears when that item is done. With `--on none`, a hold returns
+after seven days by default or the supplied `--return-days`. User holds
+become overdue and stay actionable. Other returned holds suggest a recheck
+when dependencies, remaining holds, and source health allow it. The filer
+or local operator can run `release KEY HOLD_REQUEST_ID`. Group approval freezes
+the current group members' open, unapproved checks as one operation.
+
+Run `cao backlog park KEY --workplace SLUG --reason TEXT` to keep an open
+item queued after its prerequisites finish. Item details show its reason
+and include `parked` among its blockers. The reason is limited to 160
+characters and stays out of event payloads. Run
+`cao backlog unpark KEY --workplace SLUG` to restore the normal eligibility
+rules. An approved frozen check can still complete a parked item.
+
+A ready episode has a persisted ID and `ready_since` timestamp. A short,
+health-only outage keeps both fields for up to ten minutes while the state
+is unknown. Recovery with the same eligibility resumes the episode. A final
+latch, material blocker, or longer outage ends it.
+
+## Authorization and roots
+
+Read operations require any CAO read, write, or admin scope when auth is
+enabled. Mutations require write or admin scope. Root registration,
+item and group approval, acceptance, source observations, and add or propose
+requests with a `source_key` are local operator actions. They use the server's
+direct loopback surface with auth off or a standalone shared bearer and
+record advisory trust. Use a direct local connection without a reverse proxy
+or tunnel. An SSH port forward can appear to the server as an ordinary
+loopback connection. Same-host callers can exercise the installation's
+advisory privileges. The CLI refuses mutations from inside a CAO terminal.
+
+IdP callers can read, refresh, and submit ordinary requests within their
+installation scopes. For recorded intent the server derives an opaque actor
+from the verified issuer and subject. A verified human channel for trusted
+approval and acceptance is a later capability.
+
+Registration pins an absolute directory and its filesystem identity. Only
+relative file checks below that root are supported. The server rejects
+symlink traversal during evidence reads and checks only regular files up to
+64 MiB. Protect the registered root and the files your checks trust.
+
+## Replay and source health
+
+A feeder or script posts directly to
+`POST /backlog/workplaces/{workplace}/requests` with an `Idempotency-Key`
+header. Keep `CAO_TERMINAL_ID` intact when running a feeder or script. The CLI
+guard is for interactive operator commands.
+
+Use a deterministic key for each imported source row and observation.
+A retry with the same principal and normalized intent returns its original
+receipt. Reusing a key for different intent produces HTTP 409. Add all items
+before submitting dependency and initial approval requests, and use stable
+keys for that initial approval snapshot. Requests, outcomes, and local
+history remain available across restarts and have no automatic prune.
+
+For imported items, supply a `source_key` on add or propose. A source
+observation sends `kind=observe_source`, `source_key`, a positive increasing
+`source_generation`, and `source_health=healthy|degraded`. Report degraded
+and wait for its applied receipt before changing markers. Validate feeder
+inputs, publish or remove contained markers atomically, then report a
+healthy generation. Use a stable relative marker path in the frozen check.
+Unobserved, stale, and degraded sources block readiness. Observations expire
+after ten minutes. Completion remains final if a source subsequently degrades.
+
+### Request bodies
+
+Send a JSON object with a `kind` and the fields in the table. The workplace
+slug goes in the path, and `Idempotency-Key` goes in the header. The server
+limits each JSON body to 32 KiB and derives the actor, channel and trust.
+
+| Kind | Required fields | Optional fields |
+|---|---|---|
+| `add`, `propose` | `key`, `title` | `group`, `priority` (−100 to 100), `weight` (`light` or `heavy`), `check`, `source_key` |
+| `approve` | Exactly one of `key` or `group` | |
+| `set_check` | `key`, `check` | |
+| `cancel`, `unpark` | `key` | |
+| `depend`, `undepend` | `key`, `dependency_key` | |
+| `prioritise` | `key`, `priority` | |
+| `set_weight` | `key`, `weight` | |
+| `park` | `key`, `reason` (up to 160 characters) | |
+| `hold` | `key`, `who`, `on` (`item:KEY` or `none`), `ask` | `return_days` (1 to 365, for `none`) |
+| `release` | `key`, `hold_id` (the hold's request ID) | |
+| `observe_source` | `source_key`, `source_generation`, `source_health` | |
+
+The `check` field is a versioned check object, as shown in the walkthrough.
+The `weight` CLI command sends `set_weight`, and the `hold --waiting-on`
+option supplies `who`. The dedicated acceptance route takes `check_hash`
+in its body and also requires `Idempotency-Key`. Workplace registration takes
+`slug` and an absolute `root` directory.
+
+
+## Receipts and recovery
+
+List and history use cursor pages of up to 200 rows. An item view reports the
+first 200 blockers in each category and the full counts. Status and refresh
+receipts include the current server-instance ID, and workplace status
+includes the last committed refresh ID, duration, state counts, and source
+health totals. Manual refresh waits up to five seconds for an in-flight pass.
+A wait timeout or stale refresh returns HTTP 409. The server discards a stale plan before making any projection writes.
+
+Backlog history commits with its mutation. With events enabled, the same
+transaction also writes bounded, metadata-only `backlog.*` entries to the
+event journal. The effective event setting is sampled for each transaction
+and the journal follows its own retention. Backlog events omit request
+prose, raw facts, artifact paths, and acceptance identities.
+
+## External attempts
+
+External attempts record work that CAO does not run itself, such as a worker
+that a feeder can see. They are off by default. Set
+`"attempts": {"enabled": true}` inside the `backlog` block and restart the
+server. Attempts need an effective backlog, which means both `backlog.enabled`
+and `tasks.enabled` must be true. `backlog.attempts.external_ttl_seconds`
+defaults to 900 and must be an integer from 60 to 86400. Any other value makes
+`GET /backlog/status` report `"attempts": "invalid_settings"`, and the server
+then behaves exactly as with attempts off.
+
+With attempts active, an item that has a live attempt reads `working /
+attempt_external`. If the attempt lapses, the item reads `unknown /
+attempt_stale`. It never reads `ready` while a live attempt exists. The attempt
+rule comes after source health and before dependencies, parking, holds and
+approval. Each of those still appears in the item's `blockers`, after the
+attempt rule. Checked completion and cancellation still come first. A final
+item closes its live attempt as `item_final`. A live attempt ends the ready
+episode. When the attempt closes without completing the item, the item starts
+a new episode.
+
+A feeder reports each worker with an `observe_attempt` request. The body
+carries `key`, `source_key`, `source_generation`, `external_ref` and
+`observation`, which is `open` or `closed`. `external_ref` is an opaque worker
+ID at the source, up to 128 characters. The request applies only when the
+source's current generation equals `source_generation` (otherwise
+`stale_generation`). That generation must also be healthy (otherwise
+`source_degraded`).
+
+- `open` renews the item's live attempt for the same source and reference.
+  Renewing sets `expires_at` to the time received plus the TTL. If the item has
+  any other live attempt, the request is rejected as `attempt_live`.
+  Otherwise it opens a new attempt.
+- `closed` closes the matching attempt as `external_closed`. With no matching
+  attempt, the request is rejected as `unknown_attempt`.
+
+An active attempt turns `stale` when its TTL passes or its source becomes
+unavailable. A source becomes unavailable 10 minutes after its last
+`observe_source`, so an attempt also goes stale then, whatever
+`external_ttl_seconds` says. A TTL above 600 seconds lasts only while the
+feeder keeps posting new source generations. Once stale, an attempt changes
+only through a renewal or a close. Derive the
+`Idempotency-Key` from `["observe_attempt", source_key, external_ref,
+source_generation, observation]`, so a retry never appends twice. On each
+healthy generation, re-observe every worker that is still running, and send
+`closed` for each worker that has gone. A feeder that stops leaves its
+attempts stale, and their items read `unknown`.
+
+The operator's escape hatch is `close_attempt`, with `key` and `attempt_id`:
+
+```sh
+cao backlog attempts KEY --workplace SLUG
+cao backlog close-attempt KEY ATTEMPT_ID --workplace SLUG
+```
+
+It closes a stale, unverified or delivered attempt, and also an active
+external one. A wedged feeder may keep renewing, so stop or fix the feeder as
+well. If the worker is really still there, the feeder's next `open` starts a
+new attempt. It refuses a closed attempt (`attempt_closed`), an ID from
+another item (`unknown_attempt`), a final item (`item_final`), and an active
+task attempt (`attempt_active`).
+
+`observe_attempt` and `close_attempt` are for the local operator only. An IdP
+caller, or any request that carries `caller_id`, gets 403 and no row is
+written. In an IdP installation, attempts are `read_only`: reads work, and
+every attempt write returns 403. Close live attempts before you switch a home
+from local to IdP auth, either with `close-attempt` or by letting each feeder
+send `closed`. You can also run with attempts off. Otherwise those attempts
+age to `stale` and their items read `unknown`.
+
+Attempt events (`backlog.attempt_observed`, `backlog.attempt_stale` and
+`backlog.attempt_closed`) carry the attempt ID, a digest of the reference, the
+generation, the expiry and the close reason. They never carry the reference
+itself, the source key, terminal IDs or item keys.
+
+## Conductor
+
+Task-linked attempts are started by the workplace's conductor, the terminal you
+run the backlog from. CAO doesn't guess which terminal that is. You bind it,
+from your own shell (inside a CAO terminal, `set` and `clear` are refused):
+
+```sh
+cao conductor backlog set cao-conductor --workplace SLUG   # by session name
+cao conductor backlog set TERMINAL_ID --workplace SLUG     # by terminal id
+cao conductor backlog set --workplace SLUG                 # pick from a list
+cao conductor backlog --workplace SLUG                     # show the binding
+cao conductor backlog clear --workplace SLUG
+```
+
+A session name resolves to that session's root terminal: the newest open launch
+of a terminal that you started yourself (`cao launch` or `cao session add`), not
+one that an agent created. The `cao-` prefix is optional. If the session has no
+such terminal, `set` exits 3 and lists the session's terminals with the reason
+each one is not a root. If it has more than one, `set` exits 4 and lists them;
+pass a terminal id instead. A terminal id with no live launch exits 5. Any
+other failure exits 1. With no target in an interactive terminal, `set` lists up
+to 50 live root terminals, marks the ones under the workplace root with `*`,
+and sends only the terminal id you pick.
+
+`set` records the exact launch. The binding applies at the next refresh, and
+`cao backlog refresh --workplace SLUG` applies it at once. Binding the same
+launch again is applied with `unchanged: true` and changes nothing. If the
+launch has ended by then, the request is rejected as `launch_not_live`.
+Changing the conductor closes the old conductor's reserved attempts as
+`conductor_changed`. The show form reads `conductor` as `unbound`, `live`,
+`ended` or `missing`. A binding whose conductor has ended or gone is never
+rebound automatically: run `set` again after you relaunch it. The show form
+also lists `untagged_workers` (live terminals the conductor started that no
+attempt names, up to 50) and `orphan_tasks`: the number of `draft` or `ready`
+tasks the bound conductor owns in the workplace root that no attempt references.
+They are left by a start that failed between creating the task and linking it,
+for example when approval failed; the backlog never writes a task after it
+creates one, so cancel them with `cao task cancel`.
+
+The binding is advisory. CAO identifies the conductor from the `caller_id` its
+terminal sends, which prevents an honest agent from acting for the wrong
+workplace but does not stop a local process from claiming to be the
+conductor. It is not a security boundary. In an IdP installation `start`
+returns 403, because CAO cannot attribute agents there.
+
+## Starting work
+
+The bound conductor starts work on a `ready` item with
+`POST WPATH/items/{item_id}/start?caller_id=TERMINAL_ID` and a body of
+`{"expected_output": "..."}` (1 to 2000 characters) plus an `Idempotency-Key`.
+CAO then:
+
+1. reserves an attempt for the item, which reads `working / attempt_reserved`;
+2. creates and approves a task whose check is the item's check with its
+   person-only parts removed (an item with no worker-checkable part is refused
+   as `no_worker_check`);
+3. links the task to the attempt and returns 201 with the attempt, the
+   `task_id`, `reserved_until` and `next`, the `assign(task_id=...)` call to
+   make.
+
+The reservation lasts `backlog.attempts.reservation_seconds` (default 900).
+Assigning the task to a worker before it ends makes the attempt `active`;
+otherwise it closes as `reservation_expired` and the item is ready again. A
+retry with the same key returns 200 with the same attempt, unless the attempt
+closed before it had a task: then the retry answers 409 with the attempt's close
+reason as `reason`. `start` refuses with 409 and records the refusal, checking
+in this order:
+
+- `conductor_changed`: the binding moved, or its conductor is no longer live,
+  between the caller check and the reservation;
+- `attempt_live`: the item already has a live attempt, which is in the body;
+- `item_not_ready`;
+- `no_worker_check`: the item's check has only person leaves;
+- `heavy_capacity`: `backlog.max_heavy` live heavy attempts per workplace
+  (default 2) are already open.
+
+A caller that isn't the bound conductor's current launch gets 403, and no row
+is written. Two 409s are retryable and record nothing: `busy` (the workplace
+stayed busy through one retry) and `in_progress` (a same-key replay waited 10
+seconds for the first call to link its task). A task the task service refuses,
+at creation or approval, closes the attempt as `task_refused`. If a refresh
+closes the attempt while its task is being created, for example as
+`reservation_expired`, the start answers 409 with that close reason and the task
+it created is left unlinked.
+
+While the attempt is open, each refresh follows the task and its worker:
+
+- the worker proven gone closes the attempt as `launch_ended`. For a verified
+  launch that means the launch is over and its terminal row is gone; for an
+  unverified one, that the terminal row is gone. A launch that is over while
+  its terminal row is kept reads `unverified / launch_ended_row_kept`, and a
+  terminal row gone while the verified launch is still open reads
+  `unverified / launch_missing`. A launch CAO can't verify reads `unverified`
+  with a `launch_*` status reason until the worker is gone;
+- a task that is held or cancelled reads `unverified` until the worker is
+  gone, then closes as `task_held` or `task_cancelled`;
+- a task released back to the queue closes as `task_released`;
+- a done task makes the attempt `delivered` (`task_done`), and the item reads
+  `waiting / attempt_delivered`. If the item's check passes and has no person
+  leaf, the item latches `done` at the next refresh. If the check has a person
+  leaf, it waits for `cao backlog accept KEY`;
+- a final item closes the attempt as `item_final`.
+
+An item never has two live attempts. When a closed attempt's task is assigned
+again later, the backlog adopts that assignment as a new attempt; if the item
+already has another live attempt, the item reads `attempt_conflict` until one
+of them is closed.
+
+Some reasons cover more than one case:
+
+| Reason | Covers |
+|---|---|
+| `launch_ended` (close) | a verified launch that is over with its terminal row gone, and an unverified launch whose terminal row is gone, ended or not |
+| `launch_missing` (status) | an unverified launch with no launch record for its id, and a verified launch still open whose terminal row is gone |
+| `task_missing` (status) | no task row, and a task in a state the reconcile doesn't expect, such as `draft` or `waiting` |
+
+### Turning attempts off, and rolling back
+
+With attempts off, the server creates no attempt tables or routes, and the CLI
+shows neither `attempts`, `close-attempt` nor the `cao conductor` group.
+Pending binding requests stay pending until attempts are on again. At startup, the server
+re-projects any `working` or `attempt_*` item with slice 1 rules before it
+serves anything. If that pass fails, startup fails with `backlog attempts
+re-projection failed`. Fix the cause, or turn attempts back on. Live attempt
+rows are kept. Pending attempt requests stay pending, and they apply in
+sequence when attempts are turned back on. They apply after any slice 1
+requests that were applied in the meantime, even ones received later. An old
+`open` that still applies keeps its `expires_at` of time received plus the
+TTL. If that time has passed, the attempt lands as `stale`.
+
+To roll back to a binary without attempts:
+
+1. Set `backlog.attempts.enabled` to false and restart. The startup pass
+   re-projects every attempt state. This step is required, because an older
+   binary can't refresh a workplace that still holds a `working` projection.
+   Keep `backlog.enabled` and `tasks.enabled` true for this restart: the
+   startup pass runs only while the backlog is effective. Turning the whole
+   backlog off instead leaves the `working` rows in place.
+2. Optionally, install the older binary. It ignores the extra tables and the
+   `backlog_component_schema` row. It rejects each pending attempt request
+   once as `invalid_intent`, which is harmless because feeders re-observe.
+   If you want to keep them, wait until `GET WPATH/requests/{id}` shows none
+   pending before this step.
+
+The attempt schema has its own component version, so `backlog_schema.version`
+stays at 1. A binary that meets a newer component version checks only its own
+objects and leaves the version as it is.
+
+See the [route table](api.md#manual-backlog-opt-in) and
+[settings reference](configuration.md#backlog-backlog).

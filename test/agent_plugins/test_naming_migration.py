@@ -100,6 +100,9 @@ _UNSCOPED_DOCS = [
     # situation as the three above: CAO's own noun throughout, no vendor "Plugin".
     "kimi-cli.md",
     "qwen-cli.md",
+    # Mistral Vibe guide: its one reference is agent-plugin MCP delivery, in the
+    # qualified spelling. Vibe's own plugin system is not mentioned.
+    "vibe-cli.md",
     # Gained an agent-plugin working-directory note in review 4 on #584 (item 4).
     # Each had ZERO plugin occurrences before, so the strict rule applies cleanly.
     "antigravity-cli.md",

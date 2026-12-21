@@ -193,12 +193,37 @@ source of "where did my memory go?" questions.
 
 Scope controls where a memory is stored and who can read it back.
 
+Choose a scope by **who can recall the note**. `global` means the fact is true for
+you in every project (such as a preference, standing rule or machine fact).
+Facts about one repository — including its issues, PRs and paths — belong in
+`project`, the default. Use `session` for this session and `agent` for this
+agent profile; `federated` is a machine-wide tier for reusable, non-secret
+lessons available to ordinary agents by recall across projects, but not
+auto-injected. The scope controls eligibility, not a promise to inject every
+stored note.
+Do not promote a repository fact to global just because its project id is
+uncertain.
+
+When `memory.store_scope_feedback.enabled` is `true` (default `false`), the
+successful MCP `memory_store` reply includes a `reach` line such as
+`global: available to agents across projects via recall; eligible for startup injection`.
+If a global store creates a topic tied to the caller's repository, the reply includes a
+non-blocking `hint` with a two-call move on one line: store the original content
+with the resolved key in `project`, then call `memory_forget` for that key in
+`global` only after the project store succeeds. The hint uses the actual key
+from the reply, including generated keys. This move is not atomic: if the
+project store fails, leave the global copy intact and retry the store. The
+heuristic looks for the current repository name or checkout path (including
+repository-qualified PR/issue references); a bare number such as `#123` is
+insufficient. With the setting off,
+the reply is unchanged.
+
 | Scope | Storage location | scope_id | Use when |
 |---|---|---|---|
 | `global` | `memory/global/wiki/global/` | none (`None`) | Cross-project facts: user preferences, coding standards |
-| `project` | `memory/{project_id}/wiki/project/` | `project_id` (cwd hash / override) | Project-specific: architecture decisions, conventions |
+| `project` | `memory/{project_id}/wiki/project/` | `project_id` (override / git remote / cwd hash) | Project-specific: architecture decisions, conventions |
 | `session` | `memory/global/wiki/session/{session_name}/` | `session_name` | Ephemeral: notes for current session only |
-| `agent` | `memory/global/wiki/agent/{agent_profile}/` | `agent_profile` | Role-specific: patterns the agent role always applies |
+| `agent` | `memory/global/wiki/agent/{agent_profile}/` | `agent_profile` | Role-specific: patterns available to this agent profile by recall |
 | `federated` | `memory/federated/wiki/federated/` | none (`None`) | Machine-wide shared tier: facts shared across all projects on this host |
 
 `project` is the default scope. Project identity resolves via a precedence chain — a
@@ -261,8 +286,9 @@ absent when nothing was superseded.
 
 The only argument that changes *where* the memory lands is `scope`. `memory_type` is
 carried along as a label and is orthogonal — pass `user`, `feedback`, `reference`, or
-`project` with any scope. Each non-`global` scope needs a piece of the terminal's
-context to resolve its `scope_id`; if it can't, the store raises `ValueError`.
+`project` with any scope. `project`, `session` and `agent` need the terminal's
+context to resolve a `scope_id`; `global` and `federated` need none. If a required
+id cannot be resolved, the store raises `ValueError`.
 
 ```python
 # global — cross-project. No scope_id needed.
@@ -335,7 +361,8 @@ memory_recall(
 
 `sort_by` controls ranking: `recency` (newest first), `score` (composite 3-factor —
 BM25 relevance + recency + usage), or `usage` (most accessed). When no `scope` is
-given, results follow scope precedence: `session` > `project` > `global`.
+given, results follow scope precedence: `session` > `project` > `global` >
+`agent` > `federated`. This recall order differs from startup injection eligibility.
 
 `memory.ranking.default_sort` defaults to `recency`, preserving the existing result
 order. Set it to `bm25` to make query recalls with neither `search_mode` nor `sort_by`
@@ -513,28 +540,99 @@ Undo an automatic supersede that a `memory_store` result reported.
 memory_restore(
   key="bridge-schedule",
   scope="project",          # optional, default: "project"
-  version="2026-11-25T08:00:00Z#0:<digest>"  # exact hint from the store result
+  version="2026-11-25T08:00:00Z#0:8070010ecca2"  # exact version from the store undo hint
 )
 ```
 
-The requested previous entry is appended under the same key with authored links
-intact. The version hint includes a timestamp, entry ordinal and digest of the
-topic ID and entry content,
-so hints cannot be used for another note. Unchanged repeated writes do not invalidate
-an earlier hint. Repeating the request returns `already_restored` without another
-write and returns the same `reverse_undo` hint; a later different replacement
-makes an old hint return `stale_version`.
-Restore reinstates previous type and tags when their version metadata is present;
-otherwise it uses the current values and returns `metadata_restored: false`. A malformed
-topic header block with no version metadata is refused as `metadata_unavailable` rather
-than guessing a type or tags; no undo hint is issued for such a topic. A valid header
-returns a `reverse_undo` hint for reversing the restoration; a malformed header does
-not, even when version metadata permits restoration. Partial writes during restore carry
-that hint as `partial_write.reverse_undo`; HTTP restore versions over 256 characters
-return 422. Per-version type and tags are recorded in bounded topic-file metadata
-comments while automatic supersede is on.
-An absent key returns `not_found`. The caller needs the same write access as
-`memory_store`; vault-mapped keys cannot be restored this way.
+How restore works:
+
+- Restore appends the requested previous entry under the same key, with its
+  authored links intact. Earlier entries stay in the topic file.
+- A version has the form `<timestamp>#<ordinal>:<digest>`: the entry's heading
+  timestamp, its position in the topic (0 is the first entry), and a 12-character
+  digest of the topic ID and the entry content. A version from another note
+  never matches.
+- Unchanged repeated writes do not invalidate an earlier version. A later
+  different write does: the old version then returns `stale_version`.
+- Restore brings back the previous type and tags when their version metadata is
+  present. Version metadata is a bounded comment per version in the topic file,
+  written while automatic supersede is on. Without it, restore keeps the current
+  type and tags and returns `metadata_restored: false`.
+- A successful restore returns `reverse_undo`: an undo hint in the same format
+  that reverses this restore. It is returned only when the topic header parses,
+  that is, the block at the top of the file holds one well-formed
+  `<!-- id: ... -->` line. Without such a header there is no `reverse_undo`, even
+  when version metadata lets the restore go ahead.
+- Repeating a restore returns `restored: "already_restored"` without a second
+  write, and the same `reverse_undo`.
+- If the content is saved but the index or metadata write fails, the result has
+  `error_kind: "memory_metadata_partial_write"` and a `partial_write` object.
+  `partial_write.reverse_undo` follows the same header rule. Over HTTP this is
+  status 500.
+- The caller needs the same write access as `memory_store`; over HTTP a caller
+  without it gets 403. Over HTTP, a `version` longer than 256 characters
+  returns 422.
+
+The undo hint is exactly `memory_restore(key=..., scope=..., version=...)` with
+Python-quoted values. With `memory.supersede.auto` on in `append` mode, a changed
+same-key store reports it in `superseded` (`scope_id` and `file_path` left out
+here):
+
+```json
+{
+  "success": true,
+  "key": "bridge-schedule",
+  "scope": "project",
+  "action": "updated",
+  "superseded": [
+    {
+      "key": "bridge-schedule",
+      "scope": "project",
+      "reason": "same_key",
+      "undo": "memory_restore(key='bridge-schedule', scope='project', version='2026-11-25T08:00:00Z#0:8070010ecca2')"
+    }
+  ]
+}
+```
+
+Pass the `version` from that string to `memory_restore`. A successful restore
+returns:
+
+```json
+{
+  "success": true,
+  "key": "bridge-schedule",
+  "scope": "project",
+  "restored": "previous_version",
+  "restored_from": "2026-11-25T08:00:00Z#0:8070010ecca2",
+  "metadata_restored": true,
+  "reverse_undo": "memory_restore(key='bridge-schedule', scope='project', version='2026-11-25T09:00:00Z#1:286a21d00a54')"
+}
+```
+
+Result fields:
+
+| Field | Meaning |
+| --- | --- |
+| `restored` | `previous_version` when the entry was appended again; `already_restored` when the same request is repeated, with no second write. |
+| `restored_from` | The requested `version`. |
+| `metadata_restored` | `true` when the previous type and tags came from version metadata; `false` when the current values were kept. Not returned with `already_restored`. |
+| `reverse_undo` | The hint that reverses this restore. Not returned when the topic header does not parse, or with `already_restored` when no earlier different entry is left to pin. |
+
+Failures return `success: false` and one of these `error_kind` values:
+
+| `error_kind` | When it is returned |
+| --- | --- |
+| `disabled` | `memory.supersede.auto` is off. |
+| `llm_mode` | `memory.compile_mode` is not `append`. |
+| `vault_mapped` | Vault is enabled and the scope is bound to a vault, so its notes are not native notes. |
+| `not_found` | No topic file exists for the key in this scope, or a session, project or agent scope cannot resolve its ID. |
+| `version_required` | The key exists, but no `version` was passed. |
+| `version_not_found` | The version names no entry of this topic: a bad or out-of-range ordinal, a different digest, or a hint from another note. Also returned when the topic file has no ID line. |
+| `metadata_unavailable` | The topic header does not parse and there is no version metadata for this version, so type and tags are unknown. |
+| `stale_version` | The version is not the entry right before the latest one (unchanged repeats of the latest entry count once), or the topic kept changing during three attempts. |
+| `nothing_to_restore` | The topic is compiled, or the requested entry is the same as the entry after it (See Also links aside). |
+| `memory_metadata_partial_write` | The content was saved, but the index or metadata write failed. See `partial_write` for the repair command. |
 
 ### Automatic supersede and undo
 
@@ -554,8 +652,11 @@ Every supersede and every undo writes one line to the memory audit log
 with the key, scope, reason and superseding key. The line never contains note
 content.
 
-`memory.supersede.auto` defaults to `false`. Set it to `true` to report same-key
-replacements in append mode. Env override: `CAO_MEMORY_SUPERSEDE_AUTO`.
+`memory.supersede.auto` defaults to `false`. Before you turn it on, set
+`memory.compile_mode` to `append` (its default is `llm`). In `llm` mode the
+setting has no effect and `memory_restore` answers `error_kind: llm_mode`. Set
+`memory.supersede.auto` to `true` to report same-key replacements in append
+mode. Env override: `CAO_MEMORY_SUPERSEDE_AUTO`.
 Off produces no supersede audit lines; `memory_restore` is unavailable as an
 MCP tool and the internal restore route refuses requests while off. Registration
 is read at MCP server startup; restart the server after enabling the setting.
@@ -836,8 +937,11 @@ A native topic with a valid metadata header and non-empty body remains recallabl
 it has no canonical `## YYYY-MM-DDTHH:MM:SSZ` entry heading. This lenient parser is enabled by
 default. Compiled topics use only CAO's exact canonical heading. Other topics first use the
 legacy unanchored `## YYYY-MM-DDTHH:MM:SSZ` match; only when no such match exists does the
-lenient grammar recognize a timestamp, at minute or second precision, anywhere in a level-2
-or deeper heading. Header-only files remain invisible.
+lenient grammar recognize a timestamp, at minute or second precision, at the start of a
+level-2 or deeper heading (`## 2026-01-02T03:04Z` or `### 2026-01-02T03:04Z (edited)`). A
+heading with a time later in it, such as `## Status (2026-01-02T03:04Z)`, is part of the body:
+a topic whose only timed heading is of that kind keeps its whole body as one section, with
+its dates taken from the index or the file. Header-only files remain invisible.
 
 In the default (lenient) mode, recall omits exact `## See Also` sections for every topic,
 including topics with canonical entry headings. With content links on, recall also hides
@@ -1020,7 +1124,13 @@ untrusted input: target `--scope` is required and limited to `global`/`project`/
 every topic runs through the store pipeline's validation and secret gate, and structural
 markers that would spoof entry metadata are escaped. `--conflict` picks the policy when a
 key already exists (`skip` (default) / `replace` / `merge`); `--dry-run` runs the full
-parse/validate/secret pipeline and reports without writing.
+parse/validate/secret pipeline and reports without writing. An OKF import carries each
+topic's `timestamp` but not its `created` date, does not read `history/` files, and drops
+`## See Also` links. The report counts dropped links on every run, and adds a
+`created dates not carried: N` or `history files not imported: N` line when N is above zero.
+In a note with no canonical entry heading, export also does not carry the text above a
+heading that starts with a time, such as `## 2026-01-02T03:04Z`: that heading starts the
+note's entries, so the text above it is in neither the body nor `history/`.
 
 To import Claude Code auto-memory **one way**, locate the relevant project's
 `~/.claude/projects/<project>/memory/` directory. Preview its direct notes, then
@@ -1080,8 +1190,8 @@ Opt into `v2` for task-ranked start notes described below.
 
 CAO normally injects memory without touching the project tree. Interactive
 `cao launch` sessions using a runtime start-prompt provider — Claude Code,
-Codex, Kimi CLI, Antigravity CLI, OMP, Grok CLI, MiniMax Code, or Qwen Code — receive the
-block through that prompt when the launch has no CAO-delivered first message.
+Codex, Kimi CLI, Antigravity CLI, OMP, Grok CLI, MiniMax Code, Qwen Code, or Mistral Vibe —
+receive the block through that prompt when the launch has no CAO-delivered first message.
 Orchestrated launches receive it on their first CAO-delivered message, which
 preserves task-aware context-manager selection in v1; workflow steps stay on the
 frozen first-message route. Providers without either prompt seam, including an

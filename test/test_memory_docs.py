@@ -90,6 +90,7 @@ def test_start_prompt_provider_and_kill_switch_docs_match_runtime():
         "grok_cli": "Grok CLI",
         "mcode": "MiniMax Code",
         "qwen_cli": "Qwen Code",
+        "vibe": "Mistral Vibe",
     }
     assert set(expected_provider_names) == RUNTIME_SKILL_PROMPT_PROVIDERS
 
@@ -101,7 +102,11 @@ def test_start_prompt_provider_and_kill_switch_docs_match_runtime():
     )
     for display_name in expected_provider_names.values():
         assert display_name in memory_text
-        assert display_name in changelog_text
+        assert display_name in f"{changelog_text}\n" + "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in sorted((REPO_ROOT / "changelog.d").glob("*.md"))
+            if path.name != "README.md"
+        )
 
     configuration_text = CONFIGURATION_DOC.read_text(encoding="utf-8")
     assert "first-message or provider start-prompt route" in configuration_text

@@ -1532,8 +1532,11 @@ class KiroCliProvider(BaseProvider):
         2. No IDLE prompt visible → PROCESSING (agent is generating response)
         3. Error indicators present → ERROR
         4. Permission prompt visible → WAITING_USER_ANSWER
-        5. Green arrow + prompt visible → COMPLETED (response ready)
-        6. Only prompt visible → IDLE (waiting for input)
+        5. Kiro's last OSC 7501 report is state=working from kiro-cli, and nothing after it
+           ends it (no idle prompt or placeholder, no return to the shell, no permission
+           dialog) → PROCESSING, even with a prompt or green arrow earlier in the buffer
+        6. Green arrow + prompt visible → COMPLETED (response ready)
+        7. Only prompt visible → IDLE (waiting for input)
 
         Native (herdr): if the backend can report a native agent_status, trust it
         and skip buffer parsing. On herdr the pipe-pane buffer is never fed, so
@@ -1589,6 +1592,9 @@ class KiroCliProvider(BaseProvider):
         # report. Dialog text still in the buffer is then stale, so the
         # screen-text permission checks below are skipped.
         kiro_reports_unblocked = False
+        # Kiro's last report when it says kiro-cli is working. Checked at Check 3a, after every
+        # check that can return WAITING_USER_ANSWER or ERROR.
+        kiro_reports_working: Optional[re.Match[str]] = None
         if reports:
             last, fields = reports[-1]
             # Approving the prompt (Yes / Trust) leaves no new report: the blocked
@@ -1613,6 +1619,8 @@ class KiroCliProvider(BaseProvider):
             kiro_reports_unblocked = fields.get("app") == "kiro-cli" and (
                 fields["state"] != "blocked" or answered_prompt_resumed
             )
+            if fields.get("app") == "kiro-cli" and fields["state"] == "working":
+                kiro_reports_working = last
 
         # Check 0b: TUI startup — Kiro emits "● Initializing..." or
         # "0 of N mcp servers initialized. ctrl-c to start chatting now"
@@ -1745,6 +1753,25 @@ class KiroCliProvider(BaseProvider):
             )
             if idle_lines <= 1:
                 return TerminalStatus.WAITING_USER_ANSWER
+
+        # Check 3a: Kiro's own last report says it is working. Kiro takes a pasted message and
+        # reports state=working before it draws "Thinking..." or "Kiro is working", and the
+        # "ask a question or describe a task" placeholder is still above the report in that window.
+        # Without this the buffer falls through to COMPLETED or the IDLE default. It sits after every
+        # check that can return WAITING_USER_ANSWER or ERROR, so it only ever turns IDLE or COMPLETED
+        # into PROCESSING. A placeholder or legacy prompt drawn after the report, a later report of
+        # any other state, a pane back at the shell, or an open permission dialog drawn after the
+        # report (which the permission check above skips once a report says "working") ends the rule.
+        if (
+            kiro_reports_working is not None
+            and not any(
+                m.start() > kiro_reports_working.end()
+                for m in old_idle_matches + new_tui_idle_matches
+            )
+            and not (self._initialized and self.shell_baseline and self._exited_to_shell())
+            and not self._permission_dialog_open_after(clean_output, kiro_reports_working.end())
+        ):
+            return TerminalStatus.PROCESSING
 
         # Check 4: Look for completed response (green arrow indicates agent output)
         # Must verify that an idle prompt appears AFTER the response

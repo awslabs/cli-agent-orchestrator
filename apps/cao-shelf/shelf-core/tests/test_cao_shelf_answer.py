@@ -306,8 +306,9 @@ def test_the_same_text_after_new_output_is_a_new_prompt(rig: ActionsRig) -> None
 
 
 def test_a_repaint_of_the_same_screen_is_the_same_prompt(rig: ActionsRig) -> None:
-    """pr-review F4 on #1688: CAO bumps output_generation on a repaint of the same frame; an
-    answer to the prompt on screen still goes through."""
+    """pr-review F4 on #1688: output_generation can move while the text stays the same (a raw
+    provider advances it on every chunk); an answer to the prompt on screen still goes
+    through."""
     rig.cao.terminals[WAITING].update(status_generation=7, output_generation=20)
     body = answer_body(rig)
     rig.cao.terminals[WAITING]["output_generation"] = 21  # same bytes, drawn again

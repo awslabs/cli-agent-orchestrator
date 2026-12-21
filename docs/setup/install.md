@@ -39,11 +39,14 @@ one supervisor answering.
 
 - **This is for a machine without a running CAO.** If step 1 finds a `cao-server` already
   answering, stop and ask: updating is [Updating CAO](../updating.md), not this guide.
-- **A Claude Code launch changes `~/.claude/settings.json`.** CAO sets
-  `skipDangerousModePermissionPrompt: true` there (see
+- **A Claude Code launch can add one key to `~/.claude/settings.json`.** CAO adds
+  `skipDangerousModePermissionPrompt: true` only for a launch with
+  `--dangerously-skip-permissions`, when the key is missing and the file is usable (see
   `providers/claude_code.py`, `_ensure_skip_bypass_prompt_setting`). This also suppresses
-  the warning for your own `claude --dangerously-skip-permissions` runs. Step 9 backs up
-  the key's prior state first; step 12 explains how to restore it. This guide also installs packages,
+  the warning for your own `claude --dangerously-skip-permissions` runs. Which launches
+  carry the flag, what CAO never overwrites, and how the file can still end with `true`:
+  [Permission Bypass](../claude-code.md#permission-bypass). Step 9 backs up the key's prior
+  state first; step 12 explains how to restore it. This guide also installs packages,
   changes `PATH`, writes CAO's home and a profile, and starts a server.
 - **Prerequisites:** macOS or Linux, a shell with `python3` on `PATH`, `curl` and `lsof`, and an account for one
   provider: Claude Code, Codex or Kiro CLI. If one is missing, stop and ask. On anything
@@ -267,6 +270,9 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
   > cao-server
   > ```
   >
+  > `<working-directory>` is the project folder from step 5. For `<name>`, pick a new session name
+  > that does not start with `cao-` (CAO names its own sessions `cao-…`).
+  >
   > `command -v` and the absolute-path rule are POSIX, so the lookup works in Bash and zsh. In both,
   > a function prints its name and an alias prints its definition (Bash manual, `command`; zsh
   > manual, Shell Builtin Commands, `whence`). If the result doesn't start with `/`, stop and ask.
@@ -350,7 +356,10 @@ succeeds.
 ✓ Context file: <CAO home>/agent-context/code_supervisor.md
 ```
 
-For `kiro_cli` there is a third line, `✓ kiro_cli agent: ~/.kiro/agents/code_supervisor.json`.
+When `PROFILE_TARGET` is a file (the reviewed-copy route, a `.md` path), the output starts with
+one more line, `✓ Copied agent from file to local store`, before the two above
+(`cli/commands/install.py`).
+For `kiro_cli` the output ends with one more line, `✓ kiro_cli agent: ~/.kiro/agents/code_supervisor.json`.
 Kiro reads that file, and the provider guide checks it in its
 [Kiro section](providers.md#kiro-cli-v2-kiro_cli).
 
@@ -387,10 +396,14 @@ With the user's OK to that policy, launch for real. `--auto-approve` only answer
 
 For `claude_code`, get the user's OK **before** recording the prior key state or
 launching. Follow [the key-only capture procedure](providers.md#claude-settings-undo)
-before launch. Invalid JSON requires stopping and asking the user: CAO would replace
-its contents, so key-only undo could not recover them. CAO sets
-`skipDangerousModePermissionPrompt: true` in this persistent file. In particular,
-an existing setting of `false` becomes `true`.
+before launch. If the file isn't valid JSON, or isn't a JSON object, the capture stops
+on it: stop and ask the user before launching, because the launch waits at Claude
+Code's Settings Error dialog until a person answers it (the options are listed under
+[Permission Bypass](../claude-code.md#permission-bypass)). CAO leaves such a file as it is,
+so there is nothing to undo.
+The file can also end with `true` that CAO did not write, because Claude Code records it
+when its bypass dialog is accepted. The rules are in
+[Permission Bypass](../claude-code.md#permission-bypass).
 
 `--auto-approve` doesn't change the policy:
 
@@ -498,13 +511,13 @@ Each of these stops something or removes files, so get the user's OK for each.
    undoing the profile, say clearly that the profile and its recorded provider remain
    installed. Step 9's key-state record remains until undo.
 
-4. **Undo the Claude Code key** (if a Claude Code launch set it). The
+4. **Undo the Claude Code key** (if a Claude Code launch set it, or Claude Code recorded it). The
    `~/.claude/settings.json` file stays unless it did not exist before CAO and is
    empty after removing the key; in that case the undo removes the file. With the
    user's OK, use [the key-only undo](providers.md#claude-settings-undo). It checks
    that the key still has CAO's value, then restores or deletes only that key,
    preserving later edits to other settings. If the key changed, leave the file and ask the user. A
-   later CAO Claude launch sets the key again.
+   later CAO Claude launch with `--dangerously-skip-permissions` sets the key again.
 
 5. **Uninstall CAO** (only if the user wants CAO gone):
 

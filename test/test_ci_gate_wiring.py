@@ -3,6 +3,7 @@
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -207,7 +208,45 @@ def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
     basetemp = '--basetemp="${RUNNER_TEMP}/cao-e2e-pytest"'
     assert basetemp in e2e["run"]
     assert '"${RUNNER_TEMP}/cao-e2e-pytest"' in logs["run"]
-    assert "*/cao_home_session*/server.log" in logs["run"]
+    assert '"${RUNNER_TEMP}/cao-e2e-claude-pytest"' in logs["run"]
+    # The mock_cli session home and the Claude fixture's cao_home_claude* both match.
+    assert "*/cao_home*/server.log" in logs["run"]
+
+
+def test_keyless_e2e_job_runs_the_real_claude_cli_against_a_fake_model():
+    """#1489: the pinned, checksum-verified Claude Code binary runs on every PR, keyless."""
+    steps = _ci_jobs()["e2e-mock"]["steps"]
+    names = [step.get("name") for step in steps]
+    install = steps[names.index("Install Claude Code")]
+    run = steps[names.index("Run real Claude Code e2e against a fake model")]
+    assert names.index("Install dependencies") < names.index("Install Claude Code")
+    assert names.index("Install Claude Code") < names.index(run["name"])
+    assert install["uses"] == "./.github/actions/install-claude-code"
+    assert run["env"] == {
+        "CAO_MUST_RUN": "e2e-claude-fake",
+        "CAO_E2E_CLAUDE_BIN": "/usr/local/bin/claude",
+    }
+    assert "-m e2e test/e2e/test_claude_code_fake_llm.py" in run["run"]
+    assert "-u PYTEST_ADDOPTS" in run["run"] and "secrets." not in str(run)
+    assert install["timeout-minutes"] and run["timeout-minutes"]
+
+    action = yaml.safe_load(
+        (CI_WORKFLOW.parents[1] / "actions" / "install-claude-code" / "action.yml").read_text()
+    )
+    (step,) = action["runs"]["steps"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", step["env"]["CLAUDE_CODE_VERSION"])
+    assert re.fullmatch(r"[0-9a-f]{64}", step["env"]["CLAUDE_CODE_SHA256"])
+    script = step["run"]
+    # The mismatch branch itself must stop the run before anything is installed.
+    compare = script.index('if [ "${ACTUAL_SHA256}" != "${CLAUDE_CODE_SHA256}" ]; then')
+    install = script.index("sudo install")
+    mismatch = script[compare:install]
+    assert "sha256sum claude" in script[:compare]
+    # Split on the `fi` keyword line, not the substring: "file" or "verification"
+    # in the error text must not end the branch early.
+    branch = re.split(r"^\s*fi\s*$", mismatch, maxsplit=1, flags=re.M)[0]
+    assert "exit 1" in branch, "a hash mismatch must exit before install"
+    assert "install.sh" not in script and "| bash" not in script and "| sh" not in script
 
 
 def _filtered_jobs_mapping() -> dict[str, str]:
@@ -237,6 +276,7 @@ def test_every_filtered_condition_and_gate_mapping_refer_to_the_same_filter():
         "docs-build": "docs",
         "hermes-cao-shelf-page": "hermes_shelf",
         "cao-shelf-apps": "cao_shelf",
+        "remote-ec2-cdk": "remote_ec2_cdk",
     }
     assert mapping == expected
     assert set(jobs["filtered-gate"]["needs"]) == set(mapping) | {"changed-paths"}
@@ -461,3 +501,18 @@ def test_unit_tests_always_run_and_drop_only_the_3_11_leg_for_non_python_changes
         "matrix.python-version == '3.12'"
     )
     assert steps["Upload coverage ratchet report"]["if"] == "matrix.python-version == '3.12'"
+
+
+def test_changed_paths_is_bounded_because_unit_tests_and_filtered_jobs_wait_on_it():
+    timeout = _ci_jobs()["changed-paths"].get("timeout-minutes")
+    assert isinstance(timeout, int) and 0 < timeout <= 10, timeout
+
+
+def test_the_pinned_claude_version_lives_only_in_the_install_action():
+    """Docs and ci.yml point at CLAUDE_CODE_VERSION instead of copying it, so a bump
+    that edits only action.yml leaves nothing stale (#1873 review)."""
+    root = CI_WORKFLOW.parents[2]
+    action = yaml.safe_load((root / ".github/actions/install-claude-code/action.yml").read_text())
+    version = action["runs"]["steps"][0]["env"]["CLAUDE_CODE_VERSION"]
+    for relpath in (".github/workflows/ci.yml", "DEVELOPMENT.md"):
+        assert version not in (root / relpath).read_text(), relpath

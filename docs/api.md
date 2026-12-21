@@ -126,6 +126,86 @@ unaffected.
 
 See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
 
+### Task records (opt-in)
+
+With `tasks.enabled: true`, task routes include:
+
+- `GET /tasks` lists tasks; `POST /tasks?caller_id=ID` creates a draft with
+  `title`, `expected_output`, `working_directory`, optional `depends_on` and
+  optional `correlation` (short workflow/session identifiers).
+- `GET /tasks/{task_id}` reads one task.
+- `POST /tasks/{task_id}/approve` (`check`, optional `version`),
+  `/dependencies` (`depends_on`, optional `version`), `/check-change` (`check`),
+  `/hold` and `/cancel` require the owner.
+- `POST /tasks/{task_id}/evaluate` allows the owner or assignee.
+- `POST /tasks/{task_id}/status` allows the assignee and takes `worker_status`,
+  optional `evidence` and `version`.
+
+The `/hold`, `/cancel` and `/evaluate` routes take no state override; requests
+carrying `state` (including `done`) are rejected with 422.
+`POST /sessions/{name}/terminals` takes an optional `task_id` in the JSON body;
+linking requires a ready task owned by its `caller_id`. Tools `task_create`,
+`task_get`, `task_report_status`, and optional `task_id` on `assign` appear only
+when enabled at MCP startup. There is intentionally no route or tool for
+acceptance or directly setting `done`; use `cao task accept` from a local CLI.
+Task actors are taken from the HTTP `caller_id` query parameter and checked
+only for a live terminal, as with existing delegation. Until #774 binds the
+caller, an adversarial local caller may act as any live terminal. Task creation
+requires a workdir inside the creating terminal's workdir; `/` and the OS home
+directory are refused. A keyed assign retry returns the existing linked worker.
+
+### Manual backlog (opt-in)
+
+The backlog requires `backlog.enabled: true` and `tasks.enabled: true` at
+server start. With only backlog enabled, only the scoped diagnostic status
+route is mounted. See [manual backlog](backlog.md) for authorization, request
+shapes, and projection rules.
+
+In this table, `WPATH` is `/backlog/workplaces/{workplace}`.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `/backlog/status` | Activation or `?workplace=SLUG` refresh status |
+| POST | `/backlog/workplaces` | Register the supplied `slug` and `root` |
+| GET | `WPATH` | Workplace registration |
+| GET | `WPATH/items` | Projected items, with optional `key`, `state`, `after`, and `limit` |
+| GET | `WPATH/items/{item_id}` | One item and its check receipt |
+| GET | `WPATH/items/{item_id}/history` | Item metadata events with an `after` cursor and `limit` |
+| POST | `WPATH/requests` | Append typed intent using `Idempotency-Key` |
+| GET | `WPATH/requests/{request_id}` | Inspect the durable request outcome |
+| POST | `WPATH/items/{item_id}/accept` | Submit acceptance with `check_hash` and `Idempotency-Key` |
+| POST | `WPATH/refresh` | Run a server-side refresh and return its receipt |
+
+With `backlog.attempts.enabled` active (see [external attempts](backlog.md#external-attempts)),
+two read routes are added, and `POST WPATH/requests` also takes the operator-only
+`observe_attempt` and `close_attempt` kinds. Item lists then accept `state=working`.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `WPATH/items/{item_id}/attempts` | The item's attempts, newest first, with an `after` attempt ID cursor and `limit` |
+| GET | `WPATH/attempts/{attempt_id}` | One attempt: kind, status, reasons, times, reference and generation |
+
+Attempts also add the [conductor and start](backlog.md#conductor) routes:
+
+| Method | Path | Result |
+|---|---|---|
+| POST | `WPATH/items/{item_id}/start?caller_id=` | The bound conductor starts a task-linked attempt: 201, 200 on replay, 409 refusal, 403 |
+| GET | `WPATH/conductor` | The binding, its `conductor` state, `untagged_workers` and `orphan_tasks` |
+| GET | `WPATH/conductor/candidates` | Up to 50 live root terminals with `total`, for the local operator only |
+| PUT | `WPATH/conductor` | Bind by `session` or `terminal_id`: 202 pending, 409 with the terminal list |
+| DELETE | `WPATH/conductor` | Clear the binding: 202 pending |
+
+With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
+`read_only`), and workplace status adds `live_attempts` and `heavy_live`. An
+out-of-range setting reports `"attempts": "invalid_settings"` and otherwise
+behaves as attempts off.
+
+The item routes use opaque item UUIDs. Resolve display keys with the exact
+`key` list filter. The `park` request takes `key` and a reason up to 160 characters.
+The `unpark` request takes `key`. New requests return 202 pending. A terminal replay returns
+200 with its existing outcome. An incompatible replay or stale refresh
+returns 409.
+
 ### Profiles, providers, and settings
 
 - `POST /ephemeral-agents` creates and stores an opt-in, [ephemeral agent](ephemeral-agents.md).
@@ -136,8 +216,10 @@ See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
   terminal with `replayed: true`.
 - `POST /sessions/{session}/terminals` launches it with `agent_profile`, `caller_id`, `provider`
   and optional `claim_id` query parameters. Claims are 32 lowercase hexadecimal characters.
-  `POST /sessions` has no caller or claim parameter and refuses a created, pending ephemeral
-  name with `not_owner`. Collected names get `ephemeral_expired` (409); never-created names get
+  `POST /sessions` has no claim parameter. Its optional `caller_id` (sent by `cao launch` inside
+  a terminal) lets the owner launch its own pending ephemeral name without a claim, as the
+  in-session route does without `claim_id`. Another caller, or none, is refused with
+  `not_owner`; a `caller_id` with no terminal row is refused with 403 before that. Collected names get `ephemeral_expired` (409); never-created names get
   `unknown_ephemeral` (404), including on `POST /sessions`.
 - `POST /terminals/run-step` accepts `claim_id` for a newly created terminal; combining it with
   `reuse_terminal_id` gives 422. Policy refusals use `{kind: "ephemeral_policy", rule, message}`.
@@ -378,6 +460,15 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   the ops MCP `launch_session` send. It is lineage only, recorded as the new
   launch's parent in `spawn_edges`; it is never a caller identity or a ceiling key,
   and it is ignored unless it names a local terminal.
+- `POST /sessions` also accepts an optional `caller_id` query parameter, the terminal
+  that ran `cao launch` (`cao launch` sends its `CAO_TERMINAL_ID`). It is recorded as
+  the new terminal's creator, which lets that terminal `send_message` to it, and the
+  caller's recorded delegation ceiling bounds the launch exactly as on
+  `POST /sessions/{session_name}/terminals`: `403` when the requested tools exceed it
+  or the caller has no row on this node, `400` together with a body `caller_ceiling`.
+  Omitted, the launch is an operator launch and records the profile's declared
+  ceiling. It is a client assertion under the shared bearer, like the other
+  `caller_id`.
 - `POST /sessions`, `POST /sessions/{session_name}/terminals` and
   `POST /sessions/{session_name}/terminals:operator` accept an optional `engine` query
   parameter, and `POST /terminals/run-step` an optional `engine` body field: the Kiro
@@ -569,6 +660,16 @@ to new inputs and edits; existing rows and stored fingerprints are not migrated.
   `briefed` key/scope pairs (at most eight), `dropped` key/reason pairs, and
   `digest` (a hash of note identities and versions, not note bodies).
   Without an explicit pack the response omits `memory_briefing`.
+- A failed `POST /terminals/run-step` that ran on a known worker names it in a structured
+  detail `{message, kind, terminal_id}`: a crashed worker or a provider error is 502 (`kind`
+  `error` or `provider_error`), a step that ran long is 504 (`timeout`), and a step whose
+  answer could not be read from the worker is 500 with `kind: "extraction_failed"`. A bad
+  terminal reference is 404, and any other unclassified failure (the catch-all) is 500 with a
+  plain-string detail, no `kind` and no worker. Clients read `terminal_id` from the field.
+  `assign` and `handoff` never take a terminal id from the text of a 5xx, so a plain-string
+  5xx (the catch-all 500, or a proxy in front of a remote node) names no worker and no remote
+  terminal is deleted for it. They accept a 5xx's `terminal_id` field only when it is a
+  well-formed terminal id.
 - `RunStepResponse` from `POST /terminals/run-step` optionally includes
   `memory_written`, an array of content-free worker write events, when receipt
   tracking is enabled and the local receipt read succeeds. An empty array

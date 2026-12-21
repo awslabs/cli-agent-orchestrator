@@ -28,6 +28,8 @@ from cli_agent_orchestrator.utils import orchestration
 from cli_agent_orchestrator.utils.orchestration import HandoffContext
 
 _STEP = "cli_agent_orchestrator.services.agent_step"
+# A 5xx names its worker only by a well-formed 8-hex id (issue #1261).
+_WORKER_5XX = "c1" * 4
 
 
 class _SequenceRecorder:
@@ -252,7 +254,7 @@ class TestHandoffTeardownReporting:
             assert "was torn down" not in res.message
 
     def test_timeout_names_terminal_and_job_and_says_not_torn_down(self):
-        detail = {"message": "step did not complete", "kind": "timeout", "terminal_id": "t1"}
+        detail = {"message": "step did not complete", "kind": "timeout", "terminal_id": _WORKER_5XX}
         with patch.object(
             orchestration.requests, "post", return_value=_run_step_response(504, {"detail": detail})
         ):
@@ -262,18 +264,18 @@ class TestHandoffTeardownReporting:
                 )
             )
         assert res.success is False
-        assert res.terminal_id == "t1"
+        assert res.terminal_id == _WORKER_5XX
         assert res.job_id == "j1"
         assert res.pending is None
         assert res.message == (
-            "Handoff timed out after 600 seconds (job j1). Worker terminal t1 was not torn down."
+            f"Handoff timed out after 600 seconds (job j1). Worker terminal {_WORKER_5XX} was not torn down."
         )
 
     def test_worker_error_names_terminal_and_job_and_says_not_torn_down(self):
         detail = {
-            "message": "terminal t1 reached ERROR status",
+            "message": f"terminal {_WORKER_5XX} reached ERROR status",
             "kind": "error",
-            "terminal_id": "t1",
+            "terminal_id": _WORKER_5XX,
         }
         with patch.object(
             orchestration.requests, "post", return_value=_run_step_response(502, {"detail": detail})
@@ -284,12 +286,12 @@ class TestHandoffTeardownReporting:
                 )
             )
         assert res.success is False
-        assert res.terminal_id == "t1"
+        assert res.terminal_id == _WORKER_5XX
         assert res.job_id == "j1"
         assert res.pending is None
         assert res.message == (
-            "Handoff failed: worker errored (terminal t1 reached ERROR status) (job j1). "
-            "Worker terminal t1 was not torn down."
+            f"Handoff failed: worker errored (terminal {_WORKER_5XX} reached ERROR status) (job j1). "
+            f"Worker terminal {_WORKER_5XX} was not torn down."
         )
 
     @pytest.mark.parametrize(
