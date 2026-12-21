@@ -81,3 +81,24 @@ def strip_terminal_escapes(text: str) -> str:
     # detection, each redraw is a new logical line of output.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     return text
+
+
+# Row moves that strip_terminal_escapes drops with no gap: CUD (ESC[nB) and cursor home (ESC[H).
+# Each starts a new row, so each becomes a newline first.
+_ROW_MOVE_CSI = re.compile(r"\x1b\[(?:\d*B|H)")
+_SPACE_RUN = re.compile(r" {2,}")
+
+
+def plain_screen_text(raw: str) -> str:
+    """Reduce raw terminal output to the text a screen would show on each line.
+
+    Used where a pattern anchors to a line start or end on a raw pipe-pane stream, which draws
+    rows with cursor moves and no newline between them (Claude Code's Ink renderer moves down a
+    row with ESC[B, so "3. No" and the footer below it arrive as one run of text). It is
+    ``strip_terminal_escapes`` after turning CUD and cursor home into newlines, with runs of
+    spaces collapsed so a real space next to a cursor move reads as one gap.
+
+    Limits (this is not a renderer): a cursor move that skips unchanged non-blank cells, and a
+    cursor position to a column above 1 on another row (``ESC[12;5H``), leave their text joined.
+    """
+    return _SPACE_RUN.sub(" ", strip_terminal_escapes(_ROW_MOVE_CSI.sub("\n", raw)))
