@@ -167,6 +167,53 @@ def test_agents_are_active_only_with_the_flag_and_writable_attempts(mode, flag):
     assert AttemptSettings(mode, agents=flag).agents_active is (flag and mode == "effective")
 
 
+def test_flag_on_in_an_idp_installation_honours_no_caller_id(agents, tmp_path, monkeypatch):
+    from test.api.test_backlog_conductor import idp
+
+    from cli_agent_orchestrator.services import settings_service
+
+    database, _, _ = agents
+    with client() as api:
+        conducted(api, tmp_path)
+    headers = idp(monkeypatch)
+    # The server's rule: no agent principals outside a local installation.
+    assert settings_service.get_backlog_activation_settings(False)[2]["mcp_enabled"] == 0
+    # The MCP server can't tell, so it still registers the tools (docs/backlog.md says so).
+    assert settings_service.is_backlog_mcp_enabled() is True
+    with client() as api:
+        body = api.get("/backlog/status", headers=headers).json()
+        assert body["attempts"] == "read_only"
+        assert "agents" not in body
+        before = request_count(database)
+        response = api.post(
+            f"{WORKPLACE}/requests",
+            params={"caller_id": CONDUCTOR},
+            json={"kind": "propose", "key": "idea", "title": "Idea"},
+            headers={**headers, "Idempotency-Key": uuid4().hex},
+        )
+        assert response.status_code == 202, response.text
+        assert request_count(database) == before + 1
+        # caller_id is ignored: the IdP caller files it, never the conductor's launch.
+        actor = actor_of(database, response.json())
+        assert actor != "local-operator" and not actor.startswith("launch:")
+        ((trust,),) = rows(
+            database,
+            "SELECT trust FROM backlog_requests WHERE request_id=?",
+            response.json()["request_id"],
+        )
+        assert trust == "authenticated"
+        item_id = rows(database, "SELECT item_id FROM backlog_items WHERE item_key='one'")[0][0]
+        started = api.post(
+            f"{WORKPLACE}/items/{item_id}/start",
+            params={"caller_id": CONDUCTOR},
+            json={"expected_output": "Build"},
+            headers={**headers, "Idempotency-Key": uuid4().hex},
+        )
+        assert started.status_code == 403
+        assert started.json()["detail"] == "agent identity unavailable"
+        assert request_count(database) == before + 1
+
+
 # ------------------------------------------------------------------ roles on the route
 
 
