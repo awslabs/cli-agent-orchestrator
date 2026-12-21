@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -372,6 +373,20 @@ def test_state_note_reports_a_newer_note_of_the_same_family(store):
     assert notes["edge-pending-old"]["newer_keys"] == ["replacement-note"]
 
 
+def test_a_note_without_a_row_never_takes_another_scopes_row(store):
+    store.note("deploy-status", db=False)
+    store.note(
+        "deploy-status", scope="project", scope_id="proj", access_count=7, last_accessed=_stamp(1)
+    )
+
+    notes = {n["scope"]: n for n in _run("--check", "state")["checks"]["state"]["notes"]}
+
+    assert notes["global"]["access_count"] is None
+    assert notes["global"]["last_read"] is None
+    assert notes["project"]["access_count"] == 7
+    assert notes["project"]["last_read"] is not None
+
+
 # =============================================================================
 # Check 2: families
 # =============================================================================
@@ -395,6 +410,22 @@ def test_families_pair_by_title_and_body_not_by_key(store):
     assert report["key_prefix_pairs"] == 1
     assert report["both_signals"] == 0
     assert report["false_match_rate"] == "needs labels"
+
+
+def test_families_ignore_a_title_that_only_repeats_the_key(store):
+    # CAO writes every new topic with the title ``# <key>``: that title is the key.
+    store.note("release-train-checklist-host-mac", body="coffee")
+    store.note("release-train-checklist-host-linux", body="pasta")
+    store.note("zebra-crossing", body=_SHARED)
+    store.note("quantum-ledger", body=_SHARED)
+
+    report = _run("--check", "families")["checks"]["families"]
+
+    scores = {tuple(pair["keys"]): pair["text_score"] for pair in report["pairs"]}
+    assert scores[("release-train-checklist-host-linux", "release-train-checklist-host-mac")] == 0
+    assert scores[("quantum-ledger", "zebra-crossing")] == 1.0
+    assert report["text_pairs"] == 1
+    assert report["both_signals"] == 0
 
 
 def test_family_pair_counts_follow_the_threshold(store):
@@ -451,6 +482,20 @@ def test_family_sample_path_inside_the_memory_home_is_refused(store):
 
     assert result.exit_code != 0
     assert not target.exists()
+
+
+def test_family_sample_is_written_owner_only_and_never_overwrites(tmp_path):
+    target = tmp_path / "out" / "sample.csv"
+    previous = os.umask(0)
+    try:
+        memory_doctor.write_sample(target, [])
+    finally:
+        os.umask(previous)
+
+    assert target.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(FileExistsError):
+        memory_doctor.write_sample(target, [])
+    assert target.read_text(encoding="utf-8").startswith("pair_id,")
 
 
 def test_labels_give_a_false_match_rate_and_skip_pairs_that_no_longer_exist(store, tmp_path):

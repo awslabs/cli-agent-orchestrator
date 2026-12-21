@@ -24,6 +24,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 import random
 import re
 import sqlite3
@@ -287,7 +288,9 @@ def _read_note(container: str, path: Path, family_lines: int, lenient: bool) -> 
         dated_entries=dated,
         header_tags=header_tags,
     )
-    note.text_tokens = frozenset(_tokens(" ".join([title, *body])))
+    # CAO writes a new topic's title as ``# <key>``: such a title is the key, not text.
+    text_title = "" if title == note.key else title
+    note.text_tokens = frozenset(_tokens(" ".join([text_title, *body])))
     return note
 
 
@@ -353,14 +356,8 @@ def load_store(base_dir: Path, db_path: Path, options: Options, now: datetime) -
     by_identity = {
         (str(r.get("scope")), str(r.get("scope_id") or ""), str(r.get("key"))): r for r in db_rows
     }
-    by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in db_rows:
-        by_key[str(row.get("key"))].append(row)
     for note in notes:
-        match_row = by_identity.get(note.identity)
-        if match_row is None and len(by_key.get(note.key, [])) == 1:
-            match_row = by_key[note.key][0]
-        note.db = match_row
+        note.db = by_identity.get(note.identity)
     return Store(
         base_dir=base_dir,
         db_path=db_path,
@@ -420,8 +417,9 @@ def candidate_pairs(notes: list[Note], options: Options) -> list[Pair]:
     """Pairs in one scope that share text (title and first lines) or a key prefix.
 
     Text is compared on word sets; the key is a second, separate signal and
-    never feeds the text score. Pairs never cross scopes, because a family link
-    (a ``supersedes`` edge) cannot cross scopes either.
+    never feeds the text score, so a title that only repeats the key (the
+    ``# <key>`` title CAO writes) is left out. Pairs never cross scopes,
+    because a family link (a ``supersedes`` edge) cannot cross scopes either.
     """
     floor = min(min(FAMILY_THRESHOLD_LADDER), options.family_threshold)
     groups: dict[tuple[str, str], list[Note]] = defaultdict(list)
@@ -503,7 +501,9 @@ SAMPLE_FIELDS: tuple[str, ...] = (
 def write_sample(path: Path, rows: list[dict[str, str]]) -> None:
     """Write the labelling sample. The caller has already checked the path."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8", newline="") as handle:
+    # The rows hold note excerpts: owner-only, like CAO's other private files.
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(SAMPLE_FIELDS))
         writer.writeheader()
         writer.writerows(rows)
