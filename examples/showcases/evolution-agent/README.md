@@ -26,6 +26,8 @@ git -C ~/evo/my-project remote remove origin  # leaves no remote to push to
 | `controller.py` | AB-MCTS by Thompson sampling. On each island, a GEN arm (a new candidate from the baseline) competes with a CONT arm for each accepted candidate (refine it). The Beta posteriors start at the Jeffreys prior, and one seeded random generator draws, so a seed and a checkpoint repeat the choices. GigaEvo-style stoppers: wall clock, generations, plateau and budget |
 | `evolution_workflow.py` | The CAO script workflow that joins the parts. It pins the source commit, scores each target diff alone on a clean checkout, and keeps one checkpoint per run. `cao workflow validate` passes it with one warning, `nondeterminism`, for the clock that the wall-clock stopper reads |
 | `distiller.py` | Reduces an accepted patch, counts changed lines and tests the target diff again on a clean checkout |
+| `sift.py` | Ranks targets with sparse Bradley-Terry comparisons and breaks ties among passing patches within the holdout noise margin |
+| `evolution_judge.md` and `evolution_judge_codex.md` | Ask Claude Code and Codex to compare two files against one objective and submit a structured verdict through `workflow_return` |
 | `review_gate.py` | Builds and checks local review evidence and requires a clean approval from every reviewer in the current workflow generation |
 | `evolution_reviewer.md` and `evolution_reviewer_codex.md` | Forward the workflow run and step IDs to `cao-mcp-server` for Claude Code and Codex, respectively |
 | `evolution_schedule_guard.py` | Allows a weekly run only on a due date with no checkpoint, staged diff or leftover patches |
@@ -278,8 +280,12 @@ cao install examples/showcases/evolution-agent/evolution_judge.md --provider cla
 cao install examples/showcases/evolution-agent/evolution_judge_codex.md --provider codex
 ```
 
-Before search, rank 2–10 files. After search, pass each patch's measured
-mean and `GateDecision.accepted` flag. These example values illustrate both calls.
+Before search, rank 2–10 files. After search, use the decision that
+`HoldoutGate.compare` returns for each patch. Pass `GateDecision.candidate_mean`
+as its `holdout_mean` and `GateDecision.accepted` as its `passed` flag.
+Use `GateDecision.baseline_mean` and `GateDecision.noise_margin` for
+`baseline_mean` and `noise_margin`. The example assumes both decisions
+share those two values.
 
 ```python
 from pathlib import Path
@@ -289,14 +295,25 @@ targets = [Path("parser.py"), Path("cache.py")]
 rank = triage_targets(targets, "Where can we reduce allocations?")
 target = targets[rank.order[0]] if rank.complete else None
 patches = [(Path("a.diff"), 0.90, True), (Path("b.diff"), 0.89, True)]
-winner = tie_break(0.60, patches, 0.02, "Prefer the simpler patch.")
+winner = tie_break(
+    baseline_mean=0.60,
+    candidates=patches,
+    noise_margin=0.02,
+    objective="Prefer the simpler patch.",
+)
 ```
 
 Different providers judge each sampled pair in opposite orders. Each call uses
-at most `max_queries` steps (default 30). Bradley-Terry ranks valid reports.
-SIFT never replaces the holdout gate. Only passing patches within the noise
-margin of the best passing mean qualify. Zero or over ten qualifiers raise
-`ValueError`. One qualifier or an incomplete panel keeps the mechanical winner.
+at most `max_queries` steps (default 30). At the default `900s` per step,
+30 sequential steps can take `27000s`, exceeding CAO's `8700s` workflow
+script timeout. Set `max_queries` and `timeout_s` together so that
+`max_queries * timeout_s` leaves time for the rest of the workflow.
+
+Bradley-Terry ranks valid reports. SIFT never replaces the holdout gate.
+Only passing patches within the noise margin of the best passing mean
+qualify. If none qualify or more than ten do, `tie_break` raises `ValueError`.
+One qualifier or an incomplete panel keeps the mechanical winner.
+Tied rankings favor the higher holdout mean, then the earlier input.
 Codex runs with `--yolo`, so read-only access is prompt-only. No live judge
 run has been verified.
 
