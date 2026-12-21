@@ -69,9 +69,9 @@ class BacklogEvent(EventPayload):
     conductor_launch_id: Annotated[int, Field(ge=1)] | None = None
     reserved_until: Counter | None = None
     observed: Observed | None = None
-    # 2c: how an approval came about. Only inherited approvals carry it, so operator approval
+    # 2c: only an approval inherited from a group receipt carries it, so operator approval
     # payloads stay byte-identical to 2b's.
-    via: Literal["item", "group", "inherited"] | None = None
+    via: Literal["inherited"] | None = None
 
 
 # Python serializes module imports before refresh and request threads can record.
