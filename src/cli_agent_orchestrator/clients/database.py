@@ -4479,6 +4479,13 @@ def _release_tasks_best_effort(terminal_ids: List[str]) -> None:
             logger.warning(
                 "Task release failed for terminal %s: %s", terminal_id, type(exc).__name__
             )
+    try:
+        # Best effort: a refresh hint never fails teardown. The backlog timer stays the guarantee.
+        from cli_agent_orchestrator.services.backlog import refresh as backlog_refresh
+
+        backlog_refresh.hint()
+    except Exception as exc:
+        logger.debug("Backlog refresh hint failed: %s", type(exc).__name__)
 
 
 def mark_terminal_kept(

@@ -231,17 +231,31 @@ def get_backlog_mode() -> str:
 
 def get_backlog_activation(local_installation: bool) -> tuple[str, str, int | None]:
     """Read the backlog mode, attempts mode and external TTL from one startup settings read."""
+    mode, attempts, numbers = get_backlog_activation_settings(local_installation)
+    return mode, attempts, numbers["external_ttl_seconds"]
+
+
+def get_backlog_activation_settings(
+    local_installation: bool,
+) -> tuple[str, str, dict[str, int | None]]:
+    """The backlog mode, attempts mode and every attempts number, from one settings read."""
     from cli_agent_orchestrator.utils.backlog_mode import (
         attempts_mode,
         configured_mode,
         external_ttl_seconds,
+        max_heavy,
+        reservation_seconds,
     )
 
     settings = _load()
     return (
         configured_mode(settings),
         attempts_mode(settings, local_installation),
-        external_ttl_seconds(settings),
+        {
+            "external_ttl_seconds": external_ttl_seconds(settings),
+            "reservation_seconds": reservation_seconds(settings),
+            "max_heavy": max_heavy(settings),
+        },
     )
 
 

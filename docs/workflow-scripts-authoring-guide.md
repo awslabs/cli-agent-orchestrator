@@ -46,8 +46,19 @@ emit_output({"reviewed": True})
   environment, post to `/terminals/run-step`, and return a `StepHandle`.
   **A `recovery=` passed to `run_step` is validated by the server but not by the
   shim** — see the recovery section for when a bad value is caught.
-- **`StepHandle` has five fields:** `.step_id`, `.terminal_id`, `.output`,
-  `.status`, and `.replayed`. **`.replayed` qualifies `.terminal_id`.** When it
+- **Both step calls accept two waiting options through `**opts`:** pass
+  `timeout_excludes_waiting=True` to pause the completion timeout while the agent
+  awaits a user answer, and `max_waiting=<seconds>` to bound the cumulative wait.
+  Reaching the cap fails the step as HTTP 504 with `kind="timeout"` ("reached its
+  user-wait limit"); `max_waiting` without the flag is rejected with HTTP 422.
+  The client adds the cap to its socket budget. Without a cap, user waiting and
+  the socket read have no time limit — but the script runner still stops the
+  whole script at `WORKFLOW_SCRIPT_TIMEOUT` (8,700 s), so a step cannot wait
+  longer than what is left of that budget, and a larger `max_waiting` has no
+  effect there.
+- **`StepHandle` has six fields:** `.step_id`, `.terminal_id`, `.output`,
+  `.status`, `.replayed`, and `.waited_seconds`. **`.replayed` qualifies
+  `.terminal_id`.** When it
   is `True` the server returned a stored result and ran nothing at all, and
   `.terminal_id` is the ORIGINAL id — it names a terminal that **no longer
   exists**. That flag is the only thing standing between you and reading,
@@ -55,6 +66,9 @@ emit_output({"reviewed": True})
   `.terminal_id`. It defaults to `False`, so a `StepHandle` you construct
   yourself in a test keeps working unchanged. A replayed `.terminal_id` is
   `None` when the stored attempt failed before its terminal existed.
+  `.waited_seconds` is set only when the call passed
+  `timeout_excludes_waiting=True` — the seconds the step spent awaiting user
+  answers; every waiting-unaware call (and its replays) has it `None`.
 - **`emit_output(value)`** prints the run-level `CAO_WORKFLOW_OUTPUT:{json}`
   sentinel line the server scans once your script exits — a one-line
   convenience so you never hand-format the prefix/JSON encoding yourself.
