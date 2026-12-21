@@ -254,6 +254,10 @@ def stub(monkeypatch):
         200,
         {"items": [{"item_id": ITEM_ID, "key": "one"}], "next_after": None},
     )
+    server.routes[("GET", "/backlog/status")] = (
+        200,
+        {"mode": "effective", "attempts": "effective", "agents": "effective"},
+    )
     try:
         yield server
     finally:
@@ -302,7 +306,8 @@ def test_an_allowed_kind_posts_only_its_fields_with_caller_and_key(stub):
         )
     )
     assert result == {"ok": True, "request": {"request_id": "cd" * 32, "status": "pending"}}
-    (call,) = stub.calls
+    status, call = stub.calls
+    assert status["path"] == "/backlog/status"
     assert call["method"] == "POST"
     assert call["query"] == {"caller_id": [CALLER]}
     assert call["headers"]["idempotency-key"] == "retry-1"
@@ -315,7 +320,7 @@ def test_without_a_request_key_each_call_gets_a_new_random_key(stub):
     stub.routes[("POST", "/backlog/workplaces/demo/requests")] = (202, {"status": "pending"})
     for _ in range(2):
         run(backlog_tools.backlog_request("demo", "propose", "idea", title="Idea"))
-    keys = [call["headers"]["idempotency-key"] for call in stub.calls]
+    keys = [call["headers"]["idempotency-key"] for call in stub.calls if call["method"] == "POST"]
     assert len(set(keys)) == 2
     assert all(16 <= len(key) <= 128 for key in keys)
 
@@ -459,3 +464,26 @@ def test_an_unreachable_server_is_an_error_not_a_raise(monkeypatch):
     monkeypatch.setenv("CAO_TERMINAL_ID", CALLER)
     result = run(backlog_tools.backlog_list("demo"))
     assert result == {"ok": False, "error": "backlog unavailable"}
+
+
+@pytest.mark.parametrize(
+    "status_body",
+    [
+        {"mode": "effective", "attempts": "effective"},
+        {"mode": "diagnostic", "reason": "tasks_required"},
+        {"mode": "effective", "attempts": "effective", "agents": "off"},
+    ],
+    ids=["agents-absent", "diagnostic", "agents-other"],
+)
+def test_a_server_that_ignores_caller_id_gets_no_agent_request(stub, status_body):
+    """With attempts on but the flag off on the server, caller_id is ignored there.
+
+    Posting anyway would record the agent's request as the local operator's own.
+    """
+    from cli_agent_orchestrator.mcp_server import backlog_tools
+
+    stub.routes[("GET", "/backlog/status")] = (200, status_body)
+    result = run(backlog_tools.backlog_request("demo", "propose", "idea", title="Idea"))
+    assert result["ok"] is False
+    assert "agent requests are off" in result["error"]
+    assert [call["method"] for call in stub.calls] == ["GET"]

@@ -149,6 +149,16 @@ def test_flag_off_ignores_caller_id_as_2b_does(cao, tmp_path, variant):
         assert item_row(database, "one")[0] == "local-operator"
 
 
+def test_status_reports_agents_only_when_the_server_honours_caller_id(cao, tmp_path):
+    _, settings, _ = cao
+    for mcp, expected in ((True, "effective"), (False, None), (None, None)):
+        configure(settings, mcp=mcp)
+        with client() as api:
+            body = api.get("/backlog/status").json()
+            assert body.get("agents") == expected, mcp
+            assert body["attempts"] == "effective"
+
+
 # ------------------------------------------------------------------ roles on the route
 
 
