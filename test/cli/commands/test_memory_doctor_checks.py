@@ -60,7 +60,7 @@ class Store:
         title: str | None = None,
         body: str = "",
         dates: tuple[str, ...] | None = None,
-        lifecycle: str | None = None,
+        tags: str = "",
         index_updated: str | None = "auto",
         in_index: bool = True,
         db: bool = True,
@@ -77,11 +77,11 @@ class Store:
         path = wiki / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         lines = [
-            f"<!-- id: {uuid.uuid4()} | scope: {scope} | type: {memory_type} | tags:  -->",
+            f"<!-- id: {uuid.uuid4()} | scope: {scope} | type: {memory_type} | tags: {tags} -->",
+            "",
+            f"# {title or key}",
+            "",
         ]
-        if lifecycle is not None:
-            lines.append(f"<!-- cao-lifecycle: {lifecycle} -->")
-        lines += ["", f"# {title or key}", ""]
         if dates:
             for stamp in dates:
                 lines += [f"## {stamp}", body, ""]
@@ -109,7 +109,7 @@ class Store:
                     scope_id,
                     "native",
                     str(path),
-                    "",
+                    tags,
                     created,
                     created,
                     access_count,
@@ -135,6 +135,28 @@ class Store:
     def sql(self, statement: str, params: tuple = ()) -> None:
         with closing_transaction(sqlite3.connect(self.db_path)) as connection:
             connection.execute(statement, params)
+
+    def vault_row(self, key: str, *, scope: str = "global", access_count: int = 0) -> None:
+        """A metadata row the vault reconciler owns: it has no topic file here."""
+        self.sql(
+            "insert into memory_metadata (id, key, memory_type, scope, scope_id, "
+            "source_kind, file_path, tags, created_at, updated_at, access_count, "
+            "last_accessed_at) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                str(uuid.uuid4()),
+                key,
+                "reference",
+                scope,
+                None,
+                "vault",
+                f"/vault/{key}.md",
+                "",
+                _stamp(2),
+                _stamp(2),
+                access_count,
+                _stamp(1) if access_count else None,
+            ),
+        )
 
     def edge(self, source: str, target: str, *, kind: str = "supersedes", scope: str = "global"):
         self.sql(
@@ -269,18 +291,18 @@ def test_checks_write_nothing_under_the_memory_home_or_the_database(store, tmp_p
 # =============================================================================
 
 
-def test_state_notes_use_kind_first_then_the_word_rule(store):
+def test_state_notes_use_the_state_tags_first_then_the_word_rule(store):
     store.note("conductor-resume-a", dates=(_stamp(20),), access_count=2, last_accessed=_stamp(3))
     store.note("weekly-notes", title="Handoff for the night shift", dates=(_stamp(10),))
-    store.note("plain-lesson", lifecycle="status=active kind=state", dates=(_stamp(5),))
-    store.note("status-of-the-art", lifecycle="kind=fact", dates=(_stamp(5),))
+    store.note("plain-lesson", tags="lesson,kind=state", dates=(_stamp(5),))
     store.note("unrelated-lesson", body="the status of the build was pending")
 
     report = _run("--check", "state")["checks"]["state"]
 
     by_key = {note["key"]: note for note in report["notes"]}
     assert set(by_key) == {"conductor-resume-a", "weekly-notes", "plain-lesson"}
-    assert by_key["plain-lesson"]["source"] == "kind"
+    assert by_key["plain-lesson"]["source"] == "tag"
+    assert by_key["plain-lesson"]["matched"] == ["kind=state"]
     assert by_key["conductor-resume-a"]["source"] == "word_rule"
     assert by_key["conductor-resume-a"]["matched"] == ["resume"]
     assert by_key["weekly-notes"]["matched"] == ["handoff"]
@@ -288,8 +310,28 @@ def test_state_notes_use_kind_first_then_the_word_rule(store):
     assert by_key["conductor-resume-a"]["last_read"].startswith(_stamp(3)[:10])
     assert by_key["weekly-notes"]["last_read"] is None
     assert report["candidates"] == 3
-    assert report["by_source"] == {"kind": 1, "word_rule": 2}
+    assert report["by_source"] == {"tag": 1, "word_rule": 2}
     assert report["dry_run"] is True
+
+
+def test_a_note_tagged_state_is_a_candidate_without_a_state_word(store):
+    """The injection rule's state tags mark a note as state; key and title need no word."""
+    store.note("night-shift-notes", tags="state")
+    store.note("weekly-digest", tags="review, Kind = State")
+    store.note("header-only", tags="kind:state", db=False)
+    store.note("plain-fact", tags="lesson,kind=fact")
+
+    report = _run("--check", "state")["checks"]["state"]
+    text = _text("--check", "state")
+
+    by_key = {note["key"]: note for note in report["notes"]}
+    assert set(by_key) == {"night-shift-notes", "weekly-digest", "header-only"}
+    assert {k: n["source"] for k, n in by_key.items()} == dict.fromkeys(by_key, "tag")
+    assert by_key["night-shift-notes"]["matched"] == ["state"]
+    assert by_key["weekly-digest"]["matched"] == ["kind = state"]
+    assert by_key["header-only"]["matched"] == ["kind:state"]
+    assert report["by_source"] == {"tag": 3, "word_rule": 0}
+    assert "(tag 3, word rule 0)" in text
 
 
 def test_state_word_list_is_overridable(store):
@@ -454,7 +496,6 @@ def _pair(key_a: str, key_b: str, *, text: bool, prefix: bool) -> memory_doctor.
             title=key,
             first_lines=[],
             dated_entries=[],
-            lifecycle={},
         )
 
     return memory_doctor.Pair(note(key_a), note(key_b), 0.9 if text else 0.1, 3 if prefix else 0)
@@ -614,11 +655,29 @@ def test_recall_bytes_and_repeats_when_the_log_has_them(store):
     assert report["repeats"]["share"] == pytest.approx(0.25)
 
 
-def test_recall_with_no_audit_log_reports_zero_events(store):
+def test_recall_with_no_audit_log_says_events_are_not_measurable(store):
     report = _run("--check", "recall")["checks"]["recall"]
 
-    assert report["recall_events"] == 0
+    assert report["recall_events"] == "not measurable from the audit log"
     assert report["result_bytes"] == "not measurable from the audit log"
+
+
+def test_recall_events_are_not_measurable_when_the_log_has_no_recall_lines(store):
+    """CAO writes no [memory_recalled] event, so a real log gives no count, not a measured 0."""
+    store.audit(
+        "2026-01-02",
+        [
+            "- 2026-01-02T00:00:00Z [memory_stored] scope=global — `x`",
+            "- 2026-01-02T00:00:01Z [memory_compiled] scope=global — `y`",
+        ],
+    )
+
+    report = _run("--check", "recall")["checks"]["recall"]
+    text = _text("--check", "recall")
+
+    assert report["audit_files"] == 1
+    assert report["recall_events"] == "not measurable from the audit log"
+    assert "recall: events not measurable from the audit log;" in text
 
 
 def test_save_counts_come_from_files_and_db_and_say_both_when_they_differ(store):
@@ -637,6 +696,27 @@ def test_save_counts_come_from_files_and_db_and_say_both_when_they_differ(store)
     assert saves["differ"] is True
     assert "audit" not in json.dumps(saves)
     assert "files 2 notes" in text and "db 1 rows" in text
+
+
+def test_vault_rows_are_not_counted_as_native_notes(store):
+    """Vault rows have no topic file under the memory home; the doctor counts native rows only."""
+    store.note("conductor-resume-shared")
+    store.note("read-once", access_count=1)
+    store.vault_row("conductor-resume-shared", access_count=7)
+    store.vault_row("vault-only", access_count=3)
+
+    report = _run("--check", "state", "--check", "recall", "--check", "usage")["checks"]
+    text = _text("--check", "recall")
+
+    saves = report["recall"]["saves"]
+    assert saves["db"]["metadata_rows"] == 2
+    assert saves["differ"] is False
+    assert "(they differ)" not in text
+    assert report["usage"]["returned"] == {"notes": 1, "never": 1, "access_sum": 1}
+    (state,) = report["state"]["notes"]
+    assert state["key"] == "conductor-resume-shared"
+    assert state["access_count"] == 0
+    assert state["last_read"] is None
 
 
 # =============================================================================

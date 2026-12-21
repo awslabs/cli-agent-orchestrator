@@ -344,9 +344,9 @@ def _inside(path: Path, root: Path) -> bool:
     default=",".join(memory_doctor.DEFAULT_STATE_WORDS),
     show_default=True,
     help=(
-        "Comma-separated words; a note without a lifecycle kind is a state candidate when one "
+        "Comma-separated words; a note without a state tag is a state candidate when one "
         "is a whole word of its key or title. The default lists words that name a task's "
-        "progress rather than a lasting fact. A note whose lifecycle line has kind= uses that."
+        "progress rather than a lasting fact. A note tagged state or kind=state is a candidate."
     ),
 )
 @click.option(

@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
 from cli_agent_orchestrator.services.memory_format import TOPIC_HEADER_RE, parse_index_entry
+from cli_agent_orchestrator.services.memory_injection_v2 import STATE_TAGS
 
 CHECK_NAMES: tuple[str, ...] = ("state", "families", "expiry", "recall", "usage")
 
@@ -71,7 +72,6 @@ _SIZE_FIELDS: tuple[str, ...] = ("result_bytes", "bytes")
 _SESSION_FIELDS: tuple[str, ...] = ("session_id", "session", "terminal_id")
 _QUERY_FIELDS: tuple[str, ...] = ("query", "key", "keys")
 
-_LIFECYCLE_RE = re.compile(r"^<!-- cao-lifecycle: (?P<fields>.*?) -->$", re.M)
 _AUDIT_LINE_RE = re.compile(r"^- (?P<ts>\S+) \[(?P<event>[^\]]+)\](?P<rest>.*)$")
 _AUDIT_FIELD_RE = re.compile(r"(?P<name>[a-z_][a-z0-9_]*)=(?P<value>(?:\\=|[^\s])*)")
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -98,7 +98,7 @@ class Note:
     title: str
     first_lines: list[str]
     dated_entries: list[datetime]
-    lifecycle: dict[str, str]
+    header_tags: str = ""
     db: Optional[dict[str, Any]] = None
     text_tokens: frozenset[str] = field(default_factory=frozenset)
 
@@ -109,6 +109,12 @@ class Note:
     @property
     def group(self) -> tuple[str, str]:
         return (self.scope, self.scope_id or "")
+
+    @property
+    def tags(self) -> set[str]:
+        """The note's tags as recall sees them: the database row's, else the topic header's."""
+        raw = str(self.db.get("tags") or "") if self.db else self.header_tags
+        return {part.strip().lower() for part in raw.split(",")}
 
     @property
     def newest(self) -> Optional[datetime]:
@@ -246,20 +252,15 @@ def _read_note(container: str, path: Path, family_lines: int, lenient: bool) -> 
         text = ""
     scope, scope_id = _identity_from_path(container, wiki, path)
     memory_type = "project"
+    header_tags = ""
     lines = text.splitlines()
     for line in lines[:5]:
         header = TOPIC_HEADER_RE.fullmatch(line)
         if header:
             scope = header.group("scope").strip() or scope
             memory_type = header.group("type").strip() or memory_type
+            header_tags = header.group("tags")
             break
-    lifecycle: dict[str, str] = {}
-    life = _LIFECYCLE_RE.search(text)
-    if life:
-        for item in life.group("fields").split():
-            name, sep, value = item.partition("=")
-            if sep:
-                lifecycle[name] = value
     title = ""
     body: list[str] = []
     for line in lines:
@@ -284,7 +285,7 @@ def _read_note(container: str, path: Path, family_lines: int, lenient: bool) -> 
         title=title,
         first_lines=body,
         dated_entries=dated,
-        lifecycle=lifecycle,
+        header_tags=header_tags,
     )
     note.text_tokens = frozenset(_tokens(" ".join([title, *body])))
     return note
@@ -322,7 +323,10 @@ def load_store(base_dir: Path, db_path: Path, options: Options, now: datetime) -
             db_status = "unreadable"
         else:
             try:
-                rows = _query(connection, "select * from memory_metadata")
+                # Vault rows have no topic file under the memory home; count native rows only.
+                rows = _query(
+                    connection, "select * from memory_metadata where source_kind = 'native'"
+                )
                 db_status = "ok" if rows is not None else "unreadable"
                 db_rows = [dict(r) for r in rows or []]
                 relationships = [
@@ -599,9 +603,10 @@ def check_families(store: Store, options: Options, pairs: list[Pair]) -> dict[st
 
 
 def _state_match(note: Note, words: tuple[str, ...]) -> tuple[Optional[str], list[str]]:
-    kind = note.lifecycle.get("kind")
-    if kind:
-        return ("kind", ["kind=state"]) if kind == "state" else (None, [])
+    # The state tags are the injection rule's own, so the doctor cannot drift from it.
+    tagged = sorted(note.tags & STATE_TAGS)
+    if tagged:
+        return ("tag", tagged)
     key_tokens = set(note.key.split("-"))
     title_tokens = set(_WORD_RE.findall(note.title.lower()))
     matched = [w for w in words if w in key_tokens or w in title_tokens]
@@ -624,7 +629,7 @@ def check_state(store: Store, options: Options, pairs: list[Pair]) -> dict[str, 
         )
     notes_out = []
     by_type: Counter[str] = Counter()
-    by_source: Counter[str] = Counter({"kind": 0, "word_rule": 0})
+    by_source: Counter[str] = Counter({"tag": 0, "word_rule": 0})
     for note in sorted(store.notes, key=lambda n: (n.scope, n.scope_id or "", n.key)):
         source, matched = _state_match(note, options.state_words)
         if source is None:
@@ -855,7 +860,8 @@ def check_recall(store: Store) -> dict[str, Any]:
     }
     return {
         "audit_files": files,
-        "recall_events": events,
+        # CAO itself writes no [memory_recalled] event today, so no such line is not a count.
+        "recall_events": events or NOT_MEASURABLE_AUDIT,
         "result_bytes": result_bytes,
         "repeats": repeats,
         "saves": saves,
@@ -962,7 +968,7 @@ def render_text(report: dict[str, Any]) -> list[str]:
         s = checks["state"]
         lines.append(
             f"state notes (dry run): {s['candidates']} candidates "
-            f"(kind {s['by_source']['kind']}, word rule {s['by_source']['word_rule']}); "
+            f"(tag {s['by_source']['tag']}, word rule {s['by_source']['word_rule']}); "
             f"{s['with_newer_in_family']} with a newer note in the family; "
             f"{s['never_read']} never read"
         )
@@ -1012,7 +1018,8 @@ def render_text(report: dict[str, Any]) -> list[str]:
             f"db {db_rows if db_rows is not None else 'n/a'} rows"
             + (" (they differ)" if saves["differ"] else "")
         )
-        lines.append(f"recall: events {r['recall_events']}; result bytes: {size}")
+        events = _fmt_measure(r["recall_events"], str)
+        lines.append(f"recall: events {events}; result bytes: {size}")
         lines.append(f"recall repeats within a session: {repeats}")
         lines.append(f"saves: {saves_text}")
     if "usage" in checks:
