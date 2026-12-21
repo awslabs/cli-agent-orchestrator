@@ -11,7 +11,7 @@ anything done.
 """
 
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from uuid import uuid4
 
 import requests
@@ -117,7 +117,7 @@ def _item_id(base: str, caller: str, key: str) -> str:
     return item_id
 
 
-def _guarded(call) -> Dict[str, Any]:
+def _guarded(call: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
     try:
         return call()
     except _Refused as refused:

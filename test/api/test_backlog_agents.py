@@ -167,7 +167,9 @@ def test_conductor_add_into_an_approved_group_is_approved_via_inherited(agents, 
     with client() as api:
         conducted(api, tmp_path)
         group_approved(api)
-        launch_principal = f"launch:{rows(database, 'SELECT launch_id FROM backlog_conductors')[0][0]}"
+        launch_principal = (
+            f"launch:{rows(database, 'SELECT launch_id FROM backlog_conductors')[0][0]}"
+        )
         receipt = agent_submit(
             api, CONDUCTOR, "add", key="child", title="Child", group="feature", check=ARTIFACT
         )
@@ -190,7 +192,9 @@ def test_inheritance_needs_an_approved_group_a_valid_check_and_an_add(agents, tm
     with client() as api:
         conducted(api, tmp_path)
         group_approved(api)
-        agent_submit(api, CONDUCTOR, "add", key="other", title="Other", group="other", check=ARTIFACT)
+        agent_submit(
+            api, CONDUCTOR, "add", key="other", title="Other", group="other", check=ARTIFACT
+        )
         agent_submit(api, CONDUCTOR, "add", key="nocheck", title="No check", group="feature")
         agent_submit(api, CONDUCTOR, "add", key="nogroup", title="No group", check=ARTIFACT)
         proposed = agent_submit(
@@ -271,7 +275,10 @@ def test_worker_add_is_403_with_zero_rows(agents, tmp_path):
         ("approve", {"key": "one"}),
         ("cancel", {"key": "one"}),
         ("set_weight", {"key": "one", "weight": "light"}),
-        ("observe_source", {"source_key": "feed", "source_generation": 1, "source_health": "healthy"}),
+        (
+            "observe_source",
+            {"source_key": "feed", "source_generation": 1, "source_health": "healthy"},
+        ),
         (
             "observe_attempt",
             {
@@ -573,7 +580,13 @@ def test_agent_events_carry_no_terminal_id_key_title_or_principal(cao, tmp_path,
         group_approved(api)
         worker_id, _ = worker(launch)
         agent_submit(
-            api, CONDUCTOR, "add", key=KEY_CANARY, title=TITLE_CANARY, group="feature", check=ARTIFACT
+            api,
+            CONDUCTOR,
+            "add",
+            key=KEY_CANARY,
+            title=TITLE_CANARY,
+            group="feature",
+            check=ARTIFACT,
         )
         agent_submit(api, worker_id, "propose", key="idea", title=TITLE_CANARY)
         refresh(api)

@@ -311,7 +311,13 @@ def test_an_allowed_kind_posts_only_its_fields_with_caller_and_key(stub):
     assert call["method"] == "POST"
     assert call["query"] == {"caller_id": [CALLER]}
     assert call["headers"]["idempotency-key"] == "retry-1"
-    assert call["body"] == {"kind": "hold", "key": "one", "who": "user", "on": "none", "ask": "Need you"}
+    assert call["body"] == {
+        "kind": "hold",
+        "key": "one",
+        "who": "user",
+        "on": "none",
+        "ask": "Need you",
+    }
 
 
 def test_without_a_request_key_each_call_gets_a_new_random_key(stub):
