@@ -1153,6 +1153,59 @@ def test_cli_delete_through_a_join_keeps_note_and_explains(
     assert "joined project" not in other.output
 
 
+def _vault_mapping_project(monkeypatch: pytest.MonkeyPatch, root: Path, scope_id: str) -> None:
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.vault.config import (
+        FolderMapping,
+        VaultConfig,
+        VaultSpec,
+    )
+
+    root.mkdir()
+    config = VaultConfig(
+        enabled=True,
+        vaults=[
+            VaultSpec(
+                id="join-test",
+                root=str(root),
+                managed_folder="CAO",
+                mappings=[
+                    FolderMapping(folder="Project", scope="project", scope_id=scope_id),
+                    FolderMapping(folder="CAO", scope="global", writable=True),
+                ],
+            )
+        ],
+    )
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: config)
+
+
+def test_vault_mapped_joined_source_is_not_injected_or_recalled(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc, web_repo = _joined_note_setup(tmp_path, isolated_db, monkeypatch)
+    context = {"cwd": str(web_repo)}
+    note = svc.base_dir / "github-work-acme-widgets" / "wiki" / "project" / "joined-note.md"
+    assert resolve_project_id(web_repo) == "github-com-acme-widgets"
+    assert "joined-note" in svc.get_memory_context(context)
+    _vault_mapping_project(monkeypatch, tmp_path / "vault", "github-work-acme-widgets")
+
+    assert note.exists()
+    assert "joined-note" not in svc.get_memory_context(context)
+    assert _run(svc.recall(query="joined-note", scope="project", terminal_context=context)) == []
+
+
+def test_unmapped_joined_source_is_still_injected_when_vault_is_on(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc, web_repo = _joined_note_setup(tmp_path, isolated_db, monkeypatch)
+    context = {"cwd": str(web_repo)}
+    _vault_mapping_project(monkeypatch, tmp_path / "vault", "github-com-other-elsewhere")
+
+    assert "joined-note" in svc.get_memory_context(context)
+    hits = _run(svc.recall(query="joined-note", scope="project", terminal_context=context))
+    assert {hit.key for hit in hits} == {"joined-note"}
+
+
 def test_project_list_skips_quarantine_folder(
     tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

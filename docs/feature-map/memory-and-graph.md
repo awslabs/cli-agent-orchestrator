@@ -87,9 +87,11 @@ In an isolated home (`HOME=$(mktemp -d)`), drive it with a stub `ssh`:
    bare `ssh -G <alias>` from `PATH`, so put it first: `export PATH="$HOME/bin:$PATH"`.
 2. Create two repositories: `git init a && git -C a remote add origin git@github-work:acme/widgets.git`
    and `git init b && git -C b remote add origin https://github.com/acme/widgets.git`.
-3. Enable the setting: `cao config set memory.project_identity.enabled true`.
-4. Run `cao memory which` in `a` and in `b`. Both print `Project: github-com-acme-widgets`;
-   the one in `a` also lists `github-work-acme-widgets`.
+3. Create the database with `cao init`, then enable the setting:
+   `cao config set memory.project_identity.enabled true`.
+4. Run `cao memory which` in `a`, then in `b`. Both print `Project: github-com-acme-widgets`.
+   Once `a` has resolved, both also list `github-work-acme-widgets`, because it is
+   a join source of the shared project.
 5. `cao memory project list` prints the receipt of the joined legacy identity;
    `cao memory project split <join-id>` removes that old identity from contextual recall.
 

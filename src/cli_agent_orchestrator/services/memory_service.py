@@ -6419,7 +6419,7 @@ class MemoryService:
             project_dir = self._get_project_dir(scope_val, scope_id)
             wiki_dir = project_dir / "wiki"
 
-            native_dirs, vault_bindings, max_body_chars, _vault_config = self._resolve_sources(
+            native_dirs, vault_bindings, max_body_chars, vault_config = self._resolve_sources(
                 scope_val, terminal_context, scan_all=False
             )
             scope_entries: list[tuple[Path, str, dict]] = []
@@ -6448,6 +6448,18 @@ class MemoryService:
                         if scope_val in (MemoryScope.SESSION.value, MemoryScope.AGENT.value):
                             if entry.get("scope_id") != scope_id:
                                 continue
+                        # A joined source can be vault-mapped while the current
+                        # id is not; recall hides its native replica, so must we.
+                        entry_scope_id = entry.get("scope_id")
+                        if scope_val == MemoryScope.PROJECT.value:
+                            dir_name = native_wiki_dir.parent.name
+                            entry_scope_id = (
+                                dir_name if dir_name not in {"global", "federated"} else None
+                            )
+                        if self._native_entry_is_vault_mapped(
+                            scope_val, entry_scope_id, vault_config
+                        ):
+                            continue
                         scope_entries.append((native_wiki_dir, wiki_resolved, entry))
             # U7 adds injectable vault candidates here. A missing native index
             # must not skip this scope, because a vault-only mapping has none.
