@@ -16,6 +16,7 @@ import pytest
 import sift
 from integrity import IntegrityError
 
+from cao_workflow import ShimHTTPError
 from cli_agent_orchestrator.agent_plugins import store
 from cli_agent_orchestrator.providers import claude_code, codex
 from cli_agent_orchestrator.utils import agent_profiles, env
@@ -177,10 +178,11 @@ def report(winner, state="completed", reason="simpler"):
     return {"state": state, "output_json": json.dumps({"winner": winner, "reason": reason})}
 
 
-def panel(*records):
+def panel(*records, failures=()):
     """Stub CAO dispatch and the independent run view.
 
     :param records: step records in dispatch order. None omits a record. Further votes are ties.
+    :param failures: exceptions to raise after recording the corresponding submissions.
     :returns: injected keyword arguments, calls and step counts at each read.
     """
     calls, reads, view = [], [], {}
@@ -193,6 +195,8 @@ def panel(*records):
         entry = records[index] if index < len(records) else report("tie")
         if entry is not None:
             view[step_id] = {"id": step_id, **entry}
+        if index < len(failures):
+            raise failures[index]
         return SimpleNamespace(output=report("B")["output_json"])
 
     def read():
@@ -225,6 +229,50 @@ def test_run_sift_spends_one_step_per_order_with_distinct_providers(paths):
         assert json.dumps(SCHEMA, separators=(",", ":")) in prompt
         seen[a, b] = provider
     assert all(seen[a, b] != seen[b, a] for a, b in seen)
+
+
+@pytest.mark.parametrize(
+    "judges, indices",
+    [
+        (JUDGES, [0, 1, 1, 0, 0, 1]),
+        ((JUDGES[0], ("claude_code", "alternate"), JUDGES[1]), [0, 2, 2, 1, 0, 2]),
+        ((JUDGES[0], JUDGES[1], ("third", "judge")), [0, 1, 1, 2, 2, 0]),
+    ],
+)
+def test_run_sift_rotates_pair_orders_and_agents_within_providers(paths, judges, indices):
+    """Rotate the starting provider per pair and visit every judge in its own provider cycle."""
+    kw, calls, _ = panel()
+    sift.triage_targets(paths[:3], OBJECTIVE, judges=judges, **kw)
+    assert [(provider, agent) for provider, agent, *_ in calls] == [judges[i] for i in indices]
+    assert all(a[0] != b[0] for a, b in zip(calls[::2], calls[1::2]))
+
+
+@pytest.mark.parametrize("status", [502, 504])
+def test_run_sift_ignores_a_failed_step_report_and_finishes_the_panel(paths, status):
+    """A crash or timeout after submission leaves one vote and cannot change the holdout winner."""
+    kw, calls, reads = panel(report("A"), report("A"), failures=[ShimHTTPError(status, "{}")])
+    result = sift.triage_targets(paths[:2], OBJECTIVE, **kw)
+    assert len(calls) == 2 and reads == [2]
+    assert (result.asked, result.answered, result.complete) == (2, 1, False)
+    assert result.strengths == pytest.approx(sift.bradley_terry(2, [(1, 0, 1)]))
+
+    kw, calls, reads = panel(report("B"), report("A"), failures=[ShimHTTPError(status, "{}")])
+    candidates = [(paths[0], 0.90, True), (paths[1], 0.89, True)]
+    assert sift.tie_break(0.6, candidates, 0.02, OBJECTIVE, **kw) == paths[0]
+    assert len(calls) == 2 and reads == [2]
+
+
+@pytest.mark.parametrize(
+    "fatal",
+    [ShimHTTPError(status, "{}") for status in (400, 401, 409, 422, 500)] + [OSError("offline")],
+)
+def test_run_sift_propagates_fatal_errors_immediately_after_a_worker_failure(paths, fatal):
+    """A previous failed judge cannot hide a workflow halt or any other non-worker error."""
+    kw, calls, reads = panel(failures=[ShimHTTPError(502, "{}"), fatal])
+    with pytest.raises(type(fatal)) as caught:
+        sift.triage_targets(paths[:3], OBJECTIVE, **kw)
+    assert caught.value is fatal
+    assert len(calls) == 2 and not reads
 
 
 def test_run_sift_converts_both_orientations_to_the_same_winner(paths):
