@@ -19,8 +19,11 @@ from cli_agent_orchestrator.utils.backlog_mode import attempts_active
 from . import conductor, history, projector, requests, store, tasks
 from .migration import connect
 from .models import (
+    CONDUCTOR_KINDS,
     LOCAL_OPERATOR,
+    WORKER_KINDS,
     Accept,
+    Add,
     BindConductor,
     ClearConductor,
     ConductorBody,
@@ -29,6 +32,7 @@ from .models import (
     Projection,
     Snapshot,
     Start,
+    agent_principal,
 )
 
 logger = logging.getLogger(__name__)
@@ -225,6 +229,30 @@ class RefreshCoordinator:
                 if exists is None:
                     raise store.NotFound
             return requests.enqueue(connection, slug, key, intent, actor, now_ms(), mirror=mirror)
+
+    def agent_actor(self, slug: str, caller_id: str, intent: Intent) -> Principal:
+        """Resolve an agent's principal and role on the server (2c, §2.6). Writes nothing.
+
+        Advisory: this keeps an honest agent on a wrong plan from undoing the operator's
+        blockers. It is not a defence against impersonation, which waits for #1674.
+        """
+        if intent.kind not in CONDUCTOR_KINDS or (isinstance(intent, Add) and intent.source_key):
+            raise Forbidden("advisory local operator required")
+        with connect(self.database) as connection:
+            store.workplace(connection, slug)
+            if not caller_id or not conductor.terminal_exists(connection, caller_id):
+                raise Forbidden("conductor or its worker required")
+            launch = conductor.newest_open_launch(connection, caller_id)
+            bound = conductor.live_binding(connection, slug)
+            if launch is None or bound is None:
+                raise Forbidden("conductor or its worker required")
+            if launch == bound:
+                return agent_principal(launch)
+            if not conductor.descends(connection, launch, bound):
+                raise Forbidden("conductor or its worker required")
+        if intent.kind not in WORKER_KINDS:
+            raise Forbidden("kind not allowed for a worker")
+        return agent_principal(launch)
 
     def request(self, slug: str, request_id: str) -> dict:
         with connect(self.database) as connection:

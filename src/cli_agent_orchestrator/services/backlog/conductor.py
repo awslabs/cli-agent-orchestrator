@@ -11,7 +11,7 @@ import sqlite3
 from typing import Any
 
 from . import history
-from .models import BindConductor, ClearConductor, Observed, Pending
+from .models import MAX_LINEAGE_HOPS, BindConductor, ClearConductor, Observed, Pending
 
 COUNTED_PRIMITIVES = ("operator_launch", "operator_add")
 CANDIDATE_CAP = 50
@@ -205,6 +205,35 @@ def binding_row(connection: sqlite3.Connection, slug: str) -> sqlite3.Row | None
         "SELECT * FROM backlog_conductors WHERE workplace=?", (slug,)
     ).fetchone()
     return row
+
+
+def live_binding(connection: sqlite3.Connection, slug: str) -> int | None:
+    """The bound launch when the binding is `live` and its launch still is, else None."""
+    row = binding_row(connection, slug)
+    if row is None or row["observed"] != "live":
+        return None
+    if not launch_live(connection, row["launch_id"], row["terminal_id"]):
+        return None
+    return int(row["launch_id"])
+
+
+def descends(connection: sqlite3.Connection, launch_id: int, ancestor: int) -> bool:
+    """Whether the launch descends from ``ancestor`` through recorded parent launches.
+
+    At most ``MAX_LINEAGE_HOPS`` hops. A missing or pruned edge ends the walk: unknown
+    lineage is not lineage.
+    """
+    current = launch_id
+    for _ in range(MAX_LINEAGE_HOPS):
+        row = connection.execute(
+            "SELECT parent_launch_id FROM spawn_edges WHERE launch_id=?", (current,)
+        ).fetchone()
+        if row is None or row[0] is None:
+            return False
+        current = row[0]
+        if current == ancestor:
+            return True
+    return False
 
 
 def binding_state(row: sqlite3.Row | None) -> str:
