@@ -52,7 +52,7 @@ def _caller() -> str:
 def _base(workplace: str) -> str:
     if not isinstance(workplace, str) or not _SLUG.fullmatch(workplace):
         raise _Refused({"ok": False, "error": "invalid workplace slug"})
-    return f"{API_BASE_URL}/backlog/workplaces/{workplace}"
+    return f"/backlog/workplaces/{workplace}"
 
 
 def _error(response: Any) -> Dict[str, Any]:
@@ -72,18 +72,26 @@ def _json(response: Any) -> Any:
         ) from None
 
 
-def _get(url: str, params: Dict[str, Any]) -> Any:
+def _get(path: str, params: Dict[str, Any]) -> Any:
+    # The local bearer goes only to API_BASE_URL (test_bearer_scope_boundary.py).
     return requests.get(
-        url, params=params, headers=mcp_utils._auth_headers() or None, timeout=_mcp_timeout()
+        f"{API_BASE_URL}{path}",
+        params=params,
+        headers=mcp_utils._auth_headers() or None,
+        timeout=_mcp_timeout(),
     )
 
 
-def _post(url: str, caller: str, body: Dict[str, Any], request_key: Optional[str]) -> Any:
+def _post(path: str, caller: str, body: Dict[str, Any], request_key: Optional[str]) -> Any:
     headers = dict(mcp_utils._auth_headers())
     # A retry may reuse its key. Without one, each call is a new request.
     headers["Idempotency-Key"] = request_key or uuid4().hex
     return requests.post(
-        url, params={"caller_id": caller}, json=body, headers=headers, timeout=_mcp_timeout()
+        f"{API_BASE_URL}{path}",
+        params={"caller_id": caller},
+        json=body,
+        headers=headers,
+        timeout=_mcp_timeout(),
     )
 
 
@@ -94,7 +102,7 @@ def _require_agents() -> None:
     settings than the backlog server's last start), the server ignores ``caller_id``, and the
     request would be recorded as the local operator's own.
     """
-    response = _get(f"{API_BASE_URL}/backlog/status", {})
+    response = _get("/backlog/status", {})
     body = _json(response) if 200 <= response.status_code < 300 else None
     if not isinstance(body, dict) or body.get("agents") != "effective":
         raise _Refused(
