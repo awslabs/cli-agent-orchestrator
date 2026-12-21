@@ -1,7 +1,9 @@
 # Memory and graph
 
 The code citations in this partial entry were checked against commit
-`ce854a8b3fb06bc8dc8ff7e7bbb11073c22df895`.
+`ce854a8b3fb06bc8dc8ff7e7bbb11073c22df895`, except the citations about note kinds,
+approved ruling pins and state notes (such as `CuratorStateSource`), which were
+checked against the change that added that code (pull request #1640).
 
 ## What exists
 
@@ -92,7 +94,7 @@ Relationship editing and vault operations are not covered by these drive steps.
 
 - **Symptom:** A `memory_type=user` note appears to be human-authored. **Cause:** Type is a classification, not provenance. **Fix:** Inspect source metadata (`docs/memory.md`).
 - **Symptom:** An unlisted agent-authored ruling does not pin. **Cause:** Approval is the key list, not the note's source. **Fix:** List the reviewed key in settings (`build_injection_v2` in `src/cli_agent_orchestrator/services/memory_injection_v2.py`).
-- **Symptom:** A listed provider-import ruling or a state note does not appear in startup context. **Cause:** Imported rulings cannot pin, and curated recall excludes state. **Fix:** Check the warning for imported rulings; use explicit recall for state notes (`MemoryService.get_memory_context_v2` in `src/cli_agent_orchestrator/services/memory_service.py`, `CuratorStateSource` in `src/cli_agent_orchestrator/services/memory_provider_import_policy.py`).
+- **Symptom:** A listed provider-import ruling or a state note does not appear in startup context. **Cause:** Imported rulings cannot pin, and every first-message path excludes state notes: the v1 block and the v2 block, their related notes and worker briefing all skip `kind=state`, and curated recall excludes it too. **Fix:** Check the warning for imported rulings; use explicit recall for state notes (`MemoryService.get_memory_context` and `MemoryService.get_memory_context_v2` in `src/cli_agent_orchestrator/services/memory_service.py`, `_eligible` in `src/cli_agent_orchestrator/services/memory_injection_v2.py`, `resolve_memory_pack` in `src/cli_agent_orchestrator/services/memory_briefing.py`, `CuratorStateSource` in `src/cli_agent_orchestrator/services/memory_provider_import_policy.py`).
 - **Symptom:** The approval setting appears to protect against an agent with shell access. **Cause:** It is an operator control, not an OS boundary. **Fix:** Restrict shell and settings-file access separately (`docs/memory.md`).
 
 ## Provider imports
@@ -184,7 +186,7 @@ For local worker delegation, first enable `memory.briefing.enabled` (default
 
 ### How to drive it
 
-Illustrative MCP call (not executed as part of the captured stdout above):
+Illustrative MCP call (not executed for this page, so no output is shown):
 with the briefing opt-in enabled, from a local CAO agent terminal, invoke
 `assign(agent_profile="developer", message="Fix the bug", memory={"keys": ["example-key"], "query": "database fix"})`.
 For a briefed worker, inspect `memory_briefing.briefed` (key/scope pairs),

@@ -686,6 +686,12 @@ imports; an explicit recall can make an imported note eligible. A metadata DB
 query failure excludes every native candidate in that batch (`lookup-failed`),
 while a file/index lookup failure excludes only its candidate. Row-less
 untagged candidates use index tags without loading their note bodies.
+The built-in `kind.state` source is also always on for curator recall and for
+`cao memory list --query --explain` injection verdicts. It reads each native
+candidate's topic file and excludes a `kind=state` note (`state-note`). If it
+cannot find, read or decode that file (an `OSError` or `ValueError`), it
+excludes the candidate (`state-unreadable`): it fails closed. Vault candidates
+have no kind and pass it.
 
 Native entries, vault candidates and related targets are checked before their
 caps; vault exclusions happen before body loading. The same check also covers
