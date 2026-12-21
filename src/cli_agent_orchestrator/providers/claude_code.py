@@ -62,6 +62,29 @@ class _SettingsUnusable(Exception):
         self.claude_code_complains = claude_code_complains
 
 
+def _reject_non_json_constant(name: str) -> None:
+    """``parse_constant`` hook: ``NaN``, ``Infinity`` and ``-Infinity`` are not JSON.
+
+    Python's ``json.load`` accepts them, so without this hook CAO would treat a file
+    Claude Code rejects as usable and write it back.
+    """
+    raise ValueError(f"{name} is not JSON")
+
+
+def _parse_json_int(text: str) -> Any:
+    """``parse_int`` hook: an integer past Python's digit limit is valid JSON.
+
+    From Python 3.11 ``int()`` raises ``ValueError`` for more than 4300 digits, so
+    ``json.load`` would call a valid file "not valid JSON". Claude Code reads such a
+    number, so it is the same case as ``1e400``: return infinity, which loads fine and
+    later fails the ``allow_nan=False`` write-back, leaving the file as it is.
+    """
+    try:
+        return int(text)
+    except ValueError:
+        return float("inf")
+
+
 # Sentinel so _build_claude_command can tell "caller passed no profile, load it"
 # from "caller explicitly passed None" (native/missing profile). initialize()
 # loads the profile once and passes it in; direct callers omit it and get a
@@ -898,23 +921,9 @@ class ClaudeCodeProvider(BaseProvider):
                 if fallback_model:
                     command_parts.extend(["--fallback-model", str(fallback_model)])
 
-            # Add system prompt - escape newlines to prevent tmux chunking issues
-            system_prompt = profile.system_prompt if profile.system_prompt is not None else ""
-            system_prompt = self._apply_skill_prompt(system_prompt)
-            if system_prompt:
-                tmp_dir = CAO_HOME_DIR / "tmp"
-                tmp_dir.mkdir(parents=True, exist_ok=True)
-                prompt_file = tmp_dir / f"{self.terminal_id}.prompt"
-                prompt_file.write_text(system_prompt, encoding="utf-8")
-                try:
-                    prompt_file.chmod(0o600)
-                except OSError:
-                    pass
-                command_parts.extend(
-                    ["--append-system-prompt-file", self._translate_path(str(prompt_file), profile)]
-                )
-
-            # Add MCP config if present.
+            # Build the MCP config text up front (the file is written further down), so a
+            # profile number that is not valid JSON fails the launch before any file is
+            # written.
             # Forward CAO_TERMINAL_ID so MCP servers (e.g. cao-mcp-server)
             # can identify the current terminal for handoff/assign operations
             # and authorize them (#1062). Claude Code does not automatically
@@ -923,6 +932,7 @@ class ClaudeCodeProvider(BaseProvider):
             # An ephemeral helper always gets the strict config, empty when its
             # profile names no server, so no user or project MCP server loads
             # in place of the ones CAO configured.
+            mcp_text = None
             if profile.mcpServers or self._ephemeral:
                 mcp_config = {}
                 for server_name, server_config in (profile.mcpServers or {}).items():
@@ -944,10 +954,38 @@ class ClaudeCodeProvider(BaseProvider):
                     # reference, so the token is not written to the mcp.json.
                     mcp_config[server_name] = forward_local_token_ref(mcp_config[server_name])
 
+                try:
+                    mcp_text = json.dumps({"mcpServers": mcp_config}, allow_nan=False)
+                except ValueError:
+                    # YAML reads .inf and .nan as floats, and json.dumps would write them
+                    # as the words Infinity and NaN, which Claude Code cannot parse.
+                    raise ProviderError(
+                        "The agent profile's mcpServers holds a number that is not valid "
+                        "JSON (NaN or infinity); fix it in the profile."
+                    ) from None
+
+            # Add system prompt - escape newlines to prevent tmux chunking issues
+            system_prompt = profile.system_prompt if profile.system_prompt is not None else ""
+            system_prompt = self._apply_skill_prompt(system_prompt)
+            if system_prompt:
+                tmp_dir = CAO_HOME_DIR / "tmp"
+                tmp_dir.mkdir(parents=True, exist_ok=True)
+                prompt_file = tmp_dir / f"{self.terminal_id}.prompt"
+                prompt_file.write_text(system_prompt, encoding="utf-8")
+                try:
+                    prompt_file.chmod(0o600)
+                except OSError:
+                    pass
+                command_parts.extend(
+                    ["--append-system-prompt-file", self._translate_path(str(prompt_file), profile)]
+                )
+
+            # Write the MCP config built above, if present.
+            if mcp_text is not None:
                 tmp_dir = CAO_HOME_DIR / "tmp"
                 tmp_dir.mkdir(parents=True, exist_ok=True)
                 mcp_file = tmp_dir / f"{self.terminal_id}.mcp.json"
-                mcp_file.write_text(json.dumps({"mcpServers": mcp_config}), encoding="utf-8")
+                mcp_file.write_text(mcp_text, encoding="utf-8")
                 try:
                     mcp_file.chmod(0o600)
                 except OSError:
@@ -1155,6 +1193,10 @@ class ClaudeCodeProvider(BaseProvider):
           tell what it would be discarding. Only a missing file counts as empty.
         * A read-only file is left alone too: one with no write bit in its mode (root
           included), or one the user running CAO cannot write.
+        * A file holding a number that cannot be written back as JSON, such as ``1e400``
+          (Python reads it as infinity) or an integer of more than 4300 digits (Python
+          refuses to convert it), is left alone too. Claude Code reads those numbers
+          fine, so it shows no error (``claude_code_complains=False``).
         * A symlink (a dotfiles manager's) is followed: the target is replaced
           and the link stays.
         * The file is read and written as UTF-8 whatever the locale says, and
@@ -1163,8 +1205,10 @@ class ClaudeCodeProvider(BaseProvider):
         Whatever goes wrong here costs one warning, never the file's content, and
         the launch goes on. For a file CAO leaves alone because it is unusable, Claude
         Code reports the same fault itself (a "Settings Error" dialog that CAO does
-        not answer, so the terminal waits for a person); for a failed write the
-        bypass dialog is the only consequence, and the startup handler answers it.
+        not answer, so the terminal waits for a person), except the overflow case
+        above, where it shows no error and the startup handler answers the bypass
+        dialog; for a failed write the bypass dialog is the only consequence, and
+        the startup handler answers it.
         """
         try:
             ClaudeCodeProvider._add_skip_bypass_prompt_key()
@@ -1213,7 +1257,9 @@ class ClaudeCodeProvider(BaseProvider):
             try:
                 existing_mode = stat.S_IMODE(os.stat(link_path).st_mode)
                 with open(link_path, encoding="utf-8") as f:
-                    loaded = json.load(f)
+                    loaded = json.load(
+                        f, parse_constant=_reject_non_json_constant, parse_int=_parse_json_int
+                    )
             except FileNotFoundError:
                 # Absent (or a link to nothing): nothing to lose, start empty.
                 existing_mode = None
@@ -1242,12 +1288,21 @@ class ClaudeCodeProvider(BaseProvider):
 
             settings["skipDangerousModePermissionPrompt"] = True
             try:
-                text = json.dumps(settings, indent=2, ensure_ascii=False)
-                text.encode("utf-8")
-            except UnicodeEncodeError:
-                # A lone surrogate escape in a value (legal JSON) cannot be UTF-8 text;
-                # keep it as the escape it was.
-                text = json.dumps(settings, indent=2)
+                try:
+                    text = json.dumps(settings, indent=2, ensure_ascii=False, allow_nan=False)
+                    text.encode("utf-8")
+                except UnicodeEncodeError:
+                    # A lone surrogate escape in a value (legal JSON) cannot be UTF-8 text;
+                    # keep it as the escape it was.
+                    text = json.dumps(settings, indent=2, allow_nan=False)
+            except ValueError:
+                # A valid number such as 1e400 loads as inf, which JSON cannot write
+                # back: the file would stop being JSON. Claude Code reads the number
+                # fine, so it shows no settings error; leave the file as it is.
+                raise _SettingsUnusable(
+                    "it holds a number too large to write back as JSON (such as 1e400)",
+                    claude_code_complains=False,
+                ) from None
             settings_path.parent.mkdir(parents=True, exist_ok=True)
             # PID-suffixed so a stale tmp file from a prior crashed process
             # can never collide with -- or be clobbered by -- this write.
