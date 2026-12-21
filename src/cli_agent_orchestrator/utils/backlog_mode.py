@@ -84,3 +84,12 @@ def attempts_mode(settings: object, local_installation: bool) -> str:
 def attempts_active(mode: str) -> bool:
     """The one gate for attempt DDL, routes, leaves and the attempts-off re-projection."""
     return mode in {"effective", "read_only"}
+
+
+def mcp_enabled(settings: object, local_installation: bool) -> bool:
+    """2c's agent principals and MCP tools: attempts effective and ``backlog.mcp.enabled`` true."""
+    if attempts_mode(settings, local_installation) != "effective":
+        return False
+    assert isinstance(settings, dict)
+    block = settings["backlog"].get("mcp")
+    return isinstance(block, dict) and block.get("enabled") is True

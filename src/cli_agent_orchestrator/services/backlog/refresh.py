@@ -112,6 +112,8 @@ class AttemptSettings:
     external_ttl_ms: int = 0
     reservation_ms: int = 900_000
     max_heavy: int = 2
+    # 2c: agent principals on requests. Only ever true with attempts effective (local).
+    agents: bool = False
 
     @property
     def active(self) -> bool:
