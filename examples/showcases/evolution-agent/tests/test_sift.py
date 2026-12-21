@@ -65,6 +65,24 @@ def test_bradley_terry_balanced_wins_preserve_exact_ties():
     assert sift.bradley_terry(6, outcomes) == [0.0] * 6
 
 
+def test_bradley_terry_symmetric_runners_up_are_exactly_tied(paths):
+    """Both lose to item zero and split their pair, even with different opponent orders."""
+    data = [(0, 1, 1), (1, 2, 1), (2, 1, 1), (1, 0, 0), (0, 2, 1), (2, 0, 0)]
+    top, first, second = sift.bradley_terry(3, data)
+    assert top > first == second
+    votes = {(i, j): report("A" if s else "B") for i, j, s in data}
+    kw, _, _ = panel(*(votes[pair] for pair in sift.pair_schedule(3)))
+    result = sift.triage_targets(paths[:3], OBJECTIVE, **kw)
+    assert result.strengths[1] == result.strengths[2]
+    assert result.order == (0, 1, 2)
+
+
+def test_bradley_terry_rejects_a_prior_outside_float_range():
+    """An integer too large for a float is an invalid prior."""
+    with pytest.raises(ValueError):
+        sift.bradley_terry(2, [], prior=10**400)
+
+
 @pytest.mark.parametrize("prior", [0.5, 5e-324, 1.7e308])
 def test_bradley_terry_stays_finite_for_a_disconnected_graph(prior):
     """An undefeated item and an unobserved one stay finite for any positive finite prior."""
@@ -218,6 +236,16 @@ def test_run_sift_converts_both_orientations_to_the_same_winner(paths):
     assert reads == [2] and result.complete and result.answered == 2
     assert result.order == (1, 0)
     assert result.strengths == pytest.approx(sift.bradley_terry(2, [(0, 1, 0), (1, 0, 1)]))
+
+
+def test_run_sift_ignores_roundoff_only_for_ordering(paths, monkeypatch):
+    """One ULP must not swap tied runners-up or erase the original fitted scores."""
+    strengths = [2.0, -1.0, math.nextafter(-1.0, 0)]
+    monkeypatch.setattr(sift, "bradley_terry", lambda n, outcomes: strengths)
+    kw, _, _ = panel()
+    result = sift.triage_targets(paths[:3], OBJECTIVE, **kw)
+    assert result.order == (0, 1, 2)
+    assert result.strengths == tuple(strengths)
 
 
 def test_run_sift_binds_ids_to_the_input_and_task(paths):
@@ -501,6 +529,16 @@ def test_tie_break_keeps_first_mechanical_best_on_incomplete_panel(paths, runner
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("vote", ["tie", "A"])
+def test_tie_break_preserves_mechanical_order_on_a_complete_draw(paths, vote):
+    """Two draws or a split vote keep the higher mean, even if the weaker patch came first."""
+    candidates = [(paths[0], 0.89, True), (paths[1], 0.90, True)]
+    kw, calls, _ = panel(report(vote), report(vote))
+    assert sift.tie_break(0.6, candidates, 0.02, OBJECTIVE, **kw) == paths[1]
+    assert len(calls) == 2
+    assert calls[0][2].index(str(paths[1])) < calls[0][2].index(str(paths[0]))
+
+
 def test_tie_break_skips_judging_when_only_one_patch_qualifies(paths, monkeypatch):
     """The mechanical winner needs no workflow environment or CAO calls."""
     monkeypatch.delenv("CAO_WORKFLOW_GENERATION")
@@ -520,6 +558,9 @@ def test_tie_break_skips_judging_when_only_one_patch_qualifies(paths, monkeypatc
         (0, 0.9, -0.1),
         (0, 0.9, math.nan),
         (0, 0.9, math.inf),
+        pytest.param(10**400, 0.9, 0.1, id="huge-baseline"),
+        pytest.param(0, 10**400, 0.1, id="huge-candidate"),
+        pytest.param(0, 0.9, 10**400, id="huge-margin"),
     ],
 )
 def test_tie_break_refuses_invalid_measurements(paths, baseline, score, margin):
