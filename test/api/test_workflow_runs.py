@@ -2774,6 +2774,152 @@ async def test_yaml_status_and_result_agree_while_the_terminal_write_is_in_fligh
         workflow_service.run_registry.clear()
 
 
+async def _settle_with_every_terminal_write_failing(monkeypatch, tmp_path, settle):
+    """Run a record to terminal while every ``update_run_state`` attempt raises."""
+    from cli_agent_orchestrator.clients.database import (
+        _migrate_workflow_run,
+        _migrate_workflow_run_step,
+    )
+    from cli_agent_orchestrator.services import script_runner, workflow_journal
+
+    monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", tmp_path / "x.db")
+    _migrate_workflow_run()
+    _migrate_workflow_run_step()
+    run_id = f"exhausted-{settle}"
+    script = settle.startswith("script")
+    workflow_journal.insert_run(
+        run_id=run_id,
+        workflow_name="wf",
+        spec_snapshot="{}",
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-27T00:00:00Z",
+        tier="script" if script else "yaml",
+    )
+    workflow_journal.update_run_current_step(run_id, "a")
+    if script:
+        record = script_runner.ScriptRunRecord(
+            run_id=run_id,
+            workflow_name="wf",
+            state=RunState.RUNNING,
+            cancelled=False,
+            current_step_id="a",
+            step_states={},
+            process=None,
+            generation="1",
+            started_at="2026-07-27T00:00:00Z",
+            finished_at=None,
+        )
+    else:
+        record = workflow_service.RunRecord(
+            run_id=run_id,
+            workflow_name="wf",
+            spec=_SPEC,
+            inputs={},
+            state=RunState.RUNNING,
+            step_states={},
+            started_at="2026-07-27T00:00:00Z",
+        )
+        record.current_step_id = "a"
+    workflow_service.run_registry.clear()
+    workflow_service.run_registry[run_id] = record
+    attempts = []
+
+    def always_fails(updated_run_id, state, *args, **kwargs):
+        attempts.append(state)
+        raise RuntimeError("database is locked")
+
+    async def reconcile(_run_id):
+        return None
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", always_fails)
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", reconcile)
+    if settle == "script-finish":
+        await script_runner._finalize(record, state=RunState.COMPLETED, kind=None)
+        expected = "completed"
+    elif settle == "script-cancel":
+        await script_runner.cancel_script_run(record)
+        expected = "cancelled"
+    else:
+        await workflow_service._drive(record, [])
+        expected = "completed"
+    assert attempts.count(expected) == 3
+    assert record.state.value == expected
+    assert workflow_journal.get_run(run_id).state == "running"
+    return run_id, expected, record
+
+
+@pytest.mark.parametrize("settle", ["script-finish", "script-cancel", "yaml-finish"])
+@pytest.mark.asyncio
+async def test_exhausted_terminal_write_reports_the_live_terminal_state(
+    monkeypatch, tmp_path, settle
+):
+    """Every terminal write attempt failed: the status route reports the live state.
+
+    The journal row stays ``running`` because no attempt landed, but the record was
+    settled after the writer gave up, so the route reports the record's terminal
+    state and step instead of the row's (issue #1625). Cancel keeps answering 409.
+    """
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+
+    run_id, expected, record = await _settle_with_every_terminal_write_failing(
+        monkeypatch, tmp_path, settle
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+            response = await client.get(f"/workflows/runs/{run_id}")
+            assert response.status_code == 200, response.text
+            body = response.json()
+            # The live step: the finish paths clear it; script cancel leaves it as is.
+            assert (body["state"], body["current_step_id"]) == (expected, record.current_step_id)
+            assert body["current_step_id"] == (None if settle.endswith("finish") else "a")
+            cancel = await client.post(f"/workflows/runs/{run_id}/cancel")
+            assert cancel.status_code == 409, cancel.text
+    finally:
+        workflow_service.run_registry.clear()
+
+
+@pytest.mark.parametrize("settle", ["script-finish", "script-cancel", "yaml-finish"])
+@pytest.mark.asyncio
+async def test_exhausted_terminal_write_lets_cao_workflow_wait_return(
+    monkeypatch, tmp_path, settle
+):
+    """``cao workflow wait`` polls the real status route and returns the terminal state."""
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.cli.commands import workflow as workflow_cli
+
+    run_id, expected, _record = await _settle_with_every_terminal_write_failing(
+        monkeypatch, tmp_path, settle
+    )
+    loop = asyncio.get_running_loop()
+    polls = []
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+
+            def poll(url, timeout):
+                polls.append(url)
+                if len(polls) > 5:
+                    raise AssertionError("cao workflow wait is still polling a finished run")
+                path = url.removeprefix(workflow_cli.API_BASE_URL)
+                return asyncio.run_coroutine_threadsafe(client.get(path), loop).result(5)
+
+            monkeypatch.setattr(workflow_cli.api_http, "get", poll)
+            monkeypatch.setattr(workflow_cli, "WORKFLOW_POLL_INTERVAL_SECONDS", 0)
+            waited = await asyncio.to_thread(workflow_cli._poll_to_terminal, run_id, True)
+        assert waited == expected
+        assert len(polls) == 1
+    finally:
+        workflow_service.run_registry.clear()
+
+
 @pytest.mark.asyncio
 async def test_submit_queued_run_executes_admitted_bytes(monkeypatch, tmp_path):
     """A spec update while submit waits for a permit cannot change admitted bytes."""

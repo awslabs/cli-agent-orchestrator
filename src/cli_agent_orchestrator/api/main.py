@@ -9234,10 +9234,16 @@ async def get_workflow_run_endpoint(
     run_row = await asyncio.to_thread(workflow_journal.get_run, run_id)
     run_state = status_snapshot.state.value
     current_step_id = status_snapshot.current_step_id
+    # A record whose terminal journal write ran out of attempts keeps its live
+    # terminal state: no attempt reached the row, so waiting on the row would keep
+    # ``cao workflow wait`` and the web UI polling a finished run (issue #1625).
+    live_record = workflow_service.run_registry.get(run_id)
+    write_exhausted = getattr(live_record, "terminal_write_exhausted", False) is True
     if (
         run_state in _TERMINAL_RUN_STATES
         and run_row is not None
         and run_row.state not in _TERMINAL_RUN_STATES
+        and not write_exhausted
     ):
         run_state = run_row.state
         current_step_id = run_row.current_step_id
