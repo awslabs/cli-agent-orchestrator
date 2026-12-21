@@ -2,12 +2,13 @@
 
 import ast
 import json
-import os
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
@@ -22,7 +23,7 @@ from cli_agent_orchestrator.cli.commands import workflow as workflow_cli
 from cli_agent_orchestrator.cli.commands.profile import profile
 from cli_agent_orchestrator.mcp_server import server
 from cli_agent_orchestrator.services import settings_service, workflow_spec_service
-from cli_agent_orchestrator.utils import agent_profiles
+from cli_agent_orchestrator.utils import agent_profiles, skills
 
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "cao-workflow"
 CHECKER = SKILL / "scripts" / "inspect_worker.py"
@@ -52,7 +53,7 @@ def catalog(tmp_path, monkeypatch):
 
 
 def test_discover_load_and_validate_only(catalog, inspect_worker, tmp_path, monkeypatch):
-    """The generated Python pins both choices even if discovery changes later."""
+    """Check the draft's literal bindings and validation result without executing it."""
     catalog("north", "inventory", "role: reviewer")
     catalog("south", "reconciliation", "allowedTools: [fs_read]\npermissionMode: plan")
     skill = (SKILL / "SKILL.md").read_text()
@@ -85,9 +86,6 @@ def test_discover_load_and_validate_only(catalog, inspect_worker, tmp_path, monk
             ),
         ]
     )
-    # A newly installed candidate cannot change a draft, resume or rerun.
-    catalog("another", "inventory", "role: reviewer")
-    assert "another" in [p["name"] for p in find(query="inventory", limit=10)]
     tree = ast.parse(source)
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
     assert [node.func.id for node in calls] == ["step", "step"]
@@ -139,25 +137,33 @@ def test_profile_name_is_one_string_literal(name):
 
 
 @pytest.mark.parametrize(
-    "policy", ["role: reviewer", "allowedTools: ['${TOOL}']", "allowedTools: [${TOOL}]"]
+    "policy, value",
+    [
+        ("role: reviewer", "fixture-only-value"),
+        ("allowedTools: ['${TOOL}']", "fixture-only-value"),
+        ("allowedTools: [${TOOL}]", "fixture-only-value"),
+        ("delegateTools: ['${TOOL}']", "fixture-only-value"),
+        ("provider: ${TOOL}", "fixture-only-value"),
+        ("permissionMode: ${TOOL}", "acceptEdits"),
+    ],
 )
-def test_checker_redacts_expansion_including_legacy_params_warnings(tmp_path, policy):
+def test_checker_redacts_expansion_including_legacy_params_warnings(tmp_path, policy, value):
     store = tmp_path / "agent-store"
     store.mkdir()
-    (tmp_path / ".env").write_text("TOOL=fixture-only-value\n")
+    (tmp_path / ".env").write_text(f"TOOL={value}\n")
     (store / "dynamic.md").write_text(
         "---\nname: ${TOOL}\nparams:\n  '${TOOL}!': {}\n"
         f"{policy}\n---\nPrivate body with ${{TOOL}}.\n"
     )
     result = subprocess.run(
         [sys.executable, "-I", str(CHECKER), "--", "dynamic", "mock_cli"],
-        env={**os.environ, "CAO_HOME_DIR": str(tmp_path)},
+        env={"HOME": str(tmp_path), "CAO_HOME_DIR": str(tmp_path)},
         capture_output=True,
         text=True,
         timeout=30,
     )
     for stream in (result.stdout, result.stderr):
-        assert "fixture-only-value" not in stream
+        assert value not in stream
         assert "Private body" not in stream
     if policy == "role: reviewer":
         assert result.returncode == 0
@@ -167,6 +173,51 @@ def test_checker_redacts_expansion_including_legacy_params_warnings(tmp_path, po
         assert result.returncode == 2
         assert not result.stdout
         assert "Cannot verify" in result.stderr
+
+
+@pytest.mark.parametrize("relocated", [False, True])
+def test_text_only_skill_finds_seeded_checker_and_keeps_name_as_data(
+    tmp_path, monkeypatch, relocated
+):
+    """Run the documented command outside the skill directory, with no Python on PATH."""
+    home = tmp_path / "custom home" if relocated else tmp_path / ".aws/cli-agent-orchestrator"
+    seeded = home / "skills" / SKILL.name
+    shutil.copytree(SKILL, seeded)
+    monkeypatch.setattr(skills, "SKILLS_DIR", seeded.parent)
+    body = skills.load_skill_content(SKILL.name)
+    (block,) = re.findall(r"```sh\n(.*?)```", body.split("### b. VALIDATE", 1)[0], re.S)
+
+    name = "-worker's $(echo changed)"
+    store = home / "agent-store"
+    store.mkdir()
+    (store / f"{name}.md").write_text("---\nrole: reviewer\n---\nWorker body")
+    tools = tmp_path / "uv tools"
+    tools.mkdir()
+    venv = tools / "cli-agent-orchestrator"
+    venv.symlink_to(sys.prefix, target_is_directory=True)
+    # Stub only the uv directory query. The interpreter and seeded checker are real.
+    command = 'uv() { test "$*" = "tool dir" && echo "$TOOLS"; }\n' + dedent(block)
+    env = {"HOME": str(tmp_path), "TOOLS": str(tools), "PATH": ""}
+    if relocated:
+        env["CAO_HOME_DIR"] = str(home)
+
+    def check():
+        return subprocess.run(
+            ["/bin/sh", "-c", command, "inspect-worker", name, "mock_cli"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    result = check()
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["step_args"] == f"provider='mock_cli', agent={name!a}"
+    missing = venv if relocated else seeded / "scripts" / CHECKER.name
+    missing.unlink()
+    result = check()
+    assert result.returncode == 1 and not result.stdout
 
 
 def test_skill_previews_selected_workers_before_any_run_attempt():

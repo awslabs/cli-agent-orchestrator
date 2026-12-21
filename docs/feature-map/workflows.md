@@ -15,21 +15,38 @@ check covers authoring up to the approval preview, with no provider calls.
 
 ## How to drive it
 
-Use the Python environment containing CAO. Start a [scratch server](README.md#conventions)
-with `cao init` and `cao-server`. In a shell with the same `CAO_HOME_DIR` and `CAO_API_PORT`,
-check that the results include `developer` and `reviewer` before inspecting them.
+Start a [scratch server](README.md#conventions) with `cao init` and `cao-server`.
+In a shell with the same `CAO_HOME_DIR` and `CAO_API_PORT`, check the top matches
+before inspecting them. This example uses the README's `uv tool install`.
 
 ```bash
 cao profile find --json -- "implement Python API pytest tests"
 cao profile find --json -- "review code security correctness"
+```
+
+```text
+[{"name": "developer", …}]
+[{"name": "reviewer", …}]
+```
+
+```bash
+helper="${CAO_HOME_DIR:-$HOME/.aws/cli-agent-orchestrator}/skills/cao-workflow/scripts/inspect_worker.py"
+test -f "$helper" || exit 1
+tools="$(uv tool dir)" || exit 1
+py="$tools/cli-agent-orchestrator/bin/python"
+test -x "$py" || exit 1
 for name in developer reviewer; do
-  python -I "$CAO_HOME_DIR/skills/cao-workflow/scripts/inspect_worker.py" -- "$name" mock_cli
+  "$py" -I "$helper" -- "$name" mock_cli || exit 1
 done
 ```
 
-Check each worker's [tool grants](../tool-restrictions.md). Use only the decoded
-`step_args` field in Python. On a fresh install the reviewer has `fs_read` and `fs_list`
-where the developer has `fs_*` and `execute_bash`.
+```text
+{"step_args": "provider='mock_cli', agent='developer'", "allowedTools": ["@builtin", "fs_*", "execute_bash", "web_fetch", "@cao-mcp-server"], "delegateTools": ["@builtin", "fs_*", "execute_bash", "web_fetch", "@cao-mcp-server"], "permissionMode": null, "profile_provider": null}
+{"step_args": "provider='mock_cli', agent='reviewer'", "allowedTools": ["@builtin", "fs_read", "fs_list", "@cao-mcp-server"], "delegateTools": ["@builtin", "fs_read", "fs_list", "@cao-mcp-server"], "permissionMode": null, "profile_provider": null}
+```
+
+Review both [tool grants](../tool-restrictions.md), including the developer's `web_fetch`.
+Use only the decoded `step_args` in Python.
 
 ```bash
 cat > "$CAO_HOME_DIR/draft.py" <<'PY'
