@@ -152,8 +152,6 @@ class ScriptRunRecord:
     # record, keyed by the generation-fenced run id, is the source. None for an
     # operator-started run.
     caller_id: Optional[str] = None
-    # Same meaning as ``RunRecord.terminal_write_exhausted`` (issue #1625).
-    terminal_write_exhausted: bool = False
 
 
 def run_root_for(env: Optional[Dict[str, str]]) -> Optional[str]:
@@ -1208,10 +1206,7 @@ def _journal_run_state(
     """
     from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
 
-    written = write_terminal_run_state(
-        record.run_id, state.value, record.finished_at, logger, error, kind
-    )
-    record.terminal_write_exhausted = not written
+    write_terminal_run_state(record.run_id, state.value, record.finished_at, logger, error, kind)
 
 
 def _build_steps(record: ScriptRunRecord) -> List[StepResult]:
@@ -2148,14 +2143,13 @@ async def cancel_script_run(record: ScriptRunRecord) -> None:
         record.finished_at = _now()
         from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
 
-        written = await asyncio.to_thread(
+        await asyncio.to_thread(
             write_terminal_run_state,
             record.run_id,
             RunState.CANCELLED.value,
             record.finished_at,
             logger,
         )
-        record.terminal_write_exhausted = not written
         record.state = RunState.CANCELLED
     finally:
         _cancels_in_progress.discard(record.run_id)

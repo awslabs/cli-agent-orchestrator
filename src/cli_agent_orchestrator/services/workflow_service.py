@@ -232,10 +232,6 @@ class RunRecord:
     # takes the resumer's bound. None for operator-started runs (CLI, curl),
     # which are unbounded.
     caller_id: Optional[str] = None
-    # True when every attempt of the last terminal journal write failed (issue
-    # #1625). The status route then reports this record's terminal state, since
-    # the journal row it would otherwise wait on will not turn terminal.
-    terminal_write_exhausted: bool = False
 
 
 # Process-local run registry (ADR-8, B3-LC-2 singleton). A process restart loses
@@ -464,8 +460,7 @@ def _journal_run_state(record: RunRecord, state: RunState) -> None:
     """
     from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
 
-    written = write_terminal_run_state(record.run_id, state.value, record.finished_at, logger)
-    record.terminal_write_exhausted = not written
+    write_terminal_run_state(record.run_id, state.value, record.finished_at, logger)
 
 
 async def _ajournal(fn: Any, *args: Any, **kwargs: Any) -> None:
