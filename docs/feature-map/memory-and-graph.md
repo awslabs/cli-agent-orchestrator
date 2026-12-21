@@ -96,8 +96,10 @@ In an isolated home (`HOME=$(mktemp -d)`), drive it with a stub `ssh`:
 4. Run `cao memory which` in `a`, then in `b`. Both print `Project: github-com-acme-widgets`.
    Once `a` has resolved, both also list `github-work-acme-widgets`, because it is
    a join source of the shared project.
-5. `cao memory project list` prints the receipt of the joined legacy identity;
-   `cao memory project split <join-id>` removes that old identity from contextual recall.
+5. `cao memory project list` prints three receipts under `github-com-acme-widgets`:
+   one `remote_spelling` receipt whose source is `github-work-acme-widgets`, and one
+   `folder_hash` receipt for each of `a` and `b`. `cao memory project split <join-id>`
+   with the `remote_spelling` receipt's ID removes the alias spelling from contextual recall.
 
 In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
 store a synthetic new global note naming the current repository with `memory_store`.

@@ -240,7 +240,9 @@ and repository share one project even if SSH config maps that host to a differen
 stored under the old, ported spelling stay found through a `remote_spelling` join.
 Dotless SSH aliases use their configured `HostName` when `ssh -G`
 succeeds.
-Different owners, including forks, remain different projects. Without a
+Different owners, including forks, remain different projects when each folder
+resolves its own remote. A folder whose origin is later switched to a fork or
+another repository joins its old project instead (see Known limits). Without a
 remote, the local folder hash remains the ID until that folder acquires one.
 The display name is the remote's repository name, or the folder name when
 there is no remote (including when an override is set); it is set on first
@@ -296,6 +298,17 @@ follow joins either; a vault mapping binds only the project ID it names.
   still points to A and a second join cannot be recorded for A. No `cao memory project
   link` can restore them. `cao memory list --all` still finds those notes. Following
   a chain of joins is a recorded follow-up.
+- A changed remote is joined without a check that it is the same repository. Once CAO
+  has resolved a folder under one remote, a different origin at the same path joins the
+  folder's old project into the new one (`known_path`). So deleting a clone and cloning
+  an unrelated repository into the same path, or `gh repo fork` (or any other change of
+  the folder's origin to a fork or another repository), puts the old project's notes,
+  written from any of its checkouts, into the new checkout's recall and injection.
+  `cao memory project list` shows the receipt under the new project, with the old
+  project ID as its source and kind `known_path`. `cao memory project split <join-id>`
+  removes the old notes from that checkout's contextual recall and injection, and the
+  resolver does not rejoin them. The split moves or deletes no notes and leaves the old
+  project's own checkouts unchanged; `cao memory list --all` still finds the old notes.
 - Deleting a note acts on the current identity only (see above).
 - Two repositories that both used one `CAO_PROJECT_ID` override share notes under that
   ID. With the setting on and the override gone, the first folder that resolves claims
