@@ -284,6 +284,10 @@ Apply mode only posts eligible comments. Draft and close recommendations remain
 advisory; maintainers must make any PR-status change separately. Decisions at a
 lifetime cap are reported as `report_only` and are never commented.
 
+`importance_provider` and `importance_agent` select the headless CAO reviewer
+step used for advisory importance synthesis. They do not affect deterministic
+scores or actions.
+
 ### How to contest a notification
 
 A PR author who thinks a health comment is wrong should reply on the PR and
@@ -294,10 +298,6 @@ in `decisions.json` and `report.md` for that `as_of` date; if the score is wrong
 they fix the signal (for example by re-running CI or updating the review state)
 rather than editing or deleting the comment's `cao-pr-health` marker, which the
 workflow uses to avoid repeat comments.
-
-`importance_provider` and `importance_agent` select the headless CAO reviewer
-step used for advisory importance synthesis. They do not affect deterministic
-scores or actions.
 
 ## Schedule every two weeks
 
