@@ -146,7 +146,8 @@ class Store:
     notes: list[Note]
     db_status: str
     db_rows: list[dict[str, Any]]
-    relationships: list[dict[str, Any]]
+    # None when the edges could not be read (no database, or a failed read).
+    relationships: Optional[list[dict[str, Any]]]
     briefing_records: Optional[list[tuple[str, str]]]
     write_events: Optional[dict[str, int]]
 
@@ -314,7 +315,7 @@ def load_store(base_dir: Path, db_path: Path, options: Options, now: datetime) -
     lenient = is_memory_parser_lenient()
     notes = [_read_note(c, p, options.family_lines, lenient) for c, p in _topic_files(base_dir)]
     db_rows: list[dict[str, Any]] = []
-    relationships: list[dict[str, Any]] = []
+    relationships: Optional[list[dict[str, Any]]] = None
     briefing: Optional[list[tuple[str, str]]] = None
     write_events: Optional[dict[str, int]] = None
     if not db_path.is_file():
@@ -332,15 +333,13 @@ def load_store(base_dir: Path, db_path: Path, options: Options, now: datetime) -
                 )
                 db_status = "ok" if rows is not None else "unreadable"
                 db_rows = [dict(r) for r in rows or []]
-                relationships = [
-                    dict(r)
-                    for r in _query(
-                        connection,
-                        "select scope, scope_id, source_key, target_key, type, status "
-                        "from memory_relationships",
-                    )
-                    or []
-                ]
+                edge_rows = _query(
+                    connection,
+                    "select scope, scope_id, source_key, target_key, type, status "
+                    "from memory_relationships",
+                )
+                if edge_rows is not None:
+                    relationships = [dict(r) for r in edge_rows]
                 brief_rows = _query(
                     connection, "select terminal_id, record_json from memory_briefing_records"
                 )
@@ -441,6 +440,14 @@ def _family_pairs(pairs: list[Pair], options: Options) -> list[Pair]:
     return [p for p in pairs if p.signals(options.family_threshold, options.key_prefix_tokens)]
 
 
+_FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_cell(text: str) -> str:
+    """Note text as a CSV cell a spreadsheet shows as text: a leading quote stops a formula."""
+    return "'" + text if text.startswith(_FORMULA_STARTS) else text
+
+
 def _sample_rows(pairs: list[Pair], options: Options) -> list[dict[str, str]]:
     """Text pairs first, then key-prefix pairs to fill the sample.
 
@@ -471,10 +478,10 @@ def _sample_rows(pairs: list[Pair], options: Options) -> list[dict[str, str]]:
                 ),
                 "text_score": f"{pair.text_score:.3f}",
                 "key_prefix_tokens": str(pair.key_prefix),
-                "title_a": pair.a.title[:200],
-                "title_b": pair.b.title[:200],
-                "lines_a": " / ".join(pair.a.first_lines)[:300],
-                "lines_b": " / ".join(pair.b.first_lines)[:300],
+                "title_a": _csv_cell(pair.a.title[:200]),
+                "title_b": _csv_cell(pair.b.title[:200]),
+                "lines_a": _csv_cell(" / ".join(pair.a.first_lines)[:300]),
+                "lines_b": _csv_cell(" / ".join(pair.b.first_lines)[:300]),
                 "label": "",
             }
         )
@@ -620,7 +627,8 @@ def check_state(store: Store, options: Options, pairs: list[Pair]) -> dict[str, 
         relatives[pair.a.identity].add(pair.b.identity)
         relatives[pair.b.identity].add(pair.a.identity)
     superseded_by: dict[tuple[str, str, str], set[tuple[str, str, str]]] = defaultdict(set)
-    for edge in store.relationships:
+    edges_read = store.relationships is not None
+    for edge in store.relationships or []:
         if edge.get("type") != "supersedes" or edge.get("status") != "active":
             continue
         scope, scope_id = str(edge.get("scope")), str(edge.get("scope_id") or "")
@@ -654,7 +662,8 @@ def check_state(store: Store, options: Options, pairs: list[Pair]) -> dict[str, 
                 "age_days": (store.now - newest).days if newest is not None else None,
                 "last_read": _iso(last_read),
                 "access_count": int(note.db.get("access_count") or 0) if note.db else None,
-                "newer_in_family": bool(newer),
+                # Unknown (None) when no family pair is newer and the edges were not read.
+                "newer_in_family": True if newer else (False if edges_read else None),
                 "newer_keys": newer[:5],
             }
         )
@@ -666,7 +675,8 @@ def check_state(store: Store, options: Options, pairs: list[Pair]) -> dict[str, 
         "candidates": len(notes_out),
         "by_source": dict(by_source),
         "by_type": dict(sorted(by_type.items())),
-        "with_newer_in_family": sum(1 for n in notes_out if n["newer_in_family"]),
+        "with_newer_in_family": sum(1 for n in notes_out if n["newer_in_family"] is True),
+        "newer_in_family_unknown": sum(1 for n in notes_out if n["newer_in_family"] is None),
         "never_read": sum(1 for n in notes_out if n["access_count"] == 0),
         "notes": notes_out,
     }
@@ -949,7 +959,15 @@ def run_checks(
         "doctor": "memory",
         "read_only": True,
         "now": _iso(now),
-        "store": {"notes": len(store.notes), "db": store.db_status},
+        "store": {
+            "notes": len(store.notes),
+            "db": store.db_status,
+            "relationships": (
+                "ok"
+                if store.relationships is not None
+                else ("unreadable" if store.db_status == "ok" else store.db_status)
+            ),
+        },
         "checks": results,
     }
     return report, sample
@@ -966,10 +984,15 @@ def render_text(report: dict[str, Any]) -> list[str]:
     ]
     if "state" in checks:
         s = checks["state"]
+        unknown = (
+            f", {s['newer_in_family_unknown']} unknown (the supersedes edges could not be read)"
+            if report["store"]["relationships"] != "ok"
+            else ""
+        )
         lines.append(
             f"state notes (dry run): {s['candidates']} candidates "
             f"(tag {s['by_source']['tag']}, word rule {s['by_source']['word_rule']}); "
-            f"{s['with_newer_in_family']} with a newer note in the family; "
+            f"{s['with_newer_in_family']} with a newer note in the family{unknown}; "
             f"{s['never_read']} never read"
         )
     if "families" in checks:

@@ -237,6 +237,7 @@ def test_empty_store_and_missing_database_report_zero_and_write_nothing(tmp_path
 
     assert report["store"]["notes"] == 0
     assert report["store"]["db"] == "missing"
+    assert report["store"]["relationships"] == "missing"
     assert report["checks"]["state"]["candidates"] == 0
     assert report["checks"]["families"]["text_pairs"] == 0
     assert report["checks"]["usage"]["returned"]["notes"] is None
@@ -362,8 +363,12 @@ def test_state_note_reports_a_newer_note_of_the_same_family(store):
     store.note("replacement-note", dates=(_stamp(50),))
     store.edge("replacement-note", "edge-pending-old")
 
-    notes = {n["key"]: n for n in _run("--check", "state")["checks"]["state"]["notes"]}
+    report = _run("--check", "state")
+    notes = {n["key"]: n for n in report["checks"]["state"]["notes"]}
 
+    assert report["store"]["relationships"] == "ok"
+    assert report["checks"]["state"]["newer_in_family_unknown"] == 0
+    assert "unknown" not in _text("--check", "state")
     assert notes["night-restart-handoff-one"]["newer_in_family"] is True
     assert notes["night-restart-handoff-one"]["newer_keys"] == ["night-restart-handoff-two"]
     assert notes["night-restart-handoff-two"]["newer_in_family"] is False
@@ -371,6 +376,33 @@ def test_state_note_reports_a_newer_note_of_the_same_family(store):
     # A supersedes edge names the newer note whatever the dates say.
     assert notes["edge-pending-old"]["newer_in_family"] is True
     assert notes["edge-pending-old"]["newer_keys"] == ["replacement-note"]
+
+
+def test_a_failed_relationships_read_shows_unknown_not_no_newer_note(store):
+    store.note("night-restart-handoff-one", dates=(_stamp(40),))
+    store.note("night-restart-handoff-two", dates=(_stamp(2),))
+    store.note("lonely-status", dates=(_stamp(9),))
+    store.note("edge-pending-old", dates=(_stamp(1),))
+    store.note("replacement-note", dates=(_stamp(50),))
+    store.edge("replacement-note", "edge-pending-old")
+    # The other tables still read; only the edge read fails.
+    store.sql("alter table memory_relationships rename to memory_relationships_gone")
+
+    report = _run("--check", "state")
+    text = _text("--check", "state")
+
+    state = report["checks"]["state"]
+    notes = {n["key"]: n for n in state["notes"]}
+    # A family pair is evidence without the edges; the rest is unknown, not false.
+    assert notes["edge-pending-old"]["newer_in_family"] is None
+    assert notes["night-restart-handoff-one"]["newer_in_family"] is True
+    assert report["store"]["db"] == "ok"
+    assert report["store"]["relationships"] == "unreadable"
+    assert notes["lonely-status"]["newer_in_family"] is None
+    assert notes["night-restart-handoff-two"]["newer_in_family"] is None
+    assert state["with_newer_in_family"] == 1
+    assert state["newer_in_family_unknown"] == 3
+    assert "3 unknown (the supersedes edges could not be read)" in text
 
 
 def test_a_note_without_a_row_never_takes_another_scopes_row(store):
@@ -496,6 +528,36 @@ def test_family_sample_is_written_owner_only_and_never_overwrites(tmp_path):
     with pytest.raises(FileExistsError):
         memory_doctor.write_sample(target, [])
     assert target.read_text(encoding="utf-8").startswith("pair_id,")
+
+
+_FORMULA_STARTS = {"eq": "=", "plus": "+", "minus": "-", "at": "@"}
+
+
+def test_family_sample_quotes_free_text_cells_a_spreadsheet_would_run(store, tmp_path):
+    for name, char in _FORMULA_STARTS.items():
+        store.note(f"csv-cell-probe-{name}", title=f"{char}HYPERLINK(1)", body=f"{char}2+3 cells")
+    store.note("csv-cell-probe-plain", title="Plain title", body="plain body")
+    sample = tmp_path / "sample.csv"
+
+    _run("--check", "families", "--sample-out", str(sample))
+
+    rows = list(csv.DictReader(sample.open(encoding="utf-8", newline="")))
+    cells: dict[str, set[str]] = {}
+    for row in rows:
+        for side in ("a", "b"):
+            key = row[f"key_{side}"]
+            cells.setdefault(key, set()).update({row[f"title_{side}"], row[f"lines_{side}"]})
+    for name, char in _FORMULA_STARTS.items():
+        assert cells[f"csv-cell-probe-{name}"] == {f"'{char}HYPERLINK(1)", f"'{char}2+3 cells"}
+    assert cells["csv-cell-probe-plain"] == {"Plain title", "plain body"}
+    # Keys and scores are not escaped, so the labelled file still matches the notes.
+    labelled = _run("--check", "families", "--labels", str(sample))["checks"]["families"]
+    assert labelled["false_match_rate"]["stale_labels"] == 0
+    assert labelled["false_match_rate"]["unlabelled"] == len(rows)
+    # A note's lines are stripped, so a leading tab or CR reaches a cell only by other text.
+    for char in ("=", "+", "-", "@", "\t", "\r"):
+        assert memory_doctor._csv_cell(f"{char}1") == f"'{char}1"
+    assert memory_doctor._csv_cell("a=1") == "a=1"
 
 
 def test_labels_give_a_false_match_rate_and_skip_pairs_that_no_longer_exist(store, tmp_path):
