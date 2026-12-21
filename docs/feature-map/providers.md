@@ -126,6 +126,10 @@ provider that shows `installed: true` above. Mock-free provider tests are gated:
 `live_provider` marker, or `pytest -m e2e` (see each provider doc's end-to-end section).
 Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
 
+Run `pytest -q test/utils/test_text.py` to check raw terminal normalization.
+Cursor positioning at column one starts a new logical line for prompt detection,
+including when the terminal omits the column (for example, `ESC [ H`).
+
 ## What usually lies (all providers)
 
 - **`installed: true` only means a binary with that name is on the server's `PATH`.**
