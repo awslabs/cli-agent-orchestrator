@@ -1437,8 +1437,8 @@ class TestWaitingPolicyReachesTheRealChain:
                 TerminalStatus.WAITING_USER_ANSWER,
                 TerminalStatus.COMPLETED,
             ]
-        create, send, delete, get_output, exit_cli, get_wd, wait, status = (
-            _patch_terminal_layer(status_sequence=status_sequence)
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer(
+            status_sequence=status_sequence
         )
         real_compute = agent_step_module.compute
         real_wait = agent_step_module._wait_for_completion
