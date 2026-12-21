@@ -205,6 +205,36 @@ def test_other_changes_do_not_select_the_hermes_shelf_job(path: str):
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "examples/deploy/ec2/cdk/cao_box_stack.py",
+        "examples/deploy/ec2/cdk/requirements.txt",
+        "examples/deploy/ec2/cdk/snapshot/CaoBox.template.json",
+        "examples/deploy/ec2/tests/test_cdk.py",
+        "examples/deploy/ec2/README.md",
+        # the gate the job runs under
+        "test/_must_run.py",
+    ],
+)
+def test_remote_ec2_sample_changes_select_the_cdk_job(path: str):
+    assert matching_filters([path])["remote_ec2_cdk"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "examples/deploy/README.md",
+        "examples/deploy/ec2-other/app.py",
+        "docs/remote.md",
+        "src/cli_agent_orchestrator/cli/commands/remote.py",
+        "README.md",
+    ],
+)
+def test_other_changes_do_not_select_the_cdk_job(path: str):
+    assert not matching_filters([path])["remote_ec2_cdk"]
+
+
+@pytest.mark.parametrize(
     ("event_name", "payload"),
     [
         ("push", {"before": "base", "after": "head", "commits": [{"modified": ["README.md"]}]}),
