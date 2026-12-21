@@ -380,16 +380,11 @@ class TestLiveMisses:
         )
         assert _claude().shows_user_answer_dialog(pane) is False
 
-    @pytest.mark.xfail(
-        reason="Same class as the '↑/↓ to navigate' residual (#405): a reply whose "
-        "LAST row quotes the whole multi-question footer puts it inside the 6-row "
-        "footer window of an idle prompt, and a footer is recognised by its text. "
-        "The pairing 'Enter to select · <keys> to navigate' on one line is required, "
-        "so a mention of the keys alone does not do this. Cost: the message is "
-        "held until the screen changes, which for an idle agent means until someone "
-        "types into it; it is not lost.",
-        strict=True,
-    )
+    # Was a strict xfail (the same class as the '↑/↓ to navigate' residual, #405): a reply whose
+    # LAST row quotes the whole multi-question footer sits in the 6-row footer window of an idle
+    # prompt, and a footer was recognised by its text alone. A footer row is no longer waiting when
+    # an idle prompt box is drawn below it (a real dialog replaces the box, see ``_footer_waiting``),
+    # so a quoted footer above the idle box is delivered.
     def test_whole_two_question_footer_quoted_on_the_last_row_of_a_reply(self):
         pane = _last_reply_above_idle_prompt(
             [

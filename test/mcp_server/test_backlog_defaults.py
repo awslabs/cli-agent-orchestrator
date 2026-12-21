@@ -82,17 +82,17 @@ def test_disabled_config_output_is_byte_identical_to_base(disabled_output):
     _, output = disabled_output
     assert (
         hashlib.sha256(bytes.fromhex(output["config"])).hexdigest()
-        # The base hash f1649de8... plus exactly one line, `memory.project_identity.enabled = false`
+        # The base hash 13e7486b... plus exactly one line, `memory.project_identity.enabled = false`
         # (#1329 P15): removing that line from the live output reproduces the base hash.
-        == "1ba6019891928fdf53a273a7a1b4e4e0ea789a48c404217bc38029d7672aa75d"
+        == "cef0793ea4872cacd831c4c96ef786bfe751765d51cc9b3f6f9abe8e42de2651"
     )
 
 
 def test_disabled_mcp_descriptions_are_byte_identical_to_base(disabled_output):
     tasks_enabled, output = disabled_output
     expected = {
-        False: "aa420708935a678d303d3ab9d5026628f85efbf77bface85d39496d8c7c2e7a1",
-        True: "fe89632cd9ecc1db60497a244b90877f9973dd3226a6afd7d0f24a46d6b4eae7",
+        False: "102848e1524df6b0e84a4a8a39c3efe3be418f770b38c84b1cb8436e4408b309",
+        True: "3595442577ceb5c9a32929b7bf792653c8315e243c0b02a309ed8cfcb5e69975",
     }
     assert (
         hashlib.sha256(bytes.fromhex(output["descriptions"])).hexdigest() == expected[tasks_enabled]

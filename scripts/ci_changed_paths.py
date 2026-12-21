@@ -76,6 +76,11 @@ FILTERS = {
         "test/test_dependency_security_review.py",
         "test/test_dependency_security_shipped.py",
     ),
+    # The remote-ec2-cdk job runs the remote EC2 sample's CDK tests under the must_run gate.
+    "remote_ec2_cdk": (
+        "examples/deploy/ec2/**",
+        "test/_must_run.py",
+    ),
 }
 
 for name in FILTERS:

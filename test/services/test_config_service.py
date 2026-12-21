@@ -18,6 +18,20 @@ from cli_agent_orchestrator.services.settings_service import SettingsUnreadableE
 from cli_agent_orchestrator.utils import atomic_file
 
 
+def test_memory_store_scope_feedback_round_trips_through_config_service(_isolated_settings):
+    assert ConfigService.get("memory.store_scope_feedback.enabled") is False
+    assert ConfigService.get_config().memory.store_scope_feedback == {"enabled": False}
+
+    ConfigService.set("memory.store_scope_feedback.enabled", True)
+    assert ConfigService.get("memory.store_scope_feedback.enabled") is True
+    assert ConfigService.list_all()["memory.store_scope_feedback.enabled"] is True
+    assert ConfigService.get_config().memory.store_scope_feedback == {"enabled": True}
+
+    with pytest.raises(ValueError):
+        ConfigService.set("memory.store_scope_feedback.enabled", "maybe")
+    assert ConfigService.get("memory.store_scope_feedback.enabled") is True
+
+
 @pytest.fixture(autouse=True)
 def _isolated_settings(tmp_path, monkeypatch):
     """Redirect both the unified file and the legacy config.json to temp paths.
