@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import re
+import runpy
 import shlex
 import tomllib
 from collections import Counter
@@ -464,3 +465,96 @@ def test_claude_code_judge_expands_workflow_ids_at_launch(judge_store, tmp_path)
     server = json.loads(path.read_text())["mcpServers"]["cao-mcp-server"]
     assert server["env"]["CAO_WORKFLOW_RUN_ID"] == "${CAO_WORKFLOW_RUN_ID:-}"
     assert server["env"]["CAO_WORKFLOW_STEP_ID"] == "${CAO_WORKFLOW_STEP_ID:-}"
+
+
+def test_triage_targets_keeps_partial_results_visible(paths):
+    """A target shortlist retains an incomplete ranking and tells the caller its coverage."""
+    kw, calls, _ = panel(report("B"), None)
+    ranking = sift.triage_targets(paths[:2], OBJECTIVE, **kw)
+    assert ranking.order == (1, 0) and ranking.answered == 1 and not ranking.complete
+    assert all(key.startswith("sift_triage_") for *_, key in calls)
+
+
+def test_tie_break_compares_only_passing_patches_inside_the_margin(paths):
+    """The inclusive lower boundary can win. Higher rejected and lower passing files stay out."""
+    candidates = [
+        (paths[0], 1.0, False),
+        (paths[1], 0.875, True),
+        (paths[2], 0.749, True),
+        (paths[3], 0.75, True),
+        (paths[4], 0.99, 1),
+    ]
+    kw, calls, reads = panel(report("B"), report("A"))
+    assert sift.tie_break(0.25, candidates, 0.125, OBJECTIVE, **kw) == paths[3]
+    assert reads == [2]
+    for _, _, prompt, key in calls:
+        assert key.startswith("sift_tiebreak_")
+        assert [path for path in paths if str(path) in prompt] == [paths[1], paths[3]]
+
+
+@pytest.mark.parametrize("runner_up", [0.875, 0.8125])
+def test_tie_break_keeps_first_mechanical_best_on_incomplete_panel(paths, runner_up):
+    """One vote for the runner-up cannot displace the first mechanical maximum."""
+    candidates = [(paths[0], 0.875, True), (paths[1], runner_up, True)]
+    kw, calls, _ = panel(report("B"), None)
+    assert sift.tie_break(0.25, candidates, 0.125, OBJECTIVE, **kw) == paths[0]
+    assert len(calls) == 2
+
+
+def test_tie_break_skips_judging_when_only_one_patch_qualifies(paths, monkeypatch):
+    """The mechanical winner needs no workflow environment or CAO calls."""
+    monkeypatch.delenv("CAO_WORKFLOW_GENERATION")
+    candidates = [(paths[0], 1.0, False), (paths[1], 0.6, True), (paths[2], 0.9, True)]
+    kw, calls, reads = panel()
+    assert sift.tie_break(0.2, candidates, 0.1, OBJECTIVE, **kw) == paths[2]
+    assert calls == reads == []
+
+
+@pytest.mark.parametrize(
+    "baseline, score, margin",
+    [
+        (math.nan, 0.9, 0.1),
+        (math.inf, 0.9, 0.1),
+        (0, math.nan, 0.1),
+        (0, -math.inf, 0.1),
+        (0, 0.9, -0.1),
+        (0, 0.9, math.nan),
+        (0, 0.9, math.inf),
+    ],
+)
+def test_tie_break_refuses_invalid_measurements(paths, baseline, score, margin):
+    """Even a rejected patch must supply a finite measurement."""
+    kw, calls, reads = panel()
+    with pytest.raises(ValueError):
+        sift.tie_break(
+            baseline, [(paths[0], score, False), (paths[1], 0.8, True)], margin, OBJECTIVE, **kw
+        )
+    assert calls == reads == []
+
+
+@pytest.mark.parametrize("count", [0, 1, 11])
+def test_tie_break_requires_passing_candidates_and_refuses_oversize_panels(paths, tmp_path, count):
+    """No candidates, no passes or eleven eligible patches cannot trigger a truncated vote."""
+    extra = tmp_path / "extra.diff"
+    extra.write_text("another patch")
+    candidates = [(path, 1.0, count == 11) for path in (paths + [extra])[:count]]
+    kw, calls, reads = panel()
+    with pytest.raises(ValueError):
+        sift.tie_break(0.0, candidates, 0.0, OBJECTIVE, **kw)
+    assert calls == reads == []
+
+
+def test_kit_exports_sift_api():
+    """The kit's public names resolve to the same objects as the standalone module."""
+    namespace = runpy.run_path(str(KIT / "__init__.py"))
+    for name in (
+        "JUDGES",
+        "SiftResult",
+        "bradley_terry",
+        "pair_schedule",
+        "run_sift",
+        "tie_break",
+        "triage_targets",
+    ):
+        assert name in namespace["__all__"]
+        assert namespace[name] is getattr(sift, name)

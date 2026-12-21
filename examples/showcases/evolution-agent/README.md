@@ -269,6 +269,37 @@ The budget caps and islands come from the checkpoint. If the source repo's
 `HEAD` moves during a run, the run stops: start a new run with a new
 `state_path`.
 
+## Optional SIFT triage and holdout tie-break
+
+Use `sift.py` inside a CAO workflow. Install both judges from the repo root.
+
+```bash
+cao install examples/showcases/evolution-agent/evolution_judge.md --provider claude_code
+cao install examples/showcases/evolution-agent/evolution_judge_codex.md --provider codex
+```
+
+Before search, rank 2–10 files. After search, pass each patch's measured
+mean and `GateDecision.accepted` flag. These example values illustrate both calls.
+
+```python
+from pathlib import Path
+from sift import tie_break, triage_targets
+
+targets = [Path("parser.py"), Path("cache.py")]
+rank = triage_targets(targets, "Where can we reduce allocations?")
+target = targets[rank.order[0]] if rank.complete else None
+patches = [(Path("a.diff"), 0.90, True), (Path("b.diff"), 0.89, True)]
+winner = tie_break(0.60, patches, 0.02, "Prefer the simpler patch.")
+```
+
+Different providers judge each sampled pair in opposite orders. Each call uses
+at most `max_queries` steps (default 30). Bradley-Terry ranks valid reports.
+SIFT never replaces the holdout gate. Only passing patches within the noise
+margin of the best passing mean qualify. Zero or over ten qualifiers raise
+`ValueError`. One qualifier or an incomplete panel keeps the mechanical winner.
+Codex runs with `--yolo`, so read-only access is prompt-only. No live judge
+run has been verified.
+
 ## Distill, review, and schedule
 
 The kit prepares local patches for a person to review and publish. The
