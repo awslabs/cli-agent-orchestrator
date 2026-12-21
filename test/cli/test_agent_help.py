@@ -104,7 +104,7 @@ class TestCommandTable:
     def enabled_task_catalog(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CAO_HOME_DIR", str(tmp_path))
         (tmp_path / "settings.json").write_text(
-            '{"tasks":{"enabled":true},"backlog":{"enabled":true}}'
+            '{"tasks":{"enabled":true},"backlog":{"enabled":true,"attempts":{"enabled":true}}}'
         )
 
     def test_table_matches_real_commands(self):
