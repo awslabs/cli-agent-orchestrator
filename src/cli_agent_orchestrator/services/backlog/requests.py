@@ -4,7 +4,7 @@ import hashlib
 import json
 import sqlite3
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
@@ -19,9 +19,11 @@ from .models import (
     Add,
     Approve,
     Attempt,
+    BindConductor,
     Cancel,
     ChangeCheck,
     ChangeWeight,
+    ClearConductor,
     CloseAttempt,
     Dependency,
     Hold,
@@ -38,6 +40,7 @@ from .models import (
     Release,
     Snapshot,
     Source,
+    Start,
     Unpark,
     parse_any_intent,
     parse_intent,
@@ -66,6 +69,57 @@ def receipt(connection: sqlite3.Connection, workplace: str, request_id: str) -> 
         (workplace, request_id),
     ).fetchone()
     return dict(row) if row is not None else None
+
+
+def request_id_for(workplace: str, key: str) -> str:
+    return _digest(canonical(["backlog-request-v1", workplace, key]))
+
+
+def identity(workplace: str, key: str, intent: Intent) -> tuple[str, str]:
+    """The request ID and the body fingerprint, as every request derives them."""
+    return request_id_for(workplace, key), _digest(canonical(intent.model_dump(exclude_none=True)))
+
+
+def recorded(
+    connection: sqlite3.Connection, workplace: str, request_id: str
+) -> tuple[str, str, str, str] | None:
+    row = connection.execute(
+        """SELECT fingerprint,actor,trust,channel FROM backlog_requests
+           WHERE workplace=? AND request_id=?""",
+        (workplace, request_id),
+    ).fetchone()
+    return tuple(row) if row is not None else None
+
+
+def record_request(
+    connection: sqlite3.Connection,
+    workplace: str,
+    request_id: str,
+    intent: Intent,
+    actor: Principal,
+    now: int,
+) -> None:
+    """Insert a request row that its caller gives an outcome in the same transaction."""
+    payload = canonical(intent.model_dump(exclude_none=True))
+    connection.execute(
+        """INSERT INTO backlog_requests
+           (workplace,request_id,fingerprint,actor,trust,channel,intent,received_at)
+           VALUES (?,?,?,?,?,?,?,?)""",
+        (
+            workplace,
+            request_id,
+            _digest(payload),
+            actor.identity,
+            actor.trust,
+            actor.channel,
+            payload,
+            now,
+        ),
+    )
+    connection.execute(
+        "UPDATE backlog_workplaces SET input_revision=input_revision+1 WHERE slug=?",
+        (workplace,),
+    )
 
 
 def enqueue(
@@ -145,6 +199,10 @@ def pending(
                 continue
             if kind == "accept":
                 intent = Accept.model_validate(data)
+            elif kind == "bind_conductor":
+                intent = BindConductor.model_validate(data)
+            elif kind == "clear_conductor":
+                intent = ClearConductor.model_validate(data)
             elif apply_attempts:
                 intent = parse_any_intent(data)
             else:
@@ -175,6 +233,8 @@ class Plan:
     snapshot: Snapshot
     outcomes: list[Applied]
     cancelled: set[str]
+    # Bind and clear requests apply in the write transaction, from rows read after the fence.
+    bindings: list[Pending] = field(default_factory=list)
 
 
 def _final(plan: Plan, item: Item) -> bool:
@@ -288,6 +348,9 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
         item = next(
             (item for item in snapshot.items.values() if item.item_id == intent.item_id), None
         )
+    elif isinstance(intent, (BindConductor, ClearConductor, Start)):
+        # Binding requests are planned apart and start never queues; neither reaches here.
+        return Applied(request, reason="invalid_intent")
     else:
         item = snapshot.items.get(intent.key)
     if item is None:
@@ -453,5 +516,8 @@ def _apply_attempt(
 def plan_requests(snapshot: Snapshot, now: int) -> Plan:
     plan = Plan(deepcopy(snapshot), [], set())
     for request in snapshot.pending:
+        if isinstance(request.intent, (BindConductor, ClearConductor)):
+            plan.bindings.append(request)
+            continue
         plan.outcomes.append(_apply(plan, request, now))
     return plan
