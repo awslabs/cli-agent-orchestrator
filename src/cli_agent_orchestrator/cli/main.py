@@ -33,6 +33,13 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("agent", _PKG + "agent", "agent", "Orchestrate other agents from the shell.", False),
     ("backlog", _PKG + "backlog", "backlog", "Inspect and manage the checked backlog.", False),
     (
+        "conductor",
+        _PKG + "conductor",
+        "conductor",
+        "Manage how CAO features find your conductor.",
+        False,
+    ),
+    (
         "config",
         _PKG + "config",
         "config",
@@ -134,6 +141,8 @@ def _visible(name: str) -> bool:
         return _enabled(_cli_settings(), "tasks")
     if name == "backlog":
         return _backlog_mode() != "off"
+    if name == "conductor":
+        return _attempts_visible()
     return True
 
 

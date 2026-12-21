@@ -25,6 +25,7 @@ from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider, ProviderError
@@ -548,10 +549,14 @@ class TestANumberJsonCannotWriteIsNeverRewritten:
 
         The error comes before CAO writes any file: neither the ``.mcp.json`` nor the
         system-prompt file is left behind.
+
+        Since #1840, ``AgentProfile`` refuses such a number when it loads, so this
+        builds a valid profile and puts the number in afterwards with ``model_copy``,
+        which skips validation. The write-time guard stays tested on its own, as
+        defense in depth for a profile that reaches the provider some other way (#1879).
         """
-        profile = _profile(
-            system_prompt="You are a careful agent.",
-            mcpServers={"srv": {"command": "x", "timeout": bad}},
+        profile = _profile(system_prompt="You are a careful agent.").model_copy(
+            update={"mcpServers": {"srv": {"command": "x", "timeout": bad}}}
         )
 
         with patch(f"{_CC}.CAO_HOME_DIR", tmp_path / "cao"):
@@ -561,6 +566,12 @@ class TestANumberJsonCannotWriteIsNeverRewritten:
             assert not list(tmp_dir.glob("*.mcp.json"))
             assert not list(tmp_dir.glob("*.prompt"))
             assert not list(tmp_dir.glob("t1781.*"))
+
+    @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+    def test_the_profile_itself_refuses_a_number_that_is_not_json(self, bad):
+        """The first line of defense (#1840): such a profile cannot be loaded at all."""
+        with pytest.raises(ValidationError, match="mcpServers"):
+            _profile(mcpServers={"srv": {"command": "x", "timeout": bad}})
 
     def test_a_profile_with_ordinary_numbers_still_writes_the_mcp_config(self, home, tmp_path):
         profile = _profile(mcpServers={"srv": {"command": "x", "timeout": 30, "ratio": 0.5}})

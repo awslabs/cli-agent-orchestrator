@@ -91,8 +91,15 @@ def _path(workplace):
     return "/workplaces/" + _validated(SLUG_ADAPTER, workplace, "workplace slug")
 
 
-def _call(method, path, **kwargs):
-    client = api_http.get if method == "GET" else api_http.post
+_CLIENTS = {"GET": "get", "POST": "post", "PUT": "put", "DELETE": "delete"}
+
+
+def _call(method, path, *, conflict_body=False, **kwargs):
+    """Call the backlog server. With conflict_body, return (status, body) and pass a 409 back.
+
+    Only the conductor commands pass conflict_body; every other leaf keeps its fixed messages.
+    """
+    client = getattr(api_http, _CLIENTS[method])
     try:
         response = client(
             API_BASE_URL.rstrip("/") + "/backlog" + path,
@@ -104,6 +111,12 @@ def _call(method, path, **kwargs):
         raise click.ClickException(str(exc)) from None
     except RequestException:
         raise click.ClickException("could not reach the backlog server") from None
+    if conflict_body and response.status_code == 409:
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        return 409, body if isinstance(body, dict) else {}
     if response.status_code >= 300:
         messages = {
             401: "backlog authentication required",
@@ -115,6 +128,12 @@ def _call(method, path, **kwargs):
             503: "backlog storage unavailable",
         }
         raise click.ClickException(messages.get(response.status_code, "backlog request failed"))
+    if conflict_body:
+        try:
+            value = response.json()
+        except ValueError:
+            raise click.ClickException("backlog request failed") from None
+        return response.status_code, value
     return response.json()
 
 

@@ -90,6 +90,14 @@ _ATTEMPT_FIELDS = (
     "opened_at",
     "version",
     "task_id",
+    "request_id",
+    "task_check_hash",
+    "assignment_id",
+    "assigned_at",
+    "worker_launch_id",
+    "conductor_launch_id",
+    "reserved_until",
+    "activated_at",
     "verified_launch",
     "source_key",
     "external_ref",
@@ -110,12 +118,26 @@ def _attempt(row: sqlite3.Row) -> Attempt:
     return Attempt(**values)
 
 
-def attempt_rule(attempt: Attempt) -> tuple[State, Rule]:
-    """The first-match slot for a live attempt. 2a can't reconcile task attempts (fail closed)."""
-    if attempt.kind == "task":
+attempt_from_row = _attempt
+item_from_row = _item
+projection_from_row = _projection
+
+
+def attempt_rule(attempt: Attempt, conflict: bool = False) -> tuple[State, Rule]:
+    """The first-match slot for a live attempt, rules 6a to 6e in order.
+
+    A worker CAO can't verify never reads as working, and delivered work never reads as ready.
+    """
+    if conflict:
+        return "unknown", "attempt_conflict"
+    if attempt.status == "unverified":
         return "unknown", "attempt_unverified"
     if attempt.status == "stale":
         return "unknown", "attempt_stale"
+    if attempt.status == "delivered":
+        return "waiting", "attempt_delivered"
+    if attempt.kind == "task":
+        return "working", "attempt_active" if attempt.status == "active" else "attempt_reserved"
     return "working", "attempt_external"
 
 
@@ -294,7 +316,8 @@ def show(
     if projection.rule in ("invalid_check", "source_unavailable"):
         blockers.append(projection.rule)
     if live is not None:
-        blockers.append(attempt_rule(live)[1])
+        conflict = projection.rule == "attempt_conflict"
+        blockers.append(attempt_rule(live, conflict)[1])
     if dependencies:
         blockers.append("dependency_pending")
     park_reason = item.park_reason if projection.state not in ITEM_FINAL else None
@@ -325,7 +348,27 @@ def show(
     }
     if live is not None:
         body["attempt"] = render_attempt(live)
+        if projection.rule == "attempt_delivered":
+            body["next"] = _delivered_next(connection, slug, item)
     return body
+
+
+def _has_person_leaf(check: object) -> bool:
+    if not isinstance(check, dict):
+        return False
+    if check.get("kind") == "person_accepted@1":
+        return True
+    return any(_has_person_leaf(child) for key in ("all", "any") for child in check.get(key, ()))
+
+
+def _delivered_next(connection: sqlite3.Connection, slug: str, item: Item) -> str:
+    accepted = connection.execute(
+        "SELECT 1 FROM backlog_acceptances WHERE workplace=? AND item_id=? AND check_hash=?",
+        (slug, item.item_id, item.check_hash),
+    ).fetchone()
+    if _has_person_leaf(item.check) and accepted is None:
+        return f"accept {item.key}"
+    return "close-attempt or recheck"
 
 
 def render_attempt(attempt: Attempt) -> dict:
@@ -333,10 +376,7 @@ def render_attempt(attempt: Attempt) -> dict:
         "attempt_id": attempt.attempt_id,
         "kind": attempt.kind,
         "status": attempt.status,
-        # A 2a binary never reconciles task attempts, whatever a newer binary stored.
-        "status_reason": (
-            "unsupported_kind" if attempt.kind == "task" and attempt.live else attempt.status_reason
-        ),
+        "status_reason": attempt.status_reason,
         "opened_by": attempt.opened_by,
         "opened_at": attempt.opened_at,
         "observed_at": attempt.observed_at,
@@ -344,6 +384,8 @@ def render_attempt(attempt: Attempt) -> dict:
         "closed_at": attempt.closed_at,
         "close_reason": attempt.close_reason,
         "task_id": attempt.task_id,
+        "reserved_until": attempt.reserved_until,
+        "activated_at": attempt.activated_at,
         "source_key": attempt.source_key,
         "external_ref": attempt.external_ref,
         "source_generation": attempt.source_generation,
@@ -431,7 +473,14 @@ def attempt_status(connection: sqlite3.Connection, slug: str) -> dict:
            WHERE workplace=? AND closed_at IS NULL AND weight='heavy'""",
         (slug,),
     ).fetchone()
-    return {"live_attempts": live, "heavy_live": heavy}
+    row = connection.execute(
+        "SELECT observed FROM backlog_conductors WHERE workplace=?", (slug,)
+    ).fetchone()
+    return {
+        "live_attempts": live,
+        "heavy_live": heavy,
+        "conductor": "unbound" if row is None else row[0],
+    }
 
 
 def workplace_status(connection: sqlite3.Connection, slug: str, now: int) -> dict:
