@@ -259,9 +259,12 @@ follow joins either; a vault mapping binds only the project ID it names.
   for GitHub SSH over port 443) also gets its own project.
 - While `ssh -G` fails (or times out), a dotless alias resolves as written, and CAO
   records no join for that resolution. The failure is cached for 60 seconds.
-- When this setting changes a vault-mapped project's ID, native notes under the old
-  ID stay reachable through the join, but the vault mapped to the old ID no longer
-  binds until its mapping is updated to the new ID. Vault lookups do not follow joins.
+- When this setting changes a vault-mapped project's ID, the vault mapped to the old
+  ID no longer binds until its mapping is updated to the new ID. Vault lookups do not
+  follow joins. While a vault mapping still names the old ID, recall and injection
+  also skip the native notes under that ID, even through the join, so the new
+  checkout sees neither the vault notes nor the native notes of the old ID.
+  Updating the mapping to the new ID brings back the vault notes.
 - A folder's remote change is joined only once. Take remotes A, then B, then C in one
   folder: after B the folder sees A's notes, but after C it sees none of the earlier
   notes (not A's, not B's, and not the folder-hash notes), because the folder's join
