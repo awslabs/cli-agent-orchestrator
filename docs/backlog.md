@@ -455,8 +455,8 @@ Any other caller, an unbound workplace, or a binding that isn't `live` gets
 
 A kind outside the caller's role gets 403 and writes nothing. That includes
 `approve`, `accept`, `cancel`, `set_weight`, `observe_source`,
-`observe_attempt`, `close_attempt`, an `add` with a `source_key`, and the
-conductor routes, which stay yours alone. A request that fails its check when
+`observe_attempt`, `close_attempt`, an `add` with a `source_key`, the
+conductor routes, registering a workplace and `refresh`, which stay yours alone. A request that fails its check when
 it applies is rejected as `not_own_item`. After a conductor relaunch, the items
 its earlier launch created count as yours, so the new launch can't unpark or
 undepend them. The conductor parks an item instead of cancelling it.

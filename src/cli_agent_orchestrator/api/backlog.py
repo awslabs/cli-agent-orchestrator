@@ -195,6 +195,8 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
 
     @router.post("/workplaces", dependencies=[WRITE], status_code=201)
     async def register(request: Request):
+        if agents and "caller_id" in request.query_params:
+            raise HTTPException(403, "advisory local operator required")
         actor = _operator(request)
         data: RegisterWorkplace = _model(RegisterWorkplace.model_validate, await _body(request))
         result, created = await asyncio.to_thread(
@@ -314,6 +316,8 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
 
     @router.post(WPATH + "/refresh", dependencies=[WRITE])
     async def refresh(request: Request, workplace: str):
+        if agents and "caller_id" in request.query_params:
+            raise HTTPException(403, "advisory local operator required")
         _read_access(request)
         return await asyncio.to_thread(_call, engine.refresh, _value(SLUG_ADAPTER, workplace))
 

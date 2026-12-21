@@ -452,6 +452,39 @@ def test_accept_with_caller_id_is_403_with_zero_rows(agents, tmp_path, role):
         assert request_count(database) == before
 
 
+@pytest.mark.parametrize("mcp", [True, False])
+def test_register_and_refresh_with_caller_id_are_403_while_agents_are_on(cao, tmp_path, mcp):
+    database, settings, _ = cao
+    configure(settings, mcp=mcp)
+    other = tmp_path / "other"
+    other.mkdir()
+    with client() as api:
+        launch = conducted(api, tmp_path)
+        worker_id, _ = worker(launch)
+        for caller in (CONDUCTOR, worker_id, ""):
+            registered = api.post(
+                "/backlog/workplaces",
+                params={"caller_id": caller},
+                json={"slug": "other", "root": str(other)},
+            )
+            refreshed = api.post(f"{WORKPLACE}/refresh", params={"caller_id": caller})
+            if mcp:
+                # The operator's own routes, as on accept and the conductor routes.
+                for response in (registered, refreshed):
+                    assert response.status_code == 403, response.text
+                    assert response.json()["detail"] == "advisory local operator required"
+                assert rows(database, "SELECT slug FROM backlog_workplaces") == [("demo",)]
+            else:
+                # The flag off is exactly 2b: caller_id is ignored.
+                assert registered.status_code in {200, 201}, registered.text
+                assert refreshed.status_code == 200, refreshed.text
+        if not mcp:
+            assert rows(database, "SELECT slug FROM backlog_workplaces ORDER BY slug") == [
+                ("demo",),
+                ("other",),
+            ]
+
+
 def test_worker_set_weight_light_on_a_heavy_item_at_max_heavy_is_403(cao, tmp_path):
     database, settings, _ = cao
     configure(settings, max_heavy=1)
