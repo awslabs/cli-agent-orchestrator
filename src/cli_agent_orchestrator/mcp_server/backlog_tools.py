@@ -11,10 +11,11 @@ anything done.
 """
 
 import re
-from typing import Any, Callable, Dict, Optional
+from typing import Annotated, Any, Callable, Dict, Optional
 from uuid import uuid4
 
 import requests
+from pydantic import Field
 
 from cli_agent_orchestrator.constants import API_BASE_URL
 from cli_agent_orchestrator.mcp_server import utils as mcp_utils
@@ -26,6 +27,12 @@ from cli_agent_orchestrator.utils.orchestration import (
 )
 
 AGENT_KINDS = CONDUCTOR_KINDS | WORKER_KINDS
+Workplace = Annotated[str, Field(description="The backlog workplace's slug.")]
+ItemKey = Annotated[str, Field(description="The item's exact key.")]
+RequestKey = Annotated[
+    Optional[str],
+    Field(description="An idempotency key to reuse on a retry. Omit it for a new request."),
+]
 PAGE = 100
 _SLUG = re.compile(r"[a-z0-9-]{1,64}")
 _ITEM_ID = re.compile(r"[0-9a-f-]{36}")
@@ -63,13 +70,21 @@ def _error(response: Any) -> Dict[str, Any]:
     }
 
 
-def _json(response: Any) -> Any:
+def _invalid(response: Any) -> _Refused:
+    return _Refused(
+        {"ok": False, "error": "invalid backlog response", "status_code": response.status_code}
+    )
+
+
+def _json(response: Any) -> Dict[str, Any]:
+    """The response's JSON object. Anything else is refused in the task error shape."""
     try:
-        return response.json()
+        body = response.json()
     except ValueError:
-        raise _Refused(
-            {"ok": False, "error": "invalid backlog response", "status_code": response.status_code}
-        ) from None
+        raise _invalid(response) from None
+    if not isinstance(body, dict):
+        raise _invalid(response)
+    return body
 
 
 def _get(path: str, params: Dict[str, Any]) -> Any:
@@ -118,7 +133,9 @@ def _item_id(base: str, caller: str, key: str) -> str:
     response = _get(f"{base}/items", {"key": key, "caller_id": caller})
     if not 200 <= response.status_code < 300:
         raise _Refused(_error(response))
-    items = _json(response).get("items") or []
+    items = _json(response).get("items")
+    if not isinstance(items, list):
+        raise _invalid(response)
     item_id = items[0].get("item_id") if items and isinstance(items[0], dict) else None
     if not isinstance(item_id, str) or not _ITEM_ID.fullmatch(item_id):
         raise _Refused({"ok": False, "error": "backlog item not found", "status_code": 404})
@@ -135,9 +152,23 @@ def _guarded(call: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
 
 
 async def backlog_list(
-    workplace: str, state: str = "ready", after: Optional[str] = None
+    workplace: Workplace,
+    state: Annotated[
+        str,
+        Field(
+            description='One item state: "ready", "queued", "waiting", "working", "unknown", '
+            '"done" or "cancelled".'
+        ),
+    ] = "ready",
+    after: Annotated[
+        Optional[str], Field(description="The previous page's next_cursor, for the next page.")
+    ] = None,
 ) -> Dict[str, Any]:
-    """List a backlog workplace's items in one state, a page of 100 at a time."""
+    """List a backlog workplace's items in one state, a page of 100 at a time.
+
+    Returns ``{"ok": true, "items": [...], "next_cursor": ...}``. Pass ``next_cursor`` as
+    ``after`` for the next page; it is null on the last page.
+    """
 
     def call() -> Dict[str, Any]:
         base = _base(workplace)
@@ -148,12 +179,15 @@ async def backlog_list(
         response = _get(f"{base}/items", params)
         if not 200 <= response.status_code < 300:
             return _error(response)
-        return {"ok": True, "items": _json(response)}
+        body = _json(response)
+        if not isinstance(body.get("items"), list):
+            raise _invalid(response)
+        return {"ok": True, "items": body["items"], "next_cursor": body.get("next_cursor")}
 
     return _guarded(call)
 
 
-async def backlog_get(workplace: str, key: str) -> Dict[str, Any]:
+async def backlog_get(workplace: Workplace, key: ItemKey) -> Dict[str, Any]:
     """Show one backlog item by its exact key, including its live attempt."""
 
     def call() -> Dict[str, Any]:
@@ -169,22 +203,54 @@ async def backlog_get(workplace: str, key: str) -> Dict[str, Any]:
 
 
 async def backlog_request(
-    workplace: str,
-    kind: str,
-    key: str,
-    title: Optional[str] = None,
-    group: Optional[str] = None,
-    priority: Optional[int] = None,
-    weight: Optional[str] = None,
-    check: Optional[Dict[str, Any]] = None,
-    dependency_key: Optional[str] = None,
-    reason: Optional[str] = None,
-    who: Optional[str] = None,
-    on: Optional[str] = None,
-    ask: Optional[str] = None,
-    return_days: Optional[int] = None,
-    hold_id: Optional[str] = None,
-    request_key: Optional[str] = None,
+    workplace: Workplace,
+    kind: Annotated[
+        str,
+        Field(
+            description="add, propose, set_check, depend, undepend, hold, release, park, "
+            "unpark or prioritise."
+        ),
+    ],
+    key: ItemKey,
+    title: Annotated[Optional[str], Field(description="add and propose: the title.")] = None,
+    group: Annotated[
+        Optional[str],
+        Field(
+            description="add and propose: the group. The conductor's add into an approved "
+            "group is approved with it."
+        ),
+    ] = None,
+    priority: Annotated[
+        Optional[int], Field(description="add, propose and prioritise: -100 to 100.")
+    ] = None,
+    weight: Annotated[
+        Optional[str], Field(description='add and propose: "light" (default) or "heavy".')
+    ] = None,
+    check: Annotated[
+        Optional[Dict[str, Any]],
+        Field(
+            description="add, propose and set_check: the check, such as "
+            '{"kind": "artifact_present@1", "path": "out/report.md"}.'
+        ),
+    ] = None,
+    dependency_key: Annotated[
+        Optional[str], Field(description="depend and undepend: the prerequisite item's key.")
+    ] = None,
+    reason: Annotated[Optional[str], Field(description="park: why.")] = None,
+    who: Annotated[
+        Optional[str], Field(description='hold: who it waits for, such as "user".')
+    ] = None,
+    on: Annotated[
+        Optional[str], Field(description='hold: "none", or "item:<key>" to wait on that item.')
+    ] = None,
+    ask: Annotated[Optional[str], Field(description="hold: what is asked.")] = None,
+    return_days: Annotated[
+        Optional[int], Field(description='hold with on="none": 1 to 365 days.')
+    ] = None,
+    hold_id: Annotated[
+        Optional[str], Field(description="release: the hold's id, from backlog_get.")
+    ] = None,
+    request_key: RequestKey = None,
 ) -> Dict[str, Any]:
     """File a backlog request as this agent: add, propose, set_check, depend, undepend, hold,
     release, park, unpark or prioritise. The server checks the role: a worker may only
@@ -222,7 +288,12 @@ async def backlog_request(
 
 
 async def backlog_start(
-    workplace: str, key: str, expected_output: str, request_key: Optional[str] = None
+    workplace: Workplace,
+    key: ItemKey,
+    expected_output: Annotated[
+        str, Field(description="The brief for the task: what the worker must deliver.")
+    ],
+    request_key: RequestKey = None,
 ) -> Dict[str, Any]:
     """Start a ready backlog item as the bound conductor. It creates a task; then assign a
     worker with assign(task_id=...)."""

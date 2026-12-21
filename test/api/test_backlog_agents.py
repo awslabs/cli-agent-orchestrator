@@ -818,7 +818,8 @@ def test_mcp_tools_against_the_routes_enforce_roles_on_the_server(agents, tmp_pa
         item = asyncio.run(backlog_tools.backlog_get("demo", "one"))
         assert item["item"]["attempt"]["task_id"] == first["task_id"]
         listed = asyncio.run(backlog_tools.backlog_list("demo", state="working"))
-        assert [entry["key"] for entry in listed["items"]["items"]] == ["one"]
+        assert [entry["key"] for entry in listed["items"]] == ["one"]
+        assert listed["next_cursor"] is None
 
 
 # ------------------------------------------------------------------ the plan, directly

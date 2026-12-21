@@ -160,6 +160,23 @@ def test_mcp_enabled_rule_matches_the_server_rule():
         assert mcp_enabled(variant, True) is False, variant
 
 
+def test_every_backlog_tool_parameter_has_a_description():
+    import inspect
+    import typing
+
+    from cli_agent_orchestrator.mcp_server import backlog_tools
+
+    for name in sorted(BACKLOG_TOOLS):
+        tool = getattr(backlog_tools, name)
+        hints = typing.get_type_hints(tool, include_extras=True)
+        for param in inspect.signature(tool).parameters:
+            meta = getattr(hints[param], "__metadata__", ())
+            assert any(getattr(entry, "description", None) for entry in meta), (name, param)
+    hints = typing.get_type_hints(backlog_tools.backlog_request, include_extras=True)
+    on = hints["on"].__metadata__[0].description
+    assert '"none"' in on and '"item:<key>"' in on
+
+
 def test_tool_kinds_are_the_union_of_the_agent_roles():
     from cli_agent_orchestrator.mcp_server import backlog_tools
     from cli_agent_orchestrator.services.backlog import models
@@ -252,7 +269,7 @@ def stub(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     server.routes[("GET", "/backlog/workplaces/demo/items")] = (
         200,
-        {"items": [{"item_id": ITEM_ID, "key": "one"}], "next_after": None},
+        {"items": [{"item_id": ITEM_ID, "key": "one"}], "next_cursor": None},
     )
     server.routes[("GET", "/backlog/status")] = (
         200,
@@ -366,9 +383,17 @@ def test_no_caller_terminal_or_a_bad_workplace_is_refused_before_http(stub, monk
 def test_backlog_list_reads_a_page_of_100(stub):
     from cli_agent_orchestrator.mcp_server import backlog_tools
 
+    stub.routes[("GET", "/backlog/workplaces/demo/items")] = (
+        200,
+        {"items": [{"item_id": ITEM_ID, "key": "one"}], "next_cursor": "one"},
+    )
     result = run(backlog_tools.backlog_list("demo", after="zeta"))
-    assert result["ok"] is True
-    assert result["items"]["items"][0]["item_id"] == ITEM_ID
+    # Flat: the page's items and the cursor for the next one.
+    assert result == {
+        "ok": True,
+        "items": [{"item_id": ITEM_ID, "key": "one"}],
+        "next_cursor": "one",
+    }
     (call,) = stub.calls
     assert call["path"] == "/backlog/workplaces/demo/items"
     assert call["query"] == {
@@ -377,6 +402,28 @@ def test_backlog_list_reads_a_page_of_100(stub):
         "limit": ["100"],
         "caller_id": [CALLER],
     }
+
+
+@pytest.mark.parametrize("body", [[{"item_id": ITEM_ID}], "items", 7, None, {"items": {"a": 1}}])
+def test_a_body_that_is_not_the_expected_object_is_the_task_error_shape(stub, body):
+    from cli_agent_orchestrator.mcp_server import backlog_tools
+
+    invalid = {"ok": False, "error": "invalid backlog response", "status_code": 200}
+    stub.routes[("GET", "/backlog/workplaces/demo/items")] = (200, body)
+    assert run(backlog_tools.backlog_list("demo")) == invalid
+    assert run(backlog_tools.backlog_get("demo", "one")) == invalid
+    assert run(backlog_tools.backlog_start("demo", "one", "brief")) == invalid
+    # Each stopped at the key lookup: nothing was posted.
+    assert {call["method"] for call in stub.calls} == {"GET"}
+
+
+@pytest.mark.parametrize("body", [["started"], "started", 7])
+def test_backlog_start_with_a_success_body_that_is_not_an_object_is_an_error(stub, body):
+    from cli_agent_orchestrator.mcp_server import backlog_tools
+
+    stub.routes[("POST", f"/backlog/workplaces/demo/items/{ITEM_ID}/start")] = (201, body)
+    result = run(backlog_tools.backlog_start("demo", "one", "brief"))
+    assert result == {"ok": False, "error": "invalid backlog response", "status_code": 201}
 
 
 def test_backlog_get_finds_the_key_then_shows_the_item(stub):

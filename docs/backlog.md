@@ -473,7 +473,7 @@ adds applied after the flag is on inherit.
 
 | Tool | Does |
 |---|---|
-| `backlog_list(workplace, state="ready", after=None)` | Lists items in one state, 100 per page |
+| `backlog_list(workplace, state="ready", after=None)` | Lists items in one state, 100 per page, as `{"ok": true, "items": [...], "next_cursor": ...}`. Pass `next_cursor` as `after` for the next page |
 | `backlog_get(workplace, key)` | Shows one item by its exact key, with its live attempt |
 | `backlog_request(workplace, kind, key, ..., request_key=None)` | Files a request. It refuses a kind outside the table above before any HTTP call, and it refuses when the server doesn't report `"agents": "effective"` |
 | `backlog_start(workplace, key, expected_output, request_key=None)` | Starts an item as the bound conductor and returns `task_id` and `next`, the `assign(task_id=...)` call to make. On `attempt_live` it returns the live attempt's `attempt_id` and `task_id`: this may be your own earlier start, so check `backlog_get` |
