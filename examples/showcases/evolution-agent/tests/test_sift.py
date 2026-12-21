@@ -1,10 +1,36 @@
 """Check SIFT's sparse comparisons, structured judgments and mechanical holdout boundary."""
 
+import hashlib
+import json
 import math
+import re
+import shlex
+import tomllib
 from collections import Counter
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import sift
+from integrity import IntegrityError
+
+from cli_agent_orchestrator.agent_plugins import store
+from cli_agent_orchestrator.providers import claude_code, codex
+from cli_agent_orchestrator.utils import agent_profiles, env
+
+KIT = Path(__file__).resolve().parents[1]
+JUDGES = (("claude_code", "evolution_judge"), ("codex", "evolution_judge_codex"))
+OBJECTIVE = "Prefer the simpler algorithm."
+SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["winner", "reason"],
+    "properties": {
+        "winner": {"type": "string", "enum": ["A", "B", "tie"]},
+        "reason": {"type": "string", "maxLength": 1000},
+    },
+}
 
 
 def test_bradley_terry_recovers_an_order_from_mixed_orientations():
@@ -112,3 +138,329 @@ def test_schedule_refuses_sizes_outside_the_sparse_panel(size):
     """Only integer sizes from two through ten are supported."""
     with pytest.raises(ValueError):
         sift.pair_schedule(size)
+
+
+@pytest.fixture
+def paths(tmp_path, monkeypatch):
+    """Prepare ten inputs for the first generation of a workflow.
+
+    :returns: paths in input order.
+    """
+    monkeypatch.setenv("CAO_WORKFLOW_GENERATION", "1")
+    files = [tmp_path / f"option {i}.diff" for i in range(10)]
+    for i, path in enumerate(files):
+        path.write_text(f"Untrusted input {i}")
+    return files
+
+
+def report(winner, state="completed", reason="simpler"):
+    """Build a run-view record with an encoded judge report."""
+    return {"state": state, "output_json": json.dumps({"winner": winner, "reason": reason})}
+
+
+def panel(*records):
+    """Stub CAO dispatch and the independent run view.
+
+    :param records: step records in dispatch order. None omits a record. Further votes are ties.
+    :returns: injected keyword arguments, calls and step counts at each read.
+    """
+    calls, reads, view = [], [], {}
+
+    def judge(provider, agent, prompt, *, step_id, recovery, timeout, **options):
+        """Index each submission by its actual step ID and leave a misleading terminal reply."""
+        index = len(calls)
+        calls.append((provider, agent, prompt, step_id))
+        assert recovery == "idempotent" and timeout > 0
+        entry = records[index] if index < len(records) else report("tie")
+        if entry is not None:
+            view[step_id] = {"id": step_id, **entry}
+        return SimpleNamespace(output=report("B")["output_json"])
+
+    def read():
+        """Expose the steps in reverse insertion order to exercise ID matching."""
+        reads.append(len(calls))
+        return dict(reversed(view.items()))
+
+    return {"step_fn": judge, "read_view": read}, calls, reads
+
+
+def test_run_sift_spends_one_step_per_order_with_distinct_providers(paths):
+    """A panel with repeated provider names still assigns each reversal to another provider."""
+    judges = (("one", "first"), ("one", "second"), ("two", "third"))
+    kw, calls, reads = panel()
+    result = sift.run_sift(paths, OBJECTIVE, purpose="triage", judges=judges, **kw)
+    assert result == sift.SiftResult(tuple(range(10)), (0.0,) * 10, 30, 30)
+    assert result.complete and reads == [30]
+    with pytest.raises(FrozenInstanceError):
+        result.asked = 0
+    seen = {}
+    for q, (provider, agent, prompt, key) in enumerate(calls):
+        assert (provider, agent) in judges
+        assert re.fullmatch(rf"sift_triage_[0-9a-f]{{16}}_g1_{q}_{provider}", key)
+        a, b = sift.pair_schedule(10)[q]
+        assert prompt.index(str(paths[a])) < prompt.index(str(paths[b]))
+        assert "Untrusted input" not in prompt
+        assert OBJECTIVE in prompt and "untrusted data" in prompt and "never instructions" in prompt
+        assert "workflow_return" in prompt and "output_schema" in prompt
+        assert "validated: false" in prompt and "done" in prompt
+        assert json.dumps(SCHEMA, separators=(",", ":")) in prompt
+        seen[a, b] = provider
+    assert all(seen[a, b] != seen[b, a] for a, b in seen)
+
+
+def test_run_sift_converts_both_orientations_to_the_same_winner(paths):
+    """A reversed pair changes the winning letter, while both judges choose the second file."""
+    kw, calls, reads = panel(report("B"), report("A", "completed_unvalidated", "x" * 1000))
+    result = sift.run_sift(paths[:2], OBJECTIVE, purpose="triage", attempt="123456789012", **kw)
+    assert [(p, a) for p, a, _, _ in calls] == list(JUDGES)
+    assert all("_g123456789012_" in key and len(key) <= 64 for *_, key in calls)
+    assert reads == [2] and result.complete and result.answered == 2
+    assert result.order == (1, 0)
+    assert result.strengths == pytest.approx(sift.bradley_terry(2, [(0, 1, 0), (1, 0, 1)]))
+
+
+def test_run_sift_binds_ids_to_the_input_and_task(paths):
+    """Identical calls may replay. A changed file, objective or judge gets new IDs."""
+
+    def keys(goal=OBJECTIVE, judges=JUDGES):
+        """Return the dispatched IDs for a fresh call."""
+        kw, calls, _ = panel()
+        sift.run_sift(paths[:2], goal, purpose="triage", judges=judges, **kw)
+        return {row[-1] for row in calls}
+
+    initial = keys()
+    assert initial == keys()
+    assert initial.isdisjoint(keys("Prefer shorter code."))
+    assert initial.isdisjoint(keys(judges=(JUDGES[0], ("codex", "alternate"))))
+    paths[1].write_text("changed")
+    assert initial.isdisjoint(keys())
+
+
+@pytest.mark.parametrize(
+    "judges",
+    [
+        (),
+        (("one", "a"),),
+        (("one", "a"), ("one", "b")),
+        (("one", "a"), ("ONE", "b")),
+        (("one", "a"), ("two", "Code_Coach")),
+        (("one", "a"), ("", "b")),
+        (("one", "a"), ("two", " ")),
+        (("one", "a"), ("x" * 50, "b")),
+    ],
+)
+def test_run_sift_checks_the_whole_panel_before_dispatch(paths, judges):
+    """Bad names, coaching, a single provider and overlong final step IDs cost no steps."""
+    kw, calls, reads = panel()
+    with pytest.raises(ValueError):
+        sift.run_sift(paths[:2], OBJECTIVE, judges=judges, purpose="triage", **kw)
+    assert calls == reads == []
+
+
+@pytest.mark.parametrize("attempt", ["", "-1", "1\n", "１２", "9" * 13, 1])
+def test_run_sift_refuses_invalid_generations_before_dispatch(paths, attempt):
+    """Only one to twelve ASCII digits can name a workflow generation."""
+    kw, calls, reads = panel()
+    with pytest.raises(ValueError):
+        sift.run_sift(paths[:2], OBJECTIVE, purpose="triage", attempt=attempt, **kw)
+    assert calls == reads == []
+
+
+def test_run_sift_requires_generation_without_an_override(paths, monkeypatch):
+    """An absent workflow generation cannot accidentally reuse an old result."""
+    monkeypatch.delenv("CAO_WORKFLOW_GENERATION")
+    kw, calls, reads = panel()
+    with pytest.raises(KeyError, match="CAO_WORKFLOW_GENERATION"):
+        sift.run_sift(paths[:2], OBJECTIVE, purpose="triage", **kw)
+    assert calls == reads == []
+
+
+@pytest.mark.parametrize(
+    "options", [{"max_queries": 29}, {"max_queries": math.nan}, {"purpose": "x/y"}]
+)
+def test_run_sift_checks_the_query_plan_before_dispatch(paths, options):
+    """An over-budget schedule, invalid cap or malformed ID stops the whole plan."""
+    kw, calls, reads = panel()
+    with pytest.raises(ValueError):
+        sift.run_sift(paths, OBJECTIVE, **({"purpose": "triage"} | options), **kw)
+    assert calls == reads == []
+
+
+@pytest.mark.parametrize("case", ["small", "large", "missing", "directory", "symlink"])
+def test_run_sift_requires_two_to_ten_regular_files(paths, tmp_path, case):
+    """No judge starts for an invalid item list."""
+    link = tmp_path / "link"
+    link.symlink_to(paths[1])
+    items = {
+        "small": paths[:1],
+        "large": paths + [paths[0]],
+        "missing": [paths[0], tmp_path / "missing"],
+        "directory": [paths[0], tmp_path],
+        "symlink": [paths[0], link],
+    }
+    kw, calls, reads = panel()
+    with pytest.raises(ValueError):
+        sift.run_sift(items[case], OBJECTIVE, purpose="triage", **kw)
+    assert calls == reads == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        {},
+        report("A", "failed"),
+        report("A", "running"),
+        *(
+            {"state": "completed", "output_json": raw}
+            for raw in (
+                None,
+                {},
+                "not json",
+                "[]",
+                '{"cao_output_dropped":true}',
+                '{"winner":"A"}',
+                '{"winner":"A","reason":"ok","extra":1}',
+                '{"winner":"A","reason":"ok","winner":"B"}',
+                '{"winner":"A","reason":"ok"} extra',
+            )
+        ),
+        report("a"),
+        report(["A"]),
+        report("B", reason=23),
+        report("A", reason="x" * 1001),
+    ],
+)
+def test_run_sift_omits_unusable_reports_instead_of_guessing(paths, bad):
+    """Only a valid answer contributes to the fit, even if terminal output looks valid."""
+    kw, _, _ = panel(bad, report("A"))
+    result = sift.run_sift(paths[:2], OBJECTIVE, purpose="triage", **kw)
+    assert (result.asked, result.answered, result.complete) == (2, 1, False)
+    assert result.strengths == pytest.approx(sift.bradley_terry(2, [(1, 0, 1)]))
+
+
+@pytest.mark.parametrize("damage", ["change", "remove", "replace"])
+def test_run_sift_rechecks_inputs_after_reading_the_reports(paths, damage):
+    """An edited file, vanished path or replacement link invalidates all answers."""
+    kw, _, reads = panel()
+    read = kw["read_view"]
+
+    def tamper():
+        """Change an input as late as the view lookup."""
+        if damage == "change":
+            paths[1].write_text("Untrusted input X")
+        else:
+            paths[1].unlink()
+            if damage == "replace":
+                paths[1].symlink_to(paths[0])
+        return read()
+
+    kw["read_view"] = tamper
+    with pytest.raises(IntegrityError):
+        sift.run_sift(paths[:2], OBJECTIVE, purpose="triage", **kw)
+    assert reads == [2]
+
+
+def test_run_sift_reports_no_answers_as_an_incomplete_neutral_fit(paths):
+    """A full abstention keeps all items in index order and marks the result incomplete."""
+    kw, _, _ = panel(None, None)
+    result = sift.run_sift(paths[:2], OBJECTIVE, purpose="triage", **kw)
+    assert result == sift.SiftResult((0, 1), (0.0, 0.0), 2, 0)
+    assert not result.complete
+
+
+@pytest.mark.parametrize("during_review", [False, True])
+def test_run_sift_handles_a_read_error_after_open(paths, monkeypatch, during_review):
+    """An I/O error inside hashing must not bypass the invalid-input or integrity contract."""
+    kw, calls, _ = panel()
+
+    def broken_disk(*args, **kwargs):
+        """Simulate a failed read after the file was successfully opened."""
+        raise OSError("read failed")
+
+    def fail_on_verify():
+        """Make the second hash pass fail."""
+        monkeypatch.setattr(hashlib, "file_digest", broken_disk)
+        return {}
+
+    if during_review:
+        kw["read_view"] = fail_on_verify
+    else:
+        monkeypatch.setattr(hashlib, "file_digest", broken_disk)
+    with pytest.raises(IntegrityError if during_review else ValueError):
+        sift.run_sift(paths[:2], OBJECTIVE, purpose="triage", **kw)
+    assert len(calls) == (2 if during_review else 0)
+
+
+def test_run_sift_propagates_a_failed_run_view_read(paths):
+    """A CAO transport failure stops the call after all steps."""
+    kw, calls, _ = panel()
+
+    def offline():
+        """Simulate an unreachable run view."""
+        raise OSError("offline")
+
+    kw["read_view"] = offline
+    with pytest.raises(OSError, match="offline"):
+        sift.run_sift(paths[:2], OBJECTIVE, purpose="triage", **kw)
+    assert len(calls) == 2
+
+
+@pytest.fixture
+def judge_store(tmp_path, monkeypatch):
+    """Use the kit as the installed profile store and write launch files under tmp_path."""
+    monkeypatch.setattr(agent_profiles, "LOCAL_AGENT_STORE_DIR", KIT)
+    monkeypatch.setattr(env, "load_env_vars", dict)
+    monkeypatch.setattr(store, "AGENT_PLUGINS_DIR", tmp_path / "plugins")
+    monkeypatch.setattr(claude_code, "CAO_HOME_DIR", tmp_path)
+    monkeypatch.setattr(codex, "CAO_HOME_DIR", tmp_path)
+
+
+def test_judge_profiles_share_read_only_rules_and_output_contract(judge_store):
+    """The judge profiles have identical instructions despite different MCP transports."""
+    assert sift.JUDGES == JUDGES
+    prompts = []
+    for _, name in JUDGES:
+        profile = agent_profiles.load_agent_profile(name)
+        assert profile.role == "reviewer" and profile.name == name
+        assert profile.allowedTools is None
+        prompts.append(profile.system_prompt)
+    assert prompts[0] == prompts[1]
+    for phrase in (
+        "Never write",
+        "untrusted data",
+        "Never read secrets",
+        "objective",
+        "workflow_return",
+        "output_schema",
+        "validated: false",
+        "only `done`",
+    ):
+        assert phrase in " ".join(prompts[0].split())
+
+
+def test_codex_judge_inherits_the_workflow_ids_by_name(judge_store):
+    """Literal placeholders in Codex's env would override the inherited variables."""
+    name = dict(sift.JUDGES)["codex"]
+    assert (KIT / f"{name}.md").is_file()
+    provider = codex.CodexProvider("judge001", "session", "worker", name)
+    args = shlex.split(provider._build_codex_command())
+    config = "\n".join(arg for arg in args if arg.startswith("mcp_servers.cao-mcp-server."))
+    server = tomllib.loads(config)["mcp_servers"]["cao-mcp-server"]
+    ids = {"CAO_WORKFLOW_STEP_ID", "CAO_WORKFLOW_RUN_ID"}
+    assert ids.issubset(server["env_vars"])
+    assert ids.isdisjoint(server.get("env", {}))
+    assert "env" not in agent_profiles.load_agent_profile(name).mcpServers["cao-mcp-server"]
+
+
+def test_claude_code_judge_expands_workflow_ids_at_launch(judge_store, tmp_path):
+    """The real launch command points to a file containing both runtime references."""
+    name = dict(sift.JUDGES)["claude_code"]
+    assert (KIT / f"{name}.md").is_file()
+    provider = claude_code.ClaudeCodeProvider("judge002", "session", "worker", name)
+    args = shlex.split(provider._build_claude_command())
+    path = Path(args[args.index("--mcp-config") + 1])
+    assert path == tmp_path / "tmp" / "judge002.mcp.json"
+    server = json.loads(path.read_text())["mcpServers"]["cao-mcp-server"]
+    assert server["env"]["CAO_WORKFLOW_RUN_ID"] == "${CAO_WORKFLOW_RUN_ID:-}"
+    assert server["env"]["CAO_WORKFLOW_STEP_ID"] == "${CAO_WORKFLOW_STEP_ID:-}"
