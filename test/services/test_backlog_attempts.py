@@ -107,7 +107,7 @@ def test_migrate_attempts_is_additive_and_records_its_component(tmp_path):
     migration.migrate_attempts(database)
     migration.migrate_attempts(database)
     assert _v1_schema(database) == before
-    assert _component(database) == [(1,)]
+    assert _component(database) == [(2,)]
     with closing_transaction(sqlite3.connect(database)) as connection:
         assert connection.execute("SELECT version FROM backlog_schema").fetchall() == [(1,)]
     # A slice 1 binary still accepts the database: it ignores names it does not expect.
@@ -181,7 +181,7 @@ def test_compatible_partial_attempt_schema_is_completed(tmp_path):
         connection.execute(migration.ATTEMPTS_DDL[1])
         connection.commit()
     migration.migrate_attempts(database)
-    assert _component(database) == [(1,)]
+    assert _component(database) == [(2,)]
     with closing_transaction(sqlite3.connect(database)) as connection:
         indexes = {
             name
@@ -236,17 +236,17 @@ def test_higher_component_version_checks_own_objects_and_keeps_its_version(tmp_p
     migration.migrate(database)
     migration.migrate_attempts(database)
     with closing_transaction(sqlite3.connect(database)) as connection:
-        connection.execute("UPDATE backlog_component_schema SET version=2")
-        connection.execute("CREATE TABLE backlog_conductors (workplace TEXT PRIMARY KEY)")
+        connection.execute("UPDATE backlog_component_schema SET version=3")
+        connection.execute("CREATE TABLE backlog_future (workplace TEXT PRIMARY KEY)")
         connection.commit()
     migration.migrate_attempts(database)
-    assert _component(database) == [(2,)]
+    assert _component(database) == [(3,)]
     with closing_transaction(sqlite3.connect(database)) as connection:
         connection.execute("DROP INDEX backlog_attempts_live_item")
         connection.commit()
     with pytest.raises(sqlite3.DatabaseError, match="incompatible backlog attempts schema"):
         migration.migrate_attempts(database)
-    assert _component(database) == [(2,)]
+    assert _component(database) == [(3,)]
 
 
 def test_first_refresh_after_enabling_attempts_changes_no_projection(tmp_path, monkeypatch):
@@ -330,3 +330,23 @@ def test_widened_event_model_still_validates_slice_one_payloads():
     assert widened.previous == "working"
     with pytest.raises(ValidationError):
         BacklogEvent(history_id=slice_one["history_id"], external_ref_digest="plain-ref")
+
+
+def test_a_version_one_database_steps_up_to_two_with_the_conductor_table(tmp_path):
+    from cli_agent_orchestrator.services.backlog import migration
+
+    database = tmp_path / "backlog.sqlite3"
+    migration.migrate(database)
+    migration.migrate_attempts(database)
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        connection.execute("DROP TABLE backlog_conductors")
+        connection.execute("UPDATE backlog_component_schema SET version=1")
+        connection.commit()
+    before = _v1_schema(database)
+    migration.migrate_attempts(database)
+    assert _component(database) == [(2,)]
+    assert _v1_schema(database) == before
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE name='backlog_conductors'"
+        ).fetchall() == [("backlog_conductors",)]

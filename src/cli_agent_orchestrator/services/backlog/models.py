@@ -59,15 +59,48 @@ Reason = Literal[
     "unknown_attempt",
     "attempt_active",
     "attempt_closed",
+    "item_not_ready",
+    "heavy_capacity",
+    "conductor_changed",
+    "task_refused",
+    "no_worker_check",
+    "launch_not_live",
 ]
 AttemptKind = Literal["task", "external"]
 AttemptStatus = Literal["reserved", "active", "unverified", "stale", "delivered", "closed"]
 OpenedBy = Literal["start", "late_assignment", "external"]
-CloseReason = Literal["external_closed", "operator_closed", "item_final"]
-StatusReason = Literal["ttl_expired", "source_unavailable", "unsupported_kind"]
-# Every slice 2 kind name. A 2a binary applies the first two and leaves the rest pending.
+CloseReason = Literal[
+    "external_closed",
+    "operator_closed",
+    "item_final",
+    "reservation_expired",
+    "task_released",
+    "launch_ended",
+    "task_held",
+    "task_cancelled",
+    "conductor_changed",
+    "task_refused",
+]
+StatusReason = Literal[
+    "ttl_expired",
+    "source_unavailable",
+    "unsupported_kind",
+    "launch_null",
+    "launch_missing",
+    "launch_mismatch",
+    "launch_stale",
+    "launch_ended_row_kept",
+    "task_held",
+    "task_cancelled",
+    "task_missing",
+    "task_done",
+]
+Observed = Literal["live", "ended", "missing"]
+# Every slice 2 kind name. `start` rows always carry their outcome, so none is ever pending.
 SLICE2_KINDS = ("observe_attempt", "close_attempt", "start", "bind_conductor", "clear_conductor")
-APPLIED_SLICE2_KINDS = frozenset(SLICE2_KINDS[:2])
+APPLIED_SLICE2_KINDS = frozenset(
+    {"observe_attempt", "close_attempt", "bind_conductor", "clear_conductor"}
+)
 ITEM_FINAL = frozenset({"done", "cancelled"})
 SOURCE_TTL_MS = 600_000
 EPISODE_GRACE_MS = 600_000
@@ -230,6 +263,38 @@ class CloseAttempt(Body):
     attempt_id: Digest
 
 
+class BindConductor(Body):
+    # Internal intent. The conductor route resolves the launch; a client never supplies one.
+    kind: Literal["bind_conductor"] = "bind_conductor"
+    terminal_id: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}$")]
+    launch_id: Annotated[int, Field(ge=1, le=2**63 - 1)]
+    selector: Literal["session", "terminal_id"]
+
+
+class ClearConductor(Body):
+    kind: Literal["clear_conductor"] = "clear_conductor"
+
+
+class StartBody(Body):
+    expected_output: Annotated[str, StringConstraints(min_length=1, max_length=2000)]
+
+
+class ConductorBody(Body):
+    session: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]{1,128}$")] | None = None
+    terminal_id: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}$")] | None = None
+
+    def model_post_init(self, __context: object) -> None:
+        if (self.session is None) == (self.terminal_id is None):
+            raise ValueError("one conductor selector required")
+
+
+class Start(Body):
+    # Internal intent. Only a digest of the brief is kept, never its text.
+    kind: Literal["start"] = "start"
+    item_id: str
+    expected_output_sha256: Digest
+
+
 class AcceptBody(Body):
     check_hash: Digest
 
@@ -273,7 +338,7 @@ AnyPublicIntent = Annotated[
     | CloseAttempt,
     Field(discriminator="kind"),
 ]
-Intent = PublicIntent | AttemptIntent | Accept
+Intent = PublicIntent | AttemptIntent | Accept | BindConductor | ClearConductor | Start
 INTENT_ADAPTER = TypeAdapter(PublicIntent)
 ATTEMPT_INTENT_ADAPTER = TypeAdapter(AnyPublicIntent)
 KEY_ADAPTER = TypeAdapter(Key)
@@ -389,6 +454,14 @@ class Attempt:
     opened_at: int
     version: int = 1
     task_id: str | None = None
+    request_id: str | None = None
+    task_check_hash: str | None = None
+    assignment_id: str | None = None
+    assigned_at: int | None = None
+    worker_launch_id: int | None = None
+    conductor_launch_id: int | None = None
+    reserved_until: int | None = None
+    activated_at: int | None = None
     verified_launch: bool = False
     source_key: str | None = None
     external_ref: str | None = None

@@ -19,6 +19,8 @@ from .models import (
     CloseReason,
     Digest,
     Health,
+    Observed,
+    OpenedBy,
     Principal,
     Reason,
     Result,
@@ -59,6 +61,14 @@ class BacklogEvent(EventPayload):
     status_reason: StatusReason | None = None
     expires_at: Counter | None = None
     external_ref_digest: Digest | None = None
+    conflicting_attempt_id: Digest | None = None
+    opened_by: OpenedBy | None = None
+    task_id: UUIDText | None = None
+    assignment_id: UUIDText | None = None
+    worker_launch_id: Annotated[int, Field(ge=1)] | None = None
+    conductor_launch_id: Annotated[int, Field(ge=1)] | None = None
+    reserved_until: Counter | None = None
+    observed: Observed | None = None
 
 
 # Python serializes module imports before refresh and request threads can record.
@@ -82,6 +92,21 @@ FIELDS = {
     "attempt_observed": {"attempt_id", "generation", "expires_at", "external_ref_digest"},
     "attempt_stale": {"attempt_id", "status_reason"},
     "attempt_closed": {"attempt_id", "close_reason", "duration_ms"},
+    "attempt_reserved": {"attempt_id", "request_id", "reserved_until", "ready_since", "episode_id"},
+    "attempt_linked": {"attempt_id", "task_id"},
+    "attempt_activated": {
+        "attempt_id",
+        "task_id",
+        "assignment_id",
+        "worker_launch_id",
+        "opened_by",
+    },
+    "attempt_unverified": {"attempt_id", "status_reason"},
+    "attempt_delivered": {"attempt_id", "task_id", "assignment_id"},
+    "attempt_conflict": {"attempt_id", "conflicting_attempt_id", "assignment_id"},
+    "conductor_bound": {"request_id", "conductor_launch_id"},
+    "conductor_cleared": {"request_id"},
+    "conductor_observed": {"conductor_launch_id", "observed"},
 }
 
 
