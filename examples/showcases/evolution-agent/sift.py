@@ -162,7 +162,7 @@ def run_sift(
 ) -> SiftResult:
     """Ask different providers about opposite orders of each pair, then fit the answers.
 
-    :param items: two to ten regular files accessible to the judges.
+    :param items: two to ten regular files. Symlinks are allowed only in parent directories.
     :param objective: the criterion for each comparison.
     :param judges: provider and agent pairs from at least two providers.
     :param purpose: step ID prefix component for triage or tie-breaking.
@@ -192,17 +192,25 @@ def run_sift(
     if len(groups) < 2:
         raise ValueError("SIFT needs at least two distinct providers")
 
+    paths, manifests = [], []
     try:
-        paths = [Path(p).absolute() for p in items]
-        root = Path(paths[0].anchor)
-        manifest = EvaluatorManifest(root, [p.relative_to(root) for p in paths])
-    except (IntegrityError, OSError, TypeError) as exc:
+        for item in items:
+            raw = Path(item)
+            if raw.name in ("", ".", ".."):
+                raise ValueError("each SIFT item needs a filename")
+            # Keep the leaf unresolved so the manifest can refuse a symlink at open time.
+            parent = raw.parent.resolve(strict=True)
+            paths.append(parent / raw.name)
+            manifests.append(EvaluatorManifest(parent, [raw.name]))
+    except (OSError, RuntimeError, TypeError) as exc:
+        # RuntimeError covers IntegrityError and pathlib symlink loops before Python 3.13.
         raise ValueError("SIFT requires readable regular files") from exc
     if attempt is None:
         attempt = os.environ["CAO_WORKFLOW_GENERATION"]
     if type(attempt) is not str or not re.fullmatch(r"[0-9]{1,12}", attempt):
         raise ValueError("attempt must contain 1 to 12 ASCII digits")
-    identity = json.dumps([objective, judges, list(map(str, paths)), manifest.digests])
+    files = [(str(p), m.digests[p.name]) for p, m in zip(paths, manifests)]
+    identity = json.dumps([objective, judges, files])
     digest = hashlib.sha256(identity.encode()).hexdigest()[:16]
     providers = [cycle(group) for group in groups.values()]
     queries = []
@@ -243,7 +251,8 @@ def run_sift(
 
     view = read_view()
     try:
-        manifest.verify(root)
+        for manifest in manifests:
+            manifest.verify(manifest.root)
     except OSError as exc:
         raise IntegrityError("cannot recheck SIFT inputs") from exc
     outcomes = [
