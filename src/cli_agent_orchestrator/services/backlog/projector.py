@@ -5,7 +5,7 @@ import json
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from . import conductor, facts, history, requests, store, tasks
@@ -27,6 +27,9 @@ from .models import (
     Snapshot,
     State,
 )
+
+# Principal.trust's values.
+Trust = Literal["advisory", "authenticated", "system"]
 
 
 def _available(snapshot: Snapshot, item: Item, now: int) -> bool:
@@ -184,22 +187,21 @@ def _save_outcome(
     if isinstance(intent, Add):
         record("item_created", item_version=1)
         for item in outcome.approved:
-            # Inherited from the group receipt, so the receipt's actor approved it.
-            advisory = item.approval_trust == "advisory"
+            # Inherited: the group receipt's stored actor and trust approved it. Group approvals
+            # are the local operator's alone, so the trust is the operator approval's `advisory`.
+            trust = cast(Trust, item.approval_trust)
             history.record(
                 connection,
                 workplace,
                 now,
                 "approved",
                 item_id=item.item_id,
-                actor=Principal(
-                    str(item.approved_by), "advisory" if advisory else "authenticated", "http"
-                ),
+                actor=Principal(str(item.approved_by), trust, "http"),
                 mirror=mirror,
                 request_id=request.request_id,
                 check_hash=item.check_hash,
                 via="inherited",
-                **({"trust": "advisory"} if advisory else {}),
+                trust=trust,
             )
     elif isinstance(intent, Approve):
         if intent.group is not None:

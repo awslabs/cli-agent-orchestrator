@@ -193,6 +193,15 @@ def test_conductor_add_into_an_approved_group_is_approved_via_inherited(agents, 
         events = approved_events(database, item["item_id"])
         assert [event.get("via") for event in events] == ["inherited"]
         assert events[0]["check_hash"] == item["check_hash"]
+        # The history row carries the stored receipt's actor and trust, as an operator's does.
+        assert events[0]["trust"] == trust
+        ((actor, actor_trust),) = rows(
+            database,
+            "SELECT actor, actor_trust FROM backlog_history WHERE kind='backlog.approved' "
+            "AND item_id=?",
+            item["item_id"],
+        )
+        assert (actor, actor_trust) == (approved_by, trust)
 
 
 def test_inheritance_needs_an_approved_group_a_valid_check_and_an_add(agents, tmp_path):
