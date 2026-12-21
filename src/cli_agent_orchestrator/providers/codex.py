@@ -29,10 +29,12 @@ from cli_agent_orchestrator.providers.base import BaseProvider, ProviderExitedEr
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
+    CAO_AUTH_LOCAL_TOKEN_ENV,
     CAO_MCP_SERVER_COMMAND,
     CAO_TERMINAL_ID_ENV,
     forward_terminal_identity,
     is_bundled_cao_server,
+    launches_bundled_cao_server,
     resolve_mcp_server_config,
 )
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
@@ -49,6 +51,10 @@ _CAO_WORKER_MCP_ENV_VARS = (
     "CAO_MEMORY_API_URL",
     "CAO_PROJECT_ID",
     "CAO_MCP_REQUEST_TIMEOUT",
+    # The bearer CAO's MCP servers send on every API call (#1776).
+    # get_local_bearer sends it whenever it is set, in local-token and IdP mode
+    # alike. Named, not valued, so the token never appears in the launch command.
+    CAO_AUTH_LOCAL_TOKEN_ENV,
 )
 
 # Regex patterns for Codex output analysis
@@ -2185,11 +2191,19 @@ class CodexProvider(BaseProvider):
                     required_env_vars: tuple[str, ...] = (CAO_TERMINAL_ID_ENV,)
                     # Only the bare command is resolved by CAO. A name or args match
                     # may be a custom process, and later overrides can replace it.
-                    if uses_bundled_command and not any(
+                    overridden = any(
                         key in ("mcp_servers", prefix) or key.startswith(f"{prefix}.")
                         for key in codex_config
-                    ):
+                    )
+                    if uses_bundled_command and not overridden:
                         required_env_vars += _CAO_WORKER_MCP_ENV_VARS
+                    elif not overridden and launches_bundled_cao_server(cfg):
+                        # CAO's servers launched another way (an absolute path,
+                        # uvx, python -m, or cao-ops-mcp-server) still need their
+                        # bearer (#1776), by the same rule claude_code and
+                        # copilot_cli use. Only the token: the other worker
+                        # variables stay tied to the bare command.
+                        required_env_vars += (CAO_AUTH_LOCAL_TOKEN_ENV,)
                     env_vars = list(cfg.get("env_vars", []))
                     env_vars.extend(key for key in required_env_vars if key not in env_vars)
                     env_vars_toml = "[" + ", ".join(_toml_scalar(v) for v in env_vars) + "]"

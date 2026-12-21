@@ -79,7 +79,19 @@ VALID_SEARCH_MODES = ("metadata", "bm25", "hybrid")
 _CANONICAL_ENTRY_HEADING_RE = re.compile(
     r"^## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$", re.MULTILINE
 )
+# A loose entry heading starts with its timestamp (minute or second precision,
+# level 2 or deeper), as the legacy ``## <ts>`` match does. Text after the
+# timestamp stays in the entry body. A heading whose time comes later, such
+# as ``## Status (2026-01-02T03:04Z)``, is a body heading, not an entry
+# boundary: splitting there lost everything above it on export (#1859).
 _LENIENT_ENTRY_HEADING_RE = re.compile(
+    r"^#{2,} (?P<timestamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)[^\n]*$",
+    re.MULTILINE,
+)
+# Supersede and restore versions (#1527) still split on a timestamp anywhere in
+# a heading. Version tokens already handed out as undo hints depend on it, so
+# the #1859 narrowing of the read and export split does not apply here.
+_VERSION_SECTION_HEADING_RE = re.compile(
     r"^#{2,} [^\n]*?(?P<timestamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)[^\n]*$",
     re.MULTILINE,
 )
@@ -1342,6 +1354,21 @@ class MemoryService:
                 )
                 if old_header is not None:
                     existing_content = existing_content.replace(old_header.group(0), new_header, 1)
+                else:
+                    # A hand-edited header (a trailing space, or a line before
+                    # the id line) is not a strict match: still rewrite it, but
+                    # only in the preamble, never in an entry body.
+                    preamble, separator, entries = existing_content.partition("\n## ")
+                    existing_content = (
+                        re.sub(
+                            r"<!-- id: [a-f0-9\-]+ \| scope: [^|]+ \| type: [^|]+ \| tags: .*? -->",
+                            lambda _match: new_header,
+                            preamble,
+                            count=1,
+                        )
+                        + separator
+                        + entries
+                    )
 
             if not is_update:
                 existing_content = (
@@ -1662,7 +1689,7 @@ class MemoryService:
 
         matches = list(_CANONICAL_ENTRY_HEADING_RE.finditer(text))
         if not matches and is_memory_parser_lenient():
-            matches = list(_LENIENT_ENTRY_HEADING_RE.finditer(text))
+            matches = list(_VERSION_SECTION_HEADING_RE.finditer(text))
         sections: list[tuple[str, str]] = []
         for index, match in enumerate(matches):
             end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
@@ -1955,11 +1982,12 @@ class MemoryService:
                 "error": "topic changed before restore",
             }
         except MemoryPartialWriteError as error:
-            error.reverse_undo = self._undo_hint(
-                canonical,
-                scope,
-                self._section_version(sections, len(sections) - 1, id_match.group(1)),
-            )
+            if header is not None:
+                error.reverse_undo = self._undo_hint(
+                    canonical,
+                    scope,
+                    self._section_version(sections, len(sections) - 1, id_match.group(1)),
+                )
             await self._record_supersede_history(
                 "memory_supersede_undone",
                 key=canonical,
@@ -5731,22 +5759,45 @@ class MemoryService:
                 ),
                 None,
             )
-            if header_match is None:
+            if header_match is not None:
+                try:
+                    uuid.UUID(header_match.group("id"))
+                    MemoryScope(header_match.group("scope").strip())
+                    MemoryType(header_match.group("type").strip())
+                except ValueError:
+                    return None, None
+                memory_id = header_match.group("id")
+                scope = header_match.group("scope").strip()
+                memory_type = header_match.group("type").strip()
+                tags = normalize_memory_tags(header_match.group("tags"))
+            elif (
+                not compiled
+                and _timestamp_boundaries(
+                    list(_VERSION_SECTION_HEADING_RE.finditer(file_content)), "timestamp"
+                )[1]
+            ):
+                # #1859: a heading with a time anywhere in it, such as
+                # ``## Status (<ts>)``, made this note visible before the
+                # narrowing, without a header check. Keep that tolerance, with
+                # the loose header values, but split the new way: the whole
+                # body, minus the header comment line that did not match.
+                try:
+                    MemoryScope(scope)
+                    MemoryType(memory_type)
+                except ValueError:
+                    return None, None
+                while body_lines and (
+                    not body_lines[0].strip() or body_lines[0].startswith("<!-- id:")
+                ):
+                    body_lines.pop(0)
+            else:
                 return None, None
-            try:
-                uuid.UUID(header_match.group("id"))
-                MemoryScope(header_match.group("scope").strip())
-                MemoryType(header_match.group("type").strip())
-            except ValueError:
-                return None, None
-            memory_id = header_match.group("id")
-            scope = header_match.group("scope").strip()
-            memory_type = header_match.group("type").strip()
-            tags = normalize_memory_tags(header_match.group("tags"))
 
             file_time = datetime.fromtimestamp(wiki_file.stat().st_mtime, tz=timezone.utc)
-            created_at = _entry_time("created_at") or file_time
             updated_at = _entry_time("updated_at") or file_time
+            # The index has no created date, so it is the file mtime, which is
+            # later than updated for a file edited after its store (#1859).
+            created_at = min(_entry_time("created_at") or file_time, updated_at)
 
         history_range: Optional[tuple[int, int]] = None
         if compiled or not timestamps:

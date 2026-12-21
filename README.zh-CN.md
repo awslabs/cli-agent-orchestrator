@@ -17,7 +17,9 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/cli-agent-orchestrator.svg)](https://pypi.org/project/cli-agent-orchestrator/)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/awslabs/cli-agent-orchestrator)
 
-**CLI Agent Orchestrator (CAO)** 是一个开源的多 Agent 编排框架，面向 Claude Code、Kiro CLI、Codex CLI、Antigravity CLI、Hermes Agent、Kimi CLI、Qwen Code、MiniMax Code、GitHub Copilot CLI、OpenCode、Oh My Pi、Cursor CLI 和 Grok Build CLI 等 AI 编程 CLI。CAO 会把每个 Agent 运行在隔离的 tmux 会话中，并通过 Model Context Protocol (MCP) 以 supervisor-worker 模式协调它们。一个 supervisor Agent 可以并行、串行，或以 swarm 方式把任务分派给多个专长不同的 Agent。
+**CLI Agent Orchestrator (CAO)** 是一个开源的多 Agent 编排框架，面向 Claude Code、Kiro CLI、Codex CLI、Antigravity CLI、Hermes Agent、Kimi CLI、Qwen Code、MiniMax Code、Mistral Vibe、GitHub Copilot CLI、OpenCode、Oh My Pi、Cursor CLI 和 Grok Build CLI 等 AI 编程 CLI。CAO 会把每个 Agent 运行在隔离的 tmux 会话中，并通过 Model Context Protocol (MCP) 以 supervisor-worker 模式协调它们。一个 supervisor Agent 可以并行、串行，或以 swarm 方式把任务分派给多个专长不同的 Agent。
+
+想为项目做贡献？请先阅读[贡献者快速入门](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors)。
 
 📚 **[文档站点](https://awslabs.github.io/cli-agent-orchestrator/)** —— 指南、参考文档，以及两门交互式课程（英文）。
 
@@ -142,6 +144,7 @@ CAO 驱动的是已有 CLI Agent 工具，它并不会替代这些工具。使�
 | **Hermes Agent** | [Provider docs](docs/hermes.md) | Hermes auth；可选 `hermesProfile` wrapper；在选中的 Hermes profile 中配置 `cao-mcp-server` 以启用编排工具 |
 | **Kimi CLI** | [Provider docs](docs/kimi-cli.md) · [Installation](https://platform.moonshot.cn/docs/kimi-cli) | Moonshot API key |
 | **MiniMax Code** | [Provider docs](docs/minimax-code.md) · [Installation](https://www.npmjs.com/package/@minimax-ai/code) | `mcode login` 或 BYOK 配置 |
+| **Mistral Vibe** | [Provider docs](docs/vibe-cli.md) · [Installation](https://github.com/mistralai/mistral-vibe) | Mistral API key（`vibe --setup`） |
 | **GitHub Copilot CLI** | [Provider docs](docs/copilot-cli.md) · [Installation](https://github.com/features/copilot/cli) | GitHub auth |
 | **OpenCode CLI**（实验性；多 Agent callback 暂时使用 inbox polling fallback，见 [#203](https://github.com/awslabs/cli-agent-orchestrator/issues/203)） | [Provider docs](docs/opencode-cli.md) · [Installation](https://opencode.ai) | Per-model API key |
 | **Oh My Pi** | [Provider docs](docs/omp-cli.md) · [Installation](https://github.com/can1357/oh-my-pi) | OMP authenticated model account |
@@ -195,7 +198,7 @@ cao launch --agents code_supervisor
 
 # 或指定 provider
 cao launch --agents code_supervisor --provider claude_code
-# 可选值：kiro_cli | claude_code | codex | antigravity_cli | hermes | kimi_cli | qwen_cli | mcode | copilot_cli | opencode_cli | omp | cursor_cli | grok_cli
+# 可选值：kiro_cli | claude_code | codex | antigravity_cli | hermes | kimi_cli | qwen_cli | mcode | vibe | copilot_cli | opencode_cli | omp | cursor_cli | grok_cli
 
 # 不限制访问、跳过确认（危险）
 cao launch --agents code_supervisor --yolo
@@ -308,7 +311,7 @@ provider: claude_code
 ---
 ```
 
-有效值包括：`kiro_cli`、`claude_code`、`codex`、`antigravity_cli`、`hermes`、`kimi_cli`、`mcode`、`copilot_cli`、`opencode_cli`、`omp`、`cursor_cli`。初始会话始终以 `cao launch --provider` 参数为准。详见 [`examples/basics/cross-provider/`](examples/basics/cross-provider/)。
+有效值包括：`kiro_cli`、`claude_code`、`codex`、`antigravity_cli`、`hermes`、`kimi_cli`、`mcode`、`vibe`、`copilot_cli`、`opencode_cli`、`omp`、`cursor_cli`、`qwen_cli`、`grok_cli`。初始会话始终以 `cao launch --provider` 参数为准。详见 [`examples/basics/cross-provider/`](examples/basics/cross-provider/)。
 
 ### Tool Restrictions
 
@@ -346,7 +349,7 @@ cao launch --agents supervisor --headless --yolo \
   --session-name my-task --working-directory '/path/to/project' "Your task here"
 ```
 
-加上 `--async` 可以立即返回，不等待任务完成。
+加上 `--async` 后，命令会在 `cao-server` 确认消息已送达 Agent 后返回，不等待任务完成。这段等待包含 provider 的启动时间。
 
 > Session name 会自动加上 `cao-` 前缀。后续命令中请使用带前缀的形式，例如 `cao-my-task`。
 
@@ -415,7 +418,7 @@ cao skills add ./my-coding-standards --force   # 覆盖
 cao skills remove my-coding-standards
 ```
 
-Skills 会自动投递给 provider（Kiro CLI 使用原生 `skill://` resources；Claude Code / Codex / Kimi / MiniMax Code 使用运行时 prompt injection；Copilot 则烘焙进 `.agent.md`）。
+Skills 会自动投递给 provider（Kiro CLI 使用原生 `skill://` resources；Claude Code / Codex / Kimi / MiniMax Code / Mistral Vibe 使用运行时 prompt injection；Copilot 则烘焙进 `.agent.md`）。
 
 完整参考，包括 authoring、loading 和 delivery mechanics，请查看 [docs/skills.md](docs/skills.md)。与 OpenClaw 或其他外部工具集成，请参考 [docs/external-tool-integration.md](docs/external-tool-integration.md)。
 
@@ -449,6 +452,11 @@ Plugins 是 observer-only 的 Python 扩展，会在 `cao-server` 内部响应 s
 - [Showcases](examples/showcases/README.md)：AI-DLC portfolio、机器人工厂、PR health 和 super agent。
 
 ## 贡献
+
+- [贡献者快速入门](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors)
+- [适合新手的议题](https://github.com/awslabs/cli-agent-orchestrator/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22)
+- [讨论区](https://github.com/awslabs/cli-agent-orchestrator/discussions)
+- [选择问题报告或功能建议模板](https://github.com/awslabs/cli-agent-orchestrator/issues/new/choose)
 
 贡献指南请参考 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

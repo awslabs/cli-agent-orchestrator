@@ -9,7 +9,7 @@ branches get; the workflow itself carries no in-product assert bundle.
 from __future__ import annotations
 
 import importlib.util
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -2027,26 +2027,54 @@ def test_guard_enforces_exact_fourteen_day_cadence(guard: ModuleType) -> None:
     assert not guard.is_due(date(2025, 12, 22))  # before the anchor
 
 
-def test_guard_uses_utc_so_thresholds_do_not_shift_at_midnight(
+@pytest.mark.parametrize(
+    ("zone", "local_time", "due", "as_of"),
+    [
+        ("Australia/Brisbane", "2026-01-05T09:00+10:00", True, "2026-01-04"),
+        ("Pacific/Honolulu", "2026-01-05T20:00-10:00", True, "2026-01-06"),
+        ("Australia/Brisbane", "2026-01-12T09:00+10:00", False, "2026-01-11"),
+        ("UTC", "2026-01-12T09:00+00:00", False, "2026-01-12"),
+        ("Pacific/Honolulu", "2026-01-12T09:00-10:00", False, "2026-01-12"),
+    ],
+)
+def test_guard_checks_the_local_date_and_reports_utc(
     guard: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    zone: str,
+    local_time: str,
+    due: bool,
+    as_of: str,
 ) -> None:
-    """``as_of`` is compared against gh's UTC timestamps, so it must be UTC.
+    import json
+    import time
 
-    ``date.today()`` is stubbed to a sentinel the UTC clock can never return,
-    so this fails on a UTC-local machine too — where simply comparing against
-    ``datetime.now(timezone.utc).date()`` would pass vacuously.
-    """
+    instant = datetime.fromisoformat(local_time)
 
-    class _LocalDate(date):
+    class FrozenDatetime(datetime):
         @classmethod
-        def today(cls) -> date:
-            return date(1999, 12, 31)
+        def now(cls, tz=None):
+            return cls.fromtimestamp(instant.timestamp(), tz)
 
-    monkeypatch.setattr(guard, "date", _LocalDate)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", zone)
+            time.tzset()
+            patch.setattr(guard, "datetime", FrozenDatetime)
+            guard.main()
+    finally:
+        time.tzset()
 
-    assert guard.today_utc() == datetime.now(timezone.utc).date()
-    assert guard.today_utc() != date(1999, 12, 31)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["execute"] is due
+    assert payload["output"] == {
+        "as_of": as_of,
+        "repo": guard.REPOSITORY,
+        "run_id_dry_run": f"pr-health-biweekly-dry-run-{as_of}",
+        "snapshot_id_dry_run": f"scheduled-dry-run-{as_of}",
+        "run_id_apply": f"pr-health-biweekly-apply-{as_of}",
+        "snapshot_id_apply": f"scheduled-apply-{as_of}",
+    }
 
 
 def test_scheduled_flow_defaults_to_non_mutating_mode() -> None:
@@ -2125,7 +2153,50 @@ def test_readme_records_the_platform_capability_gap_without_guessing() -> None:
     assert "Platform gaps" in readme
     assert "run_step" in readme
     assert "step(" in readme
-    assert "recovery" in readme
+    assert 'recovery="idempotent"' in readme
+
+
+def test_importance_step_declares_an_idempotent_recovery_policy(
+    workflow: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The read-only reviewer step must declare its recovery policy via ``step()``."""
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    monkeypatch.setattr(
+        workflow,
+        "_fetch_snapshot",
+        lambda repo, as_of, snapshot_id, _max_prs: {
+            "schema_version": workflow.SCHEMA_VERSION,
+            "repo": repo,
+            "as_of": as_of,
+            "snapshot_id": snapshot_id,
+            "prs": [],
+        },
+    )
+    monkeypatch.setattr(
+        workflow,
+        "step",
+        lambda *args, **kwargs: calls.append(kwargs) or type("Handle", (), {"output": "ok"})(),
+    )
+    monkeypatch.setattr(workflow, "emit_output", lambda _output: None)
+
+    workflow._run_locked(
+        {
+            "repo": "owner/repo",
+            "as_of": "2026-07-31",
+            "snapshot_id": "recovery-policy",
+            "mode": "dry_run",
+            "importance_analysis": True,
+            "importance_provider": "claude_code",
+            "importance_agent": "reviewer",
+        }
+    )
+
+    assert len(calls) == 1
+    assert calls[0]["recovery"] == "idempotent"
+    assert calls[0]["step_id"] == "importance-recovery-policy"
 
 
 def _guard_payload() -> dict[str, Any]:

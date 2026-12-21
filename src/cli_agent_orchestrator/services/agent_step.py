@@ -617,19 +617,22 @@ async def run_agent_step(
     launched_provider = provider
 
     if created_here:
-        if fingerprint_agent is None:
-            await asyncio.to_thread(
-                launch_guard.check,
-                (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
-                agent,
-            )
-        else:
-            await asyncio.to_thread(
-                launch_guard.check,
-                (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
-                agent,
-                declared_ephemeral=True,
-            )
+        try:
+            if fingerprint_agent is None:
+                await asyncio.to_thread(
+                    launch_guard.check,
+                    (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
+                    agent,
+                )
+            else:
+                await asyncio.to_thread(
+                    launch_guard.check,
+                    (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
+                    agent,
+                    declared_ephemeral=True,
+                )
+        except launch_guard.RunJournalUnreadableError as exc:
+            raise StepExecutionError(str(exc), kind="error") from exc
     try:
         await asyncio.to_thread(
             frozen_run_memory.check_before_create,
@@ -902,7 +905,10 @@ async def run_agent_step(
             await _best_effort_teardown(terminal_id, registry)
         if isinstance(exc, OutputExtractionError):
             # Keep rejection subtypes distinct: the prefix is context, not a retry.
-            raise type(exc)(f"terminal {terminal_id}: {exc}") from exc
+            # The id also rides as a field, which the run-step route relays (#1261).
+            prefixed = type(exc)(f"terminal {terminal_id}: {exc}")
+            prefixed.terminal_id = terminal_id
+            raise prefixed from exc
         raise
 
     # In-band provider-error classification (issue #638). The transport succeeded

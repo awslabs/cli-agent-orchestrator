@@ -34,7 +34,7 @@ from cli_agent_orchestrator.utils.init_allowance import (
     init_allowance,
     synchronous_create_timeout,
 )
-from cli_agent_orchestrator.utils.orchestration import _extract_error_detail
+from cli_agent_orchestrator.utils.orchestration import _current_terminal_id, _extract_error_detail
 from cli_agent_orchestrator.utils.terminal import (
     lineage_terminal_id_from_env,
     poll_until_done,
@@ -58,6 +58,7 @@ PROVIDERS_REQUIRING_WORKSPACE_ACCESS = {
     "mcode",
     "opencode_cli",
     "omp",
+    "vibe",
 }
 
 # Validation constraints for ``--env`` forwarded vars live in
@@ -154,6 +155,12 @@ def _parse_env_pairs(pairs):
         raise click.ClickException(f"--{exc}") from exc
 
 
+#: The part of the server's refusal for a caller with no terminal row on the node
+#: (``terminal_service.create_terminal``). Only that refusal gets the stale-id
+#: remedy; ``test_spawn_edges_paths`` pins that the real message contains it.
+NO_CALLER_ROW_MARKER = "has no registered row"
+
+
 @click.command()
 @click.argument("message", required=False, default=None)
 @click.option("--agents", required=True, help="Agent profile to launch")
@@ -180,7 +187,11 @@ def _parse_env_pairs(pairs):
     "--async",
     "is_async",
     is_flag=True,
-    help="Send message and return immediately without waiting for completion",
+    help=(
+        "With --headless and MESSAGE: return once the message is confirmed delivered to "
+        "the agent, without waiting for the task to finish. Exits non-zero if delivery "
+        "fails or is not confirmed in time. Check the terminal before you launch again."
+    ),
 )
 @click.option(
     "--auto-approve",
@@ -291,9 +302,18 @@ def launch(
                 # Profile not found — use developer defaults (backward compatible)
                 no_role_set = True
                 resolved_allowed_tools = resolve_allowed_tools(None, None, None)
-        # The delegation ceiling the server will record for this terminal (what
-        # it may grant to workers it assigns/hands off to); see
-        # docs/tool-restrictions.md "Delegation ceiling".
+        # Run from inside a CAO terminal, this launch is made on behalf of that
+        # terminal: it is recorded as the creator and its ceiling caps the new
+        # terminal's. A malformed id fails the launch rather than turning it
+        # into an unbounded operator launch.
+        try:
+            caller_terminal_id = _current_terminal_id()
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        # The delegation ceiling this profile declares (what the terminal may
+        # grant to workers it assigns/hands off to); the server records it
+        # intersected with the launching terminal's ceiling when there is one.
+        # See docs/tool-restrictions.md "Delegation ceiling".
         from cli_agent_orchestrator.utils.delegation import resolve_delegate_tools
 
         resolved_delegate_tools = resolve_delegate_tools(
@@ -412,11 +432,17 @@ def launch(
                     # what is true here.
                     blocked_summary = "(not translated for this provider)"
 
+                capped_note = (
+                    f" (capped by the ceiling of terminal {caller_terminal_id})"
+                    if caller_terminal_id
+                    else ""
+                )
                 click.echo(
                     f"\nAgent '{agents}' launching on {provider}:\n"
                     f"  Allowed:  {tool_summary}\n"
                     f"  Blocked:  {blocked_summary}\n"
-                    f"  Delegates: {format_tool_summary(resolved_delegate_tools)}\n"
+                    f"  Delegates: {format_tool_summary(resolved_delegate_tools)}"
+                    f"{capped_note}\n"
                     f"  Enforcement: {describe_enforcement(provider, resolved_allowed_tools)}\n"
                     f"  Directory: {display_dir}\n"
                 )
@@ -526,11 +552,15 @@ def launch(
             # seam for memory. Other create callers default to the first-message
             # route because the request field itself defaults to false.
             body["inject_memory_at_start"] = True
-        # Data Foundation P0, lineage only: a launch from inside a CAO terminal
-        # records that terminal as its parent (never a caller identity).
+        # A launch from inside a CAO terminal records that terminal as its
+        # lineage parent (Data Foundation P0) and, below, as its creator.
         shell_terminal_id = lineage_terminal_id_from_env()
         if shell_terminal_id:
             body["launched_from_terminal_id"] = shell_terminal_id
+        if caller_terminal_id:
+            # The same terminal is also the creator: it may send_message to the
+            # new terminal, and its delegation ceiling bounds the launch.
+            params["caller_id"] = caller_terminal_id
         if body:
             post_kwargs["json"] = body
 
@@ -542,6 +572,15 @@ def launch(
             # failure: show its reason (a 400's ``detail``, e.g. an unavailable
             # Kiro engine) instead of the generic "Failed to connect" arm below.
             detail = _extract_error_detail(response, str(exc))
+            if (
+                response.status_code == 403
+                and caller_terminal_id
+                and NO_CALLER_ROW_MARKER in detail
+            ):
+                detail += (
+                    f" This launch was made from terminal {caller_terminal_id}. If that "
+                    "terminal no longer exists, unset CAO_TERMINAL_ID to launch as an operator."
+                )
             raise click.ClickException(
                 f"cao-server refused the launch ({response.status_code}): {detail}"
             ) from exc
@@ -645,7 +684,20 @@ def launch(
             # otherwise -- without reintroducing the request that raced init.
             # The allowance is sized from the provider's real init path, not a
             # flat 120s (see ``_init_allowance``).
-            wait_for_initial_delivery(terminal["id"], timeout=_init_allowance(agents, settings))
+            try:
+                wait_for_initial_delivery(terminal["id"], timeout=_init_allowance(agents, settings))
+            except click.ClickException as exc:
+                if (
+                    caller_terminal_id
+                    and "Failed to poll terminal delivery state" in exc.message
+                    and "404 Client Error" in exc.message
+                ):
+                    exc.message += (
+                        " A launch made from a terminal is removed when its start fails, "
+                        f"and CAO sends the failure reason to the inbox of terminal "
+                        f"{caller_terminal_id}."
+                    )
+                raise
             if is_async:
                 click.echo(f"Message delivered to {terminal['name']}. Running in background.")
                 return

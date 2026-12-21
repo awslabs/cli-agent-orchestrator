@@ -108,6 +108,9 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
   "logging": {
     "level": "INFO"
   },
+  "tasks": {
+    "enabled": false
+  },
   "ephemeral": {
     "enabled": false,
     "allow_runtime_in_workflows": false,
@@ -133,10 +136,11 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
 ```
 
 Every top-level key is optional — omit any section/key you don't want to override; `ConfigService` fills in built-in defaults.
-The `events`, `ephemeral`, `decisions`, `model_tiers` and `kiro` blocks are read outside `ConfigService`. See
+The `events`, `ephemeral`, `decisions`, `model_tiers`, `kiro` and `tasks` blocks are read outside `ConfigService`. See
 [Ephemeral agents (`ephemeral`)](#ephemeral-agents-ephemeral) below for every `ephemeral` key,
-[Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`, and
-[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`.
+[Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`,
+[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`, and
+[Tasks (`tasks`)](#tasks-tasks) for `tasks`.
 
 ## `cao config` CLI
 
@@ -245,6 +249,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `enabled` | `true` | Master switch for the memory subsystem. |
 | `briefing.enabled` | `false` | Opt into [worker briefing packs](memory.md#briefing-a-worker) for local assign and handoff. Nested under `memory.briefing`; no environment override. |
 | `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
+| `store_scope_feedback.enabled` | `false` | Opt into a one-line scope reach description on successful MCP stores and an advisory two-call move (store in project, then forget global only after success) for newly created repository-specific global notes. Set with `cao config set memory.store_scope_feedback.enabled true`. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
 | `lifecycle.enabled` | `false` | Opt-in active supersedes exclusion for injection plus recall demotion/labels. Nested under `memory.lifecycle`; env override `CAO_MEMORY_LIFECYCLE_ENABLED`. Read/validation errors leave it off. |
@@ -306,9 +311,11 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 
 #### Obsidian vault
 
-`memory.vault` is an optional, file-defined configuration for one managed
-Obsidian vault. It defines the vault root, mappings from vault-relative folders
-to memory scopes, and the CAO-owned managed folder. The environment variable
+`memory.vault` is an optional configuration for one managed Obsidian vault,
+set as one whole object with `cao config set memory.vault '<json object>'` or
+directly in `settings.json` (subkeys are not settable). It defines the vault
+root, mappings from vault-relative folders to memory scopes, and the
+CAO-owned managed folder. The environment variable
 `CAO_MEMORY_VAULT_ENABLED` can only disable that configuration; it cannot
 configure a root, folder mapping, or scope.
 
@@ -573,6 +580,35 @@ Default-off auth core; see [security/auth.py](../src/cli_agent_orchestrator/secu
 | Setting | Default | Description |
 |---------|---------|--------------|
 | `level` | `"INFO"` | Log level for the CAO server log file. |
+
+### Tasks (`tasks`)
+
+`settings.json` can contain `{"tasks": {"enabled": true}}` to turn on
+task routes and MCP tools. The default is false; a missing, malformed, or
+unreadable setting fails closed. Restart the MCP server after changing it.
+The default resolved config output is unchanged; this option is read from
+the settings file directly. See [task records](tasks.md).
+
+### Backlog (`backlog`)
+
+Set `"backlog": {"enabled": true}` alongside `"tasks": {"enabled": true}` in
+`settings.json`, then restart the server. Backlog defaults to off. With tasks
+off, backlog status reports `tasks_required` and the other routes and
+refresh loop stay disabled. The server creates the additive backlog schema
+only when both flags are on. Disabling backlog leaves earlier data in place.
+
+The flag is read directly from the settings file. The default config output
+stays the same. `events.enabled` controls the optional journal mirror
+independently. See [manual backlog](backlog.md).
+
+`backlog.attempts.enabled` (default off) turns on
+[external attempts](backlog.md#external-attempts). Only the exact value `true`
+turns it on, and it takes effect only when the backlog is effective.
+`backlog.attempts.external_ttl_seconds` (default 900, an integer from 60 to
+86400) sets how long an observation keeps an attempt active. An out-of-range
+or non-integer value turns attempts off, and status reports
+`invalid_settings`. Neither setting appears in the config output. Restart the
+server after a change.
 
 ## Environment variable reference
 
