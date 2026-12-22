@@ -62,6 +62,10 @@ def _run(directory: str, *args: str) -> tuple[int, str] | None:
 
 def read_contains(directory: str, commit: str, ref: str) -> dict | None:
     """Whether ``refs/heads/<ref>`` contains ``commit`` in the repository at ``directory``."""
+    if os.pathsep in os.path.dirname(directory):
+        # Git splits GIT_CEILING_DIRECTORIES on the path separator, so this ceiling would not
+        # apply and git could read a repository above the named one: unknown, with no git run.
+        return None
     # Read the one exact ref. A revision lookup would fall back to refs/tags/refs/heads/<ref> and
     # other DWIM names when the branch is missing.
     head = _run(

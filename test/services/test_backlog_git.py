@@ -619,3 +619,43 @@ def test_task_records_still_refuse_the_kind(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="unsupported check kind"):
         task_service.approve(task["id"], actor="owner", check=leaf(MISSING))
     assert task_service.get(task["id"])["state"] == "draft"
+
+
+# --- a colon in the ceiling path (bot F2) ----------------------------------------------------
+
+
+def _spy_run_git(monkeypatch):
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    calls = []
+    real = git_facts.run_git
+
+    def spy(args, **kwargs):
+        calls.append(list(args))
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(git_facts, "run_git", spy)
+    return calls
+
+
+def test_a_path_separator_in_the_ceiling_reads_unknown_and_runs_no_git(
+    tmp_path, git_home, monkeypatch
+):
+    # Git splits GIT_CEILING_DIRECTORIES on the path separator, so no ceiling would apply.
+    colon = tmp_path / f"a{os.pathsep}b" / "repo"
+    first = make_repo(colon, git_home)
+    plain = tmp_path / "ab" / "repo"
+    plain_first = make_repo(plain, git_home)
+    calls = _spy_run_git(monkeypatch)
+    assert read(colon, first) is None
+    assert calls == []
+    assert read(plain, plain_first) == {"ref_head": plain_first, "contains": True}
+    assert len(calls) == 4
+
+
+def test_a_path_separator_in_the_repo_name_itself_is_not_the_ceiling(
+    tmp_path, git_home, monkeypatch
+):
+    named = tmp_path / f"x{os.pathsep}y"
+    first = make_repo(named, git_home)
+    assert read(named, first) == {"ref_head": first, "contains": True}
