@@ -10,6 +10,7 @@ from test.services.test_delegation_callback_service import (
     S,
     W,
     _armed,
+    _attempt,
     _failure_notices,
     _inbox,
     _not_sent,
@@ -26,6 +27,7 @@ from test.services.test_inbox_mark_read import (
     _type_next,
     _typed,
 )
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import event
@@ -245,6 +247,76 @@ class TestTheWaitOfAFollowUp:
         assert [e.message_id for e in list_open_edges_out_of(S)] == [lost]
 
 
+class TestAPlainRestart:
+    """Nothing was cut off, so the restart may change nothing."""
+
+    def test_a_second_answer_is_not_taken_for_a_follow_up(self, busy):  # noqa: F811
+        """W asks S twice. S answers the first question in two messages and the second not at all."""
+        _send(W, S, "a question", expect_reply=True)
+        _type_next(busy, S)
+        for text in ("answer", "more of it"):
+            _send(S, W, text)
+        _type_next(busy, W)
+        _restart(busy)
+        assert list_open_edges_out_of(S) == []
+
+        _type_next(busy, W)
+        _send(W, S, "another question", expect_reply=True)
+        _run_dry(busy)
+        assert len(_forwards(W)) == 1
+
+    def test_a_follow_up_whose_shared_wait_ended_gets_no_new_one(self, busy):  # noqa: F811
+        _armed(S, W)
+        _send(S, W, "waiting")
+        svc.handle_worker_ended(W, "reached ERROR", may_be_running=True)
+        _restart(busy)
+        assert list_open_edges_out_of(S) == []
+        svc.handle_worker_ended(W, "was deleted")
+        assert len(_ended(S)) == 1
+
+    @pytest.mark.parametrize(
+        "caller, worker, after",
+        [(S, W, False), (W, S, False), (S, C, True), (C, W, True)],
+        ids=["ended before", "answered before", "sender and another", "receiver and another"],
+    )
+    def test_other_waits_that_ended_do_not_hide_a_lost_one(
+        self, busy, caller, worker, after  # noqa: F811
+    ):
+        other = svc.create_delegation_edge(caller, worker, EdgeSource.SEND_MESSAGE)
+        if not after:
+            database.close_delegation_edge(other.id, EdgeState.REPLIED)
+        lost = create_inbox_message(S, W, "follow-up").id
+        if after:
+            database.close_delegation_edge(other.id, EdgeState.REPLIED)
+        _restart(busy)
+        assert [e.message_id for e in list_open_edges_out_of(S)] == [lost]
+
+    def test_the_wait_of_a_failed_message_with_a_reply_on_its_way(self, busy):  # noqa: F811
+        _send(S, W, "follow-up")
+        _send(W, S, "written before it arrived")
+        _fail_next(busy, W)
+        before = [vars(e) for e in list_open_edges_out_of(S)]
+        assert len(before) == len(_failure_notices(S)) == 1
+        _restart(busy)
+        assert [vars(e) for e in list_open_edges_out_of(S)] == before
+
+    def test_a_failure_the_senders_own_call_returned_is_not_repeated(self, busy):  # noqa: F811
+        """W wrote while the message was being typed, so its reply keeps the wait."""
+        message = _send(S, W, "follow-up")
+        _send(W, S, "written before it arrived")
+        busy.paste.dispatch_input.side_effect = RuntimeError("lost while typing")
+        _status(busy, TerminalStatus.IDLE)
+        _attempt(W, report_to_sender=message)
+        busy.paste.dispatch_input.side_effect = None
+        assert len(list_open_edges_out_of(S)) == 1
+
+        _restart(busy)
+        assert _failure_notices(S) == []
+        _fail_next(busy, S)
+        assert _all_waits_closed()
+        assert _forwards(S) == []
+
+
 class TestAReply:
     @pytest.mark.parametrize(
         "after, nth",
@@ -292,15 +364,29 @@ class TestAReply:
         assert [e.reply_message_id for e in list_open_edges_out_of(S)] == [None]
         assert _inbox(W) == [], "it may know of the failure from its own call"
 
-    def test_the_newest_reply_is_linked_and_an_existing_link_is_kept(self, busy):  # noqa: F811
+    def test_a_newer_reply_replaces_an_older_one_on_every_wait(self, busy):  # noqa: F811
+        """The server stops between the two waits, and then the older reply fails."""
+        for text in ("first", "second"):
+            _send(S, W, text)
+        _send(W, S, "older")
+        with _stops_after("mark_reply_in_flight"):
+            _send(W, S, "newer")
+        _restart(busy)
+        _fail_next(busy, S)
+        _run_dry(busy)
+        assert _forwards(S) == []
+        assert _all_waits_closed()
+
+    def test_the_newest_reply_is_linked(self, busy):  # noqa: F811
+        """As in the running server, where the latest reply decides."""
         _armed(S, W)
         create_inbox_message(W, S, "one")
         newest = create_inbox_message(W, S, "two").id
         _restart(busy)
         assert [e.reply_message_id for e in list_open_edges_out_of(S)] == [newest]
-        create_inbox_message(W, S, "three")
+        latest = create_inbox_message(W, S, "three").id
         _restart(busy)
-        assert [e.reply_message_id for e in list_open_edges_out_of(S)] == [newest]
+        assert [e.reply_message_id for e in list_open_edges_out_of(S)] == [latest]
 
 
 class TestAFailure:
@@ -342,6 +428,19 @@ class TestAFailure:
         assert _forwards(S) == []
         assert _all_waits_closed()
 
+    def test_one_whose_notice_was_not_stored_yet(self, busy, monkeypatch):  # noqa: F811
+        """As above, but the server stops just before it stores the notice, not just after a commit."""
+        message = _send(S, W, "follow-up")
+        _send(W, S, "written before it arrived")
+        with monkeypatch.context() as patch, pytest.raises(ServerStopped):
+            patch.setattr(svc, "create_inbox_message", MagicMock(side_effect=ServerStopped))
+            _fail_next(busy, W)
+        busy.paste.dispatch_input.side_effect = None
+
+        _restart(busy)
+
+        assert [f"Your message {message} " in m.message for m in _failure_notices(S)] == [True]
+
     @pytest.mark.parametrize(
         "after, nth",
         [("update_message_status", 2), ("create_inbox_message", 1), ("clear_reply_in_flight", 1)],
@@ -359,6 +458,21 @@ class TestAFailure:
 
         assert [f"Your message {message} " in m.message for m in _failure_notices(W)] == [True]
         assert len(_forwards(S)) == 1, "W read that and stopped"
+        assert _all_waits_closed()
+
+    def test_a_failed_reply_is_not_replaced_by_an_older_one(self, busy):  # noqa: F811
+        """It stops while typing the older one, and before W hears that the newer one failed."""
+        _armed(S, W)
+        _send(W, S, "older")
+        message = _send(W, S, "newer")
+        with _stops_after("update_message_status"):
+            _type_next(busy, S)
+        _restart(busy)
+        with _stops_after("update_message_status", 2):
+            _fail_next(busy, S)
+        _restart(busy)
+        assert [f"Your message {message} " in m.message for m in _failure_notices(W)] == [True]
+        _run_dry(busy)
         assert _all_waits_closed()
 
     def test_a_failure_whose_wait_has_closed_is_not_reported(self, busy):  # noqa: F811
@@ -658,15 +772,64 @@ class TestTheStartupStep:
             assert [e.state for e in waits] == ["worker_ended"] * 2
         assert all(e.started for e in _raw_waits() if e.caller_id == C and e.worker_id != W)
 
-    @pytest.mark.parametrize("status, starts", [("failed", True), ("newer", False)])
-    def test_the_wait_of_a_message_it_cannot_read(self, busy, status, starts):  # noqa: F811
-        """A failed one is over, so its wait must not stay silent; an unknown one may still wait."""
-        _send(S, W, "follow-up")
+    @pytest.mark.parametrize("part", ["message", "stored reply", "linked reply"])
+    @pytest.mark.parametrize(
+        "damage",
+        [
+            "status = 'newer'",
+            "created_at = NULL, status = 'delivered'",
+            "created_at = 'half', status = 'failed'",
+        ],
+    )
+    def test_nobody_waits_for_good_for_a_message_it_cannot_read(
+        self, busy, caplog, part, damage  # noqa: F811
+    ):
+        if part == "message":
+            message = _send(S, W, "secret text")
+        else:
+            _armed(S, W)
+            store = _send if part == "linked reply" else lambda *a: create_inbox_message(*a).id
+            message = store(W, S, "secret text")
         with database.SessionLocal() as db:
-            db.execute(sql("UPDATE inbox SET created_at = 'half', status = :s"), {"s": status})
+            db.execute(sql(f"UPDATE inbox SET {damage}"))
             db.commit()
+
         _restart(busy)
-        assert [(e.state, bool(e.started)) for e in _raw_waits()] == [("open", starts)]
+        assert _stop(busy, W) == 1
+
+        assert _all_waits_closed()
+        named = [r for r in caplog.messages if str([message]) in r]
+        assert len(named) == 1
+        assert "secret" not in caplog.text
+
+    @pytest.mark.parametrize("left", ["task failed", "reply failed", "follow-up"])
+    def test_a_damaged_wait_beside_it_changes_nothing(self, busy, left):  # noqa: F811
+        """The damaged wait is on the same worker, or on the sender itself."""
+        if left == "follow-up":
+            _armed(C, S)
+            create_inbox_message(S, W, "follow-up")
+        for caller in (C, S) if left != "follow-up" else ():
+            svc.create_delegation_edge(caller, W, EdgeSource.ASSIGN)
+        if left == "reply failed":
+            database.mark_assign_edges_delivered(W)
+            update_message_status(_send(W, S, "the final answer"), MessageStatus.FAILED)
+            with _stops_after("delete_terminal"):
+                database.delete_terminal(W, end_reason="deleted")
+        with database.SessionLocal() as db:
+            db.execute(sql("UPDATE delegation_edges SET created_at = 'half' WHERE id = 1"))
+            if left == "task failed":
+                state = json.dumps({"state": "failed"})
+                db.execute(sql("UPDATE terminals SET initial_delivery = :s"), {"s": state})
+            db.commit()
+
+        _restart(busy)
+
+        if left == "follow-up":
+            assert len(list_open_edges_out_of(S)) == 1
+        else:
+            (notice,) = [m for m in _inbox(S) if m.is_system_notice]
+            assert ("the final answer" in notice.message) == (left == "reply failed")
+            assert [e.state for e in _raw_waits() if e.caller_id == S] == ["worker_ended"]
 
     def test_a_damaged_row_is_named_by_its_id_only(self, busy, caplog):  # noqa: F811
         _send(S, W, "secret text")
@@ -679,6 +842,24 @@ class TestTheStartupStep:
         assert "delegation_edges row 1" in caplog.text
         assert f"inbox row {lost}" in caplog.text
         assert "secret" not in caplog.text
+
+    def test_a_link_it_cannot_remove_stops_nothing_else(self, busy, monkeypatch):  # noqa: F811
+        unread = _send(C, S, "a status it does not know")
+        with _stops_after("update_message_status"):
+            _send(S, W, "follow-up")
+            _type_next(busy, W)
+        with database.SessionLocal() as db:
+            db.execute(sql("UPDATE inbox SET status = 'newer' WHERE id = :i"), {"i": unread})
+            db.commit()
+
+        with monkeypatch.context() as patch:
+            broken = MagicMock(side_effect=RuntimeError("database is locked"))
+            patch.setattr(svc, "clear_reply_in_flight", broken)
+            _restart(busy)
+        broken.assert_called_once_with([unread])
+
+        assert _stop(busy, W) == 1
+        assert list_open_edges_out_of(S) == []
 
     def test_the_wait_it_cannot_report_is_named(self, busy, monkeypatch, caplog):  # noqa: F811
         first, second = _send(S, W, "secret text"), _send(C, S, "other")

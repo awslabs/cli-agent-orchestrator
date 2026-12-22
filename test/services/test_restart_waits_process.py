@@ -175,7 +175,7 @@ def server(tmp_path):
         ("do this", [("create_inbox_message", 1)], "[CAO auto-forward] Worker bbbb0003"),
         (
             "do this",
-            [("update_message_status", 1), ("mark_message_edges_delivered", 1)],
+            [("update_message_status", 1), ("arm_typed_edges", 1)],
             "[CAO auto-forward] Worker bbbb0003",
         ),
         (
@@ -193,6 +193,9 @@ def test_the_sender_hears_once_after_a_kill(server, text, stops, notice):
     for stop in stops[1:]:
         server.start(*stop, serves=False)
         server.was_killed()
+        # Killed inside the recovery: it has begun, and S has heard nothing yet.
+        assert server.open_waits() == [(S, W)]
+        assert server.rows("SELECT 1 FROM inbox WHERE is_system_notice = 1") == []
 
     server.start()
     server.wait_for(lambda: server.typed_into(S) and not server.open_waits())
