@@ -151,14 +151,18 @@ such a receipt is the caller's claim, so the receipt is marked `remote`.
 
 **Failures:** a receipt never fails or changes a read, but the reply waits for
 it. If the database is busy, the write waits at most 250 ms and is then dropped.
-The check that follows (see Forgetting) costs a native note no more time. For a
-vault note it is an ordinary database query, so if another process locks the
-database even for reading just then, it can wait about five seconds. The process
-counts the drops and adds a `gap` row with that count at its next successful
-write. If the process ends first, the count is lost, so reports say "at least".
+After the write, CAO checks that the note still exists, and if it was forgotten
+in the meantime, takes its name out of the new receipt (see Forgetting). For a
+native note the check only looks for the file. For a vault note it is an
+ordinary database query, so if another process locks the database even for
+reading just then, it can wait about five seconds. The process counts the drops
+and adds a `gap` row with that count at its next successful write. If the
+process ends first, the count is lost, so reports say "at least".
 
 **Limits:** one terminal keeps at most 2,000 receipts; later ones are only
-counted, in one `gap` row. The server deletes receipts older than 90 days, and
+counted, in one `gap` row. All reads without a terminal ID share one such limit,
+as if they came from one terminal. Local and remote receipts are counted apart,
+so each has its own 2,000. The server deletes receipts older than 90 days, and
 the oldest ones above 300,000 stored note names, when it starts and then once a
 day. This also happens with the switch off. Receipts marked `remote` have a
 total of their own, 50,000 names, and never push out local ones. Ages follow the
@@ -167,14 +171,16 @@ receipt written during the jump stays longer.
 
 **Forgetting:** when a note is forgotten or expires, its key and scope ID are
 removed from its receipts and the counts stay. This also happens with the switch
-off, and when `cao memory heal` deletes a note. While the database is busy, the
-forget keeps trying for about five seconds, or about ten for a vault note, whose
-vault and native receipts are cleared one after the other. After that it still
-succeeds, the name stays until its receipts age out, and the log says so. A note
-without receipts waits only if another process locks the database even for
-reading; that can add the same time with the switch off too. A note that is only
-updated or superseded keeps its receipts, but an OKF import that replaces a note
-clears its name from them, because the import forgets the old note first.
+off, when `cao memory heal` deletes a note, and when
+`cao memory doctor --fixtures --apply` moves one to quarantine. While the
+database is busy, the forget keeps trying for about five seconds, or about ten
+for a vault note, whose vault and native receipts are cleared one after the
+other. After that it still succeeds, the name stays until its receipts age out,
+and the log says so. A note without receipts waits only if another process locks
+the database even for reading; that can add the same time with the switch off
+too. A note that is only updated or superseded keeps its receipts, but an OKF
+import that replaces a note clears its name from them, because the import
+forgets the old note first.
 Recall, injection, ranking and expiry never read receipts, so a receipt never
 causes a note to be deleted.
 
@@ -898,8 +904,9 @@ are never copied, moved, or otherwise changed because they may also contain real
 events. The detector recognises the `topic-x`/`topic-y` fixture keys, the
 synthetic retrospector lesson, `b-<hex8>` and `scope_id=project` relationship
 events, and `transformer` instruction-promotion events. For each quarantined
-native topic, apply also removes its `index.md` entry and SQLite metadata row;
-the backup and quarantined copy retain the original file.
+native topic, apply also removes its `index.md` entry, its SQLite metadata row
+and its name in the usage receipts; the backup and quarantined copy retain the
+original file.
 
 ### Read-only doctor checks
 
