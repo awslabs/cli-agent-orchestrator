@@ -81,7 +81,11 @@ def _run(directory: str, *args: str) -> tuple[int, str] | None:
 
 def read_contains(directory: str, commit: str, ref: str) -> dict | None:
     """Whether ``refs/heads/<ref>`` contains ``commit`` in the repository at ``directory``."""
-    head = _run(directory, "rev-parse", "--verify", "-q", "--end-of-options", f"refs/heads/{ref}")
+    # Read the one exact ref. A revision lookup would fall back to refs/tags/refs/heads/<ref> and
+    # other DWIM names when the branch is missing.
+    head = _run(
+        directory, "show-ref", "--verify", "--hash", "--end-of-options", f"refs/heads/{ref}"
+    )
     if head is None or head[0] != 0 or not _SHA.fullmatch(head[1]):
         return None
     present = _run(directory, "cat-file", "-e", commit)
