@@ -89,7 +89,7 @@ cao init
 ```
 ```
 memory_repair mode=apply total=0 repaired=0 unchanged=0 skipped=0 failed=0
-CLI Agent Orchestrator initialized successfully. Seeded 16 builtin skills.
+CLI Agent Orchestrator initialized successfully. Seeded 17 builtin skills.
 ```
 
 Export the scratch variables and run `cao init` as in [the scratch setup](README.md#conventions),
