@@ -6468,9 +6468,16 @@ class MemoryService:
             VAULT_NOTE_SCOPE_ID_SENTINEL,
             VaultNoteModel,
         )
+        from cli_agent_orchestrator.services.settings_service import get_vault_config
+        from cli_agent_orchestrator.services.vault.binding import resolve
 
+        # Rows of a vault that is no longer used stay ``indexed``, so ask for this vault's.
+        binding = resolve(scope, scope_id, vault_config=get_vault_config())
+        if not isinstance(binding, VaultBinding):
+            return False
         with self._get_db_session() as db:
             indexed = db.query(VaultNoteModel.note_uid).filter(
+                VaultNoteModel.vault_id == binding.vault_id,
                 VaultNoteModel.scope == scope,
                 VaultNoteModel.scope_id == (scope_id or VAULT_NOTE_SCOPE_ID_SENTINEL),
                 VaultNoteModel.cao_key == key,
