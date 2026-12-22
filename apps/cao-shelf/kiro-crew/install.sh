@@ -378,12 +378,12 @@ if [[ "$STATE" != "fresh" ]]; then
         if [[ "$STATE" == "missing" ]]; then
             fail 3 "ui/bundle/index.mjs is missing and --no-build was given. Build it (cd ui && npm ci && npm run build) or drop --no-build."
         fi
-        info "warning: bundle was not built from the current ui/src and --no-build was given; installing the existing bundle."
+        info "warning: bundle was not built from the current ui/src or shelf-core/ui sources and --no-build was given; installing the existing bundle."
     elif ! node_ok; then
         if [[ "$STATE" == "missing" ]]; then
             fail 3 "ui/bundle/index.mjs is missing and Node ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR} or later with npm was not found. Install Node, or use a checkout that includes the built bundle."
         fi
-        fail 3 "ui/bundle/index.mjs was not built from the current ui/src (the input hash in ui/bundle/.inputs-sha256 differs) and Node ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR} or later with npm was not found, so it cannot be rebuilt. Install Node, or pass --no-build to install the existing bundle anyway."
+        fail 3 "ui/bundle/index.mjs was not built from the current ui/src or shelf-core/ui sources (the input hash in ui/bundle/.inputs-sha256 differs) and Node ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR} or later with npm was not found, so it cannot be rebuilt. Install Node, or pass --no-build to install the existing bundle anyway."
     else
         info "building the UI bundle (npm ci, npm run build)"
         if [[ "$DRY_RUN" -eq 1 ]]; then

@@ -1,8 +1,9 @@
 # Proposal: Hermes parity with the Kiro Crew CAO Shelf App
 
-Status: design. Code changed so far: `ChatGateway` ABC extracted from `GatewayClient`
-(change A, §2.4) and `Relays.__init__` takes `ChatGateway` (change D). Every Hermes
-claim cites a file and line, or the command that confirmed it.
+Status: design. Phases 0a, 0b (done), 1a (in review). Code changed so far:
+`ChatGateway` ABC extracted from `GatewayClient` (change A, §2.4) and
+`Relays.__init__` takes `ChatGateway` (change D). Every Hermes claim cites a file
+and line, or the command that confirmed it.
 
 **Targets.** Hermes Agent v1.0.3 (confirmed: `hermes --version` → `v1.0.3+158.g851cb2d`).
 CAO **2.5.4 and current main.** shelf-core **0.2.0** (`apps/cao-shelf/shelf-core/`).
@@ -757,7 +758,9 @@ sub-journeys), J11 network isolation.
 |---|---|---|---|
 | 0a | shelf-core: gateway interface + design (in review — this PR) | Changes A, D (§2.4). `ChatGateway` ABC extracted from `GatewayClient`; `Relays.__init__` takes `ChatGateway`. `ChatGateway` docstrings state the full error contract. `test_cao_shelf_chat_gateway.py` tests: attach, end (with/without delete, chat gone, delete failure), takeover, orphaned, conductor change, chat gone, create/set_mode/post_message failure rollback, startup cleanup, gateway_unavailable stop, `not_relayed` propagation, persistence. This PROPOSAL.md. | This PR only; no api-contract.md change. |
 | 0b | shelf-core: START model | Change E (§2.4). Add optional `model` to `START`, `CaoWriter.create_session`, and `actions.schema.json`. | api-contract.md, shelf-core README where they describe changed code. |
-| 1 | shelf-core: shared UI + inputs_hash | Create `shelf-core/ui/` with extracted host-neutral modules (§4.2). Kiro Crew Start dialog gains the model selector (shared component). Extend `inputs_hash.py` to include `shelf-core/ui/` sources (§4.4); add regression test for edits in sibling shared source. | Kiro Crew bundle-drift, e2e. |
+| 1a | shelf-core: shared UI package + gates | Create `shelf-core/ui/` with extracted host-neutral modules (§4.2). Extend `inputs_hash.py` to include `shelf-core/ui/` sources (§4.4); add regression test for edits in sibling shared source. Lint, coverage, source-rule and import-guard gates cover the shared folder. | Kiro Crew bundle-drift. |
+| 1b | shelf-core: shared logic + neutral useShelf | Move `logic/*` helpers into `shelf-core/ui/` and create a host-neutral `useShelf` hook that each host adapter wraps. | Kiro Crew bundle-drift. |
+| 1c | Start dialog model selector + test gaps | Kiro Crew Start dialog gains the model selector (shared component). Close three test gaps identified during 1a review. | Kiro Crew e2e. |
 | 2 | Hermes backend: non-relay routes + UI without remote control | Add `/history`, history rows routes to `plugin_api.py`. History drawer, All history, Settings, Tier toggles, stale dimming, live region. Import shared modules from `shelf-core/ui/`. | New route tests. Page tests (jsdom). |
 | 3 | Isolated e2e rig + installer without relay | Desktop rig-based isolation (§6.5). `install.sh` without `--accept-relay-risk`: find hermes, link plugin, enable. No relay profile yet. | `shellcheck`. Install test using desktop rig isolation. |
 | 4 | Relay profile lockdown + wait tool + PROOF as required test | Create relay profile with full lockdown (§5.1 steps 4-6). Register `wait` tool (relay profile only). **PROOF** (§3.3): enumerate every tool the model sees and assert exactly five. Confirm: `plugins.disabled` exact-match behaviour, `memory.provider: none` effect on memory tools, bundled in-process plugins, default catalog plugins. | Phase's own docs. |

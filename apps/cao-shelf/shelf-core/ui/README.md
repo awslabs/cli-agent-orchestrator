@@ -16,12 +16,12 @@ components, API adapter and navigation.
 ## Rules
 
 **Only allowed imports.** Files here may import only relative specifiers
-(`./`, `../`), `react`, `react/jsx-runtime` and the `shelf-core-ui/` build
-alias. Everything else is refused. `shelf-core/tests/test_cao_shelf_shared_ui.py`
-scans every source file for all import forms (static, dynamic `import()`,
-`require()`, `export … from`, multiline, template literals). The Kiro Crew
-install test (`kiro-crew/tests/test_cao_shelf_install_sh.py`) checks the
-bundle input hash.
+(`./`, `../`) that stay inside the shared folder, `react`,
+`react/jsx-runtime` and the `shelf-core-ui/` build alias. Everything else
+is refused. `kiro-crew/ui/test/shared-imports.test.ts` parses each source
+with the TypeScript compiler API and checks every module reference. The
+Kiro Crew install test (`kiro-crew/tests/test_cao_shelf_install_sh.py`)
+checks the bundle input hash.
 
 **Same ESLint safety rules as `src/`.** The Kiro Crew `npm run lint` lints
 this directory with the same parser, `@eslint-react` recommended set, and
