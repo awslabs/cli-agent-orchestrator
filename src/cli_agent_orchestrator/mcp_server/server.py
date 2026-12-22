@@ -1,6 +1,7 @@
 """CLI Agent Orchestrator MCP Server implementation."""
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -1541,11 +1542,23 @@ def _inbox_request_error(action: str, exc: Exception) -> str:
     return f"Failed to {action}: {detail}"
 
 
+def _json_length(value: Any) -> int:
+    """How many characters ``value`` takes in a tool result, which is sent as compact JSON."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+
 def _read_inbox_impl(mark_read: Optional[List[int]], after_id: int) -> Dict[str, Any]:
     """Implementation of read_inbox: mark first, then read one page."""
     own_terminal_id = _own_terminal_id_or_error("read the inbox")
     if isinstance(own_terminal_id, dict):
         return own_terminal_id
+    if mark_read and len(mark_read) > READ_INBOX_MAX_MESSAGES:
+        return {
+            "success": False,
+            "error": f"Failed to mark messages as read: you sent {len(mark_read)} ids, and one "
+            f"call takes at most {READ_INBOX_MAX_MESSAGES}. Nothing was marked. "
+            "Split them over several calls.",
+        }
     path = f"/terminals/{own_terminal_id}/inbox/messages"
 
     result: Dict[str, Any] = {"success": True}
@@ -1561,12 +1574,14 @@ def _read_inbox_impl(mark_read: Optional[List[int]], after_id: int) -> Dict[str,
             path, status="pending", limit=READ_INBOX_MAX_MESSAGES, after_id=after_id
         )
         messages: List[Dict[str, Any]] = []
-        size = 0
+        # Each message adds its own JSON and a comma, except that the first has no comma.
+        size = _json_length({**result, "messages": [], "more": False}) - 1
         for row in rows:
-            size += len(row["message"])
+            message = {field: row[field] for field in _READ_INBOX_FIELDS}
+            size += _json_length(message) + 1
             if messages and size > READ_INBOX_MAX_CHARS:
                 break
-            messages.append({field: row[field] for field in _READ_INBOX_FIELDS})
+            messages.append(message)
     except Exception as e:
         return {**result, "success": False, "error": _inbox_request_error("read the inbox", e)}
     more = len(messages) < len(rows) or len(rows) == READ_INBOX_MAX_MESSAGES
