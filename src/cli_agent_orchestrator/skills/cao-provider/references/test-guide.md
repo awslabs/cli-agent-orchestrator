@@ -259,7 +259,7 @@ Follow the same pattern — create a test class per provider, use the `require_n
 # Unit tests only (fast, no CLI needed)
 uv run pytest test/providers/test_new_cli_unit.py -v -o "addopts="
 
-# E2E tests (requires running cao-server + CLI installed)
+# E2E tests (fixtures start a managed cao-server; needs tmux and the authenticated CLI)
 uv run pytest test/e2e/ -v -k "NewCli" -o "addopts="
 
 # Check coverage
