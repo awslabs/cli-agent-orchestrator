@@ -11,9 +11,12 @@ import csv
 import hashlib
 import json
 import os
+import random
 import sqlite3
 import uuid
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from itertools import combinations
 from pathlib import Path
 
 import pytest
@@ -480,6 +483,120 @@ def test_families_never_pair_across_scopes(store):
     )
 
     assert _run("--check", "families")["checks"]["families"]["text_pairs"] == 0
+
+
+def _bare_note(
+    key: str, tokens: frozenset[str], *, group=("global", None), name=""
+) -> memory_doctor.Note:
+    return memory_doctor.Note(
+        key=key,
+        scope=group[0],
+        scope_id=group[1],
+        memory_type="project",
+        path=Path(name or f"{key}.md"),
+        title="",
+        first_lines=[],
+        dated_entries=[],
+        text_tokens=tokens,
+    )
+
+
+def _brute_force_pairs(
+    notes: list[memory_doctor.Note], options: memory_doctor.Options
+) -> list[memory_doctor.Pair]:
+    """candidate_pairs as it was before the index: score every pair in a scope group."""
+    floor = min(min(memory_doctor.FAMILY_THRESHOLD_LADDER), options.family_threshold)
+    groups: dict[tuple[str, str], list[memory_doctor.Note]] = defaultdict(list)
+    for note in notes:
+        groups[note.group].append(note)
+    pairs = []
+    for members in groups.values():
+        members.sort(key=lambda n: n.key)
+        for a, b in combinations(members, 2):
+            score = memory_doctor._jaccard(a.text_tokens, b.text_tokens)
+            prefix = memory_doctor._shared_prefix(a.key, b.key)
+            if score >= floor or prefix >= options.key_prefix_tokens:
+                pairs.append(memory_doctor.Pair(a, b, score, prefix))
+    pairs.sort(key=lambda p: (-p.text_score, p.a.scope, p.a.scope_id or "", p.a.key, p.b.key))
+    return pairs
+
+
+def _random_notes(seed: int, count: int) -> list[memory_doctor.Note]:
+    """Several scopes, a small shared vocabulary (so scores land on the ladder's
+    values exactly), empty token sets, keys that share leading tokens, keys that
+    start with '-' and keys that repeat within a scope."""
+    rng = random.Random(seed)
+    vocab = [f"w{i}" for i in range(24)]
+    groups = [("global", None), ("project", "p1"), ("session", "s1"), ("agent", "a1")]
+    notes: list[memory_doctor.Note] = []
+    for i in range(count):
+        if notes and rng.random() < 0.12:
+            key = rng.choice(notes).key
+        else:
+            key = "-".join(
+                rng.choice(("ops", "deploy", "night", "kiro")) for _ in range(rng.randint(1, 5))
+            )
+            key = "-" + key if rng.random() < 0.1 else key
+        size = rng.choice((0, 0, 1, 2, 3, 4, 5, 8, 10, 15, 20))
+        tokens = frozenset(rng.sample(vocab, size))
+        notes.append(_bare_note(key, tokens, group=rng.choice(groups), name=f"n{i}.md"))
+    return notes
+
+
+def _as_rows(pairs: list[memory_doctor.Pair]) -> list[tuple]:
+    return [(p.a.path, p.b.path, p.text_score, p.key_prefix) for p in pairs]
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_candidate_pairs_match_scoring_every_pair(seed):
+    """The index only skips pairs that cannot qualify: same pairs, scores and order."""
+    notes = _random_notes(seed, 70)
+    thresholds = (*memory_doctor.FAMILY_THRESHOLD_LADDER, 0.25, 0.45, 0.7, 1.0, 1e-9, 0.0)
+    for threshold in thresholds:
+        for prefix_tokens in (0, 1, 2, 3, 5):
+            options = memory_doctor.Options(
+                family_threshold=threshold, key_prefix_tokens=prefix_tokens
+            )
+            expected = _as_rows(_brute_force_pairs(list(notes), options))
+
+            assert _as_rows(memory_doctor.candidate_pairs(list(notes), options)) == expected, (
+                threshold,
+                prefix_tokens,
+            )
+
+
+def test_candidate_pairs_score_far_fewer_pairs_than_every_pair(monkeypatch):
+    """No note shares its own words, and every note carries the same two common words:
+    no pair reaches 0.2, yet every pair shares a token. Only the real pairs are scored."""
+    count = 120
+    common = frozenset({"common", "words"})
+    notes = [
+        _bare_note(f"solo{i}-note", frozenset(f"t{i}x{j}" for j in range(18)) | common)
+        for i in range(count)
+    ]
+    twin = frozenset({"rebuild", "docker", "image", "host"})
+    notes += [_bare_note("twin-a", twin), _bare_note("twin-b", twin)]
+    notes += [
+        _bare_note("ops-night-shift-a", frozenset()),
+        _bare_note("ops-night-shift-b", frozenset()),
+    ]
+    calls = []
+    real = memory_doctor._jaccard
+
+    def counting(a, b):
+        calls.append(1)
+        return real(a, b)
+
+    monkeypatch.setattr(memory_doctor, "_jaccard", counting)
+    pairs = memory_doctor.candidate_pairs(list(notes), memory_doctor.Options())
+
+    every = len(notes) * (len(notes) - 1) // 2
+    keys = {(p.a.key, p.b.key) for p in pairs}
+    assert keys == {("twin-a", "twin-b"), ("ops-night-shift-a", "ops-night-shift-b")}
+    assert len(calls) <= len(notes), (len(calls), every)
+    calls.clear()
+    assert _as_rows(_brute_force_pairs(list(notes), memory_doctor.Options())) == _as_rows(pairs)
+    assert len(calls) == every
 
 
 def _family_store(store: Store, count: int) -> None:

@@ -412,6 +412,43 @@ class Pair:
         return out
 
 
+def _group_candidates(
+    members: list[Note], floor: float, prefix_tokens: int
+) -> Iterable[tuple[int, int]]:
+    """Index pairs ``(i, j)``, ``i < j``, of the members that can make a family pair.
+
+    The order is the order of ``combinations(members, 2)``. Every pair left out
+    scores below ``floor`` and shares fewer than ``prefix_tokens`` leading key
+    tokens, so scoring it could only drop it.
+
+    Text uses prefix filtering. Two word sets with a Jaccard score of at least
+    ``floor`` share at least ``floor * len(set)`` words, so with every set in
+    one order (rarest word first) they share a word among each set's first
+    ``len(set) - floor * len(set) + 1`` words. Only those words are indexed,
+    so a word that most notes hold rarely makes a candidate. Rounding
+    ``floor * len(set)`` down keeps the prefix long enough.
+    """
+    if floor <= 0 or prefix_tokens <= 0:
+        return combinations(range(len(members)), 2)  # every pair qualifies
+    found: set[tuple[int, int]] = set()
+    frequency = Counter(token for note in members for token in note.text_tokens)
+    postings: dict[str, list[int]] = defaultdict(list)
+    for index, note in enumerate(members):
+        ordered = sorted(note.text_tokens, key=lambda token: (frequency[token], token))
+        shared = max(1, math.floor(floor * len(ordered)))
+        for token in ordered[: len(ordered) - shared + 1]:
+            found.update((other, index) for other in postings[token])
+            postings[token].append(index)
+    buckets: dict[tuple[str, ...], list[int]] = defaultdict(list)
+    for index, note in enumerate(members):
+        parts = note.key.split("-")
+        if len(parts) >= prefix_tokens:
+            buckets[tuple(parts[:prefix_tokens])].append(index)
+    for bucket in buckets.values():
+        found.update(combinations(bucket, 2))
+    return sorted(found)
+
+
 def candidate_pairs(notes: list[Note], options: Options) -> list[Pair]:
     """Pairs in one scope that share text (title and first lines) or a key prefix.
 
@@ -419,6 +456,7 @@ def candidate_pairs(notes: list[Note], options: Options) -> list[Pair]:
     never feeds the text score, so a title that only repeats the key (the
     ``# <key>`` title CAO writes) is left out. Pairs never cross scopes,
     because a family link (a ``supersedes`` edge) cannot cross scopes either.
+    Only pairs that can qualify are scored (``_group_candidates``).
     """
     floor = min(min(FAMILY_THRESHOLD_LADDER), options.family_threshold)
     groups: dict[tuple[str, str], list[Note]] = defaultdict(list)
@@ -427,7 +465,8 @@ def candidate_pairs(notes: list[Note], options: Options) -> list[Pair]:
     pairs: list[Pair] = []
     for members in groups.values():
         members.sort(key=lambda n: n.key)
-        for a, b in combinations(members, 2):
+        for i, j in _group_candidates(members, floor, options.key_prefix_tokens):
+            a, b = members[i], members[j]
             score = _jaccard(a.text_tokens, b.text_tokens)
             prefix = _shared_prefix(a.key, b.key)
             if score >= floor or prefix >= options.key_prefix_tokens:
