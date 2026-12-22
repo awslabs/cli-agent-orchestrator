@@ -10,8 +10,9 @@ used by ``mcp_mapping.py`` too). What these tests hold:
   where in 1.0.0 it is reported and ignored, and a bad per-server ``extensions``
   skips only that server;
 * ``hooks.json`` in a 1.1.0 package is one INFO finding and nothing else. It is
-  never read, validated or run, so every test here that creates one also proves no
-  code opened it;
+  never parsed, validated or run. The two tests that arm ``forbid_opening_hooks``
+  prove that validation never opens it. An install does open it: the resolver
+  copies the whole package into staging, hooks.json included, byte for byte;
 * ``plugin.json`` and ``mcp.json`` must target the same version, in both directions;
 * an unknown version stays fatal and the message lists what CAO supports;
 * an installed 1.1.0 package still delivers its MCP server when a terminal
@@ -172,6 +173,11 @@ class TestTheRegistry:
         assert old._resolver.lookup(PLUGIN_SCHEMA_ID) is not None  # noqa: SLF001
         with pytest.raises(Unresolvable):
             new._resolver.lookup("https://example.invalid/other.schema.json")  # noqa: SLF001
+        # The cross-version case: neither validator can resolve the other's identifier.
+        with pytest.raises(Unresolvable):
+            new._resolver.lookup(PLUGIN_SCHEMA_ID)  # noqa: SLF001
+        with pytest.raises(Unresolvable):
+            old._resolver.lookup(PLUGIN_110)  # noqa: SLF001
 
 
 # ---------------------------------------------------------------------------

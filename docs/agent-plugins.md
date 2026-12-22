@@ -250,6 +250,8 @@ citing the specification clause it enforces:
 |---|---|
 | `fatal` | The plugin is rejected. Nothing is installed. |
 | `skipped` | One skill, component type, or server entry was dropped. The rest still load. |
+| `warning` | Reported; nothing was dropped. |
+| `info` | Informational. |
 
 **A plugin never widens an agent's tool allowlist.** Delivering a plugin's MCP
 server and granting it are separate steps. CAO merges each mapped
@@ -338,8 +340,6 @@ loadable, so `cao plugin validate` still exits 0. Every per-entry code
 `mcp.headers_invalid`, `mcp.cwd_unsupported`, `mcp.transport_unsupported`) is
 reported at install and launch rather than logged quietly — a missing tool is
 otherwise invisible.
-| `warning` | Reported; nothing was dropped. |
-| `info` | Informational. |
 
 Failure is deliberately granular. One broken skill inside an otherwise valid
 plugin is skipped with a report while its siblings install normally; a missing
@@ -870,7 +870,8 @@ no findings, exit `0`.
 ## Supported versions
 
 CAO accepts packages that target **Agent Plugins 1.0.0** or **1.1.0**. The version is the
-`$schema` in `plugin.json`, and `mcp.json` must declare the same one. Any other value is
+`$schema` in `plugin.json`, and `mcp.json` must declare the `mcp.schema.json` identifier
+of the same version. Any other value is
 rejected before any component loads (`manifest.schema_unsupported`), and the message
 lists the versions CAO supports. A package whose `mcp.json` targets the other supported
 version loses only its MCP servers (`mcp.schema_version_mismatch`); its skills still load.
@@ -919,8 +920,7 @@ Statuses:
 - **Not implemented**: the specification requires it and CAO does not do it.
 - **Not applicable**: the requirement binds someone other than this client.
 
-Code paths are relative to `src/cli_agent_orchestrator/agent_plugins/`, and line
-numbers are as of `381d21a3`. Test paths are relative to `test/agent_plugins/`. A
+Code paths are relative to `src/cli_agent_orchestrator/agent_plugins/`. Test paths are relative to `test/agent_plugins/`. A
 corpus case is a directory under `fixtures/corpus/`, and
 `test_conformance_corpus.py::test_corpus_case` checks its expected findings in
 `fixtures/corpus/cases.json` as an exact set.

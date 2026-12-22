@@ -21,11 +21,14 @@ refresh-ext-apps-skills:
 check-ext-apps-skills:
 	uv run python scripts/vendor_ext_apps_skills.py --check
 
-# --- Agent Plugins 1.0.0 pinned schemas -------------------------------------
+# --- Agent Plugins pinned schemas (every supported version) -----------------
 # Agent Plugins §5.2 forbids retrieving a schema while loading a plugin, so CAO
 # validates against bytes committed to this repo. See docs/agent-plugins.md.
 
-# Re-fetch the canonical 1.0.0 schemas and rewrite PIN.json. Requires network.
+# Re-fetch the canonical schemas of every pinned version and rewrite each
+# version's PIN.json. Requires network. To refresh one version only, run the
+# script directly with --version, e.g.
+# `uv run python scripts/vendor_agent_plugins_schemas.py --version 1.1.0`.
 refresh-agent-plugins-schemas:
 	uv run python scripts/vendor_agent_plugins_schemas.py
 
