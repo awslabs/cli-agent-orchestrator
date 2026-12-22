@@ -24,6 +24,8 @@ import logging
 import os
 import subprocess
 
+from cli_agent_orchestrator.utils.git import GitFailure, run_git
+
 logger = logging.getLogger(__name__)
 
 # Kept out of the repo's own working tree root and namespaced under one
@@ -54,19 +56,18 @@ def _run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess:
     what makes ``remove_worktree``'s "never raises" contract, and
     ``find_repo_root``/``create_worktree``/``list_worktrees``'s own
     ``WorktreeError`` contract, both actually hold rather than being
-    docstring claims that a missing/unreadable directory quietly breaks."""
-    try:
-        return subprocess.run(
-            ["git", *args],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT_SECONDS,
-        )
-    except (OSError, subprocess.TimeoutExpired) as e:
+    docstring claims that a missing/unreadable directory quietly breaks.
+
+    The run itself is ``utils/git.run_git``; it inherits this process's environment on purpose."""
+    outcome = run_git(args, cwd=cwd, timeout=_GIT_TIMEOUT_SECONDS)
+    if not isinstance(outcome, GitFailure):
+        return outcome
+    if outcome.kind in ("timeout", "unavailable"):
         return subprocess.CompletedProcess(
-            args=["git", *args], returncode=1, stdout="", stderr=str(e)
+            args=["git", *args], returncode=1, stdout="", stderr=str(outcome.error)
         )
+    # A decode or argument error was never caught here, and still is not.
+    raise outcome.error
 
 
 def find_repo_root(start_path: str) -> str:
