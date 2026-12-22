@@ -6084,8 +6084,9 @@ def redeliver_dropped_message_with_boundary(
     prove this attempt was accepted.
 
     ``boundary_samples``, when given, is handed to the full re-send's
-    ``dispatch_input`` and receives both of its samples. It is left untouched
-    when nothing is sent and by the bare Enter, which takes one sample.
+    ``dispatch_input`` and receives both of its samples. The bare Enter takes one
+    sample, so it only sets ``bare_enter_sent`` there. It is left untouched when
+    nothing is sent.
     """
     if provider is None:
         try:
@@ -6144,6 +6145,8 @@ def redeliver_dropped_message_with_boundary(
         )
         boundary = status_monitor.output_generation(terminal_id)
         send_special_key(terminal_id, "Enter")
+        if boundary_samples is not None:
+            boundary_samples.bare_enter_sent = True
         return False, boundary
     if full_resend_requires_composer_evidence and in_composer is None:
         # The composer cannot be read, so a full re-send might land on top of
@@ -6340,6 +6343,12 @@ async def _confirm_worker_started_or_resubmit(
     samples too and has the same in-between window: its wait gets the same
     check, with the samples of that re-send. A bare Enter takes one sample and
     a skipped redelivery takes none, so neither has a window to judge.
+
+    A bare Enter is sent only when the composer showed the task. If the wait
+    after it sees nothing but the composer now reads empty, the task left the
+    input box: the turn was too fast to show a PROCESSING frame, and it counts
+    as started instead of being typed again (#1524). An unreadable composer is
+    not that evidence.
     """
     if provider is None:
         try:
@@ -6437,6 +6446,15 @@ async def _confirm_worker_started_or_resubmit(
             redelivery_earlier = redelivery_samples.earlier_if_resampled()
         if await started_after(dispatch_generation, redelivery_earlier):
             return True
+        if redelivery_samples.bare_enter_sent:
+            composer = await asyncio.to_thread(_capture_current_composer_region, terminal_id)
+            if composer == "":
+                logger.info(
+                    "First task to %s: the composer showed the task before the bare Enter "
+                    "and is empty after it; counting it as started rather than typing it again",
+                    terminal_id,
+                )
+                return True
 
     return False
 
@@ -7430,17 +7448,21 @@ class DispatchBoundarySamples:
       point before the pane write. ``None`` when the backend never called the
       hook or the sample failed, in which case the earlier one was returned.
 
+    ``bare_enter_sent`` is set by a redelivery that only pressed Enter on the
+    text already in the composer, which takes neither sample.
+
     A status stamped above the first and not above the second was earned from
     output that landed between them: old output, not evidence of this send. The
     first-task confirmation uses that to tell this case from "no output at all"
     (see ``_confirm_worker_started_or_resubmit``).
     """
 
-    __slots__ = ("before_preparation", "before_write")
+    __slots__ = ("before_preparation", "before_write", "bare_enter_sent")
 
     def __init__(self) -> None:
         self.before_preparation: Optional[int] = None
         self.before_write: Optional[int] = None
+        self.bare_enter_sent = False
 
     def earlier_if_resampled(self) -> Optional[int]:
         """The earlier sample, but only when a later one was taken at the pane write."""

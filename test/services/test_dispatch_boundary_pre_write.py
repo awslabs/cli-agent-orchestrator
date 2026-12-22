@@ -682,6 +682,148 @@ class TestSwallowedEnterAfterStaleOutputIsStillRecovered:
         assert started is True
 
 
+class TestBareEnterThatEmptiesTheComposerIsPickup:
+    """A turn with no PROCESSING frame after the bare Enter is not typed again (#1524).
+
+    The Enter is swallowed, the composer shows the task, and the bare Enter
+    submits it. The worker finishes so fast that nothing is stamped, so only the
+    composer can say that the task left the input box.
+    """
+
+    @pytest.mark.parametrize("stale", [None] + STALE_STATUSES)
+    @pytest.mark.asyncio
+    async def test_task_is_written_once_and_counted_as_started(self, isolated_memory_db, stale):
+        sm = _monitor()
+        first = {"pending": stale is not None}
+
+        def before_hook() -> None:
+            if first["pending"]:
+                first["pending"] = False
+                _chunk(sm, stale)
+
+        provider = _provider()
+        provider.supports_direct_status_probe = False
+        provider.requires_execution_evidence = False
+        provider.execution_evidence_ambiguous = False
+        backend = _Backend(before_hook=before_hook)  # no output after any key
+        samples = terminal_service.DispatchBoundarySamples()
+        composer = {"text": TASK}
+        enters: list[str] = []
+
+        def enter(_terminal_id: str, key: str) -> bool:
+            enters.append(key)
+            composer["text"] = ""  # submitted, with no status frame to show for it
+            return True
+
+        with (
+            _wired(sm, provider, backend),
+            patch.object(terminal_service, "_DEFERRED_SUBMIT_CONFIRM_TIMEOUT", 0.2),
+            patch.object(
+                terminal_service,
+                "_capture_current_composer_region",
+                side_effect=lambda _terminal_id: composer["text"],
+            ),
+            patch.object(terminal_service, "send_special_key", side_effect=enter),
+        ):
+            boundary = terminal_service.dispatch_input(TID, TASK, boundary_samples=samples)
+            started = await terminal_service._confirm_worker_started_or_resubmit(
+                TID,
+                TASK,
+                None,
+                None,
+                None,
+                provider=provider,
+                dispatch_generation=boundary,
+                earlier_dispatch_generation=samples.earlier_if_resampled(),
+            )
+
+        assert (backend.written, enters, started) == ([TASK], ["Enter"], True)
+
+    @pytest.mark.parametrize("after", [TASK, None], ids=["still-there", "unreadable"])
+    @pytest.mark.asyncio
+    async def test_composer_that_is_not_seen_empty_is_not_pickup(self, isolated_memory_db, after):
+        sm = _monitor()
+        provider = _provider()
+        provider.supports_direct_status_probe = False
+        provider.requires_execution_evidence = False
+        provider.execution_evidence_ambiguous = False
+        backend = _Backend()
+        composer = {"text": TASK}
+
+        def enter(_terminal_id: str, _key: str) -> bool:
+            composer["text"] = after
+            return True
+
+        with (
+            _wired(sm, provider, backend),
+            patch.object(terminal_service, "_DEFERRED_SUBMIT_CONFIRM_TIMEOUT", 0.2),
+            patch.object(terminal_service, "_DEFERRED_SUBMIT_MAX_RESUBMITS", 1),
+            patch.object(
+                terminal_service,
+                "_capture_current_composer_region",
+                side_effect=lambda _terminal_id: composer["text"],
+            ),
+            patch.object(terminal_service, "send_special_key", side_effect=enter),
+        ):
+            boundary = terminal_service.dispatch_input(TID, TASK)
+            started = await terminal_service._confirm_worker_started_or_resubmit(
+                TID,
+                TASK,
+                None,
+                None,
+                None,
+                provider=provider,
+                dispatch_generation=boundary,
+            )
+
+        assert started is False
+
+    @pytest.mark.parametrize("dialog", [False, True], ids=["paste-dropped", "dialog-open"])
+    @pytest.mark.asyncio
+    async def test_empty_composer_without_a_bare_enter_is_not_pickup(
+        self, isolated_memory_db, dialog
+    ):
+        """An empty composer counts only after CAO pressed Enter on the task."""
+        sm = _monitor()
+        provider = _provider()
+        provider.supports_direct_status_probe = False
+        provider.requires_execution_evidence = False
+        provider.execution_evidence_ambiguous = False
+        backend = _Backend()
+        # Dropped paste: always empty, so the task is sent again. Open dialog: the
+        # task is seen first, but the bare Enter is skipped.
+        reads = iter([TASK] if dialog else [])
+        enter = MagicMock()
+
+        with (
+            _wired(sm, provider, backend),
+            patch.object(terminal_service, "_DEFERRED_SUBMIT_CONFIRM_TIMEOUT", 0.2),
+            patch.object(terminal_service, "_DEFERRED_SUBMIT_MAX_RESUBMITS", 1),
+            patch.object(
+                terminal_service,
+                "_capture_current_composer_region",
+                side_effect=lambda _terminal_id: next(reads, ""),
+            ),
+            patch.object(terminal_service, "send_special_key", enter),
+        ):
+            boundary = terminal_service.dispatch_input(TID, TASK)
+            with patch.object(
+                terminal_service, "_dialog_blocks_orchestrated_input", return_value=dialog
+            ):
+                started = await terminal_service._confirm_worker_started_or_resubmit(
+                    TID,
+                    TASK,
+                    None,
+                    None,
+                    None,
+                    provider=provider,
+                    dispatch_generation=boundary,
+                )
+
+        enter.assert_not_called()
+        assert (len(backend.written), started) == (1 if dialog else 2, False)
+
+
 class TestBoundarySamples:
     """What ``dispatch_input`` reports through ``DispatchBoundarySamples``."""
 
