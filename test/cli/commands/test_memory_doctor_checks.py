@@ -439,6 +439,31 @@ def test_a_family_pair_without_a_date_to_compare_shows_unknown(store):
     assert "3 unknown (a family pair has no date to compare)" in text
 
 
+def test_a_family_pair_where_both_notes_are_undated_shows_unknown(store):
+    """Neither note of a pair has a date: neither can be called newer, so both show
+    unknown, as does a third undated twin of the same text."""
+    store.note("night-handoff-first", title="Docker rebuild", body=_SHARED, dates=())
+    store.note("night-handoff-second", title="Docker rebuild", body=_SHARED, dates=())
+    store.note("night-handoff-twin", title="Docker rebuild", body=_SHARED, dates=())
+    store.note("lonely-pending", title="Lonely", body="nothing alike", dates=())
+
+    report = _run("--check", "state")
+    text = _text("--check", "state")
+
+    state = report["checks"]["state"]
+    notes = {n["key"]: n["newer_in_family"] for n in state["notes"]}
+    assert report["store"]["relationships"] == "ok"
+    assert notes == {
+        "night-handoff-first": None,
+        "night-handoff-second": None,
+        "night-handoff-twin": None,
+        "lonely-pending": False,
+    }
+    assert state["newer_in_family_unknown"] == 3
+    assert state["with_newer_in_family"] == 0
+    assert "3 unknown (a family pair has no date to compare)" in text
+
+
 def test_a_note_without_a_row_never_takes_another_scopes_row(store):
     store.note("deploy-status", db=False)
     store.note(
@@ -773,6 +798,13 @@ def test_family_sample_quotes_keys_and_scope_ids_and_reads_them_back(store, tmp_
 def test_csv_cell_quote_is_taken_off_exactly(text):
     """Reading a written cell gives the text back, a leading quote of its own included."""
     assert memory_doctor._csv_uncell(memory_doctor._csv_cell(text)) == text
+
+
+def test_csv_cell_the_writer_did_not_quote_is_read_as_it_is():
+    """A cell the writer did not produce (a spreadsheet dropped a quote, or an older
+    sample) keeps its leading quote or formula character."""
+    assert memory_doctor._csv_uncell("'plain") == "'plain"
+    assert memory_doctor._csv_uncell("-x") == "-x"
 
 
 def test_labels_give_a_false_match_rate_and_skip_pairs_that_no_longer_exist(store, tmp_path):
