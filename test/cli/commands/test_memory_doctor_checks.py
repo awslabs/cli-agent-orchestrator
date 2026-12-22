@@ -1388,11 +1388,12 @@ def test_a_compiled_topic_counts_only_canonical_entry_headings(store):
 
 
 def test_unparsable_index_dates_count_only_the_ones_expiry_would_reach(store):
+    store.note("bad-session", scope="session", scope_id="s", index_updated="2026-13-45")
     store.note("bad-project", scope="project", scope_id="p", index_updated="2026-13-45")
     store.note(
         "bad-feedback",
-        scope="project",
-        scope_id="p",
+        scope="session",
+        scope_id="s",
         memory_type="feedback",
         index_updated="yesterday",
     )
@@ -1401,6 +1402,11 @@ def test_unparsable_index_dates_count_only_the_ones_expiry_would_reach(store):
     report = _run("--check", "expiry")["checks"]["expiry"]
 
     flags = {n["key"]: n["subject_to_expiry"] for n in report["unparsable_notes"]}
-    assert flags == {"bad-project": True, "bad-feedback": False, "bad-global": False}
-    assert report["unparsable_index_dates"] == 3
+    assert flags == {
+        "bad-session": True,
+        "bad-project": False,
+        "bad-feedback": False,
+        "bad-global": False,
+    }
+    assert report["unparsable_index_dates"] == 4
     assert report["unparsable_subject_to_expiry"] == 1
