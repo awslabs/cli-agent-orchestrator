@@ -323,9 +323,13 @@ def after_refresh(
             now=now,
         )
     except sqlite3.OperationalError as exc:
-        busy = "locked" in str(exc).lower() or "busy" in str(exc).lower()
-        logger.warning("Backlog wake pass skipped (%s)", "db_busy" if busy else type(exc).__name__)
-        _skip_safely(database, slug, "db_busy" if busy else "pass_error", now, mirror)
+        if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+            # Best effort: the refresh holds the workplace lock, so it doesn't wait for the database
+            # again just to record the skip. The next pass decides afresh.
+            logger.warning("Backlog wake pass skipped (db_busy)")
+            return
+        logger.warning("Backlog wake pass skipped (%s)", type(exc).__name__)
+        _skip_safely(database, slug, "pass_error", now, mirror)
     except Exception as exc:
         logger.warning("Backlog wake pass failed (%s)", type(exc).__name__)
         _skip_safely(database, slug, "pass_error", now, mirror)
