@@ -53,8 +53,7 @@ Markdown tables. Four tools carry most research work:
 
 The server exposes many more tools for other Google products and other
 search engines (Maps, Shopping, YouTube, Bing and more). They are read-only
-searches, but each call counts against the SearchApi account, and they are
-rarely what a research question needs.
+searches, and rarely what a research question needs.
 
 ## Instructions
 
