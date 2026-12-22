@@ -124,6 +124,52 @@ The `/internal/memory/store`, `/internal/memory/restore`, and `/lessons` routes
 retain source provenance but do not record a receipt event for an unverified
 client-supplied terminal ID.
 
+## Usage receipts
+
+Run `cao config set memory.usage_receipt.enabled true` to record which notes
+agents open (default: `false`). Each successful `memory_get` call then adds one
+receipt to the CAO database. Failed reads, `cao memory show`, the web page,
+`memory_related` and `memory_map` add none. What `memory_get` returns does not
+change.
+
+**What a receipt holds:** the time, the calling terminal's ID (empty outside a
+CAO terminal), whether the read was local or came from another node, the size of
+the reply in bytes, and the note's key, scope, scope ID and source (`native` or
+`vault`). For session and agent notes the scope ID is stored as a digest,
+because it is the session or profile name.
+
+**What is never stored:** note text, titles, tags, file paths, queries, task
+text, the working directory, the profile or the session name. A key can still
+hint at the content: when an agent gives no key, CAO builds one from the first
+six words of the note.
+
+**Remote memory owners:** with `CAO_MEMORY_API_URL` set, the node that owns the
+notes writes the receipt, and that node's switch decides. The terminal ID in
+such a receipt is the caller's claim, so the receipt is marked `remote`.
+
+**Failures:** a receipt never fails or changes a read. If the database is
+busy, a write waits at most 250 ms and is then dropped. The process counts the
+drops and adds a `gap` row with that count at its next successful write. If the
+process ends first, the count is lost, so reports say "at least".
+
+**Limits:** one terminal keeps at most 2,000 receipts; later ones are only
+counted, in one `gap` row. The server deletes receipts older than 90 days, and
+the oldest ones above 300,000 stored note names, when it starts and then once a
+day. This also happens with the switch off.
+
+**Forgetting:** when a note is forgotten or expires, its key and scope ID are
+removed from its receipts and the counts stay. This also happens with the
+switch off. If the database stays busy for about five seconds, the forget still
+succeeds, the name stays until its receipts age out, and the log says so. A
+note that is only updated or superseded keeps its receipts. Recall, injection,
+ranking and expiry never read receipts, so a receipt never causes a note to be
+deleted.
+
+**Who can read them:** `cao memory doctor --check usage`, on the server host,
+is the only reader. No HTTP route, MCP tool or web page shows receipts. CAO
+keeps the database file readable by its owner only, but any program running as
+that user, including an agent with a shell, can read it.
+
 ## How It Works
 
 1. **Agent stores a memory** via `memory_store` MCP tool during a session
@@ -851,7 +897,7 @@ Fixes are out of scope; the doctor only shows what a later step would change.
 | `families` | Candidate pairs of notes in one scope. The main signal is word overlap (Jaccard) on the title and the first body lines, not the key, so a title that only repeats the key (the `# <key>` title CAO writes for a new note) is left out. Shared leading key tokens are a second, separate signal. It reports pair counts at several thresholds and the false-match rate. The rate needs labels, so it shows "needs labels" until a labelled sample is passed back with `--labels`. |
 | `expiry` | Notes the expiry sweep never reaches: index dates it cannot parse, index lines it cannot read, and notes missing from every index. The sweep reads only each index line's `updated:` stamp, so a note with no dated section is still reached: its stamp is the time it was saved or, after `cao memory repair --apply` rebuilds the index (with `memory.parser.lenient` on, the default), the database row's dates or else the file's modification time. The report lists such notes as notes with no timestamp, because their age does not come from the note itself. A topic file the doctor cannot read is counted as unreadable instead, not as a note with no timestamp. Also notes already past their scope's retention that are still present, because the sweep runs only at server start. The retention table comes from the expiry code. CAO does not record when expiry last ran, so the report says "unknown". |
 | `recall` | From the audit log: the number of recall events, the median and p90 result size, and the share of recalls that repeat a query or key within one session. CAO does not write a recall event to the audit log today, so on a CAO store the event count prints "not measurable from the audit log", as does each figure whose field the log lines lack. Save counts come from the topic files (notes and dated entries) and the database (native metadata rows, not vault rows, and write events), never from the audit log, which has gaps. Both counts are printed, and the report says when they differ. |
-| `usage` | Handed out (items in briefing records), returned (native notes whose access counter is above zero, and the counter sum) and opened. "Opened" prints "not measurable yet" until exact-key read receipts exist. |
+| `usage` | Handed out (items in briefing records), returned (native notes whose access counter is above zero, and the counter sum) and opened. "Opened" comes from [usage receipts](#usage-receipts): how many times notes were opened, how many different notes, since when, how many of those reads came from remote nodes or were of notes since forgotten, how many opened native notes no longer exist, and how many receipts were lost. It prints "not measurable yet" while the switch is off and no receipt was kept. |
 
 A dated entry, in the `state`, `expiry` and `recall` checks, is an entry heading as the recall parser finds it. That is a `## <ISO>` heading or, with `memory.parser.lenient` on, a heading that starts with a minute- or second-precision timestamp. A heading whose time comes later, such as `## Status (<ISO>)`, is body text.
 
