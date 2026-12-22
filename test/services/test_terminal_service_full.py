@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -3386,6 +3386,7 @@ class TestSendInput:
             enter_count=2,
             force_bracketed_paste=True,
             submit_delay=0.3,
+            pre_write_hook=ANY,
         )
         mock_update.assert_called_once_with("test1234")
 
@@ -3587,6 +3588,7 @@ class TestSendInput:
             enter_count=1,
             force_bracketed_paste=True,
             submit_delay=0.3,
+            pre_write_hook=ANY,
         )
         mock_update.assert_called_once_with("test1234")
 
@@ -7195,6 +7197,11 @@ class TestInitialDeliveryIsDurable:
         assert settled == ["old1234"]
         assert mock_persist_delivery.call_args.args[1] == "failed"
         assert mock_persist_delivery.call_args.kwargs["kind"] == "interrupted"
+        # The keys may have gone out before the restart, so the operator is told to look
+        # at the terminal first, not to re-send blind and run the task twice (#882 item 3).
+        message = mock_persist_delivery.call_args.kwargs["message"]
+        assert "may already have reached the worker" in message
+        assert "check the terminal before you re-send" in message
         mock_persist_failure.assert_called_once()
         assert mock_persist_failure.call_args.args == ("old1234",)
         assert mock_persist_failure.call_args.kwargs["kind"] == "interrupted_init"

@@ -159,6 +159,18 @@ deterministic `mock_cli` fixture; no provider account or secrets are needed. If
 you run pytest from any shell, follow the private-`TMUX_TMPDIR` instructions above
 to avoid leaving a tmux server on the default socket.
 
+The same job then runs the real Claude Code CLI against a fake Anthropic
+endpoint that the test starts on 127.0.0.1 and scripts turn by turn. It needs a
+`claude` binary on `PATH` (or `CAO_E2E_CLAUDE_BIN`), but no key and no model
+call; `$HOME` is redirected, so your own Claude login is never read:
+
+```bash
+CAO_E2E_CLAUDE_BIN="$(command -v claude)" CAO_MUST_RUN=e2e-claude-fake env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_claude_code_fake_llm.py
+```
+
+This test starts its own private tmux server under `/tmp` and stops it when the
+module finishes.
+
 ### Unit Tests
 
 Most tests mock external dependencies, but the default invocation is not unit-only: its
@@ -252,10 +264,17 @@ uv run pytest test/ \
 uv run python scripts/validate_markdown_links.py
 ```
 
-The separate **E2E (mock_cli)** CI job runs the same pytest selection on a
+The separate **E2E (mock_cli)** CI job runs the same `mock_cli` pytest selection on a
 fresh runner with the default tmux socket and `--basetemp` for pytest's temp
 files. Unlike the local command in [Keyless Orchestration E2E](#keyless-orchestration-e2e),
-CI does not set a private `TMUX_TMPDIR` or stop a tmux server afterward.
+its mock_cli step (Run keyless orchestration e2e) does not set a private
+`TMUX_TMPDIR` or stop a tmux server afterward. The job's real Claude Code step
+(Run real Claude Code e2e against a fake model) does both: its fixture starts a
+private tmux server under `/tmp` and stops it at teardown. That step covers only
+the Claude Code version that `CLAUDE_CODE_VERSION` in
+`.github/actions/install-claude-code/action.yml` pins. Screen layouts that
+`claude_code.py` handles from later releases are not exercised there until the
+pin moves.
 
 ### Test Markers
 
@@ -406,8 +425,8 @@ See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a loc
 ### Comprehensive Workflow (`ci.yml`)
 
 Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:
-- **Unit tests**: Python 3.11, 3.12 matrix with coverage; provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
-- **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls)
+- **Unit tests**: Python 3.11, 3.12 matrix; coverage and its 80% floor are measured on 3.12 only (3.11 runs the same selection with `--no-cov`; the Trivy regression runs on 3.12 only, as before); provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
+- **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls); then the real Claude Code CLI against a scripted fake model, including an MCP `send_message` round trip
 - **Code quality**: black, isort, ruff, mypy — all blocking; mypy via a per-file ratchet (see [SKILL.md](skills/cao-contributing/SKILL.md))
 - **Security scan**: Trivy filesystem scan — fails on a committed secret of any severity, or on a fixable CRITICAL, HIGH or UNKNOWN (not yet scored) vulnerability; fixable MEDIUM and LOW vulnerabilities are uploaded to the Security tab without failing (see [SECURITY.md](SECURITY.md#running-security-scans-locally))
 - **Dependency Security**: Full locked npm, Bun, uv, and Cargo graphs, including dev dependencies and unfixed advisories, scanned; every HIGH/CRITICAL finding in the shipped set (measured from the builds) a malware advisory anywhere, a toolchain HIGH/CRITICAL with a fix that the PR adds or changes, or any scan/producer/completeness error blocks, while other toolchain-only findings are reported without blocking. Also verifies the installed dependency mitigations. The Python 3.12 unit job runs a real-Trivy dev-inventory regression; see [SECURITY.md](SECURITY.md#full-dependency-gate).

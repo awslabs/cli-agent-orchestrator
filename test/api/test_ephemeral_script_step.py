@@ -1,5 +1,6 @@
 """The request boundary and replay contract for declared ephemeral workflow steps."""
 
+import copy
 import hashlib
 import itertools
 import json
@@ -48,7 +49,9 @@ def live_step(tmp_path, monkeypatch):
     _migrate_workflow_run_step()
     before = dict(workflow_service.run_registry)
     _register_run("ephemeral-run", spec_snapshot=_guarded_snapshot())
-    yield {**BODY, "env_vars": _env("ephemeral-run")}
+    # A deep copy, so a test that edits its body (agent_spec included) cannot
+    # change the module-level SPEC that later tests read.
+    yield {**copy.deepcopy(BODY), "env_vars": _env("ephemeral-run")}
     workflow_service.run_registry.clear()
     workflow_service.run_registry.update(before)
 
@@ -179,6 +182,24 @@ def test_run_owner_ceiling_refuses_via_route_before_staging(client, live_step, c
         assert db.query(database.EphemeralAgentModel).count() == 0
     assert not (home / "ephemeral" / "live").exists()
     assert not (home / "ephemeral" / "audit").exists()
+
+
+def test_live_step_body_is_not_shared_with_module_spec(live_step):
+    """Regression for #1825: editing the fixture's spec must leave SPEC alone.
+
+    ``test_change_in_brief_diverges_but_line_endings_replay`` sets the brief on
+    ``live_step["agent_spec"]``. When that dict was SPEC itself, every later test
+    saw the new brief, and the nightly shuffled run failed
+    ``test_agent_key_is_canonical_over_newlines`` whenever it came second.
+    """
+    live_step["agent_spec"]["brief"] = "Inspect\nthe build log."
+    live_step["agent_spec"]["tools"].append("execute_bash")
+    assert SPEC == {
+        "purpose": "log_triage",
+        "brief": "Inspect the build log.",
+        "tools": ["fs_read"],
+    }
+    assert BODY["agent_spec"] is SPEC
 
 
 def test_agent_key_is_canonical_over_newlines():

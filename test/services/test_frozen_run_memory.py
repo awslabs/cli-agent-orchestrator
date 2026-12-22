@@ -16,6 +16,7 @@ Four carry the unit's load:
 
 import hashlib
 import json
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
@@ -168,6 +169,69 @@ def test_a_failed_re_resolution_refuses_and_names_the_rerun_command(
     )
     assert isinstance(excinfo.value.__cause__, OSError)
     assert journalled_run not in frozen_run_memory._admission_blocks
+
+
+def _admit_with_digest(run_id):
+    """Give the run an admission digest so check_before_create reaches the `latest` re-read."""
+    with workflow_journal._connect() as connection:
+        connection.execute(
+            "UPDATE workflow_run SET memory_digest = ? WHERE run_id = ?",
+            (frozen_run_memory.digest("original"), run_id),
+        )
+    frozen_run_memory.clear_admission(run_id)
+
+
+def _assert_journal_read_refusal(excinfo, run_id, cause):
+    assert str(excinfo.value) == (
+        "Run admission memory could not be checked: the run journal could not be read; "
+        "no terminal was created. "
+        f"Run `cao workflow resume {run_id} --decide <step_id>=rerun` to retry the step; "
+        "if it keeps failing, start a new run."
+    )
+    assert "no terminal was created" in str(excinfo.value)
+    assert excinfo.value.__cause__ is cause
+
+
+def test_a_failed_first_journal_read_refuses_and_names_the_rerun_command(monkeypatch, caplog):
+    error = sqlite3.OperationalError("database is locked")
+    get_run = Mock(side_effect=error)
+    monkeypatch.setattr(workflow_journal, "get_run", get_run)
+
+    with pytest.raises(frozen_run_memory.MemoryChangedError) as excinfo:
+        frozen_run_memory.check_before_create("run-1")
+
+    _assert_journal_read_refusal(excinfo, "run-1", error)
+    assert get_run.call_count == 1
+    assert "OperationalError" in caplog.text
+    assert "database is locked" not in caplog.text
+
+
+def test_a_failed_latest_journal_read_refuses_and_names_the_rerun_command(
+    journalled_run, monkeypatch, caplog
+):
+    _admit_with_digest(journalled_run)
+    first_row = workflow_journal.get_run(journalled_run)
+    error = sqlite3.OperationalError("database is locked")
+    get_run = Mock(side_effect=[first_row, error])
+    monkeypatch.setattr(workflow_journal, "get_run", get_run)
+
+    with pytest.raises(frozen_run_memory.MemoryChangedError) as excinfo:
+        frozen_run_memory.check_before_create(journalled_run)
+
+    _assert_journal_read_refusal(excinfo, journalled_run, error)
+    assert get_run.call_count == 2
+    assert journalled_run not in frozen_run_memory._admission_blocks
+    assert "OperationalError" in caplog.text
+    assert "database is locked" not in caplog.text
+
+
+@pytest.mark.parametrize("run_id", [None, ""])
+def test_no_run_id_reads_no_journal_and_does_not_refuse(monkeypatch, run_id):
+    get_run = Mock(side_effect=AssertionError("the journal must not be read"))
+    monkeypatch.setattr(workflow_journal, "get_run", get_run)
+
+    assert frozen_run_memory.check_before_create(run_id) is None
+    get_run.assert_not_called()
 
 
 def test_an_unreadable_manifest_with_an_admission_digest_refuses(journalled_run):

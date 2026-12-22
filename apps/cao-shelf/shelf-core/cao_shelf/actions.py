@@ -71,9 +71,11 @@ def _prompt_token(status_generation: Optional[int], digest: str) -> str:
     """``<status_generation or ->:<digest>``.
 
     The whole-output digest tells two prompts apart even when CAO keeps ``status_generation``
-    from one waiting prompt to the next. ``output_generation`` is left out on purpose: CAO bumps
-    it on every output chunk, a repaint of the same frame included, so a provider that repaints
-    while it waits could never be answered.
+    from one waiting prompt to the next. ``output_generation`` is left out on purpose: it can
+    move while the text stays the same (a provider read from raw output advances it on every
+    chunk, and a screen provider does when a repaint is bigger than CAO's comparison budget),
+    and the digest already covers the text. Counting it would make a provider that repaints
+    while it waits impossible to answer.
     """
     return f"{'-' if status_generation is None else status_generation}:{digest}"
 
