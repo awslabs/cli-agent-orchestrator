@@ -59,10 +59,13 @@ def valid_branch(name: object) -> bool:
 
 
 def valid_repo_path(repo: object) -> bool:
-    """``.`` or relative segments, none empty, ``.`` or ``..``, with no control character."""
+    """``.`` or relative segments, none empty, ``.`` or ``..``, with no control character.
+
+    No path separator either (``:`` on POSIX): git splits ``GIT_CEILING_DIRECTORIES`` on it.
+    """
     if not isinstance(repo, str) or not 0 < len(repo) <= MAX_REPO_PATH:
         return False
-    if any(ord(char) < 32 or ord(char) == 127 for char in repo):
+    if any(ord(char) < 32 or ord(char) == 127 for char in repo) or os.pathsep in repo:
         return False
     return repo == "." or all(part not in ("", ".", "..") for part in repo.split("/"))
 

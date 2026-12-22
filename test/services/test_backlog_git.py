@@ -659,3 +659,25 @@ def test_a_path_separator_in_the_repo_name_itself_is_not_the_ceiling(
     named = tmp_path / f"x{os.pathsep}y"
     first = make_repo(named, git_home)
     assert read(named, first) == {"ref_head": first, "contains": True}
+
+
+@pytest.mark.parametrize("repo", ["a{sep}b", "a{sep}b/c", "x/y{sep}z", "{sep}"])
+def test_a_path_separator_in_a_git_repo_path_refuses(tmp_path, repo):
+    from pydantic import ValidationError
+
+    from cli_agent_orchestrator.services.backlog.models import parse_intent
+    from cli_agent_orchestrator.services.done_checks import (
+        BACKLOG_KINDS,
+        valid_repo_path,
+        validate_check,
+    )
+
+    repo = repo.format(sep=os.pathsep)
+    (tmp_path / repo).mkdir(parents=True)
+    assert not valid_repo_path(repo)
+    with pytest.raises(ValueError, match="invalid git repo path"):
+        validate_check(leaf(MISSING, repo=repo), tmp_path, BACKLOG_KINDS)
+    with pytest.raises(ValidationError):
+        parse_intent(
+            {"kind": "add", "key": "one", "title": "One", "check": leaf(MISSING, repo=repo)}
+        )
