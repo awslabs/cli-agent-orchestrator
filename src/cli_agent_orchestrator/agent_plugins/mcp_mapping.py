@@ -261,16 +261,24 @@ class MappedMcpResult:
     valid: bool = True
     """Whether the DOCUMENT is usable -- not whether every entry mapped.
 
-    False only for an envelope-level defect: not an object, a missing or
-    mismatched ``$schema``, an unknown top-level key, or ``mcpServers`` that is
-    not an object. In each case there is no well-formed entry left to preserve.
+    False only for a document-level defect: not an object, a missing or
+    mismatched ``$schema``, an unknown top-level key, ``mcpServers`` that is
+    not an object, or a non-finite number anywhere in the file. The first four
+    leave no well-formed entry to preserve. For the last, ``NaN``, ``Infinity``
+    and ``-Infinity`` are not JSON and an overflowing literal such as ``1e400``
+    reads as infinity, so the whole file is refused as ``mcp.invalid_json`` even
+    when only one entry holds one and its siblings are clean (#1842).
 
     A per-entry failure NEVER sets this False, even when it happens to every
     entry (review 4 item 3 on #584). That is the distinction the reviewer asked
     for, and it is load-bearing downstream: ``cao plugin validate`` exits
     non-zero only for an unloadable package, so a document whose entries were
     individually skipped still exits 0, and ``mcp_delivery`` reports
-    ``unusable_config`` only for the envelope case.
+    ``unusable_config`` only for a document-level defect.
+
+    A non-finite number is not a per-entry failure in this sense, even when it
+    sits inside one entry: it is found where the file is read, before any entry
+    is checked, so it refuses the file whole.
 
     A plugin's **skills are unaffected** either way (§7.2.2.2, §10.1).
     """

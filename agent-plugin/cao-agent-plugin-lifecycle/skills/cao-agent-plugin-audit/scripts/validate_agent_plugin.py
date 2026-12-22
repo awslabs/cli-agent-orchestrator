@@ -45,6 +45,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -209,8 +210,43 @@ def _read_json(path: Path) -> Tuple[Optional[Any], Optional[str]]:
         return None, f"not UTF-8: {exc}"
     except ValueError as exc:
         return None, f"not valid JSON: {exc}"
+    except RecursionError:
+        # CAO catches this beside a parse error, for plugin.json (validation.py) and for
+        # mcp.json (mcp_mapping.py), and reports an invalid-JSON finding instead of failing.
+        return None, "nested too deeply to read"
     except OSError as exc:
         return None, f"unreadable: {exc}"
+
+
+def _first_non_finite_number(value: Any, path: str, seen: set) -> Optional[str]:
+    """Return the key path of the first non-finite float in ``value``, or ``None``.
+
+    A port of ``_first_non_finite_number`` in CAO's ``models/agent_profile.py``, written
+    out here rather than imported: this script is standalone (``uv run --script`` with
+    three declared dependencies, no CAO install), so an import would fail wherever the
+    audit is most useful. ``json.loads`` reads ``NaN``, ``Infinity`` and ``-Infinity``,
+    which are not JSON, and reads ``1e400`` as ``inf``; a parse hook cannot see the
+    last, so the parsed document is walked, as CAO does.
+    """
+    if isinstance(value, float):
+        return None if math.isfinite(value) else path
+    if isinstance(value, dict):
+        if id(value) in seen:
+            return None
+        seen.add(id(value))
+        for key, item in value.items():
+            found = _first_non_finite_number(item, f"{path}.{key}", seen)
+            if found is not None:
+                return found
+    elif isinstance(value, (list, tuple)):
+        if id(value) in seen:
+            return None
+        seen.add(id(value))
+        for index, item in enumerate(value):
+            found = _first_non_finite_number(item, f"{path}[{index}]", seen)
+            if found is not None:
+                return found
+    return None
 
 
 def check_manifest(root: Path, schema: Dict[str, Any], report: Report) -> Optional[Dict[str, Any]]:
@@ -284,6 +320,27 @@ def check_mcp(root: Path, schema: Dict[str, Any], report: Report) -> None:
             "mcp.invalid_json",
             "mcp.json",
             f"{problem}; CAO disables MCP for this package and still loads its skills",
+        )
+        return
+    # CAO refuses the whole file at the read site, before any schema check, so no
+    # server of the plugin is delivered: the same code and the same key path.
+    try:
+        bad_path = _first_non_finite_number(data, "mcp.json", set())
+    except RecursionError:
+        report.finding(
+            SKIPPED,
+            "mcp.invalid_json",
+            "mcp.json",
+            "nested too deeply to read; CAO disables MCP for this package and still loads its skills",
+        )
+        return
+    if bad_path is not None:
+        report.finding(
+            SKIPPED,
+            "mcp.invalid_json",
+            "mcp.json",
+            f"non-finite number (inf or nan) at {bad_path}; CAO refuses the whole file, "
+            "delivers none of its servers, and still loads the skills",
         )
         return
     errors = _schema_errors(schema, data)

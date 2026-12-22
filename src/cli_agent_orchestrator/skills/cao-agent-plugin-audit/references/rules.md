@@ -46,7 +46,7 @@ judgement about whether they correspond, and no input changes its severity.
 
 | Code | Severity | CAO | Condition |
 |---|---|---|---|
-| `mcp.invalid_json` | SKIPPED | yes | not UTF-8, not JSON, or unreadable; CAO disables MCP and loads the skills |
+| `mcp.invalid_json` | SKIPPED | yes | not UTF-8, not JSON, unreadable, or holding a non-finite number anywhere in the file (`NaN`, `Infinity`, `-Infinity`, or an overflowing literal such as `1e400`; the first three are not JSON and the last reads as infinity, though Python's reader accepts them all); the message names the key path. CAO refuses the whole file, delivers none of its servers, and loads the skills |
 | `mcp.invalid` | SKIPPED | yes | violates the vendored `mcp.schema.json` |
 
 An absent `mcp.json` is not a finding.
