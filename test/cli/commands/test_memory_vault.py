@@ -205,3 +205,208 @@ def test_vault_migrate_delete_source_requires_both_named_flags() -> None:
     assert "--delete-source requires --apply" in missing_apply.output
     assert missing_confirmation.exit_code != 0
     assert "--delete-source requires --confirm-delete-source" in missing_confirmation.output
+
+
+class _FakeVaultSettings:
+    """Stand-in for settings_service vault reads/writes during init."""
+
+    def __init__(self, existing_vaults=()):
+        self.existing_vaults = list(existing_vaults)
+        self.saved = None
+
+    def get_vault_config(self, *, canonicalize=True):
+        vaults = self.existing_vaults
+        if self.saved is not None:
+            vaults = [SimpleNamespace(id=self.saved["vaults"][0]["id"])]
+        return SimpleNamespace(enabled=bool(vaults), vaults=vaults)
+
+    def set_memory_setting(self, key, value):
+        assert key == "vault"
+        self.saved = value
+        return {"vault": value}
+
+
+def _install_fake_settings(monkeypatch, fake):
+    from cli_agent_orchestrator.services import memory_service, settings_service
+
+    monkeypatch.setattr(settings_service, "get_vault_config", fake.get_vault_config)
+    monkeypatch.setattr(settings_service, "set_memory_setting", fake.set_memory_setting)
+    monkeypatch.setattr(
+        memory_service, "resolve_project_id", lambda cwd: f"project-from-{cwd.name}"
+    )
+
+
+def test_vault_init_builds_object_and_creates_managed_folder(monkeypatch, tmp_path) -> None:
+    fake = _FakeVaultSettings()
+    _install_fake_settings(monkeypatch, fake)
+    root = tmp_path / "vault"
+    (root / "Notes").mkdir(parents=True)
+    project_dir = tmp_path / "repo"
+    project_dir.mkdir()
+
+    result = CliRunner().invoke(
+        memory,
+        [
+            "vault",
+            "init",
+            str(root),
+            "--map",
+            "Notes:global",
+            "--map",
+            "Projects/cao:project",
+            "--managed",
+            "Notes/_cao",
+            "--project-dir",
+            str(project_dir),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (root / "Notes" / "_cao").is_dir()
+    vault = fake.saved["vaults"][0]
+    assert fake.saved["enabled"] is True
+    assert vault["id"] == "knowledge-vault"
+    assert vault["root"] == str(root.resolve())
+    assert vault["managed_folder"] == "Notes/_cao"
+    assert vault["mappings"] == [
+        {"folder": "Notes", "scope": "global", "writable": True},
+        {
+            "folder": "Projects/cao",
+            "scope": "project",
+            "writable": False,
+            "scope_id": "project-from-repo",
+        },
+    ]
+    assert "mapping: Projects/cao (project:project-from-repo)" in result.output
+    assert "Next: cao memory vault reconcile --apply" in result.output
+
+
+def test_vault_init_refuses_to_replace_configured_vault(monkeypatch, tmp_path) -> None:
+    fake = _FakeVaultSettings(existing_vaults=[SimpleNamespace(id="old")])
+    _install_fake_settings(monkeypatch, fake)
+    root = tmp_path / "vault"
+    root.mkdir()
+
+    result = CliRunner().invoke(
+        memory,
+        ["vault", "init", str(root), "--map", "Notes:global", "--managed", "Notes/_cao"],
+    )
+
+    assert result.exit_code != 0
+    assert "already configured" in result.output
+    assert "--force" in result.output
+    assert fake.saved is None
+    assert not (root / "Notes").exists()
+
+
+def test_vault_init_force_replaces_and_supports_agent_mapping(monkeypatch, tmp_path) -> None:
+    fake = _FakeVaultSettings(existing_vaults=[SimpleNamespace(id="old")])
+    _install_fake_settings(monkeypatch, fake)
+    root = tmp_path / "vault"
+    root.mkdir()
+
+    result = CliRunner().invoke(
+        memory,
+        [
+            "vault",
+            "init",
+            str(root),
+            "--map",
+            "_cao:global",
+            "--map",
+            "Agents/reviewer:agent:reviewer",
+            "--managed",
+            "_cao",
+            "--id",
+            "my-vault",
+            "--force",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    vault = fake.saved["vaults"][0]
+    assert vault["id"] == "my-vault"
+    assert vault["mappings"][1]["scope_id"] == "reviewer"
+    assert (root / "_cao").is_dir()
+
+
+def test_vault_init_requires_existing_root(monkeypatch, tmp_path) -> None:
+    fake = _FakeVaultSettings()
+    _install_fake_settings(monkeypatch, fake)
+
+    result = CliRunner().invoke(
+        memory,
+        [
+            "vault",
+            "init",
+            str(tmp_path / "missing"),
+            "--map",
+            "Notes:global",
+            "--managed",
+            "Notes/_cao",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "does not exist" in result.output
+    assert fake.saved is None
+
+
+def test_vault_init_managed_must_lie_inside_a_mapping(monkeypatch, tmp_path) -> None:
+    fake = _FakeVaultSettings()
+    _install_fake_settings(monkeypatch, fake)
+    root = tmp_path / "vault"
+    root.mkdir()
+
+    result = CliRunner().invoke(
+        memory,
+        ["vault", "init", str(root), "--map", "Notes:global", "--managed", "Elsewhere/_cao"],
+    )
+
+    assert result.exit_code != 0
+    assert "exactly one --map folder" in result.output
+    assert fake.saved is None
+    assert not (root / "Elsewhere").exists()
+
+
+def test_vault_init_rejects_bad_map_values(monkeypatch, tmp_path) -> None:
+    fake = _FakeVaultSettings()
+    _install_fake_settings(monkeypatch, fake)
+    root = tmp_path / "vault"
+    root.mkdir()
+
+    for bad_map in ("Notes", "Notes:session", "Agents/reviewer:agent"):
+        result = CliRunner().invoke(
+            memory,
+            ["vault", "init", str(root), "--map", bad_map, "--managed", "Notes/_cao"],
+        )
+        assert result.exit_code != 0, bad_map
+        assert "invalid --map" in result.output
+    assert fake.saved is None
+
+
+def test_vault_init_invalid_object_creates_nothing(monkeypatch, tmp_path) -> None:
+    fake = _FakeVaultSettings()
+    _install_fake_settings(monkeypatch, fake)
+    root = tmp_path / "vault"
+    root.mkdir()
+
+    result = CliRunner().invoke(
+        memory,
+        [
+            "vault",
+            "init",
+            str(root),
+            "--map",
+            "Notes:global",
+            "--map",
+            "Archive:global",
+            "--managed",
+            "Notes/_cao",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "invalid vault configuration" in result.output
+    assert fake.saved is None
+    assert not (root / "Notes").exists()
