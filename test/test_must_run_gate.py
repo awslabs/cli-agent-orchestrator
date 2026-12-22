@@ -240,7 +240,7 @@ def test_marker_without_a_gate_name_is_reported_as_misuse(tmp_path, gates):
     assert "with no gate name" in result.stdout
 
 
-XDIST = ("-p", "xdist", "-n", "2", "--dist", "loadgroup")
+XDIST = ("-p", "xdist", "-n", "2", "--dist", "worksteal")
 
 
 def test_skipped_must_run_test_fails_the_session_under_pytest_xdist(tmp_path):
