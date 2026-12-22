@@ -41,7 +41,7 @@ to use.
 | `src/cli_agent_orchestrator/agent_store/` | Packaged agent profiles |
 | `src/cli_agent_orchestrator/skills/` | Skills packaged with the Python distribution |
 | `src/cli_agent_orchestrator/plugins/` | Event-plugin API, event definitions, discovery, and built-ins |
-| `src/cli_agent_orchestrator/agent_plugins/` | Agent Plugins 1.0.0 support: manifest validation, containment, source resolution, install store, skill projection, and MCP mapping/delivery |
+| `src/cli_agent_orchestrator/agent_plugins/` | Agent Plugins 1.0.0 and 1.1.0 support: manifest validation, containment, source resolution, install store, skill projection, and MCP mapping/delivery |
 | `src/cli_agent_orchestrator/security/` | Authentication and authorization helpers |
 | `src/cli_agent_orchestrator/telemetry/` | OpenTelemetry spans, metrics, context, and semantic conventions |
 | `src/cli_agent_orchestrator/graph/` | Graph providers, cache, models, and export sinks |

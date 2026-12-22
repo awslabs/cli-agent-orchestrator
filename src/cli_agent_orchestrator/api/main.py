@@ -4729,7 +4729,7 @@ async def get_skill_content(
 
 
 # =============================================================================
-# Agent Plugins (Agent Plugins 1.0.0) — NOT the event-plugin system
+# Agent Plugins (Agent Plugins 1.0.0 and 1.1.0) — NOT the event-plugin system
 # =============================================================================
 # Added inline next to the /skills and /settings/skill-dirs handlers because
 # api/main.py is flat (no routers package). The naming is decision M1, recorded
