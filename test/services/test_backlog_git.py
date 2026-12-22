@@ -341,8 +341,9 @@ def test_a_git_timeout_is_unknown_and_bounded(tmp_path, git_home, monkeypatch):
     fake = tmp_path / "slow-git"
     fake.mkdir()
     script = fake / "git"
-    # An absolute sleep: PATH below holds only the fake git. Without a timeout every call would
-    # answer rc 0 after five seconds, and the read would not be None.
+    # An absolute sleep: PATH below holds only the fake git. The read is None with or without a
+    # timeout, since the fake never answers "commit": only the elapsed-time bound shows that the
+    # timeout fired.
     sleep = shutil.which("sleep")
     assert sleep is not None
     script.write_text(f"#!/bin/sh\n{sleep} 5\necho {MISSING}\n")
