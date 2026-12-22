@@ -281,6 +281,13 @@ def evaluate_facts(spec: dict, facts) -> str:
             if facts.get("who") == spec["who"] and facts.get("channel") == PERSON_ACCEPTANCE_CHANNEL
             else "fail"
         )
+    if spec["kind"] == GIT_CONTAINS:
+        # Only a read that reached the ref decides; anything else is unknown, never false.
+        if facts.get("contains") is True:
+            return "pass"
+        if facts.get("contains") is False or facts.get("commit_present") is False:
+            return "fail"
+        return "unknown"
     if not facts.get("exists"):
         return "fail"
     if "min_bytes" in spec and facts.get("size", -1) < spec["min_bytes"]:

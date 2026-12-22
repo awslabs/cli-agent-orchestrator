@@ -10,6 +10,7 @@ from typing import Any, Iterator, cast
 
 from cli_agent_orchestrator.services.done_checks import (
     BACKLOG_KINDS,
+    GIT_CONTAINS,
     MAX_ARTIFACT_BYTES,
     PERSON_ACCEPTANCE_CHANNEL,
     canonical_hash,
@@ -142,6 +143,8 @@ def read_check(spec: dict, workplace: Workplace, source_available: bool) -> Any:
     if spec["kind"] == "person_accepted@1" or not source_available:
         return None
     try:
+        if spec["kind"] == GIT_CONTAINS:
+            return read_git(spec, workplace)
         return read_artifact(spec, workplace)
     except Exception:
         # Fact adapters may fail independently of each other; their inputs are private.
