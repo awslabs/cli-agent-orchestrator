@@ -871,7 +871,7 @@ The spec-route scope checks apply when authentication is enabled.
   return quickly get the retries. The limit keeps `cao workflow cancel` on a script run,
   which waits for this write, from spending three busy waits on it. Script and YAML runs
   that finish on their own share the limit. They publish the terminal state only after
-  the write returns, so it is reported sooner, but the row stays non-terminal even if a
+  the write returns, so the terminal state is reported after one busy wait instead of three, but the row stays non-terminal even if a
   later attempt might have succeeded. If every attempt fails, the server logs
   `terminal journal write failed for run '<run_id>'`
   at ERROR, and this route reports the run's in-memory terminal `state` and
