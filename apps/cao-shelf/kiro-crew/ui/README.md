@@ -14,7 +14,7 @@ or later; on Node 20 it refuses and asks for a newer Node.
 |---|---|
 | Install exact dependencies (needs the npm registry once; `node_modules` is git-ignored) | `npm ci` |
 | Type check | `npm run typecheck` |
-| Lint (`eslint.config.js`: no `dangerouslySetInnerHTML`, no inline `style` or `target` on DOM elements) | `npm run lint` |
+| Lint (`eslint.config.js`: no `dangerouslySetInnerHTML`, no inline `style` or `target` on DOM elements; lints `src/` and `shelf-core/ui/` with the same rules) | `npm run lint` |
 | Component tests | `npm test -- --run` (one file: `npm test -- --run useShelf`, `dialogs`, `a11y`) |
 | Component tests with the coverage floors in `vitest.config.ts` | `npm run test:coverage` |
 | Regenerate `../../shelf-core/ui/types.ts` from `../../shelf-core/schemas/*.json` (every response body has a schema; no hand-typed shapes in `src/api.ts`) | `npm run gen:types` (`test/types.test.ts` fails on drift) |

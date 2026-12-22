@@ -13,13 +13,21 @@ components, API adapter and navigation.
 | `styles.ts` | CSS string using host tokens only. Injected as `<style data-cao-shelf>`. |
 | `Section.tsx` | A titled section with a count and a grid. Uses only React. |
 
-## Rule
+## Rules
 
-No host SDK import. Files here must not import `@kirocrew/*`, `lucide-react`,
-`@tanstack/*` or any other host-specific package. A test in the Kiro Crew App
-(`tests/test_cao_shelf_install_sh.py`) and the shelf-core tests
-(`tests/test_cao_shelf_shared_ui.py`) grep every source file for banned
-patterns.
+**No host SDK import.** Files here must not import `@kirocrew/*`,
+`lucide-react`, `@tanstack/*` or any other host-specific package. A test in
+the Kiro Crew App (`tests/test_cao_shelf_install_sh.py`) and the shelf-core
+tests (`tests/test_cao_shelf_shared_ui.py`) grep every source file for banned
+patterns. The regex covers `import`, `from`, `export … from`, dynamic
+`import()` and `require()`.
+
+**Same ESLint safety rules as `src/`.** The Kiro Crew `npm run lint` lints
+this directory with the same parser, `@eslint-react` recommended set, and
+page safety rules (no `dangerouslySetInnerHTML`, no inline `style`, no
+`target` on DOM elements). The config is `kiro-crew/ui/eslint.config.js`;
+the lint script sets the working directory to `apps/cao-shelf/` so both
+directories are within ESLint's base path.
 
 `styles.ts` stays a TypeScript module that exports a CSS string. Converting it
 to a `.css` file changes how the bundle loads styles and is deferred to a later
