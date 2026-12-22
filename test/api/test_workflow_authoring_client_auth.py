@@ -437,7 +437,8 @@ def _request_auth_failures(
         if isinstance(node, ast.ImportFrom) and node.module == "requests"
         for alias in node.names
     }
-    to_thread_names = {
+    # ``_long_to_thread`` is server.py's ``to_thread`` for the dedicated long-call pool.
+    to_thread_names = {"_long_to_thread"} | {
         alias.asname or alias.name
         for node in tree.body
         if isinstance(node, ast.ImportFrom) and node.module == "asyncio"

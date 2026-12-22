@@ -199,8 +199,9 @@ def _threaded_post_view(call: ast.Call) -> ast.Call:
     returned unchanged.
     """
     func = call.func
+    # ``_long_to_thread`` is server.py's ``to_thread`` for the dedicated long-call pool.
     if (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
-        isinstance(func, ast.Name) and func.id == "to_thread"
+        isinstance(func, ast.Name) and func.id in {"to_thread", "_long_to_thread"}
     ):
         first = call.args[0] if call.args else None
         if (

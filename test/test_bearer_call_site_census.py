@@ -111,8 +111,9 @@ def _requests_call_view(node: ast.AST) -> ast.Call | None:
     if _is_requests_call(node):
         return node
     func = node.func
+    # ``_long_to_thread`` is server.py's ``to_thread`` for the dedicated long-call pool.
     if (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
-        isinstance(func, ast.Name) and func.id == "to_thread"
+        isinstance(func, ast.Name) and func.id in {"to_thread", "_long_to_thread"}
     ):
         if node.args and isinstance(node.args[0], ast.Attribute):
             hop = ast.Call(func=node.args[0], args=node.args[1:], keywords=node.keywords)
@@ -351,3 +352,14 @@ def test_the_census_accepts_a_bearer_on_a_threaded_hop():
         )
         == []
     )
+
+
+def test_the_census_catches_a_stripped_header_on_a_long_call_hop():
+    """Same for ``_long_to_thread``, the helper for the dedicated long-call pool."""
+    found = _snippet_violations(
+        "async def f():\n"
+        "    return await _long_to_thread(requests.post, f'{API_BASE_URL}/x', timeout=5)\n"
+    )
+    assert found == [
+        "snippet.py:5: request to {API_BASE_URL} sends no headers -- 401 when auth is enabled"
+    ], "the census no longer sees a bearer-less _long_to_thread(requests.post, ...) hop"

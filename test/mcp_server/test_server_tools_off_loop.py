@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextvars
 import importlib.util
 import json
 import os
@@ -34,6 +35,7 @@ import re
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -41,6 +43,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import requests
+from fastmcp import Client
 
 from cli_agent_orchestrator.mcp_server import backlog_tools, server
 
@@ -704,6 +707,239 @@ async def test_complete_assignment_releases_the_worker_when_cancelled_after_deli
 
 
 # ---------------------------------------------------------------------------
+# Long calls get their own thread pool.
+#
+# A cancelled ``to_thread`` keeps its thread until the blocking call returns. ``workflow_run`` and
+# ``workflow_resume`` hold one for up to WORKFLOW_RUN_REQUEST_TIMEOUT (8820 s), ``assign_elastic``
+# for its broker POST (360 s) and its readiness wait (120 s). Enough cancelled runs would fill the
+# default pool, and the allowlist gate also runs on it, so every tool would stall. These calls go
+# to ``server._LONG_CALL_EXECUTOR``, a small bounded pool of their own.
+
+_DEFAULT_POOL_FOR_TEST = 3
+
+
+def _long_pool_capacity() -> int:
+    """How many long calls can block at once: the dedicated pool's size, or, before it existed,
+    the size of the default pool they shared with everything else."""
+    return getattr(server, "LONG_CALL_MAX_WORKERS", _DEFAULT_POOL_FOR_TEST)
+
+
+async def _completes(awaitable: Any, what: str) -> Any:
+    try:
+        return await asyncio.wait_for(awaitable, 5)
+    except asyncio.TimeoutError:
+        pytest.fail(f"{what} did not complete in 5 s while long calls were blocked")
+
+
+@pytest.mark.asyncio
+async def test_blocked_long_calls_cannot_starve_a_normal_tool_or_the_gate(
+    monkeypatch: pytest.MonkeyPatch, calls: _Calls
+) -> None:
+    """Fill the long-call capacity with blocked workflow_run POSTs. A normal tool and the
+    allowlist gate still complete, and the blocked POSTs ran on the dedicated pool.
+
+    The default pool is shrunk to 3 threads, so on the old code three blocked POSTs fill it and
+    the tool and the gate (which both use it) wait behind them. The blocked calls are released
+    in ``finally``, so a failure does not leave threads parked and the suite hangs at teardown.
+    """
+    monkeypatch.delenv("CAO_TERMINAL_ID")
+    loop = asyncio.get_running_loop()
+    default_pool = ThreadPoolExecutor(
+        max_workers=_DEFAULT_POOL_FOR_TEST, thread_name_prefix="test-default"
+    )
+    loop.set_default_executor(default_pool)
+    capacity = _long_pool_capacity()
+    release = threading.Event()
+    all_blocked = asyncio.Event()
+    blocked_on: List[str] = []
+
+    def _post(url: str, *args: Any, **kwargs: Any) -> _Resp:
+        if url.endswith("/workflows/runs"):
+            blocked_on.append(threading.current_thread().name)
+            if len(blocked_on) == capacity:
+                loop.call_soon_threadsafe(all_blocked.set)
+            assert release.wait(30), "the test never released the blocked call"
+        return _answer("post", url)
+
+    monkeypatch.setattr(server.requests, "post", _post)
+    runs = [
+        asyncio.ensure_future(
+            server.workflow_run(
+                name_or_path="wf", inputs=None, run_id=None, working_directory="/tmp"
+            )
+        )
+        for _ in range(capacity + 2)
+    ]
+    try:
+        await asyncio.wait_for(all_blocked.wait(), 10)
+
+        status = await _completes(server.workflow_status(run_id="x"), "a normal tool")
+        assert status["ok"] is True
+
+        async with Client(server.mcp) as client:
+            through_gate = await _completes(
+                client.call_tool("workflow_status", {"run_id": "x"}), "the allowlist gate"
+            )
+        assert through_gate.data["ok"] is True
+
+        assert len(blocked_on) == capacity
+        assert not any(
+            name.startswith("test-default") for name in blocked_on
+        ), f"a long call held a default-pool thread: {blocked_on}"
+        assert all(name.startswith("cao-mcp-long") for name in blocked_on), blocked_on
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*runs, return_exceptions=True), 30)
+        default_pool.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+async def test_a_full_long_pool_queues_and_a_cancelled_waiter_never_starts() -> None:
+    """With the dedicated pool full, one more long call waits for a free thread, with no bound
+    of its own beyond a worker freeing up. If the client cancels it first, it never runs."""
+    capacity = server.LONG_CALL_MAX_WORKERS
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+    all_blocked = asyncio.Event()
+    running: List[str] = []
+    waiter_ran: List[str] = []
+
+    def _hold() -> str:
+        running.append(threading.current_thread().name)
+        if len(running) == capacity:
+            loop.call_soon_threadsafe(all_blocked.set)
+        assert release.wait(30), "the test never released the blocked call"
+        return "held"
+
+    holders = [asyncio.ensure_future(server._long_to_thread(_hold)) for _ in range(capacity)]
+    try:
+        await asyncio.wait_for(all_blocked.wait(), 10)
+        waiter = asyncio.ensure_future(server._long_to_thread(lambda: waiter_ran.append("ran")))
+        # One turn of the loop runs the waiter up to its submit, which parks it in the pool's
+        # queue because every worker is busy. Nothing else can run it before the holders end.
+        await asyncio.sleep(0)
+        assert server._LONG_CALL_EXECUTOR._work_queue.qsize() == 1, "the waiter was not queued"
+        assert not waiter.done()
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+    finally:
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(*holders, return_exceptions=True), 30)
+    assert results == ["held"] * capacity
+    assert waiter_ran == [], "the cancelled waiter ran after all"
+    assert all(name.startswith("cao-mcp-long") for name in running), running
+
+
+_UNSET = contextvars.ContextVar("_unset", default="default")
+
+
+@pytest.mark.asyncio
+async def test_long_to_thread_carries_context_returns_and_raises_like_to_thread() -> None:
+    """``run_in_executor`` does not copy the context the way ``to_thread`` does; the helper must."""
+    token = _UNSET.set("from the caller")
+    try:
+        seen = await server._long_to_thread(lambda: (_UNSET.get(), threading.current_thread().name))
+    finally:
+        _UNSET.reset(token)
+    assert seen[0] == "from the caller"
+    assert seen[1].startswith("cao-mcp-long")
+    assert await server._long_to_thread(lambda a, b=1: a + b, 2, b=3) == 5
+    with pytest.raises(ValueError, match="boom"):
+        await server._long_to_thread(lambda: (_ for _ in ()).throw(ValueError("boom")))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["workflow_run", "workflow_resume"])
+async def test_the_long_workflow_posts_answer_the_same_on_every_path(
+    monkeypatch: pytest.MonkeyPatch, calls: _Calls, tool_name: str
+) -> None:
+    """Success, a server refusal and an unreachable server give the envelopes they always did,
+    and the POST runs on the dedicated pool."""
+    monkeypatch.delenv("CAO_TERMINAL_ID")
+    kwargs: Dict[str, Any] = (
+        {"name_or_path": "wf", "inputs": None, "run_id": None, "working_directory": "/tmp"}
+        if tool_name == "workflow_run"
+        else {"run_id": "x", "decisions": None}
+    )
+    tool = getattr(server, tool_name)
+    threads: List[str] = []
+    mode = {"now": "ok"}
+
+    def _post(url: str, *args: Any, **kwargs_: Any) -> _Resp:
+        threads.append(threading.current_thread().name)
+        if mode["now"] == "refused":
+            return _Resp(409, {"detail": "no"})
+        if mode["now"] == "down":
+            raise requests.ConnectionError("boom")
+        return _answer("post", url)
+
+    monkeypatch.setattr(server.requests, "post", _post)
+
+    assert await tool(**kwargs) == {"ok": True, "run_id": "x", "state": "completed", "steps": []}
+    mode["now"] = "refused"
+    assert await tool(**kwargs) == {"ok": False, "error": "no"}
+    mode["now"] = "down"
+    assert await tool(**kwargs) == {"ok": False, "error": "could not reach cao-server: boom"}
+    assert len(threads) == 3 and all(n.startswith("cao-mcp-long") for n in threads), threads
+
+
+@pytest.mark.asyncio
+async def test_assign_elastic_runs_its_two_long_steps_on_the_dedicated_pool(
+    monkeypatch: pytest.MonkeyPatch, calls: _Calls
+) -> None:
+    """The broker lease POST (360 s) and the assignment (readiness wait up to 120 s) are long.
+    Their results, and the failure text, are what they were."""
+    monkeypatch.setenv("CAO_ELASTIC_BROKER_URL", "http://broker:9890")
+    monkeypatch.setenv("CAO_ELASTIC_BROKER_TOKEN", "t")
+    on: Dict[str, str] = {}
+
+    def _post(url: str, *args: Any, **kwargs: Any) -> _Resp:
+        on["lease"] = threading.current_thread().name
+        return _Resp(
+            200,
+            {
+                "worker_id": "w1",
+                "working_directory": "/tmp",
+                "target_host": "h",
+                "session_name": "s",
+            },
+        )
+
+    def _assign(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        on["assign"] = threading.current_thread().name
+        return {"success": True, "terminal_id": "t1"}
+
+    monkeypatch.setattr(server.requests, "post", _post)
+    monkeypatch.setattr(server, "_assign_impl", _assign)
+    result = await server.assign_elastic(
+        agent_profile="dev",
+        message="m",
+        engine=None,
+        model=None,
+        provider=None,
+        description=None,
+    )
+    assert result["success"] is True and result["worker_id"] == "w1" and result["elastic"] is True
+    assert on["lease"].startswith("cao-mcp-long") and on["assign"].startswith("cao-mcp-long"), on
+
+    def _refused(url: str, *args: Any, **kwargs: Any) -> _Resp:
+        return _Resp(503, {"detail": "no capacity"})
+
+    monkeypatch.setattr(server.requests, "post", _refused)
+    failed = await server.assign_elastic(
+        agent_profile="dev",
+        message="m",
+        engine=None,
+        model=None,
+        provider=None,
+        description=None,
+    )
+    assert failed["success"] is False and failed["elastic"] is True
+    assert failed["message"].startswith("Elastic assignment failed: "), failed
+
+
+# ---------------------------------------------------------------------------
 # The task tools: registered only when ``tasks.enabled`` is true at import.
 
 _TASK_SCENARIO = r"""
@@ -785,7 +1021,9 @@ def _requests_calls_on_the_loop(function: ast.AST) -> List[str]:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.Call):
                 callee = child.func
-                if isinstance(callee, ast.Attribute) and callee.attr == "to_thread":
+                if (isinstance(callee, ast.Attribute) and callee.attr == "to_thread") or (
+                    isinstance(callee, ast.Name) and callee.id == "_long_to_thread"
+                ):
                     continue  # whatever is handed to a thread runs off the loop
                 if (
                     isinstance(callee, ast.Attribute)
@@ -831,6 +1069,9 @@ def test_the_backstop_accepts_every_requests_function_in_a_thread(function: str)
     )
     assert _on_the_loop(direct) == []
     assert _on_the_loop(in_lambda) == []
+    # The dedicated long-call pool's helper is a thread hop too.
+    assert _on_the_loop(direct.replace("asyncio.to_thread", "_long_to_thread")) == []
+    assert _on_the_loop(in_lambda.replace("asyncio.to_thread", "_long_to_thread")) == []
 
 
 def test_no_async_tool_calls_requests_on_the_loop() -> None:

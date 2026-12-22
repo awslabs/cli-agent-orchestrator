@@ -1,12 +1,15 @@
 """CLI Agent Orchestrator MCP Server implementation."""
 
 import asyncio
+import contextvars
+import functools
 import json
 import logging
 import os
 import re
 import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import quote
 
@@ -97,6 +100,38 @@ def _path_segment(value: str) -> str:
     """
     encoded = quote(value, safe="")
     return encoded.replace(".", "%252E") if encoded in {".", ".."} else encoded
+
+
+# Calls that can hold a thread for more than a minute run on this pool, not the default one.
+#
+# A cancelled ``asyncio.to_thread`` keeps its thread until the blocking call returns, and the
+# default pool (``min(32, cpu + 4)``) is also where the allowlist gate and every other tool run.
+# ``workflow_run`` and ``workflow_resume`` hold a thread for up to WORKFLOW_RUN_REQUEST_TIMEOUT
+# (8820 s); ``assign_elastic`` for its broker POST (360 s) and its readiness wait
+# (CAO_ELASTIC_WORKER_READY_WAIT, 120 s). Enough cancelled runs on the default pool would stall
+# every tool. Everything else is bounded by ``mcp_request_timeout`` (30 s by default) or by the
+# 45 s inbox wait and stays on the default pool.
+#
+# The pool is small and bounded. When it is full a further long call queues, with no bound of
+# its own beyond a worker freeing up; a client that cancels while it waits drops it before it
+# starts. The threads are not daemons, so a call still running at exit delays exit, as it did on
+# the default pool.
+LONG_CALL_MAX_WORKERS = 8
+_LONG_CALL_EXECUTOR = ThreadPoolExecutor(
+    max_workers=LONG_CALL_MAX_WORKERS, thread_name_prefix="cao-mcp-long"
+)
+
+
+async def _long_to_thread(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+    """``asyncio.to_thread`` on the dedicated long-call pool.
+
+    ``run_in_executor`` does not copy the caller's context the way ``to_thread`` does, so it is
+    copied here and the call runs inside it. Return value and exceptions are the call's own.
+    """
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(
+        _LONG_CALL_EXECUTOR, functools.partial(context.run, func, *args, **kwargs)
+    )
 
 
 # Environment variable to enable/disable working_directory parameter
@@ -1093,13 +1128,12 @@ async def assign_elastic(
         # latency, the worker's boot was - and the broker was always ready for it:
         # `create_worker` is a sync `def`, so Starlette already runs it in its own
         # threadpool worker.
-        response = await asyncio.to_thread(
-            lambda: requests.post(
-                f"{broker_url}/workers",
-                headers={"X-CAO-Broker-Token": broker_token},
-                json=payload,
-                timeout=(REMOTE_CONNECT_TIMEOUT, 360),
-            )
+        response = await _long_to_thread(
+            requests.post,
+            f"{broker_url}/workers",
+            headers={"X-CAO-Broker-Token": broker_token},
+            json=payload,
+            timeout=(REMOTE_CONNECT_TIMEOUT, 360),
         )
         response.raise_for_status()
         lease = response.json()
@@ -1117,7 +1151,7 @@ async def assign_elastic(
         # then posts the task to it, both blocking. This is the longer of the two
         # blocks, so threading only the broker call above would have left the
         # serialisation almost entirely in place.
-        result = await asyncio.to_thread(
+        result = await _long_to_thread(
             _assign_impl,
             agent_profile,
             worker_message,
@@ -3352,7 +3386,7 @@ async def workflow_run(
         # The server awaits the WHOLE run inline (Q1=A), so this blocks for the full
         # run duration — use the worst-case-covering run timeout, NOT the short
         # per-call _mcp_timeout() (mirrors handoff's timeout + 180.0 reasoning).
-        response = await asyncio.to_thread(
+        response = await _long_to_thread(
             requests.post,
             f"{API_BASE_URL}/workflows/runs",
             json=payload,
@@ -3451,7 +3485,7 @@ async def workflow_resume(
         # delegation ceiling.
         resume_body: Dict[str, Any] = {"decisions": dict(supplied)} if supplied else {}
         _attach_workflow_caller(resume_body)
-        response = await asyncio.to_thread(
+        response = await _long_to_thread(
             requests.post,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/resume",
             json=resume_body or None,

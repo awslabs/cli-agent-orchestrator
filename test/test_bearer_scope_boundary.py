@@ -48,8 +48,9 @@ def _requests_call_view(node: ast.AST) -> ast.Call | None:
     if _is_requests_call(node):
         return node
     func = node.func
+    # ``_long_to_thread`` is server.py's ``to_thread`` for the dedicated long-call pool.
     if (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
-        isinstance(func, ast.Name) and func.id == "to_thread"
+        isinstance(func, ast.Name) and func.id in {"to_thread", "_long_to_thread"}
     ):
         if node.args and isinstance(node.args[0], ast.Attribute):
             hop = ast.Call(func=node.args[0], args=node.args[1:], keywords=node.keywords)
@@ -185,3 +186,16 @@ def test_the_guard_skips_a_threaded_hop_with_no_headers_by_design():
         )
         == []
     )
+
+
+def test_the_guard_catches_the_wrong_scope_header_on_a_long_call_hop():
+    """Same for ``_long_to_thread``, the helper for the dedicated long-call pool."""
+    found = _snippet_violations(
+        "async def f(base_url):\n"
+        "    return await _long_to_thread(\n"
+        "        requests.post, f'{base_url}/x', headers=_auth_headers() or None, timeout=5\n"
+        "    )\n"
+    )
+    assert found == [
+        "snippet.py:5: unscoped bearer helper on a URL not built on API_BASE_URL"
+    ], "the guard no longer sees _long_to_thread(requests.post, ...) hops"
