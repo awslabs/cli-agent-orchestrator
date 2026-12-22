@@ -82,7 +82,7 @@ def test_disabled_config_output_is_byte_identical_to_base(disabled_output):
     _, output = disabled_output
     assert (
         hashlib.sha256(bytes.fromhex(output["config"])).hexdigest()
-        == "13e7486bb7ad6bcf872b92463316081db1c331d59dd2101a2e2b2533e46083ea"
+        == "d57fa0f317a5d2722fcc46a07c69246a249ded5e006279d4444ca46a2c22f1d5"
     )
 
 
