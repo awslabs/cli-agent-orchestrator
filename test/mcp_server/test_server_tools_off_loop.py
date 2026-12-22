@@ -42,7 +42,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import requests
 
-from cli_agent_orchestrator.mcp_server import server
+from cli_agent_orchestrator.mcp_server import backlog_tools, server
 
 TERMINAL = "a1b2c3d4"
 CALLER = "bbbbbbbb"
@@ -103,6 +103,7 @@ def _terminal_row(terminal_id: str = TERMINAL) -> Dict[str, Any]:
     }
 
 
+_ITEM_ID = "00000000-0000-0000-0000-000000000001"  # 36 hex-and-dash characters, as backlog needs
 _RUN = {"run_id": "x", "state": "completed", "steps": [], "kind": "script"}
 _SPEC = {"name": "wf", "path": "/p/wf.py", "content_hash": "h"}
 
@@ -116,6 +117,16 @@ def _answer(verb: str, url: str) -> _Resp:
     if path.endswith("/events"):
         data = json.dumps({"seq": 1, "event_type": "run.completed", "state": "completed"})
         return _Resp(200, {}, ["event: run.completed", f"data: {data}", "id: 1", ""])
+    if path == "/backlog/status":
+        return _Resp(200, {"agents": "effective"})
+    if re.fullmatch(r"/backlog/workplaces/[^/]+/items", path):
+        return _Resp(200, {"items": [{"item_id": _ITEM_ID, "key": "k"}], "next_cursor": None})
+    if re.fullmatch(r"/backlog/workplaces/[^/]+/items/[^/]+", path):
+        return _Resp(200, {"item_id": _ITEM_ID, "key": "k"})
+    if path.endswith("/start") and "/backlog/" in path:
+        return _Resp(200, {"task_id": "t1", "next": "assign", "attempt_id": "a1"})
+    if re.fullmatch(r"/backlog/workplaces/[^/]+/requests", path):
+        return _Resp(200, {"request_id": "r1"})
     if path.endswith("/working-directory"):
         return _Resp(200, {"working_directory": "/tmp"})
     if path.endswith("/siblings"):
@@ -453,6 +464,51 @@ CASES: List[Tuple[str, Dict[str, Any], _Setup, List[Tuple[str, str]]]] = [
         None,
         [("get", f"/terminals/{TERMINAL}"), ("post", f"/terminals/{CALLER}/inbox/messages")],
     ),
+    # --- the four backlog tools (#1895): found after the issue, same defect ---
+    (
+        "backlog_list",
+        {"workplace": "w", "state": "ready", "after": None},
+        None,
+        [("get", "/backlog/workplaces/w/items")],
+    ),
+    (
+        "backlog_get",
+        {"workplace": "w", "key": "k"},
+        None,
+        [
+            ("get", "/backlog/workplaces/w/items"),
+            ("get", f"/backlog/workplaces/w/items/{_ITEM_ID}"),
+        ],
+    ),
+    (
+        "backlog_request",
+        {
+            "workplace": "w",
+            "kind": "propose",
+            "key": "k",
+            "title": "t",
+            "group": None,
+            "priority": None,
+            "weight": None,
+            "check": None,
+            "dependency_key": None,
+            "reason": None,
+            "who": None,
+            "on": None,
+            "ask": None,
+            "return_days": None,
+            "hold_id": None,
+            "request_key": None,
+        },
+        None,
+        [("get", "/backlog/status"), ("post", "/backlog/workplaces/w/requests")],
+    ),
+    (
+        "backlog_start",
+        {"workplace": "w", "key": "k", "expected_output": "o", "request_key": None},
+        None,
+        [("get", "/backlog/workplaces/w/items"), ("post", f"/items/{_ITEM_ID}/start")],
+    ),
     # --- branches the rows above do not reach, each named so CHECKS can say what it proves ---
     pytest.param(
         "report_outcome",
@@ -505,8 +561,17 @@ def _probed_the_snapshot_route(result: Any, calls: _Calls) -> None:
     ), f"no probe of the snapshot route: {[(v, u) for v, u, _ in calls.calls]}"
 
 
+def _backlog_answered_ok(result: Any, calls: _Calls) -> None:
+    """The tool got through every step to its answer, not a refusal half way."""
+    assert isinstance(result, dict) and result.get("ok") is True, result
+
+
 #: What each named row above must also show, beyond "every call ran off the loop".
 CHECKS: Dict[str, Callable[[Any, _Calls], None]] = {
+    "backlog_list": _backlog_answered_ok,
+    "backlog_get": _backlog_answered_ok,
+    "backlog_request": _backlog_answered_ok,
+    "backlog_start": _backlog_answered_ok,
     "report_outcome_with_terminal_id": _reached_the_outcome_post,
     "send_message_expect_reply": _asked_for_a_reply,
     "workflow_events_404_probe": _probed_the_snapshot_route,
@@ -537,7 +602,12 @@ async def test_tool_http_calls_run_off_the_event_loop(
     """
     if setup is not None:
         setup(monkeypatch)
-    owner = request.getfixturevalue("task_server") if tool_name.startswith("task_") else server
+    if tool_name.startswith("task_"):
+        owner = request.getfixturevalue("task_server")
+    elif tool_name.startswith("backlog_"):
+        owner = backlog_tools
+    else:
+        owner = server
     tool = getattr(owner, tool_name)
 
     loop_thread = threading.get_ident()

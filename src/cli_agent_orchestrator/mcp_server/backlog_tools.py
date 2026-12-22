@@ -10,6 +10,7 @@ No tool approves, accepts, binds, observes, closes an attempt, cancels, changes 
 anything done.
 """
 
+import asyncio
 import re
 from typing import Annotated, Any, Callable, Dict, Optional
 from uuid import uuid4
@@ -185,7 +186,7 @@ async def backlog_list(
             raise _invalid(response)
         return {"ok": True, "items": body["items"], "next_cursor": body.get("next_cursor")}
 
-    return _guarded(call)
+    return await asyncio.to_thread(_guarded, call)
 
 
 async def backlog_get(workplace: Workplace, key: ItemKey) -> Dict[str, Any]:
@@ -200,7 +201,7 @@ async def backlog_get(workplace: Workplace, key: ItemKey) -> Dict[str, Any]:
             return _error(response)
         return {"ok": True, "item": _json(response)}
 
-    return _guarded(call)
+    return await asyncio.to_thread(_guarded, call)
 
 
 async def backlog_request(
@@ -285,7 +286,7 @@ async def backlog_request(
             return _error(response)
         return {"ok": True, "request": _json(response)}
 
-    return _guarded(call)
+    return await asyncio.to_thread(_guarded, call)
 
 
 async def backlog_start(
@@ -334,4 +335,4 @@ async def backlog_start(
             }
         return result
 
-    return _guarded(call)
+    return await asyncio.to_thread(_guarded, call)
