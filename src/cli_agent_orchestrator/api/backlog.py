@@ -187,12 +187,18 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
 
     engine = loop.coordinator
     attempts = engine.attempts
+    # 2c: agent principals, only with attempts effective in a local installation.
+    agents = attempts is not None and attempts.agents_active
+    # With attempts writable and agents off, a caller_id is refused, never recorded as yours.
+    agents_off = attempts is not None and attempts.writes and not agents
     states: TypeAdapter[str] = cast(
         TypeAdapter[str], ATTEMPT_STATE_ADAPTER if attempts is not None else STATE_ADAPTER
     )
 
     @router.post("/workplaces", dependencies=[WRITE], status_code=201)
     async def register(request: Request):
+        if agents and "caller_id" in request.query_params:
+            raise HTTPException(403, "advisory local operator required")
         actor = _operator(request)
         data: RegisterWorkplace = _model(RegisterWorkplace.model_validate, await _body(request))
         result, created = await asyncio.to_thread(
@@ -250,13 +256,21 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
     async def add_request(request: Request, workplace: str):
         _read_access(request)
         intent = _model(parse_any_intent if attempts else parse_intent, await _body(request))
-        if isinstance(intent, (ObserveAttempt, CloseAttempt)):
+        if agents and "caller_id" in request.query_params:
+            # Roles are enforced here, before any row: a refused kind writes nothing.
+            slug = _value(SLUG_ADAPTER, workplace)
+            actor = await asyncio.to_thread(
+                _call, engine.agent_actor, slug, request.query_params["caller_id"], intent
+            )
+        elif isinstance(intent, (ObserveAttempt, CloseAttempt)):
             # Operator only. Agent paths and IdP writes wait for later parts and #1674.
             if "caller_id" in request.query_params:
                 raise HTTPException(403, "advisory local operator required")
             if attempts is None or not attempts.writes:
                 raise HTTPException(403, "backlog attempts are read-only here")
             actor = _operator(request)
+        elif agents_off and "caller_id" in request.query_params:
+            raise HTTPException(403, "backlog agent requests are off")
         elif isinstance(intent, (Approve, ObserveSource)) or (
             isinstance(intent, Add) and intent.source_key is not None
         ):
@@ -287,6 +301,10 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
 
     @router.post(WPATH + "/items/{item_id}/accept", dependencies=[WRITE], status_code=202)
     async def accept(request: Request, workplace: str, item_id: str):
+        if agents and "caller_id" in request.query_params:
+            raise HTTPException(403, "advisory local operator required")
+        if agents_off and "caller_id" in request.query_params:
+            raise HTTPException(403, "backlog agent requests are off")
         actor = _operator(request)
         data: AcceptBody = _model(AcceptBody.model_validate, await _body(request))
         slug = _value(SLUG_ADAPTER, workplace)
@@ -304,6 +322,8 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
 
     @router.post(WPATH + "/refresh", dependencies=[WRITE])
     async def refresh(request: Request, workplace: str):
+        if agents and "caller_id" in request.query_params:
+            raise HTTPException(403, "advisory local operator required")
         _read_access(request)
         return await asyncio.to_thread(_call, engine.refresh, _value(SLUG_ADAPTER, workplace))
 

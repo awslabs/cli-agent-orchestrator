@@ -200,6 +200,14 @@ With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
 out-of-range setting reports `"attempts": "invalid_settings"` and otherwise
 behaves as attempts off.
 
+With `backlog.mcp.enabled` also true (see [agents and MCP](backlog.md#agents-and-mcp)),
+`POST WPATH/requests` takes `?caller_id=` for agent requests, the server checks the
+caller's role before writing anything (403 otherwise), and `GET /backlog/status` adds
+`"agents": "effective"`. `cao-mcp-server` then registers `backlog_list`, `backlog_get`,
+`backlog_request` and `backlog_start`. With attempts effective and the flag off, a request
+or accept that carries `caller_id` gets 403 `backlog agent requests are off` and writes
+nothing.
+
 The item routes use opaque item UUIDs. Resolve display keys with the exact
 `key` list filter. The `park` request takes `key` and a reason up to 160 characters.
 The `unpark` request takes `key`. New requests return 202 pending. A replay returns the

@@ -60,7 +60,10 @@ from cli_agent_orchestrator.services.prompt_answer_service import (
     dispatch_prompt_answer,
     validate_answer,
 )
-from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+from cli_agent_orchestrator.services.settings_service import (
+    is_backlog_mcp_enabled,
+    is_tasks_enabled,
+)
 from cli_agent_orchestrator.utils.caller_tools import caller_terminal_context
 from cli_agent_orchestrator.utils.ephemeral_capabilities import ephemeral_providers
 from cli_agent_orchestrator.utils.orchestration import (
@@ -98,6 +101,8 @@ def _path_segment(value: str) -> str:
 # Environment variable to enable/disable working_directory parameter
 ENABLE_WORKING_DIRECTORY = os.getenv("CAO_ENABLE_WORKING_DIRECTORY", "false").lower() == "true"
 TASKS_ENABLED = is_tasks_enabled()
+# 2c: the four backlog tools, only with the backlog and attempts effective and the flag true.
+BACKLOG_TOOLS_ENABLED = is_backlog_mcp_enabled()
 
 # Create MCP server
 mcp = FastMCP(
@@ -974,6 +979,16 @@ if TASKS_ENABLED:
                 memory=_memory_pack_arg(memory),
                 task_id=task_id,
             )
+
+
+if BACKLOG_TOOLS_ENABLED:
+    from cli_agent_orchestrator.mcp_server import backlog_tools
+
+    # Every agent with @cao-mcp-server sees these; the backlog server enforces each role.
+    backlog_list = mcp.tool()(backlog_tools.backlog_list)
+    backlog_get = mcp.tool()(backlog_tools.backlog_get)
+    backlog_request = mcp.tool()(backlog_tools.backlog_request)
+    backlog_start = mcp.tool()(backlog_tools.backlog_start)
 
 
 @mcp.tool()

@@ -42,6 +42,7 @@ from .models import (
     Source,
     Start,
     Unpark,
+    agent_launch,
     parse_any_intent,
     parse_intent,
 )
@@ -278,6 +279,12 @@ def _approve(plan: Plan, request: Pending, intent: Approve, now: int) -> Applied
     hashes = [facts.validated_hash(item.check, snapshot.workplace.root) for item in targets]
     if any(check_hash is None for check_hash in hashes):
         return Applied(request, item_id, "invalid_check")
+    if intent.group is not None:
+        # A later add in this pass inherits from the receipt this approval writes.
+        snapshot.group_approvals[intent.group] = (
+            request.principal.identity,
+            request.principal.trust,
+        )
     approved = tuple(
         _replace(
             snapshot,
@@ -305,6 +312,56 @@ def _creates_cycle(dependencies: dict[str, set[str]], item_id: str, target_id: s
     return False
 
 
+def _bound_conductor(snapshot: Snapshot, request: Pending) -> bool:
+    launch = agent_launch(request.principal)
+    return launch is not None and launch == snapshot.conductor_launch
+
+
+def _inherited(snapshot: Snapshot, request: Pending, item: Item) -> Item | None:
+    """The bound conductor's own add into an approved group is approved in the same step.
+
+    It takes the group receipt's actor and trust (the user's decision 2, 2026-12-18). A
+    propose, a worker's add, or an add from a launch no longer bound stays a draft.
+    """
+    intent = request.intent
+    if not isinstance(intent, Add) or intent.kind != "add" or item.group is None:
+        return None
+    receipt = snapshot.group_approvals.get(item.group)
+    if receipt is None or not _bound_conductor(snapshot, request):
+        return None
+    check_hash = facts.validated_hash(item.check, snapshot.workplace.root)
+    if check_hash is None:
+        return None
+    actor, trust = receipt
+    return replace(
+        item,
+        approved_at=item.created_at,
+        check_hash=check_hash,
+        approved_by=actor,
+        approval_trust=trust,
+    )
+
+
+def _not_own_item(snapshot: Snapshot, request: Pending, item: Item) -> bool:
+    """2c's extra conditions for agent principals, checked at application (§2.6)."""
+    launch = agent_launch(request.principal)
+    if launch is None:
+        return False
+    intent = request.intent
+    if isinstance(intent, (ChangeCheck, Priority, Unpark)) or (
+        isinstance(intent, Dependency) and intent.kind == "undepend"
+    ):
+        # Only on items this launch created: after a relaunch, they belong to the operator.
+        return item.created_by != request.principal.identity
+    if isinstance(intent, HoldIntent) and not _bound_conductor(snapshot, request):
+        # A worker holds only the item carrying its own live attempt (D-P3-5).
+        return not any(
+            attempt.live and attempt.item_id == item.item_id and attempt.worker_launch_id == launch
+            for attempt in (snapshot.attempts or {}).values()
+        )
+    return False
+
+
 def _apply(plan: Plan, request: Pending, now: int) -> Applied:
     snapshot = plan.snapshot
     intent = request.intent
@@ -319,7 +376,7 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
         if check is not None and facts.validated_hash(check, snapshot.workplace.root) is None:
             return Applied(request, reason="invalid_check")
         item_id = str(uuid5(NAMESPACE_URL, "cao:backlog:item:" + request.request_id))
-        snapshot.items[intent.key] = Item(
+        created = Item(
             item_id,
             intent.key,
             intent.title,
@@ -331,7 +388,9 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
             request.principal.identity,
             now,
         )
-        return Applied(request, item_id)
+        inherited = _inherited(snapshot, request, created)
+        snapshot.items[intent.key] = inherited or created
+        return Applied(request, item_id, approved=(inherited,) if inherited else ())
     if isinstance(intent, Approve):
         return _approve(plan, request, intent, now)
     if isinstance(intent, ObserveSource):
@@ -358,6 +417,8 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
     item_id = item.item_id
     if _final(plan, item):
         return Applied(request, item_id, "item_final")
+    if _not_own_item(snapshot, request, item):
+        return Applied(request, item_id, "not_own_item")
 
     if isinstance(intent, Cancel):
         plan.cancelled.add(item_id)
@@ -518,6 +579,9 @@ def plan_requests(snapshot: Snapshot, now: int) -> Plan:
     for request in snapshot.pending:
         if isinstance(request.intent, (BindConductor, ClearConductor)):
             plan.bindings.append(request)
+            # reconcile applies it after the items are saved. Until then no conductor is bound
+            # for the requests after it, so a cleared or replaced launch inherits nothing.
+            plan.snapshot.conductor_launch = None
             continue
         plan.outcomes.append(_apply(plan, request, now))
     return plan

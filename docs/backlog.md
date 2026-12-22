@@ -492,5 +492,105 @@ The attempt schema has its own component version, so `backlog_schema.version`
 stays at 1. A binary that meets a newer component version checks only its own
 objects and leaves the version as it is.
 
+## Agents and MCP
+
+With attempts on, you can also let agents file backlog requests and give them
+four MCP tools. Add `backlog.mcp.enabled` and restart the server:
+
+```json
+{"backlog": {"enabled": true, "attempts": {"enabled": true}, "mcp": {"enabled": true}},
+ "tasks": {"enabled": true}}
+```
+
+Only the exact value `true` turns it on. The backlog server honours it only
+while attempts are effective in a local installation. While it is on,
+`GET /backlog/status` reports `"agents": "effective"`.
+
+With attempts effective and the flag off, a request or accept that carries
+`caller_id`, even an empty one, gets 403 `backlog agent requests are off` and
+writes nothing. The server never records an agent's request as yours. With
+attempts off, or read-only, `caller_id` is ignored, as before.
+
+The MCP server registers the backlog tools when the backlog and attempts are
+effective and the flag is `true`. It can't tell whether the installation uses
+an identity provider. So with an identity provider and the flag on, the tools
+are registered, and the backlog server refuses them: attempts are read-only
+there, `backlog_request` refuses because the status reports no `agents`, and
+`backlog_start` gets 403. A request filed there with `caller_id` is recorded
+as the identity provider's caller, and `caller_id` is ignored.
+
+An agent files a request with `POST WPATH/requests?caller_id=TERMINAL_ID`. The
+server resolves the caller's current launch and its role, and records the
+request as `launch:<launch id>`:
+
+- **conductor**: the bound conductor's current launch, while the binding is
+  `live`;
+- **worker**: a launch that descends from the conductor's launch through
+  recorded spawn parents, at most 8 hops. A missing or pruned edge doesn't
+  count.
+
+Any other caller, an unbound workplace, or a binding that isn't `live` gets
+403, and nothing is written.
+
+| Role | Kinds | Checked when the request applies |
+|---|---|---|
+| Conductor | `add`, `propose` | nothing |
+| Conductor | `set_check` | the item is a draft, and this launch created it |
+| Conductor | `depend`, `hold`, `park` | nothing: each only adds a blocker |
+| Conductor | `release` | its own holds only (otherwise `hold_refused`) |
+| Conductor | `undepend`, `unpark`, `prioritise` | this launch created the item |
+| Worker | `propose` | nothing |
+| Worker | `hold` | only on the item whose live attempt names the worker's launch |
+| Worker | `release` | its own holds only (otherwise `hold_refused`) |
+
+A kind outside the caller's role gets 403 and writes nothing. That includes
+`approve`, `accept`, `cancel`, `set_weight`, `observe_source`,
+`observe_attempt`, `close_attempt`, an `add` with a `source_key`, the
+conductor routes, registering a workplace and `refresh`, which stay yours alone. A request that fails its check when
+it applies is rejected as `not_own_item`. After a conductor relaunch, the items
+its earlier launch created count as yours, so the new launch can't unpark or
+undepend them. The conductor parks an item instead of cancelling it.
+
+**Group inheritance.** When the bound conductor's own `add` names a group you
+approved, and its check is valid, the item is approved as the add applies. It
+takes your group approval's actor and trust, and its history records `approved`
+with `via: "inherited"`. A `propose`, any worker request, and an add from a
+launch that is no longer the bound conductor create a draft, as before. Only
+adds applied after the flag is on inherit. A bind or clear that is still
+pending counts as no bound conductor for the requests after it in the same
+refresh, so an add filed after a clear stays a draft and a hold filed after it
+is checked as a worker's.
+
+**MCP tools.** With the backlog effective, attempts effective and
+`backlog.mcp.enabled` true, `cao-mcp-server` registers:
+
+| Tool | Does |
+|---|---|
+| `backlog_list(workplace, state="ready", after=None)` | Lists items in one state, 100 per page, as `{"ok": true, "items": [...], "next_cursor": ...}`. Pass `next_cursor` as `after` for the next page |
+| `backlog_get(workplace, key)` | Shows one item by its exact key, with its live attempt |
+| `backlog_request(workplace, kind, key, ..., request_key=None)` | Files a request. It refuses a kind outside the table above before any HTTP call, and it refuses when the server doesn't report `"agents": "effective"` |
+| `backlog_start(workplace, key, expected_output, request_key=None)` | Starts an item as the bound conductor and returns `task_id` and `next`, the `assign(task_id=...)` call to make. On `attempt_live` it returns the live attempt's `attempt_id` and `task_id`: this may be your own earlier start, so check `backlog_get` |
+
+**Every agent whose profile allows `@cao-mcp-server` sees these tools,
+workers included.** The MCP server can't tell which pane is the conductor, and
+allowlists work per MCP server, not per tool. The backlog server enforces the
+roles: a worker's `backlog_start`, or a kind outside its role, gets 403 with
+nothing written. No tool approves, accepts, binds, observes, closes an attempt,
+cancels, changes weight or marks anything done.
+
+Each tool sends its terminal's `CAO_TERMINAL_ID` as `caller_id`. Pass
+`request_key` to retry with the same idempotency key; without one, each call
+uses a new random key. A `backlog_start` retried after a timeout then meets
+`attempt_live`, whose body carries the task id. The MCP server reads the
+setting when it starts and the backlog server when it starts, so restart both
+after a change. Until then, tools on a server with attempts off answer 404, and
+`backlog_request` on a server with the flag off refuses before it posts.
+
+Agent attribution is advisory, like the conductor binding. A local process can
+omit `caller_id` and act as you, or present another terminal's id. The role
+table stops an honest agent that follows a wrong plan from undoing your
+blockers through a sanctioned tool; it is not a security boundary. Real agent
+identity waits for per-agent tokens.
+
 See the [route table](api.md#manual-backlog-opt-in) and
 [settings reference](configuration.md#backlog-backlog).

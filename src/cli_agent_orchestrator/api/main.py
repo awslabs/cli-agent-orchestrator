@@ -2020,6 +2020,7 @@ async def lifespan(app: FastAPI):
             (backlog_numbers["external_ttl_seconds"] or 0) * 1000,
             (backlog_numbers["reservation_seconds"] or 0) * 1000,
             backlog_numbers["max_heavy"] or 0,
+            backlog_numbers["mcp_enabled"] == 1,
         )
         try:
             migrate(DATABASE_FILE)

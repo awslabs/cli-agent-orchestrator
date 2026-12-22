@@ -72,6 +72,7 @@ Reason = Literal[
     "task_refused",
     "no_worker_check",
     "launch_not_live",
+    "not_own_item",
 ]
 AttemptKind = Literal["task", "external"]
 AttemptStatus = Literal["reserved", "active", "unverified", "stale", "delivered", "closed"]
@@ -108,6 +109,23 @@ SLICE2_KINDS = ("observe_attempt", "close_attempt", "start", "bind_conductor", "
 APPLIED_SLICE2_KINDS = frozenset(
     {"observe_attempt", "close_attempt", "bind_conductor", "clear_conductor"}
 )
+# 2c's agent kinds (§2.6). Every other kind is the local operator's alone.
+CONDUCTOR_KINDS = frozenset(
+    {
+        "add",
+        "propose",
+        "set_check",
+        "depend",
+        "hold",
+        "park",
+        "release",
+        "undepend",
+        "unpark",
+        "prioritise",
+    }
+)
+WORKER_KINDS = frozenset({"propose", "hold", "release"})
+MAX_LINEAGE_HOPS = 8
 ITEM_FINAL = frozenset({"done", "cancelled"})
 SOURCE_TTL_MS = 600_000
 EPISODE_GRACE_MS = 600_000
@@ -402,6 +420,22 @@ class Principal:
 
 
 LOCAL_OPERATOR = Principal("local-operator", "advisory", "http")
+AGENT_PREFIX = "launch:"
+
+
+def agent_principal(launch_id: int) -> Principal:
+    """An agent's advisory principal, named by its launch: terminal ids are reused."""
+    return Principal(f"{AGENT_PREFIX}{launch_id}", "advisory", "http")
+
+
+def agent_launch(principal: Principal) -> int | None:
+    """The launch an agent principal names, or None for the operator and IdP callers."""
+    if principal.channel != "http" or not principal.identity.startswith(AGENT_PREFIX):
+        return None
+    text = principal.identity.removeprefix(AGENT_PREFIX)
+    return int(text) if text.isascii() and text.isdecimal() else None
+
+
 SYSTEM = Principal("system", "system", "system")
 
 
@@ -535,3 +569,7 @@ class Snapshot:
     # None while attempts are off. Otherwise live attempts plus rows named by pending closes.
     attempts: dict[str, Attempt] | None = None
     external_ttl_ms: int = 0
+    # 2c, read only with agent principals on: group receipts (actor, trust) by group, and the
+    # live bound conductor launch. Inheritance and worker holds read them at application.
+    group_approvals: dict[str, tuple[str, str]] = field(default_factory=dict)
+    conductor_launch: int | None = None

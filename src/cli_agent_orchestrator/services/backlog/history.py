@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import Field
@@ -69,6 +69,9 @@ class BacklogEvent(EventPayload):
     conductor_launch_id: Annotated[int, Field(ge=1)] | None = None
     reserved_until: Counter | None = None
     observed: Observed | None = None
+    # 2c: only an approval inherited from a group receipt carries it, so operator approval
+    # payloads stay byte-identical to 2b's.
+    via: Literal["inherited"] | None = None
 
 
 # Python serializes module imports before refresh and request threads can record.
@@ -82,7 +85,7 @@ FIELDS = {
     "request_recorded": {"request_id", "request_kind", "outcome"},
     "request_applied": {"request_id", "request_kind", "outcome"},
     "request_rejected": {"request_id", "request_kind", "outcome", "reason"},
-    "approved": {"request_id", "check_hash", "trust"},
+    "approved": {"request_id", "check_hash", "trust", "via"},
     "accepted": {"request_id", "check_hash", "trust"},
     "source_observed": {"generation", "health"},
     "state_changed": {"previous", "state", "rule", "episode_id", "ready_since"},

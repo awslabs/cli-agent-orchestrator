@@ -228,6 +228,13 @@ def get_backlog_mode() -> str:
     return configured_mode(_load())
 
 
+def is_backlog_mcp_enabled() -> bool:
+    """Whether the backlog MCP tools register: one settings read, as for the task tools."""
+    from cli_agent_orchestrator.utils.backlog_mode import mcp_enabled
+
+    return mcp_enabled(_load(), True)
+
+
 def get_backlog_activation(local_installation: bool) -> tuple[str, str, int | None]:
     """Read the backlog mode, attempts mode and external TTL from one startup settings read."""
     mode, attempts, numbers = get_backlog_activation_settings(local_installation)
@@ -237,12 +244,17 @@ def get_backlog_activation(local_installation: bool) -> tuple[str, str, int | No
 def get_backlog_activation_settings(
     local_installation: bool,
 ) -> tuple[str, str, dict[str, int | None]]:
-    """The backlog mode, attempts mode and every attempts number, from one settings read."""
+    """The backlog mode, attempts mode and every attempts number, from one settings read.
+
+    ``mcp_enabled`` is 1 only when 2c's agent principals are on: attempts effective in a local
+    installation and ``backlog.mcp.enabled`` exactly true.
+    """
     from cli_agent_orchestrator.utils.backlog_mode import (
         attempts_mode,
         configured_mode,
         external_ttl_seconds,
         max_heavy,
+        mcp_enabled,
         reservation_seconds,
     )
 
@@ -254,6 +266,7 @@ def get_backlog_activation_settings(
             "external_ttl_seconds": external_ttl_seconds(settings),
             "reservation_seconds": reservation_seconds(settings),
             "max_heavy": max_heavy(settings),
+            "mcp_enabled": int(mcp_enabled(settings, local_installation)),
         },
     )
 
