@@ -2,8 +2,8 @@
 
 import ast
 import json
+import logging
 import re
-import runpy
 import shutil
 import subprocess
 import sys
@@ -18,20 +18,20 @@ from fastapi.testclient import TestClient
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from cli_agent_orchestrator.agent_plugins.mcp_mapping import PRE_EXPANDED_KEY
 from cli_agent_orchestrator.api.main import app
 from cli_agent_orchestrator.cli.commands import workflow as workflow_cli
 from cli_agent_orchestrator.cli.commands.profile import profile
 from cli_agent_orchestrator.mcp_server import server
+from cli_agent_orchestrator.models import agent_profile
 from cli_agent_orchestrator.services import settings_service, workflow_spec_service
 from cli_agent_orchestrator.utils import agent_profiles, skills
 
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "cao-workflow"
-CHECKER = SKILL / "scripts" / "inspect_worker.py"
 
 
-@pytest.fixture
-def inspect_worker():
-    return runpy.run_path(str(CHECKER))["inspect_worker"]
+def preview(name, provider="mock_cli"):
+    return CliRunner().invoke(profile, ["preview", "--provider", provider, "--", name])
 
 
 @pytest.fixture
@@ -52,7 +52,7 @@ def catalog(tmp_path, monkeypatch):
     return install
 
 
-def test_discover_load_and_validate_only(catalog, inspect_worker, tmp_path, monkeypatch):
+def test_discover_load_and_validate_only(catalog, tmp_path, monkeypatch):
     """Check the draft's literal bindings and validation result without executing it."""
     catalog("north", "inventory", "role: reviewer")
     catalog("south", "reconciliation", "allowedTools: [fs_read]\npermissionMode: plan")
@@ -69,7 +69,9 @@ def test_discover_load_and_validate_only(catalog, inspect_worker, tmp_path, monk
         cli = runner.invoke(profile, ["find", "--json", "--", query])
         assert cli.exit_code == 0 and json.loads(cli.output) == candidates
         (choice,) = [p for p in candidates if query in p["capabilities"]]
-        workers.append(inspect_worker(choice["name"], "mock_cli"))
+        result = preview(choice["name"])
+        assert result.exit_code == 0, result.output
+        workers.append(json.loads(result.stdout))
 
     assert "fs_read" in workers[0]["allowedTools"]
     assert workers[1]["allowedTools"] == ["fs_read"]
@@ -111,14 +113,15 @@ def test_discover_load_and_validate_only(catalog, inspect_worker, tmp_path, monk
     assert json.loads(result.output)["status"] == "pass"
 
 
-def test_no_match_and_disappearing_candidate(catalog, inspect_worker):
+def test_no_match_and_disappearing_candidate(catalog):
     find = getattr(server.find_profiles, "fn", server.find_profiles)
     assert find(query="missingcapabilityzz", limit=10) == []
     path = catalog("once", "availablethenremoved", "role: reviewer")
     candidate = find(query="availablethenremoved", limit=10)[0]
     path.unlink()
-    with pytest.raises(FileNotFoundError):
-        inspect_worker(candidate["name"], "mock_cli")
+    result = preview(candidate["name"])
+    assert result.exit_code == 1 and not result.stdout
+    assert "No installed worker" in result.stderr
 
 
 @given(st.text())
@@ -126,9 +129,13 @@ def test_no_match_and_disappearing_candidate(catalog, inspect_worker):
 def test_profile_name_is_one_string_literal(name):
     """Every lookup key round-trips as one literal, even with quotes or control characters."""
     # Isolate the renderer from platform-specific filename restrictions.
-    with patch.object(agent_profiles, "_read_agent_profile_source", return_value="Worker body"):
-        inspect_worker = runpy.run_path(str(CHECKER))["inspect_worker"]
-        args = inspect_worker(name, "mock_cli")["step_args"]
+    with patch.object(
+        agent_profiles, "_read_agent_profile_source", return_value="Worker body"
+    ) as read:
+        result = preview(name)
+        assert result.exit_code == 0, result.output
+        args = json.loads(result.stdout)["step_args"]
+        read.assert_called_once_with(name)
     call = ast.parse(f"step({args})", mode="eval").body
     assert [(kw.arg, ast.literal_eval(kw.value)) for kw in call.keywords] == [
         ("provider", "mock_cli"),
@@ -145,9 +152,11 @@ def test_profile_name_is_one_string_literal(name):
         ("delegateTools: ['${TOOL}']", "fixture-only-value"),
         ("provider: ${TOOL}", "fixture-only-value"),
         ("permissionMode: ${TOOL}", "acceptEdits"),
+        ("mcpServers: {'${TOOL}': {}}", "fixture-only-value"),
+        ("role: ${TOOL}", "supervisor"),
     ],
 )
-def test_checker_redacts_expansion_including_legacy_params_warnings(tmp_path, policy, value):
+def test_preview_redacts_expansion_including_legacy_params_warnings(tmp_path, policy, value):
     store = tmp_path / "agent-store"
     store.mkdir()
     (tmp_path / ".env").write_text(f"TOOL={value}\n")
@@ -156,7 +165,18 @@ def test_checker_redacts_expansion_including_legacy_params_warnings(tmp_path, po
         f"{policy}\n---\nPrivate body with ${{TOOL}}.\n"
     )
     result = subprocess.run(
-        [sys.executable, "-I", str(CHECKER), "--", "dynamic", "mock_cli"],
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "cli_agent_orchestrator.cli.main",
+            "profile",
+            "preview",
+            "--provider",
+            "mock_cli",
+            "--",
+            "dynamic",
+        ],
         env={"HOME": str(tmp_path), "CAO_HOME_DIR": str(tmp_path)},
         capture_output=True,
         text=True,
@@ -170,33 +190,92 @@ def test_checker_redacts_expansion_including_legacy_params_warnings(tmp_path, po
         assert "agent='dynamic'" in json.loads(result.stdout)["step_args"]
         assert "cao profile validate" in result.stderr
     else:
-        assert result.returncode == 2
+        assert result.returncode == 1
         assert not result.stdout
         assert "Cannot verify" in result.stderr
 
 
-def test_checker_reports_missing_profile(tmp_path):
-    result = subprocess.run(
-        [sys.executable, "-I", str(CHECKER), "--", "absent-worker-8d23", "mock_cli"],
-        env={"HOME": str(tmp_path), "CAO_HOME_DIR": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        timeout=30,
+@pytest.mark.parametrize(
+    "policy, own, delegated",
+    [
+        ("role: supervisor\nallowedTools: []", [], ["*"]),
+        ("role: supervisor\nallowedTools: [fs_list]\ndelegateTools: []", ["fs_list"], ["fs_list"]),
+        (
+            "allowedTools: [fs_read]\ndelegateTools: [fs_write]",
+            ["fs_read"],
+            ["fs_read", "fs_write"],
+        ),
+        ("allowedTools: []\nmcpServers: {inventory: {}}", [], []),
+    ],
+)
+def test_preview_distinguishes_empty_grants_and_delegation(catalog, policy, own, delegated):
+    catalog("worker", "inventory", policy + "\nprovider: codex")
+    result = preview("worker")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "step_args": "provider='mock_cli', agent='worker'",
+        "allowedTools": own,
+        "delegateTools": delegated,
+        "permissionMode": None,
+        "profile_provider": "codex",
+    }
+
+
+def test_preview_uses_custom_role_and_only_profile_declared_servers(catalog, monkeypatch):
+    monkeypatch.setattr(
+        settings_service, "_load", lambda: {"agents": {"roles": {"stock": ["fs_read"]}}}
     )
-    assert result.returncode == 2
-    assert not result.stdout
-    assert "No installed worker" in result.stderr
+    catalog(
+        "worker",
+        "inventory",
+        "role: stock\nmcpServers:\n"
+        "  inventory: {command: private-command}\n"
+        f"  plugin: {{{PRE_EXPANDED_KEY}: true}}",
+    )
+    result = preview("worker")
+    assert result.exit_code == 0, result.output
+    assert "private-command" not in result.output
+    policy = json.loads(result.stdout)
+    assert policy["allowedTools"] == policy["delegateTools"] == ["fs_read", "@inventory"]
+
+
+def test_preview_rejects_paths_unreadable_profiles_and_unknown_providers(catalog):
+    path = catalog("valid", "inventory", "role: reviewer")
+    catalog("invalid", "inventory", "role: unknown-role")
+    for name in ("invalid", str(path), "valid.md"):
+        result = preview(name)
+        assert result.exit_code == 1 and not result.stdout
+        assert "unknown-role" not in result.stderr and str(path) not in result.stderr
+    assert preview("valid", "nonexistent").exit_code == 2
+    with patch.object(
+        agent_profiles, "_read_agent_profile_source", side_effect=PermissionError("private path")
+    ):
+        result = preview("invalid")
+    assert result.exit_code == 1 and not result.stdout
+    assert "Cannot verify" in result.stderr and "private path" not in result.stderr
+
+
+def test_preview_scopes_private_diagnostics_to_the_command(catalog, caplog, monkeypatch):
+    monkeypatch.setattr(logging, "logThreads", False)
+    original = list(agent_profile.logger.filters)
+    for role in ("reviewer", "unknown-role"):
+        catalog("worker", "inventory", f"role: {role}\nparams: {{'private-key!': {{}}}}")
+        result = preview("worker")
+        assert result.exit_code == (0 if role == "reviewer" else 1)
+        assert "private-key" not in result.output + caplog.text
+        assert agent_profile.logger.filters == original
+    agent_profile.logger.warning("visible after preview")
+    assert "visible after preview" in caplog.text
 
 
 @pytest.mark.parametrize("setting", [None, "  ", "absolute", "  ~/custom home  "])
-def test_text_only_skill_finds_seeded_checker_and_keeps_name_as_data(
-    tmp_path, monkeypatch, setting
-):
-    """Run the documented command outside the skill directory, with no Python on PATH."""
+def test_text_only_skill_uses_cao_and_keeps_name_as_data(tmp_path, monkeypatch, setting):
+    """Run the exact documented command away from the source tree, without uv or a helper."""
     relocated = setting and setting.strip()
     home = tmp_path / "custom home" if relocated else tmp_path / ".aws/cli-agent-orchestrator"
     seeded = home / "skills" / SKILL.name
-    shutil.copytree(SKILL, seeded)
+    seeded.mkdir(parents=True)
+    shutil.copyfile(SKILL / "SKILL.md", seeded / "SKILL.md")
     monkeypatch.setattr(skills, "SKILLS_DIR", seeded.parent)
     body = skills.load_skill_content(SKILL.name)
     (block,) = re.findall(r"```sh\n(.*?)```", body.split("### b. VALIDATE", 1)[0], re.S)
@@ -205,33 +284,22 @@ def test_text_only_skill_finds_seeded_checker_and_keeps_name_as_data(
     store = home / "agent-store"
     store.mkdir()
     (store / f"{name}.md").write_text("---\nrole: reviewer\n---\nWorker body")
-    tools = tmp_path / "uv tools"
-    tools.mkdir()
-    venv = tools / "cli-agent-orchestrator"
-    venv.symlink_to(sys.prefix, target_is_directory=True)
-    # Stub only the uv directory query. The interpreter and seeded checker are real.
-    command = 'uv() { test "$*" = "tool dir" && echo "$TOOLS"; }\n' + dedent(block)
-    env = {"HOME": str(tmp_path), "TOOLS": str(tools), "PATH": ""}
+    bin_dir = tmp_path / "cli bin"
+    bin_dir.mkdir()
+    (bin_dir / "cao").symlink_to(Path(sys.executable).with_name("cao"))
+    env = {"HOME": str(tmp_path), "PATH": str(bin_dir), "name": name, "provider": "mock_cli"}
     if setting is not None:
         env["CAO_HOME_DIR"] = str(home) if setting == "absolute" else setting
-
-    def check():
-        return subprocess.run(
-            ["/bin/sh", "-c", command, "inspect-worker", name, "mock_cli"],
-            cwd=tmp_path,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-
-    result = check()
+    result = subprocess.run(
+        ["/bin/sh", "-c", dedent(block)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["step_args"] == f"provider='mock_cli', agent={name!a}"
-    missing = venv if relocated else seeded / "scripts" / CHECKER.name
-    missing.unlink()
-    result = check()
-    assert result.returncode == 1 and not result.stdout
 
 
 def test_skill_previews_selected_workers_before_any_run_attempt():
