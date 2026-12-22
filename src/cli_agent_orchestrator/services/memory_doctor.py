@@ -772,8 +772,11 @@ def check_expiry(store: Store) -> dict[str, Any]:
         current: Optional[str] = None
         for line in content.splitlines():
             if line.startswith("## "):
+                # As the sweep does: a heading that names no scope leaves the
+                # entries below it under the previous scope.
                 section = line[3:].strip()
-                current = section if section in _INDEX_SCOPES else None
+                if section in _INDEX_SCOPES:
+                    current = section
                 continue
             if current is None or not line.startswith("- ["):
                 continue

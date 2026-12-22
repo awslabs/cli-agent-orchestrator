@@ -881,6 +881,42 @@ def test_expiry_lists_unparsable_dates_missing_index_lines_and_untimestamped_not
     assert report["overdue"] == {"project": 0, "session": 0}
 
 
+def test_expiry_keeps_the_previous_scope_at_an_unknown_index_heading(store):
+    """The sweep ignores a ``## `` heading that names no scope and keeps reading the
+    entries below it under the previous scope; the doctor reads the index the same way."""
+    store.note("first-global")
+    store.note("under-pinned", in_index=False)
+    store.raw_index_line(
+        "global",
+        "Pinned",
+        "- [under-pinned](global/under-pinned.md) — type:project tags: ~10tok updated:2026-13-45",
+    )
+    store.note("chat-fresh", scope="session", scope_id="s-1", dates=(_stamp(2),))
+    store.note("old-chat", scope="session", scope_id="s-1", dates=(_stamp(20),), in_index=False)
+    store.raw_index_line(
+        "global",
+        "Archive",
+        f"- [old-chat](session/s-1/old-chat.md) — type:project tags: ~10tok updated:{_stamp(20)}",
+    )
+    index = store.base / "global" / "wiki" / "index.md"
+    swept = cleanup_service._find_expired_entries(index, NOW)
+
+    report = _run("--check", "expiry")["checks"]["expiry"]
+
+    assert [(e["key"], e["scope"]) for e in swept] == [("old-chat", "session")]
+    assert [(n["key"], n["scope"]) for n in report["overdue_notes"]] == [("old-chat", "session")]
+    assert report["not_in_index_notes"] == []
+    assert report["unparsable_notes"] == [
+        {
+            "key": "under-pinned",
+            "scope": "global",
+            "scope_id": None,
+            "type": "project",
+            "subject_to_expiry": False,
+        }
+    ]
+
+
 # =============================================================================
 # Check 4: recall cost and repeats
 # =============================================================================
