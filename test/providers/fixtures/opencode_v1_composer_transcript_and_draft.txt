@@ -1,0 +1,49 @@
+
+  ┃                                                                                                           PONG reply request
+  ┃  Reply with exactly PONG. Do not use tools.
+  ┃                                                                                                           Context
+                                                                                                              22,242 tokens
+     + Thought: Responding with PONG · 81ms                                                                   11% used
+                                                                                                              $0.00 spent
+     PONG
+                                                                                                              LSP
+     ▣  Build · Big Pickle · 8.7s                                                                             LSPs are disabled
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                                ⬖ Getting started                ✕
+
+                                                                                                                  OpenCode includes free models
+                                                                                                                  so you can start immediately.
+
+                                                                                                                  Connect from 75+ providers to
+                                                                                                                  use other models, including
+                                                                                                                  Claude, GPT, Gemini etc
+
+  ┃                                                                                                               Connect provider        /connect
+  ┃  Reply with exactly PONG. Do not use tools.
+  ┃
+  ┃  Build · Big Pickle OpenCode                                                                              ~/oss/oc-scratch
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /home/user/oss/oc-scratch                                                22.2K (11%)  ctrl+p commands    • OpenCode 1.19.6

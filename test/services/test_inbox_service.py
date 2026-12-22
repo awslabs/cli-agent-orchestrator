@@ -2245,16 +2245,16 @@ class TestInboxRecoveryNeverDuplicates:
     @pytest.mark.parametrize(
         "provider_type, fixture",
         [
-            ("opencode_cli", "opencode_cli_idle_splash.txt"),
             ("mcode", "minimax_code_idle.txt"),
         ],
     )
     def test_probe_capable_provider_without_a_composer_reader_gets_no_second_paste(
         self, provider_type, fixture, caplog
     ):
-        """OpenCode and MiniMax: a probe, no extract_current_composer. The
-        helper used to treat "not started" as "paste dropped" and re-pasted the
-        whole message on top of the first copy."""
+        """MiniMax: a probe, no extract_current_composer. The helper used to
+        treat "not started" as "paste dropped" and re-pasted the whole message
+        on top of the first copy. OpenCode had the same gap until #1747 gave it
+        a reader; it is now covered by TestSwallowedEnterRecoveryOnRealComposers."""
         import logging
 
         from cli_agent_orchestrator.providers.manager import ProviderManager
@@ -2284,25 +2284,28 @@ class TestInboxRecoveryNeverDuplicates:
         assert pane.composer.count(self.MESSAGE) <= 1, f"{provider_type} composer holds two copies"
         assert events.count("post_send_message") == 1, f"{provider_type} fired two plugin events"
 
-    def test_opencode_retained_completion_marker_is_not_pickup_evidence(self, caplog):
+    def test_opencode_retained_completion_marker_is_not_pickup_evidence(self):
         """The previous turn's ``▣ … · Ns`` marker is still on screen. The
-        probe reads COMPLETED, but that completion is not this delivery's."""
-        import logging
+        probe reads COMPLETED, but that completion is not this delivery's.
 
+        Real OpenCode 1.19.6 capture: a finished PONG turn above, the same
+        prompt pasted again and unsubmitted in the composer. Before #1747 the
+        helper stopped at "composer cannot be read"; now the reader finds the
+        message in the composer and the recovery submits it with a bare Enter,
+        exactly once. A COMPLETED taken as pickup evidence would submit nothing.
+        """
         from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
 
+        self.MESSAGE = "Reply with exactly PONG. Do not use tools."
         provider = OpenCodeCliProvider("term-1", "s", "w")
-        screen = (self.FIXTURES / "opencode_cli_completed.txt").read_text()
+        screen = (self.FIXTURES / "opencode_v1_composer_transcript_and_draft.txt").read_text()
         assert provider.get_status(screen) == TerminalStatus.COMPLETED, "fixture precondition"
-        with caplog.at_level(logging.WARNING):
-            pane, events = self._deliver(provider, "opencode_cli", screen)
+        assert provider.extract_current_composer(screen) == self.MESSAGE, "fixture precondition"
+        pane, events = self._deliver(provider, "opencode_cli", screen)
 
-        assert pane.submitted == []
-        assert pane.composer == self.MESSAGE
-        # Before the fix the probe's COMPLETED ended the recovery as "confirmed"
-        # with no log at all. Now the helper gets past the probe and records
-        # that it could not recover.
-        assert "composer cannot be read" in caplog.text, "a silent false confirmation is the bug"
+        assert pane.submitted == [self.MESSAGE], "submitted once, on its own"
+        assert pane.composer == ""
+        assert events.count("post_send_message") == 1
 
 
 class TestSwallowedEnterRecoveryOnRealComposers:
@@ -2351,6 +2354,18 @@ class TestSwallowedEnterRecoveryOnRealComposers:
                 "agy_composer_transcript_and_draft.txt",
                 "Reply with exactly one word: PONG",
             ),
+            (
+                "opencode_cli",
+                "opencode_v1_composer_transcript_only.txt",
+                "opencode_v1_composer_transcript_and_draft.txt",
+                "Reply with exactly PONG. Do not use tools.",
+            ),
+            (
+                "opencode_cli",
+                "opencode_v2_composer_transcript_only.txt",
+                "opencode_v2_composer_transcript_and_draft.txt",
+                "Reply with exactly PONG. Do not use tools.",
+            ),
         ],
     )
     def test_two_messages_arrive_as_two_prompts_not_one_pile_up(
@@ -2366,6 +2381,9 @@ class TestSwallowedEnterRecoveryOnRealComposers:
         provider = TestInboxRecoveryNeverDuplicates._make_provider(
             ProviderManager.provider_class(provider_type)
         )
+        if provider_type == "opencode_cli":
+            # One provider class, two TUIs: the capture names the generation.
+            provider._cli_major = 2 if composer_fixture.startswith("opencode_v2_") else 1
         pane = self._Pane(
             strip_terminal_escapes((self.FIXTURES / idle_fixture).read_text()),
             (self.FIXTURES / composer_fixture).read_text(),
@@ -2600,10 +2618,6 @@ class TestInboxRecoveryCoverageByProvider:
         "qwen_cli",
         "omp",
         "mock_cli",
-        # Probe but no composer reader: the probe can confirm a working agent
-        # but nothing can be re-sent safely (P2-3), so a swallowed Enter is only
-        # logged.
-        "opencode_cli",
         "mcode",
         # Vibe has no composer reader and no direct status probe.
         "vibe",
