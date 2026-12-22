@@ -846,6 +846,17 @@ The spec-route scope checks apply when authentication is enabled.
   retention note in [Configuration](configuration.md#memory-memory). It is a
   superset of the older status-snapshot shape, so callers reading only
   `state`/`current_step_id`/`steps[].{id,state,attempts}` are unaffected.
+  - `steps[].terminal_id` is set as soon as the step's terminal exists, while the step
+    runs. Before the run view it was set only after the step ended, and never for YAML
+    runs.
+  - `steps[].result` is the step's final answer, or `null`:
+    `{"text": "...", "status": "completed", "truncated": false, "redacted": false}`.
+    It is parsed from the step's saved result envelope. `text` is the step's last terminal
+    message with secrets redacted (`redacted`) and capped at 32 KiB (`truncated`). A step
+    that failed or was cancelled has empty `text`, and its state as `status`. `result` is
+    `null` for a step that has not settled, for runs from before the run view, and for an
+    envelope that does not parse.
+
   The terminal journal write is made up to three times (two retries). No retry
   starts once one second has passed since the first attempt, so a journal that stays
   locked is tried at most twice. If every attempt fails, the server logs
@@ -881,16 +892,6 @@ The spec-route scope checks apply when authentication is enabled.
        cao-server again and cancel the run before anything reads it.
        `cao workflow resume <run_id>` also accepts the row, but it runs again every
        step that is not journaled as completed.
-  - `steps[].terminal_id` is set as soon as the step's terminal exists, while the step
-    runs. Before the run view it was set only after the step ended, and never for YAML
-    runs.
-  - `steps[].result` is the step's final answer, or `null`:
-    `{"text": "...", "status": "completed", "truncated": false, "redacted": false}`.
-    It is parsed from the step's saved result envelope. `text` is the step's last terminal
-    message with secrets redacted (`redacted`) and capped at 32 KiB (`truncated`). A step
-    that failed or was cancelled has empty `text`, and its state as `status`. `result` is
-    `null` for a step that has not settled, for runs from before the run view, and for an
-    envelope that does not parse.
 - `GET /workflows/runs/{run_id}/steps/{step_id}/screen` returns a running step's screen:
   `{terminal_id, text, truncated, redacted, captured_at}`. `text` is plain text with no
   escape codes: the visible screen plus the scrollback above it, at most 200 lines and
