@@ -6446,36 +6446,80 @@ class MemoryService:
                     vault,
                 )
                 if result.action == "absent":
-                    self._blank_usage_receipts(key, binding.scope, binding.scope_id, "vault")
+                    await asyncio.to_thread(
+                        self._blank_usage_receipts, key, binding.scope, binding.scope_id, "vault"
+                    )
                 return result
 
-        return self._forget_native_memory(key, scope, scope_id)
+        self.get_wiki_path(scope, scope_id, key)  # refuses a bad identity before the ``try``
+        try:
+            return self._forget_native_memory(key, scope, scope_id)
+        finally:
+            # Also when a step after the file's removal failed.
+            await asyncio.to_thread(self._blank_usage_receipts, key, scope, scope_id, "native")
+
+    def _usage_note_exists(
+        self, key: str, scope: str, scope_id: Optional[str], source_kind: str
+    ) -> bool:
+        """Whether the note a usage receipt names can still be read."""
+        if source_kind != "vault":
+            return self.get_wiki_path(scope, scope_id, key).exists()
+        from cli_agent_orchestrator.clients.database import (
+            VAULT_NOTE_SCOPE_ID_SENTINEL,
+            VaultNoteModel,
+        )
+
+        with self._get_db_session() as db:
+            indexed = db.query(VaultNoteModel.note_uid).filter(
+                VaultNoteModel.scope == scope,
+                VaultNoteModel.scope_id == (scope_id or VAULT_NOTE_SCOPE_ID_SENTINEL),
+                VaultNoteModel.cao_key == key,
+                VaultNoteModel.status == "indexed",
+            )
+            return indexed.first() is not None
 
     def _blank_usage_receipts(
-        self, key: str, scope: str, scope_id: Optional[str], source_kind: str
+        self,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        source_kind: str,
+        *,
+        attempts: Optional[int] = None,
     ) -> None:
-        """Take a forgotten note's name out of its usage receipts. Never raises.
+        """Take a note's name out of its usage receipts if the note is gone. Never raises.
 
         Runs whether or not receipts are being recorded now, on the database this
-        service uses. The receipts' counts stay.
+        service uses. The receipts' counts stay. It can wait for the database, so call
+        it from a worker thread and without holding a lock.
         """
         try:
+            if self._usage_note_exists(key, scope, scope_id, source_kind):
+                return
             from cli_agent_orchestrator.services import memory_usage_receipt
 
             database_file = None
             if self._db_engine is not None:
                 database_file = self._db_engine.url.database or ":memory:"
             memory_usage_receipt.blank_note(
-                key, scope, scope_id, source_kind, database_file=database_file
+                key,
+                scope,
+                scope_id,
+                source_kind,
+                database_file=database_file,
+                attempts=attempts,
             )
         except Exception as exc:  # noqa: BLE001 — never fail a completed forget
             logger.warning(
-                "A forgotten note's name is still in the memory usage receipts: %s",
+                "A forgotten note's name may still be in the memory usage receipts: %s",
                 type(exc).__name__,
             )
 
     def _forget_native_memory(self, key: str, scope: str, scope_id: Optional[str]) -> ForgetResult:
-        """Remove only CAO-owned native state, without binding resolution."""
+        """Remove only CAO-owned native state, without binding resolution.
+
+        The caller blanks the usage receipts afterwards: that can wait for the database.
+        """
         wiki_path = self.get_wiki_path(scope, scope_id, key)
         if not wiki_path.exists():
             # Drop any stale SQLite row so metadata stays consistent
@@ -6496,13 +6540,11 @@ class MemoryService:
                 logger.warning(
                     "Memory entity forget deferred after native cleanup (scope=%s)", scope
                 )
-            self._blank_usage_receipts(key, scope, scope_id, "native")
             return ForgetResult("absent", "native", str(wiki_path))
 
         # Delete the wiki file
         wiki_path.unlink()
         logger.info(f"Deleted memory file: {wiki_path}")
-        self._blank_usage_receipts(key, scope, scope_id, "native")
 
         # Update index.md. Pass the current timestamp so the index header
         # reflects the time of the most recent change (a delete is a
@@ -6631,7 +6673,8 @@ class MemoryService:
 
         audit_error: Optional[Exception] = None
         if committed:
-            self._blank_usage_receipts(key, binding.scope, scope_id, "vault")
+            for source_kind in ("vault", "native"):
+                self._blank_usage_receipts(key, binding.scope, scope_id, source_kind)
             for emit_audit in deferred_relationship_audits:
                 try:
                     emit_audit()

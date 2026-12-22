@@ -31,6 +31,8 @@ LOCK_ATTEMPTS = 20
 NOTES_PER_EVENT = 50
 EVENTS_PER_TERMINAL = 2_000
 MAX_NOTE_ROWS = 300_000
+# Apart from the local rows: a remote node can claim any number of terminal ids.
+MAX_REMOTE_NOTE_ROWS = 50_000
 RETENTION_DAYS = 90
 MAX_IDENTITY_CHARS = 128
 
@@ -47,9 +49,10 @@ def stored_scope_id(scope: str, scope_id: Optional[str]) -> Optional[str]:
 
     A session note's scope id is the session name and an agent note's is the profile
     name. Receipts hold neither, so those two become a digest that still tells two
-    notes apart. A project id is stored as it is.
+    notes apart. A project id is stored as it is. Global and federated notes have no
+    scope id, whatever a caller passes.
     """
-    if scope_id is None:
+    if scope_id is None or scope in ("global", "federated"):
         return None
     if scope in ("session", "agent"):
         return hashlib.sha256(f"{scope}:{scope_id}".encode("utf-8")).hexdigest()[:16]
@@ -62,10 +65,13 @@ def _stamp(moment: datetime) -> str:
 
 
 @contextmanager
-def _transaction(database_file: Union[str, Path]) -> Iterator[sqlite3.Connection]:
-    """One write transaction that waits at most ``BUSY_TIMEOUT_MS`` for locks in all.
+def _transaction(
+    database_file: Union[str, Path], *, write: bool = True
+) -> Iterator[sqlite3.Connection]:
+    """One transaction that waits at most ``BUSY_TIMEOUT_MS`` for locks in all.
 
-    ``mode=rw`` never creates a database.
+    ``mode=rw`` never creates a database. With ``write=False`` it doesn't ask for the
+    write lock, so another writer doesn't hold it up.
     """
     deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
     connection = sqlite3.connect(
@@ -75,7 +81,7 @@ def _transaction(database_file: Union[str, Path]) -> Iterator[sqlite3.Connection
         isolation_level=None,
     )
     with closing_transaction(connection):
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield connection
         # The commit can wait too, for a reader. It gets only what is left.
         left_ms = max(0, int((deadline - time.monotonic()) * 1000))
@@ -209,23 +215,30 @@ def record(
         count_lost(exc)
 
 
-def _maintain(database_file: Union[str, Path], work: Callable[[sqlite3.Connection], int]) -> int:
-    """Run ``work`` in a write transaction, asking again while the database is busy.
+def _maintain(
+    database_file: Union[str, Path],
+    work: Callable[[sqlite3.Connection], int],
+    *,
+    write: bool = True,
+    attempts: Optional[int] = None,
+) -> int:
+    """Run ``work`` in one transaction, asking again while the database is busy.
 
     Returns 0 when there is no database or it has no receipt tables yet.
     """
     if not Path(database_file).is_file():
         return 0
-    for attempt in range(1, LOCK_ATTEMPTS + 1):
+    last = attempts or LOCK_ATTEMPTS
+    for attempt in range(1, last + 1):
         try:
-            with _transaction(database_file) as connection:
+            with _transaction(database_file, write=write) as connection:
                 if not connection.execute(
                     "SELECT 1 FROM sqlite_master WHERE name = 'memory_usage_notes'"
                 ).fetchone():
                     return 0
                 return work(connection)
         except sqlite3.OperationalError as exc:
-            if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY or attempt == LOCK_ATTEMPTS:
+            if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY or attempt == last:
                 raise
     return 0
 
@@ -237,40 +250,57 @@ def blank_note(
     source_kind: str,
     *,
     database_file: Optional[Union[str, Path]] = None,
+    attempts: Optional[int] = None,
 ) -> int:
-    """Remove a forgotten note's name from every receipt; the counts stay. May raise."""
+    """Remove a forgotten note's name from every receipt; the counts stay. May raise.
 
-    def work(connection: sqlite3.Connection) -> int:
+    Looks first, so a note without receipts never waits for the write lock.
+    """
+    where = "WHERE key = ? AND scope = ? AND scope_id IS ? AND source_kind = ?"
+    note = (key[:MAX_IDENTITY_CHARS], scope, stored_scope_id(scope, scope_id), source_kind)
+    target = database_file or constants.DATABASE_FILE
+
+    def look(connection: sqlite3.Connection) -> int:
+        found = connection.execute(f"SELECT 1 FROM memory_usage_notes {where} LIMIT 1", note)
+        return int(found.fetchone() is not None)
+
+    def blank(connection: sqlite3.Connection) -> int:
         return connection.execute(
-            "UPDATE memory_usage_notes SET key = '', scope_id = NULL "
-            "WHERE key = ? AND scope = ? AND scope_id IS ? AND source_kind = ?",
-            (key[:MAX_IDENTITY_CHARS], scope, stored_scope_id(scope, scope_id), source_kind),
+            f"UPDATE memory_usage_notes SET key = '', scope_id = NULL {where}", note
         ).rowcount
 
-    return _maintain(database_file or constants.DATABASE_FILE, work)
+    if not _maintain(target, look, write=False, attempts=attempts):
+        return 0
+    return _maintain(target, blank, attempts=attempts)
 
 
 def sweep() -> int:
-    """Delete events past ``RETENTION_DAYS``, then the oldest over ``MAX_NOTE_ROWS``. May raise.
+    """Delete events past ``RETENTION_DAYS`` and the oldest over the row totals. May raise.
 
+    Local and remote rows have a total each, so remote ones never push out local ones.
     Returns the number of events deleted. Runs whether or not the switch is on.
     """
 
     def work(connection: sqlite3.Connection) -> int:
         cutoff = _stamp(datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS))
-        over = connection.execute(
-            "SELECT event_id FROM memory_usage_notes "
-            "ORDER BY event_id DESC, position DESC LIMIT 1 OFFSET ?",
-            (MAX_NOTE_ROWS,),
-        ).fetchone()
-        expired = (cutoff, over[0] if over else 0)
-        connection.execute(
-            "DELETE FROM memory_usage_notes WHERE event_id IN "
-            "(SELECT id FROM memory_usage_events WHERE created_at < ? OR id <= ?)",
-            expired,
-        )
-        return connection.execute(
-            "DELETE FROM memory_usage_events WHERE created_at < ? OR id <= ?", expired
-        ).rowcount
+        deleted = 0
+        for origin, most in (("local", MAX_NOTE_ROWS), ("remote", MAX_REMOTE_NOTE_ROWS)):
+            over = connection.execute(
+                "SELECT n.event_id FROM memory_usage_notes n "
+                "JOIN memory_usage_events e ON e.id = n.event_id WHERE e.origin = ? "
+                "ORDER BY n.event_id DESC, n.position DESC LIMIT 1 OFFSET ?",
+                (origin, most),
+            ).fetchone()
+            expired = (origin, cutoff, over[0] if over else 0)
+            which = "WHERE origin = ? AND (created_at < ? OR id <= ?)"
+            connection.execute(
+                "DELETE FROM memory_usage_notes WHERE event_id IN "
+                f"(SELECT id FROM memory_usage_events {which})",
+                expired,
+            )
+            deleted += connection.execute(
+                f"DELETE FROM memory_usage_events {which}", expired
+            ).rowcount
+        return deleted
 
     return _maintain(constants.DATABASE_FILE, work)

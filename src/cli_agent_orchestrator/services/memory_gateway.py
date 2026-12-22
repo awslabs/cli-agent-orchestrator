@@ -259,7 +259,12 @@ async def record_opened(
     *,
     origin: Literal["local", "remote"],
 ) -> None:
-    """Record that an agent opened a note. Never raises and never changes ``reply``."""
+    """Record that an agent opened a note. Never raises and never changes ``reply``.
+
+    A forget that ran since the note was read found no receipt to blank, so the receipt
+    is checked again once it is written. That asks for the write lock only once, because
+    the caller is waiting for the note.
+    """
     try:
         from cli_agent_orchestrator.services import memory_usage_receipt
     except Exception as exc:  # noqa: BLE001 — a receipt must not fail the read
@@ -267,14 +272,20 @@ async def record_opened(
         return
     try:
         size = len(json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        await asyncio.to_thread(
-            memory_usage_receipt.record,
-            "opened",
-            terminal_id=(terminal_context or {}).get("terminal_id"),
-            origin=origin,
-            notes=[service._identity(memory) for memory in opened],
-            result_bytes=size,
-        )
+        notes = [service._identity(memory) for memory in opened]
+
+        def write() -> None:
+            memory_usage_receipt.record(
+                "opened",
+                terminal_id=(terminal_context or {}).get("terminal_id"),
+                origin=origin,
+                notes=notes,
+                result_bytes=size,
+            )
+            for note in notes:
+                service._blank_usage_receipts(*note, attempts=1)
+
+        await asyncio.to_thread(write)
     except Exception as exc:  # noqa: BLE001 — a receipt must not fail the read
         memory_usage_receipt.count_lost(exc)
 
