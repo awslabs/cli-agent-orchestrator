@@ -44,18 +44,21 @@ A follow-up's wait starts after CAO has typed it and checked that the worker pic
 
 ### After a Restart
 
-Storing a message, opening its wait, typing it and closing the wait are separate database writes, so `cao-server` can stop between any two of them. At its next start, before it delivers anything, it puts the open waits right:
+Storing a message, opening its wait, typing it and closing the wait are separate database writes, so `cao-server` can stop between any two of them. At its next start, before its regular deliveries begin, it puts the open waits right. (On herdr, the notices below can already be typed while it does this.)
 
 - A wait whose message was delivered but that had not started is started. You hear about it when the worker stops, as usual.
 - A reply that was stored but not yet linked to your wait is linked, so you are not told that the worker went idle without answering.
-- A follow-up to your own worker that was stored without a wait gets one.
-- A message that failed for good, but was not reported yet, is reported to its sender. If your own `send_message` call returned that failure just before the restart, you can get it a second time as a notice.
+- A follow-up to your own worker that was stored without a wait gets one, unless the worker has written to you since: any later message from it ends the wait.
+- A message that failed for good, but was not reported yet, is reported to its sender. If your own `send_message` call already returned that failure, you can get it a second time as a notice when the server stopped before the wait closed. That is usually a matter of milliseconds, but if the worker wrote to you while your message was being typed, the wait stays open until the worker's message is delivered.
 - A wait on a worker that no longer exists is closed, with a notice.
 
-Two things cannot be recovered:
+A row that cannot be read is skipped and named in the server log by its id. The other waits are still put right.
+
+Three things cannot be recovered:
 
 - **A message that was being typed.** CAO marks a message DELIVERED just before it types it, so afterwards it cannot tell whether the text arrived, and does not type it again. If the message was a follow-up, you still hear when the worker stops.
 - **A new wait asked for with `expect_reply`** on a terminal that is not your worker, when the server stops before it answers your `send_message`. The call then fails. Check the receiver's terminal, and send the message again if it did not arrive.
+- **Terminals lost in a reboot of the machine.** Their rows are still there but their panes are gone, so CAO cannot tell whether those workers ended. Waits on them stay open until those terminals are deleted or cleaned up.
 
 ## Standard Delivery
 
