@@ -163,9 +163,22 @@ A closed agent goes the normal delete way: CAO saves its scrollback and
 
 The server log says how each pass went when it closed something, deferred a close or
 hit an error, for example
-`idle sweep: {'busy': 2, 'pending_inbox': 1, 'closed': 1}`. `busy` includes agents
-waiting on your answer and agents in `error`. `unknown` counts terminals whose status
-CAO could not read.
+`idle sweep: {'busy': 2, 'pending_inbox': 1, 'closed': 1}`. Each terminal is counted
+once, under the first reason it stays open, or under what happened to it:
+
+| Key | Meaning |
+|---|---|
+| `closed` | closed by this pass |
+| `deferred` | chosen to close, but the delete could not finish; tried again next pass |
+| `errors` | reading or closing the terminal failed; the pass went on with the rest |
+| `not_eligible` | not a child (no creator), or a launch that never finished starting |
+| `kept` | kept by `terminal.keep_finished` |
+| `busy` | working, waiting on your answer, in `error`, or a message is being delivered to it |
+| `unknown` | CAO could not read its status |
+| `pending_inbox` | it has pending inbox messages |
+| `waiting` | it is waiting for a reply from another agent |
+| `no_record` | no status row in its current launch, so no start to measure from |
+| `recent` | quiet, but for less than `idle_minutes` |
 
 ## Keep finished agents (for workshops and debugging)
 
