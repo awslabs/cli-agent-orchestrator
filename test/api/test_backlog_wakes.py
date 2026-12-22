@@ -990,6 +990,10 @@ def test_another_workplaces_heavy_attempts_and_sources_do_not_count(cao, tmp_pat
     other_root.mkdir()
     with client() as api:
         start(api, tmp_path, clock)
+        # This workplace's source row comes first, so a read across workplaces would find the
+        # other workplace's fresher row last, whichever order SQLite returns them in.
+        feed(api, 1)
+        refresh(api)
         register(api, other_root, slug="other")
         submit(
             api,
@@ -1013,8 +1017,6 @@ def test_another_workplaces_heavy_attempts_and_sources_do_not_count(cao, tmp_pat
             observation="open",
         )
         assert api.post(f"{OTHER}/refresh").status_code == 200
-        feed(api, 1)
-        refresh(api)
         clock[0] += 590 * SECOND
         # The other workplace's same-named source is fresh; this one's expires before the pass.
         submit(
@@ -1039,7 +1041,13 @@ def test_another_workplaces_heavy_attempts_and_sources_do_not_count(cao, tmp_pat
             database,
             "SELECT COUNT(*) FROM backlog_attempts WHERE workplace='other' AND closed_at IS NULL",
         ) == [(1,)]
-        assert last_woken(database) == ["d-heavy"]
+        here = rows(
+            database,
+            """SELECT wake_id FROM backlog_wakes WHERE workplace='demo'
+               ORDER BY created_at DESC LIMIT 1""",
+        )
+        assert here, "d-heavy has a free heavy slot here and should wake"
+        assert woken(database, here[0][0]) == ["d-heavy"]
         assert decisions(api)["d-src"] == "source_unavailable"
 
 
