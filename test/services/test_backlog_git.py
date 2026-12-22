@@ -367,18 +367,18 @@ def test_repo_fsmonitor_and_hook_scripts_never_run(tmp_path, git_home):
 
 
 def test_every_git_call_has_the_fixed_safe_prefix(tmp_path, git_home, monkeypatch):
-    from cli_agent_orchestrator.services.done_checks import git as git_facts
+    from cli_agent_orchestrator.utils import git as git_runner
 
     repo = tmp_path / "repo"
     first = make_repo(repo, git_home)
     calls = []
-    real = git_facts.subprocess.Popen
+    real = git_runner.subprocess.Popen
 
     def spy(argv, **kwargs):
         calls.append((list(argv), kwargs))
         return real(argv, **kwargs)
 
-    monkeypatch.setattr(git_facts.subprocess, "Popen", spy)
+    monkeypatch.setattr(git_runner.subprocess, "Popen", spy)
     assert read(repo, first)["contains"] is True
     assert len(calls) == 4
     assert calls[0][0][8:] == [

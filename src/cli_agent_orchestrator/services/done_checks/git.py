@@ -8,8 +8,8 @@ Facts are ``{"ref_head": <sha>, "contains": bool}``, ``{"commit_present": False}
 
 import os
 import re
-import signal
-import subprocess
+
+from cli_agent_orchestrator.utils.git import GitFailure, run_git, scrubbed_git_environment
 
 GIT_TIMEOUT_SECONDS: float = 5
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -30,53 +30,34 @@ def _prefix(directory: str) -> list[str]:
 
 
 def _environment(directory: str) -> dict[str, str]:
-    # Drop every inherited GIT_* name (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG*,
-    # GIT_EXEC_PATH, GIT_ALTERNATE_OBJECT_DIRECTORIES, ...), as utils/git_baseline.py does.
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    environment.update(
+    # Every inherited GIT_* name is dropped and the safe base set by utils/git.py.
+    return scrubbed_git_environment(
         {
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_OPTIONAL_LOCKS": "0",
             "GIT_CONFIG_NOSYSTEM": "1",
             # Never discover a repository above the named directory.
             "GIT_CEILING_DIRECTORIES": os.path.dirname(directory),
             # A partial clone would lazily fetch a missing object: refuse every transport.
             "GIT_ALLOW_PROTOCOL": "none",
             "GIT_NO_LAZY_FETCH": "1",
-            "LC_ALL": "C",
-            "LANG": "C",
         }
     )
-    return environment
 
 
 def _run(directory: str, *args: str) -> tuple[int, str] | None:
-    """Return (exit code, stdout), or None when git can't run or runs out of time."""
-    try:
-        process = subprocess.Popen(
-            [*_prefix(directory), *args],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env=_environment(directory),
-            start_new_session=True,
-        )
-    except (OSError, ValueError):
+    """Return (exit code, stdout), or None when git can't run, runs out of time or isn't ASCII."""
+    # Its own session, so a timeout kills the whole group and a child holding the pipe can't
+    # outlive the bound.
+    outcome = run_git(
+        args,
+        prefix=_prefix(directory),
+        env=_environment(directory),
+        timeout=GIT_TIMEOUT_SECONDS,
+        new_session=True,
+        output="ascii",
+    )
+    if isinstance(outcome, GitFailure):
         return None
-    try:
-        output, _ = process.communicate(timeout=GIT_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        # Kill the whole session so a child holding the pipe can't outlive the bound.
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except OSError:
-            process.kill()
-        process.communicate()
-        return None
-    try:
-        return process.returncode, output.decode("ascii").strip()
-    except UnicodeDecodeError:
-        return None
+    return outcome.returncode, outcome.stdout.strip()
 
 
 def read_contains(directory: str, commit: str, ref: str) -> dict | None:
