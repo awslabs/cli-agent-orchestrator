@@ -866,8 +866,13 @@ The spec-route scope checks apply when authentication is enabled.
     envelope that does not parse.
 
   The terminal journal write is made up to three times (two retries). No retry
-  starts once one second has passed since the first attempt, so a journal that stays
-  locked is tried at most twice. If every attempt fails, the server logs
+  starts once one second has passed since the first attempt. An attempt on a locked
+  journal waits out the 5 s busy timeout, so such a write is tried once; failures that
+  return quickly get the retries. The limit keeps `cao workflow cancel` on a script run,
+  which waits for this write, from spending three busy waits on it. Script and YAML runs
+  that finish on their own share the limit. They publish the terminal state only after
+  the write returns, so it is reported sooner, but the row stays non-terminal even if a
+  later attempt might have succeeded. If every attempt fails, the server logs
   `terminal journal write failed for run '<run_id>'`
   at ERROR, and this route reports the run's in-memory terminal `state` and
   `current_step_id`, so `cao workflow wait` and MCP `workflow_wait` end. The journal
