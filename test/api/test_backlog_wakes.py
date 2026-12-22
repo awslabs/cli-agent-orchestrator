@@ -31,7 +31,13 @@ from test.api.test_backlog_attempts import (  # noqa: F401
     rows,
     tables,
 )
-from test.api.test_backlog_conductor import CONDUCTOR, cao, conductor_put, terminal  # noqa: F401
+from test.api.test_backlog_conductor import (  # noqa: F401
+    CONDUCTOR,
+    cao,
+    conductor_put,
+    end_launch,
+    terminal,
+)
 from uuid import uuid4
 
 import pytest
@@ -887,6 +893,248 @@ def test_ready_before_counts_is_gates_one_to_six(cao, tmp_path, clock):
         "a-2": ("episode_cap", True),
         "person": ("no_worker_check", False),
     }
+
+
+# ------------------------------------------------------------------ C2. order, scoping, quiet passes
+
+OTHER = "/backlog/workplaces/other"
+
+
+def _reserve_after_refresh(engines, database, key):
+    """A hook that reserves a task attempt for ``key`` after the refresh commits."""
+
+    def reserve(slug):
+        engine(engines).pause_before_wake = None
+        with closing_transaction(sqlite3.connect(database)) as connection:
+            (item_id,) = connection.execute(
+                "SELECT item_id FROM backlog_items WHERE item_key=?", (key,)
+            ).fetchone()
+            connection.execute(
+                """INSERT INTO backlog_requests
+                   (workplace,request_id,fingerprint,actor,trust,channel,intent,received_at)
+                   VALUES ('demo',?,'f','local-operator','advisory','http','{}',1)""",
+                ("e" * 64,),
+            )
+            connection.execute(
+                """INSERT INTO backlog_attempts
+                   (workplace,attempt_id,item_id,request_id,kind,status,opened_by,weight,actor,
+                    trust,opened_at,version)
+                   VALUES ('demo',?,?,?,'task','reserved','start','light','local-operator',
+                           'advisory',1,1)""",
+                ("e" * 64, item_id, "e" * 64),
+            )
+            connection.commit()
+
+    engine(engines).pause_before_wake = reserve
+
+
+def test_a_person_only_item_with_a_live_attempt_reads_attempt_live(cao, tmp_path, clock):
+    """Gate 2 comes before gate 3: an item failing both reports the earlier one."""
+    database, settings, engines = cao
+    configure(settings, DRY)
+    with client() as api:
+        _reserve_after_refresh(engines, database, "person")
+        small(api, tmp_path, clock, "person", check=PERSON)
+        assert decisions(api) == {"person": "attempt_live"}
+
+
+def test_gates_four_five_and_six_report_in_order(cao, tmp_path, clock):
+    """A heavy item with no slot, a stale projection and an expired source reads the source."""
+    database, settings, engines = cao
+    configure(settings, DRY, max_heavy=0)
+    with client() as api:
+        start(api, tmp_path, clock)
+        feed(api, 1)
+        ready(api, "h-src", weight="heavy", source_key="feed")
+        ready(api, "h-stale", weight="heavy")
+        ready(api, "h-plain", weight="heavy")
+
+        def age_it(slug):
+            engine(engines).pause_before_wake = None
+            clock[0] += 610 * SECOND
+
+        engine(engines).pause_before_wake = age_it
+        refresh(api)
+        assert ledger(database) == []
+        found = decisions(api)
+        assert found["h-src"] == "source_unavailable"
+        assert found["h-stale"] == "projection_stale"
+        # Refreshed now, the same heavy item fails only gate 6.
+        refresh(api)
+        assert decisions(api)["h-plain"] == "heavy_capacity"
+
+
+def test_a_capped_item_inside_its_spacing_reads_episode_cap(cao, tmp_path, clock):
+    """Gate 7 comes before gate 8."""
+    database, settings, _ = cao
+    configure(settings, DRY | {"max_per_episode": 1})
+    with client() as api:
+        small(api, tmp_path, clock, "one")
+        assert len(ledger(database)) == 1
+        tick(api, clock, 10)
+        assert decisions(api) == {"one": "episode_cap"}
+
+
+def test_another_workplaces_heavy_attempts_and_sources_do_not_count(cao, tmp_path, clock):
+    database, settings, engines = cao
+    configure(settings, DRY, max_heavy=1)
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    with client() as api:
+        start(api, tmp_path, clock)
+        register(api, other_root, slug="other")
+        submit(
+            api,
+            "observe_source",
+            path=OTHER,
+            source_key="feed",
+            source_generation=1,
+            source_health="healthy",
+        )
+        add(api, "o-heavy", weight="heavy", source_key="feed", path=OTHER)
+        submit(api, "approve", key="o-heavy", path=OTHER)
+        assert api.post(f"{OTHER}/refresh").status_code == 200
+        submit(
+            api,
+            "observe_attempt",
+            path=OTHER,
+            key="o-heavy",
+            source_key="feed",
+            source_generation=1,
+            external_ref="ext-other",
+            observation="open",
+        )
+        assert api.post(f"{OTHER}/refresh").status_code == 200
+        feed(api, 1)
+        refresh(api)
+        clock[0] += 590 * SECOND
+        # The other workplace's same-named source is fresh; this one's expires before the pass.
+        submit(
+            api,
+            "observe_source",
+            path=OTHER,
+            source_key="feed",
+            source_generation=2,
+            source_health="healthy",
+        )
+        assert api.post(f"{OTHER}/refresh").status_code == 200
+        ready(api, "d-heavy", weight="heavy")
+        ready(api, "d-src", source_key="feed")
+
+        def expire(slug):
+            engine(engines).pause_before_wake = None
+            clock[0] += 20 * SECOND
+
+        engine(engines).pause_before_wake = expire
+        refresh(api)
+        assert rows(
+            database,
+            "SELECT COUNT(*) FROM backlog_attempts WHERE workplace='other' AND closed_at IS NULL",
+        ) == [(1,)]
+        assert last_woken(database) == ["d-heavy"]
+        assert decisions(api)["d-src"] == "source_unavailable"
+
+
+def test_a_ledger_item_keeps_the_previous_wake_time(cao, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "one")
+        first = clock[0]
+        tick(api, clock, 1_800)
+    assert (
+        rows(
+            database,
+            """SELECT i.prior_last_wake_at FROM backlog_wake_items i JOIN backlog_wakes w
+           ON w.workplace=i.workplace AND w.wake_id=i.wake_id ORDER BY w.created_at""",
+        )
+        == [(None,), (first,)]
+    )
+
+
+def test_unbound_since_is_set_while_unbound_and_cleared_by_a_live_bind(cao, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "one", bound=False)
+        assert rows(database, "SELECT unbound_since FROM backlog_wake_workplace") == [(T0,)]
+        terminal(CONDUCTOR, profile="cao_conductor", cwd=str(tmp_path))
+        assert conductor_put(api).status_code == 202
+        tick(api, clock, 10)
+        assert rows(database, "SELECT unbound_since FROM backlog_wake_workplace") == [(None,)]
+
+
+def test_a_held_item_is_in_the_preview_as_not_ready(cao, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "one", "held")
+        submit(api, "hold", key="held", who="user", on="none", ask="Wait")
+        tick(api, clock, 10)
+        assert show(api, "held")["state"] != "ready"
+        assert decisions(api) == {"one": "spacing", "held": "not_ready"}
+
+
+def test_a_start_writes_no_wake_row(cao, tmp_path, clock):
+    """§2.2: no wake pass after start's pre-pass, even when one would wake."""
+    from test.api.test_backlog_conductor import started
+
+    database, settings, _ = cao
+    configure(settings, DRY, mcp=True)
+    with client() as api:
+        small(api, tmp_path, clock, "one", "two")
+        clock[0] += 1_800 * SECOND
+        before = (ledger(database), wake_events(database))
+        started(api, "one")
+        assert (ledger(database), wake_events(database)) == before
+
+
+def test_a_quiet_pass_writes_nothing(cao, tmp_path, clock):
+    """Same skip reason, nothing new: the workplace row, episodes and history don't move."""
+    database, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "one")
+        tick(api, clock, 10)
+
+        def state():
+            return (
+                rows(database, "SELECT * FROM backlog_wake_workplace"),
+                rows(database, "SELECT * FROM backlog_wake_episodes"),
+                wake_events(database),
+            )
+
+        before = state()
+        assert before[0][0][0] == "demo"
+        tick(api, clock, 10)
+        assert state() == before
+
+
+def test_the_conductor_gate_needs_the_launch_still_live(cao, tmp_path, clock):
+    """`observed` alone isn't enough: an ended launch reads as not live before any refresh."""
+    database, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "one")
+        assert preview(api)["conductor_gate"] == "live"
+        end_launch(CONDUCTOR)
+        assert rows(database, "SELECT observed FROM backlog_conductors") == [("live",)]
+        assert preview(api)["conductor_gate"] != "live"
+
+
+def test_a_repeated_skip_reason_after_a_wake_is_recorded_again(cao, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "one")
+        tick(api, clock, 10)
+        tick(api, clock, 1_800)
+        assert len(ledger(database)) == 2
+        tick(api, clock, 10)
+    assert [payload["skip_reason"] for *_, payload in wake_events(database, "wake_skipped")] == [
+        "conductor_spacing",
+        "conductor_spacing",
+    ]
 
 
 # ------------------------------------------------------------------ D. ledger and episodes
