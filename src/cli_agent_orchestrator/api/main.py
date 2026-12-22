@@ -11590,7 +11590,7 @@ async def mark_inbox_messages_read_endpoint(
     body: MarkInboxReadBody,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict[str, Any]:
-    """Mark this terminal's own pending messages as read, so they are never typed.
+    """Mark messages that are pending for this terminal as read, so they are never typed.
 
     ``marked`` lists the ids this call marked. ``working`` is false when the
     terminal was not in the middle of a turn: then nothing was marked, and the

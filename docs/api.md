@@ -757,8 +757,8 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   messages. A read accepts `after_id`: it returns only messages with a higher
   id, and `order=asc` then sorts by id, so the last id is a safe cursor. Each
   row has `is_system_notice`, true for a notice that CAO wrote itself.
-- `POST /terminals/{terminal_id}/inbox/messages/read` marks the terminal's own
-  pending messages as read, so they are never typed; requires `cao:write` or
+- `POST /terminals/{terminal_id}/inbox/messages/read` marks messages
+  that are pending for this terminal as read, so they are never typed; requires `cao:write` or
   `cao:admin`. The body is `{"ids": [...]}`, 1 to 100 message ids. It returns
   `{"marked": [...], "working": true}`. `working` is false when the terminal was
   not `processing`; then nothing was marked. Ids that are not pending, or not
