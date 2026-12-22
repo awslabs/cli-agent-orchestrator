@@ -311,9 +311,13 @@ class RefreshCoordinator:
                 result["wake_reason"] = self.wake_settings.reason
         if slug is not None:
             with connect(self.database, "read") as connection:
-                result |= store.workplace_status(connection, slug, now_ms())
+                now = now_ms()
+                result |= store.workplace_status(connection, slug, now)
                 if self.attempts is not None:
                     result |= store.attempt_status(connection, slug)
+                if self.wakes is not None:
+                    # Per workplace, `wake` is the detail; it carries the mode as `wake.mode`.
+                    result["wake"] = wakes.workplace_status(connection, slug, self.wakes, now)
         return result
 
     def list_items(self, slug: str, **filters: Any) -> dict:
@@ -322,9 +326,24 @@ class RefreshCoordinator:
 
     def show(self, slug: str, item_id: str) -> dict:
         with connect(self.database, "read") as connection:
-            return store.show(
+            body = store.show(
                 connection, slug, item_id, now_ms(), attempts=self.attempts is not None
             )
+            if self.wakes is not None:
+                body["wake"] = wakes.item_wake(
+                    connection, slug, item_id, body["episode_id"], self.wakes
+                )
+            return body
+
+    def wake_preview(self, slug: str) -> dict:
+        """Slice 3: the preview, in a read transaction. It writes nothing."""
+        assert self.wakes is not None and self.attempts is not None
+        with connect(self.database, "read") as connection:
+            return wakes.preview(connection, slug, self.wakes, self.attempts.max_heavy, now_ms())
+
+    def wake_ledger(self, slug: str, after: int | None, limit: int) -> dict:
+        with connect(self.database, "read") as connection:
+            return wakes.ledger(connection, slug, after, limit)
 
     def item_attempts(self, slug: str, item_id: str, after: str | None, limit: int) -> dict:
         with connect(self.database, "read") as connection:

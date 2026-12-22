@@ -56,6 +56,7 @@ WRITE = Depends(auth.require_any_scope(auth.SCOPE_WRITE, auth.SCOPE_ADMIN))
 MAX_BODY = 32 * 1024
 T = TypeVar("T")
 WPATH = "/workplaces/{workplace}"
+WAKE_PAGE_SIZE = 50
 FORWARDED_HEADERS = {"forwarded", "x-real-ip", "x-original-forwarded-for"}
 
 
@@ -384,6 +385,29 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         if value.get("reason") == "task_refused":
             loop.request(slug)
         return JSONResponse(value, status_code=code)
+
+    if engine.wakes is not None:
+        # Slice 3, part 3a-1: read routes only, mounted only while wakes are active.
+
+        @router.get(WPATH + "/wakes", dependencies=[READ])
+        def wake_ledger(
+            request: Request,
+            workplace: str,
+            after: str | None = None,
+            limit: str = str(WAKE_PAGE_SIZE),
+        ):
+            _read_access(request)
+            return _call(
+                engine.wake_ledger,
+                _value(SLUG_ADAPTER, workplace),
+                _page_number(after, 0, 2**63 - 1) if after is not None else None,
+                _page_number(limit, 1, MAX_PAGE),
+            )
+
+        @router.get(WPATH + "/wakes/preview", dependencies=[READ])
+        def wake_preview(request: Request, workplace: str):
+            _read_access(request)
+            return _call(engine.wake_preview, _value(SLUG_ADAPTER, workplace))
 
     @router.get(WPATH + "/conductor", dependencies=[READ])
     def conductor_info(request: Request, workplace: str):

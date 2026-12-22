@@ -503,3 +503,140 @@ def _dry_run(
            WHERE workplace=?""",
         (now, slug),
     )
+
+
+# ------------------------------------------------------------------ reads (§2.4, §5.3, §6.1)
+
+
+def _render(candidate: Candidate) -> dict[str, Any]:
+    return {
+        "item_id": candidate.item_id,
+        "key": candidate.key,
+        "weight": candidate.weight,
+        "priority": candidate.priority,
+        "ready_since": candidate.ready_since,
+        "episode_id": candidate.episode_id,
+        "wake_count": candidate.count,
+        "ready_before_counts": candidate.ready_before_counts,
+        "decision": candidate.decision,
+    }
+
+
+def preview(
+    connection: sqlite3.Connection,
+    slug: str,
+    settings: WakeSettings,
+    max_heavy: int,
+    now: int,
+) -> dict[str, Any]:
+    """What a pass would do now, from the last committed projection and the current counts.
+
+    It runs in the caller's read transaction and writes nothing in any mode.
+    """
+    store.workplace(connection, slug)
+    gate, launch = conductor_gate(connection, slug)
+    found, selection = evaluate(connection, slug, settings, max_heavy, now)
+    closed = workplace_gate(settings, gate, launch, _workplace_row(connection, slug), now)
+    return {
+        "mode": settings.mode,
+        "as_of": now,
+        "conductor_gate": gate,
+        "workplace_gate": closed,
+        "would_send": [] if closed else [candidate.item_id for candidate in selection],
+        "items": [_render(candidate) for candidate in found],
+    }
+
+
+def ledger(
+    connection: sqlite3.Connection, slug: str, after: int | None, limit: int
+) -> dict[str, Any]:
+    """Ledger rows newest first, with their items. Rows a newer binary wrote are left out."""
+    store.workplace(connection, slug)
+    marks = ",".join("?" for _ in STATUSES)
+    paths = ",".join("?" for _ in PATHS)
+    clause, params = ("", ()) if after is None else (" AND created_at<?", (after,))
+    rows = connection.execute(
+        f"""SELECT wake_id, path, status, conductor_gate, conductor_launch_id, refresh_id,
+                   created_at, outcome_at FROM backlog_wakes
+            WHERE workplace=? AND status IN ({marks}) AND path IN ({paths}){clause}
+            ORDER BY created_at DESC, wake_id DESC LIMIT ?""",
+        (slug, *STATUSES, *PATHS, *params, limit + 1),
+    ).fetchall()
+    wakes = []
+    for row in rows[:limit]:
+        items = connection.execute(
+            """SELECT w.item_id, i.item_key AS key, w.episode_id, w.position, w.weight
+               FROM backlog_wake_items w JOIN backlog_items i
+                 ON i.workplace=w.workplace AND i.item_id=w.item_id
+               WHERE w.workplace=? AND w.wake_id=? ORDER BY w.position""",
+            (slug, row["wake_id"]),
+        ).fetchall()
+        wakes.append(dict(row) | {"items": [dict(item) for item in items]})
+    return {
+        "wakes": wakes,
+        "next_cursor": rows[limit - 1]["created_at"] if len(rows) > limit else None,
+    }
+
+
+def workplace_status(
+    connection: sqlite3.Connection, slug: str, settings: WakeSettings, now: int
+) -> dict[str, Any]:
+    gate, launch = conductor_gate(connection, slug)
+    row = _workplace_row(connection, slug)
+    outstanding = connection.execute(
+        """SELECT wake_id FROM backlog_wakes WHERE workplace=? AND path='message'
+           AND status IN ('enqueuing','queued') ORDER BY created_at DESC LIMIT 1""",
+        (slug,),
+    ).fetchone()
+    return {
+        "mode": settings.mode,
+        "conductor_gate": gate,
+        "workplace_gate": workplace_gate(settings, gate, launch, row, now),
+        # The message path is 3b's, behind `backlog.wake.message`; this binary has no path.
+        "message_path": "off",
+        "last_change_at": row["last_change_at"],
+        "last_skip_reason": row["last_skip_reason"],
+        "outstanding": outstanding[0] if outstanding is not None else None,
+    }
+
+
+def item_wake(
+    connection: sqlite3.Connection,
+    slug: str,
+    item_id: str,
+    episode_id: str | None,
+    settings: WakeSettings,
+) -> dict[str, Any]:
+    """`show`'s `wake` field for the item's current episode, in the current mode's columns."""
+    row = None
+    if episode_id is not None:
+        row = connection.execute(
+            """SELECT * FROM backlog_wake_episodes
+               WHERE workplace=? AND item_id=? AND episode_id=?""",
+            (slug, item_id, episode_id),
+        ).fetchone()
+    paths = ("dry_run",) if settings.simulated else ("message", "stop_hook")
+    outcome = connection.execute(
+        f"""SELECT w.status FROM backlog_wake_items i JOIN backlog_wakes w
+              ON w.workplace=i.workplace AND w.wake_id=i.wake_id
+            WHERE i.workplace=? AND i.item_id=? AND i.episode_id=?
+              AND w.path IN ({",".join("?" for _ in paths)})
+            ORDER BY w.created_at DESC LIMIT 1""",
+        (slug, item_id, episode_id, *paths),
+    ).fetchone()
+    if settings.simulated:
+        count, last = (row["dry_run_count"], row["dry_run_last_at"]) if row else (0, None)
+        path = "dry_run" if last is not None else None
+    else:
+        count, last = (row["wake_count"], row["last_wake_at"]) if row else (0, None)
+        path = row["last_path"] if row else None
+    body: dict[str, Any] = {
+        "episode_id": episode_id,
+        "wake_count": count,
+        "last_wake_at": last,
+        "last_path": path,
+        "last_outcome": outcome[0] if outcome is not None else None,
+    }
+    if settings.simulated:
+        body["simulated"] = True
+    return body

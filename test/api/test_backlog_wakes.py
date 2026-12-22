@@ -988,7 +988,8 @@ def test_a_preview_writes_nothing(cao, tmp_path, clock, monkeypatch):
         monkeypatch.setattr(runtime, "connect", Counted)
         body = preview(api)
         monkeypatch.setattr(runtime, "connect", original)
-        assert body["would_send"] and changes == [0]
+        assert len(body["items"]) == 2 and body["workplace_gate"] is None
+        assert changes == [0]
         assert state() == before
 
 
