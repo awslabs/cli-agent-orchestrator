@@ -56,6 +56,7 @@ from cli_agent_orchestrator.agent_plugins.validation import (
     rules_for_schema_id,
     unsupported_version_hint,
 )
+from cli_agent_orchestrator.models.agent_profile import _first_non_finite_number
 
 logger = logging.getLogger(__name__)
 
@@ -1009,7 +1010,11 @@ def load_and_map(
 
     try:
         cfg = json.loads(contained.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        # json.loads reads NaN, Infinity and -Infinity (not JSON) and 1e400 as non-finite (#1842).
+        bad_path = _first_non_finite_number(cfg, MCP_FILENAME, set())
+        if bad_path is not None:
+            raise ValueError(f"non-finite number (inf or nan) at {bad_path}")
+    except (OSError, ValueError, RecursionError) as exc:
         return MappedMcpResult(
             findings=(
                 Finding(

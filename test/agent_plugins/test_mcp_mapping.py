@@ -697,6 +697,79 @@ class TestLoadAndMap:
         assert result.valid
         assert [server.name for server in result.servers] == ["demo"]
 
+    @pytest.mark.parametrize(
+        "literal",
+        ["NaN", "Infinity", "-Infinity", "1e400", "-1e400"],
+    )
+    def test_a_non_finite_number_in_mcp_json_disables_all_of_the_plugins_mcp(
+        self, tmp_path, literal
+    ):
+        # Python's json reads NaN/Infinity (not JSON) and an overflowing 1e400 as
+        # non-finite floats. The file is refused whole: a clean sibling entry is not
+        # delivered either, where before only the entry holding the value was skipped.
+        text = (
+            '{"$schema": "%s", "mcpServers": {'
+            '"ok": {"type": "stdio", "command": "ok-server"}, '
+            '"demo": {"type": "stdio", "command": "demo-server", "timeout": %s}}}'
+            % (MCP_SCHEMA_ID, literal)
+        )
+        root = build_plugin(tmp_path / "p", "demo", mcp_text=text)
+        result = load_and_map(root, tmp_path / "data")
+        assert result.present is True
+        assert not result.valid
+        assert codes(result) == ["mcp.invalid_json"]
+        assert "mcp.json.mcpServers.demo.timeout" in result.findings[0].message
+        assert result.servers == ()
+
+    def test_a_non_finite_number_nested_in_a_list_names_its_index(self, tmp_path):
+        text = (
+            '{"$schema": "%s", "mcpServers": {"demo": {"type": "stdio", '
+            '"command": "demo-server", "args": ["--ok", NaN]}}}' % MCP_SCHEMA_ID
+        )
+        root = build_plugin(tmp_path / "p", "demo", mcp_text=text)
+        result = load_and_map(root, tmp_path / "data")
+        assert not result.valid
+        assert codes(result) == ["mcp.invalid_json"]
+        assert "mcp.json.mcpServers.demo.args[1]" in result.findings[0].message
+        assert result.servers == ()
+
+    def test_a_non_finite_number_in_1_1_0_extensions_disables_all_of_the_plugins_mcp(
+        self, tmp_path
+    ):
+        # The 1.1.0 schema leaves the contents of a server's ``extensions`` namespace
+        # objects unconstrained, so this value passes schema validation. The mapper does
+        # not carry ``extensions`` into the server config, but the file is still not JSON.
+        mcp_110 = "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json"
+        text = (
+            '{"$schema": "%s", "mcpServers": {'
+            '"ok": {"type": "stdio", "command": "ok-server"}, '
+            '"demo": {"type": "stdio", "command": "demo-server", '
+            '"extensions": {"com.example": {"timeout": NaN}}}}}' % mcp_110
+        )
+        root = build_plugin(tmp_path / "p", "demo", mcp_text=text)
+        result = load_and_map(root, tmp_path / "data")
+        assert result.present is True
+        assert not result.valid
+        assert codes(result) == ["mcp.invalid_json"]
+        assert (
+            "mcp.json.mcpServers.demo.extensions.com.example.timeout" in result.findings[0].message
+        )
+        assert result.servers == ()
+
+    def test_a_finite_number_is_left_to_the_schema_and_siblings_still_map(self, tmp_path):
+        # The walk refuses only non-finite numbers. A finite one is the schema's
+        # business: that entry is skipped, and its clean sibling is still delivered.
+        text = (
+            '{"$schema": "%s", "mcpServers": {'
+            '"ok": {"type": "stdio", "command": "ok-server"}, '
+            '"demo": {"type": "stdio", "command": "demo-server", "timeout": 1.5}}}' % MCP_SCHEMA_ID
+        )
+        root = build_plugin(tmp_path / "p", "demo", mcp_text=text)
+        result = load_and_map(root, tmp_path / "data")
+        assert result.valid
+        assert codes(result) == ["mcp.server_invalid"]
+        assert [server.name for server in result.servers] == ["ok"]
+
     def test_an_mcp_json_symlinked_outside_the_root_is_refused(self, tmp_path):
         root = build_plugin(tmp_path / "p", "demo")
         outside = tmp_path / "elsewhere.json"
