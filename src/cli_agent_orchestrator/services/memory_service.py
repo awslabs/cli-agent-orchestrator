@@ -680,6 +680,45 @@ def _project_bookkeeping_safe(operation: Callable[..., Any], *args: Any) -> Any:
         return None
 
 
+# (path, previous project, new project) already warned about in this process.
+_warned_skipped_joins: set[tuple[str, str, str]] = set()
+
+
+def _skip_known_path_join(path: str, previous: str, project_id: str) -> None:
+    """Record an undone receipt for a join CAO cannot prove, and warn once per process."""
+    from cli_agent_orchestrator.clients.database import record_skipped_project_join
+
+    receipt = _project_bookkeeping_safe(record_skipped_project_join, project_id, previous)
+    if receipt is None:
+        return
+    linkable = receipt["project_id"] == project_id
+    if linkable and not receipt["undone"]:
+        return  # the user linked it
+    warning_key = (path, previous, project_id)
+    if warning_key in _warned_skipped_joins:
+        return
+    _warned_skipped_joins.add(warning_key)
+    if linkable:
+        logger.warning(
+            "This folder belonged to project %s, but its remote is now project %s, so the old "
+            "project was not joined (receipt %s). Run `cao memory project link %s` only if this "
+            "is the same repository renamed, not a fork or another repository.",
+            previous,
+            project_id,
+            receipt["id"],
+            receipt["id"],
+        )
+    else:
+        logger.warning(
+            "This folder belonged to project %s, but its remote is now project %s, so the old "
+            "project was not joined. Its join receipt %s names another project, so it cannot be "
+            "linked here; `cao memory list --all` still finds its notes.",
+            previous,
+            project_id,
+            receipt["id"],
+        )
+
+
 def _resolve_project_id_v2(
     cwd: Optional[Path], cwd_hash: Optional[str], override: Optional[str]
 ) -> str:
@@ -687,6 +726,7 @@ def _resolve_project_id_v2(
         get_or_record_project_path,
         get_project_id_by_alias,
         get_project_join_target,
+        list_project_spellings,
         record_project_display_name,
         record_project_join,
         record_project_spelling,
@@ -734,7 +774,21 @@ def _resolve_project_id_v2(
             or (path_owner if path_owner != project_id else None)
         )
         if previous and previous != project_id:
-            _project_bookkeeping_safe(record_project_join, project_id, previous, "known_path")
+            # Only remote-derived projects have spellings. An override or folder-hash owner has
+            # none, and neither has a project known only from the legacy alias table.
+            spellings = (
+                _project_bookkeeping_safe(list_project_spellings, previous) if remote else []
+            )
+            same_remote = remote and (
+                previous == old_spelling
+                or old_spelling in {item.partition(":")[2] for item in spellings or ()}
+            )
+            if spellings is None:
+                pass  # unreadable: decide on a later resolution
+            elif spellings and not same_remote:
+                _skip_known_path_join(os.path.realpath(str(cwd)), previous, project_id)
+            else:
+                _project_bookkeeping_safe(record_project_join, project_id, previous, "known_path")
         elif not previous:
             _project_bookkeeping_safe(record_project_join, project_id, cwd_hash, "folder_hash")
     return project_id
@@ -778,7 +832,10 @@ def resolve_project_id(cwd: Optional[Path]) -> str:
     the display name, the folder path, the remote spelling and provenance-backed
     joins (``remote_spelling``, ``known_path``, ``folder_hash``) in the
     ``project_identity_*`` tables, and skips joins while the ``ssh -G`` lookup
-    has failed. Every write is best-effort and never blocks resolution.
+    has failed. A folder whose remote changed to another repository is not
+    joined to its old project: that join is recorded as an undone receipt, which
+    only ``cao memory project link`` activates. Every write is best-effort and
+    never blocks resolution.
 
     Raises ``ProjectIdentityResolutionError`` when all three sources fail.
     """

@@ -16,7 +16,7 @@ import hashlib
 import os
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 from unittest.mock import patch
 
 import pytest
@@ -623,7 +623,7 @@ def test_v2_no_git_gains_remote_and_split_restores_search(
     assert svc.base_dir / local_id not in svc._get_search_dirs("project", {"cwd": str(plain)})
 
 
-def test_v2_set_url_joins_but_fork_does_not(
+def test_v2_set_url_and_fork_are_not_joined_automatically(
     tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from cli_agent_orchestrator.clients.database import list_project_joins
@@ -647,7 +647,9 @@ def test_v2_set_url_joins_but_fork_does_not(
         check=True,
     )
     new_id = resolve_project_id(repo)
-    assert "github-com-acme-widgets" in {item["source_id"] for item in list_project_joins(new_id)}
+    assert "github-com-acme-widgets" not in {
+        item["source_id"] for item in list_project_joins(new_id)
+    }
     assert "github-com-other-widgets" not in {
         item["source_id"] for item in list_project_joins(new_id)
     }
@@ -1071,7 +1073,8 @@ def test_second_remote_change_hides_every_earlier_identity_but_list_all_finds_th
     _set_url(repo, "https://github.com/b/widgets.git")
     assert resolve_project_id(repo) == "github-com-b-widgets"
     names_b = {d.name for d in svc._get_search_dirs("project", context)}
-    assert {id_a, "github-com-b-widgets"} <= names_b
+    assert "github-com-b-widgets" in names_b
+    assert not ({id_a, folder} & names_b)
 
     _set_url(repo, "https://github.com/c/widgets.git")
     assert resolve_project_id(repo) == "github-com-c-widgets"
@@ -1456,3 +1459,512 @@ def test_shared_override_alias_is_claimed_by_the_first_repository_only(
     claims = [j for j in list_all_project_joins() if j["source_id"] == "shared-notes"]
     assert [(c["project_id"], c["kind"]) for c in claims] == [(id_one, "known_path")]
     assert id_one != id_two
+
+
+# ---------------------------------------------------------------------------
+# A folder whose remote is another repository does not join its old project
+# ---------------------------------------------------------------------------
+
+_REPO_A = "https://github.com/acme/widgets.git"
+_REPO_B = "https://github.com/unrelated/gadgets.git"
+_ID_A = "github-com-acme-widgets"
+_ID_B = "github-com-unrelated-gadgets"
+_SKIP_LOGGER = "cli_agent_orchestrator.services.memory_service"
+
+
+@pytest.fixture(autouse=True)
+def isolate_skipped_join_warnings() -> Any:
+    from cli_agent_orchestrator.services import memory_service
+
+    warned = getattr(memory_service, "_warned_skipped_joins", set())
+    warned.clear()
+    yield
+    warned.clear()
+
+
+def _all_joins() -> list[dict[str, Any]]:
+    from cli_agent_orchestrator.clients.database import list_all_project_joins
+
+    return list_all_project_joins()
+
+
+def _known_path_receipts() -> list[tuple[str, str, bool]]:
+    return [
+        (join["source_id"], join["project_id"], join["undone"])
+        for join in _all_joins()
+        if join["kind"] == "known_path"
+    ]
+
+
+def _join_actions(join_id: str) -> list[str]:
+    from cli_agent_orchestrator.clients.database import ProjectJoinEventModel, SessionLocal
+
+    with SessionLocal() as session:
+        return [
+            row.action
+            for row in session.query(ProjectJoinEventModel)
+            .filter_by(join_id=join_id)
+            .order_by(ProjectJoinEventModel.id)
+        ]
+
+
+def _store_note(svc: MemoryService, repo: Path, key: str = "note-of-a") -> None:
+    _run(
+        svc.store(
+            content=f"Body of {key}",
+            scope="project",
+            memory_type="project",
+            key=key,
+            terminal_context={"cwd": str(repo)},
+        )
+    )
+
+
+def _sees(svc: MemoryService, repo: Path, key: str = "note-of-a") -> bool:
+    """Whether recall and injection find the note; both must agree."""
+    context = {"cwd": str(repo)}
+    recalled = key in {
+        hit.key for hit in _run(svc.recall(query=key, scope="project", terminal_context=context))
+    }
+    injected = key in svc.get_memory_context(context)
+    assert recalled == injected
+    return recalled
+
+
+def _reclone(repo: Path, url: str) -> None:
+    import shutil
+
+    shutil.rmtree(repo)
+    _init_repo(repo, url)
+
+
+def _memory_cli(
+    monkeypatch: pytest.MonkeyPatch, svc: MemoryService, repo: Path, *arguments: str
+) -> str:
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.memory import memory
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.memory._get_memory_service", lambda: svc
+    )
+    monkeypatch.chdir(repo)
+    result = CliRunner().invoke(memory, list(arguments))
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def _fake_ssh(monkeypatch: pytest.MonkeyPatch) -> dict[str, Optional[str]]:
+    """Answer ``ssh -G`` from ``state['hostname']``; None makes the lookup fail."""
+    from cli_agent_orchestrator.services import memory_service
+
+    original_run = memory_service.subprocess.run
+    state: dict[str, Optional[str]] = {"hostname": "github.com"}
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[:2] == ["ssh", "-G"]:
+            if state["hostname"] is None:
+                raise subprocess.TimeoutExpired(command, 2)
+            return subprocess.CompletedProcess(command, 0, f"hostname {state['hostname']}\n", "")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(memory_service.subprocess, "run", run)
+    return state
+
+
+def _forget_ssh_lookups() -> None:
+    from cli_agent_orchestrator.services import memory_service
+
+    memory_service._successful_ssh_hostname.cache_clear()
+    memory_service._ssh_failed_until.clear()
+
+
+def test_unrelated_repository_cloned_into_an_old_path_is_not_joined(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    _init_repo(repo, _REPO_A)
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    assert _sees(svc, repo)
+
+    _reclone(repo, _REPO_B)
+    assert not _sees(svc, repo)
+    assert resolve_project_id(repo) == _ID_B
+    assert _known_path_receipts() == [(_ID_A, _ID_B, True)]
+    receipt = next(join for join in _all_joins() if join["kind"] == "known_path")
+    assert _join_actions(receipt["id"]) == ["skip"]
+    listed = _memory_cli(monkeypatch, svc, repo, "project", "list")
+    assert [line for line in listed.splitlines() if "known_path" in line] == [
+        f"  {receipt['id']}  {_ID_A}  known_path  undone"
+    ]
+
+    # A itself is untouched: a new clone of it at the same path finds its note.
+    _reclone(repo, _REPO_A)
+    assert _sees(svc, repo)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "git@github.com:acme/widgets.git",
+        "ssh://git@github.com/acme/widgets",
+        "https://github.com/acme/widgets",
+    ],
+)
+def test_same_remote_in_another_url_form_stays_one_project(
+    tmp_path: Path,
+    isolated_db: Path,
+    clear_overrides: None,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+) -> None:
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    _init_repo(repo, _REPO_A)
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    _set_url(repo, url)
+    assert resolve_project_id(repo) == _ID_A
+    assert _sees(svc, repo)
+    assert _known_path_receipts() == []
+
+
+def test_dotless_alias_whose_lookup_failed_first_is_joined_once_it_succeeds(
+    tmp_path: Path,
+    isolated_db: Path,
+    clear_overrides: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _enable_identity(monkeypatch)
+    ssh = _fake_ssh(monkeypatch)
+    ssh["hostname"] = None
+    repo = tmp_path / "repo"
+    _init_repo(repo, "git@github-work:acme/widgets.git")
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    assert resolve_project_id(repo) == "github-work-acme-widgets"
+
+    ssh["hostname"] = "github.com"
+    _forget_ssh_lookups()
+    assert resolve_project_id(repo) == _ID_A
+    assert _sees(svc, repo)
+    assert not any(join["undone"] for join in _all_joins())
+    assert "was not joined" not in caplog.text
+
+
+def test_same_written_remote_is_joined_when_its_ssh_alias_resolves_differently(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_identity(monkeypatch)
+    ssh = _fake_ssh(monkeypatch)
+    repo = tmp_path / "repo"
+    _init_repo(repo, "git@github-work:acme/widgets.git")
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    assert resolve_project_id(repo) == _ID_A
+
+    ssh["hostname"] = "github-work"  # the Host entry is gone; the remote is unchanged
+    _forget_ssh_lookups()
+    assert resolve_project_id(repo) == "github-work-acme-widgets"
+    assert _sees(svc, repo)
+    assert _known_path_receipts() == [(_ID_A, "github-work-acme-widgets", False)]
+
+
+def test_ported_ssh_remote_recorded_with_the_setting_off_is_still_joined(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_identity(monkeypatch, enabled=False)
+    repo = tmp_path / "repo"
+    _init_repo(repo, "ssh://git@gitlab.example.com:2222/g/r.git")
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    assert resolve_project_id(repo) == "gitlab-example-com-2222-g-r"
+    _enable_identity(monkeypatch)
+    assert resolve_project_id(repo) == "gitlab-example-com-g-r"
+    assert _sees(svc, repo)
+    assert not any(join["undone"] for join in _all_joins())
+
+
+def test_folder_that_loses_its_remote_records_no_new_join(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    _init_repo(repo, _REPO_A)
+    resolve_project_id(repo)
+    before = _all_joins()
+    subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, capture_output=True, check=True)
+    assert resolve_project_id(repo) == _cwd_hash(repo)
+    assert _all_joins() == before
+
+
+def test_folder_that_gains_a_remote_still_joins_its_own_notes(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    _init_repo(repo, _REPO_A)
+    assert resolve_project_id(repo) == _ID_A
+    assert _sees(svc, repo)
+    assert _known_path_receipts() == [(_cwd_hash(repo), _ID_A, False)]
+
+
+def test_renamed_remote_is_joined_only_by_the_link_command(
+    tmp_path: Path,
+    isolated_db: Path,
+    clear_overrides: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    _init_repo(repo, _REPO_A)
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    _set_url(repo, "https://github.com/new-owner/widgets.git")
+    new_id = "github-com-new-owner-widgets"
+    assert not _sees(svc, repo)
+    assert _known_path_receipts() == [(_ID_A, new_id, True)]
+    join_id = next(join["id"] for join in _all_joins() if join["kind"] == "known_path")
+    assert f"cao memory project link {join_id}" in caplog.text
+    assert "note-of-a" in _memory_cli(monkeypatch, svc, repo, "list", "--all")
+
+    _memory_cli(monkeypatch, svc, repo, "project", "link", join_id)
+    assert _sees(svc, repo)
+    # Resolving again keeps the user's link, silently.
+    caplog.clear()
+    from cli_agent_orchestrator.services import memory_service
+
+    memory_service._warned_skipped_joins.clear()
+    assert resolve_project_id(repo) == new_id
+    assert _sees(svc, repo)
+    assert "was not joined" not in caplog.text
+
+    _memory_cli(monkeypatch, svc, repo, "project", "split", join_id)
+    assert not _sees(svc, repo)
+    assert _join_actions(join_id) == ["skip", "link", "split"]
+    assert "note-of-a" in _memory_cli(monkeypatch, svc, repo, "list", "--all")
+
+
+@pytest.mark.parametrize("change", ["origin_switched", "cloned_into_old_path"])
+def test_fork_in_an_old_folder_stays_its_own_project(
+    tmp_path: Path,
+    isolated_db: Path,
+    clear_overrides: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    change: str,
+) -> None:
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    _init_repo(repo, _REPO_A)
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    fork = "https://github.com/me/widgets.git"
+    if change == "origin_switched":
+        _set_url(repo, fork)
+    else:
+        _reclone(repo, fork)
+    assert not _sees(svc, repo)
+    assert _known_path_receipts() == [(_ID_A, "github-com-me-widgets", True)]
+    assert "was not joined" in caplog.text
+
+
+def test_path_owned_by_an_override_id_is_still_joined(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    _init_repo(repo, _REPO_A)
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    monkeypatch.setenv("CAO_PROJECT_ID", "my-override")
+    _store_note(svc, repo)
+    monkeypatch.delenv("CAO_PROJECT_ID")
+    assert resolve_project_id(repo) == _ID_A
+    assert _sees(svc, repo)
+    assert ("my-override", _ID_A, False) in [
+        (join["source_id"], join["project_id"], join["undone"]) for join in _all_joins()
+    ]
+
+
+def test_history_from_the_setting_off_is_joined_even_for_another_repository(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Known limit: the legacy alias row does not say whether A came from a remote."""
+    _enable_identity(monkeypatch, enabled=False)
+    repo = tmp_path / "repo"
+    _init_repo(repo, _REPO_A)
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    _reclone(repo, _REPO_B)
+    _enable_identity(monkeypatch)
+    assert _sees(svc, repo)
+    assert _known_path_receipts() == [(_ID_A, _ID_B, False)]
+
+
+def test_skipped_join_is_warned_and_recorded_once_without_the_url(
+    tmp_path: Path,
+    isolated_db: Path,
+    clear_overrides: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    _init_repo(repo, _REPO_A)
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    _reclone(repo, "https://user:s3cret@github.com/unrelated/gadgets.git")
+    with caplog.at_level("DEBUG", logger=_SKIP_LOGGER):
+        for _ in range(3):
+            resolve_project_id(repo)
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == _SKIP_LOGGER and record.levelname == "WARNING"
+    ]
+    (join_id,) = [join["id"] for join in _all_joins() if join["kind"] == "known_path"]
+    assert len(warnings) == 1
+    assert _ID_A in warnings[0] and _ID_B in warnings[0]
+    assert f"cao memory project link {join_id}" in warnings[0]
+    assert "only if" in warnings[0]
+    for private in ("s3cret", "user:", "://", "Body of", str(repo)):
+        assert private not in caplog.text
+    assert _join_actions(join_id) == ["skip"]
+
+
+def test_skipped_join_does_not_take_over_the_folder_hash_notes(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed ssh lookup leaves the folder hash unclaimed, so B could take it."""
+    _enable_identity(monkeypatch)
+    _fake_ssh(monkeypatch)["hostname"] = None
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _init_repo(repo, "git@github-work:acme/widgets.git")
+    resolve_project_id(repo)
+    assert _all_joins() == []
+    folder_dir = svc.base_dir / _cwd_hash(repo)
+    folder_dir.mkdir(parents=True)
+
+    _reclone(repo, _REPO_B)
+    assert resolve_project_id(repo) == _ID_B
+    assert folder_dir not in svc._get_search_dirs("project", {"cwd": str(repo)})
+    assert [(j["source_id"], j["kind"], j["undone"]) for j in _all_joins()] == [
+        ("github-work-acme-widgets", "known_path", True)
+    ]
+
+
+def test_unreadable_spellings_neither_join_nor_record_a_skip(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.clients import database
+
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    _init_repo(repo, _REPO_A)
+    resolve_project_id(repo)
+    before = _all_joins()
+    _reclone(repo, _REPO_B)
+
+    def unavailable(*args: Any) -> None:
+        raise OSError("database unavailable")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(database, "list_project_spellings", unavailable)
+        assert resolve_project_id(repo) == _ID_B
+    assert _all_joins() == before
+    assert resolve_project_id(repo) == _ID_B
+    assert _known_path_receipts() == [(_ID_A, _ID_B, True)]
+
+
+def test_third_repository_in_one_folder_gets_a_warning_but_no_receipt(
+    tmp_path: Path,
+    isolated_db: Path,
+    clear_overrides: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One receipt per source: A's receipt names B, so C has nothing to link."""
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    _init_repo(repo, _REPO_A)
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    _reclone(repo, _REPO_B)
+    resolve_project_id(repo)
+    caplog.clear()
+    _reclone(repo, "https://github.com/third/thing.git")
+    assert not _sees(svc, repo)
+    assert _known_path_receipts() == [(_ID_A, _ID_B, True)]
+    assert "was not joined" in caplog.text
+    assert "cao memory list --all" in caplog.text
+    assert "cao memory project link" not in caplog.text
+
+
+def test_split_made_by_the_user_is_kept_when_the_folder_resolves_again(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.clients.database import record_project_join, split_project_join
+
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    _init_repo(repo, _REPO_A)
+    resolve_project_id(repo)
+    join_id = record_project_join(_ID_B, _ID_A, "known_path")
+    assert join_id and split_project_join(join_id)
+    _reclone(repo, _REPO_B)
+    resolve_project_id(repo)
+    assert _known_path_receipts() == [(_ID_A, _ID_B, True)]
+    assert _join_actions(join_id) == ["join", "split"]
+
+
+def test_skip_receipt_blocks_a_later_receipt_for_the_same_old_project(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Known limit: after B's skip, a real rename of A in another clone has no receipt."""
+    _enable_identity(monkeypatch)
+    repo = tmp_path / "repo"
+    other = tmp_path / "other"
+    _init_repo(repo, _REPO_A)
+    _init_repo(other, _REPO_A)
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    resolve_project_id(other)
+    _reclone(repo, _REPO_B)
+    resolve_project_id(repo)
+    assert _sees(svc, other)
+    _set_url(other, "https://github.com/new-owner/widgets.git")
+    assert not _sees(svc, other)
+    assert _known_path_receipts() == [(_ID_A, _ID_B, True)]
+
+
+def test_skip_receipt_blocks_a_later_spelling_join_of_the_same_old_id(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Known limit: an ID recorded while ssh -G failed keeps B's undone receipt."""
+    _enable_identity(monkeypatch)
+    ssh = _fake_ssh(monkeypatch)
+    ssh["hostname"] = None
+    repo = tmp_path / "repo"
+    other = tmp_path / "other"
+    for path in (repo, other):
+        _init_repo(path, "git@github-work:acme/widgets.git")
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    _store_note(svc, repo)
+    _reclone(repo, _REPO_B)
+    resolve_project_id(repo)
+
+    ssh["hostname"] = "github.com"
+    _forget_ssh_lookups()
+    assert resolve_project_id(other) == _ID_A
+    assert not _sees(svc, other)
+    assert _known_path_receipts() == [("github-work-acme-widgets", _ID_B, True)]
+    assert "note-of-a" in _memory_cli(monkeypatch, svc, other, "list", "--all")

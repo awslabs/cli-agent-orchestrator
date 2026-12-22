@@ -188,7 +188,7 @@ def memory_project_split(join_id: str) -> None:
 @memory_project.command(name="link")
 @click.argument("join_id")
 def memory_project_link(join_id: str) -> None:
-    """Reactivate one previously split project join by receipt ID."""
+    """Activate one undone project join (split or skipped) by receipt ID."""
     from cli_agent_orchestrator.clients.database import link_project_join, list_all_project_joins
     from cli_agent_orchestrator.services.memory_service import _project_identity_enabled
 

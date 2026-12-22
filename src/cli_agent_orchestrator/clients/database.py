@@ -5088,6 +5088,32 @@ def record_project_join(project_id: str, source_id: str, kind: str) -> Optional[
         return join_id
 
 
+def record_skipped_project_join(project_id: str, source_id: str) -> Dict[str, Any]:
+    """Return the source's join receipt, adding an undone ``known_path`` one if it has none.
+
+    An undone receipt is never searched or rejoined automatically, but
+    ``link_project_join`` can activate it. A source has one receipt, so the returned
+    one may name another project; an existing receipt is never changed.
+    """
+    with SessionLocal.begin() as db:
+        row = db.query(ProjectJoinModel).filter_by(source_id=source_id).first()
+        if row is None:
+            row = ProjectJoinModel(
+                id=str(uuid.uuid4()),
+                source_id=source_id,
+                project_id=project_id,
+                kind="known_path",
+                undone_at=_utcnow(),
+            )
+            db.add(row)
+            db.add(ProjectJoinEventModel(join_id=row.id, action="skip"))
+        return {
+            "id": cast(str, row.id),
+            "project_id": cast(str, row.project_id),
+            "undone": row.undone_at is not None,
+        }
+
+
 def get_or_record_project_path(path: str, project_id: str) -> str:
     """Keep the first proven path ownership; subsequent changes are joins."""
     with SessionLocal.begin() as db:

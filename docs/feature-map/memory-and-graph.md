@@ -69,11 +69,13 @@ alias whose `HostName` differs from the HTTPS remote's host (for example
 `Host gh` with `HostName ssh.github.com` for GitHub SSH over port 443) also gets
 its own project. The port of an `ssh://` remote is ignored. A failed `ssh -G`
 lookup is cached for 60 seconds; meanwhile a dotless alias resolves as written.
-A folder's remote change is joined once: after remotes A, B, then C, the folder
-sees none of A's, B's or its folder-hash notes (`cao memory list --all` finds
-them). `cao memory delete` acts on the current identity only, so a note found
-through a join is not deleted from that checkout. Turning the setting off also
-stops searching joined identities.
+A folder whose remote changes to a different repository is not joined to its old
+project; CAO logs a warning and records an undone receipt. After a real rename, run
+`cao memory project link JOIN_ID`; do not link a fork. Each old project has one
+receipt, so after remotes A, B, then C the folder cannot link A's or B's notes to C
+(`cao memory list --all` finds them). `cao memory delete` acts on the current
+identity only, so a note found through a join is not deleted from that checkout.
+Turning the setting off also stops searching joined identities.
 If `which` or `project list` reports missing identity tables, run `cao init` or
 restart `cao-server` before retrying.
 For local worker delegation, first enable `memory.briefing.enabled` (default
