@@ -111,8 +111,10 @@ SENTINELS = {
     "cli_agent_orchestrator/api/main.py::create_terminal_in_session_as_operator",
     "cli_agent_orchestrator/services/workflow_service.py::_run_step",
     "cli_agent_orchestrator/utils/orchestration.py::_assign_remote",
-    # POSTed through asyncio.to_thread(requests.post, ...) since #1892, which only
-    # ``_threaded_post_view`` lets the walker see.
+    # POSTed through a thread hop since #1892, which only ``_threaded_post_view`` lets the walker
+    # see: workflow_run and workflow_resume through ``_long_to_thread(requests.post, ...)``, the
+    # pool for the 8820 s POSTs, and workflow_start through
+    # ``asyncio.to_thread(requests.post, ...)``.
     "cli_agent_orchestrator/mcp_server/server.py::workflow_run",
     "cli_agent_orchestrator/mcp_server/server.py::workflow_start",
     "cli_agent_orchestrator/mcp_server/server.py::workflow_resume",
@@ -192,7 +194,8 @@ def _is_launch_call(call: ast.Call) -> bool:
 
 
 def _threaded_post_view(call: ast.Call) -> ast.Call:
-    """``asyncio.to_thread(requests.post, url, json=...)`` viewed as ``requests.post(url, json=...)``.
+    """A thread hop, ``asyncio.to_thread(requests.post, url, json=...)`` or the same through
+    ``_long_to_thread``, viewed as ``requests.post(url, json=...)``.
 
     A post handed to a worker thread is the same launch as a direct one. Without this
     the walker cannot see a launch route written that way (#1883). Any other call is

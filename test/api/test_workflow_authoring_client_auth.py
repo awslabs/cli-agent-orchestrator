@@ -406,8 +406,9 @@ def _request_auth_failures(
     This fails closed for direct ``requests`` calls in the scanned module,
     including imported aliases and module-level helpers passed by name. A hop
     handed to a worker thread counts too: ``asyncio.to_thread(requests.get, url,
-    headers=...)`` (``to_thread`` as an attribute, or imported from ``asyncio``)
-    is recorded and its ``headers=`` keyword is checked like a direct call's.
+    headers=...)`` (``to_thread`` as an attribute, or imported from ``asyncio``) or the
+    same through server.py's ``_long_to_thread`` is recorded, and its ``headers=`` keyword is
+    checked like a direct call's.
     Only a ``requests`` verb as the first positional argument is recognised;
     a verb wrapped in ``functools.partial`` or bound to a name first is not. HTTP
     helpers from other modules (for example ``mcp_utils.get_json``) remain

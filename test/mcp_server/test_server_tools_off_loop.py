@@ -13,8 +13,9 @@ hold the main server's tools to the same rule, with the same two checks:
   ``threading.Barrier(2)``, which only opens when both calls are in flight at once.
 
 ``test_no_async_tool_calls_requests_on_the_loop`` is a source-level backstop for the direct
-case: it fails on any ``async def`` in ``server.py`` that calls ``requests.<verb>`` outside
-``asyncio.to_thread``, including for a tool this file has no case for yet.
+case: it fails on any ``async def`` in ``server.py`` that calls ``requests.<verb>`` outside a
+thread hop (``asyncio.to_thread`` or ``_long_to_thread``), including for a tool this file has no
+case for yet.
 
 The task tools exist only when ``tasks.enabled`` is true at import. The case table reaches
 them through the ``task_server`` fixture, a second copy of ``server.py`` run in this process
@@ -1192,7 +1193,8 @@ def test_the_backstop_flags_every_requests_function_on_the_loop(function: str) -
 
 @pytest.mark.parametrize("function", _EVERY_REQUESTS_FUNCTION)
 def test_the_backstop_accepts_every_requests_function_in_a_thread(function: str) -> None:
-    """Control: the same calls handed to ``asyncio.to_thread``, directly or in a lambda, are clean."""
+    """Control: the same calls handed to ``asyncio.to_thread`` or ``_long_to_thread``, directly or
+    in a lambda, are clean."""
     args = '"GET", "http://x"' if function == "request" else '"http://x"'
     direct = f"async def tool():\n    return await asyncio.to_thread(requests.{function}, {args})\n"
     in_lambda = (
@@ -1207,7 +1209,8 @@ def test_the_backstop_accepts_every_requests_function_in_a_thread(function: str)
 
 
 def test_no_async_tool_calls_requests_on_the_loop() -> None:
-    """No ``async def`` in ``server.py`` calls ``requests.<verb>`` outside ``to_thread``.
+    """No ``async def`` in ``server.py`` calls ``requests.<verb>`` outside ``to_thread`` or
+    ``_long_to_thread``.
 
     A direct-call backstop only: it cannot see a call made through a helper, which
     ``test_tool_http_calls_run_off_the_event_loop`` covers for the tools it lists.
