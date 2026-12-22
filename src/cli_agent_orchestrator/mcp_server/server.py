@@ -1251,7 +1251,9 @@ async def send_message(
     """Send a message to another terminal's inbox.
 
     The message will be delivered when the destination terminal is IDLE.
-    Messages are delivered in order (oldest first).
+    Messages are delivered in the order they reach cao-server (oldest first). Calls
+    made at the same time from one agent can reach it in either order, so send
+    one at a time when their order matters.
 
     When receiver_id is omitted, the message goes to the recorded caller —
     the terminal that created this one via handoff/assign. This is the
