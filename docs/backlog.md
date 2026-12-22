@@ -632,11 +632,14 @@ as off.
 | `backlog.wake.needs_you_feed` | absent = false | `true`, `false` | validated only |
 | `backlog.max_heavy` | 2 | integer 0–16 | shared with attempts |
 
-Every key is checked, even the ones this release doesn't use yet. An integer
-must be a JSON integer, not `true` or `false`, and a boolean must be exactly
-`true` or `false`. Any bad value, or an unknown mode, makes status report
-`"wake": "invalid_settings"`, and the server behaves as with wakes off. The
-keys don't appear in `cao config list`.
+With a mode of `dry_run` or `on`, every key in the table is checked, even the
+ones this release doesn't use yet. An integer must be a JSON integer, not
+`true` or `false`, and a boolean must be exactly `true` or `false`. A bad
+value, an unknown mode, or a `wake` value that isn't an object (such as
+`"wake": "dry_run"`) makes status report `"wake": "invalid_settings"`, and the
+server behaves as with wakes off. While the mode is absent or `"off"`, the
+other values aren't checked. A key CAO doesn't know is ignored, so check the
+spelling of each key. The keys don't appear in `cao config list`.
 
 ### The wake rule
 
@@ -656,7 +659,9 @@ An item that passes every gate reads `would_wake`. CAO picks up to `max_items`
 of them, highest priority first, then longest ready, then by key. Two
 workplace gates can hold back the whole wake: `conductor_unbound` (only for
 `on`) and `conductor_spacing`, when the last wake for the workplace was less
-than `min_interval_seconds` ago.
+than `min_interval_seconds` ago. A last wake time later than now, which happens
+when the clock steps back, counts as elapsed for spacing and for the interval;
+the episode cap still limits the repeats.
 
 Each item's wakes are counted per ready episode. An item that leaves `ready`
 and comes back starts a new episode with a count of zero.
@@ -674,11 +679,14 @@ ready item it shows the decision, the episode, the wake count and
 `ready_before_counts`, which is true when the item passes gates 1 to 6 and only
 the episode cap or spacing can hold it back. It
 lists the items a pass would wake in `would_send`, which is empty while a
-workplace gate is closed.
+workplace gate is closed. A conductor bind or clear that is still pending reads
+as `unbound` in the preview and in status, as it will in the next pass.
 
 Each pass that picks items writes one ledger row with path and status
 `dry_run`, the conductor gate, the refresh it came from and the picked items.
-A retried refresh can't write a second row for the same refresh. The ledger
+The pass runs once, after a refresh succeeds, and spacing then holds back the
+items it picked. A unique index also allows only one row per refresh and path.
+The ledger
 holds IDs, keys, times and counts, never titles or other item text.
 
 Per workplace, `GET /backlog/status?workplace=SLUG` reports `wake` with the
@@ -692,12 +700,15 @@ time and path, and `"simulated": true` in a dry run.
 A dry-run pass records `wake_sent` (the wake, its path and item count, with
 `simulated: true`) and one `wake_item` per picked item, with its wake count. A
 pass that wakes nothing records `wake_skipped` with the reason, but only when
-the reason changes from the last pass. These events go to the backlog history
+the reason changes from the last pass. Recording a skip is best effort: a pass
+that meets a busy database only logs it. These events go to the backlog history
 and, with `events.enabled`, to the event journal.
 
 ### Turning wakes off
 
 Remove the `wake` block, or set `"mode": "off"`, and restart the server. The
 wake routes and the command go away, and the tables and their rows stay in
-place for a later release. Wakes never change items, attempts, requests or the
-projection, so there is nothing to roll back.
+place for a later release. The wake events stay in the backlog history too, so
+an item's history still lists its earlier `wake_item` events. Wakes never
+change items, attempts, requests or the projection, so there is nothing to roll
+back.
