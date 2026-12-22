@@ -19,7 +19,7 @@ Each returned event contains `seq`, `id` (UUID), `ts` (UTC timestamp), `kind`,
 
 Core version-one kinds: `session.created`, `session.ended`, `terminal.created`,
 `terminal.ended`, `message.queued`, `message.delivered`, `message.failed`,
-`assignment.opened`, `assignment.closed`, `store.gap`, `store.pruned`.
+`message.read`, `assignment.opened`, `assignment.closed`, `store.gap`, `store.pruned`.
 The `terminal.created` payload always includes `caller_id`, including null for a
 root. It can also include `parent`, the launch's resolved lineage parent (the same
 values as its `spawn_edges` row): `version` (this object's schema version, now `1`),
@@ -41,6 +41,8 @@ only. `message.failed` is emitted for each failed delivery attempt, with
 `final=false` when it will be retried and `final=true` when it will not; a
 `message.delivered` can follow a non-final failure. An orphaned pending message
 whose receiver is gone emits a final failure with `error_kind="orphaned_receiver"`.
+`message.read` records a message that its receiver marked as read, so it was
+never typed and has no `message.delivered`. Its payload is `inbox_id`.
 `orchestration_type="send_message"` labels every POST to the terminal inbox
 route, including worker-failure notices, not only user-initiated messages. The
 event store neither captures AG-UI `emit_ui` props nor copies any

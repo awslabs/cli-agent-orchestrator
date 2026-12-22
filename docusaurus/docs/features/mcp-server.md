@@ -22,6 +22,7 @@ This is the MCP server that CAO injects into each agent's session. It provides t
 - `handoff` -- synchronous delegation to a worker
 - `assign` -- asynchronous fire-and-forget delegation
 - `send_message` -- direct inbox delivery to another terminal
+- `read_inbox` -- read your own waiting messages, and mark the ones you have dealt with
 - `delete_terminal` -- clean up a finished worker
 - `memory_store` / `memory_recall` / `memory_forget` -- persistent agent memory
 - `load_skill` -- retrieve a skill's full markdown body at runtime

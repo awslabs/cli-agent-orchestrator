@@ -72,8 +72,9 @@ so it can arrive late, and at most once more. Then:
    error to the conductor and stop; never start the loop yourself.
    **Resource line:** `python3 KIT/bin/resource_gate.py --json`; append
    `- <UTC> (shepherd <id>): resources <verdict> <reasons>` to `PB/log.md` (`state_write.py --append`).
-2. **Drain your inbox** (`GET $API/terminals/$CAO_TERMINAL_ID/inbox/messages?status=pending&limit=100`):
-   wakes, worker reports, `GO <wid>`, `NO <wid>` and `MANDATES CHANGED`.
+2. **Drain your inbox** with the `read_inbox` tool (while `more` is true, call it again with
+   `after_id`): wakes, worker reports, `GO <wid>`, `NO <wid>` and `MANDATES CHANGED`. Before you end
+   the turn, call it with `mark_read` set to the ids you dealt with, or they are typed to you again.
 3. **Read the wake:** `python3 PB/summary.py <report>`. With a retry report, follow the partial-poll
    rule in `rules/watcher.md`.
 4. **Code filter, stage two.** Drop `ours` events; head moves to a SHA we pushed (in

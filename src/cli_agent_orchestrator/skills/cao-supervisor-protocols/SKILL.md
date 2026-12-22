@@ -62,6 +62,7 @@ This means supervisors should:
 - Dispatch all planned worker tasks first
 - Finish the turn after dispatching work
 - Avoid running placeholder shell commands just to wait
+- Read messages that arrive during a long turn with `read_inbox`: read every page, act on them, then call it again with `mark_read` set to the ids you dealt with. Those are never typed to you again. A message you don't mark is typed later.
 
 Do not keep the terminal busy with `sleep`, `echo`, or similar commands while waiting. A busy terminal delays inbox delivery.
 
