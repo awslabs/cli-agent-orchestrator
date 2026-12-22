@@ -40,7 +40,10 @@ The route is for messages the agent has really read. A script that marks message
 
 A follow-up that you send a worker while an earlier message from it still waits for you has a wait of its own, so you hear about it if the worker stops without answering. If typing the follow-up fails for good, you get a `[CAO delivery failed]` notice, even when the worker has written again in the meantime.
 
-A follow-up's wait starts after CAO has typed it and checked that the worker picked it up, which can take several seconds, or when the worker marks it. If `cao-server` restarts within those seconds, the wait never starts and is not repaired. You are then not told if the worker stops without answering that follow-up. Your own caller may not hear that you stopped either, because CAO sees you as still waiting. This lasts until the worker writes to you again or ends. Follow-ups that you send later are tracked as usual.
+A follow-up's wait starts after CAO has typed it and checked that the worker picked it up, which can take several seconds, or when the worker marks it. If `cao-server` restarts within those seconds, the wait never starts:
+
+- If another wait of yours on the same worker has started, its notice covers both messages, and both waits close.
+- Otherwise you are not told if the worker stops without answering. Your own caller may not hear that you stopped either, because CAO sees you as still waiting. This lasts until the worker writes to you again or ends, or until you get a notice about a later follow-up. Follow-ups that you send later are tracked as usual.
 
 ## Standard Delivery
 
