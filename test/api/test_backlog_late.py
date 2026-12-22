@@ -1087,7 +1087,7 @@ def test_the_needs_you_leaf_prints_rows_and_json(cao, tmp_path, clock, monkeypat
     configure(settings, DRY)
     with client() as api:
         small(api, tmp_path, clock, "a-1", bound=False)
-        add(api, "draft", group="g\x1b[31m1")
+        add(api, "draft", group="g\x1b[31m\x07\n1")
         tick(api, clock, 6 * HOUR)
 
         def get(target, **kwargs):
@@ -1109,7 +1109,9 @@ def test_the_needs_you_leaf_prints_rows_and_json(cao, tmp_path, clock, monkeypat
             ["late", "a-1"],
         ]
         assert "cao conductor backlog set --workplace demo <session>" in lines[0]
-        assert "\x1b" not in text.output
+        # Click drops ANSI colour itself; a bell or a line break in a group must not get out either.
+        assert "\x1b" not in text.output and "\x07" not in text.output
+        assert len(lines) == 3
         assert "(simulated)" in lines[2] and "(simulated)" not in lines[0]
         # `list` still prints with the extra `late` field.
         listed = CliRunner().invoke(cli, ["backlog", "list", "--workplace", "demo"])
