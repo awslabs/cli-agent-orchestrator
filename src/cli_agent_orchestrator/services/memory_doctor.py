@@ -456,9 +456,10 @@ def _group_candidates(
     one order (rarest word first) they share a word among each set's first
     ``len(set) - floor * len(set) + 1`` words. The order must be the same for
     every note, or two sets can miss the word they share. Only those words are
-    indexed, so for notes of 10 words or more a word that most notes hold
-    rarely makes a candidate (shorter notes index every word). Rounding
-    ``floor * len(set)`` down keeps the prefix long enough.
+    indexed, so for notes of at least ``2 / floor`` words (10 when ``floor`` is
+    0.2) a word that most notes hold rarely makes a candidate (shorter notes
+    index every word). Rounding ``floor * len(set)`` down keeps the prefix long
+    enough.
 
     The pairs come one row ``i`` at a time, so the extra memory is the word
     index and one row, not every candidate pair.
