@@ -739,8 +739,9 @@ marks it with one of two reasons:
 
 When both hold, the reason is `woken_not_started`. An item marked
 `ready_too_long` can change to `woken_not_started` later and keeps its first
-time; no other change happens. The mark lasts until the episode ends. As with
-spacing, a ready time or last wake time later than now counts as elapsed.
+time; no other change happens. The mark lasts until the episode ends. If the
+clock steps back, a last wake time later than now counts as elapsed, as with
+spacing, but a ready time later than now counts as zero hours.
 
 Late is only a mark. It never changes an item's state, rule, `ready_since` or
 episode. While the item isn't `ready / eligible`, for example during a short
@@ -755,7 +756,7 @@ ones.
 ### What needs you
 
 ```bash
-cao backlog needs-you --workplace SLUG          # one line per row
+cao backlog needs-you --workplace SLUG          # a line per row, then its group or ask
 cao backlog needs-you --workplace SLUG --json
 ```
 
@@ -768,19 +769,30 @@ writes nothing. Rows come in this order, then oldest first, then by key:
 | `approval_required` | Items wait for approval: one row per group, named after its oldest waiting item, or one per item with no group | `cao backlog approve` |
 | `person_accept` | An item is delivered, or is ready with a check only a person can pass, and your acceptance can change the outcome | `cao backlog accept` |
 | `delivered_check_failing` | An item is delivered, its check fails, and the check has no person leaf | `cao backlog close-attempt` |
-| `user_hold` | An active hold waits on exactly `user` | The hold's ask, then `cao backlog release` |
+| `user_hold` | An active hold waits on exactly `user` | `cao backlog release`, once you have done what `ask` says |
 | `late` | The item is late | `cao backlog show` |
 
-An item is listed once, under the first reason it meets. Your acceptance can
-change the outcome when every other leaf of the check passes or is unknown, or
-when the acceptance passes the check by itself, as in an `any`. A delivered item
-whose check has a person leaf and also a failing artifact leaf is therefore not
-listed; `cao backlog show` still shows it.
+An item is listed once, under the first reason it meets. For `person_accept`,
+your acceptance counts as able to change the outcome when every other leaf of the
+check passes or is unknown, or when the acceptance passes the check by itself, as
+in an `any`. The rule doesn't work through a check that nests `all` inside `any`,
+so it can miss an item your acceptance would finish. A delivered item whose check
+has a person leaf and also a failing artifact leaf isn't listed either;
+`cao backlog show` still shows both.
+
+An item with no valid check can't be approved: `cao backlog approve` is refused
+with `invalid_check`, for its whole group too. Give it a check first with
+`cao backlog set-check`.
 
 Each row has `kind` (`backlog_item` or `backlog_workplace`), `id`,
 `waiting_since` (ISO 8601, UTC), `workplace`, `reason`, `who` and `action`, and
 an item's row also has `item_id` and `key`. In a dry run a `late` row has
-`"simulated": true`. The rows are only here: the shared
+`"simulated": true`. `action` is a command built only from checked ids, so it is
+safe to paste. Text that a person or an agent wrote is never in it: a `user_hold`
+row has the hold's `ask`, and a group's approval row has its `group`. A group name
+with anything but letters, digits and `._:/-` shows as `<group>` in the command,
+for you to fill in. The text output prints `group` and `ask` on their own line and
+shows control characters as `?`. The rows are only here: the shared
 `GET /needs-you` doesn't list them.
 
 ### Events

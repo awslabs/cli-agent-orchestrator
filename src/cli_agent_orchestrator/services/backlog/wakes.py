@@ -481,7 +481,8 @@ def _pass(
 def _late_reason(candidate: Candidate, settings: WakeSettings, now: int) -> LateReason | None:
     """Why a ready item is late now, from the gates as this pass read them (§5.1).
 
-    Both ages use the spacing rule for a stepped-back clock: a time later than now is elapsed.
+    A last wake later than now is elapsed, as for spacing. A ready time later than now is age zero:
+    the mark lasts for the episode, so a clock that steps back must not mark a fresh item.
     """
     if candidate.decision in ("not_ready", "attempt_live") or candidate.ready_since is None:
         return None
@@ -489,7 +490,7 @@ def _late_reason(candidate: Candidate, settings: WakeSettings, now: int) -> Late
         candidate.last, now, settings.spacing_ms
     ):
         return "woken_not_started"
-    if not _within(candidate.ready_since, now, settings.late_ready_ms):
+    if now - candidate.ready_since >= settings.late_ready_ms:
         return "ready_too_long"
     return None
 
