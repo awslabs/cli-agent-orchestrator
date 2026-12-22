@@ -352,6 +352,7 @@ def test_flag_off_is_byte_identical_to_the_2c_merge(own_needs_you, tmp_path, clo
         ("max_items", {"mode": "dry_run", "max_items": 11}, "invalid_settings", None),
         ("message", {"mode": "dry_run", "message": "true"}, "invalid_settings", None),
         ("mcp_off", {"mode": "on"}, "unavailable", "mcp_off"),
+        ("not_object", "dry_run", "invalid_settings", None),
     ],
 )
 def test_unavailable_and_invalid_differ_from_off_only_in_status(
@@ -1135,6 +1136,61 @@ def test_a_repeated_skip_reason_after_a_wake_is_recorded_again(cao, tmp_path, cl
         "conductor_spacing",
         "conductor_spacing",
     ]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_wake_time_ahead_of_the_clock_counts_as_elapsed(cao, tmp_path, clock, restart):
+    """P2-2: wake, clock +24 h, wake, clock back. The next pass wakes; the episode cap holds."""
+    database, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "a-1")
+        tick(api, clock, 86_400)
+        assert [woken(database, wake_id) for wake_id, *_ in ledger(database)] == [
+            ["a-1"],
+            ["a-1"],
+        ]
+        clock[0] = T0 + 60 * SECOND
+        ready(api, "b-1")
+        if not restart:
+            refresh(api)
+    if restart:
+        with client() as api:
+            refresh(api)
+    with client() as api:
+        assert last_woken(database) == ["a-1", "b-1"]
+        assert len(ledger(database)) == 3
+        tick(api, clock, 1_800)
+        assert last_woken(database) == ["b-1"]
+        assert decisions(api)["a-1"] == "episode_cap"
+
+
+def test_a_pending_clear_or_bind_reads_unbound_before_the_next_refresh(cao, tmp_path, clock):
+    """P3-1: preview and status agree with the next pass, which 2c's F1 rule makes unbound."""
+    database, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "one")
+
+        def gates():
+            status = api.get("/backlog/status", params={"workplace": "demo"}).json()
+            return preview(api)["conductor_gate"], status["wake"]["conductor_gate"]
+
+        assert gates() == ("live", "live")
+        cleared = api.delete(f"{WORKPLACE}/conductor", headers={"Idempotency-Key": uuid4().hex})
+        assert cleared.status_code == 202, cleared.text
+        assert gates() == ("unbound", "unbound")
+        tick(api, clock, 10)
+        assert gates() == ("unbound", "unbound")
+        terminal(CONDUCTOR, profile="cao_conductor", cwd=str(tmp_path))
+        assert conductor_put(api).status_code == 202
+        assert gates() == ("unbound", "unbound")
+        tick(api, clock, 10)
+        assert gates() == ("live", "live")
+        # A bind that replaces a live binding is pending too.
+        terminal(CONDUCTOR, profile="cao_conductor", cwd=str(tmp_path))
+        assert conductor_put(api).status_code == 202
+        assert gates() == ("unbound", "unbound")
 
 
 # ------------------------------------------------------------------ D. ledger and episodes

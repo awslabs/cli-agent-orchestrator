@@ -74,6 +74,15 @@ def test_wakes_mode_follows_the_activation_table(wake, attempts, numbers, built,
     assert wakes_active(mode) is (mode in {"dry_run", "on"})
 
 
+@pytest.mark.parametrize("value", ["dry_run", True, [], None, 3])
+def test_a_wake_value_that_is_not_an_object_is_invalid_settings(value):
+    from cli_agent_orchestrator.utils.backlog_mode import wake_reason, wakes_mode
+
+    found = {"backlog": {"enabled": True, "attempts": {"enabled": True}, "wake": value}}
+    assert wakes_mode(found, "effective", ON_MCP, BUILT) == "invalid_settings"
+    assert wake_reason(found, "effective", ON_MCP, BUILT) is None
+
+
 def test_this_binary_builds_no_delivery_path():
     from cli_agent_orchestrator.utils.backlog_mode import BUILT_PATHS
 
@@ -291,3 +300,66 @@ def test_the_ledger_indexes_bind_one_outstanding_row_per_launch(tmp_path):
             "SELECT conductor_launch_id FROM backlog_wakes WHERE wake_id=?", ("1" * 32,)
         ).fetchone()[0]
     assert type(launch) is int
+
+
+# ------------------------------------------------------------------ review round 1
+
+
+@pytest.mark.parametrize("mode", ["dry_run", "on"])
+def test_a_last_wake_ahead_of_the_clock_counts_as_elapsed_at_the_workplace(mode):
+    """P2-2: a clock that stepped back mustn't hold the conductor for as long as it was ahead."""
+    from cli_agent_orchestrator.services.backlog.wakes import WakeSettings, workplace_gate
+
+    now = 1_766_300_000_000
+    ahead = now + 86_400_000
+    row = {
+        "dry_run_last_wake_at": ahead,
+        "last_real_wake_at": ahead,
+        "last_real_wake_launch_id": 7,
+    }
+    assert workplace_gate(WakeSettings(mode), "live", 7, row, now) is None
+    recent = dict(row, dry_run_last_wake_at=now - 1_000, last_real_wake_at=now - 1_000)
+    assert workplace_gate(WakeSettings(mode), "live", 7, recent, now) == "conductor_spacing"
+
+
+def _after_refresh_with(monkeypatch, error):
+    from cli_agent_orchestrator.services.backlog import wakes
+
+    opened = []
+
+    def failing(*args, **kwargs):
+        raise error
+
+    def connect(*args, **kwargs):
+        opened.append(args)
+        raise AssertionError("no second write")
+
+    monkeypatch.setattr(wakes, "_pass", failing)
+    monkeypatch.setattr(wakes, "connect", connect)
+    wakes.after_refresh(
+        "unused.sqlite3",
+        "demo",
+        wakes.WakeSettings("dry_run"),
+        refresh_id="0" * 32,
+        committed=1,
+        max_heavy=2,
+        server_instance_id="0" * 32,
+        mirror=False,
+        now=1,
+    )
+    return opened
+
+
+def test_a_busy_database_makes_no_second_write_attempt(monkeypatch, caplog):
+    """P3-2: a pass that met a locked database doesn't wait for the lock again to record it."""
+    caplog.set_level("WARNING")
+    opened = _after_refresh_with(monkeypatch, sqlite3.OperationalError("database is locked"))
+    assert opened == []
+    assert "db_busy" in caplog.text
+
+
+def test_another_pass_error_still_records_its_skip(monkeypatch, caplog):
+    caplog.set_level("WARNING")
+    opened = _after_refresh_with(monkeypatch, sqlite3.OperationalError("no such table: x"))
+    assert len(opened) == 1
+    assert "not recorded" in caplog.text
