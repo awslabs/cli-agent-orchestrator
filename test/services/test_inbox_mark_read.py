@@ -384,6 +384,12 @@ class TestFailedFollowUp:
             _type_next(busy, S)
         assert list_open_edges_out_of(S) == []
 
+    def test_its_sender_is_told_once_when_the_worker_wrote_nothing(self, busy):
+        _send(S, W, "follow-up")
+        _fail_next(busy, W)
+        assert len(_failure_notices(S)) == 1
+        assert list_open_edges_out_of(S) == []
+
     def test_no_wait_stays_open_when_the_replies_fail_too(self, busy):
         """Else S waits for ever, and its own caller C never hears that S stopped."""
         _armed(C, S)
@@ -433,6 +439,12 @@ class TestFailedFollowUp:
         assert ["the final answer" in m.message for m in _failure_notices(S)] == [False, True]
         assert list_open_edges_out_of(S) == []
 
+    def test_a_follow_up_sent_before_the_assigned_task_arrived_opens_no_wait(self, busy):
+        """The task's wait covers it: a failed task closes that worker."""
+        svc.create_delegation_edge(S, W, svc.EdgeSource.ASSIGN)
+        _send(S, W, "follow-up")
+        assert len(list_open_edges_out_of(S)) == 1
+
     def test_a_reply_failing_leaves_the_wait_of_a_delivered_follow_up(self, busy):
         _send(S, W, "follow-up")
         _type_next(busy, W)
@@ -449,6 +461,16 @@ class TestFailedFollowUp:
         _send(S, W, "first follow-up")
         _send(S, W, "second follow-up")
         _fail_next(busy, W)
+        _type_next(busy, W)
+
+        assert _stop(busy, W) == 1
+        assert len(_forwards(S)) == 1
+
+    def test_the_next_follow_up_is_tracked_after_a_wait_that_never_started(self, busy):
+        """cao-server restarted after typing the first one, before its wait started."""
+        first = _send(S, W, "first follow-up")
+        update_message_status(first, MessageStatus.DELIVERED)
+        _send(S, W, "second follow-up")
         _type_next(busy, W)
 
         assert _stop(busy, W) == 1

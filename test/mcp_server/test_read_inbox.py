@@ -164,6 +164,11 @@ def test_100_ids_are_marked(api):
     assert len(_read(mark_read=list(range(1, 101)))["marked"]) == 100
 
 
+WITH_AND_WITHOUT_MARKS = pytest.mark.parametrize(
+    "arguments", [{}, {"mark_read": list(range(1000, 1100))}], ids=["read", "mark-and-read"]
+)
+
+
 class TestPageSize:
     """The limit counts the JSON text that the client gets, not only the messages' own text."""
 
@@ -186,16 +191,17 @@ class TestPageSize:
         _, empty = self._sent(**arguments)
         api.rows[0]["message"] = "x" * (LIMIT - empty + over)
 
-    @pytest.mark.parametrize("arguments", [{}, {"mark_read": list(range(1000, 1100))}])
+    @WITH_AND_WITHOUT_MARKS
     def test_exactly_at_the_limit_is_one_page(self, api, arguments):
         self._fill(api, 0, **arguments)
         result, length = self._sent(**arguments)
         assert (self._ids(result), length) == (([1, 2], False), LIMIT)
 
-    def test_one_character_over_stops_before_that_message(self, api):
-        self._fill(api, 1)
+    @WITH_AND_WITHOUT_MARKS
+    def test_one_character_over_stops_before_that_message(self, api, arguments):
+        self._fill(api, 1, **arguments)
         api.rows.append(_row(3, ""))
-        assert self._ids(self._sent()[0]) == ([1], True)
+        assert self._ids(self._sent(**arguments)[0]) == ([1], True)
 
     def test_escaped_text_counts_as_it_is_sent(self, api):
         api.rows = [_row(n, '\n"\\\u00e9\u6f22' * 400) for n in range(1, 21)]
