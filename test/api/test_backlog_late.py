@@ -274,6 +274,10 @@ def test_a_hidden_needs_you_leaf_is_never_suggested(isolated):
     for name in ("needs-you", "need-you"):
         assert typed(name).endswith(f"No such command '{name}'.\n")
     assert "'approve'" in typed("aprove")
+    # After `--` Click parses an option-like name again and empties the arguments.
+    mistyped = CliRunner().invoke(cli, ["backlog", "--", "--hlep"])
+    assert mistyped.exit_code == 2
+    assert mistyped.output.endswith("No such option '--hlep'. Did you mean '--help'?\n")
     configure(settings, DRY)
     assert "Did you mean 'needs-you'?" in typed("need-you")
 
@@ -477,20 +481,34 @@ def test_an_item_whose_attempt_is_already_live_is_not_marked_late(cao, tmp_path,
     assert late_events(database) == []
 
 
-def test_times_ahead_of_the_clock_count_as_elapsed_for_late(cao, tmp_path, clock):
-    """The same rule as wake spacing: a stored time later than now is elapsed."""
+def test_a_last_wake_ahead_of_the_clock_counts_as_elapsed_for_late(cao, tmp_path, clock):
+    """The same rule as wake spacing: a last wake later than now is elapsed."""
     database, settings, _ = cao
     configure(settings, DRY | {"max_per_episode": 2, "late_ready_hours": 24})
     with client() as api:
         small(api, tmp_path, clock, "woken")
         tick(api, clock, 12 * HOUR)
-        ready(api, "ahead")
-        refresh(api)
         assert late_events(database) == []
         clock[0] = T0 + 60 * SECOND
         refresh(api)
         assert late_of(api, "woken")["reason"] == "woken_not_started"
-        assert late_of(api, "ahead")["reason"] == "ready_too_long"
+
+
+@pytest.mark.parametrize("step", [1, 12 * HOUR * SECOND])
+def test_a_ready_time_ahead_of_the_clock_is_age_zero(cao, tmp_path, clock, step):
+    """A mark lasts for the episode, so a clock that steps back must not mark a fresh item."""
+    database, settings, _ = cao
+    configure(settings, DRY, max_heavy=0)
+    with client() as api:
+        small(api, tmp_path, clock, "a-1", weight="heavy")
+        clock[0] -= step
+        refresh(api)
+        assert late_of(api, "a-1") is None and late_events(database) == []
+        clock[0] = T0
+        tick(api, clock, 6 * HOUR - 1)
+        assert late_of(api, "a-1") is None
+        tick(api, clock, 1)
+        assert late_of(api, "a-1")["reason"] == "ready_too_long"
 
 
 # ------------------------------------------------------------------ D and H. modes and events
@@ -644,10 +662,10 @@ def test_every_reason_is_listed_in_order_with_its_action(cao, tmp_path, clock):
             item["key"]: item["item_id"] for item in api.get(f"{WORKPLACE}/items").json()["items"]
         }
 
-    def item(key, reason, since, action, group="", **more):
+    def item(key, reason, since, action, suffix="", **more):
         return {
             "kind": "backlog_item",
-            "id": f"backlog:demo:{ids[key]}:{reason}{group}",
+            "id": f"backlog:demo:{ids[key]}:{reason}{suffix}",
             "waiting_since": iso(since),
             "workplace": "demo",
             "item_id": ids[key],
@@ -669,7 +687,14 @@ def test_every_reason_is_listed_in_order_with_its_action(cao, tmp_path, clock):
             "who": "user",
             "action": "cao conductor backlog set --workplace demo <session>",
         },
-        item("g-1", "approval_required", first, cao_backlog("approve", "--group g1"), ":g1"),
+        item(
+            "g-1",
+            "approval_required",
+            first,
+            cao_backlog("approve", "--group g1"),
+            ":g1",
+            group="g1",
+        ),
         item("solo", "approval_required", first, cao_backlog("approve", "solo")),
         item("person", "person_accept", first, cao_backlog("accept", "person")),
         item("mixed", "person_accept", first + SECOND, cao_backlog("accept", "mixed")),
@@ -683,7 +708,8 @@ def test_every_reason_is_listed_in_order_with_its_action(cao, tmp_path, clock):
             "held",
             "user_hold",
             first + 3 * SECOND,
-            "Pick a name; then " + cao_backlog("release", f"held {hold['request_id']}"),
+            cao_backlog("release", f"held {hold['request_id']}"),
+            ask="Pick a name",
         ),
         item("a-late", "late", clock[0], cao_backlog("show", "a-late"), simulated=True),
         item("b-late", "late", clock[0], cao_backlog("show", "b-late"), simulated=True),
@@ -745,7 +771,28 @@ def test_one_approval_row_per_group_from_its_oldest_item(cao, tmp_path, clock):
         ("other", iso(T0 + 60 * SECOND)),
     ]
     assert found[0]["id"].endswith(":approval_required:my group")
-    assert found[0]["action"] == "cao backlog approve --workplace demo --group 'my group'"
+    # A name with a space is text, so it goes in its own field and never in the command.
+    assert found[0]["action"] == "cao backlog approve --workplace demo --group <group>"
+    assert [row["group"] for row in found] == ["my group", "g2"]
+    assert found[1]["action"] == "cao backlog approve --workplace demo --group g2"
+
+
+@pytest.mark.parametrize(
+    "text", ["touch PWNED #", "echo hi\ntouch PWNED #", "$(touch PWNED)", "'; touch PWNED; '", "-x"]
+)
+def test_no_action_carries_text_an_agent_can_write(cao, tmp_path, clock, text):
+    """People paste `action` into a shell, so a hold's ask and a group stay in their own fields."""
+    _, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "a-1")
+        hold = submit(api, "hold", key="a-1", who="user", on="none", ask=text)
+        add(api, "draft", group=text)
+        refresh(api)
+        approve, release = needs(api)
+    assert (approve["group"], release["ask"]) == (text, text)
+    assert approve["action"] == "cao backlog approve --workplace demo --group <group>"
+    assert release["action"] == (f"cao backlog release --workplace demo a-1 {hold['request_id']}")
 
 
 def test_an_approval_row_dates_from_when_the_item_entered_the_rule(cao, tmp_path, clock):
@@ -868,11 +915,11 @@ def test_two_user_holds_give_one_row_and_a_released_one_none(cao, tmp_path, cloc
         new = submit(api, "hold", key="a-1", who="user", on="none", ask="Second")
         refresh(api)
         (row,) = needs(api)
-        assert row["action"].startswith("First; ") and old["request_id"] in row["action"]
+        assert row["ask"] == "First" and old["request_id"] in row["action"]
         submit(api, "release", key="a-1", hold_id=old["request_id"])
         refresh(api)
         (row,) = needs(api)
-        assert row["action"].startswith("Second; ") and new["request_id"] in row["action"]
+        assert row["ask"] == "Second" and new["request_id"] in row["action"]
         submit(api, "release", key="a-1", hold_id=new["request_id"])
         refresh(api)
         assert reasons(api) == []
@@ -1063,7 +1110,7 @@ def test_events_logs_and_wake_rows_carry_no_text_and_rows_only_their_fields(
     base = {"kind", "id", "waiting_since", "workplace", "reason", "who", "action"}
     assert [set(row) - base for row in found] == [
         set(),
-        {"item_id", "key"},
+        {"item_id", "key", "ask"},
         {"item_id", "key", "simulated"},
     ]
     for canary in (TITLE_CANARY, CONDUCTOR, SESSION, str(tmp_path)):
@@ -1087,7 +1134,10 @@ def test_the_needs_you_leaf_prints_rows_and_json(cao, tmp_path, clock, monkeypat
     configure(settings, DRY)
     with client() as api:
         small(api, tmp_path, clock, "a-1", bound=False)
-        add(api, "draft", group="g\x1b[31m\x07\n1")
+        # A bell and a line break, then a direction override and a C1 escape: not only ASCII.
+        add(api, "draft", group="g\x1b[31m\x07\n1\u202e\x9b2")
+        ready(api, "held")
+        submit(api, "hold", key="held", who="user", on="none", ask="Pick\n$(touch x)\u202e\x9b")
         tick(api, clock, 6 * HOUR)
 
         def get(target, **kwargs):
@@ -1102,17 +1152,22 @@ def test_the_needs_you_leaf_prints_rows_and_json(cao, tmp_path, clock, monkeypat
         assert json.loads(raw.output)["items"] == needs(api)
         text = CliRunner().invoke(cli, command)
         assert text.exit_code == 0, text.output
-        lines = text.output.splitlines()
-        assert [line.split("  ")[:2] for line in lines] == [
+        # Split on line breaks only: `splitlines` would also split on what the filter removes.
+        lines = text.output.removesuffix("\n").split("\n")
+        assert [line.split("  ")[:2] for line in lines if not line.startswith(" ")] == [
             ["conductor_unbound", "demo"],
             ["approval_required", "draft"],
+            ["user_hold", "held"],
             ["late", "a-1"],
         ]
         assert "cao conductor backlog set --workplace demo <session>" in lines[0]
-        # Click drops ANSI colour itself; a bell or a line break in a group must not get out either.
-        assert "\x1b" not in text.output and "\x07" not in text.output
-        assert len(lines) == 3
-        assert "(simulated)" in lines[2] and "(simulated)" not in lines[0]
+        # Text someone wrote has its own line, apart from the command, with no control character.
+        assert lines[1].endswith("  cao backlog approve --workplace demo --group <group>")
+        assert lines[2] == "    group: g???1??2"
+        assert "cao backlog release --workplace demo held " in lines[3]
+        assert lines[4] == "    ask: Pick?$(touch x)??"
+        assert "(simulated)" in lines[5] and "(simulated)" not in lines[0]
+        assert len(lines) == 6
         # `list` still prints with the extra `late` field.
         listed = CliRunner().invoke(cli, ["backlog", "list", "--workplace", "demo"])
         assert listed.exit_code == 0 and "a-1  ready" in listed.output
