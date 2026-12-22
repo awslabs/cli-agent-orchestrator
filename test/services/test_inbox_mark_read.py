@@ -375,6 +375,16 @@ class TestOneNoticePerCaller:
         assert "the final answer" in notice.message
         assert list_open_edges_out_of(S) == []
 
+    def test_a_lost_reply_leaves_a_wait_with_another_reply_on_its_way(self, two_waits):
+        lost = _send(W, S, "lost")
+        second = list_open_edges_out_of(S)[1]
+        mark_reply_in_flight(second.id, create_inbox_message(W, S, "on its way").id)
+        database.delete_terminal(W, end_reason="deleted")
+        message = get_inbox_message(lost)
+        svc.handle_messages_failed(S, [message], "lost", uncertain=True)
+
+        assert [e.id for e in list_open_edges_out_of(S)] == [second.id]
+
     def test_the_waiting_label_counts_the_worker_once(self, two_waits, monkeypatch):
         published = {}
 

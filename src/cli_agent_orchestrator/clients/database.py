@@ -5718,13 +5718,17 @@ def list_open_edges_out_of(caller_id: str) -> List[DelegationEdge]:
 
 
 def count_open_edges_by_caller() -> Dict[str, int]:
-    """Open outbound edges per caller: how many terminals each caller waits on.
+    """How many terminals each caller waits on, from its open outbound edges.
 
-    A caller with no open edge is absent. This is what ``cao.waiting`` holds.
+    A worker counts once, however many edges the caller has open to it. A
+    caller with no open edge is absent. This is what ``cao.waiting`` holds.
     """
     with SessionLocal() as db:
         rows = (
-            db.query(DelegationEdgeModel.caller_id, func.count(DelegationEdgeModel.id))
+            db.query(
+                DelegationEdgeModel.caller_id,
+                func.count(DelegationEdgeModel.worker_id.distinct()),
+            )
             .filter(DelegationEdgeModel.state == EdgeState.OPEN.value)
             .group_by(DelegationEdgeModel.caller_id)
             .all()
@@ -5747,18 +5751,23 @@ def find_any_edge(caller_id: str, worker_id: str) -> Optional[DelegationEdge]:
         return _edge_from_row(row) if row else None
 
 
-def find_open_edge(caller_id: str, worker_id: str) -> Optional[DelegationEdge]:
+def find_open_edge(
+    caller_id: str, worker_id: str, *, exclude_reply_in_flight: bool = False
+) -> Optional[DelegationEdge]:
+    """The oldest OPEN edge caller -> worker.
+
+    ``exclude_reply_in_flight`` skips an edge whose reply is stored but not yet
+    delivered. That reply closes it, so it cannot track a later message.
+    """
     with SessionLocal() as db:
-        row = (
-            db.query(DelegationEdgeModel)
-            .filter(
-                DelegationEdgeModel.caller_id == caller_id,
-                DelegationEdgeModel.worker_id == worker_id,
-                DelegationEdgeModel.state == EdgeState.OPEN.value,
-            )
-            .order_by(DelegationEdgeModel.id)
-            .first()
+        query = db.query(DelegationEdgeModel).filter(
+            DelegationEdgeModel.caller_id == caller_id,
+            DelegationEdgeModel.worker_id == worker_id,
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
         )
+        if exclude_reply_in_flight:
+            query = query.filter(DelegationEdgeModel.reply_message_id.is_(None))
+        row = query.order_by(DelegationEdgeModel.id).first()
         return _edge_from_row(row) if row else None
 
 
