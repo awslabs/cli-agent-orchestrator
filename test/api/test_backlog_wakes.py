@@ -174,6 +174,33 @@ def fixtures() -> dict[str, str]:
     return {path.stem: path.read_text() for path in sorted(FIXTURES.glob("*.txt"))}
 
 
+@pytest.fixture
+def own_needs_you(cao, monkeypatch, request):
+    """`cao`, with `/needs-you` reading only this test's database and an empty status cache.
+
+    `cao` moves the backlog and terminal rows, but refused workflow plans are read through the
+    `DATABASE_FILE` that `plan_requests` and `approval_store` imported, and terminal questions
+    through the status monitor's cache. Under xdist another test's plans would land in the
+    byte comparison.
+    """
+    from sqlalchemy import create_engine
+
+    from cli_agent_orchestrator.clients import database as db_client
+    from cli_agent_orchestrator.services import approval_store, plan_requests
+    from cli_agent_orchestrator.services import status_monitor as status_monitor_module
+
+    database = cao[0]
+    engine = create_engine(f"sqlite:///{database}", connect_args={"check_same_thread": False})
+    request.addfinalizer(engine.dispose)
+    monkeypatch.setattr(db_client, "engine", engine)
+    monkeypatch.setattr(approval_store, "DATABASE_FILE", database, raising=False)
+    monkeypatch.setattr(plan_requests, "DATABASE_FILE", database, raising=False)
+    monkeypatch.setattr(status_monitor_module.status_monitor, "_last_status", {})
+    db_client._migrate_workflow_plan_approval()
+    db_client._migrate_workflow_plan_request()
+    return cao
+
+
 def without_wake(text: str) -> str:
     value = json.loads(text)
     value.pop("wake", None)
@@ -298,8 +325,8 @@ def heavy_world(api, tmp_path, clock):
 
 
 @pytest.mark.parametrize("variant", ["absent", "off"])
-def test_flag_off_is_byte_identical_to_the_2c_merge(cao, tmp_path, clock, variant):
-    database, settings, _ = cao
+def test_flag_off_is_byte_identical_to_the_2c_merge(own_needs_you, tmp_path, clock, variant):
+    database, settings, _ = own_needs_you
     configure(settings, None if variant == "absent" else {"mode": "off"})
     with client() as api:
         build_world(api, tmp_path, clock)
@@ -322,9 +349,9 @@ def test_flag_off_is_byte_identical_to_the_2c_merge(cao, tmp_path, clock, varian
     ],
 )
 def test_unavailable_and_invalid_differ_from_off_only_in_status(
-    cao, tmp_path, clock, variant, wake, mode, reason
+    own_needs_you, tmp_path, clock, variant, wake, mode, reason
 ):
-    database, settings, _ = cao
+    database, settings, _ = own_needs_you
     configure(settings, wake)
     with client() as api:
         build_world(api, tmp_path, clock)
