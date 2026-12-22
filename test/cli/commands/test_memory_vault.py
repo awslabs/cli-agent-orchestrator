@@ -278,6 +278,10 @@ def test_vault_init_builds_object_and_creates_managed_folder(monkeypatch, tmp_pa
         },
     ]
     assert "mapping: Projects/cao (project:project-from-repo)" in result.output
+    assert (
+        "warning: mapping 'Projects/cao' (project) is read-only; "
+        "agent stores for this scope will be refused" in result.output
+    )
     assert "Next: cao memory vault reconcile --apply" in result.output
 
 
@@ -410,3 +414,28 @@ def test_vault_init_invalid_object_creates_nothing(monkeypatch, tmp_path) -> Non
     assert "invalid vault configuration" in result.output
     assert fake.saved is None
     assert not (root / "Notes").exists()
+
+
+def test_vault_init_single_writable_mapping_has_no_read_only_warning(monkeypatch, tmp_path) -> None:
+    fake = _FakeVaultSettings()
+    _install_fake_settings(monkeypatch, fake)
+    root = tmp_path / "vault"
+    root.mkdir()
+
+    result = CliRunner().invoke(
+        memory,
+        [
+            "vault",
+            "init",
+            str(root),
+            "--map",
+            "Projects/cao:project",
+            "--managed",
+            "Projects/cao/_cao",
+            "--project-dir",
+            str(tmp_path),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "read-only" not in result.output

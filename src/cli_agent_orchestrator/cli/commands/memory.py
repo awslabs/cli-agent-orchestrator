@@ -866,6 +866,17 @@ def vault_init(root, maps, managed, vault_id, project_dir, force):
         writable = ", writable" if mapping["writable"] else ""
         click.echo(f"mapping: {mapping['folder']} ({label}{writable})")
     click.echo(f"managed_folder: {managed}")
+    for mapping in mappings:
+        if not mapping["writable"]:
+            # A mapped-but-read-only scope refuses agent stores at runtime,
+            # which reads as a bug if init stays silent about it. Naming it
+            # here makes the one-writable-mapping rule an informed choice:
+            # leave the scope unmapped and its stores use native memory.
+            click.echo(
+                f"warning: mapping {mapping['folder']!r} ({mapping['scope']}) is "
+                "read-only; agent stores for this scope will be refused. "
+                "Leave it unmapped to use native memory instead."
+            )
     if not saved.enabled:
         click.echo("warning: CAO_MEMORY_VAULT_ENABLED disables the vault for this process")
     click.echo("Next: cao memory vault reconcile --apply")

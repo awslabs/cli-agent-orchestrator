@@ -31,7 +31,10 @@ current directory (or `--project-dir`) with the same project-identity
 resolver recall uses, so there is no identifier to work out by hand. An
 `agent` mapping names its profile: `--map 'Agents/reviewer:agent:reviewer'`.
 If a vault is already configured, `init` refuses to replace it unless
-`--force` is passed.
+`--force` is passed. Only the mapping containing the managed folder is
+writable; `init` warns about each other mapping, because agent stores for a
+mapped-but-read-only scope are refused at runtime. Leave such a scope
+unmapped if its stores should use native memory instead.
 
 Alternatively, set the complete `memory.vault` object with
 `cao config set memory.vault '<json object>'`, or add the object directly to
