@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
     Any,
+    Collection,
     Dict,
     List,
     NamedTuple,
@@ -5617,6 +5618,7 @@ def close_delegation_edge_with_message(
     message: str,
     *,
     is_system_notice: bool = False,
+    also_close: Collection[int] = (),
 ) -> bool:
     """Close an OPEN edge and queue ``message`` for ``receiver_id`` in one commit.
 
@@ -5631,6 +5633,8 @@ def close_delegation_edge_with_message(
     answered, so no auto-forward or worker-ended notice may go out for it, even
     when the reply was marked after the caller listed the edge (design D2, D8).
     ``is_system_notice`` marks the queued message as a notice CAO wrote.
+    ``also_close`` names edges the same message covers. Those still open with no
+    reply in flight close in the same commit, so a restart cannot leave one behind.
     """
     with SessionLocal() as db:
         from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
@@ -5686,6 +5690,15 @@ def close_delegation_edge_with_message(
                 synchronize_session=False,
             )
         )
+        closed_ids = [edge_id] if count else []
+        # The update above holds the write lock, so no reply can be marked in between.
+        for other in db.query(DelegationEdgeModel).filter(
+            DelegationEdgeModel.id.in_(also_close if count else ()),
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
+            DelegationEdgeModel.reply_message_id.is_(None),
+        ):
+            other.state, other.closed_at = state.value, _utcnow()
+            closed_ids.append(other.id)
         if count and edge is not None and last_id is not None:
             edge.receipt_after_id = last_id
         queued = None
@@ -5701,11 +5714,64 @@ def close_delegation_edge_with_message(
             db.flush()
             queued_id = queued.id
         db.commit()
-        if count:
-            _closed_event(edge_id, state)
+        for closed_id in closed_ids:
+            _closed_event(closed_id, state)
         if queued is not None:
             _queued_event(queued_id, sender_id, receiver_id, message)
         return count > 0
+
+
+def list_open_edges() -> List[DelegationEdge]:
+    """Every OPEN edge, oldest first (the input of the recovery after a restart)."""
+    with SessionLocal() as db:
+        query = db.query(DelegationEdgeModel).filter_by(state=EdgeState.OPEN.value)
+        return [_edge_from_row(r) for r in query.order_by(DelegationEdgeModel.id).all()]
+
+
+def find_reply_since(edge: DelegationEdge, *, include_failed: bool) -> Optional[int]:
+    """The id of the worker's newest message (not a CAO notice) to the caller since ``edge`` opened."""
+    with SessionLocal() as db:
+        query = db.query(InboxModel.id).filter(
+            InboxModel.sender_id == edge.worker_id,
+            InboxModel.receiver_id == edge.caller_id,
+            InboxModel.is_system_notice == 0,
+            InboxModel.created_at >= edge.created_at,
+        )
+        if not include_failed:
+            query = query.filter(InboxModel.status != MessageStatus.FAILED.value)
+        row = query.order_by(InboxModel.id.desc()).first()
+        return row[0] if row else None
+
+
+def list_untracked_messages() -> List[InboxMessage]:
+    """PENDING messages to the sender's own worker that opened no edge, oldest first."""
+    with SessionLocal() as db:
+        rows = (
+            db.query(InboxModel)
+            .join(TerminalModel, TerminalModel.id == InboxModel.receiver_id)
+            .outerjoin(DelegationEdgeModel, DelegationEdgeModel.message_id == InboxModel.id)
+            .filter(
+                InboxModel.status == MessageStatus.PENDING.value,
+                InboxModel.is_system_notice == 0,
+                TerminalModel.caller_id == InboxModel.sender_id,
+                DelegationEdgeModel.id.is_(None),
+            )
+            .order_by(InboxModel.id)
+            .all()
+        )
+        return [_inbox_message_from_row(r) for r in rows]
+
+
+def has_system_notice(sender_id: str, receiver_id: str, starts_with: str = "") -> bool:
+    """True if CAO wrote ``receiver_id`` a notice about ``sender_id`` that starts this way."""
+    with SessionLocal() as db:
+        query = db.query(InboxModel.id).filter(
+            InboxModel.sender_id == sender_id,
+            InboxModel.receiver_id == receiver_id,
+            InboxModel.is_system_notice == 1,
+            InboxModel.message.startswith(starts_with, autoescape=True),
+        )
+        return query.first() is not None
 
 
 def list_open_edges_into(
