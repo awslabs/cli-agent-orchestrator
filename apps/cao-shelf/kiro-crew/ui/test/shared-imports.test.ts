@@ -52,12 +52,28 @@ describe('shared-imports: refused specifiers', () => {
       "import x from '../../kiro-crew/ui/src/api'\n",
       '../../kiro-crew/ui/src/api',
     ],
+    ['relative escape one level up', "import x from '../cao_shelf/x'\n", '../cao_shelf/x'],
+    [
+      'alias escape to host',
+      "import x from 'shelf-core-ui/../../kiro-crew/ui/src/api'\n",
+      'shelf-core-ui/../../kiro-crew/ui/src/api',
+    ],
+    ['re-export star', "export * from '@kirocrew/app-sdk'\n", '@kirocrew/app-sdk'],
   ]
 
   it.each(cases)('%s', (_label, source, expectedSpec) => {
     const vs = checkSource(source, 'test.ts')
+    expect(vs.length).toBeGreaterThan(0)
     const specs = vs.map((v) => v.specifier)
     expect(specs).toContain(expectedSpec)
+  })
+})
+
+describe('shared-imports: plain JavaScript is parsed too', () => {
+  it('refuses a host import in a .mjs file', () => {
+    expect(checkSource("import x from '@kirocrew/app-sdk'\n", 'x.mjs').map((v) => v.specifier)).toEqual([
+      '@kirocrew/app-sdk',
+    ])
   })
 })
 
@@ -66,6 +82,7 @@ describe('shared-imports: allowed specifiers', () => {
     ['react', "import React from 'react'\n"],
     ['react/jsx-runtime', "import { jsx } from 'react/jsx-runtime'\n"],
     ['shelf-core-ui alias', "import { fmtAge } from 'shelf-core-ui/format'\n"],
+    ['shelf-core-ui alias with a subfolder', "import { a } from 'shelf-core-ui/logic/../format'\n"],
     ['relative ./x', "import { foo } from './bar'\n"],
     ['relative ../x from subfolder (stays inside)', "import { foo } from '../bar'\n"],
     ['plain string not an import', "const s = '@kirocrew/app-sdk'\n"],

@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import ts from 'typescript'
 
 export interface Violation {
@@ -13,13 +13,20 @@ const SHARED_ROOT = resolve(process.cwd(), '../../shelf-core/ui')
 
 const ALLOWED_EXACT = new Set(['react', 'react/jsx-runtime'])
 
+/** True when `target` is SHARED_ROOT itself or a path below it. */
+function insideShared(target: string): boolean {
+  const rel = relative(SHARED_ROOT, target)
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep))
+}
+
 function isAllowed(specifier: string, fileAbsolute: string): boolean {
   if (ALLOWED_EXACT.has(specifier)) return true
-  if (specifier.startsWith('shelf-core-ui/')) return true
+  // the build alias maps shelf-core-ui/<path> to SHARED_ROOT/<path>; `..` in <path> must not leave it
+  if (specifier.startsWith('shelf-core-ui/')) {
+    return insideShared(resolve(SHARED_ROOT, specifier.slice('shelf-core-ui/'.length)))
+  }
   if (specifier.startsWith('./') || specifier.startsWith('../')) {
-    const resolved = resolve(dirname(fileAbsolute), specifier)
-    const rel = relative(SHARED_ROOT, resolved)
-    return !rel.startsWith('..')
+    return insideShared(resolve(dirname(fileAbsolute), specifier))
   }
   return false
 }
@@ -33,7 +40,13 @@ function extractSpecifier(node: ts.Expression | undefined): string | null {
 
 export function checkSource(source: string, fileName: string, fileAbsolute?: string): Violation[] {
   const absPath = fileAbsolute ?? resolve(SHARED_ROOT, fileName)
-  const kind = fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  const kind = /\.tsx$/.test(fileName)
+    ? ts.ScriptKind.TSX
+    : /\.jsx$/.test(fileName)
+      ? ts.ScriptKind.JSX
+      : /\.[cm]?js$/.test(fileName)
+        ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS
   const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, kind)
   const violations: Violation[] = []
 
@@ -106,10 +119,11 @@ export function checkFile(filePath: string, rootDir: string): Violation[] {
   return checkSource(source, rel, filePath)
 }
 
+/** Every file the build or the type checker can read: .ts, .tsx (declaration files too), .js, .jsx, .mjs, .cjs. */
 export function walkTs(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {
     const p = join(dir, n)
     if (statSync(p).isDirectory()) return walkTs(p)
-    return /\.(ts|tsx)$/.test(n) && !n.endsWith('.d.ts') ? [p] : []
+    return /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(n) ? [p] : []
   })
 }
