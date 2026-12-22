@@ -120,6 +120,14 @@ def _wake_block(settings: object) -> dict | None:
     return block if isinstance(block, dict) else None
 
 
+def _wake_not_an_object(settings: object) -> bool:
+    """A `backlog.wake` key whose value isn't a JSON object, such as `"wake": "dry_run"`."""
+    if not isinstance(settings, dict):
+        return False
+    backlog = settings.get("backlog")
+    return isinstance(backlog, dict) and "wake" in backlog and not isinstance(backlog["wake"], dict)
+
+
 def wake_numbers(settings: object) -> dict[str, int | bool] | None:
     """Every wake setting with its default, or None when any value is out of range or mistyped."""
     block = _wake_block(settings) or {}
@@ -140,6 +148,8 @@ def wake_numbers(settings: object) -> dict[str, int | bool] | None:
 def _wakes(
     settings: object, attempts: str, numbers: dict, built: frozenset[str]
 ) -> tuple[str, str | None]:
+    if _wake_not_an_object(settings):
+        return "invalid_settings", None
     block = _wake_block(settings)
     if block is None or "mode" not in block or block["mode"] == "off":
         return "off", None
