@@ -519,7 +519,7 @@ def test_the_pinned_claude_version_lives_only_in_the_install_action():
 
 
 def test_only_the_3_12_unit_leg_measures_coverage():
-    """#1726: 3.11 runs every test without coverage; 3.12 keeps the gate and the uploads."""
+    """#1726: 3.11 runs the same selection with --no-cov; 3.12 keeps the gate and the uploads."""
     steps = _ci_jobs()["test"]["steps"]
     run = next(step for step in steps if step.get("name") == "Run unit tests with coverage")
     assert run["env"]["PYTEST_ADDOPTS"] == (
@@ -536,7 +536,8 @@ def test_only_the_3_12_unit_leg_measures_coverage():
 # Known limit: feature detection (a 3.11-only `except ImportError` fallback) reads
 # no version name, so this cannot see it.
 _READS_PYTHON_VERSION = re.compile(
-    r"\b(?:version_info|hexversion|python_version(?:_tuple)?)\b|\bsys\.version\b"
+    r"\b(?:version_info|hexversion|python_version(?:_tuple)?)\b"
+    r"|\bsys\.version\b|\bsys\.implementation\.version\b"
 )
 
 
@@ -565,6 +566,7 @@ def test_no_source_module_branches_on_the_python_version():
         "import platform\nV = platform.python_version_tuple()\n",
         "from platform import python_version\n",
         "import sys\nOLD = sys.version.startswith('3.11')\n",
+        "import sys\nNEW = sys.implementation.version >= (3, 12)\n",
     ],
 )
 def test_the_version_guard_catches_each_way_to_read_the_python_version(source: str):

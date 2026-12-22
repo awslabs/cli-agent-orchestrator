@@ -34,7 +34,7 @@ from .actions import START, Actions
 from .cao import SESSION_PREFIX, validate_cao_url
 from .config import atomic_write_json, move_aside
 from .errors import TRANSPORT_CODES, ShelfError
-from .gateway import GatewayClient
+from .gateway import ChatGateway
 from .poller import Poller
 from .validation import (
     NAME_PATTERN,
@@ -334,7 +334,7 @@ class Relays:
         actions: Actions,
         poller: Poller,
         settings: Callable[[], Dict[str, Any]],
-        gateway: GatewayClient,
+        gateway: ChatGateway,
         *,
         clock: Callable[[], float] = time.time,
         ops_target: Optional[str] = None,

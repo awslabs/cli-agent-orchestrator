@@ -9,7 +9,8 @@ correctness property P1.
 
 Schema handling is offline by construction (§5.2 forbids retrieving a schema
 while loading a plugin): the schemas are read from bytes committed under
-``schemas/agent_plugins/1.0.0/`` via ``importlib.resources``, and the
+``schemas/agent_plugins/<version>/`` via ``importlib.resources``, one folder per
+supported specification version (1.0.0 and 1.1.0), and the
 ``referencing`` registry handed to ``jsonschema`` **refuses every retrieval**, so
 an unexpected ``$ref`` raises instead of quietly becoming a network call.
 
@@ -36,6 +37,7 @@ import json
 import logging
 import os
 import stat
+from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
@@ -61,12 +63,87 @@ logger = logging.getLogger(__name__)
 # Vendored under the existing ``schemas`` package, so the wheel ships them via
 # the existing ``[tool.hatch.build.targets.wheel] packages`` entry with no
 # packaging change. ``1.0.0`` is not a Python identifier, so the files are
-# reached by traversal rather than as a subpackage.
+# reached by traversal rather than as a subpackage. One folder per version.
 _SCHEMA_PACKAGE = "cli_agent_orchestrator.schemas"
-_SCHEMA_SUBPATH = ("agent_plugins", "1.0.0")
+_SCHEMA_SUBPATH = ("agent_plugins",)
 
 PLUGIN_SCHEMA_FILENAME = "plugin.schema.json"
 MCP_SCHEMA_FILENAME = "mcp.schema.json"
+
+#: The version a caller gets when it names none. This is the pre-1.1.0 seam: every
+#: function below that reads a pinned schema takes the version as its LAST optional
+#: argument, so a call written before 1.1.0 existed still means 1.0.0.
+DEFAULT_SPEC_VERSION = "1.0.0"
+_HOOKS_FILENAME = "hooks.json"
+
+
+@dataclass(frozen=True)
+class SpecRules:
+    """What differs between the specification versions CAO supports.
+
+    There is exactly one table of these (:data:`_SPEC_RULES`), and one function that
+    picks a row from a declared ``$schema`` (:func:`rules_for_schema_id`). Both
+    ``validation`` and ``mcp_mapping`` go through it, so a version cannot be accepted
+    by one and rejected by the other. Everything else a version changes comes from
+    its vendored schema bytes (for example the new 1.1.0 manifest fields and the
+    per-server ``extensions``), not from code.
+    """
+
+    version: str
+
+    strict_extensions: bool
+    """``True`` from 1.1.0: ``extensions`` is validated like any other field, so a
+    non-object ``extensions`` or a non-object namespace value is FATAL (§5.2, §8.1).
+    ``False`` for 1.0.0: a non-object ``extensions`` is reported and ignored, and the
+    contents of an object are never validated (1.0.0 §8.1)."""
+
+    hooks_component: bool
+    """``True`` from 1.1.0, where ``hooks.json`` is a component type (§6.1, §7.3).
+    CAO does not support it, and says so once, without reading the file (§11.3)."""
+
+
+# Oldest first. Adding a version is one row here, a folder under ``schemas/``, and an
+# entry in ``scripts/vendor_agent_plugins_schemas.py``; ``test_schema_pin_versions.py``
+# fails if the three disagree.
+_SPEC_RULES: Dict[str, SpecRules] = {
+    "1.0.0": SpecRules("1.0.0", strict_extensions=False, hooks_component=False),
+    "1.1.0": SpecRules("1.1.0", strict_extensions=True, hooks_component=True),
+}
+
+
+def supported_spec_versions() -> Tuple[str, ...]:
+    """The Agent Plugins versions CAO accepts, oldest first."""
+    return tuple(_SPEC_RULES)
+
+
+def _rules_of(version: str) -> SpecRules:
+    rules = _SPEC_RULES.get(version)
+    if rules is None:
+        raise SchemaUnavailableError(f"Unknown Agent Plugins version: {version!r}")
+    return rules
+
+
+def rules_for_schema_id(declared: Any, filename: str) -> Optional[SpecRules]:
+    """The rules a declared ``$schema`` selects, or ``None`` if CAO supports no such version.
+
+    The one place a declared identifier becomes a version (§5.2: "select locally
+    supported rules from ``$schema``"). ``filename`` says which document kind is
+    declared, so a manifest identifier never selects MCP rules. Nothing is fetched:
+    the identifiers come from the vendored bytes. May raise
+    :class:`SchemaUnavailableError` when those bytes are unreadable, which is CAO's
+    defect and not the plugin's.
+    """
+    for version, rules in _SPEC_RULES.items():
+        if declared == supported_schema_id(filename, version):
+            return rules
+    return None
+
+
+def unsupported_version_hint(filename: str) -> str:
+    """Names every supported version and identifier, for an 'unsupported' message."""
+    parts = [f"{version} ({supported_schema_id(filename, version)!r})" for version in _SPEC_RULES]
+    return "This CAO version supports Agent Plugins " + " and ".join(parts) + "."
+
 
 # Fixed component locations (§6.1). CAO looks *only* here — never by search.
 _SKILLS_DIRNAME = "skills"
@@ -126,17 +203,18 @@ def _schema_unavailable_finding(exc: Exception, *, path: Optional[str] = None) -
 
 
 @lru_cache(maxsize=None)
-def load_pinned_schema(filename: str) -> Dict[str, Any]:
-    """Read one vendored schema from the package, with no network access.
+def load_pinned_schema(filename: str, version: str = DEFAULT_SPEC_VERSION) -> Dict[str, Any]:
+    """Read one vendored schema of one specification version, with no network access.
 
     Cached: the bytes are immutable for the life of the process and validation
     runs once per plugin per install, list, and CI check.
     """
     if filename not in (PLUGIN_SCHEMA_FILENAME, MCP_SCHEMA_FILENAME):
         raise SchemaUnavailableError(f"Unknown pinned schema: {filename!r}")
+    _rules_of(version)
     try:
         anchor = resources.files(_SCHEMA_PACKAGE)
-        for part in _SCHEMA_SUBPATH:
+        for part in (*_SCHEMA_SUBPATH, version):
             anchor = anchor.joinpath(part)
         raw = anchor.joinpath(filename).read_text(encoding="utf-8")
     except (FileNotFoundError, ModuleNotFoundError, OSError) as exc:
@@ -168,7 +246,9 @@ def _refuse_retrieval(uri: str) -> Resource:
 
 
 @lru_cache(maxsize=None)
-def _offline_validator(filename: str, fragment: Optional[str] = None) -> Draft202012Validator:
+def _offline_validator(
+    filename: str, fragment: Optional[str] = None, version: str = DEFAULT_SPEC_VERSION
+) -> Draft202012Validator:
     """Build a ``Draft202012Validator`` bound to an offline-only registry.
 
     ``fragment`` selects a subschema by JSON pointer (for example
@@ -182,19 +262,23 @@ def _offline_validator(filename: str, fragment: Optional[str] = None) -> Draft20
     ``fragment`` participates in the cache key. It must stay hashable -- this is
     ``lru_cache(maxsize=None)``, so a mutable argument here would be a hard error
     rather than a slow path.
+
+    ``version`` selects the vendored folder, and the registry holds only THAT
+    version's two documents: a 1.1.0 validator cannot resolve a 1.0.0 identifier, and
+    neither can resolve anything that is not vendored.
     """
-    schema = load_pinned_schema(filename)
+    schema = load_pinned_schema(filename, version)
     registry: Registry = Registry(retrieve=_refuse_retrieval).with_resources(  # type: ignore[call-arg]
         [
             (
-                str(load_pinned_schema(name).get("$id", name)),
-                Resource.from_contents(load_pinned_schema(name)),
+                str(load_pinned_schema(name, version).get("$id", name)),
+                Resource.from_contents(load_pinned_schema(name, version)),
             )
             for name in (PLUGIN_SCHEMA_FILENAME, MCP_SCHEMA_FILENAME)
         ]
     )
     if fragment:
-        schema_id = load_pinned_schema(filename).get("$id")
+        schema_id = load_pinned_schema(filename, version).get("$id")
         if not isinstance(schema_id, str) or not schema_id:
             raise SchemaUnavailableError(f"Vendored schema {filename!r} declares no $id")
         return Draft202012Validator({"$ref": f"{schema_id}{fragment}"}, registry=registry)
@@ -202,27 +286,29 @@ def _offline_validator(filename: str, fragment: Optional[str] = None) -> Draft20
 
 
 @lru_cache(maxsize=None)
-def supported_schema_id(filename: str) -> str:
-    """Return the canonical ``$id`` of a vendored schema.
+def supported_schema_id(filename: str, version: str = DEFAULT_SPEC_VERSION) -> str:
+    """Return the canonical ``$id`` of a vendored schema of one version.
 
     Read from the vendored bytes rather than hardcoded, so refreshing the pin to
     a new specification version cannot leave a stale identifier behind in code.
     """
-    schema_id = load_pinned_schema(filename).get("$id")
+    schema_id = load_pinned_schema(filename, version).get("$id")
     if not isinstance(schema_id, str) or not schema_id:
         raise SchemaUnavailableError(f"Vendored schema {filename!r} declares no $id")
     return schema_id
 
 
 @lru_cache(maxsize=None)
-def _known_manifest_fields() -> Tuple[str, ...]:
-    """Top-level manifest fields the pinned schema recognizes.
+def _known_manifest_fields(version: str = DEFAULT_SPEC_VERSION) -> Tuple[str, ...]:
+    """Top-level manifest fields the pinned schema of one version recognizes.
 
     Derived from the schema's own ``properties`` so the "unknown top-level
     field" tolerance below stays tied to the pinned bytes instead of drifting
-    against a hand-maintained list.
+    against a hand-maintained list. That is also how 1.1.0 accepts
+    ``displayName``, ``privacyPolicyUrl`` and ``termsOfServiceUrl`` while 1.0.0
+    keeps reporting and ignoring them.
     """
-    properties = load_pinned_schema(PLUGIN_SCHEMA_FILENAME).get("properties", {})
+    properties = load_pinned_schema(PLUGIN_SCHEMA_FILENAME, version).get("properties", {})
     return tuple(sorted(properties)) if isinstance(properties, dict) else ()
 
 
@@ -278,17 +364,17 @@ def _validate_plugin_inner(root_path: Path) -> PluginValidationReport:
         return PluginValidationReport(root=root_path, findings=tuple(findings))
     root_dir = Path(root_real)
 
-    manifest_data, manifest_findings = _read_manifest(root_dir)
+    manifest_data, rules, manifest_findings = _read_manifest(root_dir)
     findings.extend(manifest_findings)
-    if manifest_data is None:
+    if manifest_data is None or rules is None:
         # A fatal manifest violation rejects the plugin *before any component
         # loads* (§5.2, AC4): discover nothing.
         return PluginValidationReport(root=root_dir, findings=tuple(findings))
 
-    sanitized, tolerance_findings = _apply_manifest_tolerances(manifest_data)
+    sanitized, tolerance_findings = _apply_manifest_tolerances(manifest_data, rules)
     findings.extend(tolerance_findings)
 
-    findings.extend(_schema_findings(sanitized))
+    findings.extend(_schema_findings(sanitized, rules))
     if any(f.severity is Severity.FATAL for f in findings):
         return PluginValidationReport(root=root_dir, findings=tuple(findings))
 
@@ -300,6 +386,8 @@ def _validate_plugin_inner(root_path: Path) -> PluginValidationReport:
     mcp_present, mcp_servers, mcp_findings = _map_mcp(root_dir, manifest)
     findings.extend(mcp_findings)
 
+    findings.extend(_hooks_findings(root_dir, rules))
+
     return PluginValidationReport(
         root=root_dir,
         manifest=manifest,
@@ -310,11 +398,13 @@ def _validate_plugin_inner(root_path: Path) -> PluginValidationReport:
     )
 
 
-def _read_manifest(root_dir: Path) -> Tuple[Optional[Dict[str, Any]], List[Finding]]:
-    """Locate, read, and JSON-parse ``plugin.json``.
+def _read_manifest(
+    root_dir: Path,
+) -> Tuple[Optional[Dict[str, Any]], Optional[SpecRules], List[Finding]]:
+    """Locate, read, and JSON-parse ``plugin.json``, and pick its version's rules.
 
-    Returns ``(None, findings)`` for every fatal outcome. The manifest lives at a
-    fixed location (§6.1) and is looked for nowhere else.
+    Returns ``(None, None, findings)`` for every fatal outcome. The manifest lives
+    at a fixed location (§6.1) and is looked for nowhere else.
     """
     findings: List[Finding] = []
 
@@ -331,7 +421,7 @@ def _read_manifest(root_dir: Path) -> Tuple[Optional[Dict[str, Any]], List[Findi
                 path=_MANIFEST_FILENAME,
             )
         )
-        return None, findings
+        return None, None, findings
 
     if not contained.exists():
         findings.append(
@@ -343,7 +433,7 @@ def _read_manifest(root_dir: Path) -> Tuple[Optional[Dict[str, Any]], List[Findi
                 path=_MANIFEST_FILENAME,
             )
         )
-        return None, findings
+        return None, None, findings
 
     if not contained.is_file():
         findings.append(
@@ -355,7 +445,7 @@ def _read_manifest(root_dir: Path) -> Tuple[Optional[Dict[str, Any]], List[Findi
                 path=_MANIFEST_FILENAME,
             )
         )
-        return None, findings
+        return None, None, findings
 
     try:
         raw = contained.read_bytes()
@@ -369,7 +459,7 @@ def _read_manifest(root_dir: Path) -> Tuple[Optional[Dict[str, Any]], List[Findi
                 path=_MANIFEST_FILENAME,
             )
         )
-        return None, findings
+        return None, None, findings
 
     try:
         text = raw.decode("utf-8")
@@ -383,7 +473,7 @@ def _read_manifest(root_dir: Path) -> Tuple[Optional[Dict[str, Any]], List[Findi
                 path=_MANIFEST_FILENAME,
             )
         )
-        return None, findings
+        return None, None, findings
 
     try:
         parsed = json.loads(text)
@@ -397,7 +487,7 @@ def _read_manifest(root_dir: Path) -> Tuple[Optional[Dict[str, Any]], List[Findi
                 path=_MANIFEST_FILENAME,
             )
         )
-        return None, findings
+        return None, None, findings
 
     if not isinstance(parsed, dict):
         findings.append(
@@ -409,26 +499,28 @@ def _read_manifest(root_dir: Path) -> Tuple[Optional[Dict[str, Any]], List[Findi
                 path=_MANIFEST_FILENAME,
             )
         )
-        return None, findings
+        return None, None, findings
 
-    schema_findings = _check_schema_declaration(parsed)
-    if schema_findings:
-        return None, findings + schema_findings
+    rules, schema_findings = _check_schema_declaration(parsed)
+    if schema_findings or rules is None:
+        return None, None, findings + schema_findings
 
-    return parsed, findings
+    return parsed, rules, findings
 
 
-def _check_schema_declaration(manifest: Dict[str, Any]) -> List[Finding]:
+def _check_schema_declaration(
+    manifest: Dict[str, Any],
+) -> Tuple[Optional[SpecRules], List[Finding]]:
     """Select validation rules from ``$schema`` (§5.2, §5.3).
 
-    A recognized canonical identifier selects the locally pinned rules; an
-    unrecognized one rejects the plugin and reports the unsupported version. No
-    network retrieval happens in either branch — an unknown ``$schema`` is a
-    rejection, never a fetch.
+    A recognized canonical identifier selects that version's locally pinned rules;
+    an unrecognized one rejects the plugin and reports the unsupported version,
+    naming every version CAO supports. No network retrieval happens in either
+    branch -- an unknown ``$schema`` is a rejection, never a fetch.
     """
     declared = manifest.get("$schema")
     if not isinstance(declared, str) or not declared:
-        return [
+        return None, [
             Finding(
                 severity=Severity.FATAL,
                 code="manifest.schema_missing",
@@ -439,52 +531,58 @@ def _check_schema_declaration(manifest: Dict[str, Any]) -> List[Finding]:
         ]
 
     try:
-        supported = supported_schema_id(PLUGIN_SCHEMA_FILENAME)
+        rules = rules_for_schema_id(declared, PLUGIN_SCHEMA_FILENAME)
+        hint = unsupported_version_hint(PLUGIN_SCHEMA_FILENAME) if rules is None else ""
     except SchemaUnavailableError as exc:
-        return [_schema_unavailable_finding(exc)]
+        return None, [_schema_unavailable_finding(exc)]
 
-    if declared != supported:
-        return [
+    if rules is None:
+        return None, [
             Finding(
                 severity=Severity.FATAL,
                 code="manifest.schema_unsupported",
                 spec_ref="§5.2",
-                message=(
-                    f"Unsupported plugin manifest schema {declared!r}. "
-                    f"This CAO version pins {supported!r}."
-                ),
+                message=f"Unsupported plugin manifest schema {declared!r}. {hint}",
                 path=_MANIFEST_FILENAME,
             )
         ]
-    return []
+    return rules, []
 
 
 def _apply_manifest_tolerances(
-    manifest: Dict[str, Any],
+    manifest: Dict[str, Any], rules: SpecRules
 ) -> Tuple[Dict[str, Any], List[Finding]]:
-    """Strip the two — and only two — non-fatal manifest deviations.
+    """Strip the non-fatal manifest deviations the declared version allows.
 
     The manifest is **closed** (§5.2): the pinned schema sets
     ``additionalProperties: false``, so anything left in the document after this
-    pass and rejected by the schema is fatal. The specification carves out
-    exactly two tolerances, and they are applied here rather than by loosening
-    the schema, so the closed-ness stays visible in the vendored bytes:
+    pass and rejected by the schema is fatal. The tolerances are applied here
+    rather than by loosening the schema, so the closed-ness stays visible in the
+    vendored bytes. Agent Plugins 1.0.0 carves out two:
 
     1. **An unrecognized top-level field** (§5.2) — reported, ignored, plugin
-       still loads.
-    2. **A non-object ``extensions``** (§8.1) — reported, ignored, plugin still
-       loads.
+       still loads. Every version.
+    2. **A non-object ``extensions``** (1.0.0 §8.1) — reported, ignored, plugin
+       still loads. **1.0.0 only.**
 
-    A well-formed ``extensions`` object is dropped **without a finding and
+    From 1.1.0 the second is gone: §5.2 makes every schema violation but an unknown
+    field fatal and §8.1 requires ``extensions`` and each of its members to be
+    objects, so ``extensions`` is left for the schema to validate
+    (``rules.strict_extensions``). The contents of a namespace OBJECT are still
+    never looked at, in either version.
+
+    A well-formed 1.0.0 ``extensions`` object is dropped **without a finding and
     without validating its contents**: CAO implements no reverse-domain
     namespace (M2 is deliberately unresolved), and §8.1 requires an
     unimplemented namespace be ignored *without* validating what is inside it.
-    Letting the schema see it would validate it.
+    Letting the schema see it would validate it. (Under 1.0.0 that includes a
+    namespace whose value is not an object: it is ignored unvalidated, as its
+    §8.1 says.)
     """
     findings: List[Finding] = []
     sanitized = dict(manifest)
 
-    if "extensions" in sanitized:
+    if "extensions" in sanitized and not rules.strict_extensions:
         extensions = sanitized.pop("extensions")
         if not isinstance(extensions, dict):
             findings.append(
@@ -502,7 +600,7 @@ def _apply_manifest_tolerances(
         # An object-valued `extensions` names only namespaces CAO does not
         # implement, so it is ignored silently — no finding, no validation.
 
-    known = set(_known_manifest_fields())
+    known = set(_known_manifest_fields(rules.version))
     for field_name in sorted(set(sanitized) - known):
         sanitized.pop(field_name)
         findings.append(
@@ -521,10 +619,10 @@ def _apply_manifest_tolerances(
     return sanitized, findings
 
 
-def _schema_findings(sanitized: Dict[str, Any]) -> List[Finding]:
-    """Validate the sanitized manifest against the pinned, offline schema."""
+def _schema_findings(sanitized: Dict[str, Any], rules: SpecRules) -> List[Finding]:
+    """Validate the sanitized manifest against its version's pinned, offline schema."""
     try:
-        validator = _offline_validator(PLUGIN_SCHEMA_FILENAME)
+        validator = _offline_validator(PLUGIN_SCHEMA_FILENAME, None, rules.version)
     except SchemaUnavailableError as exc:
         return [_schema_unavailable_finding(exc)]
 
@@ -965,6 +1063,39 @@ def _map_mcp(root_dir: Path, manifest: PluginManifest) -> Tuple[bool, tuple, Lis
     data_dir = _plugin_data_dir_for(manifest.name)
     result = load_and_map(root_dir, data_dir, plugin_schema_id=manifest.schema_id)
     return result.present, result.servers, list(result.findings)
+
+
+def _hooks_findings(root_dir: Path, rules: SpecRules) -> List[Finding]:
+    """One informational finding when a 1.1.0 package carries ``hooks.json``.
+
+    Hooks are a component type from 1.1.0 (§6.1, §7.3) and CAO does not support
+    them, which §11.3 rule 1 and 4 make a non-error: ignore the component, and MAY
+    report it. Presence is the only thing looked at, by ``lexists`` on the fixed
+    location, so the file is never opened, read, parsed, validated or run, whatever
+    it is (a huge file, a dangling link, a directory, an unreadable file). A 1.0.0
+    package has no hooks component, so ``hooks.json`` there is just another file and
+    draws no finding.
+
+    ``INFO``, the mildest severity that exists: it changes neither ``loadable`` nor
+    the exit code of ``cao plugin validate`` nor the install result.
+    """
+    if not rules.hooks_component:
+        return []
+    if not os.path.lexists(root_dir / _HOOKS_FILENAME):
+        return []
+    return [
+        Finding(
+            severity=Severity.INFO,
+            code="hooks.unsupported",
+            spec_ref="§11.3",
+            message=(
+                "This package has a hooks.json. Hooks are not supported by this CAO "
+                "version, so the file was not read and no hook will run. The rest of "
+                "the plugin loaded."
+            ),
+            path=_HOOKS_FILENAME,
+        )
+    ]
 
 
 def _plugin_data_dir_for(name: str) -> Path:

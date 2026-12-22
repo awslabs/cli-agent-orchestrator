@@ -1475,3 +1475,231 @@ def test_mcp_kind_schema_lists_allowed_values():
     schema = tool.parameters["properties"]["kind"]
     assert {"fact", "ruling", "state"} <= set(schema["anyOf"][0]["enum"])
     assert "never injected" in schema["description"]
+
+
+CURATOR_CONTEXT = {"agent_profile": "memory_manager"}
+
+
+def _state_and_fact(service, monkeypatch):
+    """Store one state and one fact note that match "deploy", linked in both directions."""
+    from sqlalchemy.orm import sessionmaker
+
+    from cli_agent_orchestrator.services import memory_relationship_service
+
+    asyncio.run(
+        service.store("deploy after review", scope="global", key="deploy-fact", kind="fact")
+    )
+    asyncio.run(service.store("deploy lock held", scope="global", key="deploy-state", kind="state"))
+    monkeypatch.setattr(
+        memory_relationship_service, "SessionLocal", sessionmaker(bind=service._db_engine)
+    )
+    relationships = memory_relationship_service.MemoryRelationshipService()
+    relationships.create("global", None, "deploy-fact", "deploy-state", "relates_to", "human")
+    relationships.create("global", None, "deploy-state", "deploy-fact", "relates_to", "human")
+
+
+def _use_mcp_service(monkeypatch, service, context):
+    from cli_agent_orchestrator.mcp_server import server
+
+    monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: context)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.memory_service.MemoryService", lambda: service
+    )
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    return server
+
+
+def _owner_client(monkeypatch, service):
+    from fastapi.testclient import TestClient
+
+    from cli_agent_orchestrator.api import main
+
+    monkeypatch.setattr(main, "_get_memory_service", lambda: service)
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    return TestClient(main.app, base_url="http://localhost")
+
+
+@pytest.mark.parametrize("include_v2_fields", [False, True])
+def test_snippet_recall_drops_state_for_curator_only(service, monkeypatch, include_v2_fields):
+    _state_and_fact(service, monkeypatch)
+
+    def recall(context):
+        return asyncio.run(
+            service.recall(
+                query="deploy",
+                scope="global",
+                detail="snippet",
+                include_v2_fields=include_v2_fields,
+                terminal_context=context,
+            )
+        )
+
+    assert [memory.key for memory in recall(CURATOR_CONTEXT)] == ["deploy-fact"]
+    explicit = {memory.key: memory for memory in recall(None)}
+    assert set(explicit) == {"deploy-fact", "deploy-state"}
+    assert explicit["deploy-state"].kind == "state"
+    assert explicit["deploy-state"].snippet == "deploy lock held"
+
+
+def test_mcp_snippet_recall_drops_state_an_owner_returned_to_the_curator(service, monkeypatch):
+    """The tool's own filter, for an owner or mocked service that did not filter."""
+    _state_and_fact(service, monkeypatch)
+    rows = asyncio.run(service.recall(query="deploy", scope="global", detail="snippet"))
+    assert {row.key for row in rows} == {"deploy-fact", "deploy-state"}
+    context = dict(CURATOR_CONTEXT)
+    server = _use_mcp_service(monkeypatch, service, context)
+
+    async def unfiltered(**kwargs):
+        assert kwargs["detail"] == "snippet"
+        return rows
+
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: "http://owner:9889")
+    monkeypatch.setattr(memory_gateway, "recall_memory", unfiltered)
+    tool = getattr(server.memory_recall, "fn", server.memory_recall)
+    kwargs = dict(
+        query="deploy",
+        scope="global",
+        memory_type=None,
+        limit=10,
+        search_mode=None,
+        sort_by=None,
+        include_related=False,
+        detail="snippet",
+    )
+    curated = asyncio.run(tool(**kwargs))
+    assert [item["key"] for item in curated["memories"]] == ["deploy-fact"]
+    context["agent_profile"] = "developer"
+    explicit = asyncio.run(tool(**kwargs))
+    assert {item["key"] for item in explicit["memories"]} == {"deploy-fact", "deploy-state"}
+
+
+def test_mcp_exact_read_hides_state_note_and_links_from_curator_only(service, monkeypatch):
+    _state_and_fact(service, monkeypatch)
+    context = dict(CURATOR_CONTEXT)
+    server = _use_mcp_service(monkeypatch, service, context)
+    tool = getattr(server.memory_get, "fn", server.memory_get)
+
+    def get(key):
+        return asyncio.run(tool(key=key, scope="global", include_history=True, max_chars=8000))
+
+    assert get("deploy-state")["error_kind"] == "not_found"
+    curated = get("deploy-fact")["memory"]
+    assert curated["links_out"] == [] and curated["links_in"] == []
+
+    context["agent_profile"] = "developer"
+    explicit = get("deploy-state")["memory"]
+    assert explicit["content"] == "deploy lock held"
+    assert [entry["content"] for entry in explicit["history"]] == ["deploy lock held"]
+    link = [{"type": "relates_to", "key": "deploy-state"}]
+    fact = get("deploy-fact")["memory"]
+    assert fact["links_out"] == link and fact["links_in"] == link
+
+
+def test_owner_exact_read_route_hides_state_from_curator_only(service, monkeypatch):
+    _state_and_fact(service, monkeypatch)
+    client = _owner_client(monkeypatch, service)
+
+    def get(key, context):
+        return client.post(
+            "/internal/memory/get",
+            json={"key": key, "scope": "global", "terminal_context": context},
+        )
+
+    hidden = get("deploy-state", CURATOR_CONTEXT)
+    assert hidden.status_code == 404
+    assert hidden.json()["error_kind"] == "not_found"
+    curated = get("deploy-fact", CURATOR_CONTEXT).json()["memory"]
+    assert curated["links_out"] == [] and curated["links_in"] == []
+    shown = get("deploy-state", {"agent_profile": "developer"})
+    assert shown.status_code == 200
+    assert shown.json()["memory"]["content"] == "deploy lock held"
+
+
+@pytest.mark.parametrize("include_v2_fields", [False, True])
+def test_owner_snippet_recall_reports_kind_through_the_gateway(
+    service, monkeypatch, include_v2_fields
+):
+    _state_and_fact(service, monkeypatch)
+    client = _owner_client(monkeypatch, service)
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: "http://owner:9889")
+    monkeypatch.setattr(
+        settings_service, "is_memory_recall_v2_fields_enabled", lambda: include_v2_fields
+    )
+    monkeypatch.setattr(
+        memory_gateway, "_post", lambda path, body: client.post(path, json=body).json()
+    )
+
+    def recall(context):
+        rows = asyncio.run(
+            memory_gateway.recall_memory(
+                query="deploy",
+                scope="global",
+                memory_type=None,
+                limit=10,
+                terminal_context=context,
+                search_mode=None,
+                sort_by=None,
+                include_related=False,
+                detail="snippet",
+            )
+        )
+        return {row.key: (row.kind, row.snippet) for row in rows}
+
+    assert recall({"agent_profile": "developer"}) == {
+        "deploy-fact": ("fact", "deploy after review"),
+        "deploy-state": ("state", "deploy lock held"),
+    }
+    assert recall(CURATOR_CONTEXT) == {"deploy-fact": ("fact", "deploy after review")}
+
+
+@pytest.mark.parametrize("topic_form", ["entries", "headingless", "compiled"])
+def test_snippet_and_exact_read_never_show_the_kind_line(service, topic_form):
+    asyncio.run(service.store("Ship after review", scope="global", key="shape-rule", kind="ruling"))
+    path = service.get_wiki_path("global", None, "shape-rule")
+    preamble, entry = path.read_text(encoding="utf-8").split("\n## ", 1)
+    if topic_form == "headingless":
+        path.write_text(f"{preamble.rstrip()}\n\nShip after review\n", encoding="utf-8")
+    elif topic_form == "compiled":
+        stamp = entry.splitlines()[0]
+        path.write_text(
+            f"{preamble.rstrip()}\n<!-- cao-compiled: {stamp} entries=1 -->\n\n## {stamp}\n"
+            "Ship after review\n",
+            encoding="utf-8",
+        )
+    text = path.read_text(encoding="utf-8")
+    assert read_kind(text) == "ruling"
+
+    row = asyncio.run(
+        service.recall(scope="global", detail="snippet", include_v2_fields=True, limit=1)
+    )[0]
+    exact = asyncio.run(service.get_memory("shape-rule", scope="global", include_history=True))
+
+    assert row.kind == "ruling"
+    bodies = [row.snippet, exact["content"], *(item["content"] for item in exact["history"])]
+    assert all("Ship after review" in body for body in bodies)
+    assert all("cao-kind" not in body for body in bodies)
+
+
+def test_new_reads_leave_an_approved_ruling_protected_and_unchanged(service, monkeypatch):
+    monkeypatch.setattr(settings_service, "is_memory_auto_supersede_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    asyncio.run(service.store("Agent draft", scope="global", key="deploy-review", kind="ruling"))
+    revised = asyncio.run(service.store("Operator rule", scope="global", key="deploy-review"))
+    version = re.search(r"version='([^']+)'", revised.superseded[0].undo).group(1)
+    _approve(monkeypatch, "deploy-review")
+    path = service.get_wiki_path("global", None, "deploy-review")
+    before = path.read_bytes()
+
+    exact = asyncio.run(service.get_memory("deploy-review", scope="global", include_history=True))
+    rows = asyncio.run(service.recall(query="Operator", scope="global", detail="snippet"))
+
+    assert exact["content"] == "Operator rule"
+    assert [(row.key, row.kind) for row in rows] == [("deploy-review", "ruling")]
+    for write in (
+        lambda: service.store("Rewrite", scope="global", key="deploy-review"),
+        lambda: service.restore("deploy-review", scope="global", version=version),
+        lambda: service.forget("deploy-review", scope="global"),
+    ):
+        with pytest.raises(ValueError, match="approved standing rule"):
+            asyncio.run(write())
+    assert path.read_bytes() == before

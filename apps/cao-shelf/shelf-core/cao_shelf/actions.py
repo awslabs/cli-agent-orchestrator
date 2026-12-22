@@ -36,6 +36,8 @@ from .validation import (
     validate_object,
 )
 
+MODEL_ID_PATTERN = r"[A-Za-z0-9._:/-]+"
+
 log = logging.getLogger("cao_shelf.actions")
 
 SENDER_ID = "cao-shelf"
@@ -147,15 +149,19 @@ class CaoWriter(CaoClient):
         working_directory: str,
         initial_message: Optional[str],
         idempotency_key: str,
+        model: Optional[str] = None,
     ) -> Dict[str, Any]:
         for text in (agent_profile, working_directory, initial_message or ""):
             self._fits(text)
+        if model is not None:
+            self._fits(model)
         query = {
             "agent_profile": agent_profile,
             "provider": provider,
             "session_name": cao_session_name(session_name) if session_name else None,
             "working_directory": working_directory,
             "idempotency_key": idempotency_key,
+            "model": model,
         }
         body = {"initial_message": initial_message} if initial_message else None
         data = self._request("POST", "/sessions", query, body=body, read_timeout=START_READ_TIMEOUT)
@@ -210,6 +216,7 @@ START = {
     "provider": Field("str", nullable=True, max_len=64, pattern=r"[A-Za-z0-9_.-]*"),
     "working_directory": Field("str", required=True, min_len=1, max_len=4096),
     "message": Field("str", nullable=True, max_len=8000),
+    "model": Field("str", nullable=True, max_len=128, pattern=MODEL_ID_PATTERN),
 }
 STOP_PLAN = {
     "scope": Field("enum", required=True, choices=("stale", "named")),
@@ -519,6 +526,7 @@ class Actions:
         req = validate_object(body, START)
         _text_ok(req.get("name"), req["agent_profile"], req["working_directory"])
         provider = req.get("provider") or None
+        model = req.get("model") or None
         fingerprint = json.dumps(
             [
                 req.get("name"),
@@ -526,6 +534,7 @@ class Actions:
                 provider,
                 req["working_directory"],
                 req.get("message") or None,
+                model,
             ],
             sort_keys=True,
         )
@@ -547,6 +556,7 @@ class Actions:
                 working_directory=req["working_directory"],
                 initial_message=req.get("message") or None,
                 idempotency_key=req["idempotency_key"],
+                model=model,
             )
         except ShelfError as err:
             if err.code != "cao_error":
