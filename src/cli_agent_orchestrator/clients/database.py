@@ -1763,7 +1763,7 @@ def init_db() -> None:
     # Appended LAST (#1329). Nullable handoff receipt and id-fenced delegation receipts.
     _migrate_memory_receipts()
     # Appended LAST (issue #1768, ``needs_you_record``). Runs after both plan tables so the
-    # one-time backfill and approval reconcile can read them when present.
+    # backfill (rerun on every start, idempotent) and approval reconcile can read them.
     _migrate_needs_you_record()
 
 
@@ -2544,13 +2544,15 @@ def _ensure_needs_you_record_schema(conn: Any) -> None:
 
 
 def _migrate_needs_you_record() -> None:
-    """Create ``needs_you_record``, backfill existing plan requests once, and reconcile approvals (issue #1768).
+    """Create ``needs_you_record``, backfill plan requests, and reconcile approvals (issue #1768).
 
-    Idempotent, zero-arg, self-connecting; failures are logged at WARNING with the exception type
-    only and never propagated, matching ``_migrate_workflow_plan_request``. Backfill inserts at
-    most one row per ``workflow_plan_request`` that has no ``needs_you_record`` row at all (open
-    or closed), then reconciles open rows against ``workflow_plan_approval`` in the same
-    transaction so approved plans land closed and reruns never duplicate or reopen closed rows.
+    Runs on every ``init_db``. Idempotent, zero-arg, self-connecting; failures are logged at
+    WARNING with the exception type only and never propagated, matching
+    ``_migrate_workflow_plan_request``. Backfill inserts at most one row per
+    ``workflow_plan_request`` that has no ``needs_you_record`` row at all (open or closed) and was
+    not already approved when first requested, then reconciles open rows against
+    ``workflow_plan_approval`` in the same transaction so approved plans land closed and reruns
+    never duplicate or reopen closed rows.
     """
     import sqlite3
 
@@ -2571,7 +2573,7 @@ def _migrate_needs_you_record() -> None:
                 )
             }
             if "workflow_plan_request" in existing:
-                backfill_plan_records(conn)
+                backfill_plan_records(conn, approvals_table="workflow_plan_approval" in existing)
             if "workflow_plan_approval" in existing:
                 reconcile_plan_approvals(conn)
     except Exception as e:  # noqa: BLE001 — never raised; only the exception type is logged

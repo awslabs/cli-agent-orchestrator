@@ -117,14 +117,26 @@ def reconcile_plan_approvals(conn: sqlite3.Connection) -> int:
     return cursor.rowcount
 
 
-def backfill_plan_records(conn: sqlite3.Connection) -> int:
+def backfill_plan_records(conn: sqlite3.Connection, *, approvals_table: bool = True) -> int:
     """Seed one open row per ``workflow_plan_request`` that has no ``needs_you_record`` row at all.
 
     Checking for any row (open or closed) guarantees reruns never duplicate closed rows and never
     reopen a closed or dismissed plan. Approvals without a request row are skipped because they
-    have no raise time. Returns the number of rows inserted.
+    have no raise time. A request whose approval is no later than its first request is skipped
+    too: it was refused only because it raced an approval, which ``record_plan_refusal`` records
+    as no row, and seeding it would let reconcile close it before it was raised. Pass
+    ``approvals_table=False`` when ``workflow_plan_approval`` does not exist. Returns the number
+    of rows inserted.
     """
     kind = validate_kind(KIND_PLAN_APPROVAL)
+    approval_guard = (
+        "AND NOT EXISTS ("
+        "SELECT 1 FROM workflow_plan_approval AS a "
+        "WHERE a.plan_id = r.plan_id AND a.approved_at <= r.first_requested_at"
+        ") "
+        if approvals_table
+        else ""
+    )
     cursor = conn.execute(
         "INSERT INTO needs_you_record (kind, subject_id, launch_id, raised_at) "
         "SELECT ?, r.plan_id, NULL, r.first_requested_at "
@@ -132,8 +144,7 @@ def backfill_plan_records(conn: sqlite3.Connection) -> int:
         "WHERE NOT EXISTS ("
         "SELECT 1 FROM needs_you_record AS n "
         "WHERE n.kind = ? AND n.subject_id = r.plan_id"
-        ") "
-        "ON CONFLICT (kind, subject_id) WHERE closed_at IS NULL DO NOTHING",
+        ") " + approval_guard + "ON CONFLICT (kind, subject_id) WHERE closed_at IS NULL DO NOTHING",
         (kind, kind),
     )
     return cursor.rowcount

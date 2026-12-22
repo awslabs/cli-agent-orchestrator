@@ -2,7 +2,9 @@
 
 A refused script start writes no run row, on purpose, and an approval gets a row only once it is
 granted (``approval_store``). So a plan that waits for a person leaves no durable trace, and a list
-of "what needs me" has nothing to show for it. This module is that trace, and nothing more.
+of "what needs me" has nothing to show for it. This module is that trace. ``record_refusal``
+also writes a second table, ``needs_you_record``: in the same transaction it opens a
+``plan_approval`` row for an unapproved plan and closes open rows whose plan is now approved.
 
 One row per refused ``plan_id``: the workflow name, and the first and last time it was refused. A
 request is OPEN while ``workflow_plan_approval`` has no row for the same ``plan_id``. Nothing here

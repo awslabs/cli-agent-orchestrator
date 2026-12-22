@@ -408,6 +408,22 @@ async def test_approval_committed_before_refusal_insert_leaves_no_open_row(
         assert needs_you_record.open_plan_records(conn) == []
 
 
+def test_restart_after_approval_raced_refusal_opens_no_row(store: _Store) -> None:
+    """Grant at T2, first refusal at T3, then restart: the backfill must not seed a row that
+    reconcile would close at T2, before its T3 raise time."""
+    database_client.init_db()
+    store.now = T2
+    approval_store.grant(PLAN_A, "os-account")
+    store.now = T3
+    plan_requests.record_refusal(PLAN_A, "deploy")
+    assert _record_rows(store.path) == []
+
+    database_client._migrate_needs_you_record()
+    database_client.init_db()
+
+    assert _record_rows(store.path) == []
+
+
 @pytest.mark.asyncio
 async def test_reconcile_is_idempotent_and_open_plan_records_filters_approved_plans(
     store: _Store,
