@@ -99,6 +99,46 @@ def test_foreign_project_and_session_remain_invisible(tmp_path):
     ]
 
 
+def test_joined_project_note_is_briefed_only_while_opted_in(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.clients.database import record_project_alias, record_project_join
+    from cli_agent_orchestrator.services import memory_service, settings_service
+    from cli_agent_orchestrator.services.memory_briefing import resolve_memory_pack
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+
+    service = MemoryService(base_dir=tmp_path / "wiki")
+    context = {"cwd": str(tmp_path)}
+    monkeypatch.setattr(memory_service, "resolve_project_id", lambda cwd: "source-project")
+    asyncio.run(
+        service.store("joined hook", scope="project", key="joined-note", terminal_context=context)
+    )
+    monkeypatch.setattr(memory_service, "resolve_project_id", lambda cwd: "target-project")
+    record_project_join("target-project", "source-project", "known_path")
+    record_project_alias("source-project", "source-hash", "cwd_hash")
+    (service.base_dir / "source-hash").mkdir()
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    stored = asyncio.run(service.read_exact_key("joined-note", terminal_context=context))
+    assert stored is not None
+    available = [
+        stored,
+        note("alias-note", "alias hook", scope="project", scope_id="source-hash"),
+    ]
+    selected, dropped = resolve_memory_pack(
+        {"keys": ["joined-note", "alias-note"]}, context, available, service=service
+    )
+    assert [item.key for item in selected] == ["joined-note", "alias-note"]
+    assert dropped == []
+    monkeypatch.setattr(settings_service, "get_memory_settings", lambda: {})
+    selected, dropped = resolve_memory_pack(
+        {"keys": ["joined-note", "alias-note"]}, context, available, service=service
+    )
+    assert selected == []
+    assert [item["reason"] for item in dropped] == ["unavailable", "unavailable"]
+
+
 def test_query_ignores_short_words_and_matches_whole_tokens():
     from cli_agent_orchestrator.services.memory_briefing import resolve_memory_pack
 

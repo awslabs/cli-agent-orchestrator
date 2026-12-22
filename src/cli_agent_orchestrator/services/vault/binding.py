@@ -11,6 +11,7 @@ from typing import Optional, Union, cast
 from cli_agent_orchestrator.clients.database import (
     ProjectAliasLookupUnavailableError,
     get_project_id_by_alias,
+    is_known_project_identity,
     list_aliases_for_project,
 )
 from cli_agent_orchestrator.services.vault.config import (
@@ -231,7 +232,11 @@ def collect_binding_warnings(vault_config: VaultConfig) -> tuple[BindingWarning,
                 if canonical_project_id is not None
                 else list_aliases_for_project(mapping.scope_id)
             )
-            known_project = canonical_project_id is not None or bool(aliases)
+            known_project = (
+                canonical_project_id is not None
+                or bool(aliases)
+                or is_known_project_identity(mapping.scope_id)
+            )
             if not known_project:
                 warnings.append(
                     BindingWarning(

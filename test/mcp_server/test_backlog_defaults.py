@@ -82,7 +82,9 @@ def test_disabled_config_output_is_byte_identical_to_base(disabled_output):
     _, output = disabled_output
     assert (
         hashlib.sha256(bytes.fromhex(output["config"])).hexdigest()
-        == "a76004d67d18c8ed9e5b402e7a897f35916e369ad7b368a8fb9182f91969f3c4"
+        # Main's hash a76004d6... plus exactly one line, `memory.project_identity.enabled = false`
+        # (#1329 P15): removing that line from the live output reproduces main's hash.
+        == "6b258f3c7039ba8e18f1f9e0fd54a263d7a19bb4801b003600fb9995b2cc0e6a"
     )
 
 

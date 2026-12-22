@@ -157,6 +157,14 @@ def resolve_memory_pack(
         project_scope_id = service.resolve_scope_id("project", dict(context))
         if project_scope_id is not None:
             project_ids.add(project_scope_id)
+            from cli_agent_orchestrator.services.memory_service import _project_identity_enabled
+
+            if _project_identity_enabled():
+                project_ids.update(
+                    path.name
+                    for path in service._get_search_dirs("project", dict(context))
+                    if path.name not in {"global", "federated"}
+                )
             try:
                 from cli_agent_orchestrator.clients.database import list_aliases_for_project
 

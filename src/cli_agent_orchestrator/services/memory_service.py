@@ -12,6 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 from typing import (
@@ -26,6 +27,7 @@ from typing import (
     TypeVar,
     cast,
 )
+from urllib.parse import urlsplit
 
 from cli_agent_orchestrator.constants import (
     MEMORY_BASE_DIR,
@@ -558,6 +560,238 @@ def _git_remote_identity(cwd: Path) -> Optional[str]:
     return url or None
 
 
+def _project_identity_enabled() -> bool:
+    from cli_agent_orchestrator.services.settings_service import get_memory_settings
+
+    identity = get_memory_settings().get("project_identity", {})
+    return isinstance(identity, dict) and identity.get("enabled") is True
+
+
+_SSH_CONFIG_LOOKUP_TIMEOUT_SECONDS = 2
+
+
+_SSH_FAILURE_TTL_SECONDS = 60
+_ssh_failed_until: dict[str, float] = {}
+_ssh_clock: Callable[[], float] = time.monotonic
+
+
+def _ssh_hostname_lookup(host: str) -> Optional[str]:
+    """Return the configured hostname, or ``None`` when ``ssh -G`` failed.
+
+    A failed or timed-out lookup is remembered for a short time (per process) so a
+    slow ``Match exec`` does not delay every resolution; a later call retries.
+    """
+    until = _ssh_failed_until.get(host)
+    if until is not None:
+        if _ssh_clock() < until:
+            return None
+        _ssh_failed_until.pop(host, None)
+    try:
+        return _successful_ssh_hostname(host)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        _ssh_failed_until[host] = _ssh_clock() + _SSH_FAILURE_TTL_SECONDS
+        return None
+
+
+def _ssh_hostname(host: str) -> str:
+    """Use the cached hostname only when SSH configuration was read successfully."""
+    return _ssh_hostname_lookup(host) or host
+
+
+@lru_cache(maxsize=None)
+def _successful_ssh_hostname(host: str) -> str:
+    result = subprocess.run(
+        ["ssh", "-G", host],
+        capture_output=True,
+        text=True,
+        timeout=_SSH_CONFIG_LOOKUP_TIMEOUT_SECONDS,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError("ssh -G failed")
+    actual = next(
+        (
+            line.split(None, 1)[1]
+            for line in result.stdout.splitlines()
+            if line.lower().startswith("hostname ")
+        ),
+        None,
+    )
+    if actual is None or not re.fullmatch(r"[a-zA-Z0-9._-]+", actual):
+        raise ValueError("ssh -G returned no valid hostname")
+    return actual
+
+
+def _canonical_remote_lookup(url: str) -> tuple[str, bool]:
+    """Return the canonical ID and whether a needed ``ssh -G`` lookup failed.
+
+    An ``ssh://`` port is dropped (SCP-style and HTTPS spellings have none that
+    matters); HTTPS ports are kept.
+    """
+    stripped = url.strip()
+    is_ssh_uri = stripped.lower().startswith(("ssh://", "git+ssh://"))
+    if is_ssh_uri:
+        parsed = urlsplit(stripped)
+        host = parsed.hostname
+        try:
+            has_port = parsed.port is not None
+        except ValueError:
+            has_port = False
+        if has_port and host and ":" not in host:
+            userinfo, separator, host_port = parsed.netloc.rpartition("@")
+            stripped = parsed._replace(
+                netloc=f"{userinfo}{separator}{host_port.rsplit(':', 1)[0]}"
+            ).geturl()
+            url = stripped
+            parsed = urlsplit(stripped)
+    elif ":" in stripped and "://" not in stripped:
+        host = stripped.split("@")[-1].split(":", 1)[0]
+    else:
+        host = None
+    if not host or "." in host or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", host):
+        return _normalize_git_remote(url), False
+    actual = _ssh_hostname_lookup(host)
+    if actual is None:
+        return _normalize_git_remote(url), True
+    if actual.lower() == host.lower():
+        return _normalize_git_remote(url), False
+    if is_ssh_uri:
+        host_port = parsed.netloc.rsplit("@", 1)[-1]
+        prefix = parsed.netloc[: -len(host_port)]
+        rewritten = parsed._replace(netloc=f"{prefix}{actual}{host_port[len(host):]}").geturl()
+    else:
+        username, separator, host_path = stripped.rpartition("@")
+        rewritten = f"{username}{separator}{actual}{host_path[len(host):]}"
+    return _normalize_git_remote(rewritten), False
+
+
+def _canonical_remote_id(url: str) -> str:
+    """Resolve dotless SSH aliases without connecting, using the two-second budget."""
+    return _canonical_remote_lookup(url)[0]
+
+
+def _project_bookkeeping_safe(operation: Callable[..., Any], *args: Any) -> Any:
+    try:
+        return operation(*args)
+    except Exception as exc:
+        logger.debug(
+            "project identity bookkeeping failed (non-fatal): %s: %s", operation.__name__, exc
+        )
+        return None
+
+
+# (path, previous project, new project) already warned about in this process.
+_warned_skipped_joins: set[tuple[str, str, str]] = set()
+
+
+def _skip_known_path_join(path: str, previous: str, project_id: str) -> None:
+    """Record an undone receipt for a join CAO cannot prove, and warn once per process."""
+    from cli_agent_orchestrator.clients.database import record_skipped_project_join
+
+    receipt = _project_bookkeeping_safe(record_skipped_project_join, project_id, previous)
+    if receipt is None:
+        return
+    linkable = receipt["project_id"] == project_id
+    if linkable and not receipt["undone"]:
+        return  # the user linked it
+    warning_key = (path, previous, project_id)
+    if warning_key in _warned_skipped_joins:
+        return
+    _warned_skipped_joins.add(warning_key)
+    if linkable:
+        logger.warning(
+            "This folder's remote changed and CAO cannot tell whether it is the same repository, "
+            "so its old project was not joined (receipt %s). `cao memory project list` shows both "
+            "projects. Run `cao memory project link %s` only if this is the same repository "
+            "renamed, not a fork or another repository.",
+            receipt["id"],
+            receipt["id"],
+        )
+    else:
+        logger.warning(
+            "This folder's remote changed and CAO cannot tell whether it is the same repository, "
+            "so its old project was not joined. The old project's receipt %s is for another "
+            "project, so it cannot be linked here. `cao memory project list` shows the projects "
+            "it names; `cao memory list --all` still finds the notes.",
+            receipt["id"],
+        )
+
+
+def _resolve_project_id_v2(
+    cwd: Optional[Path], cwd_hash: Optional[str], override: Optional[str]
+) -> str:
+    from cli_agent_orchestrator.clients.database import (
+        get_or_record_project_path,
+        get_project_id_by_alias,
+        get_project_join_target,
+        list_project_spellings,
+        record_project_display_name,
+        record_project_join,
+        record_project_spelling,
+    )
+
+    remote = _git_remote_identity(cwd) if cwd is not None and not override else None
+    lookup_failed = False
+    if override or not remote:
+        project_id: Optional[str] = override or cwd_hash
+    else:
+        project_id, lookup_failed = _canonical_remote_lookup(remote)
+    if project_id is None:
+        raise ProjectIdentityResolutionError(
+            "Cannot resolve project identity: no override, no git remote, and no cwd provided"
+        )
+    raw_name = (
+        remote.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        if remote
+        else cwd.name if cwd else project_id
+    )
+    if raw_name.lower().endswith(".git"):
+        raw_name = raw_name[:-4]
+    display_name = re.sub(r"[^a-zA-Z0-9._-]", "-", raw_name)[:128] or project_id
+    _project_bookkeeping_safe(record_project_display_name, project_id, display_name)
+    path_owner = (
+        _project_bookkeeping_safe(
+            get_or_record_project_path, os.path.realpath(str(cwd)), project_id
+        )
+        or project_id
+        if cwd
+        else project_id
+    )
+    if remote:
+        old_spelling = _normalize_git_remote(remote)
+        scheme = remote.strip().split("://", 1)[0].lower() if "://" in remote else "ssh"
+        _project_bookkeeping_safe(record_project_spelling, project_id, f"{scheme}:{old_spelling}")
+        if old_spelling != project_id and not lookup_failed:
+            _project_bookkeeping_safe(
+                record_project_join, project_id, old_spelling, "remote_spelling"
+            )
+    if cwd_hash and cwd_hash != project_id and not lookup_failed:
+        previous = (
+            _project_bookkeeping_safe(get_project_join_target, cwd_hash)
+            or _project_bookkeeping_safe(get_project_id_by_alias, cwd_hash)
+            or (path_owner if path_owner != project_id else None)
+        )
+        if previous and previous != project_id:
+            # Only remote-derived projects have spellings. An override or folder-hash owner has
+            # none, and neither has a project known only from the legacy alias table.
+            spellings = (
+                _project_bookkeeping_safe(list_project_spellings, previous) if remote else []
+            )
+            same_remote = remote and (
+                previous == old_spelling
+                or old_spelling in {item.partition(":")[2] for item in spellings or ()}
+            )
+            if spellings is None:
+                pass  # unreadable: decide on a later resolution
+            elif spellings and not same_remote:
+                _skip_known_path_join(os.path.realpath(str(cwd)), previous, project_id)
+            else:
+                _project_bookkeeping_safe(record_project_join, project_id, previous, "known_path")
+        elif not previous:
+            _project_bookkeeping_safe(record_project_join, project_id, cwd_hash, "folder_hash")
+    return project_id
+
+
 def _record_alias_safe(project_id: str, alias: str, kind: str) -> None:
     """Opportunistically record an alias row; swallow DB errors.
 
@@ -588,6 +822,19 @@ def resolve_project_id(cwd: Optional[Path]) -> str:
     credentials, and the auth-stripped ``canonical`` id covers identity.
     Alias writes never block.
 
+    With ``memory.project_identity.enabled`` the legacy chain above is bypassed:
+    the ID comes from the override, else the canonical origin remote (``ssh://``
+    ports dropped; a dotless SSH alias resolved through ``ssh -G``, a failed
+    lookup cached for 60 s and the alias spelling used as written), else the
+    folder hash. That branch records no ``ProjectAliasModel`` rows. It records
+    the display name, the folder path, the remote spelling and provenance-backed
+    joins (``remote_spelling``, ``known_path``, ``folder_hash``) in the
+    ``project_identity_*`` tables, and skips joins while the ``ssh -G`` lookup
+    has failed. A folder whose remote changed to another repository is not
+    joined to its old project: that join is recorded as an undone receipt, which
+    only ``cao memory project link`` activates. Every write is best-effort and
+    never blocks resolution.
+
     Raises ``ProjectIdentityResolutionError`` when all three sources fail.
     """
     cwd_hash: Optional[str] = None
@@ -598,6 +845,8 @@ def resolve_project_id(cwd: Optional[Path]) -> str:
             logger.debug(f"cwd-hash derivation failed for {cwd}: {e}")
 
     override = _read_project_id_override()
+    if _project_identity_enabled():
+        return _resolve_project_id_v2(cwd, cwd_hash, override)
     if override:
         if cwd_hash and override != cwd_hash:
             _record_alias_safe(override, cwd_hash, "cwd_hash")
@@ -6020,6 +6269,43 @@ class MemoryService:
                             dirs.append(alias_dir)
                 except Exception as e:
                     logger.debug(f"alias dir enumeration failed: {e}")
+                if _project_identity_enabled():
+                    try:
+                        from cli_agent_orchestrator.clients.database import list_project_joins
+
+                        for join in list_project_joins(project_scope_id):
+                            try:
+                                source_id = join["source_id"]
+                                source_dir = Path(
+                                    safe_join_under_base(
+                                        str(self.base_dir),
+                                        source_id,
+                                        description="project identity",
+                                    )
+                                )
+                            except (ValueError, KeyError, TypeError):
+                                logger.debug("invalid joined project identity skipped")
+                                continue
+                            if source_dir.exists() and source_dir not in dirs:
+                                dirs.append(source_dir)
+                            for alias in list_aliases_for_project(source_id):
+                                if alias.get("kind") != "cwd_hash":
+                                    continue
+                                try:
+                                    alias_dir = Path(
+                                        safe_join_under_base(
+                                            str(self.base_dir),
+                                            alias["alias"],
+                                            description="project identity",
+                                        )
+                                    )
+                                except (ValueError, KeyError, TypeError):
+                                    logger.debug("invalid joined project alias skipped")
+                                    continue
+                                if alias_dir.exists() and alias_dir not in dirs:
+                                    dirs.append(alias_dir)
+                    except Exception as e:
+                        logger.debug(f"project identity search skipped: {e}")
         # Without context and scan_all=False, only global is safe (agent/MCP context).
 
         return dirs
@@ -6742,7 +7028,7 @@ class MemoryService:
             project_dir = self._get_project_dir(scope_val, scope_id)
             wiki_dir = project_dir / "wiki"
 
-            native_dirs, vault_bindings, max_body_chars, _vault_config = self._resolve_sources(
+            native_dirs, vault_bindings, max_body_chars, vault_config = self._resolve_sources(
                 scope_val, terminal_context, scan_all=False
             )
             scope_entries: list[tuple[Path, str, dict]] = []
@@ -6771,6 +7057,18 @@ class MemoryService:
                         if scope_val in (MemoryScope.SESSION.value, MemoryScope.AGENT.value):
                             if entry.get("scope_id") != scope_id:
                                 continue
+                        # A joined source can be vault-mapped while the current
+                        # id is not; recall hides its native replica, so must we.
+                        entry_scope_id = entry.get("scope_id")
+                        if scope_val == MemoryScope.PROJECT.value:
+                            dir_name = native_wiki_dir.parent.name
+                            entry_scope_id = (
+                                dir_name if dir_name not in {"global", "federated"} else None
+                            )
+                        if self._native_entry_is_vault_mapped(
+                            scope_val, entry_scope_id, vault_config
+                        ):
+                            continue
                         scope_entries.append((native_wiki_dir, wiki_resolved, entry))
             # U7 adds injectable vault candidates here. A missing native index
             # must not skip this scope, because a vault-only mapping has none.

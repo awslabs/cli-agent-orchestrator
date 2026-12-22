@@ -216,3 +216,54 @@ def test_collect_binding_warnings_are_complete_deterministic_and_content_free(
     assert all(note_content not in warning.detail for warning in warnings)
     assert all("secret-note-body" not in warning.detail for warning in warnings)
     binding._reset_unmapped_project_write_count()
+
+
+def test_status_does_not_flag_v2_only_project_id_as_orphaned(tmp_path, monkeypatch) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'ids.db'}")
+    database.Base.metadata.create_all(bind=engine)
+    monkeypatch.setattr(
+        database, "SessionLocal", sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    )
+    database.record_project_display_name("github-com-acme-widgets", "widgets")
+    database.record_project_join("github-com-acme-widgets", "old-spelling", "remote_spelling")
+    root = tmp_path / "vault"
+    root.mkdir()
+
+    def config(scope_id: str) -> VaultConfig:
+        return VaultConfig(
+            enabled=True,
+            vaults=[
+                VaultSpec(
+                    id="primary",
+                    root=str(root),
+                    managed_folder="CAO",
+                    mappings=[
+                        FolderMapping(folder="P", scope="project", scope_id=scope_id),
+                        FolderMapping(folder="CAO", scope="global", writable=True),
+                    ],
+                )
+            ],
+        )
+
+    for known in ("github-com-acme-widgets", "old-spelling"):
+        assert binding.collect_binding_warnings(config(known)) == ()
+    assert [w.kind for w in binding.collect_binding_warnings(config("nobody-knows"))] == [
+        "orphaned_mapping"
+    ]
+
+
+def test_vault_resolve_does_not_follow_project_joins(tmp_path, monkeypatch) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'ids.db'}")
+    database.Base.metadata.create_all(bind=engine)
+    monkeypatch.setattr(
+        database, "SessionLocal", sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    )
+    database.record_project_join("canonical-project", "joined-source", "remote_spelling")
+    resolved = binding.resolve("project", "joined-source", vault_config=_config(tmp_path))
+    assert isinstance(resolved, binding.NativeBinding)

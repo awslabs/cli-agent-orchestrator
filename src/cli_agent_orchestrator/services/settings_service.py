@@ -947,6 +947,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "entities": {"enabled": False, "aliases": {}},
         "injection": dict(MEMORY_INJECTION_DEFAULTS),
         "ranking": {"default_sort": "recency"},
+        "project_identity": {"enabled": False},
         "dream": {"retention_days": 7},
     }
     saved = settings.get("memory", {})
@@ -1655,6 +1656,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``explain_enabled`` (bool) — on-demand CLI relevance diagnostic.
         ``lifecycle.enabled`` (bool) — opt-in supersedes lifecycle.
         ``briefing.enabled`` (bool) — opt-in worker briefing packs.
+        ``project_identity.enabled`` (bool) — opt-in canonical project identities.
         ``store_scope_feedback.enabled`` (bool) — opt-in store reply guidance.
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
@@ -1712,6 +1714,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
     elif key in {
         "lifecycle.enabled",
         "briefing.enabled",
+        "project_identity.enabled",
         "receipt.enabled",
         "store_scope_feedback.enabled",
     }:
@@ -1857,6 +1860,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(briefing, dict):
                 briefing = {}
             memory["briefing"] = {**briefing, "enabled": coerced}
+        elif key == "project_identity.enabled":
+            identity = memory.get("project_identity", {})
+            if not isinstance(identity, dict):
+                identity = {}
+            memory["project_identity"] = {**identity, "enabled": coerced}
         elif key == "receipt.enabled":
             receipt = memory.get("receipt", {})
             if not isinstance(receipt, dict):
