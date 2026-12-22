@@ -312,8 +312,18 @@ curl -fsS "http://${CAO_API_HOST:-127.0.0.1}:${CAO_API_PORT:-9889}/health"
 
 **What you should see** is HTTP 200 and JSON with `"status":"ok"`,
 `"service":"cli-agent-orchestrator"` and the expected `terminal_backend`. After a
-restart, the shared check also prints `server answers` and verifies the server
-process belongs to the same install.
+restart, the shared check also prints `server answers`. That proves a healthy CAO
+server answers on the port and that its one listener is an executable `cao-server`
+entry point. It does not prove that the listener belongs to the install you just
+rebuilt. Locally resolve the `cao-server` path in the listener's command line
+(`ps -o args= -p "$PID"`; behind a `python` wrapper, the argument after the
+interpreter) and `"$(dirname "$CAO_PY")/cao-server"`, each with
+`python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' <path>`. They
+match when both name the same file. `$CAO_PY` is the Python that
+[Find the server's Python](snippets.md#find-the-servers-python) verified in step 1,
+and `$PID` is the listener's PID, which that section and the restart check set. If
+either is empty (a fresh shell, or you started at this step), rerun that section
+first. If the paths differ, or if step 5 changed the install, rerun that section.
 
 ## 7. Smoke test and repeat after upgrades
 
