@@ -396,12 +396,6 @@ CASES: List[Tuple[str, Dict[str, Any], _Setup, List[Tuple[str, str]]]] = [
         [("get", f"/terminals/{TERMINAL}"), ("get", "/working-directory")],
     ),
     (
-        "memory_get",
-        {"key": "k", "scope": None, "include_history": False, "max_chars": 100},
-        None,
-        [("get", f"/terminals/{TERMINAL}"), ("get", "/working-directory")],
-    ),
-    (
         "report_outcome",
         {
             "task_label": "t",
@@ -441,7 +435,15 @@ CASES: List[Tuple[str, Dict[str, Any], _Setup, List[Tuple[str, str]]]] = [
         None,
         [("post", f"/tasks/{TASK}/status")],
     ),
-    # --- found beyond the issue's 29: same defect, same file ---
+    # --- found beyond the issue's 29: same defect, same file. ``memory_get`` is one of them:
+    # #1445 added it after the issue was filed, with the same caller-context read as the other
+    # memory tools ---
+    (
+        "memory_get",
+        {"key": "k", "scope": None, "include_history": False, "max_chars": 100},
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("get", "/working-directory")],
+    ),
     (
         "workflow_run",
         {"name_or_path": "wf", "inputs": None, "run_id": None, "working_directory": None},
