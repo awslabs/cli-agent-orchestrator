@@ -111,6 +111,11 @@ SENTINELS = {
     "cli_agent_orchestrator/api/main.py::create_terminal_in_session_as_operator",
     "cli_agent_orchestrator/services/workflow_service.py::_run_step",
     "cli_agent_orchestrator/utils/orchestration.py::_assign_remote",
+    # POSTed through asyncio.to_thread(requests.post, ...) since #1892, which only
+    # ``_threaded_post_view`` lets the walker see.
+    "cli_agent_orchestrator/mcp_server/server.py::workflow_run",
+    "cli_agent_orchestrator/mcp_server/server.py::workflow_start",
+    "cli_agent_orchestrator/mcp_server/server.py::workflow_resume",
 }
 
 

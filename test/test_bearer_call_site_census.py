@@ -194,45 +194,52 @@ def _enclosing_scopes(tree: ast.AST) -> dict[int, str]:
     return out
 
 
+def _tree_violations(path: Path, tree: ast.AST, rel: Path | str):
+    """The rule over one parsed module; ``_violations`` runs it over every file in ``src/``.
+
+    Split out so the self-tests below can run the real rule on a synthetic module.
+    """
+    assigns = _header_sources(path, tree)
+    scopes = _enclosing_scopes(tree)
+    for node in ast.walk(tree):
+        call = _requests_call_view(node)
+        if call is None:
+            continue
+        url = _url_argument(call)
+        if url is None:
+            continue
+        base = _base_url_name(url)
+        if base is None:
+            continue
+        key = f"{rel}:{node.lineno}"
+        if key in ALLOWLIST:
+            continue
+        headers = next((kw.value for kw in call.keywords if kw.arg == "headers"), None)
+        if headers is None:
+            yield f"{key}: request to {{{base}}} sends no headers -- 401 when auth is enabled"
+            continue
+        names = set(_called_names(headers))
+        # One hop of indirection: ``headers=auth_headers`` where
+        # ``auth_headers = _auth_headers() or None`` earlier in the function.
+        scope = scopes.get(id(node), "<module>")
+        while scope:
+            local = assigns.get(scope, {})
+            for sub in ast.walk(headers):
+                if isinstance(sub, ast.Name) and sub.id in local:
+                    names |= local[sub.id]
+            scope = scope.rpartition(".")[0]
+        if not (names & BEARER_HELPERS):
+            yield (
+                f"{key}: request to {{{base}}} sends headers that do not come from a "
+                f"bearer helper ({sorted(names) or 'no helper call'}) -- "
+                f"401 when auth is enabled"
+            )
+
+
 def _violations():
     for path in sorted(SRC.rglob("*.py")):
         tree = src_ast.parse_file(path)
-        assigns = _header_sources(path, tree)
-        scopes = _enclosing_scopes(tree)
-        rel = path.relative_to(SRC.parent.parent)
-        for node in ast.walk(tree):
-            call = _requests_call_view(node)
-            if call is None:
-                continue
-            url = _url_argument(call)
-            if url is None:
-                continue
-            base = _base_url_name(url)
-            if base is None:
-                continue
-            key = f"{rel}:{node.lineno}"
-            if key in ALLOWLIST:
-                continue
-            headers = next((kw.value for kw in call.keywords if kw.arg == "headers"), None)
-            if headers is None:
-                yield f"{key}: request to {{{base}}} sends no headers -- 401 when auth is enabled"
-                continue
-            names = set(_called_names(headers))
-            # One hop of indirection: ``headers=auth_headers`` where
-            # ``auth_headers = _auth_headers() or None`` earlier in the function.
-            scope = scopes.get(id(node), "<module>")
-            while scope:
-                local = assigns.get(scope, {})
-                for sub in ast.walk(headers):
-                    if isinstance(sub, ast.Name) and sub.id in local:
-                        names |= local[sub.id]
-                scope = scope.rpartition(".")[0]
-            if not (names & BEARER_HELPERS):
-                yield (
-                    f"{key}: request to {{{base}}} sends headers that do not come from a "
-                    f"bearer helper ({sorted(names) or 'no helper call'}) -- "
-                    f"401 when auth is enabled"
-                )
+        yield from _tree_violations(path, tree, path.relative_to(SRC.parent.parent))
 
 
 def test_every_base_url_request_carries_a_bearer_helper():
@@ -297,3 +304,50 @@ def test_the_census_catches_a_stripped_header():
         and not any(kw.arg == "headers" for kw in node.keywords)
     ]
     assert len(offenders) == 1, "the rule no longer recognises a bearer-less local API call"
+
+
+_THREADED_PRELUDE = "import asyncio\nimport requests\nAPI_BASE_URL = 'http://x'\n"
+
+
+def _snippet_violations(body: str) -> list[str]:
+    """Run the census's own per-module rule, the one the real scan uses, on ``body``."""
+    tree = ast.parse(_THREADED_PRELUDE + body)
+    return list(_tree_violations(Path("snippet.py"), tree, "snippet.py"))
+
+
+def test_the_census_catches_a_stripped_header_on_a_threaded_hop():
+    """The shape PR #1892 moved the calls to: no headers on ``asyncio.to_thread(requests.get, ...)``."""
+    found = _snippet_violations(
+        "async def f():\n"
+        "    return await asyncio.to_thread(requests.get, f'{API_BASE_URL}/x', timeout=5)\n"
+    )
+    assert found == [
+        "snippet.py:5: request to {API_BASE_URL} sends no headers -- 401 when auth is enabled"
+    ], "the census no longer sees a bearer-less asyncio.to_thread(requests.get, ...) hop"
+
+
+def test_the_census_catches_a_non_bearer_header_on_a_threaded_hop():
+    found = _snippet_violations(
+        "async def f():\n"
+        "    return await asyncio.to_thread(\n"
+        "        requests.get, f'{API_BASE_URL}/x', headers={'X-Other': '1'}, timeout=5\n"
+        "    )\n"
+    )
+    assert len(found) == 1 and "do not come from a bearer helper" in found[0], found
+
+
+def test_the_census_accepts_a_bearer_on_a_threaded_hop():
+    """Control: the same hop with a bearer helper, directly and through a local, is clean."""
+    assert (
+        _snippet_violations(
+            "async def f():\n"
+            "    auth_headers = _auth_headers() or None\n"
+            "    await asyncio.to_thread(\n"
+            "        requests.get, f'{API_BASE_URL}/x', headers=_auth_headers(), timeout=5\n"
+            "    )\n"
+            "    await asyncio.to_thread(\n"
+            "        requests.post, f'{API_BASE_URL}/y', headers=auth_headers, timeout=5\n"
+            "    )\n"
+        )
+        == []
+    )

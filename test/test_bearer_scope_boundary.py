@@ -93,23 +93,30 @@ def _url_argument(node: ast.Call):
     return node.args[index] if len(node.args) > index else None
 
 
+def _tree_violations(tree: ast.AST, rel: Path | str):
+    """The rule over one parsed module; ``_violations`` runs it over every file in ``src/``.
+
+    Split out so the self-tests below can run the real rule on a synthetic module.
+    """
+    for node in ast.walk(tree):
+        call = _requests_call_view(node)
+        if call is None:
+            continue
+        headers = next((kw.value for kw in call.keywords if kw.arg == "headers"), None)
+        if headers is None:
+            continue
+        names = set(_called_names(headers))
+        if not (names & UNSCOPED) or (names & SCOPED):
+            continue
+        url = _url_argument(call)
+        if url is None or not _url_starts_with_api_base(url):
+            yield f"{rel}:{node.lineno}: unscoped bearer helper on a URL not built on API_BASE_URL"
+
+
 def _violations():
     for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            call = _requests_call_view(node)
-            if call is None:
-                continue
-            headers = next((kw.value for kw in call.keywords if kw.arg == "headers"), None)
-            if headers is None:
-                continue
-            names = set(_called_names(headers))
-            if not (names & UNSCOPED) or (names & SCOPED):
-                continue
-            url = _url_argument(call)
-            if url is None or not _url_starts_with_api_base(url):
-                rel = path.relative_to(SRC.parent.parent)
-                yield f"{rel}:{node.lineno}: unscoped bearer helper on a URL not built on API_BASE_URL"
+        yield from _tree_violations(tree, path.relative_to(SRC.parent.parent))
 
 
 def test_unscoped_bearer_helpers_only_reach_the_local_api():
@@ -130,3 +137,51 @@ def test_the_guard_sees_the_known_remote_capable_sites():
                 if headers is not None and set(_called_names(headers)) & SCOPED:
                     seen.add(path.name)
     assert {"orchestration.py", "server.py"} <= seen, seen
+
+
+_THREADED_PRELUDE = "import asyncio\nimport requests\nAPI_BASE_URL = 'http://x'\n"
+
+
+def _snippet_violations(body: str) -> list[str]:
+    """Run this guard's own per-module rule, the one the real scan uses, on ``body``."""
+    return list(_tree_violations(ast.parse(_THREADED_PRELUDE + body), "snippet.py"))
+
+
+def test_the_guard_catches_the_wrong_scope_header_on_a_threaded_hop():
+    """The local bearer must not ride a ``to_thread`` hop to a URL not built on API_BASE_URL."""
+    found = _snippet_violations(
+        "async def f(base_url):\n"
+        "    return await asyncio.to_thread(\n"
+        "        requests.get, f'{base_url}/x', headers=_auth_headers() or None, timeout=5\n"
+        "    )\n"
+    )
+    assert found == [
+        "snippet.py:5: unscoped bearer helper on a URL not built on API_BASE_URL"
+    ], "the guard no longer sees asyncio.to_thread(requests.get, ...) hops"
+
+
+def test_the_guard_accepts_correctly_scoped_threaded_hops():
+    """Controls: the local API with the unscoped helper, and a remote URL with the scoped one."""
+    assert (
+        _snippet_violations(
+            "async def f(base_url):\n"
+            "    await asyncio.to_thread(\n"
+            "        requests.get, f'{API_BASE_URL}/x', headers=_auth_headers(), timeout=5\n"
+            "    )\n"
+            "    await asyncio.to_thread(\n"
+            "        requests.get, f'{base_url}/y', headers=_auth_headers_for(base_url), timeout=5\n"
+            "    )\n"
+        )
+        == []
+    )
+
+
+def test_the_guard_skips_a_threaded_hop_with_no_headers_by_design():
+    """No ``headers=`` leaks no token, so this guard is silent; the census owns that case."""
+    assert (
+        _snippet_violations(
+            "async def f(base_url):\n"
+            "    await asyncio.to_thread(requests.get, f'{base_url}/x', timeout=5)\n"
+        )
+        == []
+    )
