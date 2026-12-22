@@ -264,6 +264,16 @@ def test_the_tables_have_only_the_agreed_columns(home):
     ]
 
 
+def test_the_size_is_the_replys_bytes_not_its_characters(home):
+    path = MemoryService().get_wiki_path("global", None, "cobalt-rule")
+    path.write_text(path.read_text(encoding="utf-8") + "Kühlung: 冷却\n", encoding="utf-8")
+
+    response = home.open_remote()
+
+    assert "冷却" in response.text
+    assert [e["result_bytes"] for e in home.events()] == [len(response.content)]
+
+
 # -- remote owners ---------------------------------------------------------------
 
 
@@ -344,15 +354,16 @@ def test_the_lock_wait_is_a_quarter_of_a_second(home):
     assert 0.2 <= elapsed < 1.0
 
 
-def test_the_whole_write_shares_one_lock_wait(home):
-    """A reader can hold up the commit too; that wait must not start a second 250 ms."""
+def test_the_whole_write_shares_one_lock_wait(home, monkeypatch):
+    """A reader can hold up the commit too; that wait must not start the time again."""
     receipts = _receipts()
+    monkeypatch.setattr(receipts, "BUSY_TIMEOUT_MS", 1000)  # wide margins on a loaded machine
     writer = sqlite3.connect(home.db, isolation_level=None, check_same_thread=False)
     reader = sqlite3.connect(home.db, isolation_level=None)
     writer.execute("begin immediate")
     reader.execute("begin")
     reader.execute(f"select count(*) from {EVENTS}").fetchone()
-    release = threading.Timer(0.15, writer.rollback)
+    release = threading.Timer(0.6, writer.rollback)
     release.start()
     try:
         started = time.monotonic()
@@ -364,7 +375,7 @@ def test_the_whole_write_shares_one_lock_wait(home):
         reader.close()
         writer.close()
 
-    assert elapsed < 0.36
+    assert elapsed < 1.4  # a second full wait would make it 1.6
     assert home.events() == []
 
 
@@ -467,6 +478,22 @@ def test_remote_claims_cannot_use_up_a_local_terminals_limit(home, monkeypatch):
         ("gap", "remote", TERMINAL),
         ("opened", "local", TERMINAL),
         ("opened", "remote", OTHER_TERMINAL),
+    ]
+
+
+def test_lost_receipts_do_not_use_up_an_operator_shells_limit(home, monkeypatch):
+    """Both kinds of gap row can lack a terminal; they must not be mixed up."""
+    monkeypatch.setattr(_receipts(), "EVENTS_PER_TERMINAL", 1)
+    monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: None)
+    monkeypatch.setattr(_receipts(), "_lost", 7)
+
+    for _ in range(3):
+        home.open()
+
+    assert [(e["kind"], e["outcome"], e["result_count"]) for e in home.events()] == [
+        ("gap", "write_failed", 7),
+        ("opened", "ok", 1),
+        ("gap", "over_limit", 2),
     ]
 
 
@@ -593,6 +620,36 @@ def test_another_sessions_note_with_the_same_key_keeps_its_receipts(home):
     assert [n["key"] for n in home.notes()] == ["session-fact"]
 
 
+def test_the_same_key_in_another_shared_scope_keeps_its_receipts(home):
+    """Global and federated notes both have no scope id, so only the scope tells them apart."""
+    notes = [("cobalt-rule", "federated", None, "native")]
+    _receipts().record("opened", terminal_id=TERMINAL, origin="local", notes=notes)
+    home.open("cobalt-rule", "global")
+
+    _forget("cobalt-rule", "global")
+
+    assert [(n["key"], n["scope"]) for n in home.notes()] == [
+        ("cobalt-rule", "federated"),
+        ("", "global"),
+    ]
+
+
+def test_only_a_busy_database_is_asked_again(home, monkeypatch, caplog):
+    receipts = _receipts()
+    home.sql(f"alter table {NOTES} rename column scope_id to renamed")
+    original, attempts = receipts._transaction, []
+
+    def counted(database_file):
+        attempts.append(database_file)
+        return original(database_file)
+
+    monkeypatch.setattr(receipts, "_transaction", counted)
+
+    assert _forget("cobalt-rule", "global").action == "deleted"
+    assert len(attempts) == 1
+    assert len([m for m in caplog.messages if "usage receipt" in m]) == 1
+
+
 def test_a_note_whose_file_is_already_gone_can_still_be_forgotten(home):
     home.open()
     MemoryService().get_wiki_path("global", None, "cobalt-rule").unlink()
@@ -676,10 +733,14 @@ def test_a_failed_blank_never_fails_the_forget_and_says_so(home, monkeypatch, ca
     )
 
 
-def test_forgetting_needs_no_receipt_tables_and_creates_no_database(home, monkeypatch, tmp_path):
+def test_forgetting_needs_no_receipt_tables_and_creates_no_database(
+    home, monkeypatch, tmp_path, caplog
+):
     home.sql(f"drop table {NOTES}")
     home.sql(f"drop table {EVENTS}")
     assert _forget("cobalt-rule", "global").action == "deleted"
+    assert _receipts().sweep() == 0
+    assert not [m for m in caplog.messages if "usage receipt" in m]
 
     absent = tmp_path / "absent.db"
     monkeypatch.setattr(constants, "DATABASE_FILE", absent)
