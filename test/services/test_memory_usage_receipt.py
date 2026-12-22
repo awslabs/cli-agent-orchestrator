@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import shutil
 import sqlite3
 import threading
 import time
@@ -964,6 +965,78 @@ def test_a_vault_note_with_a_scope_id_is_blanked_too(scoped_vault_home, key, sco
 
     assert action == ("absent" if gone else "deindexed")
     assert [n["key"] for n in home.notes()] == ["", key]
+
+
+@pytest.mark.parametrize("after", ["reconcile", "repair", "nothing"])
+@pytest.mark.parametrize("move", ["new_id", "new_folder"])
+def test_the_rows_of_a_vault_no_longer_used_do_not_keep_a_name(
+    vault_home, tmp_path, monkeypatch, move, after
+):
+    """They stay ``indexed`` for good, because a reconcile only touches its own vault's rows."""
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+    from cli_agent_orchestrator.services.vault import reconcile as reconcile_module
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    vault_home.open("vault-topic")
+    changed = {"id": "renamed"}
+    if move == "new_folder":
+        copy = tmp_path / "other-vault"
+        shutil.copytree(vault_home.vault.root, copy)
+        changed["root"] = str(copy)
+    vault = vault_home.vault.model_copy(update=changed)
+    config = VaultConfig(enabled=True, vaults=[vault])
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: config)
+    if after != "nothing":
+        reconcile_module.reconcile(vault, apply=True)
+        assert vault_home.open("vault-topic")["success"] is True
+    if after == "repair":  # what ``cao memory repair --apply`` runs
+        MemoryReconciliationService(
+            base_dir=vault_home.base, db_engine=vault_home.engine
+        ).reconcile(apply=True)
+    # An ordinary open keeps its receipt.
+    opened = 1 if after == "nothing" else 2
+    assert [n["key"] for n in vault_home.notes()] == ["vault-topic"] * opened
+
+    action = _forget("vault-topic", "global").action
+
+    assert action == ("absent" if after == "nothing" else "deindexed")
+    assert [n["key"] for n in vault_home.notes()] == [""] * opened
+
+
+def test_a_note_of_a_vault_that_is_switched_off_counts_as_gone(vault_home, monkeypatch):
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    vault_home.open("vault-topic")
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: VaultConfig(enabled=False))
+
+    MemoryService()._blank_usage_receipts("vault-topic", "global", None, "vault")
+
+    assert [n["key"] for n in vault_home.notes()] == [""]
+
+
+@pytest.mark.parametrize(
+    "scope,scope_id", [("agent", "parity-project"), ("project", "another-project")]
+)
+def test_the_same_key_elsewhere_in_the_vault_does_not_keep_a_name(
+    scoped_vault_home, scope, scope_id
+):
+    home = scoped_vault_home
+    home.open("design", "project")
+    for table, uid in (("vault_note", "note_uid"), ("memory_metadata", "id")):
+        copied = {uid: "'elsewhere'", "scope": f"'{scope}'", "scope_id": f"'{scope_id}'"}
+        copied["vault_relpath"] = "'Elsewhere/Design.md'"
+        with closing_transaction(sqlite3.connect(home.db)) as connection:
+            columns = [row[1] for row in connection.execute(f"pragma table_info({table})")]
+        key = "cao_key" if table == "vault_note" else "key"
+        home.sql(
+            f"insert into {table} ({', '.join(columns)}) "
+            f"select {', '.join(copied.get(name, name) for name in columns)} "
+            f"from {table} where {key} = 'design'"
+        )
+
+    assert _forget("design", "project", scope_id="parity-project").action == "deindexed"
+
+    assert [n["key"] for n in home.notes()] == [""]
 
 
 # -- forgetting: only once the note is gone, and never on the event loop -------------------
