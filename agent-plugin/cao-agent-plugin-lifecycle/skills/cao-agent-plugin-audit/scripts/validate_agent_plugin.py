@@ -218,6 +218,36 @@ def _read_json(path: Path) -> Tuple[Optional[Any], Optional[str]]:
         return None, f"unreadable: {exc}"
 
 
+def _non_finite_segments(value: Any, seen: set) -> Optional[List[str]]:
+    """Return the path segments to the first non-finite float in ``value``, deepest first.
+
+    The path is built on the way back out of the recursion, only once there is a hit, so
+    memory during the walk is O(depth) rather than one growing path string per active
+    frame. ``None`` means no hit; ``[]`` means ``value`` itself is the hit.
+    """
+    if isinstance(value, float):
+        return None if math.isfinite(value) else []
+    if isinstance(value, dict):
+        if id(value) in seen:
+            return None
+        seen.add(id(value))
+        for key, item in value.items():
+            found = _non_finite_segments(item, seen)
+            if found is not None:
+                found.append(f".{key}")
+                return found
+    elif isinstance(value, (list, tuple)):
+        if id(value) in seen:
+            return None
+        seen.add(id(value))
+        for index, item in enumerate(value):
+            found = _non_finite_segments(item, seen)
+            if found is not None:
+                found.append(f"[{index}]")
+                return found
+    return None
+
+
 def _first_non_finite_number(value: Any, path: str, seen: set) -> Optional[str]:
     """Return the key path of the first non-finite float in ``value``, or ``None``.
 
@@ -228,25 +258,10 @@ def _first_non_finite_number(value: Any, path: str, seen: set) -> Optional[str]:
     which are not JSON, and reads ``1e400`` as ``inf``; a parse hook cannot see the
     last, so the parsed document is walked, as CAO does.
     """
-    if isinstance(value, float):
-        return None if math.isfinite(value) else path
-    if isinstance(value, dict):
-        if id(value) in seen:
-            return None
-        seen.add(id(value))
-        for key, item in value.items():
-            found = _first_non_finite_number(item, f"{path}.{key}", seen)
-            if found is not None:
-                return found
-    elif isinstance(value, (list, tuple)):
-        if id(value) in seen:
-            return None
-        seen.add(id(value))
-        for index, item in enumerate(value):
-            found = _first_non_finite_number(item, f"{path}[{index}]", seen)
-            if found is not None:
-                return found
-    return None
+    segments = _non_finite_segments(value, seen)
+    if segments is None:
+        return None
+    return path + "".join(reversed(segments))
 
 
 def check_manifest(root: Path, schema: Dict[str, Any], report: Report) -> Optional[Dict[str, Any]]:
