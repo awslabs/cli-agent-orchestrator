@@ -8,12 +8,16 @@ and that a real install writes the store copy only when it is accepted.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import patch
 
+import httpx
 import pytest
 
+from cli_agent_orchestrator.api.main import app
 from cli_agent_orchestrator.services import install_service
 from cli_agent_orchestrator.services.install_service import InstallResult
 
@@ -156,3 +160,60 @@ class TestInstallWithContentEndToEnd:
 
         assert response.status_code == 400
         assert existing.read_bytes() == before
+
+
+class TestInstallRunsOffTheEventLoop:
+    """install_agent() blocks on a download and on disk, so it must run in a thread."""
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"source": "https://github.com/acme/agents/raw/main/agent.md"},
+            {"source": "file_agent", "content": PROFILE},
+        ],
+        ids=["url", "content"],
+    )
+    def test_install_does_not_run_on_the_event_loop(self, client, payload) -> None:
+        ran_on_event_loop = []
+
+        def record_thread(**_kwargs: Any) -> InstallResult:
+            try:
+                asyncio.get_running_loop()
+                ran_on_event_loop.append(True)
+            except RuntimeError:
+                ran_on_event_loop.append(False)
+            return InstallResult(success=True, message="ok", agent_name="agent")
+
+        with patch("cli_agent_orchestrator.api.main.install_agent", side_effect=record_thread):
+            response = client.post(
+                "/agents/profiles/install", json={"provider": "claude_code", **payload}
+            )
+
+        assert response.status_code == 200
+        assert ran_on_event_loop == [False]
+
+    @pytest.mark.asyncio
+    async def test_installs_do_not_overlap(self) -> None:
+        """opencode.json and .env are updated without a file lock."""
+        both_installing = threading.Barrier(2)
+        overlapped = []
+
+        def meet_other_install(**_kwargs: Any) -> InstallResult:
+            try:
+                both_installing.wait(timeout=0.5)
+                overlapped.append(True)
+            except threading.BrokenBarrierError:
+                overlapped.append(False)
+            return InstallResult(success=True, message="ok", agent_name="agent")
+
+        body = {"source": "file_agent", "provider": "claude_code", "content": PROFILE}
+        transport = httpx.ASGITransport(app=app)
+        with patch("cli_agent_orchestrator.api.main.install_agent", side_effect=meet_other_install):
+            async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+                responses = await asyncio.gather(
+                    http.post("/agents/profiles/install", json=body),
+                    http.post("/agents/profiles/install", json=body),
+                )
+
+        assert [response.status_code for response in responses] == [200, 200]
+        assert overlapped == [False, False]

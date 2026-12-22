@@ -4313,6 +4313,10 @@ async def get_agent_profile_endpoint(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
+# Serializes the installs that this server runs; see install_agent_profile_endpoint.
+_profile_install_lock = asyncio.Lock()
+
+
 @app.post("/agents/profiles/install")
 async def install_agent_profile_endpoint(
     request: InstallAgentProfileRequest,
@@ -4330,19 +4334,26 @@ async def install_agent_profile_endpoint(
     stem as ``source``. ``install_agent`` then takes its name branch, so a
     URL or path-shaped ``source`` is refused by the same name validator.
     """
-    if request.content is not None:
-        result = install_agent(
-            source=request.source,
-            provider=request.provider,
-            env_vars=request.env_vars,
-            profile_content=request.content,
-        )
-    else:
-        result = install_agent(
-            source=request.source,
-            provider=request.provider,
-            env_vars=request.env_vars,
-        )
+    # install_agent() downloads URL sources and writes files, so it runs in a
+    # thread: a slow profile host must not stall every other request. The lock
+    # keeps installs one at a time, as they were on the event loop, because the
+    # opencode.json and .env updates are unlocked read-modify-write.
+    async with _profile_install_lock:
+        if request.content is not None:
+            result = await asyncio.to_thread(
+                install_agent,
+                source=request.source,
+                provider=request.provider,
+                env_vars=request.env_vars,
+                profile_content=request.content,
+            )
+        else:
+            result = await asyncio.to_thread(
+                install_agent,
+                source=request.source,
+                provider=request.provider,
+                env_vars=request.env_vars,
+            )
     if not result.success:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.message)
 
