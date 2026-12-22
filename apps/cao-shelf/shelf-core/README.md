@@ -53,7 +53,7 @@ The package uses only the Python standard library (3.11 or newer). Nothing in it
 | `cao_shelf/history.py` | Pure functions: closed helpers rebuilt from inbox rows, ledger merge. No I/O. |
 | `cao_shelf/cao.py` | Read-only CAO client. Loopback only, no redirects, 4 MiB cap, timeouts. |
 | `cao_shelf/poller.py` | Poller thread, cadence classes, caches and revisions. Reads only. |
-| `cao_shelf/actions.py` | The only module that writes to CAO: ask, answer, start, stop plan and execute. |
+| `cao_shelf/actions.py` | The only module that writes to CAO: ask, answer, start (with an optional `model`), stop plan and execute. |
 | `cao_shelf/relays.py` | Remote-control relays: chat on `cao-remote-control` agent drives one CAO session. |
 | `cao_shelf/http.py` | HTTP layer: `ThreadingHTTPServer` on loopback, the routes of the API contract, logging. |
 | `cao_shelf/auth.py` | Proxy-signature verification: v1 and v2 (with a nonce cache). Both are required. |
@@ -141,7 +141,9 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
   per call and none after 8 s of CAO time, oldest cache first. A failed read leaves that
   session's cache as it was and the answer marked incomplete.
 * A failed Start returns `cao_error` with `detail.cao_status` and a fixed message. CAO's text
-  is never copied.
+  is never copied. Start accepts an optional `model` (at most 128 characters of
+  `[A-Za-z0-9._:/-]`). When set, the backend sends it as the `model` query parameter to
+  CAO's `POST /sessions`. When null or absent, no `model` parameter is sent.
 * `GET /health` of CAO is read at start, after an outage and every 5 minutes (not every
   minute): the design budget of about 2.75 requests per tick leaves no room for it.
 * Closed-helper history is read four sessions per tick. `history_total` stays `null` until
