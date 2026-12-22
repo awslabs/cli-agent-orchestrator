@@ -24,6 +24,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import (
+    Annotated,
     Any,
     AsyncIterator,
     Callable,
@@ -688,6 +689,14 @@ class UpdateMetadataBody(BaseModel):
     @classmethod
     def validate_metadata(cls, v: Optional[Dict]) -> Optional[Dict]:
         return _check_metadata_size(v)
+
+
+class MarkInboxReadBody(BaseModel):
+    """Request body for ``POST /terminals/{id}/inbox/messages/read`` (#1904)."""
+
+    ids: List[Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]] = Field(
+        min_length=1, max_length=100
+    )
 
 
 class UpdateDescriptionBody(BaseModel):
@@ -11572,6 +11581,29 @@ _INBOX_DELIVERY_VALUES = {
     DeliveryOutcome.UNCERTAIN: "uncertain",
     DeliveryOutcome.RETRYING: "queued",
 }
+
+
+@app.post("/terminals/{terminal_id}/inbox/messages/read")
+async def mark_inbox_messages_read_endpoint(
+    request: Request,
+    terminal_id: TerminalId,
+    body: MarkInboxReadBody,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """Mark this terminal's own pending messages as read, so they are never typed.
+
+    ``marked`` lists the ids this call marked. ``working`` is false when the
+    terminal was not in the middle of a turn: then nothing was marked, and the
+    messages are typed as usual. Repeating a call is harmless.
+    """
+    if await asyncio.to_thread(get_terminal_metadata, terminal_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Terminal '{terminal_id}' not found"
+        )
+    marked = await asyncio.to_thread(
+        inbox_service.mark_read, terminal_id, body.ids, get_plugin_registry(request)
+    )
+    return {"marked": marked or [], "working": marked is not None}
 
 
 @app.get("/terminals/{terminal_id}/inbox/messages")

@@ -347,7 +347,7 @@ class TestOneNoticePerCaller:
         self, two_waits, monkeypatch, end
     ):
         """A reply marks the waits one by one; the second must not be claimed in between."""
-        first, _ = list_open_edges_out_of(S)
+        first, second = list_open_edges_out_of(S)
         real_list = svc.list_open_edges_into
 
         def list_then_mark_the_first(terminal_id, **kwargs):
@@ -358,10 +358,30 @@ class TestOneNoticePerCaller:
         monkeypatch.setattr(svc, "list_open_edges_into", list_then_mark_the_first)
         if end == "idle":
             assert _stop(two_waits, W) == 0
+            assert second in list_open_edges_out_of(S), "left for the reply to settle"
         else:
             svc.handle_worker_ended(W, "was deleted")
 
         assert _forwards(S) == _ended(S) == []
+
+    def test_a_reply_right_after_the_notice_still_settles_the_second_wait(
+        self, two_waits, monkeypatch
+    ):
+        _, second = list_open_edges_out_of(S)
+        real_close = svc._close_and_notify
+
+        def close_then_reply(*args):
+            claimed = real_close(*args)
+            mark_reply_in_flight(second.id, create_inbox_message(W, S, "answer").id)
+            return claimed
+
+        monkeypatch.setattr(svc, "_close_and_notify", close_then_reply)
+        assert _stop(two_waits, W) == 1
+
+        assert [e.id for e in list_open_edges_out_of(S)] == [second.id]
+        while get_pending_messages(S, limit=1):
+            _type_next(two_waits, S)
+        assert list_open_edges_out_of(S) == []
 
     def test_a_lost_reply_of_an_ended_worker(self, two_waits):
         """Both waits carry the reply; its text reaches S once."""
@@ -375,15 +395,18 @@ class TestOneNoticePerCaller:
         assert "the final answer" in notice.message
         assert list_open_edges_out_of(S) == []
 
-    def test_a_lost_reply_leaves_a_wait_with_another_reply_on_its_way(self, two_waits):
+    def test_a_lost_reply_ends_no_other_wait_that_can_still_be_answered(self, two_waits):
+        """Not a wait with another reply on its way, and not another caller's."""
         lost = _send(W, S, "lost")
         second = list_open_edges_out_of(S)[1]
         mark_reply_in_flight(second.id, create_inbox_message(W, S, "on its way").id)
+        _armed(C, W)
         database.delete_terminal(W, end_reason="deleted")
         message = get_inbox_message(lost)
         svc.handle_messages_failed(S, [message], "lost", uncertain=True)
 
         assert [e.id for e in list_open_edges_out_of(S)] == [second.id]
+        assert len(list_open_edges_out_of(C)) == 1
 
     def test_the_waiting_label_counts_the_worker_once(self, two_waits, monkeypatch):
         published = {}
@@ -404,7 +427,7 @@ class TestCursor:
         ids = [create_inbox_message(W, S, f"m{n}").id for n in range(4)]
         now = datetime.now(timezone.utc)
         with database.SessionLocal() as db:
-            for age, message_id in enumerate(ids):  # a later id has an earlier time
+            for age, message_id in zip((1, 3, 0, 2), ids):
                 db.query(database.InboxModel).filter_by(id=message_id).update(
                     {"created_at": now - timedelta(minutes=age)}
                 )
@@ -417,8 +440,11 @@ class TestCursor:
             assert len(seen) <= len(ids), "a message came twice"
 
         assert seen == ids
-        assert [m.id for m in get_inbox_messages(S)] == ids[::-1], "oldest first by time"
-        assert [m.id for m in get_inbox_messages(S, newest_first=True, after_id=ids[0])] == ids[1:]
+        first, second, third, fourth = ids
+        oldest_first = [m.id for m in get_inbox_messages(S)]
+        assert oldest_first == [second, fourth, first, third]
+        newest_first = [m.id for m in get_inbox_messages(S, newest_first=True, after_id=first)]
+        assert newest_first == [third, fourth, second]
 
 
 def test_mark_read_is_safe_inside_a_worker_thread(busy):
