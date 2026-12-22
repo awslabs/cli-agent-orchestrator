@@ -59,18 +59,21 @@ cao backlog add kit:example --workplace demo --title "Land the change" \
 ```
 
 - `repo` is a git repository below the registered root, as a relative path;
-  `.` is the root itself. Paths with `..`, empty or `.` segments, or a
-  symlink anywhere on the way are refused.
+  `.` is the root itself. Paths with `..`, empty or `.` segments are refused,
+  and so is a symlink anywhere on the way to the repository. The repository's
+  own `.git` file or symlink, or its alternates, may still point outside the
+  root, so protect the root: anyone who can write in it can make the leaf
+  pass.
 - `commit` is a full 40-character lowercase SHA-1. A short SHA is refused.
-- `ref` is a branch name, read as `refs/heads/REF`. It defaults to `main`.
-  Names that start with `-`, contain `..`, `@{`, spaces, control characters or
-  other characters outside letters, digits, `.`, `_`, `/` and `-`, or are
-  longer than 200 characters, are refused.
+- `ref` is a branch name, read as exactly `refs/heads/REF`. It defaults to
+  `main`. Names that start with `-` or `refs/`, are `HEAD`, contain `..`, `@{`,
+  spaces, control characters or other characters outside letters, digits, `.`,
+  `_`, `/` and `-`, or are longer than 200 characters, are refused.
 - Other fields are refused. Backlog items accept this leaf; task records
   don't.
 
 Each refresh reads the repository with four read-only git commands
-(`rev-parse`, `cat-file -e`, `cat-file -t` and `merge-base --is-ancestor`). They
+(`show-ref --verify`, `cat-file -e`, `cat-file -t` and `merge-base --is-ancestor`). They
 never fetch, and they run no code from the repository:
 
 - hooks and the file-system monitor are switched off on the command line;
@@ -86,6 +89,7 @@ never fetch, and they run no code from the repository:
 | The branch contains the commit | `pass` | `done` |
 | The branch doesn't contain it yet | `fail` | Unchanged, for example `ready` |
 | The commit isn't in this clone | `fail` | Unchanged. Fetch it yourself; the backlog never fetches. |
+| The SHA names a tag, tree or blob, not a commit (tags aren't peeled) | `unknown` | `unknown` with `source_unavailable` |
 | No such branch, the repository can't be read, git is missing or too slow | `unknown` | `unknown` with `source_unavailable` |
 
 Item details show the check and its last result. They don't say which
@@ -361,9 +365,9 @@ The bound conductor starts work on a `ready` item with
 CAO then:
 
 1. reserves an attempt for the item, which reads `working / attempt_reserved`;
-2. creates and approves a task whose check is the item's check with its
-   person-only parts removed (an item with no worker-checkable part is refused
-   as `no_worker_check`);
+2. creates and approves a task whose check keeps only the artifact leaves of
+   the item's check (an item whose check has no artifact leaf, such as a git-
+   or person-only one, is refused as `no_worker_check`);
 3. links the task to the attempt and returns 201 with the attempt, the
    `task_id`, `reserved_until` and `next`, the `assign(task_id=...)` call to
    make.
@@ -380,7 +384,7 @@ in this order:
   between the caller check and the reservation;
 - `attempt_live`: the item already has a live attempt, which is in the body;
 - `item_not_ready`;
-- `no_worker_check`: the item's check has only person leaves;
+- `no_worker_check`: the item's check has no artifact leaf;
 - `heavy_capacity`: `backlog.max_heavy` live heavy attempts per workplace
   (default 2) are already open.
 
