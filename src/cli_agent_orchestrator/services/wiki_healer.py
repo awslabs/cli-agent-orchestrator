@@ -21,7 +21,8 @@ Design invariants (see issue #297):
 2. SQL row authoritative on mutation — contradiction/poison re-read the DB row
    by ``(key, scope, scope_id)`` and trust the DB, never the LintIssue payload.
 3. Atomic per-issue-type batch — each group's DB writes run in one transaction.
-4. Concurrency guard — a dedicated ``.heal.lock`` (fcntl.flock, LOCK_NB).
+4. Concurrency guard — a dedicated ``.heal.lock`` (fcntl.flock, LOCK_NB), plus
+   each note's own lock around its check and change (LOCK_NB: busy is skipped).
 5. Bounded blast radius — ``MAX_HEAL_ACTIONS`` run-level cap + per-type caps.
 6. Recovery field — ``stale_claim`` stashes the pre-strip paragraph (size-capped).
 7. Full audit trail — every applied mutation emits an AWAITED audit event.
@@ -176,6 +177,27 @@ def _release_lock(lock_fd: int) -> None:
         os.close(lock_fd)
     except OSError:
         pass
+
+
+def _lock_note(wiki_path: Path, db: Any) -> bool:
+    """Take the lock ``store`` holds while it writes this note; False if busy.
+
+    Never waits: a saver may itself be waiting for this batch's DB transaction.
+    The lock is kept in ``db.info`` until the batch commits, so a save cannot
+    land between a file change and its row change.
+    """
+    held = db.info.setdefault("note_locks", {})
+    lock_path = wiki_path.parent / f".{wiki_path.stem}.lock"
+    if lock_path not in held:  # flock would refuse a second descriptor of our own
+        try:
+            held[lock_path] = _acquire_lock(lock_path)
+        except HealConflictError:
+            return False
+    return True
+
+
+def _busy(action_type: str, key: str, related_key: Optional[str] = None) -> HealAction:
+    return HealAction(action_type, key, related_key, "note is being written; not healed", "skipped")
 
 
 # -----------------------------------------------------------------------------
@@ -354,6 +376,9 @@ async def _heal_orphan(
             "orphan_pruned", key, status="skipped", description="path traversal guard rejected key"
         )
 
+    if not _lock_note(wiki_path, db):
+        return _busy("orphan_pruned", key)
+
     # Defensive orphan re-check (cross-project safety). The LintIssue carries no
     # scope_id, and run_lint(scope="project") returns orphans across ALL project
     # containers; the healer reconstructs wiki_path using the CURRENT (scope,
@@ -452,9 +477,11 @@ async def _heal_contradiction(
         )
 
     # SQL-row authoritative: re-read both rows on the SHARED batch session.
+    # populate_existing: a second read must show a save made since the first.
     def _read(k: str) -> Optional[Any]:
         return (
             db.query(MemoryMetadataModel)
+            .populate_existing()
             .filter(
                 MemoryMetadataModel.key == k,
                 MemoryMetadataModel.scope == scope,
@@ -479,6 +506,7 @@ async def _heal_contradiction(
             description="one or both rows missing; nothing to resolve",
         )
 
+    seen = {key_a: row_a.updated_at, key_b: row_b.updated_at}
     ua = row_a.updated_at
     ub = row_b.updated_at
     if ua.tzinfo is None:
@@ -512,6 +540,18 @@ async def _heal_contradiction(
             loser_path = svc.get_wiki_path(scope, scope_id, loser_key_s)
         except ValueError:
             loser_key_s, loser_path = loser_key, None
+        if loser_path is not None:
+            if not _lock_note(loser_path, db):
+                return _busy("contradiction_resolved", winner_key, loser_key)
+            loser_now = getattr(_read(loser_key), "updated_at", None)
+            if loser_now != seen[loser_key] or _read(winner_key) is None:
+                return HealAction(
+                    "contradiction_resolved",
+                    winner_key,
+                    related_key=loser_key,
+                    status="skipped",
+                    description="notes changed while heal was reading them; not healed",
+                )
         if loser_path is not None and loser_path.exists():
             loser_path.unlink()
         svc._update_index(scope, scope_id, loser_key_s, "", "", "", _now_ts(), "remove")
@@ -579,6 +619,9 @@ async def _heal_stale_claim(
             status="skipped",
             description="key failed sanitisation / traversal guard",
         )
+
+    if not _lock_note(wiki_path, db):
+        return _busy("stale_claim_pruned", key)
 
     if not wiki_path.exists():
         return HealAction(
@@ -981,6 +1024,8 @@ async def heal(
                     )
                 continue
             finally:
+                for note_fd in db.info.pop("note_locks", {}).values():
+                    _release_lock(note_fd)
                 try:
                     db.close()
                 except Exception:
