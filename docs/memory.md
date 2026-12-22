@@ -801,6 +801,54 @@ events, and `transformer` instruction-promotion events. For each quarantined
 native topic, apply also removes its `index.md` entry and SQLite metadata row;
 the backup and quarantined copy retain the original file.
 
+### Read-only doctor checks
+
+`cao memory doctor --check NAME` reports on the store without changing it. Repeat
+`--check` for several checks, or use `--check all`. `--json` prints the full
+report for scripts. Without it the command prints a short summary. The checks
+read topic files, `index.md` files and the audit log, and they open the SQLite
+database read-only (`mode=ro`). They never write to the memory home, the
+database, the audit log or an index, and `--apply` is refused with `--check`.
+Fixes are out of scope; the doctor only shows what a later step would change.
+
+| Check | Reports |
+|---|---|
+| `state` | Notes that look like working state rather than lasting knowledge: the candidates for a first retired batch, as a dry run. A note with one of the state tags that injection excludes (`state`, `kind=state`, `kind:state` or `kind = state`) is a candidate. Otherwise a word rule on the key and title applies. Per note: key, scope, type, age in days (from the newest dated section, or the database creation time when the note has no dated section), last read (from the access counters) and whether a newer note of the same family exists. A family member is a note linked by an active `supersedes` edge, or a family pair (below). When the edges cannot be read (no database, or a failed read of the relationships table), the report's `store.relationships` says so, a note with no newer family pair shows this as unknown (`null`) rather than no, and the summary line gives the unknown count. |
+| `families` | Candidate pairs of notes in one scope. The main signal is word overlap (Jaccard) on the title and the first body lines, not the key, so a title that only repeats the key (the `# <key>` title CAO writes for a new note) is left out. Shared leading key tokens are a second, separate signal. It reports pair counts at several thresholds and the false-match rate. The rate needs labels, so it shows "needs labels" until a labelled sample is passed back with `--labels`. |
+| `expiry` | Notes the expiry sweep never reaches: index dates it cannot parse, index lines it cannot read, notes missing from every index, and notes with no dated section. Also notes already past their scope's retention that are still present, because the sweep runs only at server start. The retention table comes from the expiry code. CAO does not record when expiry last ran, so the report says "unknown". |
+| `recall` | From the audit log: the number of recall events, the median and p90 result size, and the share of recalls that repeat a query or key within one session. CAO does not write a recall event to the audit log today, so on a CAO store the event count prints "not measurable from the audit log", as does each figure whose field the log lines lack. Save counts come from the topic files (notes and dated entries) and the database (native metadata rows, not vault rows, and write events), never from the audit log, which has gaps. Both counts are printed, and the report says when they differ. |
+| `usage` | Handed out (items in briefing records), returned (native notes whose access counter is above zero, and the counter sum) and opened. "Opened" prints "not measurable yet" until exact-key read receipts exist. |
+
+A dated entry, in the `state`, `expiry` and `recall` checks, is an entry heading as the recall parser finds it. That is a `## <ISO>` heading or, with `memory.parser.lenient` on, a heading that starts with a minute- or second-precision timestamp. A heading whose time comes later, such as `## Status (<ISO>)`, is body text.
+
+Options and defaults:
+
+| Option | Default | Why |
+|---|---|---|
+| `--state-words` | `resume,handoff,status,pending,progress,plan,queue,dispatched,overnight,final` | Words that name a task's progress rather than a fact. A whole-word match on the key or title is needed. |
+| `--family-threshold` | `0.4` | Below about 0.4, short notes that only share a topic start to pair. Above it, rewordings of one note are missed. |
+| `--family-lines` | `5` | A note's gist is near its top. |
+| `--key-prefix-tokens` | `3` | With fewer tokens, keys that only share a product or project name pair up. |
+| `--sample` | `30` | Enough pairs to see a false-match rate near 1 in 6. Text pairs come first, then key-prefix pairs fill the rest. |
+| `--seed` | `0` | A rerun picks the same pairs. |
+
+`--sample-out FILE` writes a CSV of family pairs for a person to label. It
+takes every text pair first, then key-prefix pairs to fill the sample, because
+key-prefix pairs far outnumber text pairs and a plain random sample would leave
+almost no text matches to label. Its `label` column is left empty; fill it with
+`same` or `different`. A title or first-lines cell that starts with `=`, `+`,
+`-`, `@`, a tab or a carriage return gets a leading single quote, so a
+spreadsheet shows it as text rather than running it as a formula. The file must
+be new, and it must sit outside the memory home and the database folder. Pass it back with `--labels FILE` to get
+the false-match rate. Labels for pairs whose notes no longer exist are counted
+separately and left out of the rate.
+
+```bash
+cao memory doctor --check all --json > doctor.json
+cao memory doctor --check families --sample-out /tmp/family-sample.csv
+cao memory doctor --check families --labels /tmp/family-sample.csv
+```
+
 ### Key truncation
 
 Memory keys remain capped at 60 characters. When an explicit `memory_store`

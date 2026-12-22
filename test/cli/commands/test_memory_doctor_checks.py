@@ -1,0 +1,884 @@
+"""Contract for the read-only ``cao memory doctor --check`` reports (#1329, P18 diagnose).
+
+Every test builds a synthetic memory home and SQLite database under ``tmp_path``
+with made-up notes. The checks must only read: one test hashes every file under
+the memory home and the database before and after a full run.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import os
+import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+from sqlalchemy import create_engine
+
+from cli_agent_orchestrator.cli.commands import memory as command_module
+from cli_agent_orchestrator.cli.commands.memory import memory
+from cli_agent_orchestrator.clients import database
+from cli_agent_orchestrator.services import cleanup_service, memory_doctor
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+NOW = datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _stamp(days_ago: float) -> str:
+    return (NOW - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Store:
+    """A synthetic memory home plus a real-schema SQLite database."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.home = tmp_path / "cao-home"
+        self.base = self.home / "memory"
+        self.base.mkdir(parents=True)
+        self.db_path = self.home / "db" / "cli-agent-orchestrator.db"
+        self.db_path.parent.mkdir(parents=True)
+        engine = create_engine(f"sqlite:///{self.db_path}")
+        database.Base.metadata.create_all(bind=engine)
+        engine.dispose()
+        self._index: dict[Path, dict[str, list[str]]] = {}
+        monkeypatch.setattr(command_module, "MEMORY_BASE_DIR", self.base)
+        monkeypatch.setattr(command_module, "DATABASE_FILE", self.db_path)
+
+    # -- notes ---------------------------------------------------------------
+
+    def note(
+        self,
+        key: str,
+        *,
+        scope: str = "global",
+        scope_id: str | None = None,
+        memory_type: str = "project",
+        title: str | None = None,
+        body: str = "",
+        dates: tuple[str, ...] | None = None,
+        tags: str = "",
+        index_updated: str | None = "auto",
+        in_index: bool = True,
+        db: bool = True,
+        access_count: int = 0,
+        last_accessed: str | None = None,
+    ) -> Path:
+        dates = (_stamp(1),) if dates is None else dates
+        container = scope_id if scope == "project" else "global"
+        wiki = self.base / container / "wiki"
+        if scope in ("session", "agent"):
+            relative = f"{scope}/{scope_id}/{key}.md"
+        else:
+            relative = f"{scope}/{key}.md"
+        path = wiki / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [
+            f"<!-- id: {uuid.uuid4()} | scope: {scope} | type: {memory_type} | tags: {tags} -->",
+            "",
+            f"# {title or key}",
+            "",
+        ]
+        if dates:
+            for stamp in dates:
+                lines += [f"## {stamp}", body, ""]
+        else:
+            lines += [body, ""]
+        path.write_text("\n".join(lines), encoding="utf-8")
+        if in_index:
+            updated = (
+                (dates[-1] if dates else "unknown") if index_updated == "auto" else index_updated
+            )
+            entry = f"- [{key}]({relative}) — type:{memory_type} tags: ~10tok updated:{updated}"
+            self._index.setdefault(wiki / "index.md", {}).setdefault(scope, []).append(entry)
+            self._flush_index(wiki / "index.md")
+        if db:
+            created = dates[0] if dates else None
+            self.sql(
+                "insert into memory_metadata (id, key, memory_type, scope, scope_id, "
+                "source_kind, file_path, tags, created_at, updated_at, access_count, "
+                "last_accessed_at) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    str(uuid.uuid4()),
+                    key,
+                    memory_type,
+                    scope,
+                    scope_id,
+                    "native",
+                    str(path),
+                    tags,
+                    created,
+                    created,
+                    access_count,
+                    last_accessed,
+                ),
+            )
+        return path
+
+    def raw_index_line(self, container: str, scope: str, line: str) -> None:
+        index = self.base / container / "wiki" / "index.md"
+        self._index.setdefault(index, {}).setdefault(scope, []).append(line)
+        self._flush_index(index)
+
+    def _flush_index(self, index: Path) -> None:
+        index.parent.mkdir(parents=True, exist_ok=True)
+        out = ["# CAO Memory Index", ""]
+        for scope, entries in self._index[index].items():
+            out += [f"## {scope}", *entries, ""]
+        index.write_text("\n".join(out), encoding="utf-8")
+
+    # -- database and audit log ---------------------------------------------
+
+    def sql(self, statement: str, params: tuple = ()) -> None:
+        with closing_transaction(sqlite3.connect(self.db_path)) as connection:
+            connection.execute(statement, params)
+
+    def vault_row(self, key: str, *, scope: str = "global", access_count: int = 0) -> None:
+        """A metadata row the vault reconciler owns: it has no topic file here."""
+        self.sql(
+            "insert into memory_metadata (id, key, memory_type, scope, scope_id, "
+            "source_kind, file_path, tags, created_at, updated_at, access_count, "
+            "last_accessed_at) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                str(uuid.uuid4()),
+                key,
+                "reference",
+                scope,
+                None,
+                "vault",
+                f"/vault/{key}.md",
+                "",
+                _stamp(2),
+                _stamp(2),
+                access_count,
+                _stamp(1) if access_count else None,
+            ),
+        )
+
+    def edge(self, source: str, target: str, *, kind: str = "supersedes", scope: str = "global"):
+        self.sql(
+            "insert into memory_relationships (id, scope, scope_id, source_key, target_key, "
+            "type, origin, status) values (?,?,?,?,?,?,?,?)",
+            (str(uuid.uuid4()), scope, "", source, target, kind, "human", "active"),
+        )
+
+    def audit(self, day: str, lines: list[str]) -> Path:
+        path = self.base / "logs" / "memory" / f"{day}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        return path
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch) -> Store:
+    return Store(tmp_path, monkeypatch)
+
+
+def _run(*args: str) -> dict:
+    result = CliRunner().invoke(memory, ["doctor", *args, "--json"])
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)
+
+
+def _text(*args: str) -> str:
+    result = CliRunner().invoke(memory, ["doctor", *args])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+# =============================================================================
+# The command shape
+# =============================================================================
+
+
+def test_doctor_without_a_check_names_both_kinds(store):
+    result = CliRunner().invoke(memory, ["doctor"])
+
+    assert result.exit_code != 0
+    assert "--fixtures" in result.output and "--check" in result.output
+
+
+def test_apply_is_refused_with_a_read_only_check(store, tmp_path):
+    result = CliRunner().invoke(
+        memory, ["doctor", "--check", "state", "--apply", "--backup", str(tmp_path / "b")]
+    )
+
+    assert result.exit_code != 0
+    assert "--apply" in result.output
+    assert not (tmp_path / "b").exists()
+
+
+def test_unknown_check_is_refused(store):
+    result = CliRunner().invoke(memory, ["doctor", "--check", "nonsense"])
+
+    assert result.exit_code != 0
+
+
+def test_all_runs_every_check_and_says_it_is_read_only(store):
+    store.note("alpha-note", body="some words here")
+
+    report = _run("--check", "all")
+
+    assert report["read_only"] is True
+    assert set(report["checks"]) == {"state", "families", "expiry", "recall", "usage"}
+
+
+def test_empty_store_and_missing_database_report_zero_and_write_nothing(tmp_path, monkeypatch):
+    base = tmp_path / "home" / "memory"
+    db_path = tmp_path / "home" / "db" / "cli-agent-orchestrator.db"
+    monkeypatch.setattr(command_module, "MEMORY_BASE_DIR", base)
+    monkeypatch.setattr(command_module, "DATABASE_FILE", db_path)
+
+    report = _run("--check", "all")
+
+    assert report["store"]["notes"] == 0
+    assert report["store"]["db"] == "missing"
+    assert report["store"]["relationships"] == "missing"
+    assert report["checks"]["state"]["candidates"] == 0
+    assert report["checks"]["families"]["text_pairs"] == 0
+    assert report["checks"]["usage"]["returned"]["notes"] is None
+    assert not base.exists()
+    assert not db_path.exists()
+    assert not db_path.parent.exists()
+
+
+def _snapshot(*roots: Path) -> dict[str, tuple[str, int, int]]:
+    """Content hash, size and modification time of every path: a rewrite with the same
+    bytes still moves the modification time, so it counts as a write too."""
+    files: dict[str, tuple[str, int, int]] = {}
+    for root in roots:
+        for path in sorted(root.rglob("*")):
+            stat = path.stat()
+            digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "dir"
+            files[str(path)] = (digest, stat.st_size, stat.st_mtime_ns)
+    return files
+
+
+def test_checks_write_nothing_under_the_memory_home_or_the_database(store, tmp_path):
+    store.note(
+        "conductor-resume-one", body="resume the queue after the restart", dates=(_stamp(30),)
+    )
+    store.note("conductor-resume-two", body="resume the queue after the restart today")
+    store.note(
+        "old-project-note",
+        scope="project",
+        scope_id="proj-a",
+        dates=(_stamp(400),),
+    )
+    store.raw_index_line("global", "global", "- [broken](global/broken.md) — garbage")
+    store.audit(
+        "2026-01-02",
+        ["- 2026-01-02T00:00:00Z [memory_recalled] query=x session_id=s1 result_bytes=10 — `r`"],
+    )
+    store.sql(
+        "insert into memory_briefing_records (terminal_id, record_json, created_at) values (?,?,?)",
+        ("t1", json.dumps({"briefed": [{"key": "conductor-resume-one"}]}), _stamp(0)),
+    )
+    before = _snapshot(store.home)
+    sample = tmp_path / "outside" / "sample.csv"
+
+    _run("--check", "all", "--sample-out", str(sample))
+    _text("--check", "all")
+
+    assert _snapshot(store.home) == before
+    assert sample.exists()
+
+
+# =============================================================================
+# Check 1: state notes
+# =============================================================================
+
+
+def test_state_notes_use_the_state_tags_first_then_the_word_rule(store):
+    store.note("conductor-resume-a", dates=(_stamp(20),), access_count=2, last_accessed=_stamp(3))
+    store.note("weekly-notes", title="Handoff for the night shift", dates=(_stamp(10),))
+    store.note("plain-lesson", tags="lesson,kind=state", dates=(_stamp(5),))
+    store.note("unrelated-lesson", body="the status of the build was pending")
+
+    report = _run("--check", "state")["checks"]["state"]
+
+    by_key = {note["key"]: note for note in report["notes"]}
+    assert set(by_key) == {"conductor-resume-a", "weekly-notes", "plain-lesson"}
+    assert by_key["plain-lesson"]["source"] == "tag"
+    assert by_key["plain-lesson"]["matched"] == ["kind=state"]
+    assert by_key["conductor-resume-a"]["source"] == "word_rule"
+    assert by_key["conductor-resume-a"]["matched"] == ["resume"]
+    assert by_key["weekly-notes"]["matched"] == ["handoff"]
+    assert by_key["conductor-resume-a"]["age_days"] == 20
+    assert by_key["conductor-resume-a"]["last_read"].startswith(_stamp(3)[:10])
+    assert by_key["weekly-notes"]["last_read"] is None
+    assert report["candidates"] == 3
+    assert report["by_source"] == {"tag": 1, "word_rule": 2}
+    assert report["dry_run"] is True
+
+
+def test_a_note_tagged_state_is_a_candidate_without_a_state_word(store):
+    """The injection rule's state tags mark a note as state; key and title need no word."""
+    store.note("night-shift-notes", tags="state")
+    store.note("weekly-digest", tags="review, Kind = State")
+    store.note("header-only", tags="kind:state", db=False)
+    store.note("plain-fact", tags="lesson,kind=fact")
+
+    report = _run("--check", "state")["checks"]["state"]
+    text = _text("--check", "state")
+
+    by_key = {note["key"]: note for note in report["notes"]}
+    assert set(by_key) == {"night-shift-notes", "weekly-digest", "header-only"}
+    assert {k: n["source"] for k, n in by_key.items()} == dict.fromkeys(by_key, "tag")
+    assert by_key["night-shift-notes"]["matched"] == ["state"]
+    assert by_key["weekly-digest"]["matched"] == ["kind = state"]
+    assert by_key["header-only"]["matched"] == ["kind:state"]
+    assert report["by_source"] == {"tag": 3, "word_rule": 0}
+    assert "(tag 3, word rule 0)" in text
+
+
+def test_state_word_list_is_overridable(store):
+    store.note("conductor-resume-a")
+    store.note("shift-baton-b")
+
+    report = _run("--check", "state", "--state-words", "baton")["checks"]["state"]
+
+    assert [note["key"] for note in report["notes"]] == ["shift-baton-b"]
+    assert report["words"] == ["baton"]
+
+
+def test_state_note_with_no_dates_has_unknown_age(store):
+    store.note("night-handoff", dates=(), db=False)
+
+    report = _run("--check", "state")["checks"]["state"]
+
+    assert report["notes"][0]["age_days"] is None
+    assert report["notes"][0]["last_read"] is None
+
+
+def test_state_note_reports_a_newer_note_of_the_same_family(store):
+    store.note("night-restart-handoff-one", dates=(_stamp(40),))
+    store.note("night-restart-handoff-two", dates=(_stamp(2),))
+    store.note("lonely-status", dates=(_stamp(9),))
+    store.note("edge-pending-old", dates=(_stamp(1),))
+    store.note("replacement-note", dates=(_stamp(50),))
+    store.edge("replacement-note", "edge-pending-old")
+
+    report = _run("--check", "state")
+    notes = {n["key"]: n for n in report["checks"]["state"]["notes"]}
+
+    assert report["store"]["relationships"] == "ok"
+    assert report["checks"]["state"]["newer_in_family_unknown"] == 0
+    assert "unknown" not in _text("--check", "state")
+    assert notes["night-restart-handoff-one"]["newer_in_family"] is True
+    assert notes["night-restart-handoff-one"]["newer_keys"] == ["night-restart-handoff-two"]
+    assert notes["night-restart-handoff-two"]["newer_in_family"] is False
+    assert notes["lonely-status"]["newer_in_family"] is False
+    # A supersedes edge names the newer note whatever the dates say.
+    assert notes["edge-pending-old"]["newer_in_family"] is True
+    assert notes["edge-pending-old"]["newer_keys"] == ["replacement-note"]
+
+
+def test_a_failed_relationships_read_shows_unknown_not_no_newer_note(store):
+    store.note("night-restart-handoff-one", dates=(_stamp(40),))
+    store.note("night-restart-handoff-two", dates=(_stamp(2),))
+    store.note("lonely-status", dates=(_stamp(9),))
+    store.note("edge-pending-old", dates=(_stamp(1),))
+    store.note("replacement-note", dates=(_stamp(50),))
+    store.edge("replacement-note", "edge-pending-old")
+    # The other tables still read; only the edge read fails.
+    store.sql("alter table memory_relationships rename to memory_relationships_gone")
+
+    report = _run("--check", "state")
+    text = _text("--check", "state")
+
+    state = report["checks"]["state"]
+    notes = {n["key"]: n for n in state["notes"]}
+    # A family pair is evidence without the edges; the rest is unknown, not false.
+    assert notes["edge-pending-old"]["newer_in_family"] is None
+    assert notes["night-restart-handoff-one"]["newer_in_family"] is True
+    assert report["store"]["db"] == "ok"
+    assert report["store"]["relationships"] == "unreadable"
+    assert notes["lonely-status"]["newer_in_family"] is None
+    assert notes["night-restart-handoff-two"]["newer_in_family"] is None
+    assert state["with_newer_in_family"] == 1
+    assert state["newer_in_family_unknown"] == 3
+    assert "3 unknown (the supersedes edges could not be read)" in text
+
+
+def test_a_note_without_a_row_never_takes_another_scopes_row(store):
+    store.note("deploy-status", db=False)
+    store.note(
+        "deploy-status", scope="project", scope_id="proj", access_count=7, last_accessed=_stamp(1)
+    )
+
+    notes = {n["scope"]: n for n in _run("--check", "state")["checks"]["state"]["notes"]}
+
+    assert notes["global"]["access_count"] is None
+    assert notes["global"]["last_read"] is None
+    assert notes["project"]["access_count"] == 7
+    assert notes["project"]["last_read"] is not None
+
+
+# =============================================================================
+# Check 2: families
+# =============================================================================
+
+_SHARED = "rebuild the docker image before running the integration tests on the build host"
+
+
+def test_families_pair_by_title_and_body_not_by_key(store):
+    store.note("aaa-first", title="Docker image rebuild", body=_SHARED)
+    store.note("zzz-second", title="Docker image rebuild", body=_SHARED + " again")
+    store.note(
+        "kiro-crew-note-one", title="Rotate the signing key", body="weekly key rotation steps"
+    )
+    store.note("kiro-crew-note-two", title="Lunch menu", body="pasta and salad on fridays")
+
+    report = _run("--check", "families")["checks"]["families"]
+
+    text_keys = {tuple(pair["keys"]) for pair in report["pairs"] if pair["text_score"] >= 0.4}
+    assert text_keys == {("aaa-first", "zzz-second")}
+    assert report["text_pairs"] == 1
+    assert report["key_prefix_pairs"] == 1
+    assert report["both_signals"] == 0
+    assert report["false_match_rate"] == "needs labels"
+
+
+def test_families_ignore_a_title_that_only_repeats_the_key(store):
+    # CAO writes every new topic with the title ``# <key>``: that title is the key.
+    store.note("release-train-checklist-host-mac", body="coffee")
+    store.note("release-train-checklist-host-linux", body="pasta")
+    store.note("zebra-crossing", body=_SHARED)
+    store.note("quantum-ledger", body=_SHARED)
+
+    report = _run("--check", "families")["checks"]["families"]
+
+    scores = {tuple(pair["keys"]): pair["text_score"] for pair in report["pairs"]}
+    assert scores[("release-train-checklist-host-linux", "release-train-checklist-host-mac")] == 0
+    assert scores[("quantum-ledger", "zebra-crossing")] == 1.0
+    assert report["text_pairs"] == 1
+    assert report["both_signals"] == 0
+
+
+def test_family_pair_counts_follow_the_threshold(store):
+    store.note("one-note", title="alpha beta gamma delta", body="epsilon zeta eta theta")
+    store.note("two-note", title="alpha beta gamma delta", body="iota kappa lambda mu")
+
+    low = _run("--check", "families", "--family-threshold", "0.3")["checks"]["families"]
+    high = _run("--check", "families", "--family-threshold", "0.6")["checks"]["families"]
+
+    assert low["text_pairs"] == 1
+    assert high["text_pairs"] == 0
+    assert low["text_pairs_by_threshold"]["0.3"] == 1
+    assert low["text_pairs_by_threshold"]["0.6"] == 0
+
+
+def test_families_never_pair_across_scopes(store):
+    store.note("same-a", title="Docker image rebuild", body=_SHARED)
+    store.note(
+        "same-b", scope="project", scope_id="proj", title="Docker image rebuild", body=_SHARED
+    )
+
+    assert _run("--check", "families")["checks"]["families"]["text_pairs"] == 0
+
+
+def _family_store(store: Store, count: int) -> None:
+    for i in range(count):
+        store.note(f"note-{i}-a", title=f"topic {i} docker image", body=_SHARED + f" {i}")
+        store.note(f"note-{i}-b", title=f"topic {i} docker image", body=_SHARED + f" {i}")
+
+
+def test_family_sample_is_seeded_and_written_where_asked(store, tmp_path):
+    _family_store(store, 3)
+    first = tmp_path / "s1.csv"
+    second = tmp_path / "s2.csv"
+
+    one = _run("--check", "families", "--sample", "4", "--sample-out", str(first))
+    _run("--check", "families", "--sample", "4", "--sample-out", str(second))
+
+    rows = list(csv.DictReader(first.open(encoding="utf-8")))
+    assert len(rows) == 4
+    assert first.read_bytes() == second.read_bytes()
+    assert {"pair_id", "key_a", "key_b", "label"} <= set(rows[0])
+    assert all(row["label"] == "" for row in rows)
+    assert one["checks"]["families"]["sample"] == {"path": str(first), "size": 4, "seed": 0}
+
+
+def test_family_sample_path_inside_the_memory_home_is_refused(store):
+    _family_store(store, 1)
+    target = store.base / "sample.csv"
+
+    result = CliRunner().invoke(
+        memory, ["doctor", "--check", "families", "--sample-out", str(target)]
+    )
+
+    assert result.exit_code != 0
+    assert not target.exists()
+
+
+def test_family_sample_is_written_owner_only_and_never_overwrites(tmp_path):
+    target = tmp_path / "out" / "sample.csv"
+    previous = os.umask(0)
+    try:
+        memory_doctor.write_sample(target, [])
+    finally:
+        os.umask(previous)
+
+    assert target.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(FileExistsError):
+        memory_doctor.write_sample(target, [])
+    assert target.read_text(encoding="utf-8").startswith("pair_id,")
+
+
+_FORMULA_STARTS = {"eq": "=", "plus": "+", "minus": "-", "at": "@"}
+
+
+def test_family_sample_quotes_free_text_cells_a_spreadsheet_would_run(store, tmp_path):
+    for name, char in _FORMULA_STARTS.items():
+        store.note(f"csv-cell-probe-{name}", title=f"{char}HYPERLINK(1)", body=f"{char}2+3 cells")
+    store.note("csv-cell-probe-plain", title="Plain title", body="plain body")
+    sample = tmp_path / "sample.csv"
+
+    _run("--check", "families", "--sample-out", str(sample))
+
+    rows = list(csv.DictReader(sample.open(encoding="utf-8", newline="")))
+    cells: dict[str, set[str]] = {}
+    for row in rows:
+        for side in ("a", "b"):
+            key = row[f"key_{side}"]
+            cells.setdefault(key, set()).update({row[f"title_{side}"], row[f"lines_{side}"]})
+    for name, char in _FORMULA_STARTS.items():
+        assert cells[f"csv-cell-probe-{name}"] == {f"'{char}HYPERLINK(1)", f"'{char}2+3 cells"}
+    assert cells["csv-cell-probe-plain"] == {"Plain title", "plain body"}
+    # Keys and scores are not escaped, so the labelled file still matches the notes.
+    labelled = _run("--check", "families", "--labels", str(sample))["checks"]["families"]
+    assert labelled["false_match_rate"]["stale_labels"] == 0
+    assert labelled["false_match_rate"]["unlabelled"] == len(rows)
+    # A note's lines are stripped, so a leading tab or CR reaches a cell only by other text.
+    for char in ("=", "+", "-", "@", "\t", "\r"):
+        assert memory_doctor._csv_cell(f"{char}1") == f"'{char}1"
+    assert memory_doctor._csv_cell("a=1") == "a=1"
+
+
+def test_labels_give_a_false_match_rate_and_skip_pairs_that_no_longer_exist(store, tmp_path):
+    _family_store(store, 2)
+    sample = tmp_path / "sample.csv"
+    _run("--check", "families", "--sample", "30", "--sample-out", str(sample))
+    rows = list(csv.DictReader(sample.open(encoding="utf-8")))
+    assert len(rows) >= 2
+    rows[0]["label"] = "different"
+    for row in rows[1:]:
+        row["label"] = "same"
+    gone = dict(rows[0], pair_id="deadbeef", key_a="vanished-a", key_b="vanished-b", label="same")
+    labels = tmp_path / "labels.csv"
+    with labels.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows([*rows, gone])
+
+    report = _run("--check", "families", "--labels", str(labels))["checks"]["families"]
+
+    rate = report["false_match_rate"]
+    assert rate["stale_labels"] == 1
+    assert rate["labelled"] == len(rows)
+    assert rate["text"]["different"] == 1
+    assert rate["text"]["rate"] == pytest.approx(1 / len(rows))
+    assert "needs labels" not in _text("--check", "families", "--labels", str(labels))
+
+
+def test_no_labels_says_needs_labels_in_text(store):
+    _family_store(store, 1)
+
+    assert "false-match rate: needs labels" in _text("--check", "families")
+
+
+def _pair(key_a: str, key_b: str, *, text: bool, prefix: bool) -> memory_doctor.Pair:
+    def note(key: str) -> memory_doctor.Note:
+        return memory_doctor.Note(
+            key=key,
+            scope="global",
+            scope_id=None,
+            memory_type="project",
+            path=Path(f"{key}.md"),
+            title=key,
+            first_lines=[],
+            dated_entries=[],
+        )
+
+    return memory_doctor.Pair(note(key_a), note(key_b), 0.9 if text else 0.1, 3 if prefix else 0)
+
+
+def _sample_options(size: int, seed: int = 0) -> memory_doctor.Options:
+    return memory_doctor.Options(
+        family_threshold=0.5, key_prefix_tokens=2, sample_size=size, sample_seed=seed
+    )
+
+
+def _mixed_pairs(text: int, prefix: int) -> list[memory_doctor.Pair]:
+    pairs = [_pair(f"text-{i}-a", f"text-{i}-b", text=True, prefix=False) for i in range(text)]
+    pairs += [_pair(f"kp-{i}-a", f"kp-{i}-b", text=False, prefix=True) for i in range(prefix)]
+    return pairs
+
+
+def test_family_sample_takes_every_text_pair_first_then_key_prefix_pairs():
+    pairs = _mixed_pairs(2, 40)
+    text_ids = {p.pair_id for p in pairs[:2]}
+
+    rows = memory_doctor._sample_rows(pairs, _sample_options(30))
+
+    assert len(rows) == 30
+    assert {row["pair_id"] for row in rows[:2]} == text_ids
+    assert all(row["signal"] == "key_prefix" for row in rows[2:])
+
+
+def test_family_sample_with_more_text_pairs_than_its_size_holds_only_text_pairs():
+    pairs = _mixed_pairs(35, 40)
+    text_ids = {p.pair_id for p in pairs[:35]}
+
+    rows = memory_doctor._sample_rows(pairs, _sample_options(30))
+
+    assert len(rows) == 30
+    assert len({row["pair_id"] for row in rows}) == 30
+    assert {row["pair_id"] for row in rows} <= text_ids
+    assert all(row["signal"] == "text" for row in rows)
+
+
+def test_family_sample_seed_changes_only_the_random_part():
+    pairs = _mixed_pairs(2, 40)
+
+    first = memory_doctor._sample_rows(pairs, _sample_options(10, seed=0))
+    again = memory_doctor._sample_rows(list(reversed(pairs)), _sample_options(10, seed=0))
+    others = [memory_doctor._sample_rows(pairs, _sample_options(10, seed=s)) for s in (1, 2, 3)]
+
+    assert first == again
+    for other in others:
+        assert other[:2] == first[:2]
+        assert all(row["signal"] == "key_prefix" for row in other[2:])
+    assert any(other[2:] != first[2:] for other in others)
+
+
+def test_family_sample_counts_a_pair_with_both_signals_as_a_text_pair():
+    both = _pair("both-a", "both-b", text=True, prefix=True)
+    pairs = [both, *_mixed_pairs(0, 40)]
+
+    rows = memory_doctor._sample_rows(pairs, _sample_options(5))
+
+    assert rows[0]["pair_id"] == both.pair_id
+    assert rows[0]["signal"] == "text+key_prefix"
+    assert all(row["signal"] == "key_prefix" for row in rows[1:])
+
+
+# =============================================================================
+# Check 3: notes that never expire by accident
+# =============================================================================
+
+
+def test_expiry_reads_retention_from_the_code(store, monkeypatch):
+    monkeypatch.setitem(cleanup_service.SCOPE_RETENTION_DAYS, "project", 5)
+    store.note("young-project", scope="project", scope_id="p", dates=(_stamp(3),))
+    store.note("older-project", scope="project", scope_id="p", dates=(_stamp(7),))
+    store.note(
+        "kept-feedback",
+        scope="project",
+        scope_id="p",
+        memory_type="feedback",
+        dates=(_stamp(70),),
+    )
+
+    report = _run("--check", "expiry")["checks"]["expiry"]
+
+    assert report["retention_days"]["project"] == 5
+    assert report["overdue"]["project"] == 1
+    assert [n["key"] for n in report["overdue_notes"]] == ["older-project"]
+    assert report["expiry_last_run"] == "unknown"
+
+
+def test_expiry_finds_overdue_session_notes(store):
+    store.note("chat-scratch", scope="session", scope_id="s-1", dates=(_stamp(20),))
+    store.note("chat-fresh", scope="session", scope_id="s-1", dates=(_stamp(2),))
+
+    report = _run("--check", "expiry")["checks"]["expiry"]
+
+    assert report["overdue"]["session"] == 1
+    assert report["overdue_notes"][0]["scope_id"] == "s-1"
+
+
+def test_expiry_lists_unparsable_dates_missing_index_lines_and_untimestamped_notes(store):
+    store.note("bad-date", scope="project", scope_id="p", index_updated="2026-13-45")
+    store.note("no-heading", dates=(), index_updated="2026-01-01T00:00:00Z")
+    store.note("not-indexed", in_index=False)
+    store.raw_index_line("global", "global", "- [mangled](global/mangled.md) — type:x")
+
+    report = _run("--check", "expiry")["checks"]["expiry"]
+
+    assert report["unparsable_index_dates"] == 1
+    assert report["unparsable_notes"][0]["key"] == "bad-date"
+    assert report["index_lines_not_parsed"] == 1
+    assert report["not_in_index"] == 1
+    assert report["not_in_index_notes"][0]["key"] == "not-indexed"
+    assert report["no_timestamp"] == 1
+    assert report["no_timestamp_notes"][0]["key"] == "no-heading"
+    assert report["overdue"] == {"project": 0, "session": 0}
+
+
+# =============================================================================
+# Check 4: recall cost and repeats
+# =============================================================================
+
+
+def test_recall_without_size_or_session_fields_is_not_measurable(store):
+    store.audit(
+        "2026-01-02",
+        [
+            "- 2026-01-02T00:00:00Z [memory_recalled] scope=project — `second`",
+            "- 2026-01-02T00:00:01Z [memory_stored] scope=global — `stored`",
+        ],
+    )
+
+    report = _run("--check", "recall")["checks"]["recall"]
+    text = _text("--check", "recall")
+
+    assert report["recall_events"] == 1
+    assert report["result_bytes"] == "not measurable from the audit log"
+    assert report["repeats"] == "not measurable from the audit log"
+    assert "result bytes: not measurable from the audit log" in text
+
+
+def test_recall_bytes_and_repeats_when_the_log_has_them(store):
+    lines = [
+        f"- 2026-01-02T00:00:0{i}Z [memory_recalled] query={q} result_bytes={b} "
+        f"session_id={s} — `r`"
+        for i, (q, b, s) in enumerate(
+            [("a", 100, "s1"), ("a", 200, "s1"), ("b", 300, "s1"), ("a", 400, "s2")]
+        )
+    ]
+    store.audit("2026-01-02", lines)
+
+    report = _run("--check", "recall")["checks"]["recall"]
+
+    assert report["result_bytes"]["median"] == 250
+    assert report["result_bytes"]["p90"] == 400
+    assert report["repeats"]["repeated"] == 1
+    assert report["repeats"]["share"] == pytest.approx(0.25)
+
+
+def test_recall_with_no_audit_log_says_events_are_not_measurable(store):
+    report = _run("--check", "recall")["checks"]["recall"]
+
+    assert report["recall_events"] == "not measurable from the audit log"
+    assert report["result_bytes"] == "not measurable from the audit log"
+
+
+def test_recall_events_are_not_measurable_when_the_log_has_no_recall_lines(store):
+    """CAO writes no [memory_recalled] event, so a real log gives no count, not a measured 0."""
+    store.audit(
+        "2026-01-02",
+        [
+            "- 2026-01-02T00:00:00Z [memory_stored] scope=global — `x`",
+            "- 2026-01-02T00:00:01Z [memory_compiled] scope=global — `y`",
+        ],
+    )
+
+    report = _run("--check", "recall")["checks"]["recall"]
+    text = _text("--check", "recall")
+
+    assert report["audit_files"] == 1
+    assert report["recall_events"] == "not measurable from the audit log"
+    assert "recall: events not measurable from the audit log;" in text
+
+
+def test_save_counts_come_from_files_and_db_and_say_both_when_they_differ(store):
+    store.note("two-saves", dates=(_stamp(3), _stamp(2)))
+    store.note("file-only", db=False)
+    store.audit(
+        "2026-01-02",
+        ["- 2026-01-02T00:00:00Z [memory_stored] scope=global — `x`"] * 9,
+    )
+
+    saves = _run("--check", "recall")["checks"]["recall"]["saves"]
+    text = _text("--check", "recall")
+
+    assert saves["files"] == {"notes": 2, "entries": 3}
+    assert saves["db"]["metadata_rows"] == 1
+    assert saves["differ"] is True
+    assert "audit" not in json.dumps(saves)
+    assert "files 2 notes" in text and "db 1 rows" in text
+
+
+def test_vault_rows_are_not_counted_as_native_notes(store):
+    """Vault rows have no topic file under the memory home; the doctor counts native rows only."""
+    store.note("conductor-resume-shared")
+    store.note("read-once", access_count=1)
+    store.vault_row("conductor-resume-shared", access_count=7)
+    store.vault_row("vault-only", access_count=3)
+
+    report = _run("--check", "state", "--check", "recall", "--check", "usage")["checks"]
+    text = _text("--check", "recall")
+
+    saves = report["recall"]["saves"]
+    assert saves["db"]["metadata_rows"] == 2
+    assert saves["differ"] is False
+    assert "(they differ)" not in text
+    assert report["usage"]["returned"] == {"notes": 1, "never": 1, "access_sum": 1}
+    (state,) = report["state"]["notes"]
+    assert state["key"] == "conductor-resume-shared"
+    assert state["access_count"] == 0
+    assert state["last_read"] is None
+
+
+# =============================================================================
+# Check 5: handed out vs returned vs opened
+# =============================================================================
+
+
+def test_usage_counts_briefed_and_returned_and_opened_is_not_measurable(store):
+    store.note("read-often", access_count=4)
+    store.note("read-once", access_count=1)
+    store.note("never-read")
+    store.sql(
+        "insert into memory_briefing_records (terminal_id, record_json, created_at) values (?,?,?)",
+        (
+            "t1",
+            json.dumps({"briefed": [{"key": "read-often"}, {"key": "never-read"}]}),
+            _stamp(0),
+        ),
+    )
+    store.sql(
+        "insert into memory_briefing_records (terminal_id, record_json, created_at) values (?,?,?)",
+        ("t2", json.dumps({"briefed": [{"key": "read-often"}]}), _stamp(0)),
+    )
+
+    report = _run("--check", "usage")["checks"]["usage"]
+    text = _text("--check", "usage")
+
+    assert report["briefed"] == {"records": 2, "items": 3, "distinct_keys": 2, "unreadable": 0}
+    assert report["returned"] == {"notes": 2, "never": 1, "access_sum": 5}
+    assert report["opened"] == {"status": "not measurable yet", "count": None}
+    assert "opened: not measurable yet" in text
+
+
+def test_usage_with_an_unreadable_briefing_record_still_reports(store):
+    store.note("read-once", access_count=1)
+    store.sql(
+        "insert into memory_briefing_records (terminal_id, record_json, created_at) values (?,?,?)",
+        ("t1", "{not json", _stamp(0)),
+    )
+
+    report = _run("--check", "usage")["checks"]["usage"]
+
+    assert report["briefed"]["records"] == 1
+    assert report["briefed"]["unreadable"] == 1
+    assert report["returned"]["notes"] == 1
+
+
+def test_entry_timestamps_follow_the_recall_parser_heading_rule(store):
+    """#1859: a heading is an entry only when it starts with its timestamp."""
+    store.note("time-later", dates=(), body="## Status (2026-01-02T03:04:05Z)\nbody text")
+    store.note("entry-word", dates=(), body="## Entry 2026-01-02T03:04:05Z\nbody text")
+    store.note("minute-stamp", dates=(), body="### 2026-01-02T03:04Z note\nbody text")
+
+    report = _run("--check", "expiry", "--check", "recall")["checks"]
+
+    untimed = {n["key"] for n in report["expiry"]["no_timestamp_notes"]}
+    assert untimed == {"time-later", "entry-word"}
+    assert report["recall"]["saves"]["files"] == {"notes": 3, "entries": 1}

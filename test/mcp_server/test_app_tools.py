@@ -5,6 +5,7 @@ Covers ``render_dashboard`` building a snapshot from HTTP data, correct
 and the Phase II ``submit_command`` skeleton (classification + scope pre-check).
 """
 
+import asyncio
 import threading
 from typing import Any, Dict, List
 from unittest.mock import MagicMock, patch
@@ -1207,3 +1208,92 @@ def test_operator_send_message_carries_the_post_outcome(body: Dict[str, Any]) ->
     assert result["delivery"] == body["delivery"]
     assert result["error"] == body["error"]
     assert result["kind"] == "send_message"
+
+
+# --- HTTP-backed tools must not block the MCP event loop (issue #1839) ------
+
+
+def _registered_tool(name: str):
+    """Register the app tools on a fake MCP (apps enabled) and return one tool."""
+
+    fake = _FakeMCP()
+    assert app_tools.register_app_tools(fake) is True
+    return fake.registered[name]["fn"]
+
+
+def _ok_response(payload: Any) -> MagicMock:
+    resp = MagicMock()
+    resp.raise_for_status.return_value = None
+    resp.json.return_value = payload
+    return resp
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_name, args, http_method",
+    [
+        ("render_dashboard", (), "get"),
+        ("render_agent_view", ("t1",), "get"),
+        ("render_graph_view", ("memory",), "get"),
+        ("submit_command", ("interrupt", {"terminal_id": "t1"}), "post"),
+    ],
+)
+async def test_app_tool_http_call_runs_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    args: tuple,
+    http_method: str,
+) -> None:
+    """Each tool's blocking requests call must not run on the event-loop thread.
+
+    Fails if a tool goes back to calling its ``_impl`` directly, because then
+    ``requests.get`` / ``requests.post`` runs on the loop thread.
+    """
+
+    monkeypatch.setenv("CAO_MCP_APPS_ENABLED", "true")
+    tool = _registered_tool(tool_name)
+
+    loop_thread = threading.get_ident()
+    call_threads: List[int] = []
+
+    def _record_thread(url: str, params=None, headers=None, timeout=None):
+        call_threads.append(threading.get_ident())
+        # The /sessions routes return lists; every other route here returns a dict.
+        return _ok_response([] if "/sessions" in url else {})
+
+    monkeypatch.setattr(app_tools.requests, http_method, _record_thread)
+    await tool(*args)
+
+    assert call_threads, f"{tool_name} made no requests.{http_method} call"
+    assert all(
+        t != loop_thread for t in call_threads
+    ), f"{tool_name}: requests.{http_method} ran on the event loop thread"
+
+
+@pytest.mark.asyncio
+async def test_two_app_tools_run_concurrently(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two tools under gather have their HTTP calls in flight at the same time.
+
+    Each patched request waits on a shared ``Barrier(2)``. The barrier only
+    opens when both calls are waiting at once, so it passes only if the tools
+    do not block the event loop. Run one after another (or on the loop thread)
+    the first call times out and raises ``BrokenBarrierError``.
+    """
+
+    monkeypatch.setenv("CAO_MCP_APPS_ENABLED", "true")
+    graph = _registered_tool("render_graph_view")
+    submit = _registered_tool("submit_command")
+
+    barrier = threading.Barrier(2, timeout=5)
+
+    def _meet(url: str, params=None, headers=None, timeout=None):
+        barrier.wait()
+        return _ok_response({})
+
+    monkeypatch.setattr(app_tools.requests, "get", _meet)
+    monkeypatch.setattr(app_tools.requests, "post", _meet)
+
+    await asyncio.gather(
+        graph("memory"),
+        submit("interrupt", {"terminal_id": "t1"}),
+    )

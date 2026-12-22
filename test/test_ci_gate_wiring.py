@@ -516,3 +516,70 @@ def test_the_pinned_claude_version_lives_only_in_the_install_action():
     version = action["runs"]["steps"][0]["env"]["CLAUDE_CODE_VERSION"]
     for relpath in (".github/workflows/ci.yml", "DEVELOPMENT.md"):
         assert version not in (root / relpath).read_text(), relpath
+
+
+def test_only_the_3_12_unit_leg_measures_coverage():
+    """#1726: 3.11 runs every test without coverage; 3.12 keeps the gate and the uploads."""
+    steps = _ci_jobs()["test"]["steps"]
+    run = next(step for step in steps if step.get("name") == "Run unit tests with coverage")
+    assert run["env"]["PYTEST_ADDOPTS"] == (
+        "${{ matrix.python-version == '3.11' && '--no-cov' || '' }}"
+    )
+    assert "--no-cov" not in run["run"], "3.12 must keep measuring coverage"
+    assert "--cov-fail-under=80" in run["run"]
+    for name in ("Upload coverage to Codecov", "Upload coverage ratchet report"):
+        upload = next(step for step in steps if step.get("name") == name)
+        assert upload.get("if") == "matrix.python-version == '3.12'", name
+
+
+# Bare names too: `from sys import version_info`, `platform.python_version_tuple()`.
+# Known limit: feature detection (a 3.11-only `except ImportError` fallback) reads
+# no version name, so this cannot see it.
+_READS_PYTHON_VERSION = re.compile(
+    r"\b(?:version_info|hexversion|python_version(?:_tuple)?)\b|\bsys\.version\b"
+)
+
+
+def test_no_source_module_branches_on_the_python_version():
+    """The 3.11 leg skips coverage because it would cover the same lines as 3.12.
+    A version check in src/ would make 3.11-only lines invisible to the floor."""
+    pattern = _READS_PYTHON_VERSION
+    src = Path(__file__).resolve().parents[1] / "src"
+    hits = [
+        str(path.relative_to(src))
+        for path in sorted(src.rglob("*.py"))
+        if pattern.search(path.read_text(encoding="utf-8"))
+    ]
+    assert not hits, (
+        f"{hits} branch on the Python version: measure coverage on 3.11 again "
+        "(drop PYTEST_ADDOPTS=--no-cov in ci.yml) or keep the check out of src/"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sys\nif sys.version_info >= (3, 12): pass\n",
+        "from sys import version_info\n",
+        "import sys\nNEW = sys.hexversion > 0x030C0000\n",
+        "import platform\nV = platform.python_version_tuple()\n",
+        "from platform import python_version\n",
+        "import sys\nOLD = sys.version.startswith('3.11')\n",
+    ],
+)
+def test_the_version_guard_catches_each_way_to_read_the_python_version(source: str):
+    assert _READS_PYTHON_VERSION.search(source)
+
+
+def test_every_codecov_upload_names_its_report_with_files():
+    """codecov-action v5+ takes `files`; `file` is ignored with a warning (#1726)."""
+    uploads = [
+        (job_id, step)
+        for job_id, job in _ci_jobs().items()
+        for step in job.get("steps", [])
+        if step.get("uses", "").startswith("codecov/codecov-action@")
+    ]
+    assert uploads
+    for job_id, step in uploads:
+        assert "file" not in step.get("with", {}), job_id
+        assert step["with"]["files"] == "./coverage.xml", job_id
