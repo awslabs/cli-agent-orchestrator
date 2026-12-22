@@ -893,3 +893,105 @@ def test_both_rounds_of_the_start_pre_pass_share_one_budget(store, git_home, mon
     status, body = engine._reserve_with_prepass("demo", "request", None, None, 1)
     assert (status, body["reason"]) == (409, "busy")
     assert _timeouts(calls) == [5, 4, 3, 2, 1]
+
+
+# --- the server log says why a git leaf is unknown -------------------------------------------
+
+
+def _reasons(caplog) -> list[str]:
+    prefix = "Backlog git check unknown: "
+    return [
+        record.getMessage().removeprefix(prefix)
+        for record in caplog.records
+        if record.getMessage().startswith(prefix)
+    ]
+
+
+def _script_git(tmp_path, monkeypatch, body: str) -> None:
+    fake = tmp_path / "script-git"
+    fake.mkdir()
+    script = fake / "git"
+    script.write_text(f"#!/bin/sh\n{body}\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake))
+
+
+def test_a_decided_read_logs_nothing(tmp_path, git_home, caplog):
+    repo = tmp_path / "repo"
+    first = make_repo(repo, git_home)
+    assert read(repo, first)["contains"] is True
+    assert read(repo, MISSING) == {"commit_present": False}
+    assert _reasons(caplog) == []
+
+
+def test_an_unknown_read_logs_a_fixed_reason_without_its_inputs(tmp_path, git_home, caplog):
+    repo = tmp_path / "private-repo"
+    first = make_repo(repo, git_home)
+    tree = git(repo, "rev-parse", "HEAD^{tree}", home=git_home)
+    assert read(repo, first, "private-branch") is None
+    assert read(repo, tree) is None
+    assert read(tmp_path / f"private{os.pathsep}dir" / "repo", first) is None
+    assert _reasons(caplog) == ["show_ref_exit_128", "not_a_commit", "path_separator"]
+    for private in ("private", first, tree):
+        assert private not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ('echo "private words" >&2; exit 129', "show_ref_exit_129"),
+        ("echo private-words", "bad_output"),
+        (f'case "$*" in *show-ref*) echo {MISSING};; *) exit 128;; esac', "cat_file_exit_128"),
+        (
+            f'case "$*" in *show-ref*) echo {MISSING};; *merge-base*) exit 128;; '
+            '*" -t "*) echo commit;; esac',
+            "merge_base_exit_128",
+        ),
+    ],
+)
+def test_a_failing_git_logs_which_read_failed(tmp_path, monkeypatch, caplog, body, reason):
+    _script_git(tmp_path, monkeypatch, body)
+    assert read(tmp_path, MISSING) is None
+    assert _reasons(caplog) == [reason]
+    assert "private" not in caplog.text
+
+
+def test_git_missing_or_too_slow_logs_its_reason(tmp_path, monkeypatch, caplog):
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    empty = tmp_path / "no-git"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    assert read(tmp_path, MISSING) is None
+    sleep = shutil.which("sleep", path=os.defpath)
+    assert sleep is not None
+    _script_git(tmp_path, monkeypatch, f"{sleep} 5")
+    monkeypatch.setattr(git_facts, "GIT_TIMEOUT_SECONDS", 0.2)
+    assert read(tmp_path, MISSING) is None
+    assert _reasons(caplog) == ["unavailable", "timeout"]
+
+
+def test_a_spent_budget_logs_its_reason(tmp_path, caplog):
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    spent = git_facts.GitBudget(0)
+    assert git_facts.read_contains(str(tmp_path), MISSING, "main", budget=spent) is None
+    assert _reasons(caplog) == ["budget_spent"]
+
+
+def test_a_repo_the_walk_refuses_logs_its_reason(store, tmp_path, git_home, caplog):
+    from dataclasses import replace
+
+    from cli_agent_orchestrator.services.backlog import facts
+
+    _, engine, root = store
+    outside = make_repo(tmp_path / "outside", git_home)
+    (root / "private-link").symlink_to(tmp_path / "outside", target_is_directory=True)
+    workplace = _workplace(engine)
+    assert facts.read_check(leaf(outside, repo="private-link"), workplace, True) is None
+    replaced = replace(workplace, root_inode=workplace.root_inode + 1)
+    assert facts.read_check(leaf(outside), replaced, True) is None
+    gone = replace(workplace, root=str(tmp_path / "private-gone"))
+    assert facts.read_check(leaf(outside), gone, True) is None
+    assert _reasons(caplog) == ["repo_unreachable", "root_replaced", "read_failed"]
+    assert "private" not in caplog.text

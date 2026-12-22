@@ -4,14 +4,18 @@ Only four plumbing reads run, each as an argv list with no shell, a timeout and 
 environment. Every failure reads ``None`` (unknown), never satisfied and never false.
 
 Facts are ``{"ref_head": <sha>, "contains": bool}``, ``{"commit_present": False}`` or ``None``.
+Each ``None`` logs a fixed reason code, never the path, ref or SHA.
 """
 
+import logging
 import os
 import re
 import time
 from dataclasses import dataclass
 
 from cli_agent_orchestrator.utils.git import GitFailure, run_git, scrubbed_git_environment
+
+logger = logging.getLogger(__name__)
 
 GIT_TIMEOUT_SECONDS: float = 5
 # The git time one refresh may spend in total, across every leaf. It equals how long a second
@@ -26,6 +30,11 @@ class GitBudget:
     """The git time still left to spend. Only the time inside git calls is taken from it."""
 
     remaining: float
+
+
+def log_unknown(reason: str) -> None:
+    """Tell the operator why a git leaf reads unknown. ``reason`` is a fixed code: no inputs."""
+    logger.warning("Backlog git check unknown: %s", reason)
 
 
 def _prefix(directory: str) -> list[str]:
@@ -64,6 +73,7 @@ def _run(directory: str, *args: str, budget: GitBudget | None = None) -> tuple[i
     timeout = GIT_TIMEOUT_SECONDS
     if budget is not None:
         if budget.remaining <= 0:
+            log_unknown("budget_spent")
             return None
         timeout = min(GIT_TIMEOUT_SECONDS, budget.remaining)
     started = time.monotonic()
@@ -80,6 +90,7 @@ def _run(directory: str, *args: str, budget: GitBudget | None = None) -> tuple[i
     if budget is not None:
         budget.remaining -= time.monotonic() - started
     if isinstance(outcome, GitFailure):
+        log_unknown(outcome.kind)
         return None
     return outcome.returncode, outcome.stdout.strip()
 
@@ -94,6 +105,7 @@ def read_contains(
     if os.pathsep in os.path.dirname(directory):
         # Git splits GIT_CEILING_DIRECTORIES on the path separator, so this ceiling would not
         # apply and git could read a repository above the named one: unknown, with no git run.
+        log_unknown("path_separator")
         return None
     # Read the one exact ref. A revision lookup would fall back to refs/tags/refs/heads/<ref> and
     # other DWIM names when the branch is missing.
@@ -106,7 +118,13 @@ def read_contains(
         f"refs/heads/{ref}",
         budget=budget,
     )
-    if head is None or head[0] != 0 or not _SHA.fullmatch(head[1]):
+    if head is None:
+        return None
+    if head[0] != 0:
+        log_unknown(f"show_ref_exit_{head[0]}")
+        return None
+    if not _SHA.fullmatch(head[1]):
+        log_unknown("bad_output")
         return None
     present = _run(directory, "cat-file", "-e", commit, budget=budget)
     if present is None:
@@ -114,14 +132,22 @@ def read_contains(
     if present[0] == 1:
         return {"commit_present": False}
     if present[0] != 0:
+        log_unknown(f"cat_file_exit_{present[0]}")
         return None
     kind = _run(directory, "cat-file", "-t", commit, budget=budget)
-    if kind is None or kind[0] != 0:
+    if kind is None:
+        return None
+    if kind[0] != 0:
+        log_unknown(f"cat_file_exit_{kind[0]}")
         return None
     if kind[1] != "commit":
         # A tag, tree or blob sha can never be contained: read it unknown, and never peel a tag.
+        log_unknown("not_a_commit")
         return None
     ancestry = _run(directory, "merge-base", "--is-ancestor", commit, head[1], budget=budget)
-    if ancestry is None or ancestry[0] not in (0, 1):
+    if ancestry is None:
+        return None
+    if ancestry[0] not in (0, 1):
+        log_unknown(f"merge_base_exit_{ancestry[0]}")
         return None
     return {"ref_head": head[1], "contains": ancestry[0] == 0}

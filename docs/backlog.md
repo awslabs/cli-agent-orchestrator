@@ -100,7 +100,26 @@ never fetch, and they run no code from the repository:
 | No such branch, the repository can't be read, git is missing or too slow, or the refresh ran out of its git time | `unknown` | `unknown` with `source_unavailable` |
 
 Item details show the check and its last result. They don't say which
-`fail` case applies.
+`fail` case applies, or why a leaf is `unknown`.
+
+For an `unknown` git leaf the server log has a warning,
+`Backlog git check unknown: REASON`. The reason is one of these fixed codes,
+and the line never holds the path, ref or SHA:
+
+| Reason | Meaning |
+|---|---|
+| `show_ref_exit_N` | Git exited `N` while reading the branch: no such branch, not a repository, or git refuses it (for example `safe.directory`). |
+| `cat_file_exit_N`, `merge_base_exit_N` | Git exited `N` while reading the commit or its ancestry. |
+| `not_a_commit` | The SHA names a tag, tree or blob. |
+| `timeout`, `budget_spent` | A git command ran out of time, or the refresh had none left. |
+| `unavailable` | Git could not be started, for example it isn't installed. |
+| `undecodable`, `bad_output`, `invalid` | Git's output or arguments could not be used. |
+| `path_separator` | The path above the repository contains a colon. |
+| `repo_unreachable` | A directory on the way to the repository is a symlink, is missing or can't be opened. |
+| `root_replaced`, `repo_moved` | The registered root or the repository directory is not the one that was checked. |
+| `read_failed` | Reading the repository failed in another way, for example the root is gone. |
+
+A leaf whose workplace source is unhealthy is `unknown` without this line.
 
 ## Projection rules
 
