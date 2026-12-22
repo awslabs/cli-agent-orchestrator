@@ -1931,6 +1931,13 @@ async def sweep_events_daily() -> None:
             )
         except Exception:
             logger.warning("Event retention sweep failed", exc_info=True)
+        # Also with the switch off, so receipts recorded earlier still age out.
+        try:
+            from cli_agent_orchestrator.services import memory_usage_receipt
+
+            await asyncio.to_thread(memory_usage_receipt.sweep)
+        except Exception as exc:
+            logger.warning("Memory usage receipt sweep failed: %s", type(exc).__name__)
         await asyncio.sleep(86400)
 
 
@@ -12647,6 +12654,7 @@ async def internal_memory_get(
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Any:
     """Read one exact memory for a remote CAO worker."""
+    from cli_agent_orchestrator.services.memory_gateway import opened_note_sink, record_opened
     from cli_agent_orchestrator.services.memory_service import (
         MemoryAmbiguousScopeError,
         MemoryDisabledError,
@@ -12654,18 +12662,21 @@ async def internal_memory_get(
     )
 
     _require_memory_enabled()
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
+    # A non-accessing read is an inspection, not an agent opening a note.
+    opened = opened_note_sink() if body.record_access else None
     try:
-        memory = await _get_memory_service().get_memory(
+        memory = await service.get_memory(
             key=body.key,
             scope=body.scope.value if body.scope else None,
             include_history=body.include_history,
             max_chars=body.max_chars,
             record_access=body.record_access,
-            terminal_context=(
-                body.terminal_context.model_dump(exclude_none=True)
-                if body.terminal_context
-                else None
-            ),
+            terminal_context=terminal_context,
+            **({} if opened is None else {"opened": opened}),
         )
     except MemoryAmbiguousScopeError as error:
         return JSONResponse(
@@ -12690,7 +12701,11 @@ async def internal_memory_get(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Memory system is disabled"
         )
-    return {"memory": memory}
+    reply = {"memory": memory}
+    if opened is not None:
+        # The terminal id is the caller's claim, so the receipt is marked remote.
+        await record_opened(service, opened, reply, terminal_context, origin="remote")
+    return reply
 
 
 @app.post("/internal/memory/related")

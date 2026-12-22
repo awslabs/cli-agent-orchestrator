@@ -12,13 +12,12 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from test.fixtures.usage_receipt_parity import CONTEXT, build_store, collect
+from test.fixtures.usage_receipt_parity import CONTEXT, build_store, collect, fast_engine
 from test.fixtures.vault_factory import build_vault_fixture
 
 import pytest
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import cli_agent_orchestrator
@@ -62,9 +61,7 @@ class Home:
         self.base = tmp_path / "memory"
         self.db = tmp_path / "state.db"
         # A short wait for CAO's own counters, so a locked-database test measures the receipt.
-        self.engine = create_engine(
-            f"sqlite:///{self.db}", connect_args={"check_same_thread": False, "timeout": 0.05}
-        )
+        self.engine = fast_engine(self.db, timeout=0.05)
         database.Base.metadata.create_all(bind=self.engine)
         factory = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
         monkeypatch.setenv("CAO_PROJECT_ID", "parity-project")
@@ -693,7 +690,7 @@ def test_forgetting_needs_no_receipt_tables_and_creates_no_database(home, monkey
 
 def test_a_service_with_its_own_database_blanks_that_one(home, tmp_path):
     """An evaluation store must never touch the receipts of the installed CAO."""
-    engine = create_engine(f"sqlite:///{tmp_path / 'copy.db'}")
+    engine = fast_engine(tmp_path / "copy.db")
     database.Base.metadata.create_all(bind=engine)
     home.open()
     service = MemoryService(base_dir=tmp_path / "copy", db_engine=engine)
@@ -715,6 +712,15 @@ def vault_home(home, tmp_path, monkeypatch):
     monkeypatch.setattr(reconcile_module, "_replace_vault_edges", lambda _notes, **_kwargs: None)
     monkeypatch.setattr(reconcile_module, "_clear_stale_vault_edges", lambda *_args: None)
     monkeypatch.setattr(reconcile_module, "_emit_audit_events", lambda *_args: None)
+    # The calling terminal has no row here, so state the policy an ordinary agent gets.
+    for module in (reader, memory_service):
+        monkeypatch.setattr(
+            module,
+            "_resolve_injection_policy",
+            lambda require_injectable, **_kwargs: reader.VaultInjectionPolicy(
+                require_injectable, "test", False
+            ),
+        )
     fixture = build_vault_fixture(tmp_path)
     config = VaultConfig(enabled=True, vaults=[fixture.vault])
     monkeypatch.setattr(settings_service, "get_vault_config", lambda: config)
@@ -786,12 +792,13 @@ def test_the_memory_folder_is_byte_identical_after_open_gap_and_sweep(home, monk
     home.open("agent-fact")
     home.sql(f"alter table hidden rename to {NOTES}")
     home.open("session-fact")
+    assert home.kinds() == ["opened", "opened", "gap", "opened"]
     _age(home, 1, days=91)
     assert _receipts().sweep() == 1
     monkeypatch.setattr(_receipts(), "MAX_NOTE_ROWS", 1)
-    assert _receipts().sweep() >= 1
+    assert _receipts().sweep() == 1
+    assert home.kinds() == ["gap", "opened"]
 
-    assert "gap" in home.kinds() or home.kinds() == ["opened"]
     assert home.digest() == before
 
 
@@ -844,7 +851,7 @@ def test_only_the_listed_functions_import_the_receipt_module():
             elif isinstance(child, ast.ImportFrom):
                 names = [f"{child.module}.{alias.name}" for alias in child.names]
                 names.append(str(child.module))
-            if any("memory_usage_receipt" in name for name in names):
+            if any("memory_usage_receipt" in name.split(".") for name in names):
                 found.add((module, inside))
             walk(child, module, inside)
 

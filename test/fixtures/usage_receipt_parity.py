@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 CONTEXT = {
@@ -35,6 +35,19 @@ NOTES = [
     ("session-fact", "session", "parity-session", "project", "The cobalt test runs tonight."),
     ("agent-fact", "agent", "parity-agent", "feedback", "Check cobalt levels twice."),
 ]
+
+
+def fast_engine(path: Path, **connect_args: Any) -> Any:
+    """A SQLite engine that skips disk syncs, which are most of a small test's time."""
+    engine = create_engine(
+        f"sqlite:///{path}", connect_args={"check_same_thread": False, **connect_args}
+    )
+
+    @event.listens_for(engine, "connect")
+    def no_sync(connection: Any, _record: Any) -> None:
+        connection.execute("PRAGMA synchronous = OFF")
+
+    return engine
 
 
 def build_store(base_dir: Path, engine: Any) -> None:
@@ -76,9 +89,7 @@ def collect(sandbox: Path) -> dict[str, dict[str, Any]]:
     from cli_agent_orchestrator.services import memory_relationship_service, memory_service
 
     base_dir = sandbox / "memory"
-    engine = create_engine(
-        f"sqlite:///{sandbox / 'state.db'}", connect_args={"check_same_thread": False}
-    )
+    engine = fast_engine(sandbox / "state.db")
     database.Base.metadata.create_all(bind=engine)
     factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     results: dict[str, dict[str, Any]] = {}

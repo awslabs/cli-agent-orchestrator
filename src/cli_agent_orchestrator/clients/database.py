@@ -348,6 +348,51 @@ class MemoryWriteEventModel(Base):
     created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
 
 
+class MemoryUsageEventModel(Base):
+    """One content-free receipt that an agent used memory, or a count of lost receipts.
+
+    Written and pruned only by ``services/memory_usage_receipt.py``, over its own
+    short-wait connection; declared here so ``create_all`` makes the table.
+    """
+
+    __tablename__ = "memory_usage_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    kind = Column(String, nullable=False)
+    terminal_id = Column(String, nullable=True)
+    origin = Column(String, nullable=False)
+    channel = Column(String, nullable=True)
+    mode = Column(String, nullable=True)
+    detail = Column(String, nullable=True)
+    query_mark = Column(String, nullable=True)
+    result_count = Column(Integer, nullable=False)
+    result_bytes = Column(Integer, nullable=True)
+    outcome = Column(String, nullable=False)
+    created_at = Column(UTCDateTime, nullable=False)
+
+    __table_args__ = (
+        Index("ix_memory_usage_events_terminal", "terminal_id", "origin", "kind"),
+        Index("ix_memory_usage_events_created_at", "created_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+
+class MemoryUsageNoteModel(Base):
+    """A note named by one ``memory_usage_events`` row. ``key`` is blank once forgotten."""
+
+    __tablename__ = "memory_usage_notes"
+
+    event_id = Column(Integer, primary_key=True)
+    position = Column(Integer, primary_key=True)
+    key = Column(String, nullable=False)
+    scope = Column(String, nullable=False)
+    scope_id = Column(String, nullable=True)
+    source_kind = Column(String, nullable=False)
+    section = Column(String, nullable=True)
+
+    __table_args__ = (Index("ix_memory_usage_notes_key", "key", "scope"),)
+
+
 class KeptTerminalModel(Base):
     """A finished child terminal CAO is keeping instead of tearing down (#1225).
 

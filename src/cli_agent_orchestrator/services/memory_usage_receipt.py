@@ -1,0 +1,276 @@
+"""Content-free receipts of the notes agents use (``memory.usage_receipt.enabled``).
+
+This module writes and prunes two tables and nothing else. It never sees note text,
+never touches a note and is never read by recall, injection, ranking or expiry.
+Every write has its own connection and a short lock wait. :func:`record` never
+raises: a receipt that cannot be written is counted, and the next one that can be
+written also writes a ``gap`` row with that count.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable, Iterator, Optional, Sequence, Union
+
+from cli_agent_orchestrator import constants
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+logger = logging.getLogger(__name__)
+
+BUSY_TIMEOUT_MS = 250
+# Forgetting and the sweep are not reads, so they may ask for the lock again: about 5 s in all.
+LOCK_ATTEMPTS = 20
+NOTES_PER_EVENT = 50
+EVENTS_PER_TERMINAL = 2_000
+MAX_NOTE_ROWS = 300_000
+RETENTION_DAYS = 90
+MAX_IDENTITY_CHARS = 128
+
+# (key, scope, scope_id, source_kind): the memory service's full identity of a note.
+NoteIdentity = tuple[str, str, Optional[str], str]
+
+_TERMINAL_ID_RE = re.compile(r"[a-f0-9]{8}")
+_lost = 0
+_lost_lock = threading.Lock()
+
+
+def stored_scope_id(scope: str, scope_id: Optional[str]) -> Optional[str]:
+    """The scope id as a receipt stores it.
+
+    A session note's scope id is the session name and an agent note's is the profile
+    name. Receipts hold neither, so those two become a digest that still tells two
+    notes apart. A project id is stored as it is.
+    """
+    if scope_id is None:
+        return None
+    if scope in ("session", "agent"):
+        return hashlib.sha256(f"{scope}:{scope_id}".encode("utf-8")).hexdigest()[:16]
+    return scope_id[:MAX_IDENTITY_CHARS]
+
+
+def _stamp(moment: datetime) -> str:
+    """UTC in the text form SQLAlchemy's ``DateTime`` stores, so the two compare."""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
+@contextmanager
+def _transaction(database_file: Union[str, Path]) -> Iterator[sqlite3.Connection]:
+    """One write transaction that waits at most ``BUSY_TIMEOUT_MS`` for locks in all.
+
+    ``mode=rw`` never creates a database.
+    """
+    deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
+    connection = sqlite3.connect(
+        f"{Path(database_file).resolve().as_uri()}?mode=rw",
+        uri=True,
+        timeout=BUSY_TIMEOUT_MS / 1000,
+        isolation_level=None,
+    )
+    with closing_transaction(connection):
+        connection.execute("BEGIN IMMEDIATE")
+        yield connection
+        # The commit can wait too, for a reader. It gets only what is left.
+        left_ms = max(0, int((deadline - time.monotonic()) * 1000))
+        connection.execute(f"PRAGMA busy_timeout = {left_ms}")
+
+
+def count_lost(error: Exception) -> None:
+    """Count one receipt that could not be written. Logs the error's type only."""
+    global _lost
+    with _lost_lock:
+        _lost += 1
+    logger.warning("Memory usage receipt not recorded: %s", type(error).__name__)
+
+
+def _insert_event(
+    connection: sqlite3.Connection,
+    kind: str,
+    *,
+    terminal_id: Optional[str],
+    origin: str,
+    result_count: int,
+    outcome: str,
+    result_bytes: Optional[int] = None,
+) -> Optional[int]:
+    return connection.execute(
+        "INSERT INTO memory_usage_events "
+        "(kind, terminal_id, origin, result_count, result_bytes, outcome, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            kind,
+            terminal_id,
+            origin,
+            result_count,
+            result_bytes,
+            outcome,
+            _stamp(datetime.now(timezone.utc)),
+        ),
+    ).lastrowid
+
+
+def _over_limit(connection: sqlite3.Connection, terminal_id: Optional[str], origin: str) -> bool:
+    """Whether this terminal is at its limit. If so, count the event in its one gap row.
+
+    Local and remote are counted apart: a remote terminal id is only a claim, so it must
+    not use up the limit of the local terminal it names.
+    """
+    held = connection.execute(
+        "SELECT COUNT(*) FROM memory_usage_events "
+        "WHERE terminal_id IS ? AND origin = ? AND kind != 'gap'",
+        (terminal_id, origin),
+    ).fetchone()[0]
+    if held < EVENTS_PER_TERMINAL:
+        return False
+    counted = connection.execute(
+        "UPDATE memory_usage_events SET result_count = result_count + 1 "
+        "WHERE terminal_id IS ? AND origin = ? AND kind = 'gap' AND outcome = 'over_limit'",
+        (terminal_id, origin),
+    ).rowcount
+    if not counted:
+        _insert_event(
+            connection,
+            "gap",
+            terminal_id=terminal_id,
+            origin=origin,
+            result_count=1,
+            outcome="over_limit",
+        )
+    return True
+
+
+def record(
+    kind: str,
+    *,
+    terminal_id: Optional[str],
+    origin: str,
+    notes: Sequence[NoteIdentity],
+    result_bytes: Optional[int] = None,
+) -> None:
+    """Write one receipt, and a ``gap`` row for any lost before it. Never raises.
+
+    ``result_count`` is the true number of notes; at most ``NOTES_PER_EVENT`` are named.
+    """
+    global _lost
+    with _lost_lock:
+        pending, _lost = _lost, 0
+    try:
+        if terminal_id is not None and not _TERMINAL_ID_RE.fullmatch(terminal_id):
+            terminal_id = None
+        with _transaction(constants.DATABASE_FILE) as connection:
+            if pending:
+                _insert_event(
+                    connection,
+                    "gap",
+                    terminal_id=None,
+                    origin="local",
+                    result_count=pending,
+                    outcome="write_failed",
+                )
+            if _over_limit(connection, terminal_id, origin):
+                return
+            event_id = _insert_event(
+                connection,
+                kind,
+                terminal_id=terminal_id,
+                origin=origin,
+                result_count=len(notes),
+                result_bytes=result_bytes,
+                outcome="ok",
+            )
+            connection.executemany(
+                "INSERT INTO memory_usage_notes "
+                "(event_id, position, key, scope, scope_id, source_kind) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        event_id,
+                        position,
+                        key[:MAX_IDENTITY_CHARS],
+                        scope,
+                        stored_scope_id(scope, scope_id),
+                        source_kind,
+                    )
+                    for position, (key, scope, scope_id, source_kind) in enumerate(
+                        notes[:NOTES_PER_EVENT], start=1
+                    )
+                ],
+            )
+    except Exception as exc:  # noqa: BLE001 — a receipt must not fail the read
+        with _lost_lock:
+            _lost += pending
+        count_lost(exc)
+
+
+def _maintain(database_file: Union[str, Path], work: Callable[[sqlite3.Connection], int]) -> int:
+    """Run ``work`` in a write transaction, asking again while the database is busy.
+
+    Returns 0 when there is no database or it has no receipt tables yet.
+    """
+    if not Path(database_file).is_file():
+        return 0
+    for attempt in range(1, LOCK_ATTEMPTS + 1):
+        try:
+            with _transaction(database_file) as connection:
+                if not connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name = 'memory_usage_notes'"
+                ).fetchone():
+                    return 0
+                return work(connection)
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY or attempt == LOCK_ATTEMPTS:
+                raise
+    return 0
+
+
+def blank_note(
+    key: str,
+    scope: str,
+    scope_id: Optional[str],
+    source_kind: str,
+    *,
+    database_file: Optional[Union[str, Path]] = None,
+) -> int:
+    """Remove a forgotten note's name from every receipt; the counts stay. May raise."""
+
+    def work(connection: sqlite3.Connection) -> int:
+        return connection.execute(
+            "UPDATE memory_usage_notes SET key = '', scope_id = NULL "
+            "WHERE key = ? AND scope = ? AND scope_id IS ? AND source_kind = ?",
+            (key[:MAX_IDENTITY_CHARS], scope, stored_scope_id(scope, scope_id), source_kind),
+        ).rowcount
+
+    return _maintain(database_file or constants.DATABASE_FILE, work)
+
+
+def sweep() -> int:
+    """Delete events past ``RETENTION_DAYS``, then the oldest over ``MAX_NOTE_ROWS``. May raise.
+
+    Returns the number of events deleted. Runs whether or not the switch is on.
+    """
+
+    def work(connection: sqlite3.Connection) -> int:
+        cutoff = _stamp(datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS))
+        over = connection.execute(
+            "SELECT event_id FROM memory_usage_notes "
+            "ORDER BY event_id DESC, position DESC LIMIT 1 OFFSET ?",
+            (MAX_NOTE_ROWS,),
+        ).fetchone()
+        expired = (cutoff, over[0] if over else 0)
+        connection.execute(
+            "DELETE FROM memory_usage_notes WHERE event_id IN "
+            "(SELECT id FROM memory_usage_events WHERE created_at < ? OR id <= ?)",
+            expired,
+        )
+        return connection.execute(
+            "DELETE FROM memory_usage_events WHERE created_at < ? OR id <= ?", expired
+        ).rowcount
+
+    return _maintain(constants.DATABASE_FILE, work)

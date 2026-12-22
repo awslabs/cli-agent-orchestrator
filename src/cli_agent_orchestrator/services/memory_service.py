@@ -4161,12 +4161,14 @@ class MemoryService:
         max_chars: int = 8000,
         *,
         record_access: bool = True,
+        opened: Optional[list[Memory]] = None,
     ) -> dict[str, Any]:
         """Read one visible note by exact sanitised key.
 
         Candidate discovery uses the exact-key recall primitive so unrelated
         topic files are not parsed. The census itself does not count as access;
-        only the one note returned to an accessing caller does.
+        only the one note returned to an accessing caller does. A caller that
+        writes a usage receipt passes ``opened`` to learn which note that was.
         """
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
@@ -4222,6 +4224,8 @@ class MemoryService:
         if scope is None and len(matched_scopes) > 1:
             raise MemoryAmbiguousScopeError(sanitised, matched_scopes)
         memory = matches[0]
+        if opened is not None:
+            opened.append(memory)
         if record_access:
             try:
                 self._increment_access_count([memory])
@@ -6434,15 +6438,41 @@ class MemoryService:
                 # Cancellation after dispatch means outcome unknown. The
                 # thread-confined worker still commits or fails atomically and
                 # releases the lock before it exits.
-                return await _offload_vault_projection(
+                result = await _offload_vault_projection(
                     vault,
                     self._deindex_vault_memory,
                     key,
                     binding,
                     vault,
                 )
+                if result.action == "absent":
+                    self._blank_usage_receipts(key, binding.scope, binding.scope_id, "vault")
+                return result
 
         return self._forget_native_memory(key, scope, scope_id)
+
+    def _blank_usage_receipts(
+        self, key: str, scope: str, scope_id: Optional[str], source_kind: str
+    ) -> None:
+        """Take a forgotten note's name out of its usage receipts. Never raises.
+
+        Runs whether or not receipts are being recorded now, on the database this
+        service uses. The receipts' counts stay.
+        """
+        try:
+            from cli_agent_orchestrator.services import memory_usage_receipt
+
+            database_file = None
+            if self._db_engine is not None:
+                database_file = self._db_engine.url.database or ":memory:"
+            memory_usage_receipt.blank_note(
+                key, scope, scope_id, source_kind, database_file=database_file
+            )
+        except Exception as exc:  # noqa: BLE001 — never fail a completed forget
+            logger.warning(
+                "A forgotten note's name is still in the memory usage receipts: %s",
+                type(exc).__name__,
+            )
 
     def _forget_native_memory(self, key: str, scope: str, scope_id: Optional[str]) -> ForgetResult:
         """Remove only CAO-owned native state, without binding resolution."""
@@ -6466,11 +6496,13 @@ class MemoryService:
                 logger.warning(
                     "Memory entity forget deferred after native cleanup (scope=%s)", scope
                 )
+            self._blank_usage_receipts(key, scope, scope_id, "native")
             return ForgetResult("absent", "native", str(wiki_path))
 
         # Delete the wiki file
         wiki_path.unlink()
         logger.info(f"Deleted memory file: {wiki_path}")
+        self._blank_usage_receipts(key, scope, scope_id, "native")
 
         # Update index.md. Pass the current timestamp so the index header
         # reflects the time of the most recent change (a delete is a
@@ -6599,6 +6631,7 @@ class MemoryService:
 
         audit_error: Optional[Exception] = None
         if committed:
+            self._blank_usage_receipts(key, binding.scope, scope_id, "vault")
             for emit_audit in deferred_relationship_audits:
                 try:
                     emit_audit()

@@ -15,7 +15,8 @@ The checks:
 - ``expiry``: notes the expiry sweep will never reach, or has not reached yet.
 - ``recall``: recall cost and repeats from the audit log, and save counts from
   the topic files and the database.
-- ``usage``: notes handed out (briefed) vs returned (access counters) vs opened.
+- ``usage``: notes handed out (briefed) vs returned (access counters) vs opened
+  (usage receipts).
 """
 
 from __future__ import annotations
@@ -153,6 +154,10 @@ class Store:
     relationships: Optional[list[dict[str, Any]]]
     briefing_records: Optional[list[tuple[str, str]]]
     write_events: Optional[dict[str, int]]
+    # Usage receipts of opened notes, grouped by note and origin, and the receipts lost.
+    # None when the tables could not be read.
+    opened_rows: Optional[list[dict[str, Any]]]
+    receipts_lost: int
 
 
 class DoctorInputError(ValueError):
@@ -324,6 +329,8 @@ def load_store(base_dir: Path, db_path: Path, options: Options, now: datetime) -
     relationships: Optional[list[dict[str, Any]]] = None
     briefing: Optional[list[tuple[str, str]]] = None
     write_events: Optional[dict[str, int]] = None
+    opened_rows: Optional[list[dict[str, Any]]] = None
+    receipts_lost = 0
     if not db_path.is_file():
         db_status = "missing"
     else:
@@ -356,6 +363,21 @@ def load_store(base_dir: Path, db_path: Path, options: Options, now: datetime) -
                 )
                 if event_rows is not None:
                     write_events = {str(r["op"]): int(r["n"]) for r in event_rows}
+                usage_rows = _query(
+                    connection,
+                    "select e.origin, n.key, n.scope, n.scope_id, n.source_kind, "
+                    "count(*) as n, min(e.created_at) as first from memory_usage_events e "
+                    "join memory_usage_notes n on n.event_id = e.id where e.kind = 'opened' "
+                    "group by e.origin, n.key, n.scope, n.scope_id, n.source_kind",
+                )
+                if usage_rows is not None:
+                    opened_rows = [dict(r) for r in usage_rows]
+                lost_rows = _query(
+                    connection,
+                    "select sum(result_count) as n from memory_usage_events where kind = 'gap'",
+                )
+                if lost_rows:
+                    receipts_lost = int(lost_rows[0]["n"] or 0)
             finally:
                 connection.close()
     by_identity = {
@@ -373,6 +395,8 @@ def load_store(base_dir: Path, db_path: Path, options: Options, now: datetime) -
         relationships=relationships,
         briefing_records=briefing,
         write_events=write_events,
+        opened_rows=opened_rows,
+        receipts_lost=receipts_lost,
     )
 
 
@@ -989,6 +1013,44 @@ def check_recall(store: Store) -> dict[str, Any]:
 # =============================================================================
 
 
+def _opened_notes(store: Store) -> dict[str, Any]:
+    """The opened count from usage receipts; "not measurable yet" when none were kept."""
+    from cli_agent_orchestrator.services.memory_usage_receipt import stored_scope_id
+    from cli_agent_orchestrator.services.settings_service import is_memory_usage_receipt_enabled
+
+    rows = store.opened_rows
+    if rows is None or not (rows or is_memory_usage_receipt_enabled()):
+        return {"status": NOT_MEASURABLE_YET, "count": None}
+    named = {(r["scope"], r["scope_id"], r["key"], r["source_kind"]) for r in rows if r["key"]}
+    # Vault notes live outside the memory home, so only native ones can be checked.
+    present = {
+        (n.scope, stored_scope_id(n.scope, n.scope_id), n.key, "native") for n in store.notes
+    }
+    first = min((str(r["first"]) for r in rows), default=None)
+    return {
+        "status": "measured",
+        "count": sum(int(r["n"]) for r in rows),
+        "notes": len(named),
+        "remote": sum(int(r["n"]) for r in rows if r["origin"] == "remote"),
+        "forgotten": sum(int(r["n"]) for r in rows if not r["key"]),
+        "missing": sum(1 for n in named if n[3] == "native" and n not in present),
+        "lost": store.receipts_lost,
+        "since": _iso(_parse_db_time(first)),
+    }
+
+
+def _opened_text(opened: dict[str, Any]) -> str:
+    if opened["count"] is None:
+        return str(opened["status"])
+    since = f", since {opened['since']}" if opened["since"] else ""
+    return (
+        f"{opened['count']} times, {opened['notes']} notes{since} "
+        f"({opened['remote']} from remote nodes, {opened['forgotten']} of forgotten notes, "
+        f"{opened['missing']} notes no longer exist, at least {opened['lost']} receipts lost; "
+        "not counted: cao memory show, the web page, memory_related and memory_map)"
+    )
+
+
 def check_usage(store: Store) -> dict[str, Any]:
     briefed: Optional[dict[str, int]] = None
     if store.briefing_records is not None:
@@ -1025,7 +1087,7 @@ def check_usage(store: Store) -> dict[str, Any]:
         "notes": len(store.notes),
         "briefed": briefed,
         "returned": returned,
-        "opened": {"status": NOT_MEASURABLE_YET, "count": None},
+        "opened": _opened_notes(store),
     }
 
 
@@ -1171,6 +1233,6 @@ def render_text(report: dict[str, Any]) -> list[str]:
             else "n/a"
         )
         lines.append(
-            f"usage: briefed {briefed}; returned {returned}; opened: {u['opened']['status']}"
+            f"usage: briefed {briefed}; returned {returned}; opened: {_opened_text(u['opened'])}"
         )
     return lines

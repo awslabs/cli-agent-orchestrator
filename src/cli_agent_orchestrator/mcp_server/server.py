@@ -2448,6 +2448,8 @@ async def memory_get(
     """
     from cli_agent_orchestrator.services.memory_gateway import (
         get_memory,
+        opened_note_sink,
+        record_opened,
         remote_memory_url,
     )
     from cli_agent_orchestrator.services.memory_service import MemoryService
@@ -2463,24 +2465,24 @@ async def memory_get(
         }
     try:
         terminal_context = _get_terminal_context_from_env()
-        memory = (
-            await get_memory(
-                key=key,
-                scope=scope,
-                include_history=include_history,
-                max_chars=max_chars,
-                terminal_context=terminal_context,
-            )
-            if remote_memory_url()
-            else await MemoryService().get_memory(
-                key=key,
-                scope=scope,
-                include_history=include_history,
-                max_chars=max_chars,
-                terminal_context=terminal_context,
-            )
-        )
-        return {"success": True, "memory": memory}
+        kwargs: Dict[str, Any] = {
+            "key": key,
+            "scope": scope,
+            "include_history": include_history,
+            "max_chars": max_chars,
+            "terminal_context": terminal_context,
+        }
+        if remote_memory_url():
+            # The node that owns the notes writes the receipt.
+            return {"success": True, "memory": await get_memory(**kwargs)}
+        service = MemoryService()
+        opened = opened_note_sink()
+        if opened is not None:
+            kwargs["opened"] = opened
+        reply = {"success": True, "memory": await service.get_memory(**kwargs)}
+        if opened is not None:
+            await record_opened(service, opened, reply, terminal_context, origin="local")
+        return reply
     except MemoryAmbiguousScopeError as error:
         return {
             "success": False,

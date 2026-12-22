@@ -936,6 +936,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "lint_enabled": True,
         "learning_enabled": False,
         "store_scope_feedback": {"enabled": False},
+        "usage_receipt": {"enabled": False},
         "instruction_promotion_enabled": False,
         "explain_enabled": True,
         "non_accessing_inspection": True,
@@ -1124,6 +1125,15 @@ def is_memory_receipt_enabled() -> bool:
     try:
         receipt = get_memory_settings().get("receipt", {})
         return isinstance(receipt, dict) and receipt.get("enabled") is True
+    except Exception:
+        return False
+
+
+def is_memory_usage_receipt_enabled() -> bool:
+    """Only a literal ``true`` records which notes agents open (no environment override)."""
+    try:
+        usage_receipt = get_memory_settings().get("usage_receipt", {})
+        return isinstance(usage_receipt, dict) and usage_receipt.get("enabled") is True
     except Exception:
         return False
 
@@ -1656,6 +1666,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``lifecycle.enabled`` (bool) — opt-in supersedes lifecycle.
         ``briefing.enabled`` (bool) — opt-in worker briefing packs.
         ``store_scope_feedback.enabled`` (bool) — opt-in store reply guidance.
+        ``usage_receipt.enabled`` (bool) — opt-in receipts of the notes agents open.
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
         ``injection.write_project_files`` (bool) — opt-in provider project-file writes.
@@ -1714,6 +1725,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         "briefing.enabled",
         "receipt.enabled",
         "store_scope_feedback.enabled",
+        "usage_receipt.enabled",
     }:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool")
@@ -1867,6 +1879,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(feedback, dict):
                 feedback = {}
             memory["store_scope_feedback"] = {**feedback, "enabled": coerced}
+        elif key == "usage_receipt.enabled":
+            usage_receipt = memory.get("usage_receipt", {})
+            if not isinstance(usage_receipt, dict):
+                usage_receipt = {}
+            memory["usage_receipt"] = {**usage_receipt, "enabled": coerced}
         elif key == "parser.lenient":
             parser = memory.get("parser", {})
             if not isinstance(parser, dict):
