@@ -1234,7 +1234,28 @@ async def complete_assignment(
     from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
     receipt_unavailable = is_memory_receipt_enabled()
-    delivered = await asyncio.to_thread(_send_message_impl, None, message)
+    # One thread hop for both steps. Delivery and release always ran together while this tool
+    # had no await; a client cancel between two awaits would deliver the result and skip the
+    # release, and a cancelled to_thread does not stop its thread, so one hop keeps them paired.
+    return await asyncio.to_thread(
+        _deliver_result_and_release_worker,
+        message,
+        worker_id,
+        broker_url,
+        release_token,
+        receipt_unavailable,
+    )
+
+
+def _deliver_result_and_release_worker(
+    message: str,
+    worker_id: str,
+    broker_url: str,
+    release_token: str,
+    receipt_unavailable: bool,
+) -> Dict[str, Any]:
+    """``complete_assignment``'s two blocking steps: deliver the result, then release the worker."""
+    delivered = _send_message_impl(None, message)
     if delivered.get("delivery") == "uncertain":
         # The result may already be with the supervisor: releasing would end the
         # worker on a result nobody saw, and a blind resend could deliver it twice.
@@ -1254,8 +1275,7 @@ async def complete_assignment(
             "error": "result delivery failed; worker was not released",
         }
     try:
-        response = await asyncio.to_thread(
-            requests.post,
+        response = requests.post(
             f"{broker_url}/workers/{worker_id}/complete",
             headers={"X-CAO-Release-Token": release_token},
             timeout=(REMOTE_CONNECT_TIMEOUT, _mcp_timeout()),

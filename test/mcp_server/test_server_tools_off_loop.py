@@ -46,6 +46,7 @@ from cli_agent_orchestrator.mcp_server import server
 
 TERMINAL = "a1b2c3d4"
 CALLER = "bbbbbbbb"
+WORKER = "cccccccc"  # a terminal TERMINAL created: its row names TERMINAL as caller_id
 TASK = "7f3c1a52-8b9d-4e6f-a1c2-3d4e5f607182"  # a canonical UUIDv4, as validate_task_id requires
 _VERBS = ("get", "post", "put", "patch", "delete")
 
@@ -81,16 +82,16 @@ class _Resp:
         return None
 
 
-def _terminal_row() -> Dict[str, Any]:
+def _terminal_row(terminal_id: str = TERMINAL) -> Dict[str, Any]:
     return {
-        "id": TERMINAL,
+        "id": terminal_id,
         "session_name": "cao-session",
         "provider": "kiro_cli",
         "agent_profile": "dev",
         "allowed_tools": ["*"],
         "ephemeral": False,
         "status": "idle",
-        "caller_id": CALLER,
+        "caller_id": TERMINAL if terminal_id == WORKER else CALLER,
     }
 
 
@@ -102,6 +103,8 @@ def _answer(verb: str, url: str) -> _Resp:
     """The answer cao-server would give, shaped so each tool reaches its HTTP call."""
     path = url.split("://", 1)[-1].split("/", 1)[-1]
     path = "/" + path.split("?", 1)[0]
+    if path.endswith("/runs/gone/events"):
+        return _Resp(404, {"detail": "Not Found"})
     if path.endswith("/events"):
         data = json.dumps({"seq": 1, "event_type": "run.completed", "state": "completed"})
         return _Resp(200, {}, ["event: run.completed", f"data: {data}", "id: 1", ""])
@@ -114,7 +117,7 @@ def _answer(verb: str, url: str) -> _Resp:
     if path.endswith("/inbox/messages"):
         return _Resp(200, {"success": True, "delivery": "delivered"})
     if re.search(r"/terminals/[^/]+$", path):
-        return _Resp(200, _terminal_row())
+        return _Resp(200, _terminal_row(path.rsplit("/", 1)[-1]))
     if path == "/outcomes":
         if verb == "post":
             return _Resp(200, {"outcome": {"id": 7}, "launch_linked": False})
@@ -150,11 +153,13 @@ class _Calls:
     def __init__(self, answer: Callable[[str, str], _Resp] = _answer) -> None:
         self.calls: List[Tuple[str, str, int]] = []
         self.read_threads: List[int] = []
+        self.params: List[Any] = []
         self._answer = answer
 
     def hook(self, verb: str) -> Callable[..., _Resp]:
         def _call(url: str, *args: Any, **kwargs: Any) -> _Resp:
             self.calls.append((verb, url, threading.get_ident()))
+            self.params.append(kwargs.get("params"))
             response = self._answer(verb, url)
             response.read_threads = self.read_threads
             return response
@@ -433,12 +438,71 @@ CASES: List[Tuple[str, Dict[str, Any], _Setup, List[Tuple[str, str]]]] = [
         None,
         [("get", f"/terminals/{TERMINAL}"), ("post", f"/terminals/{CALLER}/inbox/messages")],
     ),
+    # --- branches the rows above do not reach, each named so CHECKS can say what it proves ---
+    pytest.param(
+        "report_outcome",
+        {
+            "task_label": "t",
+            "success": True,
+            "workflow_name": None,
+            "agent_profile": None,
+            "score": None,
+            "friction_notes": "",
+            "terminal_id": WORKER,
+        },
+        None,
+        [("get", f"/terminals/{WORKER}"), ("post", "/outcomes")],
+        id="report_outcome_with_terminal_id",
+    ),
+    pytest.param(
+        "send_message",
+        {"message": "m", "receiver_id": None, "expect_reply": True},
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("post", f"/terminals/{CALLER}/inbox/messages")],
+        id="send_message_expect_reply",
+    ),
+    pytest.param(
+        "workflow_events",
+        {"run_id": "gone", "after_seq": None, "max_events": 5},
+        None,
+        [("get", "/workflows/runs/gone/events")],
+        id="workflow_events_404_probe",
+    ),
 ]
+
+
+def _reached_the_outcome_post(result: Any, calls: _Calls) -> None:
+    """``_target_binding_denial`` let WORKER through, so the POST that follows it was made."""
+    assert result == {"success": True, "outcome_id": 7, "launch_linked": False}, result
+
+
+def _asked_for_a_reply(result: Any, calls: _Calls) -> None:
+    assert any(
+        isinstance(p, dict) and p.get("expect_reply") == "true" for p in calls.params
+    ), f"the inbox POST did not ask for a reply: {calls.params}"
+
+
+def _probed_the_snapshot_route(result: Any, calls: _Calls) -> None:
+    """A 404 from the events route made ``_classify_events_404`` GET the run's snapshot."""
+    assert result.get("events_unavailable") is True, result
+    assert any(
+        verb == "get" and url.endswith("/workflows/runs/gone") for verb, url, _ in calls.calls
+    ), f"no probe of the snapshot route: {[(v, u) for v, u, _ in calls.calls]}"
+
+
+#: What each named row above must also show, beyond "every call ran off the loop".
+CHECKS: Dict[str, Callable[[Any, _Calls], None]] = {
+    "report_outcome_with_terminal_id": _reached_the_outcome_post,
+    "send_message_expect_reply": _asked_for_a_reply,
+    "workflow_events_404_probe": _probed_the_snapshot_route,
+}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "tool_name, kwargs, setup, expected", CASES, ids=[case[0] for case in CASES]
+    "tool_name, kwargs, setup, expected",
+    CASES,
+    ids=[case.id if hasattr(case, "marks") else case[0] for case in CASES],
 )
 async def test_tool_http_calls_run_off_the_event_loop(
     request: pytest.FixtureRequest,
@@ -462,7 +526,7 @@ async def test_tool_http_calls_run_off_the_event_loop(
     tool = getattr(owner, tool_name)
 
     loop_thread = threading.get_ident()
-    await tool(**kwargs)
+    result = await tool(**kwargs)
 
     for verb, fragment in expected:
         assert calls.seen(verb, fragment), (
@@ -471,7 +535,10 @@ async def test_tool_http_calls_run_off_the_event_loop(
         )
     on_loop = [(verb, url) for verb, url, thread in calls.calls if thread == loop_thread]
     assert not on_loop, f"{tool_name}: requests ran on the event loop thread: {on_loop}"
-    if tool_name == "workflow_events":
+    case_id = request.node.callspec.id
+    if case_id in CHECKS:
+        CHECKS[case_id](result, calls)
+    if case_id == "workflow_events":
         # The GET is only the start: the tool then reads the SSE stream line by line, for up
         # to WORKFLOW_EVENTS_MCP_MAX_SECONDS. Threading only the GET would leave that on the loop.
         assert calls.read_threads, "workflow_events read no line of the stream"
@@ -505,6 +572,50 @@ async def test_two_tools_run_concurrently(monkeypatch: pytest.MonkeyPatch, calls
 
     assert status["ok"] is True and status["run_id"] == "x"
     assert created["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_complete_assignment_releases_the_worker_when_cancelled_after_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client cancel after the result is delivered must not skip the worker release.
+
+    Before the threading change this tool had no ``await``, so delivering the result and
+    releasing the worker always ran together. With one ``await`` per step, a cancel landing
+    between them delivered the result and never released the worker. A cancelled
+    ``to_thread`` does not stop its thread, so both steps now run in one hop.
+
+    No sleeps: events order every step. The delivery step reports that it has delivered, then
+    holds until the test has cancelled, so the cancel always lands after the delivery and
+    before anything that follows it.
+    """
+    _elastic_env(monkeypatch)
+    delivered = threading.Event()
+    cancel_issued = threading.Event()
+    released = threading.Event()
+
+    def _deliver(receiver_id: Optional[str], message: str, expect_reply: bool = False) -> Any:
+        delivered.set()
+        assert cancel_issued.wait(10), "the test never cancelled"
+        return {"success": True}
+
+    def _release(url: str, *args: Any, **kwargs: Any) -> _Resp:
+        released.set()
+        return _Resp(200, {})
+
+    monkeypatch.setattr(server, "_send_message_impl", _deliver)
+    monkeypatch.setattr(server.requests, "post", _release)
+
+    task = asyncio.ensure_future(server.complete_assignment(message="done"))
+    assert await asyncio.to_thread(delivered.wait, 10), "the result was never delivered"
+    task.cancel()
+    cancel_issued.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert await asyncio.to_thread(
+        released.wait, 5
+    ), "the result was delivered, then the cancel skipped the worker release"
 
 
 # ---------------------------------------------------------------------------
