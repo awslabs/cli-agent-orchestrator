@@ -292,54 +292,53 @@ them from a CAO workflow script.
   decision on a resume: no agent edited the new checkout, so rerun
   `distill_patch`. CAO's 409 comes out even if a checkout's cleanup fails
   meanwhile. `repo_dir` does not change.
-- `review_gate.py`: `build_local_review_evidence` writes `pr.json`,
-  `changed_files.json` and `diff.patch` in the layout that
-  [`pr_review.py`](../../../.github/pr-review/pr_review.py) loads. It commits the
-  patch on the pinned commit into the source repo's object store, with no ref,
-  so you can make a checkout of `head_sha` for the reviewers; `git gc` prunes
-  that commit later. `html_url` only has the form that `pr_review.py` checks.
-  The three files are staged beside the evidence folder and published with one
-  rename, so a reader or a second writer finds the whole bundle or none.
-  `run_review_gate` runs `evolution_reviewer` on `claude_code` and
-  `evolution_reviewer_codex` on `codex` as `idempotent` steps.
-  [Install both profiles](#what-it-needs) so each provider forwards
-  `CAO_WORKFLOW_RUN_ID` and `CAO_WORKFLOW_STEP_ID` to `cao-mcp-server`.
-  Claude Code expands references in `env`. Codex inherits the variables
-  named in `env_vars`. Reviewers submit the verdict only through
-  `workflow_return` and reply in the terminal with only `done`.
-  Each report must contain exactly `verdict`, `blocking_findings` and
-  `summary` (up to 2,000 characters).
-  Both profiles tell reviewers to leave all files unchanged.
-  **On Codex this is a Soft, prompt-only restriction.** CAO starts Codex
-  with `--yolo` for this profile. See [Limits](#limits).
-  Before dispatch, the gate checks the PR metadata and requires a valid,
-  non-empty file list and a non-empty diff. Each prompt includes `head_sha`
-  and all three file digests. Each step ID includes a digest of the bundle
-  path and contents so one run can review multiple patches.
-  CAO stores each `workflow_return` report by run ID and step ID alone.
-  A reviewer can submit an approval and then fail. Reusing its step ID on
-  resume could give the next attempt that old approval. The gate includes
-  `CAO_WORKFLOW_GENERATION` in each step ID. CAO advances the generation
-  on every resume, so reviewers run again with new IDs. Within one generation
-  the same bundle keeps its IDs for replay. Use a different `step_id_prefix`
-  for another pass. If you set `attempt` explicitly, use the current generation
-  (1 to 12 ASCII digits) and change it on every resume. The complete step ID
-  must fit within 64 characters.
-  If the evidence changes or becomes unreadable during review, the gate
-  raises `IntegrityError`.
-  The prompt directs reviewers to treat the source and evidence as untrusted
-  data. After all steps finish and the evidence passes the final check,
-  the gate reads the CAO run view once. It matches each reviewer by step ID
-  and checks the `workflow_return` report stored in `output_json`, even on
-  replay. It ignores terminal text. If the run view cannot be read, the
-  error stops the review.
-  Only steps in `completed` or `completed_unvalidated` can supply a report.
-  An incomplete step or a missing, dropped or invalid report counts as 1
-  blocking finding. A valid `changes_requested` report keeps its count,
-  even 0. The gate requires at least one reviewer and approves only if
-  every reviewer reports `"approve"` with 0 blocking findings. The gate
-  refuses a `code-coach` reviewer or an empty provider or agent name
-  before any step runs.
+- `review_gate.py`:
+  - **Evidence**: `build_local_review_evidence` writes `pr.json`,
+    `changed_files.json` and `diff.patch` in the layout that
+    [`pr_review.py`](../../../.github/pr-review/pr_review.py) loads. It commits
+    the patch on the pinned commit into the source repo's object store, with no
+    ref, so you can make a checkout of `head_sha` for the reviewers; `git gc`
+    prunes that commit later. `html_url` only has the form that `pr_review.py`
+    checks. The three files are staged beside the evidence folder and published
+    with one rename, so a reader or a second writer finds the whole bundle
+    or none.
+  - **Reviewer setup**: `run_review_gate` runs `evolution_reviewer` on
+    `claude_code` and `evolution_reviewer_codex` on `codex` as `idempotent`
+    steps. [Install both profiles](#what-it-needs) so each provider forwards
+    `CAO_WORKFLOW_RUN_ID` and `CAO_WORKFLOW_STEP_ID` to `cao-mcp-server`.
+    Claude Code expands references in `env`. Codex inherits the variables named in
+    `env_vars`. Reviewers submit the verdict only through `workflow_return` and
+    reply in the terminal with only `done`. Each report must contain exactly
+    `verdict`, `blocking_findings` and `summary` (up to 2,000 characters). Both
+    profiles tell reviewers to leave all files unchanged. **On Codex this is a
+    Soft, prompt-only restriction.** CAO starts Codex with `--yolo` for this
+    profile. See [Limits](#limits). Before dispatch, the gate checks the PR
+    metadata and requires a valid, non-empty file list and a non-empty diff.
+    Each prompt includes `head_sha` and all three file digests.
+  - **Step IDs and resume**: Each step ID includes a digest of the bundle path
+    and contents so one run can review multiple patches. CAO stores each
+    `workflow_return` report by run ID and step ID alone. A reviewer can submit
+    an approval and then fail. Reusing its step ID on resume could give the next
+    attempt that old approval. The gate includes `CAO_WORKFLOW_GENERATION` in
+    each step ID. CAO advances the generation on every resume, so reviewers run
+    again with new IDs. Within one generation the same bundle keeps its IDs for
+    replay. Use a different `step_id_prefix` for another pass. If you set
+    `attempt` explicitly, use the current generation (1 to 12 ASCII digits) and
+    change it on every resume. The complete step ID must fit within
+    64 characters.
+  - **Verdict rules**: If the evidence changes or becomes unreadable during
+    review, the gate raises `IntegrityError`. The prompt directs reviewers to
+    treat the source and evidence as untrusted data. After all steps finish and
+    the evidence passes the final check, the gate reads the CAO run view once.
+    It matches each reviewer by step ID and checks the `workflow_return` report
+    stored in `output_json`, even on replay. It ignores terminal text. If the
+    run view cannot be read, the error stops the review. Only steps in
+    `completed` or `completed_unvalidated` can supply a report. An incomplete
+    step or a missing, dropped or invalid report counts as 1 blocking finding. A
+    valid `changes_requested` report keeps its count, even 0. The gate requires
+    at least one reviewer and approves only if every reviewer reports
+    `"approve"` with 0 blocking findings. The gate refuses a `code-coach`
+    reviewer or an empty provider or agent name before any step runs.
 - `evolution-weekly.md` and `evolution_schedule_guard.py`: a CAO flow that runs
   the workflow every Sunday at 03:00, server local time, for local patches
   only. The schedule is `0 3 * * sun`, because CAO's APScheduler reads weekday
