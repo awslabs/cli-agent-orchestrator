@@ -1220,7 +1220,8 @@ def test_cao_runs_the_guard_file_itself_and_reads_one_json_verdict(tmp_path, sou
     elif source == "variable":
         env["EVOLUTION_STATE_PATH"] = str(state)
     else:
-        state = Path.home() / "evo" / "weekly" / "run" / "state.json"
+        env["HOME"] = str(tmp_path)
+        state = tmp_path / "evo" / "weekly" / "run" / "state.json"
     run = subprocess.run(argv, env=env, capture_output=True, check=True)
     today = date.today()
     output = {"as_of": f"{today}", "run_id": f"evolution-weekly-{today}", "state_path": str(state)}
