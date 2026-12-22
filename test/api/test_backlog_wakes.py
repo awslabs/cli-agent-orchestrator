@@ -1100,6 +1100,30 @@ def test_dry_run_on_an_unbound_workplace_still_simulates(cao, tmp_path, clock):
 # ------------------------------------------------------------------ routes, status and show
 
 
+def test_a_clear_filed_before_the_refresh_leaves_its_wake_pass_unbound(cao, tmp_path, clock):
+    """2c's F1 rule: a pending clear means no bound conductor. The pass runs after the refresh
+    has applied it, and reads the binding from the database, never the request snapshot."""
+    database, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "a-1")
+        cleared = api.delete(f"{WORKPLACE}/conductor", headers={"Idempotency-Key": uuid4().hex})
+        assert cleared.status_code == 202, cleared.text
+        tick(api, clock, 1_800)
+        assert preview(api)["conductor_gate"] == "unbound"
+    first, second = ledger(database)
+    assert first[2] == "live" and isinstance(first[3], int)
+    assert second[2:4] == ("unbound", None)
+    sent = [
+        json.loads(payload)
+        for (payload,) in rows(
+            database,
+            "SELECT payload FROM backlog_history WHERE kind='backlog.wake_sent' ORDER BY sequence",
+        )
+    ]
+    assert "conductor_launch_id" in sent[0] and "conductor_launch_id" not in sent[1]
+
+
 def test_the_ledger_route_pages_newest_first(cao, tmp_path, clock):
     database, settings, _ = cao
     configure(settings, DRY | {"max_items": 1})
