@@ -11,7 +11,7 @@ guarantee). Path safety is the caller's job; ``display_path`` is used only
 for message rendering. ``lint_script`` never raises on bad input — a syntax
 error is a finding, not an exception (U1-BR-6).
 
-Rule catalogue — eight rules:
+Rule catalogue — nine rules:
 - ``syntax`` (ERROR) — ``ast.parse`` failed; anchored at ``e.lineno`` or 1.
   Also carries the pre-parse oversize verdict: a source over
   ``SCRIPT_LINT_MAX_SOURCE_CHARS`` is refused WITHOUT being parsed, because on
@@ -59,6 +59,11 @@ Rule catalogue — eight rules:
   text alone already breaks it (``f"review:{name}"``: no value of ``name`` can
   remove the colon, #1396). Other computed ids are left to the existing runtime
   validation because static analysis cannot resolve them.
+- ``duplicate-step-id`` (WARNING) — two CAO ``step()``/``run_step()`` calls
+  passing the same string-literal ``step_id=``; reported on the later call,
+  naming the line of the first. A warning, not an error: the literals may sit
+  in branches that never both run. Computed ids are ignored. YAML specs
+  already reject duplicate ids, so this brings scripts closer to that.
 
 ``status == "fail"`` iff at least one ERROR finding (U1-BR-1); ERRORs are
 mirrored into the legacy ``errors`` list as ``"line N: [rule_id] message"``
@@ -219,6 +224,7 @@ def _walk_tree(tree: ast.AST, findings: List[LintFinding]) -> None:
     """
     nodes = list(ast.walk(tree))
     cao_modules, cao_steps, cao_run_steps = _cao_workflow_bindings(tree, nodes)
+    _check_duplicate_step_ids(nodes, cao_modules, cao_steps, cao_run_steps, findings)
     for node in nodes:
         if isinstance(node, ast.Call) and _is_bound_cao_step_call(
             node.func,
@@ -522,6 +528,54 @@ def _check_literal_step_id(node: ast.Call, findings: List[LintFinding]) -> None:
                     )
                 )
         return
+
+
+def _check_duplicate_step_ids(
+    nodes: Sequence[ast.AST],
+    module_names: set[str],
+    step_names: set[str],
+    run_step_names: set[str],
+    findings: List[LintFinding],
+) -> None:
+    """Warn when two CAO calls pass the same string-literal step_id (#1749).
+
+    Warning, never error: the same literal may sit in two branches that
+    never both run, so a hard error could reject a valid script. Computed
+    ids (f-strings, names, calls) are ignored — only literals are knowable
+    statically. ast.walk is breadth-first, so calls are sorted by source
+    position first; "first used" must mean first in the file, not first
+    visited.
+    """
+    calls = [
+        node
+        for node in nodes
+        if isinstance(node, ast.Call)
+        and _is_bound_cao_step_call(node.func, module_names, step_names, run_step_names)
+    ]
+    seen: dict[str, int] = {}
+    for node in sorted(calls, key=lambda n: (n.lineno, n.col_offset)):
+        for keyword in node.keywords:
+            if keyword.arg != "step_id":
+                continue
+            value = keyword.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                first_line = seen.get(value.value)
+                if first_line is None:
+                    seen[value.value] = node.lineno
+                else:
+                    findings.append(
+                        LintFinding(
+                            rule_id="duplicate-step-id",
+                            severity="warning",
+                            line=node.lineno,
+                            message=(
+                                f"duplicate step_id literal {value.value!r} — "
+                                f"first used on line {first_line}; step ids must "
+                                "be unique within a workflow"
+                            ),
+                        )
+                    )
+            break
 
 
 def _check_module(dotted: str, lineno: int, findings: List[LintFinding]) -> None:
