@@ -9,7 +9,7 @@ import click
 from pydantic import ValidationError
 from requests import RequestException
 
-from cli_agent_orchestrator.cli.main import _attempts_visible, _backlog_mode
+from cli_agent_orchestrator.cli.main import _attempts_visible, _backlog_mode, _wakes_visible
 from cli_agent_orchestrator.constants import API_BASE_URL
 from cli_agent_orchestrator.services.backlog.models import DIGEST_ADAPTER, SLUG_ADAPTER
 from cli_agent_orchestrator.utils import api_http
@@ -21,6 +21,8 @@ workplace_option = click.option("--workplace", required=True, metavar="SLUG")
 json_option = click.option("--json", "as_json", is_flag=True, help="Print JSON.")
 SLICE1_STATES = ("waiting", "unknown", "queued", "ready", "done", "cancelled")
 ATTEMPT_LEAVES = frozenset({"attempts", "close-attempt"})
+# Slice 3 (3a-1): listed and found only while the CLI's settings show wakes active.
+WAKE_LEAVES = frozenset({"wakes"})
 weights = click.Choice(["light", "heavy"])
 
 
@@ -49,12 +51,16 @@ class _BacklogGroup(click.Group):
         names = super().list_commands(ctx)
         if not _attempts_visible():
             names = [name for name in names if name not in ATTEMPT_LEAVES]
+        if not _wakes_visible():
+            names = [name for name in names if name not in WAKE_LEAVES]
         return names
 
     def get_command(self, ctx, cmd_name):
         if _backlog_mode() == "diagnostic" and cmd_name != "status":
             return None
         if cmd_name in ATTEMPT_LEAVES and not _attempts_visible():
+            return None
+        if cmd_name in WAKE_LEAVES and not _wakes_visible():
             return None
         return super().get_command(ctx, cmd_name)
 
@@ -459,6 +465,41 @@ def close_attempt(workplace, request_key, key, attempt_id):
     """Close a stale, unverified or external attempt on an item."""
     digest = _validated(DIGEST_ADAPTER, attempt_id, "attempt ID")
     _submit(workplace, request_key, "close_attempt", key=key, attempt_id=digest)
+
+
+@backlog.command()
+@workplace_option
+@click.option("--preview", is_flag=True, help="Show what a wake pass would do now; writes nothing.")
+@click.option("--after", type=click.IntRange(min=0), metavar="CREATED_AT")
+@json_option
+def wakes(workplace, preview, after, as_json):
+    """Show the wake ledger, or preview the next wake pass."""
+    if preview and after is not None:
+        raise click.ClickException("--after pages the ledger; it can't be used with --preview")
+    if preview:
+        value = _call("GET", _path(workplace) + "/wakes/preview")
+        if as_json:
+            _show(value, True)
+            return
+        click.echo(
+            f"mode {value['mode']}  conductor {value['conductor_gate']}"
+            f"  workplace gate {value['workplace_gate'] or 'open'}"
+        )
+        sending = set(value["would_send"])
+        for item in value["items"]:
+            mark = "  (would send)" if item["item_id"] in sending else ""
+            click.echo(f"{item['key']}  {item['decision']}  wakes {item['wake_count']}{mark}")
+        return
+    params = {"after": after} if after is not None else {}
+    value = _call("GET", _path(workplace) + "/wakes", params=params)
+    if as_json:
+        _show(value, True)
+        return
+    for wake in value["wakes"]:
+        keys = ", ".join(item["key"] for item in wake["items"])
+        click.echo(f"{wake['wake_id'][:12]}  {wake['path']}  {wake['status']}  {keys}")
+    if value["next_cursor"] is not None:
+        click.echo(f"Next cursor: {value['next_cursor']}")
 
 
 @backlog.group()

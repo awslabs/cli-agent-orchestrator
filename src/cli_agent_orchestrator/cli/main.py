@@ -18,6 +18,9 @@ from cli_agent_orchestrator.utils.backlog_mode import (
     attempts_active,
     attempts_mode,
     configured_mode,
+    mcp_enabled,
+    wakes_active,
+    wakes_mode,
 )
 
 try:
@@ -134,6 +137,14 @@ def _backlog_mode() -> str:
 def _attempts_visible() -> bool:
     # The server's answer is authoritative. The CLI assumes a local installation.
     return attempts_active(attempts_mode(_cli_settings(), True))
+
+
+def _wakes_visible() -> bool:
+    # Slice 3: the same rule as the server's, on one settings read, assuming a local installation.
+    settings = _cli_settings()
+    attempts = attempts_mode(settings, True)
+    numbers = {"mcp_enabled": int(mcp_enabled(settings, True))}
+    return wakes_active(wakes_mode(settings, attempts, numbers))
 
 
 def _visible(name: str) -> bool:

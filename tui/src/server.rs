@@ -693,6 +693,7 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::BacklogWorkplaceShow => None,
         CommandId::BacklogAttempts => None,
         CommandId::BacklogCloseAttempt => None,
+        CommandId::BacklogWakes => None,
         CommandId::ConductorBacklogSet => None,
         CommandId::ConductorBacklogClear => None,
 
