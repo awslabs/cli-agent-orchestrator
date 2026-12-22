@@ -325,7 +325,12 @@ class RefreshCoordinator:
 
     def list_items(self, slug: str, **filters: Any) -> dict:
         with connect(self.database, "read") as connection:
-            return store.list_items(connection, slug, **filters)
+            page = store.list_items(connection, slug, **filters)
+            if self.wakes is not None:
+                late = wakes.late_items(connection, slug, self.wakes)
+                for item in page["items"]:
+                    item["late"] = late.get(item["item_id"])
+            return page
 
     def show(self, slug: str, item_id: str) -> dict:
         with connect(self.database, "read") as connection:
@@ -336,6 +341,7 @@ class RefreshCoordinator:
                 body["wake"] = wakes.item_wake(
                     connection, slug, item_id, body["episode_id"], self.wakes
                 )
+                body["late"] = wakes.late_items(connection, slug, self.wakes).get(item_id)
             return body
 
     def wake_preview(self, slug: str) -> dict:
