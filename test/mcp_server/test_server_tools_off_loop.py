@@ -30,6 +30,7 @@ import asyncio
 import contextvars
 import importlib.util
 import json
+import logging
 import os
 import re
 import subprocess
@@ -709,13 +710,14 @@ async def test_complete_assignment_releases_the_worker_when_cancelled_after_deli
 
 
 # ---------------------------------------------------------------------------
-# Long calls get their own thread pool.
+# The calls that can outlive any client timeout get their own thread pool.
 #
 # A cancelled ``to_thread`` keeps its thread until the blocking call returns. ``workflow_run`` and
-# ``workflow_resume`` hold one for up to WORKFLOW_RUN_REQUEST_TIMEOUT (8820 s), ``assign_elastic``
-# for its broker POST (360 s) and its readiness wait (120 s). Enough cancelled runs would fill the
-# default pool, and the allowlist gate also runs on it, so every tool would stall. These calls go
-# to ``server._LONG_CALL_EXECUTOR``, a small bounded pool of their own.
+# ``workflow_resume`` hold one for up to WORKFLOW_RUN_REQUEST_TIMEOUT (8820 s), far past what any
+# client waits for. Enough cancelled runs would fill the default pool, and the allowlist gate also
+# runs on it, so every tool would stall. Those two POSTs go to ``server._LONG_CALL_EXECUTOR``, a
+# small bounded pool of their own. Nothing else does: ``assign_elastic`` stays on the default pool,
+# as on main, because a supervisor places several workers in one turn.
 
 _DEFAULT_POOL_FOR_TEST = 3
 
@@ -793,6 +795,9 @@ async def test_blocked_long_calls_cannot_starve_a_normal_tool_or_the_gate(
         release.set()
         await asyncio.wait_for(asyncio.gather(*runs, return_exceptions=True), 30)
         default_pool.shutdown(wait=True)
+        # The shrunk pool is shut down, so it must not stay the loop's default. The loop has no
+        # public getter for the pool it had, so put a fresh default in its place.
+        loop.set_default_executor(ThreadPoolExecutor(thread_name_prefix="asyncio"))
 
 
 @pytest.mark.asyncio
@@ -817,10 +822,10 @@ async def test_a_full_long_pool_queues_and_a_cancelled_waiter_never_starts() -> 
     try:
         await asyncio.wait_for(all_blocked.wait(), 10)
         waiter = asyncio.ensure_future(server._long_to_thread(lambda: waiter_ran.append("ran")))
-        # One turn of the loop runs the waiter up to its submit, which parks it in the pool's
-        # queue because every worker is busy. Nothing else can run it before the holders end.
+        # One turn of the loop runs the waiter up to its submit, which parks it behind the busy
+        # workers. Nothing else can run it before the holders end.
         await asyncio.sleep(0)
-        assert server._LONG_CALL_EXECUTOR._work_queue.qsize() == 1, "the waiter was not queued"
+        assert server._long_in_flight_count() == capacity + 1, "the waiter was not submitted"
         assert not waiter.done()
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -887,11 +892,12 @@ async def test_the_long_workflow_posts_answer_the_same_on_every_path(
 
 
 @pytest.mark.asyncio
-async def test_assign_elastic_runs_its_two_long_steps_on_the_dedicated_pool(
+async def test_assign_elastic_keeps_its_two_steps_on_the_default_pool(
     monkeypatch: pytest.MonkeyPatch, calls: _Calls
 ) -> None:
-    """The broker lease POST (360 s) and the assignment (readiness wait up to 120 s) are long.
-    Their results, and the failure text, are what they were."""
+    """``assign_elastic``'s broker POST and its assignment run on the default pool, as on main,
+    not the pool for the 8820 s workflow POSTs: a supervisor places several workers in a turn,
+    and each placement is two hops. Their results, and the failure text, are what they were."""
     monkeypatch.setenv("CAO_ELASTIC_BROKER_URL", "http://broker:9890")
     monkeypatch.setenv("CAO_ELASTIC_BROKER_TOKEN", "t")
     on: Dict[str, str] = {}
@@ -923,7 +929,8 @@ async def test_assign_elastic_runs_its_two_long_steps_on_the_dedicated_pool(
         description=None,
     )
     assert result["success"] is True and result["worker_id"] == "w1" and result["elastic"] is True
-    assert on["lease"].startswith("cao-mcp-long") and on["assign"].startswith("cao-mcp-long"), on
+    assert not on["lease"].startswith("cao-mcp-long"), on
+    assert not on["assign"].startswith("cao-mcp-long"), on
 
     def _refused(url: str, *args: Any, **kwargs: Any) -> _Resp:
         return _Resp(503, {"detail": "no capacity"})
@@ -939,6 +946,129 @@ async def test_assign_elastic_runs_its_two_long_steps_on_the_dedicated_pool(
     )
     assert failed["success"] is False and failed["elastic"] is True
     assert failed["message"].startswith("Elastic assignment failed: "), failed
+
+
+_POOL_LOGGER = "cli_agent_orchestrator.mcp_server.server"
+
+
+def _pool_warnings(caplog: pytest.LogCaptureFixture) -> List[logging.LogRecord]:
+    return [
+        r for r in caplog.records if r.name == _POOL_LOGGER and "cao-mcp-long" in r.getMessage()
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_call_submitted_to_a_full_long_pool_logs_one_warning_naming_the_tool(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The warning says why a ``workflow_run`` is waiting: every long-pool thread is busy.
+
+    Calls that find a free thread log nothing; the one that finds none logs once, with the tool,
+    how many calls are in flight and the pool size, and nothing about the call's arguments.
+    """
+    capacity = server.LONG_CALL_MAX_WORKERS
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+    all_blocked = asyncio.Event()
+    started: List[int] = []
+
+    def _hold() -> str:
+        started.append(1)
+        if len(started) == capacity:
+            loop.call_soon_threadsafe(all_blocked.set)
+        assert release.wait(30), "the test never released the blocked call"
+        return "held"
+
+    caplog.set_level(logging.WARNING, logger=_POOL_LOGGER)
+    holders = [
+        asyncio.ensure_future(server._long_to_thread(_hold, _tool="holder"))
+        for _ in range(capacity)
+    ]
+    extra = None
+    try:
+        await asyncio.wait_for(all_blocked.wait(), 10)
+        assert _pool_warnings(caplog) == [], "a call that found a free thread logged"
+        assert server._long_in_flight_count() == capacity
+
+        def _queued(*args: Any, **kwargs: Any) -> str:
+            return "queued"
+
+        extra = asyncio.ensure_future(
+            server._long_to_thread(
+                _queued, "secret-argument-1", _tool="workflow_run", token="secret-token"
+            )
+        )
+        await asyncio.sleep(0)
+        warned = _pool_warnings(caplog)
+        assert len(warned) == 1, [r.getMessage() for r in warned]
+        record = warned[0]
+        assert record.levelno == logging.WARNING
+        assert (record.tool, record.in_flight, record.max_workers) == (
+            "workflow_run",
+            capacity,
+            capacity,
+        )
+        text = record.getMessage()
+        assert "workflow_run" in text and str(capacity) in text
+        assert "secret" not in text and "secret" not in str(record.__dict__)
+    finally:
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(*holders, return_exceptions=True), 30)
+        if extra is not None:
+            results.append(await asyncio.wait_for(extra, 30))
+    assert results[:capacity] == ["held"] * capacity
+    assert results[capacity:] == ["queued"], "the queued call's result changed"
+    assert server._long_in_flight_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_the_long_pool_count_returns_to_zero_after_a_cancelled_waiter_and_an_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A queued call that the client cancels, a call that raises and a call that returns all
+    give their slot back, so the next warning is not a false alarm and never a missed one."""
+    capacity = server.LONG_CALL_MAX_WORKERS
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+    all_blocked = asyncio.Event()
+    started: List[int] = []
+
+    def _hold() -> str:
+        started.append(1)
+        if len(started) == capacity:
+            loop.call_soon_threadsafe(all_blocked.set)
+        assert release.wait(30), "the test never released the blocked call"
+        return "held"
+
+    caplog.set_level(logging.WARNING, logger=_POOL_LOGGER)
+    holders = [
+        asyncio.ensure_future(server._long_to_thread(_hold, _tool="holder"))
+        for _ in range(capacity)
+    ]
+    try:
+        await asyncio.wait_for(all_blocked.wait(), 10)
+        waiter = asyncio.ensure_future(server._long_to_thread(lambda: "x", _tool="workflow_run"))
+        await asyncio.sleep(0)
+        assert server._long_in_flight_count() == capacity + 1
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert server._long_in_flight_count() == capacity, "a cancelled waiter kept its slot"
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*holders, return_exceptions=True), 30)
+
+    def _boom() -> None:
+        raise ValueError("boom")
+
+    with pytest.raises(ValueError, match="boom"):
+        await server._long_to_thread(_boom, _tool="workflow_run")
+    assert await server._long_to_thread(lambda: "ok", _tool="workflow_run") == "ok"
+    assert server._long_in_flight_count() == 0
+    # With the pool empty again, one more call finds a free thread and logs nothing new.
+    before = len(_pool_warnings(caplog))
+    await server._long_to_thread(lambda: None, _tool="workflow_run")
+    assert len(_pool_warnings(caplog)) == before
 
 
 # ---------------------------------------------------------------------------

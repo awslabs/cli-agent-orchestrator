@@ -2,11 +2,11 @@
 
 import asyncio
 import contextvars
-import functools
 import json
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -102,36 +102,76 @@ def _path_segment(value: str) -> str:
     return encoded.replace(".", "%252E") if encoded in {".", ".."} else encoded
 
 
-# Calls that can hold a thread for more than a minute run on this pool, not the default one.
+# Calls that can outlive any client timeout run on this pool, not the default one.
 #
 # A cancelled ``asyncio.to_thread`` keeps its thread until the blocking call returns, and the
 # default pool (``min(32, cpu + 4)``) is also where the allowlist gate and every other tool run.
 # ``workflow_run`` and ``workflow_resume`` hold a thread for up to WORKFLOW_RUN_REQUEST_TIMEOUT
-# (8820 s); ``assign_elastic`` for its broker POST (360 s) and its readiness wait
-# (CAO_ELASTIC_WORKER_READY_WAIT, 120 s). Enough cancelled runs on the default pool would stall
-# every tool. Everything else is bounded by ``mcp_request_timeout`` (30 s by default) or by the
-# 45 s inbox wait and stays on the default pool.
+# (8820 s), far past what any client waits for. Enough cancelled runs on the default pool would
+# stall every tool, so those two POSTs, and only those, use this pool. Every other call stays on
+# the default pool, including ``assign_elastic``'s two hops: a supervisor places several workers
+# in one turn, and each placement would otherwise queue behind the workflow runs.
 #
 # The pool is small and bounded. When it is full a further long call queues, with no bound of
 # its own beyond a worker freeing up; a client that cancels while it waits drops it before it
-# starts. The threads are not daemons, so a call still running at exit delays exit, as it did on
-# the default pool.
+# starts. The call that finds the pool full logs one warning, naming its tool, so an operator can
+# see why a ``workflow_run`` is waiting. The threads are not daemons, so a call still running at
+# exit delays exit, as it did on the default pool.
 LONG_CALL_MAX_WORKERS = 8
 _LONG_CALL_EXECUTOR = ThreadPoolExecutor(
     max_workers=LONG_CALL_MAX_WORKERS, thread_name_prefix="cao-mcp-long"
 )
+# Calls submitted to the pool and not yet finished, running or queued. The count is kept here,
+# not read from the executor, whose queue and thread list are private.
+_long_in_flight = 0
+_long_in_flight_lock = threading.Lock()
 
 
-async def _long_to_thread(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+def _long_in_flight_count() -> int:
+    with _long_in_flight_lock:
+        return _long_in_flight
+
+
+def _long_call_finished(_future: Any = None) -> None:
+    global _long_in_flight
+    with _long_in_flight_lock:
+        _long_in_flight -= 1
+
+
+async def _long_to_thread(func: Any, /, *args: Any, _tool: str = "unknown", **kwargs: Any) -> Any:
     """``asyncio.to_thread`` on the dedicated long-call pool.
 
     ``run_in_executor`` does not copy the caller's context the way ``to_thread`` does, so it is
     copied here and the call runs inside it. Return value and exceptions are the call's own.
+
+    ``_tool`` names the calling tool for the warning logged when the pool is full; it is consumed
+    here and not passed to ``func``. The in-flight count is released when the call ends, whether
+    it ran, raised or was cancelled while still queued. A call whose client cancelled it after it
+    started keeps its thread, and its slot, until it returns.
     """
+    global _long_in_flight
     context = contextvars.copy_context()
-    return await asyncio.get_running_loop().run_in_executor(
-        _LONG_CALL_EXECUTOR, functools.partial(context.run, func, *args, **kwargs)
-    )
+    with _long_in_flight_lock:
+        in_flight = _long_in_flight
+        _long_in_flight += 1
+    if in_flight >= LONG_CALL_MAX_WORKERS:
+        logger.warning(
+            "cao-mcp-long pool is full (tool=%s, in_flight=%d, max_workers=%d): "
+            "the call waits for a free thread",
+            _tool,
+            in_flight,
+            LONG_CALL_MAX_WORKERS,
+            extra={"tool": _tool, "in_flight": in_flight, "max_workers": LONG_CALL_MAX_WORKERS},
+        )
+    try:
+        future = _LONG_CALL_EXECUTOR.submit(context.run, func, *args, **kwargs)
+    except BaseException:
+        _long_call_finished()
+        raise
+    # Registered before the asyncio wrapper's own callback, so the count is down by the time the
+    # awaiting tool sees the result. A queued call that is cancelled runs this at once.
+    future.add_done_callback(_long_call_finished)
+    return await asyncio.wrap_future(future)
 
 
 # Environment variable to enable/disable working_directory parameter
@@ -1128,12 +1168,13 @@ async def assign_elastic(
         # latency, the worker's boot was - and the broker was always ready for it:
         # `create_worker` is a sync `def`, so Starlette already runs it in its own
         # threadpool worker.
-        response = await _long_to_thread(
-            requests.post,
-            f"{broker_url}/workers",
-            headers={"X-CAO-Broker-Token": broker_token},
-            json=payload,
-            timeout=(REMOTE_CONNECT_TIMEOUT, 360),
+        response = await asyncio.to_thread(
+            lambda: requests.post(
+                f"{broker_url}/workers",
+                headers={"X-CAO-Broker-Token": broker_token},
+                json=payload,
+                timeout=(REMOTE_CONNECT_TIMEOUT, 360),
+            )
         )
         response.raise_for_status()
         lease = response.json()
@@ -1151,7 +1192,7 @@ async def assign_elastic(
         # then posts the task to it, both blocking. This is the longer of the two
         # blocks, so threading only the broker call above would have left the
         # serialisation almost entirely in place.
-        result = await _long_to_thread(
+        result = await asyncio.to_thread(
             _assign_impl,
             agent_profile,
             worker_message,
@@ -3392,6 +3433,7 @@ async def workflow_run(
             json=payload,
             headers=auth_headers,
             timeout=WORKFLOW_RUN_REQUEST_TIMEOUT,
+            _tool="workflow_run",
         )
     except requests.RequestException as e:
         return {"ok": False, "error": f"could not reach cao-server: {e}"}
@@ -3491,6 +3533,7 @@ async def workflow_resume(
             json=resume_body or None,
             headers=mcp_utils._auth_headers() or None,
             timeout=WORKFLOW_RUN_REQUEST_TIMEOUT,
+            _tool="workflow_resume",
         )
     except requests.RequestException as e:
         return {"ok": False, "error": f"could not reach cao-server: {e}"}
