@@ -15,9 +15,9 @@ from uuid import uuid4
 
 from cli_agent_orchestrator.utils.backlog_mode import wakes_active
 
-from . import conductor, history, store, tasks
+from . import conductor, history, requests, store, tasks
 from .migration import connect
-from .models import SOURCE_TTL_MS, SkipReason, Source
+from .models import SOURCE_TTL_MS, BindConductor, ClearConductor, SkipReason, Source
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +98,11 @@ def conductor_gate(connection: sqlite3.Connection, slug: str) -> tuple[str, int 
     """`live` with the bound launch, else `unbound`, `ended` or `missing`; the one address seam.
 
     `live` is 2c's `live_binding`: the stored `observed` is `live` and `launch_live` still holds.
+    A bind or clear that is still pending counts as no bound conductor, as 2c's request planner
+    treats it, so the preview, status and a later claim agree with the next pass.
     """
+    if _binding_pending(connection, slug):
+        return "unbound", None
     row = conductor.binding_row(connection, slug)
     if row is None:
         return "unbound", None
@@ -109,6 +113,13 @@ def conductor_gate(connection: sqlite3.Connection, slug: str) -> tuple[str, int 
         return str(row["observed"]), None
     seen = conductor.observe(connection, row["launch_id"], row["terminal_id"])
     return ("missing" if seen == "live" else seen), None
+
+
+def _binding_pending(connection: sqlite3.Connection, slug: str) -> bool:
+    return any(
+        isinstance(entry.intent, (BindConductor, ClearConductor))
+        for entry in requests.pending(connection, slug, apply_attempts=True)
+    )
 
 
 def _workplace_row(connection: sqlite3.Connection, slug: str) -> dict[str, Any]:
