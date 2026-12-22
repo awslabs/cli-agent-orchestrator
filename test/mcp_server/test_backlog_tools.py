@@ -17,8 +17,8 @@ import pytest
 BACKLOG_TOOLS = {"backlog_list", "backlog_get", "backlog_request", "backlog_start"}
 # The base's pinned description hashes (test_backlog_defaults.py), by tasks on or off.
 BASE_DESCRIPTIONS = {
-    False: "102848e1524df6b0e84a4a8a39c3efe3be418f770b38c84b1cb8436e4408b309",
-    True: "3595442577ceb5c9a32929b7bf792653c8315e243c0b02a309ed8cfcb5e69975",
+    False: "a11fcd0469222e87b6d85bd5898c0d51f9db8462c91dff1c66d836b5196fbc26",
+    True: "625541774431cab989edabb9336abf6d62732a61162e4fffeea14bc63278a6c7",
 }
 CALLER = f"{0xA9000001:08x}"
 ITEM_ID = str(uuid4())

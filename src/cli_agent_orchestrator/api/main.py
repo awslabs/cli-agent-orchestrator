@@ -11620,6 +11620,12 @@ async def get_inbox_messages_endpoint(
     sender_id: Optional[str] = Query(
         default=None, description="Return only messages from this sender"
     ),
+    after_id: Optional[int] = Query(
+        default=None,
+        ge=0,
+        le=2**63 - 1,
+        description="Return only messages with a higher id; order=asc then sorts by id",
+    ),
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> List[Dict]:
     """Get inbox messages for a terminal.
@@ -11630,9 +11636,11 @@ async def get_inbox_messages_endpoint(
         status_param: Optional filter by message status ('pending', 'delivered', 'failed')
         order: Sort by created_at, 'asc' (default, oldest first) or 'desc' (newest first)
         sender_id: Optional filter returning only messages from this sender
+        after_id: Optional cursor: only messages with a higher id, 'asc' then sorts by id
 
     Returns:
-        List of inbox messages with sender_id, message, created_at, status
+        List of inbox messages with id, sender_id, message, created_at, status and
+        is_system_notice (true for a notice CAO itself wrote)
     """
     try:
         # Convert status filter if provided
@@ -11660,6 +11668,7 @@ async def get_inbox_messages_endpoint(
             status=status_filter,
             sender_id=sender_id,
             newest_first=order == "desc",
+            after_id=after_id,
         )
 
         # Convert to response format
@@ -11673,6 +11682,7 @@ async def get_inbox_messages_endpoint(
                     "message": msg.message,
                     "status": msg.status.value,
                     "created_at": msg.created_at.isoformat() if msg.created_at else None,
+                    "is_system_notice": msg.is_system_notice,
                 }
             )
 

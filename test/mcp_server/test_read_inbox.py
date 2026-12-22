@@ -33,6 +33,13 @@ def _http(payload, status=200):
     return response
 
 
+def _answer(override, payload):
+    """``override`` if the test set one; an error response is falsy, so compare with None."""
+    if isinstance(override, Exception):
+        raise override
+    return _http(payload) if override is None else override
+
+
 @pytest.fixture
 def api(monkeypatch):
     """The CAO API: ``calls`` holds what the tool asked for, in order."""
@@ -41,16 +48,11 @@ def api(monkeypatch):
 
     def post(url, json=None, **_kwargs):
         fake.calls.append(("POST", url, json))
-        answer = fake.marked or _http({"marked": json["ids"], "working": True})
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
+        return _answer(fake.marked, {"marked": json["ids"], "working": True})
 
     def get(url, params=None, **_kwargs):
         fake.calls.append(("GET", url, params))
-        if isinstance(fake.read, Exception):
-            raise fake.read
-        return fake.read or _http(fake.rows)
+        return _answer(fake.read, fake.rows)
 
     monkeypatch.setattr(requests, "post", post)
     monkeypatch.setattr(requests, "get", get)
@@ -107,31 +109,37 @@ def test_a_reader_that_is_not_working_is_told(api):
 
 
 @pytest.mark.parametrize(
-    "failure",
-    [requests.ConnectionError("no server"), _http({"detail": "bad ids"}, status=422)],
+    "failure, reason",
+    [
+        (requests.ConnectionError("no server"), "no server"),
+        (_http({"detail": "bad ids"}, status=422), "bad ids"),
+    ],
     ids=["no-connection", "http-error"],
 )
-def test_a_failed_mark_reads_nothing(api, failure):
+def test_a_failed_mark_reads_nothing(api, failure, reason):
     api.marked = failure
 
     result = _read(mark_read=[4])
 
-    assert result["success"] is False and result["error"]
+    assert result["success"] is False and reason in result["error"]
     assert "messages" not in result
     assert [method for method, _, _ in api.calls] == ["POST"]
 
 
 @pytest.mark.parametrize(
-    "failure",
-    [requests.ConnectionError("no server"), _http({"detail": "broken"}, status=500)],
+    "failure, reason",
+    [
+        (requests.ConnectionError("no server"), "no server"),
+        (_http({"detail": "broken"}, status=500), "broken"),
+    ],
     ids=["no-connection", "http-error"],
 )
-def test_a_failed_read_still_reports_what_was_marked(api, failure):
+def test_a_failed_read_still_reports_what_was_marked(api, failure, reason):
     api.read = failure
 
     result = _read(mark_read=[4])
 
-    assert result["success"] is False and result["error"]
+    assert result["success"] is False and reason in result["error"]
     assert (result["marked"], result["working"]) == ([4], True)
 
 

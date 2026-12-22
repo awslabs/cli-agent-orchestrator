@@ -1528,6 +1528,96 @@ def _own_terminal_id_or_error(action: str) -> Union[str, Dict[str, Any]]:
     return own_terminal_id
 
 
+# One read_inbox page. READ_INBOX_MAX_CHARS is a choice, not a measured limit:
+# small enough that a client is unlikely to cut the tool's result short.
+READ_INBOX_MAX_CHARS = 20_000
+READ_INBOX_MAX_MESSAGES = 100
+_READ_INBOX_FIELDS = ("id", "sender_id", "created_at", "is_system_notice", "message")
+
+
+def _inbox_request_error(action: str, exc: Exception) -> str:
+    response = getattr(exc, "response", None)
+    detail = str(exc) if response is None else _extract_error_detail(response, str(exc))
+    return f"Failed to {action}: {detail}"
+
+
+def _read_inbox_impl(mark_read: Optional[List[int]], after_id: int) -> Dict[str, Any]:
+    """Implementation of read_inbox: mark first, then read one page."""
+    own_terminal_id = _own_terminal_id_or_error("read the inbox")
+    if isinstance(own_terminal_id, dict):
+        return own_terminal_id
+    path = f"/terminals/{own_terminal_id}/inbox/messages"
+
+    result: Dict[str, Any] = {"success": True}
+    if mark_read:
+        try:
+            answer = mcp_utils.post_body_json(f"{path}/read", {"ids": mark_read})
+            result.update(marked=answer["marked"], working=answer["working"])
+        except Exception as e:
+            return {"success": False, "error": _inbox_request_error("mark messages as read", e)}
+
+    try:
+        rows = mcp_utils.get_json(
+            path, status="pending", limit=READ_INBOX_MAX_MESSAGES, after_id=after_id
+        )
+        messages: List[Dict[str, Any]] = []
+        size = 0
+        for row in rows:
+            size += len(row["message"])
+            if messages and size > READ_INBOX_MAX_CHARS:
+                break
+            messages.append({field: row[field] for field in _READ_INBOX_FIELDS})
+    except Exception as e:
+        return {**result, "success": False, "error": _inbox_request_error("read the inbox", e)}
+    more = len(messages) < len(rows) or len(rows) == READ_INBOX_MAX_MESSAGES
+    return {**result, "messages": messages, "more": more}
+
+
+@mcp.tool()
+async def read_inbox(
+    mark_read: Optional[List[int]] = Field(
+        default=None,
+        description=(
+            "Ids of messages you have read in full and dealt with. They are marked before "
+            "anything is read, and are never typed into your terminal. At most 100 per call."
+        ),
+    ),
+    after_id: int = Field(
+        default=0,
+        description="Return only messages with a higher id. Pass the last id of the previous page.",
+    ),
+) -> Dict[str, Any]:
+    """Read the messages waiting for you, and mark the ones you have dealt with.
+
+    A message that arrives while you work waits until you are ready, and is
+    then typed into your terminal, one per turn. Use this tool to read the
+    waiting ones now. Reading marks nothing.
+
+    1. Read every page: while ``more`` is true, call again with ``after_id``
+       set to the last id you got.
+    2. Act on the messages.
+    3. Call again with ``mark_read`` set to the ids you dealt with.
+
+    A message you don't mark is typed later. So leave out any message your
+    client cut short, and any you have not dealt with yet.
+
+    When ``working`` is false, CAO did not see you in the middle of a turn and
+    marked nothing. Those messages will be typed: don't act on them twice.
+
+    Call this in your own turn, never from a background script, and don't poll
+    it in a loop.
+
+    Returns:
+        Dict with ``success``, ``messages`` (``id``, ``sender_id``,
+        ``created_at``, ``is_system_notice``, ``message``) and ``more``. After
+        ``mark_read`` also ``marked``, the ids marked by this call, and
+        ``working``. When ``success`` is false, ``error`` says why; if
+        ``marked`` is missing then too, repeat the call: marking twice is
+        harmless.
+    """
+    return _read_inbox_impl(mark_read, after_id)
+
+
 def _require_discovery_marker(own_terminal_id: str, action: str) -> Optional[Dict[str, Any]]:
     """Enforce the discovery opt-in marker (issue #432 design discussion).
 

@@ -4920,6 +4920,7 @@ def get_inbox_messages(
     status: Optional[MessageStatus] = None,
     sender_id: Optional[str] = None,
     newest_first: bool = False,
+    after_id: Optional[int] = None,
 ) -> List[InboxMessage]:
     """Get inbox messages with optional status and sender filters.
 
@@ -4934,9 +4935,11 @@ def get_inbox_messages(
         sender_id: Optional filter by sender id (None = all senders)
         newest_first: When True, order by created_at descending so ``limit``
             keeps the newest messages. Defaults to False.
+        after_id: Only messages with a higher id. Oldest-first results are then
+            ordered by id, so the last id returned is a cursor that skips none.
 
     Returns:
-        List of inbox messages ordered by creation time
+        List of inbox messages ordered by creation time, or by id (see ``after_id``)
     """
     with SessionLocal() as db:
         query = db.query(InboxModel).filter(InboxModel.receiver_id == receiver_id)
@@ -4947,10 +4950,12 @@ def get_inbox_messages(
         if sender_id is not None:
             query = query.filter(InboxModel.sender_id == sender_id)
 
-        created_at_order = (
-            InboxModel.created_at.desc() if newest_first else InboxModel.created_at.asc()
-        )
-        messages = query.order_by(created_at_order).limit(limit).all()
+        order = InboxModel.created_at.desc() if newest_first else InboxModel.created_at.asc()
+        if after_id is not None:
+            query = query.filter(InboxModel.id > after_id)
+            if not newest_first:
+                order = InboxModel.id.asc()
+        messages = query.order_by(order).limit(limit).all()
 
         return [_inbox_message_from_row(msg) for msg in messages]
 
