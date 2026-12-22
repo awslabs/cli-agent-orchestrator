@@ -1,0 +1,24 @@
+[project]
+name = "cao-hierarchical-factory"
+version = "0.1.0"
+description = "Simulation-only 3-layer CAO organization: a supervisor, three team managers, and their robot teams"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = [
+    # CVE-2026-114605 and CVE-2026-128089: dnspython comes in via fastmcp -> pydantic[email] -> email-validator,
+    # and only 2.9.2 and later are fixed. The lock pins it; this floor holds for pip installs too.
+    "dnspython>=2.9.2",
+    "fastmcp==4.2.9",
+    "httpx2==2.18.1",
+    "mujoco==4.1.0",
+    "pydantic>=2.11,<3",
+    "pyyaml==6.0.5",
+]
+
+[dependency-groups]
+dev = ["jsonschema==4.26.0", "pytest==9.2.0", "uvicorn==0.57.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

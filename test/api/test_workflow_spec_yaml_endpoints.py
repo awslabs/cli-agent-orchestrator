@@ -30,6 +30,7 @@ PYTHON_GOOD = 'def main():\n    """A spec that lints clean."""\n    return {"ok"
 def _spec_yaml(name: str, prompt: str = "do it", *, mode: str = "sequential") -> str:
     """A spec in the builder's style: every key and string value JSON-quoted."""
     return (
+        '"version": 2\n'
         f'"name": "{name}"\n'
         '"description": "a builder spec"\n'
         f'"mode": "{mode}"\n'
@@ -40,6 +41,7 @@ def _spec_yaml(name: str, prompt: str = "do it", *, mode: str = "sequential") ->
         '    "provider": "claude_code"\n'
         '    "agent": "developer"\n'
         f'    "prompt": "{prompt}"\n'
+        '    "next":\n'
     )
 
 
@@ -132,10 +134,10 @@ def test_python_create_response_is_unchanged(client, spec_dir, body_tier):
         pytest.param("broken", "name: [unclosed\n", "malformed YAML", id="does-not-parse"),
         pytest.param(
             "agg",
-            '"name": "agg"\n"steps":\n'
-            '  - {"id": "dup", "provider": "p", "agent": "a", "prompt": "x"}\n'
-            '  - {"id": "dup", "provider": "p", "agent": "a", "prompt": "y"}\n'
-            '  - {"id": "bad id!", "provider": "p", "agent": "a", "prompt": "z"}\n',
+            '"version": 2\n"name": "agg"\n"steps":\n'
+            '  - {"id": "dup", "provider": "p", "agent": "a", "prompt": "x", "next": null}\n'
+            '  - {"id": "dup", "provider": "p", "agent": "a", "prompt": "y", "next": null}\n'
+            '  - {"id": "bad id!", "provider": "p", "agent": "a", "prompt": "z", "next": null}\n',
             "duplicate step id 'dup'; step id 'bad id!' is invalid",
             id="grammar-lists-errors",
         ),
@@ -200,7 +202,13 @@ def test_get_returns_the_yaml_spec_with_path_source_and_hash(client, spec_dir):
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert set(body) == set(WorkflowSpec.model_fields) | {"path", "source", "content_hash"}
+    assert set(body) == set(WorkflowSpec.model_fields) | {
+        "path",
+        "source",
+        "content_hash",
+        "format_version",
+        "needs_upgrade",
+    }
     assert body["source"] == source
     assert body["content_hash"] == _sha((spec_dir / "shown.yaml").read_bytes())
     assert body["path"].endswith("shown.yaml")
@@ -416,7 +424,13 @@ def test_validate_yaml_source_returns_the_validation_result_shape(client):
     resp = client.post("/workflows/validate", json={"source": _spec_yaml("v"), "tier": "yaml"})
 
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"status": "pass", "reserved_notes": [], "errors": []}
+    assert resp.json() == {
+        "status": "pass",
+        "reserved_notes": [],
+        "errors": [],
+        "format_version": 2,
+        "removed_keys": [],
+    }
 
 
 def test_validate_yaml_source_reports_reserved_and_failed_verdicts(client):
@@ -446,6 +460,8 @@ def test_validate_yaml_source_over_the_cap_fails_with_the_write_message(client):
         "status": "fail",
         "reserved_notes": [],
         "errors": [f"spec exceeds {WORKFLOW_MAX_SPEC_BYTES} bytes (max)"],
+        "format_version": 2,
+        "removed_keys": [],
     }
 
 
@@ -497,6 +513,7 @@ def test_validate_lone_surrogate_yaml_source_is_400():
 def _builder_yaml(name: str, *, call: str = "handoff", params: str = "") -> str:
     """What the builder writes: call always present, params only when non-empty."""
     return (
+        '"version": 2\n'
         f'"name": "{name}"\n'
         '"description": ""\n'
         '"mode": "sequential"\n'
@@ -506,6 +523,7 @@ def _builder_yaml(name: str, *, call: str = "handoff", params: str = "") -> str:
         '    "provider": "claude_code"\n'
         '    "agent": "sqs-sender-beta"\n'
         f'    "call": "{call}"\n' + params + '    "prompt": "Send message 01."\n'
+        '    "next":\n'
     )
 
 

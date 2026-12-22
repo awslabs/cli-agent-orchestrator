@@ -21,7 +21,7 @@ The example flow asks a simple world trivia question every morning at 7:30 AM.
 cao-server
 
 # 2. In another terminal, add a flow
-cao schedule add examples/flow/morning-trivia.md
+cao schedule add examples/basics/scheduled-flow/morning-trivia.md
 
 # 3. List flows to see schedule and status
 cao schedule list
@@ -171,7 +171,7 @@ These changes affect `POST /flows` and `cao schedule add`. A request with a vali
 
 ## Workflow scheduling example
 
-[`examples/workflows/pr-health/`](../examples/workflows/pr-health/) combines a
+[`examples/showcases/pr-health/`](../examples/showcases/pr-health/) combines a
 parameterized Python workflow with a scheduled flow. Its weekly cron entry uses
 a deterministic guard to produce an exact 14-day cadence across month
 boundaries. Scheduled runs default to non-mutating dry-run mode.

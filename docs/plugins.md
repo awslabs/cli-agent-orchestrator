@@ -4,7 +4,7 @@
 > unrelated plugin systems. **Event plugins** — this page — are Python packages
 > that run inside the `cao-server` process and react to CAO lifecycle events.
 > **Agent plugins** are portable packages of skills and MCP servers conforming
-> to the open [Agent Plugins 1.0.0](https://agent-plugins.org/specification)
+> to the open [Agent Plugins 1.0.0 and 1.1.0](https://agent-plugins.org/specification)
 > specification, installed with `cao plugin add`. Different formats, different
 > audiences, different code. Throughout CAO's documentation "event plugin" and
 > "agent plugin" are always written in full; bare "plugin" appears only inside a
@@ -20,7 +20,7 @@ Typical uses today:
 
 **Important:** plugins today are **observers only**. They receive events *after* the corresponding action has already happened, and cannot block, modify, or reject CAO operations. See [Future improvements](#future-improvements) for planned additions.
 
-For ready-to-try reference plugins, see [`examples/plugins/`](../examples/plugins).
+For ready-to-try reference plugins, see [`examples/integrations/plugins/`](../examples/integrations/plugins).
 
 ## Quick start: your first plugin event
 
@@ -32,7 +32,7 @@ This walkthrough takes you from a fresh clone to seeing plugin events fire end-t
    guide's [source-checkout setup](../DEVELOPMENT.md#getting-started).
 2. **Install the Discord plugin** into the same environment:
    ```bash
-   uv pip install -e examples/plugins/cao-discord
+   uv pip install -e examples/integrations/plugins/cao-discord
    ```
 3. **Configure the plugin** — create a `.env` file in the repo root (where you'll run `cao-server`):
    ```dotenv
@@ -52,7 +52,7 @@ For detailed installation options, configuration, and troubleshooting, continue 
 
 ## Installing a plugin
 
-Plugins are standard Python packages distributed with a `cao.plugins` entry point. Installing a plugin means installing that package into the same Python environment `cao-server` runs from, configuring it, and restarting the server. The Discord example plugin at [`examples/plugins/cao-discord`](../examples/plugins/cao-discord) is used throughout this section.
+Plugins are standard Python packages distributed with a `cao.plugins` entry point. Installing a plugin means installing that package into the same Python environment `cao-server` runs from, configuring it, and restarting the server. The Discord example plugin at [`examples/integrations/plugins/cao-discord`](../examples/integrations/plugins/cao-discord) is used throughout this section.
 
 ### 1. Install the plugin package
 
@@ -65,7 +65,7 @@ uv pip install <plugin-package>
 For the local Discord example:
 
 ```bash
-uv pip install -e examples/plugins/cao-discord
+uv pip install -e examples/integrations/plugins/cao-discord
 ```
 
 Plugins are discovered at server startup via the `cao.plugins` Python entry-point group — there is no separate "register" step.

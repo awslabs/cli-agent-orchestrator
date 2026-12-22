@@ -31,7 +31,7 @@ hierarchy view with supervisor/worker relationships and rolling status.
 `agent_card` with your name, provider, and status makes you visible in the
 dashboard hierarchy.
 
-**Example:** `examples/ag-ui/ag-ui-supervisor-dashboard/`
+**Example:** `examples/ui/ag-ui/ag-ui-supervisor-dashboard/`
 
 ## MultiAgentSessionTimeline
 
@@ -45,7 +45,7 @@ dashboard hierarchy.
 **Agent interaction:** Every `handoff` or `assign` you perform generates timeline
 entries. The timeline shows delegation chains, parallel work, and message flow.
 
-**Example:** `examples/ag-ui/ag-ui-session-timeline/`
+**Example:** `examples/ui/ag-ui/ag-ui-session-timeline/`
 
 ## AgentHandoffWithApproval
 
@@ -63,6 +63,7 @@ entries. The timeline shows delegation chains, parallel work, and message flow.
 - REST: `POST /agui/v1/interrupts/{id}/resume` with `{"decision": "approve"|"deny"|"edit", "edited_text": "..."}`
 - Run plane: `resume[]` mapping in the `POST /agui/v1/run` SSE stream
 - `claude-code:permission_request` offers only approve and deny; an `edit` decision on it is refused (422 on REST, `RUN_ERROR` on the run plane) before anything is typed, and the interrupt stays pending. If an approve or deny delivery for the same interrupt is already in flight, a later `edit` joins it instead and returns that decision's outcome, which names the delivered decision; nothing is typed for the edit.
+- `claude-code:plan_approval` (Claude Code's plan dialog, found by its question or by its option rows, whose first row is "Yes, and use auto mode") offers approve only while the dialog shows a "Yes, manually approve edits" row. The approve walks the cursor to that row, waits, and presses Enter only if the cursor is there in two reads in a row, so it never turns on auto mode; otherwise nothing more is sent and the answer is refused (422 on REST, `RUN_ERROR` on the run plane). Without the row it offers deny only. `claude-code:bypass_prompt` offers deny only, `claude-code:model_upgrade_prompt` offers no action (Escape does not dismiss it; its `options` is empty), and `claude-code:trust_prompt` offers approve only while the cursor is seen on "Yes, I trust this folder", and re-reads it (two reads in a row) before the Enter. The legacy footers are the four footers CAO recognised before #1783: `↑/↓ to navigate` (AskUserQuestion), `Enter to confirm ·`, `Esc to cancel · Tab to amend` (2.1.310), and `Enter to select · <keys> to navigate` (the multi-question AskUserQuestion page), in that exact case. An approve on a `claude-code:permission_request` dialog with a legacy footer (AskUserQuestion is one) is a bare Enter, as it was before #1783. Every other Claude Code approve presses Enter only on a verified row; the trust prompt no longer gets a bare Enter, and a plan dialog with a legacy footer is still walked to its row. The exception is the "Review your answers" page of a multi-question AskUserQuestion: it is `claude-code:unknown_prompt`, its approve is a bare Enter, as it was before #1783, and that Enter submits the answers. The verified rows are: the plan's "Yes, manually approve edits", the trust prompt's "Yes, I trust this folder", or a numbered row that is exactly "Yes" in a permission dialog, each checked on a live screen in two reads in a row; with no screen to read it is not offered. On the raw path (`CAO_PYTE_STATUS=false`) a legacy footer followed by blank rows used to be missed and is now read as waiting; it gets the same bare Enter.
 
 **Concurrency model (PR #485 hardening):**
 - Per-interrupt delivery task (`_deliver_and_commit`), shielded from cancellation
@@ -70,7 +71,7 @@ entries. The timeline shows delegation chains, parallel work, and message flow.
 - Delivery failure → `DeliveryError` → REST 502 `{retryable: true}` / run-plane `RUN_ERROR`
 - Idempotent re-resume joins the existing delivery task
 
-**Example:** `examples/ag-ui/ag-ui-handoff-approval/`
+**Example:** `examples/ui/ag-ui/ag-ui-handoff-approval/`
 
 ## CrossProviderStateSync
 
@@ -82,7 +83,7 @@ providers yields a state deep-equal to `build_dashboard_snapshot`.
 **Agent interaction:** Transparent — ensures your `emit_ui` intents render
 identically regardless of which provider you run on.
 
-**Example:** `examples/ag-ui/ag-ui-cross-provider-sync/`
+**Example:** `examples/ui/ag-ui/ag-ui-cross-provider-sync/`
 
 ## Common Patterns for Agents
 

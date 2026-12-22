@@ -33,7 +33,7 @@ copilot --help
 cao-server
 
 # Install CAO agent profile into Copilot's agents directory
-cao install examples/assign/data_analyst.md --provider copilot_cli
+cao install examples/basics/assign/data_analyst.md --provider copilot_cli
 
 # Launch Copilot-backed terminal
 cao launch --agents data_analyst --provider copilot_cli
@@ -106,6 +106,13 @@ Implementation:
   MCP server only `PATH` and a few platform variables, and it expands these
   placeholders from its own environment. Without them, `workflow_return`
   cannot find the step of a structured workflow step.
+- When auth is on (local-token or IdP mode), forward `CAO_AUTH_LOCAL_TOKEN`
+  the same way, as a `${CAO_AUTH_LOCAL_TOKEN:-}` placeholder, so the server
+  can authenticate its API calls. The token value is never written into the
+  JSON. It is added only when CAO itself has a non-blank token, and only to an
+  entry whose program is one of CAO's MCP servers (`cao-mcp-server` or
+  `cao-ops-mcp-server`, also inside the `/bin/sh` working-directory wrapper CAO
+  puts around agent-plugin servers).
 - Pass the merged MCP payload inline as JSON
 
 A grant without `web_fetch` also adds `--disable-builtin-mcps` and

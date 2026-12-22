@@ -13,9 +13,14 @@ This guide covers setting up your development environment and running tests for 
 
 ### 1. Clone the Repository
 
+[Fork the repository](https://github.com/awslabs/cli-agent-orchestrator/fork)
+on GitHub. Replace `<your-username>` with your GitHub username so `origin`
+points to your fork. The `upstream` remote points to the awslabs repository.
+
 ```bash
-git clone https://github.com/awslabs/cli-agent-orchestrator.git
+git clone 'https://github.com/<your-username>/cli-agent-orchestrator.git'
 cd cli-agent-orchestrator/
+git remote add upstream https://github.com/awslabs/cli-agent-orchestrator.git
 ```
 
 ### 2. Install Dependencies
@@ -137,6 +142,35 @@ keeps it for any session and `CAO_TEST_REAL_HOME=0` forces isolation; a single
 test opts out with `@pytest.mark.real_home`. Under `pytest -n`, each worker takes
 the controller's decision, so `-n` with E2E keeps the real `HOME` too.
 
+### Keyless Orchestration E2E
+
+Install `tmux`, then run the same keyless `mock_cli` suite as CI:
+
+```bash
+(
+PRIVATE_TMUX=$(mktemp -d /tmp/cao-e2e.XXXXXX)
+trap 'env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$PRIVATE_TMUX" tmux kill-server 2>/dev/null || true; rm -f "$PRIVATE_TMUX/tmux-$(id -u)/default"; rmdir "$PRIVATE_TMUX/tmux-$(id -u)" "$PRIVATE_TMUX"' EXIT
+env -u TMUX -u TMUX_PANE -u PYTEST_ADDOPTS TMUX_TMPDIR="$PRIVATE_TMUX" CAO_MUST_RUN=e2e-mock uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_mock_cli_orchestration.py
+)
+```
+
+The tests start an isolated `cao-server` and use a real tmux session with the
+deterministic `mock_cli` fixture; no provider account or secrets are needed. If
+you run pytest from any shell, follow the private-`TMUX_TMPDIR` instructions above
+to avoid leaving a tmux server on the default socket.
+
+The same job then runs the real Claude Code CLI against a fake Anthropic
+endpoint that the test starts on 127.0.0.1 and scripts turn by turn. It needs a
+`claude` binary on `PATH` (or `CAO_E2E_CLAUDE_BIN`), but no key and no model
+call; `$HOME` is redirected, so your own Claude login is never read:
+
+```bash
+CAO_E2E_CLAUDE_BIN="$(command -v claude)" CAO_MUST_RUN=e2e-claude-fake env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_claude_code_fake_llm.py
+```
+
+This test starts its own private tmux server under `/tmp` and stops it when the
+module finishes.
+
 ### Unit Tests
 
 Most tests mock external dependencies, but the default invocation is not unit-only: its
@@ -186,7 +220,9 @@ if you want the narrower, mocked-only loop.
 
 ### E2E Tests
 
-E2E tests require a running CAO server, authenticated CLI tools, and tmux:
+Most E2E tests require a running CAO server, authenticated CLI tools, and tmux.
+The keyless `test_mock_cli_orchestration.py` starts its own server and needs only tmux;
+use the private-socket command in [Keyless Orchestration E2E](#keyless-orchestration-e2e).
 
 ```bash
 # Run all E2E tests
@@ -213,10 +249,10 @@ uv run pytest -n auto
 
 Run this before opening a PR — it is the exact command in `.github/workflows/ci.yml`. It
 uses the same `-m "not e2e"` marker filter as the default unit-test command above, but is
-not a superset of it: it additionally `--ignore`s the two paths below (needing an
-authenticated external CLI, or live providers), so over `test/` it collects a slightly
-*smaller* population, with coverage scoped to `src/cli_agent_orchestrator` instead of all
-of `src`:
+not a superset of it: it additionally `--ignore`s the authenticated Kiro provider
+test and `test/e2e` (which includes both live-provider and keyless tests). Over
+`test/` it collects a slightly *smaller* population, with coverage scoped to
+`src/cli_agent_orchestrator` instead of all of `src`:
 
 ```bash
 uv run pytest test/ \
@@ -227,6 +263,18 @@ uv run pytest test/ \
 
 uv run python scripts/validate_markdown_links.py
 ```
+
+The separate **E2E (mock_cli)** CI job runs the same `mock_cli` pytest selection on a
+fresh runner with the default tmux socket and `--basetemp` for pytest's temp
+files. Unlike the local command in [Keyless Orchestration E2E](#keyless-orchestration-e2e),
+its mock_cli step (Run keyless orchestration e2e) does not set a private
+`TMUX_TMPDIR` or stop a tmux server afterward. The job's real Claude Code step
+(Run real Claude Code e2e against a fake model) does both: its fixture starts a
+private tmux server under `/tmp` and stops it at teardown. That step covers only
+the Claude Code version that `CLAUDE_CODE_VERSION` in
+`.github/actions/install-claude-code/action.yml` pins. Screen layouts that
+`claude_code.py` handles from later releases are not exercised there until the
+pin moves.
 
 ### Test Markers
 
@@ -311,7 +359,8 @@ uv run python scripts/validate_markdown_links.py
 ### 1. Create a Feature Branch
 
 ```bash
-git checkout -b feature/your-feature-name
+git fetch upstream
+git checkout -b feat/your-feature-name upstream/main
 ```
 
 ### 2. Make Changes
@@ -347,20 +396,37 @@ uv run python scripts/mypy_ratchet.py
 
 ```bash
 git add .
-git commit -m "Add feature: description"
-git push origin feature/your-feature-name
+git commit -m "feat: add a provider setup check"
+git push -u origin feat/your-feature-name
 ```
 
 ### 7. Create Pull Request
 
-Create a pull request on GitHub. CI will automatically run tests and code quality checks.
+On GitHub, open a pull request from your fork branch into
+`awslabs/cli-agent-orchestrator` on `main`. CI will automatically run tests
+and code quality checks.
 
 ## CI/CD
+
+### Informational PR risk label
+
+`scripts/risk_label.py` reads a JSON array of changed files from stdin; each file has
+`path`, `additions`, and `deletions` fields, and may include `previous_path` on renames.
+It prints a JSON label with matched rules,
+then one human-readable line. CODEOWNERS-owned paths are `risk: high`; unowned sensitive
+paths or changes of at least 800 non-lockfile lines or 40 non-lockfile files are
+`risk: medium`; the rest are `risk: low`. The thresholds are placeholders pending
+the sensitive-path policy and limits planned in [issue #1350](https://github.com/awslabs/cli-agent-orchestrator/issues/1350).
+The currently implemented sensitive-path list is `PATH_RULES` in `scripts/risk_label.py`;
+only `.github/CODEOWNERS` coverage raises risk to high. No workflow applies the label yet;
+running the script directly is informational, never a required check or merge blocker.
+See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a local drive step.
 
 ### Comprehensive Workflow (`ci.yml`)
 
 Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:
-- **Unit tests**: Python 3.11, 3.12 matrix with coverage
+- **Unit tests**: Python 3.11, 3.12 matrix; coverage and its 80% floor are measured on 3.12 only (3.11 runs the same selection with `--no-cov`; the Trivy regression runs on 3.12 only, as before); provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
+- **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls); then the real Claude Code CLI against a scripted fake model, including an MCP `send_message` round trip
 - **Code quality**: black, isort, ruff, mypy — all blocking; mypy via a per-file ratchet (see [SKILL.md](skills/cao-contributing/SKILL.md))
 - **Security scan**: Trivy filesystem scan — fails on a committed secret of any severity, or on a fixable CRITICAL, HIGH or UNKNOWN (not yet scored) vulnerability; fixable MEDIUM and LOW vulnerabilities are uploaded to the Security tab without failing (see [SECURITY.md](SECURITY.md#running-security-scans-locally))
 - **Dependency Security**: Full locked npm, Bun, uv, and Cargo graphs, including dev dependencies and unfixed advisories, scanned; every HIGH/CRITICAL finding in the shipped set (measured from the builds) a malware advisory anywhere, a toolchain HIGH/CRITICAL with a fix that the PR adds or changes, or any scan/producer/completeness error blocks, while other toolchain-only findings are reported without blocking. Also verifies the installed dependency mitigations. The Python 3.12 unit job runs a real-Trivy dev-inventory regression; see [SECURITY.md](SECURITY.md#full-dependency-gate).

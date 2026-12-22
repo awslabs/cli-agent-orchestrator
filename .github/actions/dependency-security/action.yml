@@ -31,6 +31,7 @@ runs:
           docusaurus/package-lock.json
           web/package-lock.json
           cao_mcp_apps/package-lock.json
+          apps/cao-shelf/kiro-crew/ui/package-lock.json
 
     - name: Verify installed mitigations independently of advisory status
       if: ${{ !cancelled() }}
@@ -72,6 +73,10 @@ runs:
         npm run build --prefix web
         npm run build:all --prefix cao_mcp_apps
         npm run build --prefix docusaurus
+        # The CAO Shelf page for Kiro Crew (not part of the mitigation loop above: it has no
+        # test:dependencies script). Its build records what the bundle contains.
+        npm ci --prefix apps/cao-shelf/kiro-crew/ui --no-audit --no-fund
+        npm run build --prefix apps/cao-shelf/kiro-crew/ui
 
     # The new-with-a-fix tier compares this change's lockfiles with the PR base, and ignore
     # entries are dated from git history (a shallow clone cannot date them), so the gate

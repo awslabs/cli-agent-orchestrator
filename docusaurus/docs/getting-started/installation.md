@@ -12,7 +12,7 @@ sidebar_position: 1
   - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`npm install -g @anthropic-ai/claude-code`) — requires Anthropic API key
   - [Kiro CLI](https://kiro.dev) — requires AWS credentials (this is the default provider)
   - [Codex](https://github.com/openai/codex) — requires OpenAI API key
-  - Or any of: Copilot CLI, Cursor CLI, Kimi CLI, OpenCode CLI, Hermes, Antigravity CLI
+  - Or any of: Copilot CLI, Cursor CLI, Kimi CLI, OpenCode CLI, Hermes, Antigravity CLI, Qwen Code, Oh My Pi, Grok Build CLI, MiniMax Code, Mistral Vibe
 - **uv** (recommended) — a fast Python package manager. Install it with:
   ```bash
   curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -105,6 +105,13 @@ This auto-detects your install method (PyPI, git, local) and runs the appropriat
 :::note
 `cao update` requires that CAO was installed as a uv tool. If you installed with pip, use `pip install --upgrade cli-agent-orchestrator` instead.
 :::
+
+## Agent-led setup
+
+To have your agent set a feature up for you, give it one of the
+[setup guides](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/setup/README.md).
+Each guide is a runbook an agent can follow step by step: every step ends with a check, and the
+guide names the steps that need your OK and the ones only you may do, such as logins and keys.
 
 ## What gets installed
 

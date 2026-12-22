@@ -86,53 +86,69 @@ In GitHub: **Settings → Environments**.
   > hatch below can run from `main`, where only the tree and PyPI are checked.
 
 **`release-deploy`** — holds the deploy key that pushes to `main`:
-- **Used by:** `release` in `release.yml` (the version bump and tag) and
-  `regenerate-agent-plugin` in `repin-agent-plugin.yml` (the repin after a publish). Both
-  run from `main`. No other job may declare `release-deploy`: an environment's secrets go
-  to every job that declares it, whether or not the job names the key.
+- **Used by:** `release` in `release.yml` (the version bump and tag),
+  `regenerate-agent-plugin` in `repin-agent-plugin.yml` (the repin after a publish) and
+  `proof` in `release-key-proof.yml` (the check in section 5, which pushes nothing). All
+  three run from `main`. No other job may declare `release-deploy`: an environment's
+  secrets go to every job that declares it, whether or not the job names the key.
   `test/scripts/test_publish_chain.py` walks every workflow file and checks three things:
-  - these two jobs are the only ones that declare the environment;
+  - these three jobs are the only ones that declare the environment;
   - every environment is a literal name, not an expression;
-  - every job that names the key declares the environment.
+  - every job that names the key declares the environment, except `source` in
+    `release-key-proof.yml`. That job must stay outside it, because it tests whether the
+    key is also visible there. It learns only yes or no, never the value.
 
   A new job that needs the key has to be added to that test on purpose.
 - **Deployment branches and tags:** selected branches and tags, with the branch `main` and
-  nothing else. Do **not** add a `v*` tag rule. A run from a tag uses the workflow files of
-  the commit the tag names, so a `v*` rule would hand the key to whatever workflow sits on
-  any commit someone tags. This is why the repin is a workflow of its own: `workflow_run`
-  always runs the copy on `main`, while `publish-to-pypi.yml` runs from the tag.
+  nothing else. A job that declares the environment on any other ref is refused, and so
+  never gets the key. Do **not** add a `v*` tag rule. A run from a tag uses the workflow
+  files of the commit the tag names, so a `v*` rule would hand the key to whatever workflow
+  sits on any commit someone tags. This is why the repin is a workflow of its own:
+  `workflow_run` always runs the copy on `main`, while `publish-to-pypi.yml` runs from the
+  tag.
 - **Required reviewers:** none. The weekly release runs unattended, and the PyPI upload
   keeps its own reviewer gate on `pypi`.
 - **Secret `RELEASE_DEPLOY_KEY`:** the private half of a write-enabled deploy key. Both
   rulesets on `main` list deploy keys as an `always` bypass actor, so this key pushes to
   `main` with no PR and no review. Keep it only as an environment secret.
 - **Rotating the key:** add the new public key as a deploy key with write access, put the
-  private key in the `release-deploy` environment secret, wait for a run that has pushed
-  with it (below), then delete the old deploy key. An environment secret takes precedence
+  private key in the `release-deploy` environment secret, wait for a run that proves the
+  new key (below), then delete the old deploy key. An environment secret takes precedence
   over a repository secret of the same name, so changing only a repository-level
   `RELEASE_DEPLOY_KEY` does nothing for these jobs. If the old key may have leaked, delete
   the old deploy key at once. Then a release or repin fails until the new key is in place.
 - **The old repository-level secret:** `RELEASE_DEPLOY_KEY` used to be a repository
   secret, which any workflow run in the repository can read, a workflow pushed on a branch
   included. It is deleted once both of these hold:
-  - the `release-deploy` environment lists `RELEASE_DEPLOY_KEY`, and the key has pushed
-    from that environment on `main` after the secret was added;
+  - the `release-deploy` environment lists `RELEASE_DEPLOY_KEY`, and a run on `main` has
+    proved the key (below) after the secret was added;
   - every tag cut before the move has been published. A publish dispatched from an older
     tag runs that tag's workflow file, which still reads the repository secret.
 
-  A repository admin then deletes it.
+  A repository admin then deletes it, following the steps in section 5.
 - **What proves the key can push:** before deleting the repository secret, a repository
   admin runs `gh secret list --env release-deploy -R awslabs/cli-agent-orchestrator` and
   confirms that `RELEASE_DEPLOY_KEY` is listed (names only, never values). After the
-  environment secret is present, either of these pushes proves the key works:
+  environment secret is present, any of these proves the key works:
   - a green `release` job of `release.yml`, which pushes the release commit and its tag;
-  - a green `regenerate-agent-plugin` run that pushed a repin commit.
+  - a green `regenerate-agent-plugin` run that pushed a repin commit;
+  - a green **Release key proof** run (section 5), whose dry-run push shows that the key
+    has write access.
 
   A repin with nothing to commit checks out with the key but never pushes, so it shows
-  only that the key can read. A green push alone does not prove the environment secret
+  only that the key can read. A green run alone does not prove the environment secret
   exists while a repository-level copy remains: without it, the job can use that copy.
-  A dispatch-only key proof is proposed in #1526. Once it is on `main`, a green run of it
-  counts as well, after checking the environment secret name.
+
+Create the environment here before anything runs against it. A job that names an
+environment which does not exist makes GitHub create it, with no rules and no secrets. The
+job then runs on any ref, and reads a repository-level secret of the same name if there is
+one.
+
+> **The live setting differed (read 2026-12-01):** `release-deploy` existed with its own
+> `RELEASE_DEPLOY_KEY`, but admitted tags matching `v*` as well as the `main` branch.
+> If the `v*` rule is still there, remove it: no job that uses the key needs to run from a
+> tag. A repository-level `RELEASE_DEPLOY_KEY` also still existed; see "The old
+> repository-level secret" above.
 
 ### 3. Protect the release tags
 
@@ -154,6 +170,47 @@ Nothing to configure — the `build` job runs `npm ci && npm run build` in `web/
 and copies `web/dist/` into `src/cli_agent_orchestrator/web_ui/` before `uv build`.
 The wheel artifact includes this per `[tool.hatch.build].artifacts` in
 `pyproject.toml`.
+
+### 5. Check the release deploy key
+
+`release.yml` and the repin job in `repin-agent-plugin.yml` push to `main` with the
+deploy key in `RELEASE_DEPLOY_KEY`. The repin job first uses it after the PyPI
+upload, so a wrong key would be found only once a release is out.
+
+To check the key with nothing at stake, run **Release key proof**
+(`release-key-proof.yml`) from `main`: `gh workflow run release-key-proof.yml --ref main`.
+It declares the `release-deploy` environment, checks out with the key, reads the
+remote, and does a dry-run push. It pushes nothing. Run it after the key or the
+environment is created or changed. The environment must exist first (section 2).
+
+What a green run means depends on where the key can be seen. A job in an
+environment gets the environment's secret if it has one, and otherwise the
+repository or organization secret of the same name. The job cannot tell which
+it got. So the workflow has a second job, outside the environment, that reports
+whether a secret of that name is visible there:
+
+- **None is visible.** The key came from the environment. Green means the
+  environment holds a key that can read and write this repository.
+- **One is visible.** Green means a key works. It does not show that the
+  environment holds one. The run carries a warning and says so in its summary.
+
+To remove the repository-level secret:
+
+1. Run the proof. It must be green; the warning is expected. Because of that warning,
+   also check that the environment lists the secret ("What proves the key can push",
+   section 2).
+2. Check that every tag cut before the key moved to the environment has been published
+   (section 2). On `main`, every job that uses the key already declares the
+   `release-deploy` environment. `TestWhoReadsTheReleaseKey` in
+   `test/scripts/test_release_key_proof.py` lists every job that names it.
+3. Delete the repository-level secret.
+4. Run the proof again with the strict input, before the next release:
+   `gh workflow run release-key-proof.yml --ref main -f require_environment_source=true`.
+   A green run is the conclusive one. A red run says which job failed:
+   - the first job: the key is still visible outside the environment, so the
+     repository-level (or an organization-level) secret was not removed;
+   - the proof job: the environment secret is missing or does not work. Set it
+     again from the deploy key, or add a new deploy key, and repeat this step.
 
 ---
 
@@ -321,7 +378,7 @@ then delete the tag and its GitHub Release and re-create both on that merge comm
 
 **Release, or `verify-release-version`, fails ("trace missing or stale"):**
 The published CAO Dojo AG-UI trace
-(`examples/ag-ui/cao-dojo/trace/cao-dojo-trace.ndjson`) is missing, or was recorded
+(`examples/ui/ag-ui/cao-dojo/trace/cao-dojo-trace.ndjson`) is missing, or was recorded
 against an older committed shape file. PRs only warn about this, because re-recording
 needs a logged-in Claude Code. **Release** runs the same check before it tags, so in
 the usual case nothing was tagged: someone with Claude Code runs `make record-agui-trace`

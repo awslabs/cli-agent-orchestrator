@@ -7,14 +7,21 @@ import logging
 import os
 import re
 import shutil
+import unicodedata
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 import click
 
-from cli_agent_orchestrator.constants import MEMORY_ARCHIVE_DEFAULT_FORMAT, MEMORY_BASE_DIR
+from cli_agent_orchestrator.constants import (
+    DATABASE_FILE,
+    MEMORY_ARCHIVE_DEFAULT_FORMAT,
+    MEMORY_BASE_DIR,
+)
 from cli_agent_orchestrator.models.memory import MemoryScope, MemoryType
+from cli_agent_orchestrator.services import memory_doctor
 from cli_agent_orchestrator.services.memory_service import MemoryDisabledError, MemoryService
 from cli_agent_orchestrator.services.settings_service import is_non_accessing_inspection_enabled
 
@@ -33,6 +40,15 @@ def _cwd_context() -> dict:
 def _run_async(coro):
     """Run an async coroutine synchronously."""
     return asyncio.run(coro)
+
+
+def _safe_report_name(name: str) -> str:
+    if any(
+        unicodedata.category(character).startswith("C") or character in "\u2028\u2029"
+        for character in name
+    ):
+        return repr(name)
+    return name
 
 
 _VALID_KEY_RE = re.compile(r"^[a-z0-9\-]+$")
@@ -57,6 +73,81 @@ def _validate_key(key: str) -> str:
 @click.group()
 def memory():
     """Manage CAO memories."""
+
+
+@memory.command(
+    name="dream", short_help="Consolidate a memory snapshot without changing its source."
+)
+@click.option(
+    "--scope", type=click.Choice(["global", "project"]), default="global", show_default=True
+)
+@click.option(
+    "--dry-run", is_flag=True, required=True, help="Required; live application is not available."
+)
+@click.option("--staging-root", type=click.Path(path_type=Path), default=None)
+def dream_cmd(scope: str, dry_run: bool, staging_root: Path | None) -> None:
+    """Consolidate an isolated memory snapshot; never change the source store."""
+    from cli_agent_orchestrator.constants import CAO_HOME_DIR, DATABASE_FILE
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.memory_dream import run_dry_run
+
+    if not settings_service.is_memory_enabled():
+        raise click.ClickException("memory is disabled; cannot run dream dry run")
+    service = _get_memory_service()
+    context = _cwd_context()
+    scope_id = service.resolve_scope_id(scope, context) if scope == "project" else None
+    if scope == "project" and not scope_id:
+        raise click.ClickException("cannot resolve project scope")
+    settings = settings_service.get_memory_settings()
+    dream_settings = settings.get("dream")
+    days = dream_settings.get("retention_days", 7) if isinstance(dream_settings, dict) else 7
+    try:
+        days = settings_service.validate_dream_retention_days(days)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    ranking = settings.get("ranking")
+    from cli_agent_orchestrator.services.memory_scoring import validate_default_sort
+
+    sort_by = validate_default_sort(
+        ranking.get("default_sort", "recency") if isinstance(ranking, dict) else "recency"
+    )
+    try:
+        report = run_dry_run(
+            service,
+            scope,
+            scope_id,
+            staging_root or CAO_HOME_DIR / "memory-dream",
+            DATABASE_FILE,
+            context=context,
+            sort_by=sort_by,
+            retention_days=days,
+        )
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        f"DRY-RUN scope={scope} approved={len(report.gate.approved)} blocked={len(report.gate.blocked)}"
+    )
+    click.echo(
+        "counts=" + ", ".join(f"{kind}:{count}" for kind, count in sorted(report.counts.items()))
+    )
+    click.echo(
+        "deferred_counts="
+        + ", ".join(
+            f"{kind}:{count}"
+            for kind, count in sorted(Counter(item.kind for item in report.deferred).items())
+        )
+    )
+    click.echo(
+        f"ranking={sort_by} metrics_before={report.gate.before} metrics_after={report.gate.after}"
+    )
+    if report.gate.reason is not None:
+        click.echo(f"gate_reason={report.gate.reason}")
+    top = (report.gate.approved + report.gate.blocked)[:20]
+    for change in top + tuple(change for change in report.gate.blocked if change not in top):
+        state = "BLOCKED" if change in report.gate.blocked else "STAGED"
+        click.echo(f"{state} {change.kind} {change.key}: {change.evidence}")
+    for finding in report.deferred[:20]:
+        click.echo(f"DEFERRED {finding.kind} {finding.key}: {finding.evidence}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -197,6 +288,24 @@ def _prepare_fixture_backup(base_dir: Path, backup: Path, findings: list[_Fixtur
         shutil.copy2(finding.path, destination, follow_symlinks=False)
 
 
+_DOCTOR_CHECK_CHOICES = (*memory_doctor.CHECK_NAMES, "all")
+
+
+def _split_words(value: str) -> tuple[str, ...]:
+    words = tuple(dict.fromkeys(w.strip().lower() for w in value.split(",") if w.strip()))
+    if not words:
+        raise click.BadParameter("give at least one word", param_hint="'--state-words'")
+    return words
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 @memory.command(name="doctor")
 @click.option(
     "--fixtures",
@@ -207,7 +316,7 @@ def _prepare_fixture_backup(base_dir: Path, backup: Path, findings: list[_Fixtur
     "--apply",
     "do_apply",
     is_flag=True,
-    help="Back up and move matching topic files into memory/.quarantine/.",
+    help="Back up and move matching topic files into memory/.quarantine/ (--fixtures only).",
 )
 @click.option(
     "--backup",
@@ -215,10 +324,128 @@ def _prepare_fixture_backup(base_dir: Path, backup: Path, findings: list[_Fixtur
     default=None,
     help="Required backup directory for --apply.",
 )
-def doctor_cmd(fixtures: bool, do_apply: bool, backup: Path | None) -> None:
-    """Inspect memory hygiene. Fixture cleanup is a dry-run by default."""
+@click.option(
+    "--check",
+    "checks",
+    multiple=True,
+    type=click.Choice(_DOCTOR_CHECK_CHOICES),
+    help=(
+        "Run a read-only check; repeat it for several, or use 'all'. state: notes that look "
+        "like working state (dry run). families: pairs of notes about the same thing. "
+        "expiry: notes the expiry sweep never reaches or has not reached. recall: recall "
+        "cost and repeats from the audit log, save counts from files and the DB. usage: "
+        "handed out vs returned vs opened. These checks never write to the memory home, "
+        "the database, the audit log or an index."
+    ),
+)
+@click.option("--json", "as_json", is_flag=True, help="Print the --check report as JSON.")
+@click.option(
+    "--state-words",
+    default=",".join(memory_doctor.DEFAULT_STATE_WORDS),
+    show_default=True,
+    help=(
+        "Comma-separated words; a note without a state tag is a state candidate when one "
+        "is a whole word of its key or title. The default lists words that name a task's "
+        "progress rather than a lasting fact. A note tagged state or kind=state is a candidate."
+    ),
+)
+@click.option(
+    "--family-threshold",
+    type=click.FloatRange(0.0, 1.0, min_open=True),
+    default=memory_doctor.DEFAULT_FAMILY_THRESHOLD,
+    show_default=True,
+    help=(
+        "Word-overlap (Jaccard) score on the title and first body lines at or above which "
+        "two notes in one scope are a family pair. Below about 0.4, short notes that only "
+        "share a topic start to pair; above it, rewordings of one note are missed."
+    ),
+)
+@click.option(
+    "--family-lines",
+    type=click.IntRange(min=1),
+    default=memory_doctor.DEFAULT_FAMILY_LINES,
+    show_default=True,
+    help="Body lines, after the title, compared for families. A note's gist is near the top.",
+)
+@click.option(
+    "--key-prefix-tokens",
+    type=click.IntRange(min=1),
+    default=memory_doctor.DEFAULT_KEY_PREFIX_TOKENS,
+    show_default=True,
+    help=(
+        "Shared leading key tokens (split on '-') that make a separate key-prefix signal. "
+        "Fewer than 3 pairs most keys that only share a product or project name."
+    ),
+)
+@click.option(
+    "--sample",
+    "sample_size",
+    type=click.IntRange(min=0),
+    default=memory_doctor.DEFAULT_SAMPLE_SIZE,
+    show_default=True,
+    help="Family pairs in the labelling sample; enough to see a false-match rate near 1 in 6.",
+)
+@click.option(
+    "--seed",
+    "sample_seed",
+    type=int,
+    default=memory_doctor.DEFAULT_SAMPLE_SEED,
+    show_default=True,
+    help="Random seed for the labelling sample, so a rerun picks the same pairs.",
+)
+@click.option(
+    "--sample-out",
+    type=click.Path(path_type=Path, dir_okay=False),
+    default=None,
+    help="Write the family labelling sample (CSV, label column empty) to this new file.",
+)
+@click.option(
+    "--labels",
+    type=click.Path(path_type=Path, exists=True, dir_okay=False),
+    default=None,
+    help="A labelled sample (label = same or different) to compute the false-match rate.",
+)
+def doctor_cmd(
+    fixtures: bool,
+    do_apply: bool,
+    backup: Path | None,
+    checks: tuple[str, ...],
+    as_json: bool,
+    state_words: str,
+    family_threshold: float,
+    family_lines: int,
+    key_prefix_tokens: int,
+    sample_size: int,
+    sample_seed: int,
+    sample_out: Path | None,
+    labels: Path | None,
+) -> None:
+    """Inspect memory hygiene. Fixture cleanup is a dry-run by default; --check only reads."""
+    if fixtures and checks:
+        raise click.UsageError("Run --fixtures and --check separately.")
+    if checks:
+        if do_apply or backup is not None:
+            raise click.UsageError("--apply and --backup work with --fixtures only.")
+        _doctor_checks(
+            checks,
+            as_json=as_json,
+            options=memory_doctor.Options(
+                state_words=_split_words(state_words),
+                family_threshold=family_threshold,
+                family_lines=family_lines,
+                key_prefix_tokens=key_prefix_tokens,
+                sample_size=sample_size,
+                sample_seed=sample_seed,
+                labels=labels,
+            ),
+            sample_out=sample_out,
+        )
+        return
     if not fixtures:
-        raise click.UsageError("Select a doctor check; currently available: --fixtures.")
+        raise click.UsageError(
+            "Select a doctor check: --fixtures, or --check "
+            f"{{{','.join(_DOCTOR_CHECK_CHOICES)}}}."
+        )
     if do_apply and backup is None:
         raise click.UsageError("--apply requires --backup PATH.")
     if backup is not None and not do_apply:
@@ -272,6 +499,47 @@ def doctor_cmd(fixtures: bool, do_apply: bool, backup: Path | None) -> None:
         moved += 1
         click.echo(f"moved {relative.as_posix()} -> {destination.relative_to(base_dir).as_posix()}")
     click.echo(f"moved={moved} backup={backup}")
+
+
+def _doctor_checks(
+    checks: tuple[str, ...],
+    *,
+    as_json: bool,
+    options: memory_doctor.Options,
+    sample_out: Path | None,
+) -> None:
+    """Run the read-only checks. The only write is the sample, outside the store."""
+    base_dir = Path(MEMORY_BASE_DIR)
+    db_path = Path(DATABASE_FILE)
+    selected = memory_doctor.CHECK_NAMES if "all" in checks else checks
+    if sample_out is not None:
+        if "families" not in selected:
+            raise click.UsageError("--sample-out needs --check families (or all).")
+        if _inside(sample_out, base_dir) or _inside(sample_out, db_path.parent):
+            raise click.UsageError(
+                "--sample-out must be outside the memory home and the database folder."
+            )
+        if sample_out.exists():
+            raise click.UsageError("--sample-out must name a new file.")
+    try:
+        report, sample = memory_doctor.run_checks(base_dir, db_path, selected, options)
+    except memory_doctor.DoctorInputError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if sample_out is not None:
+        try:
+            memory_doctor.write_sample(sample_out, sample)
+        except OSError as exc:
+            raise click.ClickException(f"cannot write the sample: {exc}") from exc
+        report["checks"]["families"]["sample"] = {
+            "path": str(sample_out),
+            "size": len(sample),
+            "seed": options.sample_seed,
+        }
+    if as_json:
+        click.echo(json.dumps(report, indent=2, sort_keys=True))
+        return
+    for line in memory_doctor.render_text(report):
+        click.echo(line)
 
 
 @memory.command(name="repair")
@@ -1315,7 +1583,7 @@ def export_cmd(fmt, scope, output, include_private, include_history, redact, pru
     "fmt",
     default=MEMORY_ARCHIVE_DEFAULT_FORMAT,
     show_default=True,
-    help="Archive format (registry-backed; 'okf' today).",
+    help="Archive format (registry-backed; 'okf' or 'claude_code_auto_memory').",
 )
 @click.option(
     "--scope",
@@ -1377,8 +1645,30 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
         f"bodies escaped: {report.bodies_escaped}  "
         f"timestamps clamped: {report.timestamps_clamped}"
     )
+    if fmt == "claude_code_auto_memory":
+        click.echo(
+            f"  parsed: {report.parsed}  duplicates: {report.duplicates}  "
+            f"skipped (file count limit exceeded): {report.skipped_limit}"
+        )
+        for rel, action in sorted(report.actions.items()):
+            origin = (
+                " (origin=provider_import)"
+                if action.startswith(("imported", "would_import"))
+                else ""
+            )
+            click.echo(f"  {_safe_report_name(rel)}: {action}{origin}")
     for rel, reason in sorted(report.errors.items()):
-        click.echo(f"  rejected '{rel}': {reason}")
+        click.echo(f"  rejected '{_safe_report_name(rel)}': {reason}")
+    if fmt == "okf":
+        # Lossy by design; one line each, only when something was not carried (#1859).
+        created_not_carried = getattr(report, "created_not_carried", 0)
+        if created_not_carried:
+            click.echo(f"  created dates not carried: {created_not_carried}")
+        history_not_imported = getattr(report, "history_not_imported", 0)
+        if history_not_imported:
+            click.echo(f"  history files not imported: {history_not_imported}")
+        for rel, warning in sorted(getattr(report, "warnings", {}).items()):
+            click.echo(f"  warning '{_safe_report_name(rel)}': {warning}")
 
 
 def _resolve_profile_path(agent_name: str) -> Path:

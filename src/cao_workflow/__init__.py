@@ -4,7 +4,7 @@
 This package runs in the SCRIPT subprocess, never in the CAO API server
 process, and imports NOTHING from ``cli_agent_orchestrator.*`` (BR-2, the
 HTTP-only boundary). Its entire public surface is ``step``, ``run_step``,
-``emit_output``, ``get_inputs``, ``StepHandle``, and the ``ShimError``
+``ephemeral``, ``EphemeralAgent``, ``emit_output``, ``get_inputs``, ``StepHandle``, and the ``ShimError``
 hierarchy.
 
 ``step`` and ``run_step`` do the same thing and differ in ONE respect:
@@ -29,7 +29,7 @@ from cao_workflow.exceptions import (
     ShimIdentityError,
     ShimTransportError,
 )
-from cao_workflow.models import StepHandle
+from cao_workflow.models import EphemeralAgent, StepHandle
 
 _RUN_STEP_PATH = "/terminals/run-step"
 
@@ -47,10 +47,15 @@ _RUN_STEP_PATH = "/terminals/run-step"
 # authoritative. Absence of a policy is NOT a member of this set — it is the
 # absence of the ``recovery`` key in the posted body (BR-8).
 _RECOVERY_POLICIES = frozenset({"idempotent", "reconcile", "manual"})
+_EPHEMERAL_TOOLS = frozenset({"fs_read", "fs_list", "fs_write", "execute_bash", "web_fetch"})
+_EPHEMERAL_TIERS = frozenset({"small", "medium", "large", "auto"})
+_EPHEMERAL_EFFORTS = frozenset({"low", "medium", "high", "auto"})
 
 __all__ = [
     "step",
     "run_step",
+    "ephemeral",
+    "EphemeralAgent",
     "emit_output",
     "get_inputs",
     "StepHandle",
@@ -61,10 +66,39 @@ __all__ = [
 ]
 
 
+def ephemeral(
+    purpose: str,
+    *,
+    brief: str,
+    tools: Optional[list[str]] = None,
+    model_tier: Optional[str] = None,
+    effort: Optional[str] = None,
+    description: Optional[str] = None,
+    provider: Optional[str] = None,
+) -> EphemeralAgent:
+    if tools is not None and (
+        not isinstance(tools, list) or any(tool not in _EPHEMERAL_TOOLS for tool in tools)
+    ):
+        raise ShimError("ephemeral tools must be server-supported tool atoms")
+    if model_tier is not None and model_tier not in _EPHEMERAL_TIERS:
+        raise ShimError("ephemeral model_tier must be small, medium, large or auto")
+    if effort is not None and effort not in _EPHEMERAL_EFFORTS:
+        raise ShimError("ephemeral effort must be low, medium, high or auto")
+    return EphemeralAgent(
+        purpose,
+        brief,
+        None if tools is None else tuple(tools),
+        model_tier,
+        effort,
+        description,
+        provider,
+    )
+
+
 def _execute_step(
     surface: str,
     provider: str,
-    agent: str,
+    agent: str | EphemeralAgent,
     prompt: str,
     /,
     *,
@@ -117,9 +151,11 @@ def _execute_step(
             "need to reuse a terminal without the identity fence."
         )
 
+    if isinstance(agent, EphemeralAgent) and opts.get("model") is not None:
+        raise ShimError("model is not allowed with EphemeralAgent; set model_tier in the spec")
+
     body: dict[str, Any] = {
         "provider": provider,
-        "agent": agent,
         "prompt": prompt,
         "env_vars": {
             "CAO_WORKFLOW_RUN_ID": run_id,
@@ -127,6 +163,10 @@ def _execute_step(
             "CAO_WORKFLOW_STEP_ID": key,
         },
     }
+    if isinstance(agent, EphemeralAgent):
+        body["agent_spec"] = agent.as_spec()
+    else:
+        body["agent"] = agent
     if timeout is not None:
         body["timeout"] = timeout
     if recovery is not None:
@@ -155,12 +195,13 @@ def _execute_step(
         # would hand the author a DEAD terminal_id labelled live. A KeyError
         # is the honest failure.
         replayed=data["replayed"],
+        waited_seconds=data.get("waited_seconds"),
     )
 
 
 def step(
     provider: str,
-    agent: str,
+    agent: str | EphemeralAgent,
     prompt: str,
     *,
     recovery: str,
@@ -220,7 +261,7 @@ def step(
 
 def run_step(
     provider: str,
-    agent: str,
+    agent: str | EphemeralAgent,
     prompt: str,
     *,
     step_id: Optional[str] = None,

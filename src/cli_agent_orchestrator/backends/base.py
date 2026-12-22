@@ -7,7 +7,7 @@ Core services depend only on this ABC, never on a concrete backend directly.
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 
@@ -307,6 +307,20 @@ class TerminalBackend(ABC):
             f"{type(self).__name__} does not implement exact-terminal cleanup",
         )
 
+    def adopt_terminal_window(self, terminal_id: str, session_name: str, window_name: str) -> None:
+        """Stamp ``terminal_id`` on a live window that carries no terminal id (#663).
+
+        For an operator who recreated a terminal's window by hand: afterwards
+        :meth:`cleanup_terminal_exact` can prove the window is this terminal's.
+        Implementations must refuse (``ValueError``) when the name does not
+        resolve to exactly one window, when that window already carries a
+        different id, or when another object already carries ``terminal_id``.
+
+        The default raises ``NotImplementedError``: a backend without exact
+        identity has nothing to stamp.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot adopt a terminal window")
+
     # --- Input ---
 
     @abstractmethod
@@ -318,6 +332,7 @@ class TerminalBackend(ABC):
         enter_count: int = 1,
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
+        pre_write_hook: Optional[Callable[[], None]] = None,
     ) -> None:
         """Send text input to a window.
 
@@ -337,6 +352,18 @@ class TerminalBackend(ABC):
             submit_delay: Seconds to wait after pasting before sending Enter, so
                 a TUI (e.g. Claude Code's Ink renderer) finishes processing the
                 paste before submission. Backends without a paste step may ignore.
+            pre_write_hook: Optional callback, invoked synchronously on the
+                calling thread exactly once, at the last point before this call
+                first writes to the pane: after any preparation that cannot
+                make the application read input (tmux: after ``load-buffer``,
+                immediately before ``paste-buffer``). A backend with no later
+                point calls it immediately before its first write. It is not
+                called when the call fails, or has nothing to write, before
+                that point. ``dispatch_input`` uses it to sample its dispatch
+                boundary as late as possible (#709), and keeps an earlier
+                sample for a backend that never calls it. The hook must not
+                raise: backends do not guard the call, so an exception
+                propagates and nothing is written.
         """
         ...
 

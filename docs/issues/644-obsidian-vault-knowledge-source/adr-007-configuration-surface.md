@@ -282,6 +282,14 @@ validate. Release one is file-edited, with `cao memory vault status` as the vali
 loads the config, reports every validation error by key, and reports nothing else until
 the config is valid.
 
+**Amendment (#722).** The whole-object setter this section deferred now exists:
+`cao config set memory.vault '<json object>'` writes the complete object after
+validating it as one unit with `VaultConfig` (plus the load path's alias
+canonicalization check), which answers the cross-field concern above. Subkeys
+(`memory.vault.*`) remain rejected, and the env-var policy is unchanged:
+`CAO_MEMORY_VAULT_ENABLED` stays disable-only. The "No CLI setter in release
+one" consequence below is superseded by this amendment.
+
 ### Documentation targets
 
 All three files exist and are edited, not created — this corrects a claim in the review:

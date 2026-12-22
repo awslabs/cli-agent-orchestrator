@@ -6,6 +6,7 @@ flow_daemon, lifespan, and the main() entry point.
 """
 
 import asyncio
+import logging
 import os
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, patch
 
@@ -33,6 +34,7 @@ from cli_agent_orchestrator.services.inbox_service import inbox_service
 from cli_agent_orchestrator.services.terminal_service import (
     IdempotencyKeyNotFound,
     IdempotentCreateFailed,
+    TerminalReattachError,
     TerminalRecordCorruptError,
 )
 from cli_agent_orchestrator.utils.skills import SkillNameError
@@ -207,7 +209,7 @@ class TestAgentProviders:
 
         assert response.status_code == 200
         data = response.json()
-        assert len(data) == 13
+        assert len(data) == 14
         names = [p["name"] for p in data]
         assert "kiro_cli" in names
         assert "claude_code" in names
@@ -222,6 +224,7 @@ class TestAgentProviders:
         assert "omp" in names
         assert "grok_cli" in names
         assert "mcode" in names
+        assert "vibe" in names
         for p in data:
             assert p["installed"] is True
 
@@ -448,7 +451,31 @@ class TestCreateSession:
             # This request does not, so it gets the must-exist behavior.
             create_working_directory=False,
             caller_ceiling=None,
+            # Data Foundation P0: lineage only.
+            spawn_primitive="operator_launch",
+            launched_from_terminal_id=None,
         )
+
+    def test_create_session_forwards_caller_id_only_when_sent(self, client):
+        stub = Terminal(
+            id="abcd1234",
+            name="w",
+            session_name="s",
+            provider="kiro_cli",
+            agent_profile="developer",
+        )
+        with patch(
+            "cli_agent_orchestrator.api.main.session_service.create_session",
+            new=AsyncMock(return_value=stub),
+        ) as mock_create:
+            client.post("/sessions", params={"agent_profile": "dev", "caller_id": "abcd1234"})
+            assert mock_create.call_args.kwargs["caller_id"] == "abcd1234"
+            client.post("/sessions", params={"agent_profile": "dev"})
+            assert "caller_id" not in mock_create.call_args.kwargs
+
+    def test_create_session_rejects_a_malformed_caller_id(self, client):
+        response = client.post("/sessions", params={"agent_profile": "dev", "caller_id": "x"})
+        assert response.status_code == 422
 
     def test_create_session_forwards_use_worktree_true(self, client):
         """Regression (review on PR #634): a fresh session used to have
@@ -475,6 +502,32 @@ class TestCreateSession:
 
         assert response.status_code == 201
         assert mock_svc.create_session.call_args.kwargs["use_worktree"] is True
+
+    @pytest.mark.parametrize("length, status", [(64, 201), (65, 422)])
+    def test_create_session_caps_launched_from_terminal_id_at_64_chars(
+        self, client, length, status
+    ):
+        """Data Foundation P0: the lineage field is bounded, as docs/api.md says."""
+        mock_terminal = Terminal(
+            id="abcd1234",
+            name="test-window",
+            session_name="test-session",
+            provider="kiro_cli",
+            agent_profile="developer",
+        )
+        with patch("cli_agent_orchestrator.api.main.session_service") as mock_svc:
+            mock_svc.create_session = AsyncMock(return_value=mock_terminal)
+            response = client.post(
+                "/sessions",
+                params={"provider": "kiro_cli", "agent_profile": "developer"},
+                json={"launched_from_terminal_id": "t" * length},
+            )
+        assert response.status_code == status, response.text
+        if status == 201:
+            kwargs = mock_svc.create_session.call_args.kwargs
+            assert kwargs["launched_from_terminal_id"] == "t" * length
+        else:
+            mock_svc.create_session.assert_not_called()
 
     def test_create_session_worktree_error_maps_to_400(self, client):
         """A working_directory that isn't a git repo is a client-input
@@ -1368,22 +1421,50 @@ class TestCreateTerminalInSession:
         assert response.status_code == 404
         assert "not found" in response.json()["detail"]
 
-    def test_create_terminal_server_error(self, client):
+    def test_create_terminal_server_error(self, client, caplog):
         """POST /sessions/{name}/terminals returns 500 on error."""
         with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
-            mock_svc.create_terminal.side_effect = Exception("TMux error")
+            mock_svc.create_terminal.side_effect = RuntimeError("boom")
 
-            response = client.post(
-                "/sessions/test-session/terminals",
-                params={
-                    "caller_id": "dcba8765",
-                    "provider": "kiro_cli",
-                    "agent_profile": "developer",
-                },
-            )
+            with caplog.at_level(logging.ERROR, logger="cli_agent_orchestrator.api.main"):
+                response = client.post(
+                    "/sessions/test-session/terminals",
+                    params={
+                        "caller_id": "dcba8765",
+                        "provider": "kiro_cli",
+                        "agent_profile": "developer",
+                    },
+                )
 
         assert response.status_code == 500
         assert "Failed to create terminal" in response.json()["detail"]
+        errors = [
+            record
+            for record in caplog.records
+            if record.name == "cli_agent_orchestrator.api.main" and record.levelno == logging.ERROR
+        ]
+        assert len(errors) == 1
+        assert errors[0].exc_info is not None
+
+    def test_create_operator_terminal_server_error_is_logged(self, client, caplog):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.create_terminal.side_effect = RuntimeError("boom")
+
+            with caplog.at_level(logging.ERROR, logger="cli_agent_orchestrator.api.main"):
+                response = client.post(
+                    "/sessions/test-session/terminals:operator",
+                    params={"provider": "kiro_cli", "agent_profile": "developer"},
+                )
+
+        assert response.status_code == 500
+        assert "Failed to create terminal" in response.json()["detail"]
+        errors = [
+            record
+            for record in caplog.records
+            if record.name == "cli_agent_orchestrator.api.main" and record.levelno == logging.ERROR
+        ]
+        assert len(errors) == 1
+        assert errors[0].exc_info is not None
 
     def test_replay_of_a_failed_create_is_424_with_the_cause(self, client):
         """Review on PR #773: distinct from a plain 500, so the caller reports
@@ -1707,6 +1788,115 @@ def test_launch_model_values_flow_through_real_sqlite_read_surfaces(client, tmp_
 class TestSendTerminalInput:
     """Tests for POST /terminals/{terminal_id}/input endpoint."""
 
+    def test_refuse_if_waiting_is_atomic_and_opt_in(self, client):
+        from cli_agent_orchestrator.models.terminal import TerminalStatus
+
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+            service.dispatch_input.return_value = 11
+            assert (
+                client.post(
+                    "/terminals/abcd1234/input", params={"message": "3", "refuse_if_waiting": True}
+                ).status_code
+                == 200
+            )
+            assert service.dispatch_input.call_args.kwargs["refuse_if_waiting"] is True
+        from cli_agent_orchestrator.services import terminal_service
+
+        with (
+            patch.object(
+                terminal_service, "get_terminal_metadata", return_value={"provider": "claude_code"}
+            ),
+            patch.object(terminal_service, "terminal_input_refusal", return_value=None),
+            patch.object(terminal_service.provider_manager, "get_provider", return_value=object()),
+            patch.object(
+                terminal_service.status_monitor,
+                "get_status",
+                return_value=TerminalStatus.WAITING_USER_ANSWER,
+            ),
+            patch.object(terminal_service, "get_backend") as backend,
+        ):
+            response = client.post(
+                "/terminals/abcd1234/input", params={"message": "3", "refuse_if_waiting": True}
+            )
+            assert response.status_code == 409
+            assert response.json()["detail"]["kind"] == "terminal_waiting_for_answer"
+            backend.return_value.send_keys.assert_not_called()
+
+    def test_refuse_if_waiting_allows_nonwaiting_input(self):
+        from cli_agent_orchestrator.models.terminal import TerminalStatus
+
+        with (
+            patch.object(
+                terminal_service,
+                "get_terminal_metadata",
+                return_value={"tmux_session": "demo", "tmux_window": "agent"},
+            ),
+            patch.object(terminal_service, "terminal_input_refusal", return_value=None),
+            patch.object(terminal_service.provider_manager, "get_provider", return_value=None),
+            patch.object(
+                terminal_service.status_monitor, "get_status", return_value=TerminalStatus.IDLE
+            ),
+            patch.object(
+                terminal_service, "inject_memory_context", side_effect=lambda message, *_: message
+            ),
+            patch.object(terminal_service, "_refuse_if_provider_gone"),
+            patch.object(terminal_service, "get_backend") as backend,
+            patch.object(terminal_service, "update_last_active"),
+        ):
+            terminal_service.dispatch_input("abcd1234", "hello", refuse_if_waiting=True)
+            backend.return_value.send_keys.assert_called_once_with(
+                "demo",
+                "agent",
+                "hello",
+                enter_count=1,
+                force_bracketed_paste=True,
+                submit_delay=0.3,
+                pre_write_hook=ANY,
+            )
+
+    def test_refuse_if_waiting_without_provider(self):
+        from cli_agent_orchestrator.models.terminal import TerminalStatus
+
+        with (
+            patch.object(
+                terminal_service,
+                "get_terminal_metadata",
+                return_value={"tmux_session": "demo", "tmux_window": "agent"},
+            ),
+            patch.object(terminal_service, "terminal_input_refusal", return_value=None),
+            patch.object(terminal_service.provider_manager, "get_provider", return_value=None),
+            patch.object(
+                terminal_service.status_monitor,
+                "get_status",
+                return_value=TerminalStatus.WAITING_USER_ANSWER,
+            ),
+            patch.object(terminal_service, "get_backend") as backend,
+        ):
+            with pytest.raises(terminal_service.TerminalInputBlockedError) as error:
+                terminal_service.dispatch_input("abcd1234", "hello", refuse_if_waiting=True)
+            assert (
+                error.value.reason
+                == terminal_service.TerminalInputBlockedReason.WAITING_USER_ANSWER
+            )
+            backend.return_value.send_keys.assert_not_called()
+
+    @pytest.mark.parametrize("reason", ["provider_error", "init_failed"])
+    def test_flagged_nonwaiting_refusal_is_not_a_waiting_conflict(self, client, reason):
+        from cli_agent_orchestrator.models.terminal import (
+            TerminalInputBlockedError,
+            TerminalInputBlockedReason,
+        )
+
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+            service.dispatch_input.side_effect = TerminalInputBlockedError(
+                "Terminal unavailable", reason=TerminalInputBlockedReason(reason)
+            )
+            response = client.post(
+                "/terminals/abcd1234/input", params={"message": "hello", "refuse_if_waiting": True}
+            )
+            assert response.status_code == 409
+            assert response.json()["detail"] == "Terminal unavailable"
+
     def test_send_input_success(self, client):
         """POST /terminals/{id}/input sends the message and names the turn it started."""
         with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
@@ -1823,6 +2013,61 @@ class TestSendTerminalInput:
 
         assert response.status_code == 500
         assert "Failed to send input" in response.json()["detail"]
+
+
+class TestReattachTerminal:
+    """Tests for POST /terminals/{terminal_id}/reattach (#663)."""
+
+    def test_reattach_success_passes_adopt(self, client):
+        result = {
+            "terminal_id": "abcd1234",
+            "session_name": "cao-s",
+            "window_name": "w",
+            "adopted": True,
+            "primed": True,
+        }
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.reattach_terminal.return_value = result
+
+            response = client.post("/terminals/abcd1234/reattach", params={"adopt": "true"})
+
+        assert response.status_code == 200
+        assert response.json() == result
+        mock_svc.reattach_terminal.assert_called_once_with("abcd1234", adopt=True)
+
+    def test_reattach_defaults_to_no_adopt(self, client):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.reattach_terminal.return_value = {}
+
+            client.post("/terminals/abcd1234/reattach")
+
+        mock_svc.reattach_terminal.assert_called_once_with("abcd1234", adopt=False)
+
+    def test_reattach_refused_is_409(self, client):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.reattach_terminal.side_effect = TerminalReattachError("pass adopt=true")
+
+            response = client.post("/terminals/abcd1234/reattach")
+
+        assert response.status_code == 409
+        assert "adopt=true" in response.json()["detail"]
+
+    def test_reattach_unknown_terminal_is_404(self, client):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.reattach_terminal.side_effect = ValueError("Terminal 'deadbeef' not found")
+
+            response = client.post("/terminals/deadbeef/reattach")
+
+        assert response.status_code == 404
+
+    def test_reattach_unexpected_error_is_500(self, client):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.reattach_terminal.side_effect = RuntimeError("tmux exploded")
+
+            response = client.post("/terminals/abcd1234/reattach")
+
+        assert response.status_code == 500
+        assert "Failed to re-attach terminal" in response.json()["detail"]
 
 
 class TestSendTerminalKey:

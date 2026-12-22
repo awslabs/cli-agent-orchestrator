@@ -18,6 +18,20 @@ from cli_agent_orchestrator.services.settings_service import SettingsUnreadableE
 from cli_agent_orchestrator.utils import atomic_file
 
 
+def test_memory_store_scope_feedback_round_trips_through_config_service(_isolated_settings):
+    assert ConfigService.get("memory.store_scope_feedback.enabled") is False
+    assert ConfigService.get_config().memory.store_scope_feedback == {"enabled": False}
+
+    ConfigService.set("memory.store_scope_feedback.enabled", True)
+    assert ConfigService.get("memory.store_scope_feedback.enabled") is True
+    assert ConfigService.list_all()["memory.store_scope_feedback.enabled"] is True
+    assert ConfigService.get_config().memory.store_scope_feedback == {"enabled": True}
+
+    with pytest.raises(ValueError):
+        ConfigService.set("memory.store_scope_feedback.enabled", "maybe")
+    assert ConfigService.get("memory.store_scope_feedback.enabled") is True
+
+
 @pytest.fixture(autouse=True)
 def _isolated_settings(tmp_path, monkeypatch):
     """Redirect both the unified file and the legacy config.json to temp paths.
@@ -38,11 +52,154 @@ def _isolated_settings(tmp_path, monkeypatch):
     return {"settings": fake_settings, "legacy": fake_legacy}
 
 
+@pytest.mark.parametrize(
+    ("memory", "expected"),
+    [
+        ({"briefing": {"enabled": True}}, True),
+        ({"briefing": {"enabled": False}}, False),
+        ({}, False),
+        ({"briefing": {"enabled": "true"}}, False),
+        ({"briefing": "true"}, False),
+    ],
+)
+def test_briefing_reader_requires_explicit_boolean_opt_in(_isolated_settings, memory, expected):
+    _isolated_settings["settings"].write_text(json.dumps({"memory": memory}))
+    assert settings_service.is_memory_briefing_enabled() is expected
+
+
+@pytest.mark.parametrize(
+    ("memory", "expected"),
+    [
+        ({"receipt": {"enabled": True}}, True),
+        ({"receipt": {"enabled": False}}, False),
+        ({}, False),
+        ({"receipt": {"enabled": "true"}}, False),
+        ({"receipt": "true"}, False),
+    ],
+)
+def test_receipt_reader_requires_explicit_boolean_opt_in(_isolated_settings, memory, expected):
+    _isolated_settings["settings"].write_text(json.dumps({"memory": memory}))
+    assert settings_service.is_memory_receipt_enabled() is expected
+
+
+def test_receipt_reader_fails_closed_on_read_error(monkeypatch):
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_settings",
+        lambda: (_ for _ in ()).throw(OSError("read failed")),
+    )
+    assert settings_service.is_memory_receipt_enabled() is False
+
+
+def test_briefing_reader_fails_closed_on_read_error(monkeypatch):
+    def fail_read():
+        raise OSError("synthetic read failure")
+
+    monkeypatch.setattr(settings_service, "get_memory_settings", fail_read)
+    assert settings_service.is_memory_briefing_enabled() is False
+
+
 class TestPrecedence:
     """CLI override > CAO_* env var > settings.json > built-in default."""
 
+    def test_briefing_opt_in_round_trip_and_invalid_value(self, _isolated_settings):
+        assert ConfigService.get("memory.briefing.enabled") is False
+        ConfigService.set("memory.briefing.enabled", True)
+        assert ConfigService.get("memory.briefing.enabled") is True
+
+        assert settings_service.is_memory_briefing_enabled() is True
+        assert json.loads(_isolated_settings["settings"].read_text())["memory"]["briefing"] == {
+            "enabled": True
+        }
+        with pytest.raises(ValueError, match="briefing.enabled must be a bool"):
+            ConfigService.set("memory.briefing.enabled", "true")
+        assert ConfigService.get("memory.briefing.enabled") is True
+
+    def test_dream_retention_is_visible_and_round_trips(self, _isolated_settings):
+        assert ConfigService.get("memory.dream.retention_days") == 7
+        assert ConfigService.list_all()["memory.dream.retention_days"] == 7
+        assert ConfigService.get_config().memory.dream.retention_days == 7
+        ConfigService.set("memory.dream.retention_days", 14)
+        assert ConfigService.get("memory.dream.retention_days") == 14
+        assert ConfigService.list_all()["memory.dream.retention_days"] == 14
+        assert ConfigService.get_config().memory.dream.retention_days == 14
+
+    def test_receipt_opt_in_round_trip_and_invalid_value(self, _isolated_settings):
+        assert ConfigService.get("memory.receipt.enabled") is False
+        assert ConfigService.get_config().memory.receipt == {"enabled": False}
+        ConfigService.set("memory.receipt.enabled", True)
+        assert ConfigService.get("memory.receipt.enabled") is True
+        assert ConfigService.get_config().memory.receipt == {"enabled": True}
+        assert settings_service.is_memory_receipt_enabled() is True
+        assert json.loads(_isolated_settings["settings"].read_text())["memory"]["receipt"] == {
+            "enabled": True
+        }
+        with pytest.raises(ValueError, match="receipt.enabled must be a bool"):
+            ConfigService.set("memory.receipt.enabled", "true")
+        assert ConfigService.get("memory.receipt.enabled") is True
+
     def test_returns_builtin_default_when_nothing_set(self, _isolated_settings):
         assert ConfigService.get("terminal.backend") == "tmux"
+
+    def test_supersede_registry_round_trip_and_empty_env(self, monkeypatch):
+        assert cs.ENV_REGISTRY["CAO_MEMORY_SUPERSEDE_AUTO"][0] == "memory.supersede.auto"
+        ConfigService.set("memory.supersede.auto", True)
+        assert ConfigService.get("memory.supersede.auto") is True
+        monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "")
+        assert ConfigService.get("memory.supersede.auto") is True
+
+    def test_entities_enabled_round_trip_and_refuses_invalid_value(self):
+        assert ConfigService.get("memory.entities.enabled") is False
+        ConfigService.set("memory.entities.enabled", True)
+        assert ConfigService.get("memory.entities.enabled") is True
+        assert settings_service.get_memory_settings()["entities"]["enabled"] is True
+        with pytest.raises(ValueError):
+            ConfigService.set("memory.entities.enabled", "yes")
+        assert ConfigService.get("memory.entities.enabled") is True
+
+    @pytest.mark.parametrize(
+        "env_value,expected",
+        [("1", True), ("off", False), ("", True), ("garbage", False)],
+    )
+    def test_entities_env_override_in_memory_settings(
+        self, _isolated_settings, monkeypatch, env_value, expected
+    ):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": True}}})
+        )
+        monkeypatch.setenv("CAO_MEMORY_ENTITIES_ENABLED", env_value)
+        assert settings_service.get_memory_settings()["entities"]["enabled"] is expected
+
+    def test_entities_get_coerces_hand_edited_non_boolean(self, _isolated_settings):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": 1}}})
+        )
+        assert ConfigService.get("memory.entities.enabled") is False
+        assert settings_service.get_memory_settings()["entities"]["enabled"] == 1
+
+    def test_typed_config_reflects_entities_settings(self, _isolated_settings):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": True, "aliases": {"host:a": "host:b"}}}})
+        )
+        assert ConfigService.get_config().memory.entities == {
+            "enabled": True,
+            "aliases": {"host:a": "host:b"},
+        }
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": 1}}})
+        )
+        assert ConfigService.get_config().memory.entities["enabled"] is False
+
+    def test_supersede_env_matches_runtime_for_on_and_whitespace(
+        self, _isolated_settings, monkeypatch
+    ):
+        monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "on")
+        assert ConfigService.get("memory.supersede.auto") is True
+        monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "   ")
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"supersede": {"auto": True}}})
+        )
+        assert ConfigService.get("memory.supersede.auto") is True
 
     def test_file_value_beats_default(self, _isolated_settings):
         _isolated_settings["settings"].write_text(json.dumps({"terminal": {"backend": "herdr"}}))

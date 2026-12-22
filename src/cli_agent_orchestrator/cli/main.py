@@ -1,16 +1,24 @@
 """Main CLI entry point for CLI Agent Orchestrator.
 
-Commands load lazily: ``cao --help`` reads only the static ``_COMMANDS`` table,
-so it imports no application code and touches no files. A command's module is
-imported the first time that command is resolved.
+Commands load lazily: ``cao --help`` reads the static ``_COMMANDS`` table and
+``settings.json`` to decide whether to show ``task``, but imports no command
+modules. A command's module is imported the first time it is resolved.
 """
 
 import importlib
+import json
+import os
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
 import click
 
 from cli_agent_orchestrator.cli.agent_guide import AGENT_GUIDE, FOOTER
+from cli_agent_orchestrator.utils.backlog_mode import (
+    attempts_active,
+    attempts_mode,
+    configured_mode,
+)
 
 try:
     __version__ = version("cli-agent-orchestrator")
@@ -23,6 +31,14 @@ _PKG = "cli_agent_orchestrator.cli.commands."
 # command's own get_short_help_str(); test/cli/test_agent_help.py enforces it.
 _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("agent", _PKG + "agent", "agent", "Orchestrate other agents from the shell.", False),
+    ("backlog", _PKG + "backlog", "backlog", "Inspect and manage the checked backlog.", False),
+    (
+        "conductor",
+        _PKG + "conductor",
+        "conductor",
+        "Manage how CAO features find your conductor.",
+        False,
+    ),
     (
         "config",
         _PKG + "config",
@@ -56,7 +72,7 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
         "plugin",
         _PKG + "agent_plugin",
         "agent_plugin",
-        "Manage agent plugins (Agent Plugins 1.0.0).",
+        "Manage agent plugins (Agent Plugins 1.0.0 and 1.1.0).",
         True,
     ),
     ("profile", _PKG + "profile", "profile", "Manage agent profiles.", False),
@@ -64,11 +80,12 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
         "remote",
         _PKG + "remote",
         "remote",
-        "Register and check experimental Remote CAO boxes.",
+        "Register, check and connect to experimental Remote CAO boxes.",
         False,
     ),
     ("schedule", _PKG + "schedule", "schedule", "Manage scheduled agent flows.", False),
     ("session", _PKG + "session", "session", "Manage CAO sessions.", False),
+    ("setup", _PKG + "setup", "setup", "Browse agent-led setup guides.", False),
     (
         "shutdown",
         _PKG + "shutdown",
@@ -78,12 +95,55 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ),
     ("skills", _PKG + "skills", "skills", "Manage installed skills.", False),
     ("terminal", _PKG + "terminal", "terminal", "Manage CAO terminals.", False),
+    (
+        "task",
+        _PKG + "task",
+        "task",
+        "Inspect tasks and perform advisory CLI actions (same-user agents can invoke them).",
+        False,
+    ),
     ("tui", _PKG + "tui", "tui", "Launch the terminal UI (bundled Rust binary).", False),
     ("update", _PKG + "update", "update", "Update CAO to the latest version.", False),
     ("worker", _PKG + "worker", "worker", "Inspect and talk to workers in a CAO cluster.", False),
     ("workflow", _PKG + "workflow", "workflow", "Author and inspect CAO workflow specs.", False),
 )
 _BY_NAME = {entry[0]: entry for entry in _COMMANDS}
+
+
+def _cli_settings() -> dict:
+    raw_home = os.environ.get("CAO_HOME_DIR", "").strip()
+    home = (
+        Path(raw_home).expanduser() if raw_home else Path.home() / ".aws" / "cli-agent-orchestrator"
+    )
+    try:
+        settings = json.loads((home / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return settings if isinstance(settings, dict) else {}
+
+
+def _enabled(settings: dict, section: str) -> bool:
+    block = settings.get(section)
+    return isinstance(block, dict) and block.get("enabled") is True
+
+
+def _backlog_mode() -> str:
+    return configured_mode(_cli_settings())
+
+
+def _attempts_visible() -> bool:
+    # The server's answer is authoritative. The CLI assumes a local installation.
+    return attempts_active(attempts_mode(_cli_settings(), True))
+
+
+def _visible(name: str) -> bool:
+    if name == "task":
+        return _enabled(_cli_settings(), "tasks")
+    if name == "backlog":
+        return _backlog_mode() != "off"
+    if name == "conductor":
+        return _attempts_visible()
+    return True
 
 
 def _add_footer(cmd: click.Command) -> None:
@@ -102,11 +162,11 @@ class _LazyGroup(click.Group):
     """Root group that imports a command's module only when the command is resolved."""
 
     def list_commands(self, ctx: click.Context) -> list[str]:
-        return sorted(_BY_NAME)
+        return sorted(name for name in _BY_NAME if _visible(name))
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
         entry = _BY_NAME.get(cmd_name)
-        if entry is None:
+        if entry is None or not _visible(cmd_name):
             return None
         _, module, attr, _, _ = entry
         cmd: click.Command = getattr(importlib.import_module(module), attr)
@@ -116,7 +176,11 @@ class _LazyGroup(click.Group):
     def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
         # Click's default resolves every command to read its short help, which
         # would import the whole application. Read the table instead.
-        rows = [(name, short) for name, _, _, short, hidden in _COMMANDS if not hidden]
+        rows = [
+            (name, short)
+            for name, _, _, short, hidden in _COMMANDS
+            if not hidden and (_visible(name))
+        ]
         limit = formatter.width - 6 - max(len(name) for name, _ in rows)
         with formatter.section("Commands"):
             formatter.write_dl(

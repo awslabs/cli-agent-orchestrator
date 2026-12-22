@@ -42,7 +42,7 @@ export function useRunProgress(runs: RunSummaryRow[]): Record<string, StepProgre
           const inspection = await api.inspectWorkflowRun(row.run_id)
           if (cancelled) return
           readFor.current.set(row.run_id, rowKey(row))
-          const value = stepProgress(inspection.steps ?? [])
+          const value = stepProgress(inspection.steps ?? [], inspection.state)
           setProgress(prev => {
             const old = prev[row.run_id]
             return old && old.reached === value.reached && old.total === value.total ? prev : { ...prev, [row.run_id]: value }

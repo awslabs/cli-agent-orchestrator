@@ -440,19 +440,33 @@ def _key_readers(workflow: str) -> set:
     }
 
 
+#: The one job that names the key and must NOT declare `release-deploy`. It asks whether a
+#: secret of that name is ALSO visible outside the environment (`!= ''`, a boolean, never the
+#: value), which it could not see from inside. `test_release_key_proof.py` pins that the
+#: boolean is all it reads. A job that uses the key never belongs here.
+KEY_NAMED_OUTSIDE_THE_ENVIRONMENT = {("release-key-proof.yml", "source")}
+
+
 @pytest.mark.parametrize("workflow", ALL_WORKFLOWS)
 def test_every_release_deploy_key_reader_uses_the_release_deploy_environment(workflow):
     for name in _key_readers(workflow):
         job = _load(workflow)["jobs"][name]
-        assert _environment_name(job) == "release-deploy", f"{workflow}: {name}"
+        if (workflow, name) in KEY_NAMED_OUTSIDE_THE_ENVIRONMENT:
+            assert "environment" not in job, f"{workflow}: {name}"
+        else:
+            assert _environment_name(job) == "release-deploy", f"{workflow}: {name}"
 
 
 @pytest.mark.parametrize(
-    ("workflow", "expected_job"),
-    [("release.yml", "release"), ("repin-agent-plugin.yml", "regenerate-agent-plugin")],
+    ("workflow", "expected_jobs"),
+    [
+        ("release.yml", {"release"}),
+        ("repin-agent-plugin.yml", {"regenerate-agent-plugin"}),
+        ("release-key-proof.yml", {"proof", "source"}),
+    ],
 )
-def test_the_two_release_jobs_are_the_readers_in_their_files(workflow, expected_job):
-    assert _key_readers(workflow) == {expected_job}, workflow
+def test_the_known_jobs_are_the_readers_in_their_files(workflow, expected_jobs):
+    assert _key_readers(workflow) == expected_jobs, workflow
 
 
 def _declarers(environment: str) -> set:
@@ -466,15 +480,23 @@ def _declarers(environment: str) -> set:
 
 #: The only jobs that may declare `release-deploy`. An environment's secrets go to every job
 #: that declares it, whether the job names the key, reads `toJSON(secrets)` or neither, so
-#: the declarers ARE the key's readers (review on #1460, F5). Add a job here only on purpose.
+#: the declarers ARE the jobs that get the environment's key (review on #1460, F5). Add a job
+#: here only on purpose.
 RELEASE_DEPLOY_JOBS = {
     ("release.yml", "release"),
     ("repin-agent-plugin.yml", "regenerate-agent-plugin"),
+    # Started by hand; checks out with the key and does a dry-run push (#1526).
+    ("release-key-proof.yml", "proof"),
 }
 
 
-def test_only_the_two_release_jobs_declare_release_deploy_in_any_workflow():
+def test_only_the_known_jobs_declare_release_deploy_in_any_workflow():
     assert _declarers("release-deploy") == RELEASE_DEPLOY_JOBS
+
+
+def test_the_jobs_that_name_the_key_are_the_declarers_and_the_source_check():
+    readers = {(workflow, name) for workflow in ALL_WORKFLOWS for name in _key_readers(workflow)}
+    assert readers == RELEASE_DEPLOY_JOBS | KEY_NAMED_OUTSIDE_THE_ENVIRONMENT
 
 
 @pytest.mark.parametrize("workflow", ALL_WORKFLOWS)

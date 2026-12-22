@@ -1,8 +1,13 @@
 """Cleanup service for old terminals, messages, and logs."""
 
 import logging
+import os
+import shutil
+import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import ModuleType
+from typing import NoReturn
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -19,7 +24,6 @@ from cli_agent_orchestrator.constants import (
     RETENTION_DAYS,
     TERMINAL_LOG_DIR,
 )
-from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.providers.manager import provider_manager
 from cli_agent_orchestrator.services.fifo_reader import fifo_manager
 from cli_agent_orchestrator.services.memory_format import parse_index_entry
@@ -80,6 +84,122 @@ def stale_terminal_runtime_is_live(terminal: TerminalModel) -> bool:
     return True
 
 
+def _raise_walk_error(error: OSError) -> NoReturn:
+    """Raise an error that :func:`os.walk` reports, so a directory it cannot list stops it.
+
+    :param error: The error from listing a directory.
+    :raises OSError: Always: ``error`` itself.
+    """
+    raise error
+
+
+def _newest_mtime(root: Path) -> float:
+    """Return the newest ``lstat().st_mtime`` of ``root`` and of every path below it.
+
+    The walk does not follow symlinks.
+
+    :param root: The directory to walk.
+    :returns: The newest modification time, as a POSIX timestamp.
+    :raises OSError: A directory could not be listed, or the age of a path could not be read.
+    """
+    newest = 0.0
+    for dirpath, dirnames, filenames in os.walk(
+        root, topdown=True, onerror=_raise_walk_error, followlinks=False
+    ):
+        base = Path(dirpath)
+        for path in (base, *(base / name for name in (*dirnames, *filenames))):
+            newest = max(newest, path.lstat().st_mtime)
+    return newest
+
+
+def _make_dirs_owner_writable(root: Path) -> None:
+    """Give the owner full access to ``root`` and to every directory below it.
+
+    Vibe 3.2 keeps copies of its own plugin packages under ``sessions/plugins/packages/``
+    with the read-only modes of their pinned checkout, and :func:`shutil.rmtree` cannot
+    unlink an entry of a directory that the owner cannot write. File modes stay as they are:
+    unlinking a file needs write access on its directory only, and a file can be a hard
+    link whose mode is shared with a path outside ``root``. The walk does not follow
+    symlinks, so no directory outside ``root`` changes.
+
+    :param root: The directory about to be deleted.
+    :raises OSError: A directory could not be listed, or its mode could not be read or
+        changed.
+    """
+    for dirpath, _, _ in os.walk(root, topdown=True, onerror=_raise_walk_error, followlinks=False):
+        mode = stat.S_IMODE(os.lstat(dirpath).st_mode)
+        if (mode & stat.S_IRWXU) != stat.S_IRWXU:
+            os.chmod(dirpath, mode | stat.S_IRWXU)
+
+
+def _cleanup_old_vibe_dirs(
+    vibe_root: Path, cutoff_ts: float, terminal_service_mod: ModuleType
+) -> int:
+    """Delete the Mistral Vibe session stores of gone terminals that aged out.
+
+    ``VibeCliProvider.cleanup`` keeps ``logs/vibe/<terminal-id>/`` (the session store,
+    which is the agent's chat, and the MCP descriptor cache) when the terminal is deleted,
+    so nothing else ever removes it. A directory is deleted only when no path in it was
+    modified since ``cutoff_ts`` AND its terminal row is gone.
+
+    Fails CLOSED: a path whose age cannot be read, a subdirectory that cannot be listed, or
+    an unanswerable row lookup keeps the directory, because a wrong "gone" deletes the chat
+    for good whereas a wrong "keep" only defers the deletion to the next sweep. A row that
+    still exists keeps it too, which covers a live terminal and a retained deferred-init
+    tombstone alike. No error leaves this function, so the later steps of
+    :func:`cleanup_old_data` still run: an unreadable ``vibe_root`` skips the sweep with a
+    warning, and an entry that cannot be inspected is kept.
+
+    :param vibe_root: ``LOG_DIR / "vibe"``, with one child directory per terminal id.
+    :param cutoff_ts: POSIX timestamp; a directory with a path modified at or after it
+        is kept.
+    :param terminal_service_mod: The ``terminal_service`` module, passed in because
+        :func:`cleanup_old_data` imports it lazily.
+    :returns: The number of directories deleted.
+    """
+    try:
+        if not vibe_root.is_dir() or vibe_root.is_symlink():
+            return 0
+        # Listed in full here: iterdir() is lazy, and its error would surface in the loop.
+        entries = list(vibe_root.iterdir())
+    except OSError as exc:
+        logger.warning("Could not list %s; skipping the Vibe session sweep: %s", vibe_root, exc)
+        return 0
+    deleted = 0
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            # A directory's own st_mtime moves only when its direct entries change,
+            # while Vibe writes each turn under sessions/unified/<sid>/journal/.
+            newest_mtime = _newest_mtime(entry)
+        except OSError as exc:
+            logger.warning("Could not read the age of %s; retaining it: %s", entry, exc)
+            continue
+        if newest_mtime >= cutoff_ts:
+            continue
+        try:
+            if terminal_service_mod.get_terminal_metadata(entry.name) is not None:
+                continue
+        except Exception as exc:  # noqa: BLE001 — an unanswerable lookup fails closed
+            logger.warning(
+                "Could not look up terminal %s; retaining its Vibe session directory: %s",
+                entry.name,
+                exc,
+            )
+            continue
+        # Caught per entry: an escaping error would skip the rest of cleanup_old_data.
+        try:
+            _make_dirs_owner_writable(entry)
+            shutil.rmtree(entry)
+        except OSError as exc:
+            logger.warning("Could not delete Vibe session directory %s: %s", entry, exc)
+            continue
+        deleted += 1
+    logger.info(f"Deleted {deleted} old Vibe session directories")
+    return deleted
+
+
 def cleanup_old_data():
     """Clean up terminals, inbox messages, and log files older than RETENTION_DAYS."""
     try:
@@ -132,11 +252,13 @@ def cleanup_old_data():
             fifo_manager.stop_reader(terminal_id)
             status_monitor.clear_terminal(terminal_id)
             if (
-                terminal.provider == ProviderType.GROK_CLI.value
+                terminal.provider in terminal_service.STALE_ROW_CLEANUP_PROVIDERS
                 and provider_manager.cleanup_provider(terminal_id) is False
             ):
                 logger.warning(
-                    "Retaining stale Grok terminal %s while cleanup is deferred", terminal_id
+                    "Retaining stale %s terminal %s while cleanup is deferred",
+                    terminal.provider,
+                    terminal_id,
                 )
                 continue
 
@@ -198,6 +320,7 @@ def cleanup_old_data():
                 if log_file.stat().st_mtime < cutoff_date.timestamp():
                     log_file.unlink()
                     server_logs_deleted += 1
+            _cleanup_old_vibe_dirs(LOG_DIR / "vibe", cutoff_date.timestamp(), terminal_service)
         logger.info(f"Deleted {server_logs_deleted} old server log files")
 
         # Clean up old handoff result records (issue #447).
@@ -212,6 +335,23 @@ def cleanup_old_data():
 
     except Exception as e:
         logger.error(f"Error during cleanup: {e}")
+    finally:
+        try:
+            from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+            if is_tasks_enabled():
+                from cli_agent_orchestrator.services.task_service import release_orphans
+
+                release_orphans()
+        except Exception as exc:
+            logger.warning("Task orphan sweep failed: %s", type(exc).__name__)
+
+    # Data Foundation P0: outside the shared try, so a failed sweep above cannot
+    # skip it (spawn_edges has no other pruner). It never raises.
+    from cli_agent_orchestrator.services import data_foundation
+
+    deleted_edges = data_foundation.prune_expired_spawn_edges()
+    logger.info(f"Deleted {deleted_edges} old spawn edges")
 
 
 # =============================================================================

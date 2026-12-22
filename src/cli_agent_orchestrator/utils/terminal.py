@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import logging
+import os
 import re
 import time
 import uuid
@@ -104,6 +105,23 @@ def generate_session_name_for_key(idempotency_key: str) -> str:
     """
     digest = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()[:8]
     return validate_tmux_name(f"{SESSION_PREFIX}{digest}", "session_name")
+
+
+_LINEAGE_TERMINAL_ID_RE = re.compile(r"^[a-f0-9]{8}$")
+
+
+def lineage_terminal_id_from_env() -> Optional[str]:
+    """``CAO_TERMINAL_ID`` for the lineage-only ``launched_from_terminal_id``, if well formed.
+
+    Only a value with the terminal-id shape (8 hex chars, ``generate_terminal_id``)
+    is sent: the field is a lineage hint, so a stale or nonstandard value in the
+    shell is dropped rather than failing the launch on the server's bound.
+    ``cao launch`` also sends the id as ``caller_id`` (from
+    ``_current_terminal_id``), which the server does refuse when the terminal
+    has no row, and which fails the launch when malformed.
+    """
+    value = os.environ.get("CAO_TERMINAL_ID")
+    return value if value and _LINEAGE_TERMINAL_ID_RE.fullmatch(value) else None
 
 
 def generate_terminal_id() -> str:
@@ -365,7 +383,13 @@ def poll_until_done(
     the answer printed may then be the previous turn's, and the warning says so.
     While NOTHING has landed since the send (counter equal to the boundary) the
     refusal has no bound -- there is no turn to be done yet, and finishing on the
-    previous frame there is exactly #735. A counter BELOW the boundary cannot
+    previous frame there is exactly #735. The server counts only output that changed
+    the screen, in the same units as the stamp and the boundary, so the terminal-mode
+    codes an idle Antigravity CLI repeats do not count as output: a send that never
+    reached the pane stays in this unbounded state instead of ending on the previous
+    answer after the grace (#1486 review). The other side: a turn whose output leaves
+    every row's text as it was is not seen as output either, so the wait times out on it
+    (docs/inbox-delivery.md, Submit Confirmation). A counter BELOW the boundary cannot
     happen within one cao-server lifetime (the boundary was sampled from it), so
     it means the server restarted and its stamps no longer share the boundary's
     timeline; the wait warns and degrades at once instead of refusing every
@@ -607,8 +631,16 @@ def wait_for_initial_delivery(
         if state == "failed":
             kind = delivery.get("kind") or "failed"
             detail = delivery.get("message") or "no detail recorded"
+            if kind in _KINDS_WRITTEN_BEFORE_THE_TASK_IS_TYPED:
+                raise click.ClickException(
+                    f"Initial message was not delivered to terminal {terminal_id} "
+                    f"({kind}): {detail}"
+                )
+            # Every other kind, and any kind added later: the task may have been
+            # typed, so do not say it was not delivered (#882).
             raise click.ClickException(
-                f"Initial message was not delivered to terminal {terminal_id} ({kind}): {detail}"
+                f"Delivery of the initial message to terminal {terminal_id} was not "
+                f"confirmed ({kind}): {detail}"
             )
         if payload.get("status") == TerminalStatus.ERROR.value:
             failure = payload.get("deferred_init_failure")
@@ -622,6 +654,24 @@ def wait_for_initial_delivery(
                 + (f": {detail}" if detail else "")
             )
         time.sleep(polling_interval)
+
+
+# Failed ``initial_delivery`` kinds the server writes only when nothing was typed
+# into the pane. For these the CLI may say "was not delivered". For every other
+# kind the task may have reached the agent, and a new kind is treated that way
+# until it is listed here.
+#
+# - ``provider_exited``: the delivery guard refused the first send because the
+#   provider process was gone (terminal_service, the ``task_dispatched`` False
+#   branch; its text says "nothing was typed into the pane").
+#
+# Not listed, on purpose: ``provider_init_error`` and ``waiting_user_answer``
+# are usually written before the send, but the handlers that write them also
+# cover a failure after it. ``interrupted``, ``interrupted_init``,
+# ``task_not_started``, ``provider_exited_after_dispatch`` and
+# ``provider_error_after_delivery`` all describe a task that was or may have
+# been typed.
+_KINDS_WRITTEN_BEFORE_THE_TASK_IS_TYPED = frozenset({"provider_exited"})
 
 
 def wait_until_terminal_status(

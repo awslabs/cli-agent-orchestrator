@@ -203,6 +203,11 @@ describe('run page helpers', () => {
     expect(stepProgress([{ state: 'completed' }, { state: 'skipped', attempts: 1 }, { state: 'skipped', attempts: 0 }])).toEqual({ reached: 2, total: 3 })
     expect(stepProgress([{ state: 'completed' }, { state: 'completed' }, { state: 'completed' }])).toEqual({ reached: 3, total: 3 })
     expect(stepProgress([{ state: 'pending' }, { state: 'pending' }])).toEqual({ reached: 0, total: 2 })
+    // In a completed run, only a condition can have skipped a step: it was reached and decided.
+    const branched = [{ state: 'completed' }, { state: 'completed' }, { state: 'skipped', attempts: 0 }]
+    expect(stepProgress(branched, 'completed')).toEqual({ reached: 3, total: 3 })
+    expect(stepProgress(branched, 'failed')).toEqual({ reached: 2, total: 3 })
+    expect(stepProgress(branched)).toEqual({ reached: 2, total: 3 })
   })
 
   it('times each settled step from its latest start to its outcome', () => {
@@ -317,8 +322,11 @@ describe('run page helpers', () => {
 // ── The Workflows home ────────────────────────────────────────────────────
 
 describe('the Workflows home', () => {
-  it('lists the runs as its main content, opens one on the run page, and Workflows goes back', async () => {
+  it('lists the selected workflow\'s runs, opens one on the run page, and Workflows goes back', async () => {
     stubFetch()
+    vi.spyOn(api, 'listWorkflows').mockResolvedValue([
+      { name: 'nightly-check', source_path: '/wf/nightly-check.yaml', mode: 'sequential', step_count: 3, description: '', indexed_at: '' },
+    ])
     const runs = [
       row('run-7f3c91a2d4e04b18', 'completed', { finished_at: at(72) }),
       row('run-0a1b2c3d4e5f6071', 'failed', { workflow_name: 'orders-audit', finished_at: at(13) }),
@@ -332,25 +340,31 @@ describe('the Workflows home', () => {
     vi.spyOn(api, 'getWorkflowRunEvents').mockResolvedValue(EMPTY_PAGE)
     vi.spyOn(api, 'getWorkflowSpec').mockResolvedValue(SPEC)
     render(<WorkflowsPanel />)
-    const list = await screen.findByRole('list', { name: 'Workflow runs' })
-    // The placeholder is gone, and the left column stays.
-    expect(screen.queryByText(/Select a run to inspect/)).toBeNull()
+    const list = await screen.findByRole('list', { name: 'Runs of nightly-check' })
+    // The library stays on the left, with the run form on the right.
     expect(screen.getByRole('button', { name: /New workflow/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Run a workflow/ })).toBeInTheDocument()
+    expect(screen.getByRole('searchbox', { name: 'Search workflows' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Approve a plan id/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Run a workflow/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /Run workflow/ })).toBeInTheDocument()
     const first = within(list).getByTestId('run-row-run-7f3c91a2d4e04b18')
     expect(first).toHaveTextContent('Completed')
-    expect(first).toHaveTextContent('nightly-check')
     expect(first).toHaveTextContent('run-7f3c91a2')
     expect(first).not.toHaveTextContent('run-7f3c91a2d4e04b18')
     expect(first).toHaveTextContent(formatRunStart(at(0)))
     expect(within(first).getByTestId('run-row-duration')).toHaveTextContent('1 min 12 s')
     await waitFor(() => expect(within(first).getByTestId('run-row-steps')).toHaveTextContent('3 of 3'))
-    const second = within(list).getByTestId('run-row-run-0a1b2c3d4e5f6071')
+    // A run of a workflow that is not stored is under Other runs.
+    expect(within(list).queryByTestId('run-row-run-0a1b2c3d4e5f6071')).toBeNull()
+    fireEvent.click(screen.getByTestId('library-row-other-runs'))
+    const others = await screen.findByRole('list', { name: 'Runs of Other runs' })
+    const second = within(others).getByTestId('run-row-run-0a1b2c3d4e5f6071')
     expect(second).toHaveTextContent('Failed')
+    expect(second).toHaveTextContent('orders-audit')
     await waitFor(() => expect(within(second).getByTestId('run-row-steps')).toHaveTextContent('2 of 3'))
 
-    fireEvent.click(first)
+    fireEvent.click(screen.getByTestId('library-row-nightly-check'))
+    fireEvent.click(within(await screen.findByRole('list', { name: 'Runs of nightly-check' })).getByTestId('run-row-run-7f3c91a2d4e04b18'))
     expect(await screen.findByTestId('run-page')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /New workflow/ })).toBeNull()
     expect(screen.getByRole('heading', { name: 'nightly-check' })).toBeInTheDocument()
@@ -358,7 +372,7 @@ describe('the Workflows home', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back to Workflows' }))
     expect(screen.queryByTestId('run-page')).toBeNull()
     expect(useStore.getState().selectedRunId).toBeNull()
-    expect(screen.getByRole('list', { name: 'Workflow runs' })).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Runs of nightly-check' })).toBeInTheDocument()
     await flush()
   })
 
@@ -384,7 +398,7 @@ describe('the Workflows home', () => {
     await flush()
   })
 
-  it('opens a run started from the launcher on the run page', async () => {
+  it('opens a run started from the run form on the run page', async () => {
     stubFetch()
     vi.spyOn(api, 'listWorkflows').mockResolvedValue([
       { name: 'nightly-check', source_path: '/wf/nightly-check.yaml', mode: 'sequential', step_count: 3, description: '', indexed_at: '' },
@@ -397,7 +411,6 @@ describe('the Workflows home', () => {
     )
     vi.spyOn(api, 'getWorkflowRunEvents').mockResolvedValue(EMPTY_PAGE)
     render(<WorkflowsPanel />)
-    fireEvent.click(screen.getByRole('button', { name: /Run a workflow/ }))
     const run = await screen.findByRole('button', { name: /Run workflow/ })
     await waitFor(() => expect(run).toBeEnabled())
     fireEvent.click(run)
@@ -822,6 +835,105 @@ describe('the step rail', () => {
     expect(screen.getByTestId('rail-chip-1')).toHaveTextContent('Cancelled')
     expect(screen.getByTestId('rail-detail-1')).toHaveTextContent('Stopped when the run was cancelled.')
     await flush()
+  })
+
+  const BRANCHES: WorkflowSpec = {
+    name: 'nightly-check',
+    steps: [
+      specStep('check'),
+      specStep('report', { when: "steps.check.output.verdict == 'pass'" }),
+      specStep('escalate', { when: "steps.check.output.verdict == 'fail'" }),
+    ],
+  }
+
+  it('names the steps that lead to a waiting step when the spec routes with next', async () => {
+    stubFetch(specRoute({
+      name: 'nightly-check',
+      steps: [
+        specStep('check', { next: [{ when: "steps.check.output.verdict == 'pass'", to: 'report' }, { else: 'escalate' }] }),
+        specStep('report', { next: 'notify' }),
+        specStep('escalate', { next: 'notify' }),
+        specStep('notify', { next: null }),
+        specStep('orphan', { next: null }),
+      ],
+    }))
+    render(
+      <RunDetail
+        run={inspection('running', [
+          step('check', 'running'), step('report', 'pending'), step('escalate', 'pending'), step('notify', 'pending'), step('orphan', 'pending'),
+        ])}
+        allRuns={[]}
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId('rail-detail-3')).toHaveTextContent('Starts after check.'))
+    expect(screen.getByTestId('rail-detail-2')).toHaveTextContent('Starts after check.')
+    // Not "Starts when report finishes": report never leads to escalate.
+    expect(screen.getByTestId('rail-detail-3')).not.toHaveTextContent('report')
+    expect(screen.getByTestId('rail-detail-4')).toHaveTextContent('Starts after report or escalate.')
+    expect(screen.getByTestId('rail-detail-5')).toHaveTextContent('Waiting for its turn.')
+    expect(screen.getByTestId('rail-detail-1')).not.toHaveTextContent('Waiting')
+  })
+
+  it('says a conditional step runs only if its condition holds, while it waits', async () => {
+    stubFetch(specRoute(BRANCHES))
+    render(<RunDetail run={inspection('running', [step('check', 'running'), step('report', 'pending'), step('escalate', 'pending')])} allRuns={[]} />)
+    await flush()
+    expect(screen.getByTestId('rail-detail-2')).toHaveTextContent("Runs only if steps.check.output.verdict == 'pass'")
+    expect(screen.getByTestId('rail-detail-3')).toHaveTextContent("Runs only if steps.check.output.verdict == 'fail'")
+  })
+
+  it('shows a step skipped by its condition, with the condition, and counts it in a completed run', async () => {
+    stubFetch(specRoute(BRANCHES))
+    resetRunStore({
+      wfEvents: [
+        ev(1, 'step.started', { step_id: 'check' }),
+        ev(9, 'step.completed', { step_id: 'check', state: 'completed' }),
+        ev(10, 'step.started', { step_id: 'report' }),
+        ev(20, 'step.completed', { step_id: 'report', state: 'completed' }),
+        ev(21, 'step.skipped', { step_id: 'escalate', reason: 'condition_false' }),
+        ev(22, 'run.completed'),
+      ],
+    })
+    render(
+      <RunDetail
+        run={inspection('completed', [step('check', 'completed'), step('report', 'completed'), step('escalate', 'skipped', { attempts: 0 })])}
+        allRuns={[]}
+      />,
+    )
+    await flush()
+    expect(screen.getByTestId('rail-chip-3')).toHaveTextContent('Skipped')
+    expect(screen.getByTestId('rail-detail-3')).toHaveTextContent(
+      "Skipped because its condition was false: steps.check.output.verdict == 'fail'",
+    )
+    // The last step was reached and decided, so a completed run reads 3 of 3.
+    expect(screen.getByTestId('rail-progress')).toHaveTextContent('Steps · 3 of 3')
+  })
+
+  it('says a condition was false even when the spec could not be read', async () => {
+    stubFetch()
+    resetRunStore({ wfEvents: [ev(21, 'step.skipped', { step_id: 'escalate', reason: 'condition_false' })] })
+    render(<RunDetail run={inspection('completed', [step('check', 'completed'), step('escalate', 'skipped', { attempts: 0 })])} allRuns={[]} />)
+    await flush()
+    expect(screen.getByTestId('rail-detail-2')).toHaveTextContent('Skipped because its condition was false.')
+  })
+
+  it('says a step was skipped because its prompt uses the answer of a skipped step', async () => {
+    stubFetch(specRoute(BRANCHES))
+    resetRunStore({
+      wfEvents: [
+        ev(21, 'step.skipped', { step_id: 'report', reason: 'condition_false' }),
+        ev(22, 'step.skipped', { step_id: 'escalate', reason: 'upstream_skipped' }),
+      ],
+    })
+    render(
+      <RunDetail
+        run={inspection('completed', [step('check', 'completed'), step('report', 'skipped', { attempts: 0 }), step('escalate', 'skipped', { attempts: 0 })])}
+        allRuns={[]}
+      />,
+    )
+    await flush()
+    expect(screen.getByTestId('rail-detail-3')).toHaveTextContent('Skipped because its prompt uses the answer of a skipped step.')
+    expect(screen.getByTestId('rail-progress')).toHaveTextContent('Steps · 3 of 3')
   })
 })
 

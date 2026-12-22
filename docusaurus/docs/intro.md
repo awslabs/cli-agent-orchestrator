@@ -10,7 +10,7 @@ CLI Agent Orchestrator (CAO) is a lightweight orchestration system for managing 
 
 - **Agent isolation** — Each agent runs in its own tmux window with full context separation
 - **Multiple orchestration patterns** — Handoff (synchronous), Assign (asynchronous), Send Message (direct communication)
-- **Multi-provider support** — Works with 10 CLI agent providers
+- **Multi-provider support** — Works with 14 CLI agent providers
 - **Scheduled flows** — Cron-like task scheduling for automated workflows
 - **MCP Server** — Expose orchestration capabilities to any MCP-compatible client
 - **Web UI** — Monitor and manage agent sessions from a browser dashboard
@@ -24,12 +24,16 @@ CLI Agent Orchestrator (CAO) is a lightweight orchestration system for managing 
 | Kiro CLI | `kiro_cli` |
 | Codex | `codex` |
 | Kimi CLI | `kimi_cli` |
+| Qwen Code | `qwen_cli` |
 | GitHub Copilot CLI | `copilot_cli` |
 | OpenCode CLI | `opencode_cli` |
 | Oh My Pi | `omp` |
+| Grok Build CLI | `grok_cli` |
 | Hermes | `hermes` |
 | Cursor CLI | `cursor_cli` |
 | Antigravity CLI | `antigravity_cli` |
+| MiniMax Code | `mcode` |
+| Mistral Vibe | `vibe` |
 
 > **Note:** Antigravity CLI is the Google-backed provider (formerly Gemini CLI).
 
@@ -74,4 +78,5 @@ A **profile** defines an agent's role, tools, and system prompt. Run `cao profil
 - [Quick Start](getting-started/quick-start.md)
 - [Orchestration Patterns](patterns/handoff.md)
 - [CLI Reference](reference/cli-commands.md)
+- [Setup guides an agent can follow](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/setup/README.md)
 - [GitHub Repository](https://github.com/awslabs/cli-agent-orchestrator)

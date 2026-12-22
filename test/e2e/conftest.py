@@ -264,7 +264,7 @@ def require_grok(require_cao_server: CaoServer):
     isolated_store = require_cao_server.home_dir / ".aws" / "cli-agent-orchestrator" / "agent-store"
     isolated_store.mkdir(parents=True, mode=0o700, exist_ok=True)
     for profile_name in ("analysis_supervisor", "data_analyst", "report_generator"):
-        source = repo_root / "examples" / "assign" / f"{profile_name}.md"
+        source = repo_root / "examples" / "basics" / "assign" / f"{profile_name}.md"
         target = isolated_store / f"{profile_name}.md"
         if not target.exists():
             shutil.copy2(source, target)
@@ -299,7 +299,7 @@ def require_minimax_code(require_cao_server: CaoServer):
     isolated_store = require_cao_server.home_dir / ".aws" / "cli-agent-orchestrator" / "agent-store"
     isolated_store.mkdir(parents=True, mode=0o700, exist_ok=True)
     for profile_name in ("analysis_supervisor", "data_analyst", "report_generator"):
-        source = repo_root / "examples" / "assign" / f"{profile_name}.md"
+        source = repo_root / "examples" / "basics" / "assign" / f"{profile_name}.md"
         target = isolated_store / f"{profile_name}.md"
         if not target.exists():
             shutil.copy2(source, target)
@@ -443,4 +443,56 @@ def require_qwen_cli(require_cao_server: CaoServer):
     for name in ("analysis_supervisor", "data_analyst", "report_generator"):
         dest = store / f"{name}.md"
         if not dest.exists():
-            shutil.copy2(repo / "examples" / "assign" / f"{name}.md", dest)
+            shutil.copy2(repo / "examples" / "basics" / "assign" / f"{name}.md", dest)
+
+
+#: Files of a Vibe home that a CAO-started Vibe needs: its settings, its API key or login
+#: record, and two caches. The hook-free Vibe home of the Gate 3 live run held exactly these.
+_VIBE_HOME_FILES = (
+    "config.toml",
+    ".env",
+    "auth_mechanism.json",
+    "model_catalog_cache.json",
+    "whoami_cache.json",
+)
+
+
+@pytest.fixture()
+def require_vibe(require_cao_server: CaoServer):
+    """Skip unless Mistral Vibe is installed and set up; give the server a hook-free Vibe home.
+
+    The managed server redirects ``HOME``, so the Vibe it starts finds no ``~/.vibe``.
+    The files of ``_VIBE_HOME_FILES`` are linked, never copied, from the developer's Vibe
+    home (``VIBE_HOME``, else ``~/.vibe``) into the server's ``HOME/.vibe``. No credential
+    bytes land in the test home, and the developer's ``hooks.toml`` and ``AGENTS.md`` stay
+    out, so none of their hooks runs in an e2e turn. CAO forwards ``HOME`` to the panes it
+    creates but neither ``VIBE_HOME`` nor ``MISTRAL_API_KEY``
+    (``TmuxClient._forwarded_server_env``), so the setup check looks only for a login file
+    (``.env`` or ``auth_mechanism.json``) that the links make visible in ``HOME/.vibe``.
+    The assign example profiles are copied into the server's agent store.
+    """
+    if not _cli_available("vibe"):
+        pytest.skip("Mistral Vibe not installed; see docs/vibe-cli.md for installation")
+
+    configured = os.environ.get("VIBE_HOME", "").strip()
+    # A relative link target is read from the link's directory: link by the full path.
+    source_home = (Path(configured).expanduser() if configured else Path.home() / ".vibe").resolve()
+    if not any((source_home / name).is_file() for name in (".env", "auth_mechanism.json")):
+        pytest.skip("Mistral Vibe is installed but not set up; run `vibe --setup`")
+
+    isolated_home = require_cao_server.home_dir / ".vibe"
+    isolated_home.mkdir(mode=0o700, exist_ok=True)
+    for name in _VIBE_HOME_FILES:
+        source = source_home / name
+        link = isolated_home / name
+        if source.is_file() and not os.path.lexists(link):
+            link.symlink_to(source)
+
+    repo_root = Path(__file__).resolve().parents[2]
+    isolated_store = require_cao_server.home_dir / ".aws" / "cli-agent-orchestrator" / "agent-store"
+    isolated_store.mkdir(parents=True, mode=0o700, exist_ok=True)
+    for profile_name in ("analysis_supervisor", "data_analyst", "report_generator"):
+        source = repo_root / "examples" / "basics" / "assign" / f"{profile_name}.md"
+        target = isolated_store / f"{profile_name}.md"
+        if not target.exists():
+            shutil.copy2(source, target)

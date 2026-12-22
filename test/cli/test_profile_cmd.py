@@ -207,6 +207,17 @@ class TestAgentsValidateCommand:
         assert result.exit_code == 0
         assert "shell:aws" in result.output
 
+    def test_model_rejects_float_concurrency(self, runner: CliRunner, tmp_path: Path):
+        path = tmp_path / "agent.md"
+        path.write_text(
+            "---\nname: agent\nkimiSwarmMaxConcurrency: 1.0\n---\n",
+            encoding="utf-8",
+        )
+        result = runner.invoke(profile, ["validate", str(path)])
+        assert result.exit_code == 1
+        assert "valid integer" in result.output
+        assert "kimiSwarmMaxConcurrency" in result.output
+
     def test_validate_not_found(self, runner: CliRunner):
         result = runner.invoke(profile, ["validate", "nonexistent.md"])
         assert result.exit_code == 1
@@ -413,6 +424,37 @@ class TestProfileListIsolated:
         assert "alpha" in result.output
         assert "beta" in result.output
         assert "2 profile(s) found" in result.output
+
+    def test_list_json_renders_profiles_sorted_by_name(self, runner: CliRunner):
+        """--json prints a JSON list of {name, source, description}, sorted by name."""
+        from unittest.mock import patch
+
+        profiles = [
+            {"name": "beta", "source": "built-in", "description": "Second agent"},
+            {"name": "alpha", "source": "local", "description": "First agent"},
+        ]
+        with patch(
+            "cli_agent_orchestrator.cli.commands.profile.list_agent_profiles",
+            return_value=profiles,
+        ):
+            result = runner.invoke(profile, ["list", "--json"])
+        assert result.exit_code == 0
+        assert json.loads(result.output) == [
+            {"name": "alpha", "source": "local", "description": "First agent"},
+            {"name": "beta", "source": "built-in", "description": "Second agent"},
+        ]
+
+    def test_list_json_empty_prints_empty_list(self, runner: CliRunner):
+        """--json with no profiles prints [] instead of the table message."""
+        from unittest.mock import patch
+
+        with patch(
+            "cli_agent_orchestrator.cli.commands.profile.list_agent_profiles",
+            return_value=[],
+        ):
+            result = runner.invoke(profile, ["list", "--json"])
+        assert result.exit_code == 0
+        assert json.loads(result.output) == []
 
 
 class TestInjectionRegression:

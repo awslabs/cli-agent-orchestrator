@@ -11,6 +11,9 @@ no-secret-leak), and the reserved seams raising ``NotBuiltYetError``.
 
 from __future__ import annotations
 
+import json
+import sqlite3
+import threading
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
 
@@ -27,10 +30,67 @@ from cli_agent_orchestrator.models.workflow import (
     WorkflowStep,
 )
 from cli_agent_orchestrator.models.workflow_runtime import StepOutputRecord
+from cli_agent_orchestrator.services import workflow_journal
 from cli_agent_orchestrator.services import workflow_service as ws
 from cli_agent_orchestrator.services.agent_step import StepExecutionError
 
 _SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
+
+
+def _flaky_terminal_write(monkeypatch):
+    attempts = []
+    original_update = workflow_journal.update_run_state
+
+    def flaky(writer):
+        def write(run_id, state, finished_at, *args):
+            attempts.append(threading.get_ident())
+            if len(attempts) <= 2:
+                raise sqlite3.OperationalError("transient journal failure")
+            return writer(run_id, state, finished_at, *args)
+
+        return write
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", flaky(original_update))
+    return attempts
+
+
+@pytest.mark.asyncio
+async def test_yaml_completion_retries_terminal_write(monkeypatch):
+    from cli_agent_orchestrator.api.main import get_workflow_run_endpoint
+
+    monkeypatch.setattr(ws, "run_agent_step", AsyncMock(return_value=_ok()))
+    loop_thread = threading.get_ident()
+    attempts = _flaky_terminal_write(monkeypatch)
+
+    result = await ws.start_run(_spec(), {}, "retry-yaml-complete")
+
+    assert result.state == RunState.COMPLETED
+    assert len(attempts) == 3
+    assert all(thread != loop_thread for thread in attempts)
+    assert workflow_journal.get_run("retry-yaml-complete").state == "completed"
+    assert ws.get_run_status("retry-yaml-complete").state == RunState.COMPLETED
+    assert (await get_workflow_run_endpoint("retry-yaml-complete", [])).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_yaml_engine_error_retries_terminal_write(monkeypatch):
+    from cli_agent_orchestrator.api.main import get_workflow_run_endpoint
+
+    monkeypatch.setattr(ws, "run_agent_step", AsyncMock(return_value=_ok()))
+    step = WorkflowStep(
+        id="s1", provider="claude_code", agent="dev", prompt="{{steps.ghost.output.x}}", next=None
+    )
+    loop_thread = threading.get_ident()
+    attempts = _flaky_terminal_write(monkeypatch)
+
+    with pytest.raises(ws.WorkflowEngineError):
+        await ws.start_run(_spec(steps=[step]), {}, "retry-yaml-error")
+
+    assert len(attempts) == 3
+    assert all(thread != loop_thread for thread in attempts)
+    assert workflow_journal.get_run("retry-yaml-error").state == "failed"
+    assert ws.get_run_status("retry-yaml-error").state == RunState.FAILED
+    assert (await get_workflow_run_endpoint("retry-yaml-error", [])).state == "failed"
 
 
 @pytest.fixture(autouse=True)
@@ -59,6 +119,19 @@ def _ok(terminal_id: str = "t1") -> AgentStepResult:
     )
 
 
+def _chain(steps):
+    """Point each step at the one below it, and the last at nothing (YAML format 2).
+
+    Every caller below builds a linear workflow, and this is the declaration order the
+    engine walked before ``next`` existed, so the sequencing the tests assert on is
+    unchanged. A step that already names a target, or carries a case list, is left alone.
+    """
+    for step, below in zip(steps, steps[1:]):
+        if step.next is None:
+            step.next = below.id
+    return steps
+
+
 def _spec(
     *,
     name: str = "wf",
@@ -78,9 +151,10 @@ def _spec(
                 output_schema=schema,
                 retries=retries,
                 on_failure=on_failure,
+                next=None,
             )
         ]
-    return WorkflowSpec(name=name, mode=mode, steps=steps)
+    return WorkflowSpec(version=2, name=name, mode=mode, steps=_chain(steps))
 
 
 def _put_valid(run_id: str, step_id: str = "s1") -> None:
@@ -149,6 +223,7 @@ async def test_workflow_step_forwards_explicit_engine(monkeypatch):
                 agent="dev",
                 prompt="go",
                 engine="kas",
+                next=None,
             )
         ]
     )
@@ -267,8 +342,10 @@ async def test_on_failure_halt_skips_successors(monkeypatch):
 
     monkeypatch.setattr(ws, "run_agent_step", AsyncMock(side_effect=_side))
     steps = [
-        WorkflowStep(id="s1", provider="p", agent="g", prompt="a", on_failure="halt", retries=0),
-        WorkflowStep(id="s2", provider="p", agent="g", prompt="b"),
+        WorkflowStep(
+            id="s1", provider="p", agent="g", prompt="a", on_failure="halt", retries=0, next=None
+        ),
+        WorkflowStep(id="s2", provider="p", agent="g", prompt="b", next=None),
     ]
     res = await ws.start_run(_spec(steps=steps), {}, "runHalt")
     assert res.state == RunState.FAILED
@@ -290,9 +367,15 @@ async def test_on_failure_continue_run_completes(monkeypatch):
     monkeypatch.setattr(ws, "run_agent_step", AsyncMock(side_effect=_side))
     steps = [
         WorkflowStep(
-            id="s1", provider="p", agent="g", prompt="a", on_failure="continue", retries=0
+            id="s1",
+            provider="p",
+            agent="g",
+            prompt="a",
+            on_failure="continue",
+            retries=0,
+            next=None,
         ),
-        WorkflowStep(id="s2", provider="p", agent="g", prompt="b"),
+        WorkflowStep(id="s2", provider="p", agent="g", prompt="b", next=None),
     ]
     res = await ws.start_run(_spec(steps=steps), {}, "runCont")
     assert res.state == RunState.COMPLETED
@@ -319,9 +402,9 @@ async def test_determinism_same_spec_same_order(monkeypatch):
     """Same spec -> identical step order, repeated (B3-RD-1)."""
     monkeypatch.setattr(ws, "run_agent_step", AsyncMock(return_value=_ok()))
     steps = [
-        WorkflowStep(id="alpha", provider="p", agent="g", prompt="a"),
-        WorkflowStep(id="beta", provider="p", agent="g", prompt="b"),
-        WorkflowStep(id="gamma", provider="p", agent="g", prompt="c"),
+        WorkflowStep(id="alpha", provider="p", agent="g", prompt="a", next=None),
+        WorkflowStep(id="beta", provider="p", agent="g", prompt="b", next=None),
+        WorkflowStep(id="gamma", provider="p", agent="g", prompt="c", next=None),
     ]
     order1 = [s.id for s in ws._topological_order(_spec(steps=steps))]
     order2 = [s.id for s in ws._topological_order(_spec(steps=steps))]
@@ -383,6 +466,7 @@ async def test_mid_run_engine_error_finalizes_record_failed(monkeypatch):
         provider="claude_code",
         agent="dev",
         prompt="use {{steps.ghost.output.x}}",
+        next=None,
     )
     with pytest.raises(ws.WorkflowEngineError, match="produced no output"):
         await ws.start_run(_spec(steps=[step]), {}, "runEngineErr")
@@ -469,8 +553,8 @@ async def test_cancel_at_boundary_skips_remaining(monkeypatch):
 
     monkeypatch.setattr(ws, "run_agent_step", AsyncMock(side_effect=_side))
     steps = [
-        WorkflowStep(id="s1", provider="p", agent="g", prompt="a"),
-        WorkflowStep(id="s2", provider="p", agent="g", prompt="b"),
+        WorkflowStep(id="s1", provider="p", agent="g", prompt="a", next=None),
+        WorkflowStep(id="s2", provider="p", agent="g", prompt="b", next=None),
     ]
     res = await ws.start_run(_spec(steps=steps), {}, "runCancel")
     assert res.state == RunState.CANCELLED
@@ -514,8 +598,8 @@ async def test_cancel_interrupts_in_flight_wait_converges_cancelled(monkeypatch)
 
     monkeypatch.setattr(ws, "run_agent_step", AsyncMock(side_effect=_hang_until_cancelled))
     steps = [
-        WorkflowStep(id="s1", provider="p", agent="g", prompt="a", retries=3),
-        WorkflowStep(id="s2", provider="p", agent="g", prompt="b"),
+        WorkflowStep(id="s1", provider="p", agent="g", prompt="a", retries=3, next=None),
+        WorkflowStep(id="s2", provider="p", agent="g", prompt="b", next=None),
     ]
     res = await ws.start_run(_spec(steps=steps), {}, "runHang")
 
@@ -545,7 +629,7 @@ async def test_cancel_clears_a_prior_retry_error_kind(monkeypatch):
 
     monkeypatch.setattr(ws, "run_agent_step", AsyncMock(side_effect=_side))
     res = await ws.start_run(
-        _spec(steps=[WorkflowStep(id="s1", provider="p", agent="g", prompt="a")]),
+        _spec(steps=[WorkflowStep(id="s1", provider="p", agent="g", prompt="a", next=None)]),
         {},
         "runCancelKind",
     )
@@ -588,8 +672,8 @@ async def test_double_cancel_is_idempotent(monkeypatch):
 
     monkeypatch.setattr(ws, "run_agent_step", AsyncMock(side_effect=_side))
     steps = [
-        WorkflowStep(id="s1", provider="p", agent="g", prompt="a"),
-        WorkflowStep(id="s2", provider="p", agent="g", prompt="b"),
+        WorkflowStep(id="s1", provider="p", agent="g", prompt="a", next=None),
+        WorkflowStep(id="s2", provider="p", agent="g", prompt="b", next=None),
     ]
     res = await ws.start_run(_spec(steps=steps), {}, "runDbl")
     assert res.state == RunState.CANCELLED
@@ -1019,8 +1103,9 @@ async def test_reprompt_keeps_the_rendered_attempt_prompt(monkeypatch):
 
     assert result.steps[0].state == StepState.COMPLETED_UNVALIDATED
     assert len(prompts) == 2
-    assert prompts[0] == "Review PR 869"
-    assert prompts[1].startswith("Review PR 869\n\n")
+    # A structured step's first prompt already asks for the answer through workflow_return.
+    assert prompts[0] == "Review PR 869\n\n" + ws._answer_instruction(spec.steps[0])
+    assert prompts[1].startswith(prompts[0] + "\n\n")
     assert "workflow_return" in prompts[1]
     assert "{{" not in prompts[1]
 
@@ -1032,6 +1117,7 @@ _BLOCK = "\n\nParameters for this step:\n"
 
 
 def _params_step(params=None, *, step_id="s1", call=None, prompt="go", **extra) -> WorkflowStep:
+    extra.setdefault("next", None)
     return WorkflowStep(
         id=step_id,
         provider="claude_code",
@@ -1145,10 +1231,26 @@ async def test_the_reprompt_repeats_the_params_block(monkeypatch):
     result = await ws.start_run(spec, {}, "params-reprompt")
 
     assert result.steps[0].state == StepState.COMPLETED_UNVALIDATED
-    first = "go" + _BLOCK + "- table-name: t1"
+    # The params block, then the answer instruction, on every prompt the step sends.
+    first = "go" + _BLOCK + "- table-name: t1\n\n" + ws._answer_instruction(spec.steps[0])
     assert prompts[0] == first
     assert prompts[1].startswith(first + "\n\n")
     assert "workflow_return" in prompts[1]
+
+
+def test_a_structured_step_prompt_ends_with_the_answer_instruction():
+    """The worker is told, on its first attempt, to return the answer through
+    workflow_return, with the schema as JSON. A step without a schema gets none."""
+    step = WorkflowStep(
+        id="s1", provider="p", agent="a", prompt="go", output_schema=_SCHEMA, next=None
+    )
+    rec = _record_with(inputs={})
+    prompt = ws._build_step_prompt(step, rec)
+    assert prompt.startswith("go\n\nWhen you finish, return your answer for this workflow step")
+    assert "`workflow_return`" in prompt and "`output_schema`" in prompt
+    assert prompt.endswith(json.dumps(_SCHEMA, indent=2))
+    plain = WorkflowStep(id="s1", provider="p", agent="a", prompt="go", next=None)
+    assert ws._build_step_prompt(plain, rec) == "go"
 
 
 @pytest.mark.asyncio

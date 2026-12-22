@@ -1,4 +1,4 @@
-"""Runs every ``*.test.mjs`` of examples/herdr-app-cao-window under pytest, one case per file.
+"""Runs every ``*.test.mjs`` of examples/ui/herdr-app-cao-window under pytest, one case per file.
 
 The node suites need ``node`` (18.19 or later, 20.6 or later on Node 20, because install.test.mjs walks folders
 with ``readdirSync(..., { recursive: true })``, which drops entries before those releases; the example's
@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXAMPLE = REPO_ROOT / "examples" / "herdr-app-cao-window"
+EXAMPLE = REPO_ROOT / "examples" / "ui" / "herdr-app-cao-window"
 THIS_FILE = Path(__file__).resolve()
 NODE = shutil.which("node")
 JQ = shutil.which("jq")

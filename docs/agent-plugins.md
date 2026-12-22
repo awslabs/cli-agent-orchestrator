@@ -3,10 +3,11 @@
 > **Not the same thing as [Event Plugins](plugins.md).** CAO has two unrelated
 > plugin systems. **Agent plugins** are portable packages of skills and MCP
 > servers that conform to the open
-> [Agent Plugins 1.0.0](https://agent-plugins.org/specification) specification
-> and work across many agent clients. **Event plugins** are Python packages that
-> run inside `cao-server` and react to CAO lifecycle events. Different formats,
-> different audiences, different code. This page is about the first kind.
+> [Agent Plugins](https://agent-plugins.org/specification) specification (CAO
+> accepts versions 1.0.0 and 1.1.0) and work across many agent clients.
+> **Event plugins** are Python packages that run inside `cao-server` and react
+> to CAO lifecycle events. Different formats, different audiences, different
+> code. This page is about the first kind.
 
 > **The committed pin lags by one release, and that is structural.** The operator
 > package's `mcp.json` pins an exact published version (§7.2.1 allows a single
@@ -47,8 +48,8 @@ my-plugin/
 ```
 
 Because the format is an open specification rather than a CAO invention, the
-same directory is installable by any client that implements Agent Plugins 1.0.0
-— and CAO ships itself in that format too (see
+same directory is installable by any client that implements Agent Plugins (1.0.0
+or 1.1.0; see [Supported versions](#supported-versions)) — and CAO ships itself in that format too (see
 [CAO's own packages](#caos-own-packages)). The clients CAO itself exercises end
 to end are **Kiro CLI** and **Claude Code**; support in any other client is that
 client's claim to make, not something CAO verifies.
@@ -249,24 +250,48 @@ citing the specification clause it enforces:
 |---|---|
 | `fatal` | The plugin is rejected. Nothing is installed. |
 | `skipped` | One skill, component type, or server entry was dropped. The rest still load. |
+| `warning` | Reported; nothing was dropped. |
+| `info` | Informational. |
 
-**A plugin never widens an agent's tool allowlist.** A plugin-provided MCP server
-reaches an agent only if that agent's profile names it — `"*"`, an explicit
-`@server-name`, or a matching glob in `allowedTools`. A glob is matched
+**A plugin never widens an agent's tool allowlist.** Delivering a plugin's MCP
+server and granting it are separate steps. CAO merges each mapped
+plugin-provided server into the agent profile's `mcpServers` at install time or
+at launch time, depending on the provider, whether or not the profile grants it.
+CAO never grants one on its own: it does not append `@<server>` for a
+plugin-provided server to any `allowedTools` list, and the server is granted
+only if that agent's profile names it — `"*"`, an explicit `@server-name`, or a
+matching glob in `allowedTools`. A glob is matched
 **case-sensitively** against the servers actually delivered to that agent, so
 `@plugin-*` grants a delivered `plugin-tools`, `@PLUGIN-*` grants nothing, and a
-pattern matching nothing delivered grants nothing. Servers you declare in the
-profile yourself are still granted automatically; only plugin-provided ones are
-excluded.
+pattern matching nothing delivered grants nothing. CAO still appends
+`@<server>` for a server you declare in the profile yourself, but only to an
+allowlist it chose for you (a role default, or the developer default when the
+profile sets neither `role` nor `allowedTools`), never to an explicit
+`allowedTools`.
+
+Whether an ungranted server's tools can still run depends on how the provider
+enforces `allowedTools` (see
+[Provider Enforcement](tool-restrictions.md#provider-enforcement)). On Kiro
+CLI's default v2 engine, CAO derives the agent's `tools` list from
+`allowedTools`, which leaves an ungranted server out. An explicit `tools` list
+in the profile replaces that derived list, though, and CAO launches Kiro with
+`--trust-all-tools`, so the tools of a server that list names, or of every
+server when it holds `"*"`, run even when `allowedTools` does not name the
+server. A v3-enabled install ([Kiro v3](kiro-cli.md#kiro-v3-preview)) does not
+configure an ungranted server at all. OpenCode CLI denies an ungranted server's
+tools by default and grants them per agent, and Grok Build CLI's deny-by-default
+mode gives it no `MCPTool` allow rule. A prompt-only provider such as `vibe`,
+which runs with `--auto-approve`, still receives and starts the delivered
+server; only CAO's security prompt tells the agent not to call its tools.
 
 This is deliberate and fail-closed. Role defaults enumerate what they trust by
 name, and a plugin appears in no role default — so a `supervisor`
 (`@cao-mcp-server`, `fs_read`, `fs_list`, with no `fs_write` and no
 `execute_bash`, precisely so it must delegate) and a `reviewer` (read-only) keep
-exactly their designed posture when you install a plugin. Plugin servers obey the
-same rule every other tool obeys: appear in the allowlist or do not run.
+exactly their designed allowlists when you install a plugin. Plugin servers obey
+the same rule every other tool obeys: appear in the allowlist or stay ungranted.
 
-The cost is that a freshly installed plugin is **inert until you name its
+The cost is that a freshly installed plugin stays **ungranted until you name its
 server**. That is the intended trade: you are present at the install, whereas the
 silent widening it replaces was not visible at all. To grant one:
 
@@ -315,8 +340,6 @@ loadable, so `cao plugin validate` still exits 0. Every per-entry code
 `mcp.headers_invalid`, `mcp.cwd_unsupported`, `mcp.transport_unsupported`) is
 reported at install and launch rather than logged quietly — a missing tool is
 otherwise invisible.
-| `warning` | Reported; nothing was dropped. |
-| `info` | Informational. |
 
 Failure is deliberately granular. One broken skill inside an otherwise valid
 plugin is skipped with a report while its siblings install normally; a missing
@@ -348,7 +371,7 @@ OpenCode's `opencode.json` with no per-provider work.
 | When | Providers |
 |---|---|
 | **Install time** — written into a config file the CLI reads later | `kiro_cli`, `opencode_cli` |
-| **Launch time** — recomputed each time a terminal is created | `claude_code`, `codex`, `kimi_cli`, `cursor_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`, `mcode`, `qwen_cli` |
+| **Launch time** — recomputed each time a terminal is created | `claude_code`, `codex`, `kimi_cli`, `cursor_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`, `mcode`, `qwen_cli`, `vibe` |
 | **Never** — the provider builds no MCP configuration at all | `hermes`, `mock_cli` |
 
 The last row is *reported*, not silent: installing an agent for one of those
@@ -458,15 +481,16 @@ Some entries are rejected, always with a report and never silently:
 
   | Delivery | Providers | How |
   |---|---|---|
-  | Native field | `codex`, `antigravity_cli`, `opencode_cli`, `kimi_cli`, `qwen_cli` | The format documents a working-directory key, so CAO writes it directly. Codex `mcp_servers.<id>.cwd` and Antigravity `cwd` are documented; OpenCode's `McpLocalConfig.cwd`, FastMCP's `StdioMCPServer.cwd` (Kimi), and Qwen's `MCPServerConfig.cwd` are in their schemas. |
+  | Native field | `codex`, `antigravity_cli`, `opencode_cli`, `kimi_cli`, `qwen_cli`, `vibe` | The format documents a working-directory key, so CAO writes it directly. Codex `mcp_servers.<id>.cwd` and Antigravity `cwd` are documented; OpenCode's `McpLocalConfig.cwd`, FastMCP's `StdioMCPServer.cwd` (Kimi), Qwen's `MCPServerConfig.cwd` and Vibe's `MCPStdio.cwd` are in their schemas. |
   | `/bin/sh` wrapper | `grok_cli`, `mcode`, `kiro_cli`, `claude_code`, `cursor_cli`, `copilot_cli`, `omp` | The format has **no** working-directory key, so the command becomes `/bin/sh -c 'cd -- "$1" && shift && exec "$@"' cao-cwd-shim <cwd> <command> <args…>`. `exec` replaces the shell, the environment passes through, and argument boundaries survive because each argument stays a separate argv element. |
   | Nothing to carry | `hermes`, `mock_cli` | These build no MCP configuration at all and already report `mcp.provider_unsupported` per server. |
 
-  Each row was checked against that vendor's own MCP documentation on
-  2026-09-16. The table is exhaustive over CAO's providers and a test asserts
-  that, so a newly added provider cannot silently inherit a policy. Only
-  agent-plugin entries are wrapped — a `cwd` you wrote in a profile yourself is
-  passed through untouched.
+  The table's original entries were checked against each vendor's own MCP
+  documentation or schema on 2026-09-16; the `vibe` entry comes from Vibe
+  3.2.0's `MCPStdio.cwd` config schema, checked on 2026-12-19. The table is
+  exhaustive over CAO's providers and a test asserts that, so a newly added
+  provider cannot silently inherit a policy. Only agent-plugin entries are
+  wrapped — a `cwd` you wrote in a profile yourself is passed through untouched.
 - **A working directory this host cannot honour is reported, not ignored.** On a
   host with no `/bin/sh`, a wrapper provider's stdio servers are skipped with
   `mcp.cwd_unsupported` rather than started in the wrong directory; remote
@@ -518,7 +542,8 @@ AG-UI client on CAO without CAO-specific integration code:
 The skill names are the folder names you will see under
 `~/.aws/cli-agent-orchestrator/skills/` after installing, which is what makes a
 collision report readable when one of them clashes with a skill you already have.
-Every package is generated from CAO's own `skills/` directory by
+All four packages (`cao`, `cao-contributor`, `cao-agent-plugin-lifecycle` and
+`cao-ag-ui-builder`) are generated from CAO's own `skills/` directory by
 `scripts/build_agent_plugin.py`, and `make check-agent-plugin` fails if the
 generated packages drift from it — so this table, the packages, and the shipped
 skills cannot disagree for long.
@@ -548,7 +573,7 @@ own pinned copy of the schemas. Nor does `cao-ag-ui-builder`: `agui-author`
 teaches the emit-side vocabulary (the six allow-listed generative-UI components
 and the `CUSTOM` `cao.generative_ui` frame they ride in), which an agent sends
 through the `emit_ui` tool CAO already gives it. Its recorded wire trace and the
-gates that guard it live in [`examples/ag-ui/cao-dojo`](../examples/ag-ui/cao-dojo/README.md#recorded-trace-and-drift-checks),
+gates that guard it live in [`examples/ui/ag-ui/cao-dojo`](../examples/ui/ag-ui/cao-dojo/README.md#recorded-trace-and-drift-checks),
 because a generated package may hold only its manifest, docs and skills.
 
 The build also refuses to write a pin whose published `cao-ops-mcp-server` does
@@ -594,10 +619,6 @@ Install `cao` if you want to *use* a fleet; install `cao-contributor` if you
 want to *change CAO*. Keeping them separate means each package's skills all
 serve one story, rather than every foreign agent carrying repo-development
 instructions it will never act on.
-
-Both packages are generated from CAO's canonical `skills/` tree by
-`scripts/build_agent_plugin.py` and committed, with `make check-agent-plugin`
-failing CI on any drift.
 
 > [!NOTE]
 > The name `cao-contributor` and the packaged name of the event-plugin authoring
@@ -692,13 +713,15 @@ cao install developer --provider kiro_cli
 **Delivery is not authorisation, and the difference is deliberate.** A
 plugin-provided MCP server is configured into the profile, but CAO does **not**
 append `@<server>` to an `allowedTools` list that did not name it. Per issue #573
-AC7, the alternative is worse: `resolve_allowed_tools` appends `@<server>` to any
-allowlist that is not `"*"`, so an unrelated `cao plugin add` would silently widen
-every managed agent — including the roles whose defaults exist to *deny*.
-`supervisor` is `@cao-mcp-server, fs_read, fs_list` with no `fs_write` and no
-`execute_bash` precisely so that seat must delegate; `reviewer` is read-only by
-the same design. The rule is fail-closed and is not special-cased by role, because
-role defaults enumerate what they trust **by name**.
+AC7, the alternative is worse: `resolve_allowed_tools` appends `@<server>`, for
+every server it is handed, to an allowlist CAO chose — a role default, or the
+developer default when the profile sets neither `role` nor `allowedTools` — so
+handing it plugin servers would let an unrelated `cao plugin add` silently widen
+every agent on such a default, including the roles whose defaults exist to
+*deny*. `supervisor` is `@cao-mcp-server, fs_read, fs_list` with no `fs_write`
+and no `execute_bash` precisely so that seat must delegate; `reviewer` is
+read-only by the same design. The rule is fail-closed and is not special-cased
+by role, because role defaults enumerate what they trust **by name**.
 
 An operator opts in by naming the server in the profile's `allowedTools`:
 
@@ -823,7 +846,7 @@ What each step asserts, and why it is the load-bearing one:
    subprocess is spawned** for it (verified against OpenCode 1.18.15).
 
 The runnable example, the offline-vs-live assertion matrix, and the recorder are
-in [`examples/agent-plugins/agent-plugins-dogfood/`](../examples/agent-plugins/agent-plugins-dogfood/README.md).
+in [`examples/integrations/agent-plugins/agent-plugins-dogfood/`](../examples/integrations/agent-plugins/agent-plugins-dogfood/README.md).
 
 **`cao-agent-plugin-lifecycle` is not exercised by that recording**, which
 installs only `cao`. It is gated in CI by `make check-agent-plugin`, and it is
@@ -844,10 +867,36 @@ package, `CAO_AGENT_PLUGINS_ENABLED=1 cao plugin validate
 ./agent-plugin/cao-agent-plugin-lifecycle --json` reports `"loadable": true` and
 no findings, exit `0`.
 
-## Conformance to Agent Plugins 1.0.0
+## Supported versions
+
+CAO accepts packages that target **Agent Plugins 1.0.0** or **1.1.0**. The version is the
+`$schema` in `plugin.json`, and `mcp.json` must declare the `mcp.schema.json` identifier
+of the same version. Any other value is
+rejected before any component loads (`manifest.schema_unsupported`), and the message
+lists the versions CAO supports. A package whose `mcp.json` targets the other supported
+version loses only its MCP servers (`mcp.schema_version_mismatch`); its skills still load.
+CAO never fetches a schema while loading a package: each version's schemas are pinned
+under `src/cli_agent_orchestrator/schemas/agent_plugins/<version>/`, with their upstream
+commit and sha256 in that folder's `PIN.json`. `make check-agent-plugins-schemas`
+verifies every pin offline.
+
+What 1.1.0 changes for CAO (the specification's text is
+[1.1.0](https://github.com/agentplugins/agent-plugins-spec/blob/v1.1.0/spec/1.1.0.md)):
+
+| | 1.0.0 | 1.1.0 |
+|---|---|---|
+| `displayName`, `privacyPolicyUrl`, `termsOfServiceUrl` in `plugin.json` | Unknown fields: reported (`manifest.unknown_field`) and ignored | Accepted, and must be strings. CAO shows none of them yet |
+| `extensions` in `plugin.json` that is not an object | Reported (`manifest.extensions_not_object`) and ignored; the plugin loads | **Fatal**: the plugin is rejected. So is a namespace whose value is not an object |
+| `extensions` on an MCP server | An invalid entry: that server is skipped | Allowed, never delivered. A non-object value skips only that server (`mcp.server_invalid`) |
+| `hooks.json` | Not a component; no finding | A component type CAO does not support. The plugin loads, with one informational finding (`hooks.unsupported`); the file is never read, validated or run |
+
+CAO's own packages still target 1.0.0.
+
+## Conformance to Agent Plugins 1.0.0 and 1.1.0
 
 This table maps each client requirement in Agent Plugins 1.0.0 to the CAO code that
-implements it and the test or corpus case that proves it. The rows follow the
+implements it and the test or corpus case that proves it. Rows 1 to 21 hold for 1.1.0
+too, except where [the 1.1.0 rows](#agent-plugins-110) say otherwise. The rows follow the
 [client conformance checklist](https://agent-plugins.org/client-implementers/conformance)
 (21 items), with section numbers from the
 [specification](https://agent-plugins.org/specification). The checklist is
@@ -871,8 +920,7 @@ Statuses:
 - **Not implemented**: the specification requires it and CAO does not do it.
 - **Not applicable**: the requirement binds someone other than this client.
 
-Code paths are relative to `src/cli_agent_orchestrator/agent_plugins/`, and line
-numbers are as of `381d21a3`. Test paths are relative to `test/agent_plugins/`. A
+Code paths are relative to `src/cli_agent_orchestrator/agent_plugins/`. Test paths are relative to `test/agent_plugins/`. A
 corpus case is a directory under `fixtures/corpus/`, and
 `test_conformance_corpus.py::test_corpus_case` checks its expected findings in
 `fixtures/corpus/cases.json` as an exact set.
@@ -881,39 +929,39 @@ corpus case is a directory under `fixtures/corpus/`, and
 
 | # | Requirement | Spec | Status | CAO code | Proven by |
 |---|---|---|---|---|---|
-| 1 | Load a plugin from a directory, and reject package paths that resolve outside the root, including through symlinks | §4.1, §11.1.1 | Implemented | `validation.py:232` `validate_plugin`; `containment.py:48` `resolve_within_root`; `manifest.escapes_root` (`validation.py:328`), `skill.escapes_root`, `skill.link_escapes_root` (`:869`), `mcp.escapes_root` (`mcp_mapping.py:972`) | corpus `skill-escapes-root`, `skill-symlink-inside-root`; `test_validation.py::TestTotalityOnHostileInputs::test_manifest_symlinked_outside_the_root`; `test_nested_containment.py::TestNestedLinksAreValidatedBeforeAnythingIsCopied::test_a_nested_link_to_an_external_file_skips_only_that_skill`; `test_mcp_mapping.py::TestLoadAndMap::test_an_mcp_json_symlinked_outside_the_root_is_refused` |
-| 2 | Select local manifest rules from `$schema`, and never retrieve a schema while loading | §5.2 | Implemented | Vendored schemas pinned by sha256 in `schemas/agent_plugins/1.0.0/PIN.json`; `validation.py:155` `_refuse_retrieval`; `manifest.schema_unsupported` (`:450`) | corpus `manifest-unsupported-schema`; `test_schema_pin.py::TestOfflineValidation::test_valid_plugin_validates_with_sockets_blocked`, `::test_unknown_schema_is_rejected_offline_rather_than_fetched`; `test_schema_pin.py::TestRegistryRefusesRetrieval::test_remote_ref_resolution_is_refused` |
-| 3 | Validate the closed `plugin.json` schema, the required `$schema` and `name`, and the name constraints | §5.2, §5.3, §5.5 | Implemented | `manifest.schema_missing` (`validation.py:434`); `_schema_findings` (`:524`), which reports `manifest.invalid` and `manifest.name_invalid` (`:543`) | corpus `manifest-missing-name`, `manifest-bad-name`; `test_validation.py::TestManifestFatality::test_missing_schema_field_is_fatal`, `::test_name_constraint_violations_are_fatal` |
-| 4 | Report and ignore unknown top-level fields | §5.2 | Implemented | `manifest.unknown_field` (`validation.py:511`) | corpus `manifest-unknown-field`; `test_validation.py::TestManifestTolerances::test_unknown_top_level_field_is_a_warning_and_the_plugin_loads` |
-| 5 | Ignore a non-object `extensions`, and ignore unimplemented namespaces without validating their values | §8.1, §11.1.3 | Implemented. CAO implements no namespace, so every well-formed `extensions` member is dropped unread | `manifest.extensions_not_object` (`validation.py:493`); object-valued `extensions` dropped at `:502` | corpus `extensions-not-object`, `extensions-unimplemented-namespace`; `test_validation.py::TestManifestTolerances::test_extension_namespace_contents_are_never_validated` |
-| 6 | Reject other fatal manifest violations before discovering any component | §5.2, §11.3.2 | Implemented | `_validate_plugin_inner` (`validation.py:265`) returns before `_discover_skills` (`:580`) and `_map_mcp` (`:949`) run | corpus `manifest-missing`, `manifest-invalid-json`; `test_conformance_corpus.py::TestCanonicalExample::test_a_fatal_violation_rejects_before_any_component_loads` |
+| 1 | Load a plugin from a directory, and reject package paths that resolve outside the root, including through symlinks | §4.1, §11.1.1 | Implemented | `validation.py:318` `validate_plugin`; `containment.py:55` `resolve_within_root`; `manifest.escapes_root` (`validation.py:418`), `skill.escapes_root`, `skill.link_escapes_root` (`:967`), `mcp.escapes_root` (`mcp_mapping.py:982`) | corpus `skill-escapes-root`, `skill-symlink-inside-root`; `test_validation.py::TestTotalityOnHostileInputs::test_manifest_symlinked_outside_the_root`; `test_nested_containment.py::TestNestedLinksAreValidatedBeforeAnythingIsCopied::test_a_nested_link_to_an_external_file_skips_only_that_skill`; `test_mcp_mapping.py::TestLoadAndMap::test_an_mcp_json_symlinked_outside_the_root_is_refused` |
+| 2 | Select local manifest rules from `$schema`, and never retrieve a schema while loading | §5.2 | Implemented, for every supported version | Vendored schemas pinned by sha256 in `schemas/agent_plugins/<version>/PIN.json`; `validation.py:233` `_refuse_retrieval`; `rules_for_schema_id` is the one place a declared `$schema` selects a version; `manifest.schema_unsupported` names the supported versions | corpus `manifest-unsupported-schema`; `test_schema_pin.py::TestOfflineValidation::test_valid_plugin_validates_with_sockets_blocked`, `::test_unknown_schema_is_rejected_offline_rather_than_fetched`; `test_schema_pin.py::TestRegistryRefusesRetrieval::test_remote_ref_resolution_is_refused`; `test_spec_versions.py::TestTheRegistry::test_no_version_is_ever_fetched_while_loading` |
+| 3 | Validate the closed `plugin.json` schema, the required `$schema` and `name`, and the name constraints | §5.2, §5.3, §5.5 | Implemented | `manifest.schema_missing` (`validation.py:526`); `_schema_findings` (`:622`), which reports `manifest.invalid` and `manifest.name_invalid` (`:641`) | corpus `manifest-missing-name`, `manifest-bad-name`; `test_validation.py::TestManifestFatality::test_missing_schema_field_is_fatal`, `::test_name_constraint_violations_are_fatal` |
+| 4 | Report and ignore unknown top-level fields | §5.2 | Implemented | `manifest.unknown_field` (`validation.py:609`) | corpus `manifest-unknown-field`; `test_validation.py::TestManifestTolerances::test_unknown_top_level_field_is_a_warning_and_the_plugin_loads` |
+| 5 | Ignore a non-object `extensions`, and ignore unimplemented namespaces without validating their values | §8.1, §11.1.3 | Implemented for 1.0.0. CAO implements no namespace, so every well-formed `extensions` member is dropped unread. In 1.1.0 a non-object `extensions` is fatal instead (row 24) | `manifest.extensions_not_object` (`validation.py:591`); object-valued `extensions` dropped at `:600` | corpus `extensions-not-object`, `extensions-unimplemented-namespace`; `test_validation.py::TestManifestTolerances::test_extension_namespace_contents_are_never_validated` |
+| 6 | Reject other fatal manifest violations before discovering any component | §5.2, §11.3.2 | Implemented | `_validate_plugin_inner` (`validation.py:351`) returns before `_discover_skills` (`:678`) and `_map_mcp` (`:1047`) run | corpus `manifest-missing`, `manifest-invalid-json`; `test_conformance_corpus.py::TestCanonicalExample::test_a_fatal_violation_rejects_before_any_component_loads` |
 
 ### Discovery and isolation
 
 | # | Requirement | Spec | Status | CAO code | Proven by |
 |---|---|---|---|---|---|
-| 7 | Discover supported component types only from their fixed locations, and skills only one level deep | §6.1, §7.1 | Implemented | Fixed names `skills` and `mcp.json` (`validation.py:72-73`); `_discover_skills` reads immediate children only (`:624`) | corpus `mcp-present`; `test_validation.py::TestComponentDiscovery::test_skill_discovery_is_not_recursive` |
-| 8 | Treat a missing component location as valid absence | §6.2 | Implemented | `_discover_skills` and `load_and_map` (`mcp_mapping.py:958`) return no finding for an absent location | corpus `skills-absent`; `test_validation.py::TestComponentDiscovery::test_missing_skills_directory_is_not_an_error` |
-| 9a | Isolate an invalid component type, an invalid skill and an invalid MCP entry at their own boundaries | §6.2, §7.1, §7.2.2, §11.3.3 | Implemented | `skills.not_a_directory` (`validation.py:612`); `skill.missing_skill_md` (`:677`); `skill.invalid` (`:699`); `mcp.not_a_file` (`mcp_mapping.py:990`); `mcp.invalid_json` (`:1007`); `mcp.server_invalid` (`:681`) | corpus `skills-not-a-directory`, `skill-invalid-sibling`, `skill-missing-skill-md`, `mcp-invalid`; `test_validation.py::test_property_sibling_independence`; `test_validation.py::TestMcpComponentDiscovery::test_mcp_json_that_is_a_directory_is_skipped` |
-| 9b | Skip a skill that breaks the Agent Skills limits: the name pattern, the 64-character name, the 1024-character description and the 500-line body | §7.1 | **Not implemented**. CAO reports each as a `WARNING` and still loads the skill. Whether to enforce them is an open maintainer question | `agent_skills_limit_violations` (`src/cli_agent_orchestrator/utils/skills.py:232`, outside `agent_plugins/`), reported at `validation.py:719` | `test_skill_limits.py::TestEachLimit::test_a_broken_limit_is_a_warning_and_the_skill_still_loads`, which pins the current non-enforcing behaviour |
-| 10 | Ignore unsupported component types, and support at least one of skills or MCP servers | §7, §11.1.8, §11.3.1 | Implemented. CAO supports both | Discovery reads only the two fixed locations (`validation.py:72-73`), so nothing else in the package is read | Support: `test_validation.py::TestHappyPath::test_skills_are_discovered`, `test_validation.py::TestMcpComponentDiscovery::test_a_valid_mcp_json_is_mapped`. No test plants an unsupported component directory, such as a client-extension directory, and checks that it is ignored |
+| 7 | Discover supported component types only from their fixed locations, and skills only one level deep | §6.1, §7.1 | Implemented | Fixed names `skills` and `mcp.json` (`validation.py:149-150`); `_discover_skills` reads immediate children only (`:722`) | corpus `mcp-present`; `test_validation.py::TestComponentDiscovery::test_skill_discovery_is_not_recursive` |
+| 8 | Treat a missing component location as valid absence | §6.2 | Implemented | `_discover_skills` and `load_and_map` (`mcp_mapping.py:968`) return no finding for an absent location | corpus `skills-absent`; `test_validation.py::TestComponentDiscovery::test_missing_skills_directory_is_not_an_error` |
+| 9a | Isolate an invalid component type, an invalid skill and an invalid MCP entry at their own boundaries | §6.2, §7.1, §7.2.2, §11.3.3 | Implemented | `skills.not_a_directory` (`validation.py:710`); `skill.missing_skill_md` (`:775`); `skill.invalid` (`:797`); `mcp.not_a_file` (`mcp_mapping.py:1000`); `mcp.invalid_json` (`:1017`); `mcp.server_invalid` (`:691`) | corpus `skills-not-a-directory`, `skill-invalid-sibling`, `skill-missing-skill-md`, `mcp-invalid`; `test_validation.py::test_property_sibling_independence`; `test_validation.py::TestMcpComponentDiscovery::test_mcp_json_that_is_a_directory_is_skipped` |
+| 9b | Skip a skill that breaks the Agent Skills limits: the name pattern, the 64-character name, the 1024-character description and the 500-line body | §7.1 | **Not implemented**. CAO reports each as a `WARNING` and still loads the skill. Whether to enforce them is an open maintainer question | `agent_skills_limit_violations` (`src/cli_agent_orchestrator/utils/skills.py:232`, outside `agent_plugins/`), reported at `validation.py:817` | `test_skill_limits.py::TestEachLimit::test_a_broken_limit_is_a_warning_and_the_skill_still_loads`, which pins the current non-enforcing behaviour |
+| 10 | Ignore unsupported component types, and support at least one of skills or MCP servers | §7, §11.1.8, §11.3.1 | Implemented. CAO supports both | Discovery reads only the two fixed locations (`validation.py:149-150`), so nothing else in the package is read | Support: `test_validation.py::TestHappyPath::test_skills_are_discovered`, `test_validation.py::TestMcpComponentDiscovery::test_a_valid_mcp_json_is_mapped`. No test plants an unsupported component directory, such as a client-extension directory, and checks that it is ignored |
 
 ### MCP support
 
 | # | Requirement | Spec | Status | CAO code | Proven by |
 |---|---|---|---|---|---|
-| 11 | Support at least one of stdio and Streamable HTTP | §7.2.1 (Transport support) | Implemented, per provider. Eight providers carry stdio, Streamable HTTP and SSE; `opencode_cli`, `codex`, `antigravity_cli` and `qwen_cli` carry stdio only; `hermes` and `mock_cli` have no MCP path, which is reported as `mcp.provider_unsupported` | `PROVIDER_TRANSPORTS` (`mcp_mapping.py:103`) | `test_mcp_launch_delivery.py::TestEveryDeliveringProviderIsCovered::test_every_provider_type_has_a_transport_row`; `test_mcp_mapping.py::TestTransportMatrix::test_http_transports_map_for_providers_that_carry_them`, `::test_a_provider_with_no_mcp_path_reports_provider_unsupported` |
-| 12 | Use each entry's declared transport for the initial connection attempt | §7.2.1 (Transport support) | Delegated. CAO never substitutes a transport: an unsupported one is skipped with `mcp.transport_unsupported` (`mcp_mapping.py:771`, §7.2.2 rule 4). The connection attempt is the provider CLI's | `_map_entry` (`mcp_mapping.py:719`) | CAO's half: `test_mcp_mapping.py::TestTransportMatrix::test_an_unsupported_transport_is_skipped_not_substituted`; `test_mcp_launch_delivery.py::TestKimiCarriesTheDeclaredTransport::test_an_sse_plugin_server_reaches_kimi_as_transport_sse` |
-| 13 | Validate the closed top-level `mcp.json` and each server entry independently | §7.2.1, §7.2.2 | Implemented | `_document_errors` (`mcp_mapping.py:626`); `_server_errors` (`:646`) | corpus `mcp-invalid`; `test_mcp_mapping.py::TestTheDocumentEntryBoundary::test_one_invalid_server_does_not_drop_its_valid_siblings`; `::TestDocumentLevelFailures::test_an_unknown_top_level_key_still_disables_mcp` |
-| 14a | Keep a stdio `command` as one token, never split or placeholder-expanded, and resolve a `./` command against the plugin root | §7.2.1 (stdio) | Implemented | `_map_stdio` (`mcp_mapping.py:816`); `mcp.command_invalid` (`:835`); `mcp.command_escapes_root` (`:849`) | `test_mcp_mapping.py::TestCommandIsOneToken::test_a_command_with_spaces_is_not_split`, `::test_a_command_is_never_placeholder_expanded`, `::test_a_dot_rooted_command_is_resolved_inside_the_plugin`, `::test_a_dot_rooted_command_escaping_the_root_is_skipped` |
-| 14b | Resolve a bare `command` with the platform's executable search | §7.2.1 (stdio) | Delegated. CAO passes a bare name through unchanged, and the provider CLI that spawns the server resolves it | `_map_stdio` (`mcp_mapping.py:860`) | CAO's half: `test_mcp_mapping.py::TestCommandIsOneToken::test_a_bare_command_passes_through_untouched` |
+| 11 | Support at least one of stdio and Streamable HTTP | §7.2.1 (Transport support) | Implemented, per provider. Eight providers carry stdio, Streamable HTTP and SSE; `opencode_cli`, `codex`, `antigravity_cli`, `qwen_cli` and `vibe` carry stdio only; `hermes` and `mock_cli` have no MCP path, which is reported as `mcp.provider_unsupported` | `PROVIDER_TRANSPORTS` (`mcp_mapping.py:105`) | `test_mcp_launch_delivery.py::TestEveryDeliveringProviderIsCovered::test_every_provider_type_has_a_transport_row`; `test_mcp_mapping.py::TestTransportMatrix::test_http_transports_map_for_providers_that_carry_them`, `::test_a_provider_with_no_mcp_path_reports_provider_unsupported` |
+| 12 | Use each entry's declared transport for the initial connection attempt | §7.2.1 (Transport support) | Delegated. CAO never substitutes a transport: an unsupported one is skipped with `mcp.transport_unsupported` (`mcp_mapping.py:781`, §7.2.2 rule 4). The connection attempt is the provider CLI's | `_map_entry` (`mcp_mapping.py:729`) | CAO's half: `test_mcp_mapping.py::TestTransportMatrix::test_an_unsupported_transport_is_skipped_not_substituted`; `test_mcp_launch_delivery.py::TestKimiCarriesTheDeclaredTransport::test_an_sse_plugin_server_reaches_kimi_as_transport_sse` |
+| 13 | Validate the closed top-level `mcp.json` and each server entry independently | §7.2.1, §7.2.2 | Implemented | `_document_errors` (`mcp_mapping.py:636`); `_server_errors` (`:656`) | corpus `mcp-invalid`; `test_mcp_mapping.py::TestTheDocumentEntryBoundary::test_one_invalid_server_does_not_drop_its_valid_siblings`; `::TestDocumentLevelFailures::test_an_unknown_top_level_key_still_disables_mcp` |
+| 14a | Keep a stdio `command` as one token, never split or placeholder-expanded, and resolve a `./` command against the plugin root | §7.2.1 (stdio) | Implemented | `_map_stdio` (`mcp_mapping.py:826`); `mcp.command_invalid` (`:845`); `mcp.command_escapes_root` (`:859`) | `test_mcp_mapping.py::TestCommandIsOneToken::test_a_command_with_spaces_is_not_split`, `::test_a_command_is_never_placeholder_expanded`, `::test_a_dot_rooted_command_is_resolved_inside_the_plugin`, `::test_a_dot_rooted_command_escaping_the_root_is_skipped` |
+| 14b | Resolve a bare `command` with the platform's executable search | §7.2.1 (stdio) | Delegated. CAO passes a bare name through unchanged, and the provider CLI that spawns the server resolves it | `_map_stdio` (`mcp_mapping.py:870`) | CAO's half: `test_mcp_mapping.py::TestCommandIsOneToken::test_a_bare_command_passes_through_untouched` |
 | 15a | Provide a dedicated, writable `PLUGIN_DATA` directory that survives plugin updates | §9.1 | Implemented. Created owner-only (`0o700`) at install, kept by `cao plugin add --force`, and kept on removal unless purged | `installer.py:198`; `store.py:122` `plugin_data_dir` | `test_installer.py::TestInstallHappyPath::test_install_creates_the_plugin_data_directory`; `test_store.py::TestPluginDataSurvivesUpdates::test_data_survives_a_publish_over_an_existing_name`; `test_install_ordering.py::TestDataDirectoryPrecedesPublish::test_reinstalling_preserves_existing_plugin_data`; `test_store.py::TestPermissions::test_store_directories_are_owner_only` |
-| 15b | Set `PLUGIN_ROOT` and `PLUGIN_DATA` after the configured `env`, and invalidate an entry that declares either name | §9.1, §9.2 | Implemented, in the server configuration CAO writes | `mcp.env_reserved_key` (`mcp_mapping.py:876`); both names set last (`:915-917`) | `test_mcp_mapping.py::TestCaoSuppliedEnv::test_plugin_root_and_data_are_injected`, `::test_a_plugin_declaring_a_reserved_key_invalidates_that_entry` |
+| 15b | Set `PLUGIN_ROOT` and `PLUGIN_DATA` after the configured `env`, and invalidate an entry that declares either name | §9.1, §9.2 | Implemented, in the server configuration CAO writes | `mcp.env_reserved_key` (`mcp_mapping.py:886`); both names set last (`:925-927`) | `test_mcp_mapping.py::TestCaoSuppliedEnv::test_plugin_root_and_data_are_injected`, `::test_a_plugin_declaring_a_reserved_key_invalidates_that_entry` |
 | 15c | Start the subprocess with that `env` overlaid on a base environment | §9.1 | Delegated. The provider CLI chooses the base environment and starts the process. CAO has not traced each provider's spawn path | n/a | none |
-| 16 | Expand only `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, single-pass, only in `args`, `env` values and `cwd` | §9.2, §11.1.6 | Implemented | `expand_placeholders` (`mcp_mapping.py:275`), called only for `args`, `env` values and `cwd` in `_map_stdio` | `test_mcp_mapping.py::TestExpansionTargets::test_args_elements_are_expanded`, `::test_env_values_are_expanded_but_keys_are_not`, `::test_a_url_is_never_expanded`, `::test_header_names_and_values_are_never_expanded`; `test_mcp_mapping.py::test_property_only_the_two_placeholders_are_replaced`, `::test_property_expansion_is_single_pass`; `test_mcp_delivery.py::TestTheRealSeam::test_an_unrelated_placeholder_stays_literal_in_the_provider_config` |
-| 17a | Default `cwd` to the plugin root; accept only `./`-, `${PLUGIN_ROOT}`- or `${PLUGIN_DATA}`-rooted forms; contain each after expansion | §7.2.1 (stdio), §11.1.7 | Implemented. Providers without a native `cwd` key get a `/bin/sh -c 'cd …'` wrapper, or the entry is skipped with `mcp.cwd_unsupported` where `/bin/sh` is missing | Default at `mcp_mapping.py:891-893`; containment `mcp.cwd_escapes_root` (`:903`); the form is the `cwd` pattern in the pinned `mcp.schema.json`, enforced per entry by `_server_errors` | `test_mcp_mapping.py::TestExpansionTargets::test_cwd_defaults_to_the_plugin_root`, `::test_cwd_is_expanded_and_contained`, `::test_a_plugin_data_rooted_cwd_is_checked_against_plugin_data`; `::TestPerEntryIsolation::test_a_bad_cwd_invalidates_only_that_entry`; `::TestCwdShim::test_the_shim_rewrites_command_and_args_and_drops_cwd`; `::TestCwdUnavailable::test_stdio_entries_are_skipped_and_remote_siblings_still_map`. No test plants a `cwd` in another form, such as a bare `data` |
-| 17b | Remote `url`: absolute HTTP or HTTPS, no user information or fragment, HTTPS off loopback, never expanded | §7.2.1 (Streamable HTTP) | Implemented | `_remote_url_findings` (`mcp_mapping.py:495`); `mcp.url_invalid` (`:506`); `mcp.url_insecure` (`:545`) | `test_mcp_mapping.py::TestRemoteUrlSemantics::test_cleartext_http_is_refused_off_loopback`, `::test_cleartext_http_is_allowed_on_loopback`, `::test_a_structurally_prohibited_url_is_refused` |
-| 17c | Headers: valid HTTP fields, no name repeated under different casing, never expanded | §7.2.1 (Streamable HTTP) | Implemented | `_header_findings` (`mcp_mapping.py:552`) | `test_mcp_mapping.py::TestRemoteHeaderSemantics::test_an_invalid_header_refuses_only_that_entry`, `::test_names_differing_only_in_case_are_a_conflict` |
+| 16 | Expand only `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, single-pass, only in `args`, `env` values and `cwd` | §9.2, §11.1.6 | Implemented | `expand_placeholders` (`mcp_mapping.py:281`), called only for `args`, `env` values and `cwd` in `_map_stdio` | `test_mcp_mapping.py::TestExpansionTargets::test_args_elements_are_expanded`, `::test_env_values_are_expanded_but_keys_are_not`, `::test_a_url_is_never_expanded`, `::test_header_names_and_values_are_never_expanded`; `test_mcp_mapping.py::test_property_only_the_two_placeholders_are_replaced`, `::test_property_expansion_is_single_pass`; `test_mcp_delivery.py::TestTheRealSeam::test_an_unrelated_placeholder_stays_literal_in_the_provider_config` |
+| 17a | Default `cwd` to the plugin root; accept only `./`-, `${PLUGIN_ROOT}`- or `${PLUGIN_DATA}`-rooted forms; contain each after expansion | §7.2.1 (stdio), §11.1.7 | Implemented. Providers without a native `cwd` key get a `/bin/sh -c 'cd …'` wrapper, or the entry is skipped with `mcp.cwd_unsupported` where `/bin/sh` is missing | Default at `mcp_mapping.py:901-903`; containment `mcp.cwd_escapes_root` (`:913`); the form is the `cwd` pattern in the pinned `mcp.schema.json`, enforced per entry by `_server_errors` | `test_mcp_mapping.py::TestExpansionTargets::test_cwd_defaults_to_the_plugin_root`, `::test_cwd_is_expanded_and_contained`, `::test_a_plugin_data_rooted_cwd_is_checked_against_plugin_data`; `::TestPerEntryIsolation::test_a_bad_cwd_invalidates_only_that_entry`; `::TestCwdShim::test_the_shim_rewrites_command_and_args_and_drops_cwd`; `::TestCwdUnavailable::test_stdio_entries_are_skipped_and_remote_siblings_still_map`. No test plants a `cwd` in another form, such as a bare `data` |
+| 17b | Remote `url`: absolute HTTP or HTTPS, no user information or fragment, HTTPS off loopback, never expanded | §7.2.1 (Streamable HTTP) | Implemented | `_remote_url_findings` (`mcp_mapping.py:505`); `mcp.url_invalid` (`:516`); `mcp.url_insecure` (`:555`) | `test_mcp_mapping.py::TestRemoteUrlSemantics::test_cleartext_http_is_refused_off_loopback`, `::test_cleartext_http_is_allowed_on_loopback`, `::test_a_structurally_prohibited_url_is_refused` |
+| 17c | Headers: valid HTTP fields, no name repeated under different casing, never expanded | §7.2.1 (Streamable HTTP) | Implemented | `_header_findings` (`mcp_mapping.py:562`) | `test_mcp_mapping.py::TestRemoteHeaderSemantics::test_an_invalid_header_refuses_only_that_entry`, `::test_names_differing_only_in_case_are_a_conflict` |
 | 17d | Never forward configured headers to another origin through a redirect or an SSE endpoint event without user authorization | §7.2.1 (Streamable HTTP) | Delegated. The provider CLI makes the HTTP connection | n/a | none |
 | 18 | Continue loading after an independent MCP server fails to start, connect, authenticate or complete the handshake | §7.2.2 rule 5, §11.3.3 | Delegated. These failures happen in the provider CLI. CAO's configuration-time isolation is row 13 | n/a | none |
 
@@ -921,9 +969,24 @@ corpus case is a directory under `fixtures/corpus/`, and
 
 | # | Requirement | Spec | Status | CAO code | Proven by |
 |---|---|---|---|---|---|
-| 19 | Require `mcp.json` to target the same specification version as `plugin.json`; a mismatch disables only MCP | §10.1, §7.2.2 rule 2 | Implemented. CAO pins one version, 1.0.0, so an `mcp.json` targeting another version is caught first by the unsupported-schema check and reported as `mcp.schema_unsupported`. The equality check covers a future second supported version | `mcp.schema_unsupported` (`mcp_mapping.py:361`); `mcp.schema_version_mismatch` (`:379`) | `test_validation.py::TestMcpComponentDiscovery::test_a_version_mismatched_mcp_json_disables_mcp`; `test_mcp_mapping.py::TestDocumentLevelFailures::test_a_version_mismatch_with_plugin_json_disables_mcp` |
-| 20 | Never reassign a published canonical schema identifier to different contents | §10.1 | Not applicable. This binds the specification's publishers. On the client side, CAO pins the bytes it was built against and fails a build when they drift | `schemas/agent_plugins/1.0.0/PIN.json` | `test_schema_pin.py::TestPinIntegrity::test_vendored_bytes_hash_to_the_recorded_value`; `::TestDriftGuard::test_check_fails_on_a_hash_mismatch` |
-| 21 | Let plugins keep targeting older versions under the client's compatibility policy | §10.1 | Implemented. CAO's policy is 1.0.0 only, the only published version, and any other version is rejected with `manifest.schema_unsupported` | `validation.py:450` | `test_validation.py::TestManifestFatality::test_unrecognized_schema_version_is_fatal_and_names_the_pin` |
+| 19 | Require `mcp.json` to target the same specification version as `plugin.json`; a mismatch disables only MCP | §10.1, §7.2.2 rule 2 | Implemented, in both directions (1.0.0 with 1.1.0, and 1.1.0 with 1.0.0). An `mcp.json` that targets a version CAO does not support is `mcp.schema_unsupported`; one that targets a different supported version is `mcp.schema_version_mismatch` | `mcp.schema_unsupported` and `mcp.schema_version_mismatch` in `map_mcp_config` (`mcp_mapping.py`) | `test_validation.py::TestMcpComponentDiscovery::test_a_version_mismatched_mcp_json_disables_mcp`; `test_mcp_mapping.py::TestDocumentLevelFailures::test_a_version_mismatch_with_plugin_json_disables_mcp`; `test_spec_versions.py::TestVersionMismatch::test_a_mismatch_disables_mcp_only_in_both_directions`, `::test_the_installed_delivery_path_applies_the_same_rule`; corpus `v110-mcp-targets-100`, `v100-mcp-targets-110` |
+| 20 | Never reassign a published canonical schema identifier to different contents | §10.1 | Not applicable. This binds the specification's publishers. On the client side, CAO pins the bytes it was built against and fails a build when they drift | `schemas/agent_plugins/1.0.0/PIN.json`, `schemas/agent_plugins/1.1.0/PIN.json` | `test_schema_pin.py::TestPinIntegrity::test_vendored_bytes_hash_to_the_recorded_value`; `::TestDriftGuard::test_check_fails_on_a_hash_mismatch`; `test_schema_pin_versions.py::TestCheckStaysOfflineAndCoversEveryVersion`, `::TestOneZeroZeroDidNotMove` |
+| 21 | Let plugins keep targeting older versions under the client's compatibility policy | §10.1 | Implemented. CAO's policy is to accept every version in `_SPEC_RULES` (1.0.0 and 1.1.0), each with its own rules. Any other version is rejected with `manifest.schema_unsupported`, and the message lists the supported ones | `validation.py` `_SPEC_RULES`, `rules_for_schema_id`, `_check_schema_declaration` | `test_validation.py::TestManifestFatality::test_unrecognized_schema_version_is_fatal_and_names_the_pin`; `test_spec_versions.py::TestTheRegistry::test_an_unknown_manifest_version_is_fatal_and_the_message_lists_the_versions` |
+
+### Agent Plugins 1.1.0
+
+The rows above hold for 1.1.0 packages except where a row below says otherwise. These are the
+[1.1.0 text](https://github.com/agentplugins/agent-plugins-spec/blob/v1.1.0/spec/1.1.0.md)'s additions and changes to client requirements (its Appendix A).
+Test paths are relative to `test/agent_plugins/`.
+
+| # | Requirement | Spec | Status | CAO code | Proven by |
+|---|---|---|---|---|---|
+| 22 | Accept the new optional manifest fields `displayName`, `privacyPolicyUrl` and `termsOfServiceUrl`, each a string | §5.2, §5.4 | Implemented. They are part of the pinned 1.1.0 schema, so a value of another type is fatal. In 1.0.0 they stay unknown fields | `_known_manifest_fields` reads the version's schema | `test_spec_versions.py::TestAOneOneZeroPackageLoads::test_skill_display_name_and_one_stdio_server_load_with_the_server_mapped`, `::test_a_new_field_of_the_wrong_type_is_fatal_in_110`, `::test_in_100_the_same_fields_stay_unknown_fields_reported_and_ignored`; corpus `v110-minimal` |
+| 23 | If presenting a plugin name, prefer `displayName`; if presenting the privacy or terms URL, attribute it to the publisher | §5.4 | Not applicable. CAO accepts these fields and presents none of them yet | n/a | `test_spec_versions.py::TestAOneOneZeroPackageLoads::test_the_new_fields_are_accepted_but_shown_nowhere` |
+| 24 | A non-object `extensions`, or a namespace whose value is not an object, is a schema violation and so fatal; ignore unimplemented namespaces without validating the contents of their object values | §5.2, §8.1, §11.1.3 | Implemented. For 1.1.0, `extensions` is left to the schema (`SpecRules.strict_extensions`); 1.0.0 keeps reporting and ignoring it (row 5) | `_apply_manifest_tolerances` (`validation.py`) | `test_spec_versions.py::TestExtensions`; corpus `v110-extensions-not-object`, `extensions-not-object` (1.0.0) |
+| 25 | Accept `extensions` on each MCP server; ignore unimplemented namespaces; skip a server whose `extensions` is not an object without affecting other servers or components | §7.2.1, §7.2.2, §8.1 | Implemented. The pinned 1.1.0 server schema allows the field, a bad one fails only that entry (`mcp.server_invalid`), and `extensions` is never copied into the delivered configuration | `_server_errors` (`mcp_mapping.py`) | `test_spec_versions.py::TestServerExtensions`; corpus `v110-server-extensions-invalid` |
+| 26 | Discover `hooks.json` and run hook handlers: validate it against the hooks schema, implement the five events, launch handlers | §6.1, §7.3, §11.1.6, Appendix A (Hooks) | **Not implemented**. Hooks are a component type, and a client is not required to support every one (§11.2). CAO reports that it does not, and loads the rest. The file is never opened, read, validated or run, and no hooks schema is vendored | `_hooks_findings` (`validation.py`): `hooks.unsupported`, `INFO`, §11.3. A 1.0.0 package with a `hooks.json` gets no finding | `test_spec_versions.py::TestHooks` (it fails if any code opens `hooks.json`); corpus `v110-hooks-present`, `v100-hooks-present` |
+| 27 | Display plugin icons | §4.3.1 | Not applicable. CAO displays no plugin icon, and the requirements apply only to a client that does | n/a | none |
 
 Two requirements fall outside the checklist and are covered above: the default
 working directory (§11.1.7) is row 17a, and the extension-directory rule (§8.2)
@@ -958,3 +1021,4 @@ applies only to a namespace a client implements, and CAO implements none.
 - [Skills](skills.md) — the skill system agent plugins deliver into
 - [Event Plugins](plugins.md) — CAO's *other*, unrelated plugin system
 - [Agent Plugins 1.0.0 specification](https://agent-plugins.org/specification)
+- [Agent Plugins 1.1.0 specification](https://github.com/agentplugins/agent-plugins-spec/blob/v1.1.0/spec/1.1.0.md)

@@ -1,0 +1,86 @@
+"""Dependency-free backlog activation shared by the CLI and server."""
+
+
+def configured_mode(settings: object) -> str:
+    """Choose the shared server and CLI visibility mode from a settings snapshot."""
+    if not isinstance(settings, dict):
+        return "off"
+    backlog = settings.get("backlog")
+    if not isinstance(backlog, dict) or backlog.get("enabled") is not True:
+        return "off"
+    tasks = settings.get("tasks")
+    if not isinstance(tasks, dict) or tasks.get("enabled") is not True:
+        return "diagnostic"
+    return "effective"
+
+
+EXTERNAL_TTL_SECONDS = 900
+EXTERNAL_TTL_RANGE = (60, 86_400)
+RESERVATION_SECONDS = 900
+RESERVATION_RANGE = (60, 3_600)
+MAX_HEAVY = 2
+MAX_HEAVY_RANGE = (0, 16)
+
+
+def _attempts_block(settings: object) -> dict | None:
+    if configured_mode(settings) != "effective":
+        return None
+    assert isinstance(settings, dict)
+    attempts = settings["backlog"].get("attempts")
+    if not isinstance(attempts, dict) or attempts.get("enabled") is not True:
+        return None
+    return attempts
+
+
+def external_ttl_seconds(settings: object) -> int | None:
+    """The validated external attempt TTL, or None when attempts are off or the value is invalid."""
+    attempts = _attempts_block(settings)
+    if attempts is None:
+        return None
+    value = attempts.get("external_ttl_seconds", EXTERNAL_TTL_SECONDS)
+    low, high = EXTERNAL_TTL_RANGE
+    if type(value) is not int or not low <= value <= high:
+        return None
+    return value
+
+
+def _bounded(value: object, bounds: tuple[int, int]) -> int | None:
+    low, high = bounds
+    return value if type(value) is int and low <= value <= high else None
+
+
+def reservation_seconds(settings: object) -> int | None:
+    """The validated start reservation, or None when attempts are off or the value is invalid."""
+    attempts = _attempts_block(settings)
+    if attempts is None:
+        return None
+    return _bounded(attempts.get("reservation_seconds", RESERVATION_SECONDS), RESERVATION_RANGE)
+
+
+def max_heavy(settings: object) -> int | None:
+    """The validated heavy cap. Read only when attempts are on; None when invalid."""
+    if _attempts_block(settings) is None:
+        return None
+    assert isinstance(settings, dict)
+    return _bounded(settings["backlog"].get("max_heavy", MAX_HEAVY), MAX_HEAVY_RANGE)
+
+
+def attempts_mode(settings: object, local_installation: bool) -> str:
+    """Choose the slice 2 attempts mode: off, invalid_settings, read_only or effective."""
+    if _attempts_block(settings) is None:
+        return "off"
+    if any(
+        value is None
+        for value in (
+            external_ttl_seconds(settings),
+            reservation_seconds(settings),
+            max_heavy(settings),
+        )
+    ):
+        return "invalid_settings"
+    return "effective" if local_installation else "read_only"
+
+
+def attempts_active(mode: str) -> bool:
+    """The one gate for attempt DDL, routes, leaves and the attempts-off re-projection."""
+    return mode in {"effective", "read_only"}

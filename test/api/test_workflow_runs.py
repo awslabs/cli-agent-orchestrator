@@ -33,7 +33,9 @@ from cli_agent_orchestrator.services import workflow_service
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 _SPEC = WorkflowSpec(
-    name="wf", steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")]
+    version=2,
+    name="wf",
+    steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
 )
 
 
@@ -548,7 +550,7 @@ async def test_blocking_script_manifest_freeze_is_offloaded_from_event_loop(monk
         script_runner, "lint_script", lambda source, path: SimpleNamespace(status="pass")
     )
     monkeypatch.setattr(script_runner.approval_gate, "ensure_plan_approved", lambda **kwargs: None)
-    monkeypatch.setattr(script_runner.workflow_journal, "insert_run", lambda *args: None)
+    monkeypatch.setattr(script_runner.workflow_journal, "insert_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(script_runner, "_drive_process", _drive)
 
     run_task = asyncio.create_task(script_runner.run_script_workflow(spec, {}, "manifest-blocking"))
@@ -976,9 +978,10 @@ def test_submit_oversized_inputs_400_pre_journal(client, monkeypatch, tmp_path):
     _migrate_workflow_run_step()
 
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         inputs={"note": InputDecl(type="string", required=False)},
-        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
     )
     monkeypatch.setattr(
         "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",
@@ -1082,6 +1085,29 @@ def test_submit_manifest_freeze_failure_runs_when_approval_is_disabled(
     row = workflow_journal.get_run("async-without-manifest")
     assert row is not None
     assert row.manifest_json is None
+
+
+def test_submit_script_records_admission_digest_and_holds_block(
+    client, async_script_env, monkeypatch
+):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    content = "<cao-memory>admitted</cao-memory>"
+    monkeypatch.setattr(frozen_run_memory, "resolve_at_admission", lambda root: content)
+    monkeypatch.setattr(api_main, "_schedule_background_drive", lambda *args, **kwargs: None)
+
+    response = client.post(
+        "/workflows/runs:submit",
+        json={"name_or_path": "scr", "inputs": {}, "run_id": "async-admission-digest"},
+    )
+
+    assert response.status_code == 202
+    assert workflow_journal.get_run(
+        "async-admission-digest"
+    ).memory_digest == frozen_run_memory.digest(content)
+    assert frozen_run_memory._admission_blocks["async-admission-digest"] == content
+    frozen_run_memory.clear_admission("async-admission-digest")
 
 
 def test_submit_manifest_freeze_failure_is_503_when_approval_is_required(
@@ -1272,7 +1298,7 @@ async def test_submit_script_manifest_freeze_is_offloaded_from_event_loop(monkey
         script_runner, "lint_script", lambda source, path: SimpleNamespace(status="pass")
     )
     monkeypatch.setattr(api_main.approval_gate, "ensure_plan_approved", lambda **kwargs: None)
-    monkeypatch.setattr(workflow_journal, "insert_run", lambda *args: None)
+    monkeypatch.setattr(workflow_journal, "insert_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(api_main, "_schedule_background_drive", lambda *args, **kwargs: None)
 
     body = api_main.WorkflowRunRequest(name_or_path="scr", inputs={}, run_id="manifest-submit")
@@ -1322,9 +1348,10 @@ def test_submit_reserved_mode_501_no_row(client, monkeypatch, tmp_path):
     _migrate_workflow_run_step()
 
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         mode="parallel",
-        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
     )
     monkeypatch.setattr(
         "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",
@@ -2501,6 +2528,365 @@ def test_shared_policy_accepts_normal_temp_subdirectory(client, request, tmp_pat
     assert env["prepared" if is_submit else "spy"]["working_directory"] == os.path.realpath(root)
 
 
+def _register_completed_run_for_status(monkeypatch, tmp_path):
+    """Register a COMPLETED live record whose run has no journal row."""
+    from cli_agent_orchestrator.clients.database import (
+        _migrate_workflow_run,
+        _migrate_workflow_run_step,
+    )
+
+    monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", tmp_path / "status.db")
+    _migrate_workflow_run()
+    _migrate_workflow_run_step()
+    record = workflow_service.RunRecord(
+        run_id="status-terminal",
+        workflow_name="wf",
+        spec=_SPEC,
+        inputs={},
+        state=RunState.COMPLETED,
+        step_states={},
+        started_at="2026-07-27T00:00:00Z",
+    )
+    record.current_step_id = None
+    record.finished_at = "2026-07-27T00:00:09Z"
+    workflow_service.run_registry.clear()
+    workflow_service.run_registry[record.run_id] = record
+
+
+@pytest.mark.asyncio
+async def test_status_keeps_live_terminal_state_when_journal_row_is_missing(monkeypatch, tmp_path):
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+
+    _register_completed_run_for_status(monkeypatch, tmp_path)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+            response = await client.get("/workflows/runs/status-terminal")
+        assert response.status_code == 200, response.text
+        assert response.json()["state"] == "completed"
+    finally:
+        workflow_service.run_registry.clear()
+
+
+@pytest.mark.parametrize("terminal_state", [RunState.COMPLETED, RunState.CANCELLED])
+@pytest.mark.asyncio
+async def test_status_and_result_agree_while_the_terminal_write_is_in_flight(
+    monkeypatch, tmp_path, terminal_state
+):
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.clients.database import (
+        _migrate_workflow_index,
+        _migrate_workflow_run,
+        _migrate_workflow_run_step,
+    )
+    from cli_agent_orchestrator.services import (
+        approval_store,
+        launch_guard,
+        script_runner,
+        workflow_journal,
+        workflow_spec_service,
+    )
+
+    database = tmp_path / "terminal.db"
+    monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", database)
+    monkeypatch.setattr(approval_store, "DATABASE_FILE", database)
+    _migrate_workflow_run()
+    _migrate_workflow_run_step()
+    _migrate_workflow_index()
+    monkeypatch.setattr(launch_guard.agent_profiles, "list_agent_profiles", lambda: [])
+    monkeypatch.setattr(launch_guard.settings_service, "is_memory_enabled", lambda: False)
+    specs = tmp_path / "specs"
+    specs.mkdir()
+    monkeypatch.setattr(workflow_spec_service, "WORKFLOW_SPEC_DIR", specs)
+    monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_SCRATCH_DIR", tmp_path / "scratch")
+    spec = workflow_spec_service.create_workflow("terminal", "print('done')\n")
+    gate = threading.Event()
+    entered = threading.Event()
+    update_run_state = workflow_journal.update_run_state
+
+    def slow_update(run_id, state, *args, **kwargs):
+        if state == terminal_state.value:
+            entered.set()
+            gate.wait(10)
+        return update_run_state(run_id, state, *args, **kwargs)
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", slow_update)
+
+    async def drive(record, path, env, *, working_directory=None):
+        if terminal_state == RunState.CANCELLED:
+            await script_runner.cancel_script_run(record)
+            return None
+        return await script_runner._finalize(record, state=terminal_state, kind=None)
+
+    async def reconcile(run_id):
+        return None
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", reconcile)
+    monkeypatch.setattr(script_runner, "_drive_process", drive)
+    workflow_service.run_registry.clear()
+    workflow_service._active_drives.clear()
+    body = {
+        "name_or_path": spec.name,
+        "inputs": {},
+        "run_id": "terminal-1",
+        "working_directory": str(tmp_path),
+    }
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+            response = await client.post("/workflows/runs:submit", json=body)
+            if response.status_code == 403:
+                approval_store.grant(response.json()["detail"]["plan_id"], "test-operator")
+                response = await client.post("/workflows/runs:submit", json=body)
+            assert response.status_code == 202, response.text
+            await asyncio.wait_for(asyncio.to_thread(entered.wait, 5), 6)
+            assert entered.is_set()
+            status_state = (await client.get("/workflows/runs/terminal-1")).json()["state"]
+            result_state = (await client.get("/workflows/runs/terminal-1/result")).json()["state"]
+            assert (status_state, result_state) == ("running", "running")
+            gate.set()
+            tasks = [
+                task
+                for task in api_main._background_drives
+                if task.get_name() == "workflow-drive-terminal-1"
+            ]
+            assert len(tasks) == 1
+            await asyncio.wait_for(tasks[0], 5)
+            status_state = (await client.get("/workflows/runs/terminal-1")).json()["state"]
+            result_state = (await client.get("/workflows/runs/terminal-1/result")).json()["state"]
+            assert (status_state, result_state) == (terminal_state.value, terminal_state.value)
+    finally:
+        gate.set()
+        for task in list(api_main._background_drives):
+            if task.get_name() == "workflow-drive-terminal-1":
+                await asyncio.wait_for(task, 5)
+        workflow_service.run_registry.clear()
+        workflow_service._active_drives.clear()
+
+
+@pytest.mark.asyncio
+async def test_yaml_status_and_result_agree_while_the_terminal_write_is_in_flight(
+    monkeypatch, tmp_path
+):
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.clients.database import (
+        _migrate_workflow_run,
+        _migrate_workflow_run_step,
+    )
+    from cli_agent_orchestrator.services import workflow_journal
+
+    database = tmp_path / "yaml.db"
+    monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", database)
+    _migrate_workflow_run()
+    _migrate_workflow_run_step()
+    workflow_journal.insert_run(
+        run_id="yaml-terminal",
+        workflow_name="wf",
+        spec_snapshot="{}",
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-27T00:00:00Z",
+    )
+    record = workflow_service.RunRecord(
+        run_id="yaml-terminal",
+        workflow_name="wf",
+        spec=_SPEC,
+        inputs={},
+        state=RunState.RUNNING,
+        step_states={},
+        started_at="2026-07-27T00:00:00Z",
+    )
+    workflow_service.run_registry[record.run_id] = record
+    entered = threading.Event()
+    gate = threading.Event()
+    update_run_state = workflow_journal.update_run_state
+
+    def slow_update(run_id, state, *args, **kwargs):
+        if state == "completed":
+            entered.set()
+            gate.wait(10)
+        return update_run_state(run_id, state, *args, **kwargs)
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", slow_update)
+    task = asyncio.create_task(workflow_service._drive(record, []))
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+            await asyncio.wait_for(asyncio.to_thread(entered.wait, 5), 6)
+            assert entered.is_set()
+            status_state = (await client.get("/workflows/runs/yaml-terminal")).json()["state"]
+            result_state = (await client.get("/workflows/runs/yaml-terminal/result")).json()[
+                "state"
+            ]
+            assert (status_state, result_state) == ("running", "running")
+            gate.set()
+            await asyncio.wait_for(task, 5)
+            status_state = (await client.get("/workflows/runs/yaml-terminal")).json()["state"]
+            result_state = (await client.get("/workflows/runs/yaml-terminal/result")).json()[
+                "state"
+            ]
+            assert (status_state, result_state) == ("completed", "completed")
+    finally:
+        gate.set()
+        await asyncio.wait_for(task, 5)
+        workflow_service.run_registry.clear()
+
+
+async def _settle_with_every_terminal_write_failing(monkeypatch, tmp_path, settle):
+    """Run a record to terminal while every ``update_run_state`` attempt raises."""
+    from cli_agent_orchestrator.clients.database import (
+        _migrate_workflow_run,
+        _migrate_workflow_run_step,
+    )
+    from cli_agent_orchestrator.services import script_runner, workflow_journal
+
+    monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", tmp_path / "x.db")
+    _migrate_workflow_run()
+    _migrate_workflow_run_step()
+    run_id = f"exhausted-{settle}"
+    script = settle.startswith("script")
+    workflow_journal.insert_run(
+        run_id=run_id,
+        workflow_name="wf",
+        spec_snapshot="{}",
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-27T00:00:00Z",
+        tier="script" if script else "yaml",
+    )
+    workflow_journal.update_run_current_step(run_id, "a")
+    if script:
+        record = script_runner.ScriptRunRecord(
+            run_id=run_id,
+            workflow_name="wf",
+            state=RunState.RUNNING,
+            cancelled=False,
+            current_step_id="a",
+            step_states={},
+            process=None,
+            generation="1",
+            started_at="2026-07-27T00:00:00Z",
+            finished_at=None,
+        )
+    else:
+        record = workflow_service.RunRecord(
+            run_id=run_id,
+            workflow_name="wf",
+            spec=_SPEC,
+            inputs={},
+            state=RunState.RUNNING,
+            step_states={},
+            started_at="2026-07-27T00:00:00Z",
+        )
+        record.current_step_id = "a"
+    workflow_service.run_registry.clear()
+    workflow_service.run_registry[run_id] = record
+    attempts = []
+
+    def always_fails(updated_run_id, state, *args, **kwargs):
+        attempts.append(state)
+        raise RuntimeError("database is locked")
+
+    async def reconcile(_run_id):
+        return None
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", always_fails)
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", reconcile)
+    if settle == "script-finish":
+        await script_runner._finalize(record, state=RunState.COMPLETED, kind=None)
+        expected = "completed"
+    elif settle == "script-cancel":
+        await script_runner.cancel_script_run(record)
+        expected = "cancelled"
+    else:
+        await workflow_service._drive(record, [])
+        expected = "completed"
+    assert attempts.count(expected) == 3
+    assert record.state.value == expected
+    assert workflow_journal.get_run(run_id).state == "running"
+    return run_id, expected, record
+
+
+@pytest.mark.parametrize("settle", ["script-finish", "script-cancel", "yaml-finish"])
+@pytest.mark.asyncio
+async def test_exhausted_terminal_write_reports_the_live_terminal_state(
+    monkeypatch, tmp_path, settle
+):
+    """Every terminal write attempt failed: the status route reports the live state.
+
+    The journal row stays ``running`` because no attempt landed. The writer logs the
+    failure and returns, the record is settled, and the status route reports the
+    record's terminal state and step (issue #1625). Cancel keeps answering 409.
+    """
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+
+    run_id, expected, record = await _settle_with_every_terminal_write_failing(
+        monkeypatch, tmp_path, settle
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+            response = await client.get(f"/workflows/runs/{run_id}")
+            assert response.status_code == 200, response.text
+            body = response.json()
+            # The live step: the finish paths clear it; script cancel leaves it as is.
+            assert (body["state"], body["current_step_id"]) == (expected, record.current_step_id)
+            assert body["current_step_id"] == (None if settle.endswith("finish") else "a")
+            cancel = await client.post(f"/workflows/runs/{run_id}/cancel")
+            assert cancel.status_code == 409, cancel.text
+    finally:
+        workflow_service.run_registry.clear()
+
+
+@pytest.mark.parametrize("settle", ["script-finish", "script-cancel", "yaml-finish"])
+@pytest.mark.asyncio
+async def test_exhausted_terminal_write_lets_cao_workflow_wait_return(
+    monkeypatch, tmp_path, settle
+):
+    """``cao workflow wait`` polls the real status route and returns the terminal state."""
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.cli.commands import workflow as workflow_cli
+
+    run_id, expected, _record = await _settle_with_every_terminal_write_failing(
+        monkeypatch, tmp_path, settle
+    )
+    loop = asyncio.get_running_loop()
+    polls = []
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+
+            def poll(url, timeout):
+                polls.append(url)
+                if len(polls) > 5:
+                    raise AssertionError("cao workflow wait is still polling a finished run")
+                path = url.removeprefix(workflow_cli.API_BASE_URL)
+                return asyncio.run_coroutine_threadsafe(client.get(path), loop).result(5)
+
+            monkeypatch.setattr(workflow_cli.api_http, "get", poll)
+            monkeypatch.setattr(workflow_cli, "WORKFLOW_POLL_INTERVAL_SECONDS", 0)
+            waited = await asyncio.to_thread(workflow_cli._poll_to_terminal, run_id, True)
+        assert waited == expected
+        assert len(polls) == 1
+    finally:
+        workflow_service.run_registry.clear()
+
+
 @pytest.mark.asyncio
 async def test_submit_queued_run_executes_admitted_bytes(monkeypatch, tmp_path):
     """A spec update while submit waits for a permit cannot change admitted bytes."""
@@ -3052,10 +3438,20 @@ def test_admission_capture_failure_preserves_gate_precedence(
 # ---------------------------------------------------------------------------
 def _reserved_call_spec(call: str) -> WorkflowSpec:
     return WorkflowSpec(
+        version=2,
         name="wf",
         steps=[
-            WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", call="handoff"),
-            WorkflowStep(id="s2", provider="claude_code", agent="dev", prompt="go", call=call),
+            WorkflowStep(
+                id="s1",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                call="handoff",
+                next="s2",
+            ),
+            WorkflowStep(
+                id="s2", provider="claude_code", agent="dev", prompt="go", call=call, next=None
+            ),
         ],
     )
 
@@ -3119,9 +3515,17 @@ def test_a_reserved_call_is_501_before_any_journal_row(client, reserved_call_env
 def test_a_handoff_call_still_reaches_the_drive(client, reserved_call_env, route, monkeypatch):
     """The guard refuses only reserved calls: an explicit handoff spec is admitted."""
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         steps=[
-            WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", call="handoff")
+            WorkflowStep(
+                id="s1",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                call="handoff",
+                next=None,
+            )
         ],
     )
     monkeypatch.setattr(
@@ -3135,5 +3539,111 @@ def test_a_handoff_call_still_reaches_the_drive(client, reserved_call_env, route
     monkeypatch.setattr(workflow_service, "start_run", _fake_start)
 
     resp = client.post(route, json={"name_or_path": "wf", "inputs": {}, "run_id": "handoff-ok"})
+
+    assert resp.status_code in (200, 202), resp.text
+
+
+# ---------------------------------------------------------------------------
+# Reserved step fields (the loop fields): 501 on both run routes and on resume,
+# before anything runs. ``when`` is not reserved: a spec that uses it is admitted.
+# ---------------------------------------------------------------------------
+_LOOP_FIELDS = {"until": "done", "max_iterations": 3, "on_stall": "halt", "on_no_progress": "halt"}
+
+
+def _loop_spec() -> WorkflowSpec:
+    return WorkflowSpec(
+        version=2,
+        name="wf",
+        steps=[
+            WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next="s2"),
+            WorkflowStep(
+                id="s2",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                next=None,
+                **_LOOP_FIELDS,
+            ),
+        ],
+    )
+
+
+@pytest.mark.parametrize("route", ["/workflows/runs", "/workflows/runs:submit"])
+def test_a_loop_field_is_501_before_any_journal_row(client, reserved_call_env, route, monkeypatch):
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",
+        lambda name_or_path, scan_dir=None: _loop_spec(),
+    )
+    run_id = "reserved-loop"
+
+    resp = client.post(route, json={"name_or_path": "wf", "inputs": {}, "run_id": run_id})
+
+    assert resp.status_code == 501, resp.text
+    assert resp.json()["detail"] == "step 's2' uses 'until', which is reserved (not built yet)"
+    assert workflow_journal.get_run(run_id) is None, "no durable row for a refused run"
+    assert run_id not in workflow_service.run_registry
+    assert reserved_call_env.reached == {"step": 0, "prepared": 0}
+
+
+def test_resume_of_a_snapshot_with_a_loop_field_is_501(client, reserved_call_env):
+    """A run journaled before the refusal existed can carry a loop field."""
+    workflow_journal.insert_run_with_steps(
+        "old-loop",
+        "wf",
+        _loop_spec().model_dump_json(),
+        "{}",
+        RunState.FAILED.value,
+        "2026-11-01T00:00:00Z",
+        [("s1", StepState.COMPLETED.value), ("s2", StepState.FAILED.value)],
+        "2026-11-01T00:00:01Z",
+    )
+
+    resp = client.post("/workflows/runs/old-loop/resume")
+
+    assert resp.status_code == 501, resp.text
+    assert resp.json()["detail"] == "step 's2' uses 'until', which is reserved (not built yet)"
+    assert workflow_journal.get_run("old-loop").state == RunState.FAILED.value
+    assert reserved_call_env.reached == {"step": 0, "prepared": 0}
+
+
+@pytest.mark.parametrize("route", ["/workflows/runs", "/workflows/runs:submit"])
+def test_a_spec_that_uses_when_is_admitted(client, reserved_call_env, route, monkeypatch):
+    spec = WorkflowSpec(
+        version=2,
+        name="wf",
+        steps=[
+            WorkflowStep(
+                id="check",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                output_schema={
+                    "type": "object",
+                    "properties": {"verdict": {"type": "string"}},
+                    "required": ["verdict"],
+                },
+                next="report",
+            ),
+            WorkflowStep(
+                id="report",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                when="steps.check.output.verdict == 'pass'",
+                next=None,
+            ),
+        ],
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",
+        lambda name_or_path, scan_dir=None: spec,
+    )
+
+    async def _fake_start(spec, inputs, run_id):
+        return _result()
+
+    monkeypatch.setattr(workflow_service, "start_run", _fake_start)
+
+    resp = client.post(route, json={"name_or_path": "wf", "inputs": {}, "run_id": "when-ok"})
 
     assert resp.status_code in (200, 202), resp.text

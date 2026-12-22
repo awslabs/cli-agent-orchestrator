@@ -76,10 +76,9 @@ def _write_script(spec_dir: Path, name: str, body: str) -> Path:
 def _write_yaml(spec_dir: Path, name: str) -> Path:
     p = spec_dir / f"{name}.yaml"
     p.write_text(
-        "name: {name}\nmode: sequential\nsteps:\n"
-        "  - id: only-step\n    provider: claude_code\n    agent: dev\n    prompt: go\n".format(
-            name=name
-        )
+        "version: 2\nname: {name}\nmode: sequential\nsteps:\n"
+        "  - id: only-step\n    provider: claude_code\n    agent: dev\n    prompt: go\n"
+        "    next:\n".format(name=name)
     )
     return p
 
@@ -642,8 +641,11 @@ class TestCancellationLifecycle:
         from cli_agent_orchestrator.models.workflow import WorkflowSpec, WorkflowStep
 
         spec = WorkflowSpec(
+            version=2,
             name="wf",
-            steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+            steps=[
+                WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)
+            ],
         )
         return workflow_service.RunRecord(
             run_id=run_id,
@@ -756,8 +758,11 @@ class TestCancellationLifecycle:
         from cli_agent_orchestrator.models.workflow import WorkflowSpec, WorkflowStep
 
         spec = WorkflowSpec(
+            version=2,
             name="wf",
-            steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+            steps=[
+                WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)
+            ],
         )
         monkeypatch.setattr(
             "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",

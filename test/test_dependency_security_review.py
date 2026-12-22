@@ -4,6 +4,7 @@ entries, and a fail-closed top level. Reuses the fixtures of test_dependency_sec
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from datetime import date
 from pathlib import Path
@@ -320,7 +321,7 @@ def test_template_example_without_a_scope_is_rejected(tmp_path):
 
 # ── #1400 round 3: the decision-model-host CDK app is shipped (owner ruling) ──
 
-CDK_LOCK = "examples/decision-model-host/aws/cdk/package-lock.json"
+CDK_LOCK = "examples/deploy/decision-model-host/aws/cdk/package-lock.json"
 
 
 @pytest.fixture
@@ -431,8 +432,285 @@ def test_cdk_dev_alias_is_not_recorded(cdk_repository):
     assert not {name for name, _ in shipped} & {"helper", "@scope/real-helper"}
 
 
+KIRO_PAGE_LOCKFILE = "apps/cao-shelf/kiro-crew/ui/package-lock.json"
+
+
+def _lockfile(root: Path, lockfile: str, packages: dict) -> None:
+    (root / lockfile).parent.mkdir(parents=True, exist_ok=True)
+    body = {"lockfileVersion": 3, "packages": {"": {"name": "x"}, **packages}}
+    (root / lockfile).write_text(json.dumps(body))
+
+
+def test_the_cao_shelf_lockfiles_have_measured_producers():
+    producers = audit._producers(ROOT)
+    assert producers[KIRO_PAGE_LOCKFILE][0] == "bundled-packages.json"
+    assert producers[audit.HERMES_PAGE_LOCKFILE][0] == "plugin.js runtime imports"
+    for lockfile in (KIRO_PAGE_LOCKFILE, audit.HERMES_PAGE_LOCKFILE):
+        assert not audit.ships_nothing(lockfile)
+    policy = json.loads((ROOT / ".github/dependency-security/policy.json").read_text())
+    entries = [e for e in policy["expected_outputs"] if e["lockfile"] == KIRO_PAGE_LOCKFILE]
+    assert entries == [
+        {
+            "project": "apps/cao-shelf/kiro-crew/ui",
+            "config": "kiro-crew-page",
+            "lockfile": KIRO_PAGE_LOCKFILE,
+            "output_dir": "apps/cao-shelf/kiro-crew/ui/bundle",
+        }
+    ]
+    assert policy["sentinels"][KIRO_PAGE_LOCKFILE] == ["react"]
+    assert policy["sentinels"][audit.HERMES_PAGE_LOCKFILE] == ["react"]
+
+
+def test_a_devdependency_the_kiro_page_bundles_is_shipped(tmp_path):
+    """npm's dev flag is no proof: the build record decides (Copilot on #1698)."""
+    _lockfile(
+        tmp_path,
+        KIRO_PAGE_LOCKFILE,
+        {"node_modules/escape-string-regexp": {"version": "5.0.0", "dev": True}},
+    )
+    assert audit.npm_runtime_packages(tmp_path, KIRO_PAGE_LOCKFILE) == set()
+    shipped = tmp_path / "apps/cao-shelf/kiro-crew/ui/.shipped"
+    shipped.mkdir(parents=True)
+    record = {
+        "schema": 1,
+        "project": "apps/cao-shelf/kiro-crew/ui",
+        "config": "kiro-crew-page",
+        "packages": [{"name": "escape-string-regexp", "version": "5.0.0"}],
+    }
+    (shipped / "bundled-packages.kiro-crew-page.json").write_text(json.dumps(record))
+    produce = audit._producers(tmp_path)[KIRO_PAGE_LOCKFILE][1]
+    assert produce() == {("escape-string-regexp", "5.0.0")}
+
+
+def test_the_kiro_page_without_a_build_record_fails(tmp_path):
+    _lockfile(tmp_path, KIRO_PAGE_LOCKFILE, {})
+    with pytest.raises(audit.ShippedSetError, match="build did not run"):
+        audit._producers(tmp_path)[KIRO_PAGE_LOCKFILE][1]()
+
+
+def _hermes_page(root: Path, source: str) -> None:
+    page = root / audit.HERMES_PAGE_FILE
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(source)
+    _lockfile(
+        root,
+        audit.HERMES_PAGE_LOCKFILE,
+        {
+            "node_modules/react": {"version": "19.3.0", "dev": True},
+            "node_modules/jsdom/node_modules/react": {"version": "1.0.0", "dev": True},
+        },
+    )
+
+
+def test_the_hermes_page_ships_what_plugin_js_imports(tmp_path):
+    _hermes_page(
+        tmp_path,
+        "import { Badge } from '@hermes/plugin-sdk'\n"
+        "import { useState } from 'react'\n"
+        "import { jsx } from 'react/jsx-runtime'\n"
+        "export const NAME = 'cao-shelf'\n",
+    )
+    assert audit.shipped_hermes_page_set(tmp_path) == {("react", "19.3.0")}
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("const m = await import('react')\n", "not one whole static statement"),
+        ("const m = require('react')\n", "not one whole static statement"),
+        # Copilot on #1698: a second statement on the line must not escape the count
+        ("import 'react'; import 'react-dom'\n", "not one whole static statement"),
+        ("import 'react'; import './helper.js'\n", "not one whole static statement"),
+        ("import {\n  useState,\n} from 'react'\n", "not one whole static statement"),
+        ("import { useState } from 'react'\n// import from 'left-pad' later\n", "not one whole"),
+        ("import { x } from './helper.js'\n", "not a package"),
+        ("export { x } from './helper.js'\n", "not a package"),
+        ("import { x } from 'left-pad'\n", "does not install"),
+        # Copilot on #1698: a comment between `from` and the specifier must not hide a re-export
+        ("import 'react'\nexport * from/*c*/'react-dom'\n", "not one whole static statement"),
+        ("import 'react'\nexport * from/*c*/'./helper.js'\n", "not one whole static statement"),
+        ("import 'react'\nexport { a } from /*c*/ 'react-dom'\n", "not one whole static statement"),
+        ("import 'react'\nimport/*c*/'react-dom'\n", "not one whole static statement"),
+        # Copilot on #1698 (again): comments on both sides of every part of a re-export
+        ("import 'react'\nexport/*c*/ * from/*c*/ 'react-dom'\n", "not one whole static"),
+        ("import 'react'\nexport/*c*/ * from/*c*/ './helper.js'\n", "not one whole static"),
+        ("import 'react'\nexport /*c*/{ a }from'react-dom'\n", "not one whole static"),
+        ("import 'react'\nexport\n*\nfrom\n'react-dom'\n", "not one whole static"),
+        ("import 'react'\nexport{a}\n", "not one whole static"),
+        ("import { Badge } from '@hermes/plugin-sdk'\n", "empty shipped set"),
+    ],
+)
+def test_a_hermes_page_import_that_cannot_be_attributed_fails(tmp_path, source, message):
+    _hermes_page(tmp_path, source)
+    with pytest.raises(audit.ShippedSetError, match=message):
+        audit.shipped_hermes_page_set(tmp_path)
+
+
+def test_every_whole_line_import_of_the_hermes_page_is_counted(tmp_path):
+    _hermes_page(
+        tmp_path,
+        "import 'react'\nimport * as R from \"react\";\nexport * from 'react'\nconst NAME = 'x'\n"
+        "export default { NAME }\nexport const A = 1\nexport async function f() {}\n"
+        "// exports, imports and requirements are only words here\n",
+    )
+    assert audit.shipped_hermes_page_set(tmp_path) == {("react", "19.3.0")}
+
+
+def test_an_aliased_hermes_page_import_records_the_real_name_too(tmp_path):
+    """Copilot on #1698: Trivy reports an npm alias under its real name, so both are shipped."""
+    _hermes_page(tmp_path, "import 'helper'\n")
+    _lockfile(
+        tmp_path,
+        audit.HERMES_PAGE_LOCKFILE,
+        {"node_modules/helper": {"version": "1.0.0", "name": "@scope/real-helper", "dev": True}},
+    )
+    assert audit.shipped_hermes_page_set(tmp_path) == {
+        ("helper", "1.0.0"),
+        ("@scope/real-helper", "1.0.0"),
+    }
+
+
+def test_an_import_brings_its_locked_runtime_dependencies(tmp_path):
+    """Copilot on #1698: `react-dom/client` also ships scheduler (and its peer, react)."""
+    page = tmp_path / audit.HERMES_PAGE_FILE
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("import { createRoot } from 'react-dom/client'\n")
+    real = ROOT / audit.HERMES_PAGE_LOCKFILE
+    (tmp_path / audit.HERMES_PAGE_LOCKFILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / audit.HERMES_PAGE_LOCKFILE).write_text(real.read_text())
+    shipped = audit.shipped_hermes_page_set(tmp_path)
+    assert {name for name, _ in shipped} == {"react-dom", "scheduler", "react"}
+
+
+def test_the_runtime_closure_resolves_the_way_node_does():
+    packages = {
+        "node_modules/a": {"version": "1.0.0", "dependencies": {"b": "^1", "c": "^1"}},
+        "node_modules/a/node_modules/b": {"version": "2.0.0", "dependencies": {"c": "^1"}},
+        "node_modules/b": {"version": "1.0.0", "dev": True},
+        "node_modules/c": {"version": "3.0.0", "optionalDependencies": {"gone": "^1"}},
+        "node_modules/d": {"version": "4.0.0", "dev": True},
+    }
+    # a's b is the nested one; c is found by walking up to the root; d is not reached
+    assert audit._npm_runtime_closure(packages, "node_modules/a") == {
+        ("a", "1.0.0"),
+        ("b", "2.0.0"),
+        ("c", "3.0.0"),
+    }
+
+
+def test_a_missing_required_runtime_dependency_fails():
+    packages = {"node_modules/a": {"version": "1.0.0", "dependencies": {"gone": "^1"}}}
+    with pytest.raises(audit.ShippedSetError, match="needs gone, which is not installed"):
+        audit._npm_runtime_closure(packages, "node_modules/a")
+
+
+def _record(project_dir: Path, packages: list, externals: list | None) -> None:
+    shipped = project_dir / ".shipped"
+    shipped.mkdir(parents=True, exist_ok=True)
+    body = {"schema": 1, "project": "page", "config": "page", "packages": packages}
+    if externals is not None:
+        body["externals"] = externals
+    (shipped / "bundled-packages.page.json").write_text(json.dumps(body))
+
+
+def test_an_external_brings_its_locked_runtime_dependencies(tmp_path):
+    """Copilot on #1698: the Kiro Crew page's external react-dom also loads scheduler."""
+    page = tmp_path / "page"
+    _lockfile(
+        tmp_path,
+        "page/package-lock.json",
+        {
+            "node_modules/react-dom": {"version": "18.3.1", "dependencies": {"scheduler": "^0"}},
+            "node_modules/scheduler": {"version": "0.23.2", "dev": True},
+            "node_modules/unused": {"version": "1.0.0"},
+        },
+    )
+    pkg = {"name": "react-dom", "version": "18.3.1"}
+    _record(page, [pkg], [pkg])
+    assert audit.load_bundled_packages(page) == {("react-dom", "18.3.1"), ("scheduler", "0.23.2")}
+    # a record with no externals (or older, without the field) is what it bundled, as before
+    _record(page, [pkg], None)
+    assert audit.load_bundled_packages(page) == {("react-dom", "18.3.1")}
+
+
+def test_an_external_missing_from_its_record_packages_fails(tmp_path):
+    page = tmp_path / "page"
+    _lockfile(tmp_path, "page/package-lock.json", {})
+    _record(page, [{"name": "a", "version": "1"}], [{"name": "b", "version": "1"}])
+    with pytest.raises(audit.ShippedSetError, match="not in its own packages list"):
+        audit.load_bundled_packages(page)
+
+
+def test_the_kiro_page_ships_its_externals_runtime_dependencies():
+    record = ROOT / "apps/cao-shelf/kiro-crew/ui/.shipped/bundled-packages.kiro-crew-page.json"
+    if not record.exists():
+        reason = (
+            "the Kiro Crew page was not built (npm run build in apps/cao-shelf/kiro-crew/ui); "
+            "the CAO Shelf apps CI job builds it and runs this test"
+        )
+        if os.environ.get("CAO_SHELF_NO_SKIPS") == "1":
+            pytest.fail(reason)
+        pytest.skip(reason)
+    names = {name for name, _ in audit.load_bundled_packages(record.parents[1])}
+    assert {"react", "react-dom", "scheduler", "loose-envify"} <= names
+
+
+def test_a_linked_package_resolves_its_dependencies_from_its_target():
+    """Copilot on #1698: node_modules/a -> packages/a loads packages/a/node_modules/helper, not
+    the hoisted node_modules/helper decoy, so what only the target-local helper needs ships."""
+    packages = {
+        "node_modules/a": {"link": True, "resolved": "packages/a"},
+        "packages/a": {"version": "1.0.0", "dependencies": {"helper": "^2"}},
+        "packages/a/node_modules/helper": {"version": "2.0.0", "dependencies": {"leaf": "^1"}},
+        "node_modules/helper": {"version": "1.0.0"},
+        "node_modules/leaf": {"version": "1.0.0"},
+    }
+    assert audit._npm_runtime_closure(packages, "node_modules/a") == {
+        ("a", "1.0.0"),
+        ("helper", "2.0.0"),
+        ("leaf", "1.0.0"),
+    }
+
+
+def test_a_linked_package_walks_up_from_its_target_folder():
+    packages = {
+        "node_modules/a": {"link": True, "resolved": "packages/a"},
+        "packages/a": {"version": "1.0.0", "dependencies": {"shared": "^1", "top": "^1"}},
+        "packages/node_modules/shared": {"version": "3.0.0"},
+        "node_modules/shared": {"version": "9.9.9"},
+        "node_modules/top": {"version": "1.0.0"},
+    }
+    assert audit._npm_runtime_closure(packages, "node_modules/a") == {
+        ("a", "1.0.0"),
+        ("shared", "3.0.0"),
+        ("top", "1.0.0"),
+    }
+
+
+def test_the_runtime_closure_follows_links_and_aliases():
+    packages = {
+        "node_modules/a": {"link": True, "resolved": "packages/a"},
+        "packages/a": {"version": "1.0.0", "dependencies": {"helper": "npm:@s/real@1"}},
+        "node_modules/helper": {"version": "1.0.0", "name": "@s/real"},
+    }
+    assert audit._npm_runtime_closure(packages, "node_modules/a") == {
+        ("a", "1.0.0"),
+        ("helper", "1.0.0"),
+        ("@s/real", "1.0.0"),
+    }
+
+
+def test_the_real_hermes_page_is_read_whole():
+    source = (ROOT / audit.HERMES_PAGE_FILE).read_text(encoding="utf-8")
+    assert sorted(audit._hermes_page_specifiers(source)) == [
+        "@hermes/plugin-sdk",
+        "react",
+        "react/jsx-runtime",
+    ]
+
+
 def test_other_examples_still_ship_nothing():
-    assert audit.ships_nothing("examples/ag-ui/ag-ui-operator-dashboard/package-lock.json")
+    assert audit.ships_nothing("examples/ui/ag-ui/ag-ui-operator-dashboard/package-lock.json")
     assert not audit.ships_nothing(CDK_LOCK)
 
 

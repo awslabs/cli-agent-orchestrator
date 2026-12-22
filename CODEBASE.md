@@ -41,7 +41,7 @@ to use.
 | `src/cli_agent_orchestrator/agent_store/` | Packaged agent profiles |
 | `src/cli_agent_orchestrator/skills/` | Skills packaged with the Python distribution |
 | `src/cli_agent_orchestrator/plugins/` | Event-plugin API, event definitions, discovery, and built-ins |
-| `src/cli_agent_orchestrator/agent_plugins/` | Agent Plugins 1.0.0 support: manifest validation, containment, source resolution, install store, skill projection, and MCP mapping/delivery |
+| `src/cli_agent_orchestrator/agent_plugins/` | Agent Plugins 1.0.0 and 1.1.0 support: manifest validation, containment, source resolution, install store, skill projection, and MCP mapping/delivery |
 | `src/cli_agent_orchestrator/security/` | Authentication and authorization helpers |
 | `src/cli_agent_orchestrator/telemetry/` | OpenTelemetry spans, metrics, context, and semantic conventions |
 | `src/cli_agent_orchestrator/graph/` | Graph providers, cache, models, and export sinks |
@@ -87,7 +87,10 @@ Terminal mechanics are abstracted by `backends/base.py` and selected through
 `backends/factory.py` and `backends/registry.py`. The tmux implementation uses
 `clients/tmux.py`; the herdr implementation integrates its own terminal
 backend. Provider logic should not assume a concrete backend when the base
-contract supplies the operation.
+contract supplies the operation. The experimental `herdr-app` backend
+(`backends/herdr_app_backend.py`) runs terminals in a herdr-core session that the
+Herdr desktop app shows, one space per session and one tab per terminal; see
+[Herdr app](docs/herdr-app.md).
 
 ## Persistence and event flow
 
@@ -109,6 +112,11 @@ Workflow specifications and runs are handled by the workflow services and the
 separate `src/cao_workflow/` package. Scheduled flows are handled by
 `services/flow_service.py`. Memory, archive, wiki, and graph modules own their
 respective persistence and projection behavior.
+
+`services/remote/` supports the experimental `cao remote` command: a local registry
+of boxes (`registry.py`), read-only laptop and box checks (`checks.py`), consent-gated
+setup (`connect.py`), and the subprocess seam they share (`runner.py`); see the
+[Remote CLI reference](docs/remote-cli.md).
 
 ## Plugins, security, and telemetry
 

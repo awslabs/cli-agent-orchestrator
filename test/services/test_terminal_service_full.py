@@ -1,11 +1,12 @@
 """Full tests for terminal service."""
 
 import asyncio
+import logging
 import os
 import threading
 import time
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -71,6 +72,7 @@ class TestCreateTerminal:
         mock_delete_terminals_by_session,
         registry_bound,
         description,
+        caplog,
     ):
         """Test creating terminal with new session."""
         mock_gen_id.return_value = "test1234"
@@ -85,13 +87,30 @@ class TestCreateTerminal:
         mock_fifo_dir.__truediv__ = MagicMock(return_value="fake.fifo")
 
         mock_db_create.return_value = {"ephemeral": registry_bound}
-        result = await create_terminal(
-            "kiro_cli",
-            "developer",
-            new_session=True,
-            description=description,
-            metadata={"ephemeral": not registry_bound},
-        )
+        with caplog.at_level(logging.INFO, logger=terminal_service.__name__):
+            result = await create_terminal(
+                "kiro_cli",
+                "developer",
+                new_session=True,
+                description=description,
+                metadata={"ephemeral": not registry_bound, "purpose": "private purpose"},
+                initial_message="private sentinel brief",
+            )
+        created = [
+            record.getMessage()
+            for record in caplog.records
+            if "Created terminal:" in record.getMessage()
+        ]
+        assert created == [
+            "Created terminal: test1234 in session: cao-session (new_session=True)"
+            + (" ephemeral=true" if registry_bound else "")
+        ]
+        for record in caplog.records:
+            assert "private sentinel brief" not in record.getMessage()
+            assert "private purpose" not in record.getMessage()
+            if description:
+                assert description not in record.getMessage()
+            assert "Developer" not in record.getMessage()
         from cli_agent_orchestrator.utils.description import normalize_description
 
         expected_description = normalize_description(description, truncate=True)
@@ -2622,6 +2641,65 @@ class TestKeyedRequestsDoNotRevealKeyUse:
             p.stop()
 
     @pytest.mark.asyncio
+    async def test_keyed_create_distinguishes_memory_packs(self, real_create):
+        first_pack = {"keys": ["first"], "query": "", "access": "read_write"}
+        second_pack = {"keys": ["second"], "query": "", "access": "read_write"}
+        with (
+            patch(
+                "cli_agent_orchestrator.services.settings_service.is_memory_enabled",
+                return_value=True,
+            ),
+            patch(
+                "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
+                return_value=True,
+            ),
+            patch(
+                "cli_agent_orchestrator.services.memory_gateway.remote_memory_url",
+                return_value=None,
+            ),
+            patch(
+                "cli_agent_orchestrator.services.memory_briefing.attach_briefing",
+                new_callable=AsyncMock,
+                return_value={"briefed": [], "dropped": [], "digest": "a" * 64},
+            ),
+        ):
+            first = await create_terminal(
+                "kiro_cli",
+                "developer",
+                new_session=True,
+                idempotency_key="job-brief",
+                memory_pack=first_pack,
+            )
+            second = await create_terminal(
+                "kiro_cli",
+                "developer",
+                new_session=True,
+                idempotency_key="job-brief",
+                memory_pack=second_pack,
+            )
+            assert first.id != second.id
+            assert real_create["providers"].create_provider.call_count == 2
+            assert (
+                await create_terminal(
+                    "kiro_cli",
+                    "developer",
+                    new_session=True,
+                    idempotency_key="job-brief",
+                    memory_pack=first_pack,
+                )
+            ).id == first.id
+            assert (
+                await create_terminal(
+                    "kiro_cli",
+                    "developer",
+                    new_session=True,
+                    idempotency_key="job-brief",
+                    memory_pack=second_pack,
+                )
+            ).id == second.id
+            assert real_create["providers"].create_provider.call_count == 2
+
+    @pytest.mark.asyncio
     async def test_keyed_create_for_a_key_held_by_another_request_creates_fresh(self, real_create):
         first = await create_terminal(
             "kiro_cli", "developer", new_session=True, idempotency_key="job-1"
@@ -3308,6 +3386,7 @@ class TestSendInput:
             enter_count=2,
             force_bracketed_paste=True,
             submit_delay=0.3,
+            pre_write_hook=ANY,
         )
         mock_update.assert_called_once_with("test1234")
 
@@ -3509,6 +3588,7 @@ class TestSendInput:
             enter_count=1,
             force_bracketed_paste=True,
             submit_delay=0.3,
+            pre_write_hook=ANY,
         )
         mock_update.assert_called_once_with("test1234")
 
@@ -7117,6 +7197,11 @@ class TestInitialDeliveryIsDurable:
         assert settled == ["old1234"]
         assert mock_persist_delivery.call_args.args[1] == "failed"
         assert mock_persist_delivery.call_args.kwargs["kind"] == "interrupted"
+        # The keys may have gone out before the restart, so the operator is told to look
+        # at the terminal first, not to re-send blind and run the task twice (#882 item 3).
+        message = mock_persist_delivery.call_args.kwargs["message"]
+        assert "may already have reached the worker" in message
+        assert "check the terminal before you re-send" in message
         mock_persist_failure.assert_called_once()
         assert mock_persist_failure.call_args.args == ("old1234",)
         assert mock_persist_failure.call_args.kwargs["kind"] == "interrupted_init"

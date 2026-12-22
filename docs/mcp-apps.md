@@ -7,8 +7,8 @@ MCP App-capable host** — ChatGPT, Claude / Claude Desktop, VS Code (GitHub
 Copilot), Microsoft 365 Copilot, Goose, Postman, MCPJam, Archestra.AI (see the
 [client support matrix](https://modelcontextprotocol.io/extensions/client-matrix)
 for the authoritative, up-to-date list). It
-ships three single-file HTML views plus a lightweight topology widget, driven by
-a small set of MCP tools and backed by an in-process event ring buffer.
+supports four single-file HTML views plus a lightweight topology widget, driven by
+a small set of MCP tools and backed by `cao-server`'s event ring buffer.
 
 Here, and in the [AG-UI docs](agui.md#the-stream), the **fleet** is the sessions
 and terminals one `cao-server` can see. A *runner* is where a terminal executes:
@@ -41,11 +41,62 @@ Goose) can't be captured headlessly, so this harness is a faithful stand-in.
 
 ## Enabling
 
+The steps below use a CAO checkout. From its root, [build the views](#building-the-frontend)
+and run `uv sync` to install the checkout's executables in `.venv/bin/`.
+Building the views here does not add them to a separate `uv tool` installation.
+
+Start the API server in its own terminal and leave it running:
+
 ```bash
 export CAO_MCP_APPS_ENABLED=true   # default: false
 uv run cao-server                  # FastAPI + /events on :9889
-uv run cao-mcp-server              # registers the MCP App tools/resources
 ```
+
+The MCP server is a separate stdio process. Your MCP host starts it when it
+connects, so do not also run `uv run cao-mcp-server` in a second terminal.
+
+### Connect an MCP host
+
+Add this entry to the host's configuration. The example uses the
+`mcpServers` JSON shape accepted by desktop hosts that launch local stdio
+servers.
+
+```json
+{
+  "mcpServers": {
+    "cao": {
+      "command": "/absolute/path/to/checkout/.venv/bin/cao-mcp-server",
+      "env": {
+        "CAO_MCP_APPS_ENABLED": "true",
+        "CAO_MCP_APPS_STATIC_DIR": "/absolute/path/to/checkout/src/cli_agent_orchestrator/ext_apps/apps_static"
+      }
+    }
+  }
+}
+```
+
+Replace both occurrences of `/absolute/path/to/checkout` with the output of
+`pwd` at the checkout root. The static directory points the child process at
+the four HTML files you built. If you use a separate `cao-mcp-server`
+executable, keep that directory override unless its installation already
+includes the views. Other hosts may use `servers` or their own UI for adding
+a local stdio server. Use the same executable and environment there, then
+restart or reconnect the host.
+
+Both processes need the setting: the `env` entry enables the MCP tools and
+resources for the host-launched process, while `cao-server` needs the variable
+for its event endpoints. Exporting it in the API server's terminal does not
+configure a host launched from the desktop.
+
+Once connected, the host should show `render_dashboard`, `render_agent_view`
+and `render_graph_view` beside CAO's other tools, plus the `ui://cao/*`
+resources listed under [Surfaces](#surfaces). Calling `render_dashboard` with
+`cao-server` running returns a fleet snapshot, including when there are no
+sessions. If the render tools are missing, check that the host's child process
+received `CAO_MCP_APPS_ENABLED=true`. If the tools appear without the views,
+check the directory the host passes in `CAO_MCP_APPS_STATIC_DIR`. It should
+contain `dashboard.html`, `agent.html`, `event-stream.html` and `graph.html`.
+Rebuild missing files and reconnect.
 
 The surface is packaged as the built-in **`mcp_apps` event plugin** (discovered via the
 `cao.plugins` entry-point group). On MCP server startup the event plugin's
@@ -60,14 +111,20 @@ build or a missing frontend build degrades gracefully (logged, never fatal).
 | Dashboard | `ui://cao/dashboard` | Sessions, terminals, provider status, fleet overview; the mutation entry point. |
 | Agent detail | `ui://cao/agent` | One terminal: status, recent output tail, inbox depth, sub-agents. |
 | Event stream | `ui://cao/event-stream` | Compact, app-only governance ticker of normalized fleet events. |
+| Knowledge graph | `ui://cao/graph` | The memory graph opened by `render_graph_view`. |
 | Topology widget | `cao://widget/topology` | Vanilla-JS live event view; also served at `/widgets/topology/` as a build-free fallback for hosts/older clients that don't render the full React views. |
 
 ## MCP tools (`mcp_server/app_tools.py`)
 
 - `render_dashboard` / `render_agent_view` — return a snapshot the host renders in
   the matching `ui://cao/*` view.
-- `cao_fetch_history` — replays normalized events from the ring buffer (app-only;
-  used for iframe re-hydration after a re-mount).
+- `render_graph_view` — opens the [knowledge graph](knowledge-graph-viewing.md) in the host.
+- `cao_fetch_history` — fetches normalized events from `cao-server`'s ring buffer
+  over HTTP via `GET /events/history` rather than reading the MCP server process's
+  memory (app-only; used for iframe re-hydration after a re-mount). Returns an
+  error if `cao-server` is unreachable, if MCP Apps is disabled (HTTP 404), if
+  authorization is rejected (HTTP 401 or 403), or if an invalid `kind` is passed
+  (HTTP 400).
 - `subscribe_events` — returns the live SSE endpoint descriptor. Its `base_url` is
   the server's address; a wildcard bind (`CAO_API_HOST=0.0.0.0`) is reported as
   `127.0.0.1`. The view's CSP allows only `127.0.0.1:9889` and `localhost:9889`
@@ -199,16 +256,16 @@ auth disabled (the default) no header is attached and behavior is unchanged.
 
 ## Building the frontend
 
-The three views are single-file HTML built from `cao_mcp_apps/`:
+Build all four HTML views from the checkout root and keep the shell there:
 
 ```bash
-cd cao_mcp_apps && npm ci && npm run build:all   # emits src/.../ext_apps/apps_static/*.html
+(cd cao_mcp_apps && npm ci && npm run build:all)
 ```
 
-The built bundles (and the committed `ext_apps/static/` topology widget) ship in
-the wheel via the `[tool.hatch.build].artifacts` force-include. If the bundles are
-absent (dev tree without a build), resource registration degrades gracefully and
-the topology widget still works (it needs no build step).
+The build writes to `src/cli_agent_orchestrator/ext_apps/apps_static/`.
+Hatch includes those files in a wheel only if they exist at packaging time.
+Installing from a fresh Git checkout does not run the frontend build.
+The committed `ext_apps/static/` topology widget works without that build.
 
 ## Key decisions & deferred hardening
 
@@ -252,7 +309,7 @@ recorded here because they shape how the MCP Apps surface should evolve.
 
 ## See also
 
-- `examples/mcp-apps/` — a worked enable-and-drive example.
+- `examples/ui/mcp-apps/` — a worked enable-and-drive example.
 - [Kiro Crew](kiro-crew.md) — the CAO Shelf, a standing Kiro Crew page that complements `ui://cao/dashboard`.
 - `skills/cao-mcp-apps/SKILL.md` — operator playbook.
 - **Authoritative spec & sources of truth:**

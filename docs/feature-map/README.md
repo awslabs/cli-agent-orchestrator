@@ -68,18 +68,20 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 3 | providers | the `ProviderType` values and `mock_cli` | [providers.md](providers.md) |
 | 4 | sessions-and-terminals | `cao launch`, `cao session`, `cao terminal`, `/sessions`, `/terminals/{id}` | to come |
 | 5 | delegation-and-inbox | handoff, assign, `send_message`, inbox delivery | to come |
-| 6 | profiles-and-install | `cao profile`, `cao install` | to come |
+| 6 | [profiles-and-install](profiles-and-install.md) | `cao profile`, `cao install` | [Drive](profiles-and-install.md#how-to-drive-it) |
 | 7 | tool-restrictions-and-security | | to come |
 | 8 | workflows | `cao workflow` | to come |
 | 9 | flows-and-schedule | `cao schedule` | to come |
-| 10 | memory-and-graph | `cao memory`, the vault | to come |
-| 11 | ephemeral-agents | | to come |
+| 10 | memory-and-graph | `cao memory`, the vault, worker briefing | [memory-and-graph.md](memory-and-graph.md) |
+| 11 | [ephemeral-agents](ephemeral-agents.md) | `create_ephemeral_agent`, `POST /ephemeral-agents`, `ephemeral.*` | [Drive](ephemeral-agents.md#how-to-drive-it) |
 | 12 | agent-plugins-and-skills | `cao skills` | to come |
 | 13 | fleet-and-remote | `cao fleet`, `cao worker` | to come |
-| 14 | web-ui-tui-and-ag-ui | | to come |
+| 14 | [web-ui-tui-and-ag-ui](web-ui-tui-and-ag-ui.md) | phone agent screen, `/terminals/{id}/answer` | [Drive](web-ui-tui-and-ag-ui.md#how-to-drive-it) |
 | 15 | decisions | `cao decisions` | to come |
 | 16 | mcp-server-and-apps | `cao mcp-server` | to come |
-| 17 | journeys | end-to-end paths across areas: launch, delegate, get the result back | to come |
+| 17 | ci-risk-label | Informational classification of PR changed paths | [ci-risk-label.md](ci-risk-label.md) |
+| 18 | journeys | end-to-end paths across areas: launch, delegate, get the result back | to come |
+| 19 | [updating](updating.md) | `cao update` and uv install receipts | [Drive](updating.md#how-to-drive-it) |
 
 ## Adding an entry
 

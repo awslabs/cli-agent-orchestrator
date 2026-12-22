@@ -213,11 +213,21 @@ ALLOWED: Dict[str, str] = {
     "backends/herdr_backend.py::_build_env_args": EXPORTS_REAL_ID,
     "backends/herdr_app_backend.py::_env": EXPORTS_REAL_ID,
     # -- reads of the caller's own identity --------------------------------
+    "cli/commands/backlog.py::guarded": (
+        "reads the terminal ID only to refuse operator CLI mutations inside a terminal"
+    ),
+    "cli/commands/task.py::_user_actor": (
+        "reads only whether this CLI process belongs to a CAO terminal to refuse "
+        "advisory task writes from agents; it never forwards or exports the identity"
+    ),
     "cli/commands/workflow.py::_attach_terminal_caller": READS_OWN_IDENTITY,
+    # Data Foundation P0: sent as lineage-only ``launched_from_terminal_id``,
+    # never as a caller identity or an MCP server entry.
+    # (``cao launch`` and ops ``launch_session`` read it through this helper.)
+    "utils/terminal.py::lineage_terminal_id_from_env": READS_OWN_IDENTITY,
     "mcp_server/server.py::_attach_workflow_caller": READS_OWN_IDENTITY,
     "mcp_server/server.py::_create_ephemeral_from_arguments": READS_OWN_IDENTITY,
     "mcp_server/server.py::_own_terminal_id_or_error": READS_OWN_IDENTITY,
-    "mcp_server/server.py::_send_terminal_input": READS_OWN_IDENTITY,
     "mcp_server/server.py::_send_user_prompt_answer": READS_OWN_IDENTITY,
     "mcp_server/server.py::_workflow_default_root": READS_OWN_IDENTITY,
     "mcp_server/server.py::assign_elastic": READS_OWN_IDENTITY,
@@ -226,6 +236,15 @@ ALLOWED: Dict[str, str] = {
     "security/mcp_tool_gate.py::caller_is_bound": READS_OWN_IDENTITY,
     "services/vault/reader.py::_resolve_injection_policy": READS_OWN_IDENTITY,
     "utils/orchestration.py::_current_terminal_id": READS_OWN_IDENTITY,
+    # -- removal of an identity from a session's inherited env --------------
+    "clients/tmux.py::_forwarded_server_env": (
+        "names the key only to keep the server's own id out of the env every new "
+        "session is given; writes no id"
+    ),
+    "services/terminal_service.py::_keep_terminal_id_out_of_session": (
+        "names the key only to take the first terminal's id back out of the new "
+        "session's env, so a window opened later does not inherit it; writes no id"
+    ),
     # -- reads of another process's identity -------------------------------
     "utils/private_home.py::<module>": (
         "defines TERMINAL_ID_ENV, a second module-level spelling of the key used "
@@ -246,14 +265,18 @@ ALLOWED_OCCURRENCES: Dict[str, int] = {
     "agent_plugins/mcp_delivery.py::_deliverable": 0,
     "backends/herdr_app_backend.py::_env": 1,
     "backends/herdr_backend.py::_build_env_args": 1,
+    "cli/commands/backlog.py::guarded": 1,
+    "cli/commands/task.py::_user_actor": 1,
+    "services/terminal_service.py::_keep_terminal_id_out_of_session": 1,
+    "clients/tmux.py::_forwarded_server_env": 1,
     "cli/commands/workflow.py::_attach_terminal_caller": 1,
+    "utils/terminal.py::lineage_terminal_id_from_env": 1,
     "clients/tmux.py::create_pane": 1,
     "clients/tmux.py::create_session": 1,
     "clients/tmux.py::create_window": 1,
     "mcp_server/server.py::_attach_workflow_caller": 1,
     "mcp_server/server.py::_create_ephemeral_from_arguments": 1,
     "mcp_server/server.py::_own_terminal_id_or_error": 1,
-    "mcp_server/server.py::_send_terminal_input": 1,
     "mcp_server/server.py::_send_user_prompt_answer": 1,
     "mcp_server/server.py::_workflow_default_root": 1,
     "mcp_server/server.py::assign_elastic": 1,

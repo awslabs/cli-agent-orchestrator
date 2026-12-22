@@ -32,3 +32,27 @@ class StepHandle:
     exactly, including the ``False`` default — so a hand-constructed
     ``StepHandle`` (an author's own test) keeps working unchanged (BR-10).
     """
+    waited_seconds: float | None = None
+    """Seconds awaiting user answers, when reported by the server."""
+
+
+@dataclass(frozen=True)
+class EphemeralAgent:
+    purpose: str
+    brief: str
+    tools: tuple[str, ...] | None = None
+    model_tier: str | None = None
+    effort: str | None = None
+    description: str | None = None
+    provider: str | None = None
+
+    def as_spec(self) -> dict[str, Any]:
+        return {
+            "purpose": self.purpose,
+            "brief": self.brief,
+            "tools": None if self.tools is None else list(self.tools),
+            "model_tier": self.model_tier,
+            "effort": self.effort,
+            "description": self.description,
+            "provider": self.provider,
+        }

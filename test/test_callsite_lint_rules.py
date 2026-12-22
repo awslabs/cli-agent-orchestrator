@@ -173,11 +173,6 @@ ENUM_SUBSET_ALLOWLIST = {
     ): "states that stop further step dispatch without being a failure",
     (
         "cli_agent_orchestrator/services/workflow_service.py",
-        "RunState",
-        "CANCELLED, FAILED",
-    ): (2, "unsuccessful terminal states; COMPLETED is handled separately"),
-    (
-        "cli_agent_orchestrator/services/workflow_service.py",
         "StepState",
         "COMPLETED, COMPLETED_UNVALIDATED",
     ): (3, "both 'the step ran' states; validation status is a separate axis"),
@@ -351,12 +346,9 @@ BARE_TIMEOUT_ALLOWLIST = {
         "cli_agent_orchestrator/providers/copilot_cli.py",
         "_accept_trust_prompts(timeout=5)",
     ): "second trust-dialog pass; shorter because the dialog is already up",
-    (
-        "cli_agent_orchestrator/providers/opencode_cli.py",
-        "wait_until_status(timeout=120)",
-    ): "the comment above derives 120s from first-run npm install plus "
-    "concurrent multi-agent launches -- this is the shape the rule wants, "
-    "except the number is still a literal rather than a named constant",
+    # opencode_cli wait_until_status(timeout=120) allowlist row removed: the
+    # call site now derives its deadline from INIT_TIMEOUT_S and passes
+    # timeout=remaining.
     (
         "cli_agent_orchestrator/providers/hermes.py",
         "wait_until_status(timeout=120)",

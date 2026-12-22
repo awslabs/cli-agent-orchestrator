@@ -13,6 +13,7 @@ import requests
 from fastmcp import FastMCP
 from fastmcp.tools import Tool, ToolResult
 from pydantic import Field, WithJsonSchema
+from pydantic.fields import FieldInfo
 
 from cli_agent_orchestrator.constants import (
     API_BASE_URL,
@@ -31,6 +32,7 @@ from cli_agent_orchestrator.mcp_server import utils as mcp_utils
 from cli_agent_orchestrator.mcp_server.models import HandoffResult
 from cli_agent_orchestrator.mcp_server.utils import _auth_headers_for
 from cli_agent_orchestrator.models.memory import mcp_recall_wire_dict
+from cli_agent_orchestrator.models.task import WorkerStatus, validate_task_id
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.models.workflow_runtime import ReturnAck, parse_decision
 from cli_agent_orchestrator.security.mcp_tool_gate import (
@@ -49,6 +51,14 @@ from cli_agent_orchestrator.services.memory_service import (
 )
 from cli_agent_orchestrator.services.outcome_service import LEARNING_DISABLED_CODE
 from cli_agent_orchestrator.services.profile_search import DEFAULT_LIMIT
+from cli_agent_orchestrator.services.prompt_answer_service import (
+    MAX_USER_PROMPT_ANSWER_LENGTH as MAX_USER_PROMPT_ANSWER_LENGTH,
+)
+from cli_agent_orchestrator.services.prompt_answer_service import (
+    dispatch_prompt_answer,
+    validate_answer,
+)
+from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
 from cli_agent_orchestrator.utils.caller_tools import caller_terminal_context
 from cli_agent_orchestrator.utils.ephemeral_capabilities import ephemeral_providers
 from cli_agent_orchestrator.utils.orchestration import (
@@ -65,17 +75,27 @@ from cli_agent_orchestrator.utils.orchestration import (
     _target_binding_denial,
     has_discovery_grant,
 )
-from cli_agent_orchestrator.utils.tool_mapping import CAO_CALLBACK_TOOLS
+from cli_agent_orchestrator.utils.tool_mapping import cao_callback_tools
 from cli_agent_orchestrator.utils.workflow_events import parse_sse_frames
 
 logger = logging.getLogger(__name__)
 
 
+def _path_segment(value: str) -> str:
+    """Encode an agent-supplied value as exactly one URL path segment.
+
+    An unencoded value such as ``../../terminals/x`` is resolved by ``requests`` and
+    leaves the intended route prefix. ``quote`` covers ``/``, ``?`` and ``#``; ``.``
+    and ``..`` pass through it unchanged and ``requests`` decodes ``%2E`` back to
+    ``.``, so those two are double-encoded to stay an (unknown) id.
+    """
+    encoded = quote(value, safe="")
+    return encoded.replace(".", "%252E") if encoded in {".", ".."} else encoded
+
+
 # Environment variable to enable/disable working_directory parameter
 ENABLE_WORKING_DIRECTORY = os.getenv("CAO_ENABLE_WORKING_DIRECTORY", "false").lower() == "true"
-
-MAX_USER_PROMPT_ANSWER_LENGTH = 4000
-
+TASKS_ENABLED = is_tasks_enabled()
 
 # Create MCP server
 mcp = FastMCP(
@@ -107,18 +127,9 @@ Returns:
 
 def _send_user_prompt_answer(terminal_id: str, answer: str) -> Dict[str, Any]:
     """Send an explicit answer to a terminal that is waiting on user input."""
-    if not answer.strip():
-        return {
-            "success": False,
-            "terminal_id": terminal_id,
-            "error": "answer must not be empty",
-        }
-    if len(answer) > MAX_USER_PROMPT_ANSWER_LENGTH:
-        return {
-            "success": False,
-            "terminal_id": terminal_id,
-            "error": f"answer must be {MAX_USER_PROMPT_ANSWER_LENGTH} characters or fewer",
-        }
+    validation_error = validate_answer(answer)
+    if validation_error:
+        return {"success": False, "terminal_id": terminal_id, "error": validation_error}
 
     try:
         status_response = requests.get(
@@ -145,26 +156,17 @@ def _send_user_prompt_answer(terminal_id: str, answer: str) -> Dict[str, Any]:
                 ),
             }
 
-        if terminal.get("provider") == "hermes":
-            hermes_result = _try_send_hermes_prompt_answer(terminal_id, answer)
-            if hermes_result is not None:
-                return hermes_result
-
-        response = requests.post(
-            f"{API_BASE_URL}/terminals/{terminal_id}/input",
-            params={
-                "message": answer,
-                "sender_id": os.environ.get("CAO_TERMINAL_ID", "supervisor"),
-            },
-            headers=mcp_utils._auth_headers() or None,
-            timeout=_mcp_timeout(),
+        return dispatch_prompt_answer(
+            terminal_id,
+            answer,
+            terminal.get("provider", ""),
+            lambda: _read_prompt_output(terminal_id),
+            lambda key: _send_terminal_key(terminal_id, key),
+            lambda message: _send_terminal_input(
+                terminal_id, message, os.environ.get("CAO_TERMINAL_ID", "supervisor")
+            ),
+            sleep=time.sleep,
         )
-        response.raise_for_status()
-        return {
-            "success": True,
-            "terminal_id": terminal_id,
-            "message": "User prompt answer delivered.",
-        }
     except requests.HTTPError as exc:
         detail = str(exc)
         if exc.response is not None:
@@ -180,8 +182,7 @@ def _send_user_prompt_answer(terminal_id: str, answer: str) -> Dict[str, Any]:
         return {"success": False, "terminal_id": terminal_id, "error": str(exc)}
 
 
-def _try_send_hermes_prompt_answer(terminal_id: str, answer: str) -> Optional[Dict[str, Any]]:
-    """Answer Hermes clarify pickers with navigation keys when needed."""
+def _read_prompt_output(terminal_id: str) -> str:
     output_response = requests.get(
         f"{API_BASE_URL}/terminals/{terminal_id}/output",
         params={"mode": "full"},
@@ -189,42 +190,7 @@ def _try_send_hermes_prompt_answer(terminal_id: str, answer: str) -> Optional[Di
         timeout=_mcp_timeout(),
     )
     output_response.raise_for_status()
-    output = output_response.json().get("output", "")
-    if not any(
-        marker in output
-        for marker in (
-            "Hermes needs your input",
-            "Other (type your answer)",
-            "Other (type below)",
-            "↑/↓ to select",
-        )
-    ):
-        return None
-
-    stripped_answer = answer.strip()
-    if stripped_answer.isdigit() and 1 <= int(stripped_answer) <= 4:
-        selected_index = int(stripped_answer)
-        for _ in range(selected_index - 1):
-            _send_terminal_key(terminal_id, "Down")
-            time.sleep(0.05)
-        _send_terminal_key(terminal_id, "Enter")
-        return {
-            "success": True,
-            "terminal_id": terminal_id,
-            "message": f"Hermes clarify option {selected_index} selected.",
-        }
-
-    for _ in range(3):
-        _send_terminal_key(terminal_id, "Down")
-        time.sleep(0.05)
-    _send_terminal_key(terminal_id, "Enter")
-    time.sleep(0.2)
-    _send_terminal_input(terminal_id, answer)
-    return {
-        "success": True,
-        "terminal_id": terminal_id,
-        "message": "Hermes clarify custom answer delivered.",
-    }
+    return output_response.json().get("output", "")
 
 
 def _send_terminal_key(terminal_id: str, key: str) -> None:
@@ -237,12 +203,12 @@ def _send_terminal_key(terminal_id: str, key: str) -> None:
     response.raise_for_status()
 
 
-def _send_terminal_input(terminal_id: str, message: str) -> None:
+def _send_terminal_input(terminal_id: str, message: str, sender_id: str) -> None:
     response = requests.post(
         f"{API_BASE_URL}/terminals/{terminal_id}/input",
         params={
             "message": message,
-            "sender_id": os.environ.get("CAO_TERMINAL_ID", "supervisor"),
+            "sender_id": sender_id,
         },
         headers=mcp_utils._auth_headers() or None,
         timeout=_mcp_timeout(),
@@ -290,7 +256,7 @@ def _load_skill_impl(name: str) -> Union[str, Dict[str, Any]]:
     """Fetch a skill body from cao-server and return content or a structured error."""
     try:
         response = requests.get(
-            f"{API_BASE_URL}/skills/{name}",
+            f"{API_BASE_URL}/skills/{_path_segment(name)}",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -334,6 +300,10 @@ _model_field_desc = (
 
 
 # Conditional tool registration based on environment variable
+def _memory_pack_arg(memory: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return None if isinstance(memory, FieldInfo) else memory
+
+
 if ENABLE_WORKING_DIRECTORY:
 
     @mcp.tool()
@@ -342,6 +312,10 @@ if ENABLE_WORKING_DIRECTORY:
             description='The agent profile to hand off to (e.g., "developer", "analyst")'
         ),
         message: str = Field(description="The message/task to send to the target agent"),
+        memory: Optional[Dict[str, Any]] = Field(
+            default=None,
+            description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+        ),
         timeout: int = Field(
             default=600,
             description="Maximum time to wait for the agent to complete the task (in seconds)",
@@ -436,6 +410,7 @@ if ENABLE_WORKING_DIRECTORY:
         Args:
             agent_profile: The agent profile for the new terminal
             message: The task/message to send
+            memory: Optional first-message briefing; requires memory.briefing.enabled.
             timeout: Maximum wait time in seconds
             working_directory: Optional directory path where agent should execute
             model: Optional model override (not honored by every provider)
@@ -458,6 +433,7 @@ if ENABLE_WORKING_DIRECTORY:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            memory=_memory_pack_arg(memory),
         )
 
 else:
@@ -468,6 +444,10 @@ else:
             description='The agent profile to hand off to (e.g., "developer", "analyst")'
         ),
         message: str = Field(description="The message/task to send to the target agent"),
+        memory: Optional[Dict[str, Any]] = Field(
+            default=None,
+            description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+        ),
         timeout: int = Field(
             default=600,
             description="Maximum time to wait for the agent to complete the task (in seconds)",
@@ -546,6 +526,7 @@ else:
         Args:
             agent_profile: The agent profile for the new terminal
             message: The task/message to send
+            memory: Optional first-message briefing; requires memory.briefing.enabled.
             timeout: Maximum wait time in seconds
             model: Optional model override (not honored by every provider)
             use_worktree: If true, isolate this handoff in its own git worktree
@@ -567,6 +548,7 @@ else:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            memory=_memory_pack_arg(memory),
         )
 
 
@@ -627,6 +609,10 @@ Args:
     description: Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)
     message: Task message (include callback instructions)"""
 
+    desc += """
+    memory: Optional first-message briefing with keys and/or query; requires
+        memory.briefing.enabled. Unavailable keys have indistinguishable reasons."""
+
     if enable_workdir:
         desc += """
     working_directory: Optional working directory where the agent should execute"""
@@ -659,39 +645,54 @@ _assign_message_field_desc = (
     else "The task message to send. Include callback instructions for the worker to send results back."
 )
 
-if ENABLE_WORKING_DIRECTORY:
+_assign_profile_field_desc = 'The agent profile for the worker agent (e.g., "developer", "analyst")'
+_assign_memory_field_desc = (
+    "Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled"
+)
+_assign_working_directory_field_desc = "Optional working directory where the agent should execute"
+_assign_engine_field_desc = "Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)"
+_assign_operator_description_field_desc = (
+    "Optional operator-facing description of the child responsibility "
+    "(64 Unicode code points; truncated on creation)"
+)
+_assign_worktree_field_desc = (
+    "If true, provision an isolated git worktree for this worker instead of sharing "
+    "the supervisor's working directory. At teardown (delete_terminal), the checkout's "
+    "working-tree contents are always discarded, but the branch is only deleted if it "
+    "has no unmerged commits -- commit AND merge/push results before deleting the "
+    "worker if you need them kept. Requires the {directory} to be "
+    "inside a git repository."
+)
+_assign_worktree_resolved_desc = _assign_worktree_field_desc.format(
+    directory="resolved working directory"
+)
+_assign_worktree_supervisor_desc = _assign_worktree_field_desc.format(
+    directory="supervisor's current directory"
+)
+
+if not TASKS_ENABLED and ENABLE_WORKING_DIRECTORY:
 
     @mcp.tool(description=_assign_description)
     async def assign(
-        agent_profile: str = Field(
-            description='The agent profile for the worker agent (e.g., "developer", "analyst")'
-        ),
+        agent_profile: str = Field(description=_assign_profile_field_desc),
         message: str = Field(description=_assign_message_field_desc),
+        memory: Optional[Dict[str, Any]] = Field(
+            default=None,
+            description=_assign_memory_field_desc,
+        ),
         working_directory: Optional[str] = Field(
-            default=None, description="Optional working directory where the agent should execute"
+            default=None, description=_assign_working_directory_field_desc
         ),
         engine: Optional[str] = Field(
             default=None,
-            description="Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)",
+            description=_assign_engine_field_desc,
         ),
         model: Optional[str] = Field(default=None, description=_model_field_desc),
-        use_worktree: bool = Field(
-            default=False,
-            description=(
-                "If true, provision an isolated git worktree for this worker instead of "
-                "sharing the supervisor's working directory. At teardown (delete_terminal), "
-                "the checkout's working-tree contents are always discarded, but the branch "
-                "is only deleted if it has no unmerged commits -- commit AND merge/push "
-                "results before deleting the worker if you need them kept. Requires the "
-                "resolved working directory to be inside a git repository."
-            ),
-        ),
+        use_worktree: bool = Field(default=False, description=_assign_worktree_resolved_desc),
         target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
         description: Annotated[
             Optional[str],
-            Field(
-                description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
-            ),
+            Field(description=_assign_operator_description_field_desc),
         ] = None,
         expect_callback: bool = Field(
             default=True,
@@ -710,40 +711,31 @@ if ENABLE_WORKING_DIRECTORY:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            memory=_memory_pack_arg(memory),
             # A direct call passes the FieldInfo default; only an explicit False opts out.
             expect_callback=expect_callback is not False,
         )
 
-else:
+elif not TASKS_ENABLED:
 
     @mcp.tool(description=_assign_description)
     async def assign(  # type: ignore[misc]
-        agent_profile: str = Field(
-            description='The agent profile for the worker agent (e.g., "developer", "analyst")'
-        ),
+        agent_profile: str = Field(description=_assign_profile_field_desc),
         message: str = Field(description=_assign_message_field_desc),
+        memory: Optional[Dict[str, Any]] = Field(
+            default=None,
+            description=_assign_memory_field_desc,
+        ),
         engine: Optional[str] = Field(
             default=None,
-            description="Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)",
+            description=_assign_engine_field_desc,
         ),
         model: Optional[str] = Field(default=None, description=_model_field_desc),
-        use_worktree: bool = Field(
-            default=False,
-            description=(
-                "If true, provision an isolated git worktree for this worker instead of "
-                "sharing the supervisor's working directory. At teardown (delete_terminal), "
-                "the checkout's working-tree contents are always discarded, but the branch "
-                "is only deleted if it has no unmerged commits -- commit AND merge/push "
-                "results before deleting the worker if you need them kept. Requires the "
-                "supervisor's current directory to be inside a git repository."
-            ),
-        ),
+        use_worktree: bool = Field(default=False, description=_assign_worktree_supervisor_desc),
         target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
         description: Annotated[
             Optional[str],
-            Field(
-                description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
-            ),
+            Field(description=_assign_operator_description_field_desc),
         ] = None,
         expect_callback: bool = Field(
             default=True,
@@ -762,6 +754,7 @@ else:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            memory=_memory_pack_arg(memory),
             # A direct call passes the FieldInfo default; only an explicit False opts out.
             expect_callback=expect_callback is not False,
         )
@@ -807,6 +800,178 @@ def _release_elastic_worker(broker_url: str, broker_token: str, worker_id: str) 
     except requests.RequestException as exc:
         logger.warning("Failed to release elastic worker %s: %s", worker_id, exc)
         return False
+
+
+if TASKS_ENABLED:
+
+    def _task_response(response: requests.Response) -> Dict[str, Any]:
+        if response.ok:
+            return {"ok": True, "task": response.json()}
+        return {
+            "ok": False,
+            "task": None,
+            "error": _extract_error_detail(response, f"status {response.status_code}"),
+            "status_code": response.status_code,
+        }
+
+    @mcp.tool()
+    async def task_create(
+        title: str,
+        expected_output: str,
+        working_directory: str,
+        depends_on: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Create a draft task owned by the calling terminal; no check is approved here."""
+        caller = _current_terminal_id()
+        if not caller:
+            return {"ok": False, "error": "caller terminal required"}
+        try:
+            response = requests.post(
+                f"{API_BASE_URL}/tasks",
+                params={"caller_id": caller},
+                json={
+                    "title": title,
+                    "expected_output": expected_output,
+                    "working_directory": working_directory,
+                    "depends_on": depends_on or [],
+                },
+                headers=mcp_utils._auth_headers() or None,
+                timeout=_mcp_timeout(),
+            )
+            return _task_response(response)
+        except requests.RequestException:
+            return {"ok": False, "error": "task create unavailable"}
+
+    @mcp.tool()
+    async def task_get(task_id: str) -> Dict[str, Any]:
+        """Read one task's state and frozen check, without changing it."""
+        try:
+            validate_task_id(task_id)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        try:
+            response = requests.get(
+                f"{API_BASE_URL}/tasks/{quote(task_id, safe='')}",
+                headers=mcp_utils._auth_headers() or None,
+                timeout=_mcp_timeout(),
+            )
+            return _task_response(response)
+        except requests.RequestException:
+            return {"ok": False, "error": "task read unavailable"}
+
+    @mcp.tool()
+    async def task_report_status(
+        task_id: str, worker_status: WorkerStatus, evidence: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """Assignee reports working, blocked, needs_input or reported_done; only the evaluator can mark done."""
+        try:
+            validate_task_id(task_id)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        caller = _current_terminal_id()
+        if not caller:
+            return {"ok": False, "error": "caller terminal required"}
+        try:
+            response = requests.post(
+                f"{API_BASE_URL}/tasks/{quote(task_id, safe='')}/status",
+                params={"caller_id": caller},
+                json={"worker_status": worker_status, "evidence": evidence or []},
+                headers=mcp_utils._auth_headers() or None,
+                timeout=_mcp_timeout(),
+            )
+            return _task_response(response)
+        except requests.RequestException:
+            return {"ok": False, "error": "status report unavailable"}
+
+    if ENABLE_WORKING_DIRECTORY:
+
+        @mcp.tool(name="assign", description=_assign_description)
+        async def assign_task(  # type: ignore[misc]
+            agent_profile: str = Field(description=_assign_profile_field_desc),
+            message: str = Field(description=_assign_message_field_desc),
+            task_id: Optional[str] = Field(
+                default=None, description="Optional ready task to link to this worker."
+            ),
+            memory: Optional[Dict[str, Any]] = Field(
+                default=None,
+                description=_assign_memory_field_desc,
+            ),
+            working_directory: Optional[str] = Field(
+                default=None,
+                description=_assign_working_directory_field_desc,
+            ),
+            engine: Optional[str] = Field(
+                default=None,
+                description=_assign_engine_field_desc,
+            ),
+            model: Optional[str] = Field(default=None, description=_model_field_desc),
+            use_worktree: bool = Field(default=False, description=_assign_worktree_resolved_desc),
+            target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
+            description: Annotated[
+                Optional[str],
+                Field(description=_assign_operator_description_field_desc),
+            ] = None,
+            expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
+        ) -> Dict[str, Any]:
+            denied = _tool_denied_reason("assign")
+            if denied:
+                return {"success": False, "error": denied}
+            return _assign_impl(
+                agent_profile,
+                message,
+                working_directory,
+                engine=engine,
+                model=model,
+                use_worktree=use_worktree,
+                target_host=target_host,
+                description=description,
+                expect_callback=expect_callback is not False,
+                memory=_memory_pack_arg(memory),
+                task_id=task_id,
+            )
+
+    else:
+
+        @mcp.tool(name="assign", description=_assign_description)
+        async def assign_task(  # type: ignore[misc]
+            agent_profile: str = Field(description=_assign_profile_field_desc),
+            message: str = Field(description=_assign_message_field_desc),
+            task_id: Optional[str] = Field(
+                default=None, description="Optional ready task to link to this worker."
+            ),
+            memory: Optional[Dict[str, Any]] = Field(
+                default=None,
+                description=_assign_memory_field_desc,
+            ),
+            engine: Optional[str] = Field(
+                default=None,
+                description=_assign_engine_field_desc,
+            ),
+            model: Optional[str] = Field(default=None, description=_model_field_desc),
+            use_worktree: bool = Field(default=False, description=_assign_worktree_supervisor_desc),
+            target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
+            description: Annotated[
+                Optional[str],
+                Field(description=_assign_operator_description_field_desc),
+            ] = None,
+            expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
+        ) -> Dict[str, Any]:
+            denied = _tool_denied_reason("assign")
+            if denied:
+                return {"success": False, "error": denied}
+            return _assign_impl(
+                agent_profile,
+                message,
+                None,
+                engine=engine,
+                model=model,
+                use_worktree=use_worktree,
+                target_host=target_host,
+                description=description,
+                expect_callback=expect_callback is not False,
+                memory=_memory_pack_arg(memory),
+                task_id=task_id,
+            )
 
 
 @mcp.tool()
@@ -1045,6 +1210,9 @@ async def complete_assignment(
             "error": "complete_assignment is only available inside an elastic worker",
         }
 
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    receipt_unavailable = is_memory_receipt_enabled()
     delivered = _send_message_impl(None, message)
     if delivered.get("delivery") == "uncertain":
         # The result may already be with the supervisor: releasing would end the
@@ -1082,6 +1250,7 @@ async def complete_assignment(
         "delivered": delivered,
         "worker_id": worker_id,
         "release_scheduled": True,
+        **({"error_kind": "memory_receipt_unavailable"} if receipt_unavailable else {}),
     }
 
 
@@ -1299,6 +1468,12 @@ def get_handoff_result(
             "terminal_id": data.get("terminal_id"),
             "last_message": data.get("last_message"),
             "error_message": data.get("error_message"),
+            **({"memory_written": data["memory_written"]} if "memory_written" in data else {}),
+            **(
+                {"memory_receipt_error": data["memory_receipt_error"]}
+                if "memory_receipt_error" in data
+                else {}
+            ),
         }
     except requests.HTTPError as e:
         if e.response is not None and e.response.status_code == 404:
@@ -1734,7 +1909,12 @@ def _tool_denied_reason(tool_name: str) -> Optional[str]:
 #: Defined once in ``utils/tool_mapping`` as ``CAO_CALLBACK_TOOLS``, because a Kiro
 #: install must also write these into the agent's ``tools`` list: Kiro hides any
 #: tool that list leaves out, whatever this gate allows.
-CALLBACK_EXEMPT_TOOLS = CAO_CALLBACK_TOOLS
+#:
+#: With ``tasks.enabled`` true the set also holds ``task_report_status``, since a
+#: linked worker cannot finish its task without reporting ``reported_done``; the
+#: tool still refuses any caller that is not the task's assignee. With tasks off it
+#: is ``CAO_CALLBACK_TOOLS`` itself.
+CALLBACK_EXEMPT_TOOLS = cao_callback_tools(TASKS_ENABLED)
 
 
 def _install_allowlist_middleware(server: Any) -> None:
@@ -1976,7 +2156,7 @@ async def memory_store(
         default="project",
         description=(
             'Memory scope: "global", "project", "session", "agent", or '
-            '"federated" (machine-wide shared tier; rejects credentials)'
+            '"federated" (cross-project recall, not auto-injected; rejects credentials)'
         ),
     ),
     memory_type: str = Field(
@@ -2000,10 +2180,20 @@ async def memory_store(
 
     Use this to persist facts, decisions, user preferences, and project conventions
     that should be available across agent sessions.
+
+    Choose scope by who can recall the note: global is for facts true across
+    projects (preferences, standing rules, machine facts); project (the default)
+    is for one repository. Session is for this session, agent for this agent
+    profile, and federated for non-secret lessons ordinary agents can recall
+    across projects on this machine (not auto-injected). Startup injection selects
+    eligible notes from session, project and global; it does not show every stored note.
     """
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, store_memory
     from cli_agent_orchestrator.services.memory_service import MemoryService
-    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+    from cli_agent_orchestrator.services.settings_service import (
+        is_memory_enabled,
+        is_memory_store_scope_feedback_enabled,
+    )
 
     # Checked before the remote branch, as in memory_recall: the owner applies
     # its own switch, never this caller's (#1087).
@@ -2042,20 +2232,45 @@ async def memory_store(
         if key is not None and MemoryService._key_was_truncated(key):
             result["key_truncated"] = True
             result["requested_key"] = key
+        if memory.superseded:
+            result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
+        if is_memory_store_scope_feedback_enabled():
+            try:
+                from cli_agent_orchestrator.services.memory_scope_feedback import (
+                    store_scope_feedback,
+                )
+
+                result.update(
+                    store_scope_feedback(
+                        scope=memory.scope,
+                        action=result["action"],
+                        content=content,
+                        key=memory.key,
+                        memory_type=memory_type,
+                        tags=tags,
+                        terminal_context=terminal_context,
+                    )
+                )
+            except Exception:
+                logger.warning("Memory store scope feedback unavailable")
         return result
     except MemoryPartialWriteError as e:
+        partial_write: Dict[str, Any] = {
+            "key": e.key,
+            "scope": e.scope,
+            "scope_id": e.scope_id,
+            "file_path": e.file_path,
+            "completed_phases": e.completed_phases,
+        }
+        if e.repair_command:
+            partial_write["repair_command"] = e.repair_command
+        if e.superseded:
+            partial_write["superseded"] = [item.model_dump(mode="json") for item in e.superseded]
         return {
             "success": False,
             "error_kind": e.error_kind,
             "error": str(e),
-            "partial_write": {
-                "key": e.key,
-                "scope": e.scope,
-                "scope_id": e.scope_id,
-                "file_path": e.file_path,
-                "completed_phases": e.completed_phases,
-                "repair_command": e.repair_command,
-            },
+            "partial_write": partial_write,
         }
     except MemoryDisabledError as e:
         return {"success": False, "disabled": True, "error": str(e)}
@@ -2169,7 +2384,7 @@ async def memory_related(
     depth: int = Field(default=1, description="Traversal depth, capped at 2", ge=1),
     types: Optional[List[str]] = Field(
         default=None,
-        description="Optional relationship types to follow",
+        description="Optional relationship types to follow: relates_to, contradiction, supersedes, derived_from, part_of",
     ),
     direction: str = Field(
         default="both",
@@ -2212,6 +2427,115 @@ async def memory_related(
             limit=limit,
             terminal_context=terminal_context,
         )
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def _register_memory_map(function):
+    from cli_agent_orchestrator.services.memory_entities import configuration
+
+    try:
+        enabled, _ = configuration()
+    except ValueError:
+        enabled = False
+    return mcp.tool()(function) if enabled else function
+
+
+@_register_memory_map
+async def memory_map(
+    scope: Optional[str] = Field(default=None, description="Optional memory scope"),
+    entity_id: Optional[str] = Field(default=None, description="Optional entity identifier"),
+    kind: Optional[str] = Field(default=None, description="Optional entity kind"),
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum returned entries"),
+) -> Dict[str, Any]:
+    """Show visible entity counts or bounded mentions; each mention's hook is its note key."""
+    from cli_agent_orchestrator.services.memory_entities import configuration
+    from cli_agent_orchestrator.services.memory_gateway import map_memory_entities
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    if not is_memory_enabled():
+        return {"success": False, "disabled": True}
+    try:
+        enabled, _ = configuration()
+        if not enabled:
+            return {"success": False, "disabled": True}
+        return await map_memory_entities(
+            scope=scope,
+            entity_id=entity_id,
+            kind=kind,
+            limit=limit,
+            terminal_context=_get_terminal_context_from_env(),
+        )
+    except ValueError:
+        return {
+            "success": False,
+            "error_kind": "invalid_argument",
+            "error": "invalid memory map argument",
+        }
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+def _register_memory_restore(function):
+    from cli_agent_orchestrator.services.settings_service import is_memory_auto_supersede_enabled
+
+    return mcp.tool()(function) if is_memory_auto_supersede_enabled() else function
+
+
+@_register_memory_restore
+async def memory_restore(
+    key: str = Field(description="Key of the superseded memory to bring back"),
+    scope: str = Field(
+        default="project",
+        description=(
+            'Scope of the memory: "global", "project", "session", "agent", or "federated"'
+        ),
+    ),
+    version: Optional[str] = Field(
+        default=None, description="Exact version from the store undo hint"
+    ),
+) -> Dict[str, Any]:
+    """Undo an automatic supersede that a memory_store result reported.
+
+    Only a previous version of the same native key can be restored. Pass the
+    version from the store result; retries return already_restored without a
+    second write. A newer version makes the old hint stale.
+    """
+    from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, restore_memory
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    if not is_memory_enabled():
+        return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
+    try:
+        terminal_context = _get_terminal_context_from_env()
+        if remote_memory_url():
+            return await restore_memory(
+                key=key, scope=scope, terminal_context=terminal_context, version=version
+            )
+        return await MemoryService().restore(
+            key, scope=scope, terminal_context=terminal_context, version=version
+        )
+    except MemoryDisabledError as e:
+        return {"success": False, "disabled": True, "error": str(e)}
+    except MemoryPartialWriteError as e:
+        partial_write = {
+            "key": e.key,
+            "scope": e.scope,
+            "scope_id": e.scope_id,
+            "file_path": e.file_path,
+            "completed_phases": e.completed_phases,
+        }
+        if e.repair_command:
+            partial_write["repair_command"] = e.repair_command
+        if e.reverse_undo is not None:
+            partial_write["reverse_undo"] = e.reverse_undo
+        return {
+            "success": False,
+            "error_kind": e.error_kind,
+            "error": str(e),
+            "partial_write": partial_write,
+        }
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -2301,6 +2625,12 @@ def _partial_write_payload(exc: Exception) -> Optional[Dict[str, Any]]:
                 scope=str(partial.get("scope")),
                 scope_id=partial.get("scope_id"),
                 file_path=str(partial.get("file_path")),
+                completed_phases=(
+                    partial["completed_phases"]
+                    if isinstance(partial.get("completed_phases"), list)
+                    and all(isinstance(phase, str) for phase in partial["completed_phases"])
+                    else None
+                ),
             )
         ),
         "partial_write": partial,
@@ -2843,7 +3173,7 @@ async def workflow_resume(
         resume_body: Dict[str, Any] = {"decisions": dict(supplied)} if supplied else {}
         _attach_workflow_caller(resume_body)
         response = requests.post(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/resume",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/resume",
             json=resume_body or None,
             headers=mcp_utils._auth_headers() or None,
             timeout=WORKFLOW_RUN_REQUEST_TIMEOUT,
@@ -2883,7 +3213,7 @@ async def workflow_cancel(
 
     try:
         response = requests.post(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/cancel",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/cancel",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3031,7 +3361,7 @@ async def workflow_plan_approval(
     """
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/plan",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/plan",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3068,7 +3398,7 @@ async def workflow_status(
     """
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3120,7 +3450,7 @@ async def workflow_result(
     """
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/result",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/result",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3192,7 +3522,7 @@ async def workflow_wait(
     while True:
         try:
             response = requests.get(
-                f"{API_BASE_URL}/workflows/runs/{run_id}",
+                f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
                 headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),
             )
@@ -3219,7 +3549,7 @@ async def workflow_wait(
     # Terminal — fetch the retained result for the full envelope (MR-2).
     try:
         result_response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/result",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/result",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3261,7 +3591,7 @@ def _classify_events_404(run_id: str, detail: str) -> tuple:
     """
     try:
         probe = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3349,7 +3679,7 @@ async def workflow_events(
 
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/events",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/events",
             params=params,
             headers=headers,
             stream=True,

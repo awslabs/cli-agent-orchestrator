@@ -62,6 +62,20 @@ class TestCreateSession:
     @pytest.mark.asyncio
     @patch("cli_agent_orchestrator.services.session_service.dispatch_plugin_event")
     @patch("cli_agent_orchestrator.services.session_service.create_terminal")
+    async def test_create_session_forwards_caller_id_only_when_set(
+        self, mock_create_terminal, mock_dispatch
+    ):
+        mock_create_terminal.return_value = MagicMock(session_name="cao-test")
+
+        await create_session(provider="claude_code", agent_profile="a", caller_id="abcd1234")
+        assert mock_create_terminal.call_args.kwargs["caller_id"] == "abcd1234"
+
+        await create_session(provider="claude_code", agent_profile="a")
+        assert "caller_id" not in mock_create_terminal.call_args.kwargs
+
+    @pytest.mark.asyncio
+    @patch("cli_agent_orchestrator.services.session_service.dispatch_plugin_event")
+    @patch("cli_agent_orchestrator.services.session_service.create_terminal")
     async def test_create_session_forwards_start_memory_request(
         self, mock_create_terminal, mock_dispatch
     ):
@@ -1106,7 +1120,7 @@ class TestGetSessionMasksPendingDelivery:
     (gutosantos82's mutation check), so the whole invariant -- a terminal whose
     accepted initial message is undelivered must never read completable anywhere a
     client can see it -- rested on an unguarded call site. ``GET /sessions/{name}``
-    is one of the three outward surfaces, reached by ``examples/fleet/panel`` and
+    is one of the three outward surfaces, reached by ``examples/deploy/fleet/panel`` and
     by ``ops_mcp_server.get_session_info``.
     """
 

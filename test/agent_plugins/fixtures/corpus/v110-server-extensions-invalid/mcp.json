@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+  "mcpServers": {
+    "good": {
+      "type": "stdio",
+      "command": "demo",
+      "extensions": {
+        "com.example.x": {
+          "a": 1
+        }
+      }
+    },
+    "bad": {
+      "type": "stdio",
+      "command": "demo",
+      "extensions": "nope"
+    }
+  }
+}

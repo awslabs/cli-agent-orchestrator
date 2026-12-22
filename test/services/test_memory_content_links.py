@@ -13,7 +13,10 @@ from sqlalchemy.orm import sessionmaker
 from cli_agent_orchestrator.cli.commands.memory import repair_cmd
 from cli_agent_orchestrator.clients.database import MemoryRelationshipModel
 from cli_agent_orchestrator.services import memory_relationship_service as relationship_module
-from cli_agent_orchestrator.services.memory_content_links import extract_content_link_targets
+from cli_agent_orchestrator.services.memory_content_links import (
+    extract_content_link_targets,
+    see_also_sections,
+)
 from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 from cli_agent_orchestrator.services.memory_relationship_service import (
     MAX_EDGES_PER_MUTATION,
@@ -131,9 +134,28 @@ def test_heading_with_extra_text_is_not_see_also() -> None:
 
 
 @pytest.mark.parametrize("whitespace", ["  ", "\t"])
+def test_trailing_whitespace_heading_is_shared_by_all_section_callers(whitespace) -> None:
+    heading = f"## See Also{whitespace}"
+    content = f"Fact.\n{heading}\n- [[other]]\n- authored note\n## Next\n- outside\n"
+    assert see_also_sections(content.splitlines()) == [(1, 4, {2, 3})]
+    assert MemoryService._strip_existing_see_also(content) == "Fact.\n## Next\n- outside\n"
+    assert MemoryService._strip_generated_see_also(content) == content
+    assert MemoryService._authored_see_also_lines(content) == ["- [[other]]", "- authored note"]
+    assert extract_content_link_targets(content, MemoryService._sanitize_key) == ["other"]
+
+
+def test_indented_see_also_heading_is_not_a_section() -> None:
+    """Pin the existing behavior that rejects indented headings."""
+    content = " ## See Also  \n- other\n"
+    assert see_also_sections(content.splitlines()) == []
+    assert extract_content_link_targets(content, MemoryService._sanitize_key) == []
+
+
+@pytest.mark.parametrize("whitespace", ["  ", "\t"])
 def test_see_also_heading_with_trailing_whitespace_recall_and_compile(
     tmp_path, isolated_memory_db, monkeypatch, whitespace
 ) -> None:
+    """Regress authored-section retention and generated-block replacement across compiles."""
     from cli_agent_orchestrator.services import settings_service
 
     monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
@@ -141,13 +163,288 @@ def test_see_also_heading_with_trailing_whitespace_recall_and_compile(
     _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=("other",))
     _run(service.store("Other", scope="global", key="other"))
     heading = f"## See Also{whitespace}"
-    stored = _run(service.store(f"Fact.\n\n{heading}\n- [[other]]", scope="global", key="source"))
+    stored = _run(
+        service.store(
+            f"Fact.\n\n{heading}\n- [[other]]\n- authored note", scope="global", key="source"
+        )
+    )
     recalled = _run(service.recall(scope="global", record_access=False))
-    assert any(memory.key == "source" and heading in memory.content for memory in recalled)
+    assert any(
+        memory.key == "source" and f"{heading}\n- [[other]]\n- authored note" in memory.content
+        for memory in recalled
+    )
     assert _run(service.compact(key="source"))["source"] == "applied"
     compiled = Path(stored.file_path).read_text(encoding="utf-8")
-    assert f"{heading}\n- [[other]]" in compiled
+    assert f"{heading}\n- [[other]]\n- authored note" in compiled
+    generated = "## See Also\n- [other](../global/other.md)"
+    assert generated in compiled
+    assert _run(service.compact(key="source"))["source"] == "applied"
+    compiled_again = Path(stored.file_path).read_text(encoding="utf-8")
+    assert compiled_again.count(generated) == 1
+    assert f"{heading}\n- [[other]]\n- authored note" in compiled_again
     assert ("source", "other", "content_link") not in _edges(isolated_memory_db)
+
+
+def test_existing_behavior_exact_see_also_hidden_when_older_entry_has_trailing_heading(
+    tmp_path, isolated_memory_db, monkeypatch
+) -> None:
+    """Pin the base's exact-section recall behavior when an older heading trails whitespace."""
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _run(service.store("Old fact.\n\n## See Also \n- note", scope="global", key="source"))
+    _run(
+        service.store(
+            "New fact.\n\n## See Also\n- Authored context for [[t]]",
+            scope="global",
+            key="source",
+        )
+    )
+    source = next(
+        memory
+        for memory in _run(service.recall(scope="global", record_access=False))
+        if memory.key == "source"
+    )
+    assert "New fact." in source.content
+    assert "Authored context for [[t]]" not in source.content
+
+
+@pytest.mark.parametrize("related_keys", [(), ("other",)])
+@pytest.mark.parametrize("older_trailing_heading", [False, True])
+def test_compact_exact_authored_see_also_with_or_without_related_targets(
+    tmp_path, isolated_memory_db, monkeypatch, related_keys, older_trailing_heading
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=related_keys)
+    if related_keys:
+        _run(service.store("Other fact.", scope="global", key="other"))
+    older = "Old fact.\n\n## See Also \n- note" if older_trailing_heading else "Old fact."
+    _run(service.store(older, scope="global", key="source"))
+    stored = _run(
+        service.store(
+            "New fact.\n\n## See Also\n- Authored context for [[t]]",
+            scope="global",
+            key="source",
+        )
+    )
+    assert _run(service.compact(key="source"))["source"] == "applied"
+    compiled = Path(stored.file_path).read_text(encoding="utf-8")
+    assert ("## See Also\n- Authored context for [[t]]" in compiled) == (not related_keys)
+
+
+def test_compact_removes_stale_generated_link_when_targets_drop_to_zero(
+    tmp_path, isolated_memory_db, monkeypatch
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=("other",))
+    _run(service.store("Other fact.", scope="global", key="other"))
+    stored = _run(service.store("Fact.\n\n## See Also \n- note", scope="global", key="source"))
+    assert _run(service.compact(key="source"))["source"] == "applied"
+    assert "- [other](../global/other.md)" in Path(stored.file_path).read_text(encoding="utf-8")
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=())
+    assert _run(service.compact(key="source"))["source"] == "applied"
+    assert "- [other](../global/other.md)" not in Path(stored.file_path).read_text(encoding="utf-8")
+
+
+def test_strip_exact_see_also_removes_whitespace_only_line_before_section() -> None:
+    assert (
+        MemoryService._strip_exact_see_also("a\n  \n## See Also\n- [x](../global/x.md)\n") == "a\n"
+    )
+
+
+def test_recall_without_see_also_does_not_load_content_link_settings(
+    tmp_path, isolated_memory_db, monkeypatch
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _run(service.store("Plain fact.", scope="global", key="source"))
+
+    def unexpected_settings_read():
+        raise AssertionError("plain topics must not reload content link settings")
+
+    monkeypatch.setattr(
+        settings_service, "is_memory_content_links_enabled", unexpected_settings_read
+    )
+    recalled = _run(service.recall(scope="global", record_access=False))
+    assert any(memory.key == "source" for memory in recalled)
+
+
+def test_recall_reads_content_link_settings_only_for_trailing_see_also(
+    tmp_path, isolated_memory_db, monkeypatch
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db)
+    for index in range(5):
+        _run(
+            service.store(
+                "Fact.\n\n## See Also\n- [t](../global/t.md)",
+                scope="global",
+                key=f"exact-{index}",
+            )
+        )
+
+    original_setting = settings_service.is_memory_content_links_enabled
+    setting_reads = 0
+
+    def count_setting_reads():
+        nonlocal setting_reads
+        setting_reads += 1
+        return original_setting()
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", count_setting_reads)
+    _run(service.recall(scope="global", record_access=False))
+    assert setting_reads == 0
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
+    _run(service.store("Fact.\n\n## See Also \n- authored note", scope="global", key="trailing"))
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", count_setting_reads)
+    _run(service.recall(scope="global", record_access=False))
+    assert setting_reads > 0
+
+
+@pytest.mark.parametrize("mode", ["compiled", "lenient"])
+@pytest.mark.parametrize("links_enabled", [False, True])
+def test_trailing_see_also_recall_modes(
+    tmp_path, isolated_memory_db, monkeypatch, mode, links_enabled
+) -> None:
+    """Cover trailing-heading recall in both modes and link settings; all fail on the base."""
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: links_enabled)
+    monkeypatch.setattr(settings_service, "is_memory_parser_lenient", lambda: True)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    stored = _run(service.store("Fact.", scope="global", key="source"))
+    source_path = Path(stored.file_path)
+    content = source_path.read_text(encoding="utf-8")
+    if mode == "compiled":
+        content = re.sub(
+            r"(## \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)",
+            "<" + r"!-- cao-compiled: 2026-01-01T00:00:00Z entries=1 -->\n\n\1",
+            content,
+            count=1,
+        )
+    elif mode == "lenient":
+        content = re.sub(
+            r"## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)", r"### Entry \1", content, count=1
+        )
+    source_path.write_text(
+        content + "\n## See Also \n- [other](../global/other.md)\n- authored note\n",
+        encoding="utf-8",
+    )
+    source = next(
+        memory
+        for memory in _run(service.recall(scope="global", record_access=False))
+        if memory.key == "source"
+    )
+    assert "Fact." in source.content
+    if links_enabled:
+        assert "See Also" not in source.content
+        assert "authored note" not in source.content
+    else:
+        assert "## See Also \n- authored note" in source.content
+        assert "[other](../global/other.md)" not in source.content
+
+
+def test_recall_trailing_heading_after_older_unclosed_fence(
+    tmp_path, isolated_memory_db, monkeypatch
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _run(service.store("```pytest -q``` runs tests.", scope="global", key="source"))
+    _run(service.store("New fact.\n\n## See Also \n- authored note", scope="global", key="source"))
+
+    source = next(
+        memory
+        for memory in _run(service.recall(scope="global", record_access=False))
+        if memory.key == "source"
+    )
+    assert "New fact." in source.content
+    assert "## See Also \n- authored note" in source.content
+
+
+def test_compile_keeps_trailing_heading_added_by_model(
+    tmp_path, isolated_memory_db, monkeypatch
+) -> None:
+    from cli_agent_orchestrator.services import settings_service, wiki_compiler
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=("target",))
+    _run(service.store("Target", scope="global", key="target"))
+    stored = _run(service.store("Fact.", scope="global", key="source"))
+    existing = Path(stored.file_path).read_text(encoding="utf-8")
+
+    async def compile_with_heading(existing, new_entry, **kwargs):
+        return CompileResult(existing + "\n## See Also \n- authored note\n", True, None, 0)
+
+    monkeypatch.setattr(wiki_compiler, "compile", compile_with_heading)
+    assert (
+        _run(
+            service._run_background_compile(
+                scope="global",
+                scope_id=None,
+                key="source",
+                new_entry="",
+                pre_append_content=existing,
+                newest_entry_at=None,
+                fallback_updated_at=None,
+                expected_content=existing,
+                provider_hint=None,
+            )
+        )
+        == "applied"
+    )
+    compiled = Path(stored.file_path).read_text(encoding="utf-8")
+    assert "## See Also \n- authored note" in compiled
+    assert compiled.count("## See Also\n- [target](../global/target.md)") == 1
+
+
+def test_store_triggered_compile_preserves_trailing_heading_in_new_entry(
+    tmp_path, isolated_memory_db, monkeypatch
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=("target",))
+    _run(service.store("Target", scope="global", key="target"))
+    stored = _run(service.store("Old fact.", scope="global", key="source"))
+    existing = Path(stored.file_path).read_text(encoding="utf-8")
+    new_entry = "New fact.\n\n## See Also \n- authored note"
+    _run(service.store(new_entry, scope="global", key="source"))
+    expected = Path(stored.file_path).read_text(encoding="utf-8")
+
+    assert (
+        _run(
+            service._run_background_compile(
+                scope="global",
+                scope_id=None,
+                key="source",
+                new_entry=new_entry,
+                pre_append_content=existing,
+                newest_entry_at=None,
+                fallback_updated_at=None,
+                expected_content=expected,
+                provider_hint=None,
+            )
+        )
+        == "applied"
+    )
+    compiled = Path(stored.file_path).read_text(encoding="utf-8")
+    assert "## See Also \n- authored note" in compiled
+    assert compiled.count("## See Also\n- [target](../global/target.md)") == 1
 
 
 @pytest.mark.parametrize("whitespace", ["  ", "\t"])
@@ -159,14 +456,14 @@ def test_see_also_heading_with_trailing_whitespace_links_and_compile(
     _identity_compile_stubs(service, monkeypatch, isolated_memory_db)
     _run(service.store("Other", scope="global", key="other"))
     content = f"Fact.\n\n## See Also{whitespace}\n- [Other](../global/other.md)"
-    assert extract_content_link_targets(content, MemoryService._sanitize_key) == []
+    assert extract_content_link_targets(content, MemoryService._sanitize_key) == ["other"]
     stored = _run(service.store(content, scope="global", key="source"))
-    assert ("source", "other", "content_link") not in _edges(isolated_memory_db)
+    assert ("source", "other", "content_link") in _edges(isolated_memory_db)
     assert _run(service.compact(key="source"))["source"] == "applied"
-    assert f"## See Also{whitespace}\n- [Other](../global/other.md)" in Path(
-        stored.file_path
-    ).read_text(encoding="utf-8")
-    assert ("source", "other", "content_link") not in _edges(isolated_memory_db)
+    assert "## See Also\n- [Other](../global/other.md)" in Path(stored.file_path).read_text(
+        encoding="utf-8"
+    )
+    assert ("source", "other", "content_link") in _edges(isolated_memory_db)
 
 
 @pytest.mark.parametrize("last_line", ["x \t", "* \t"])
