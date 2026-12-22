@@ -6,6 +6,15 @@ improvements. The safety core holds the guards that keep such a loop honest; the
 search decides what to try next. The tests use real git repos, files and
 subprocesses. They stub the agent steps and the CAO run view.
 
+**Point `repo_dir` at a throwaway clone, not at the repo you work in.** Every
+candidate checkout is a git worktree of `repo_dir` and shares its `.git` folder,
+so an agent can change refs, hooks and config there (see [Limits](#limits)):
+
+```bash
+git clone --no-hardlinks ~/src/my-project ~/evo/my-project
+git -C ~/evo/my-project remote remove origin  # leaves no remote to push to
+```
+
 | Module | What it guarantees |
 |--------|--------------------|
 | `state.py` | Run state with a schema version and exactly its fields, written atomically; a budget ledger in exact decimal USD (at most 12 decimal places) with an eval-call cap, a USD cap, holds for running attempts, and billing for failed, cancelled or misreported ones |
