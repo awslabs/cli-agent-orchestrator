@@ -38,13 +38,13 @@ and the first agent terminal persists the bounded, redacted manifest block befor
 ## How a user reaches it
 
 To keep notes in an Obsidian vault, run `cao memory vault init ROOT
---map 'Folder:scope' --managed FOLDER` to build and save the
-[`memory.vault`](../obsidian-vault.md#configure-a-vault) object (the project
-`scope_id` is derived from the current directory or `--project-dir`, and an
-already-configured vault is only replaced with `--force`), or set the whole
-object with `cao config set memory.vault '<json object>'` (subkeys are
-rejected), or edit it in `settings.json`, then run
-`cao memory vault status` to check the configuration.
+--map 'Folder:scope' --managed FOLDER`. It builds and saves the
+[`memory.vault`](../obsidian-vault.md#configure-a-vault) object, deriving a
+project mapping's `scope_id` from the current directory or `--project-dir`.
+An already-configured vault is only replaced with `--force`. Alternatives:
+set the whole object with `cao config set memory.vault '<json object>'`
+(subkeys are rejected), or edit it in `settings.json`. After any of these,
+run `cao memory vault status` to check the configuration.
 
 Run `cao memory dream --scope global|project --dry-run`; choose a separate
 scratch directory with `--staging-root` when testing. There is no apply mode.

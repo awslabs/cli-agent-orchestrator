@@ -24,17 +24,19 @@ cao memory vault init /path/to/your-vault \
 cao memory vault reconcile --apply
 ```
 
-The vault root must already exist; `init` creates only the managed folder,
-which must lie inside one of the `--map` folders — that mapping becomes the
-single writable one. A `project` mapping's `scope_id` is derived from the
-current directory (or `--project-dir`) with the same project-identity
-resolver recall uses, so there is no identifier to work out by hand. An
-`agent` mapping names its profile: `--map 'Agents/reviewer:agent:reviewer'`.
-If a vault is already configured, `init` refuses to replace it unless
-`--force` is passed. Only the mapping containing the managed folder is
-writable; `init` warns about each other mapping, because agent stores for a
+The vault root and every `--map` folder must already exist, so a mistyped
+path fails instead of mapping a new empty folder. `init` creates the
+managed folder (and any missing parents inside its mapping), which must lie
+inside one of the `--map` folders. That mapping becomes the single writable
+one; `init` warns about each other mapping, because agent stores for a
 mapped-but-read-only scope are refused at runtime. Leave such a scope
-unmapped if its stores should use native memory instead.
+unmapped if its stores should use native memory instead. A `project`
+mapping's `scope_id` is derived from the current directory (or
+`--project-dir`, which must exist) with the same project-identity resolver
+recall uses, so there is no identifier to work out by hand. An `agent`
+mapping names its profile: `--map 'Agents/reviewer:agent:reviewer'`. If a
+vault is already configured, `init` refuses to replace it unless `--force`
+is passed.
 
 Alternatively, set the complete `memory.vault` object with
 `cao config set memory.vault '<json object>'`, or add the object directly to
