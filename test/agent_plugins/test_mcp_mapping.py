@@ -16,6 +16,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from cli_agent_orchestrator.agent_plugins import mcp_mapping
 from cli_agent_orchestrator.agent_plugins.mcp_mapping import (
     PRE_EXPANDED_KEY,
     PROVIDER_TRANSPORTS,
@@ -748,6 +749,25 @@ class TestLoadAndMap:
         broken = build_plugin(tmp_path / "q", "demo", mcp_text="}{ nope")
         message = load_and_map(broken, tmp_path / "data").findings[0].message
         assert message.startswith("mcp.json could not be parsed (")
+
+    def test_a_walk_that_runs_out_of_stack_refuses_the_file_as_an_invalid_json(
+        self, tmp_path, monkeypatch
+    ):
+        # A document that ``json.loads`` reads can still be too deep for the walk that looks
+        # for a non-finite number. ``load_and_map`` must answer with a finding, not raise.
+        root = build_plugin(tmp_path / "p", "demo", with_mcp=True)
+
+        def too_deep(*_args, **_kwargs):
+            raise RecursionError("maximum recursion depth exceeded")
+
+        monkeypatch.setattr(mcp_mapping, "_first_non_finite_number", too_deep)
+        result = load_and_map(root, tmp_path / "data")
+
+        assert codes(result) == ["mcp.invalid_json"]
+        assert result.findings[0].severity is Severity.SKIPPED
+        assert result.present is True
+        assert not result.valid
+        assert result.servers == ()
 
     def test_a_non_finite_number_nested_in_a_list_names_its_index(self, tmp_path):
         text = (
