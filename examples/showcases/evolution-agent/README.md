@@ -461,10 +461,13 @@ So approve the exact weekly plan once, before the first Sunday:
    run for the flow to fire. If CAO refuses a scheduled run, the flow's agent
    reports the `plan_id` and stops. Approve it as in step 4 only if you expect
    the change.
-6. Check `cao workflow status <run-id>` first. A running drive can have no
-   open hold between steps. After it ends, review the patches and move the
-   whole `~/evo/weekly/run/` folder. Keep `~/evo/weekly` itself. The next
-   due Sunday then starts a fresh run.
+6. Check `cao workflow status <run-id>` first. A run that is still going can show
+   no open hold between steps, so the guard cannot tell whether it ended. After
+   it ends, review the patches. Remove any checkout that the run left: see
+   step 1 of "To go on after a crash" in
+   [Run it as a CAO workflow](#run-it-as-a-cao-workflow). Then move the whole
+   `~/evo/weekly/run/` folder, but keep `~/evo/weekly` itself. The next due
+   Sunday then starts a fresh run.
 
 ## What the caller must do
 
