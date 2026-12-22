@@ -33,7 +33,8 @@ rules:
   # repin-agent-plugin.yml starts on `workflow_run` after a Publish to PyPI run. zizmor rates
   # this High because a `workflow_run` job usually holds secrets and consumes the
   # triggering run's artifacts, refs or text. This one consumes none of them: it reads the
-  # run's id, as data, to ask whether its PyPI job succeeded. The key job checks out `main`
+  # run's id and head repository, as data through `env:`, to ask whether its PyPI job
+  # succeeded and to refuse a fork's run. The key job checks out `main`
   # and repins to `main`'s own version once PyPI serves it. The trigger is there so that
   # the `release-deploy` environment, which holds the main-bypass deploy key, can admit the
   # `main` branch alone instead of `main` and `v*` tags (review on #1460, F1).

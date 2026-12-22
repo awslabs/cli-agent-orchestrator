@@ -18,13 +18,15 @@ name: Repin agent-plugin packages
 #
 # `workflow_run` always runs the workflow file on the default branch, with GITHUB_REF set to
 # `refs/heads/main`. So this file is reviewed code, and `release-deploy` can admit `main`
-# alone. The triggering run is read as DATA only: its id, to ask the API whether its PyPI job
-# succeeded. No artifact, ref, SHA, branch name or text from it reaches a checkout or a
-# `run:` block. The key job checks out `main` and repins to the version `main`'s
-# `pyproject.toml` carries, and only if PyPI already serves it, so a run started by a
-# lookalike workflow (any run named "Publish to PyPI", on any branch of this repository) can
-# at most make the repin that should happen anyway. A run whose code came from a fork (a
-# fork's pull request runs here with the fork's workflow files) is refused by the gate.
+# alone. The triggering run is read as DATA only: its id and its head repository's full
+# name, both passed through `env:`, to ask the API whether its PyPI job succeeded and to
+# refuse a run whose code came from a fork. No artifact, ref, SHA, branch name or other text
+# from it reaches a checkout or a `run:` block. The key job checks out `main` and repins to
+# the version `main`'s `pyproject.toml` carries, and only if PyPI already serves it, so a
+# run started by a lookalike workflow (any run named "Publish to PyPI", on any branch of
+# this repository) can at most make the repin that should happen anyway. A run whose code
+# came from a fork (a fork's pull request runs here with the fork's workflow files) is
+# refused by the gate.
 #
 # `workflow_dispatch` is the repair path, the one #1384 needed by hand: run it from `main`
 # after a publish whose repin failed or was skipped. A dispatch from any other ref is refused
@@ -44,8 +46,10 @@ env:
   UV_LOCKED: "1"
 
 jobs:
-  # No secret and no write: decides whether the key job runs at all, so the key is handed out
-  # only for a run that really published.
+  # No secret and no write: decides whether the key job runs at all. A run that published
+  # passes, and so do a dispatch from `main` and a same-repository lookalike run (above). What
+  # guards the key is the main-only `release-deploy` environment and the checkout of `main`,
+  # not this gate alone.
   published:
     name: Did that run publish to PyPI
     if: github.repository == 'awslabs/cli-agent-orchestrator'
