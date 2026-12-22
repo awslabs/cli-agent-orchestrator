@@ -470,7 +470,10 @@ approved, and its check is valid, the item is approved as the add applies. It
 takes your group approval's actor and trust, and its history records `approved`
 with `via: "inherited"`. A `propose`, any worker request, and an add from a
 launch that is no longer the bound conductor create a draft, as before. Only
-adds applied after the flag is on inherit.
+adds applied after the flag is on inherit. A bind or clear that is still
+pending counts as no bound conductor for the requests after it in the same
+refresh, so an add filed after a clear stays a draft and a hold filed after it
+is checked as a worker's.
 
 **MCP tools.** With the backlog effective, attempts effective and
 `backlog.mcp.enabled` true, `cao-mcp-server` registers:

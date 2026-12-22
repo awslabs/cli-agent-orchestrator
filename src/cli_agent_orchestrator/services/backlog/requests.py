@@ -579,6 +579,9 @@ def plan_requests(snapshot: Snapshot, now: int) -> Plan:
     for request in snapshot.pending:
         if isinstance(request.intent, (BindConductor, ClearConductor)):
             plan.bindings.append(request)
+            # reconcile applies it after the items are saved. Until then no conductor is bound
+            # for the requests after it, so a cleared or replaced launch inherits nothing.
+            plan.snapshot.conductor_launch = None
             continue
         plan.outcomes.append(_apply(plan, request, now))
     return plan

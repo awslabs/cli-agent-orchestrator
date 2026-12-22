@@ -21,6 +21,8 @@ from test.api.test_backlog_conductor import (  # noqa: F401
     bind,
     cao,
     conducted,
+    conductor,
+    conductor_put,
     end_launch,
     next_id,
     started,
@@ -937,3 +939,95 @@ def test_only_the_bound_conductors_add_inherits_in_the_plan(tmp_path, identity, 
             5,
         )
         assert item.check_hash is not None
+
+
+# ------------------------------------------------------------------ a pending bind or clear
+
+
+@pytest.fixture
+def held_loop(monkeypatch):
+    """Keep the background loop from applying a queued bind or clear between two submits."""
+    from cli_agent_orchestrator.services.backlog import refresh as runtime
+
+    monkeypatch.setattr(runtime, "DEBOUNCE_SECONDS", 3600)
+    monkeypatch.setattr(runtime, "REFRESH_SECONDS", 3600)
+
+
+def queue_clear(api):
+    response = api.delete(f"{WORKPLACE}/conductor", headers={"Idempotency-Key": uuid4().hex})
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+def conductor_add(api, key):
+    return agent_submit(api, CONDUCTOR, "add", key=key, title=key, group="feature", check=ARTIFACT)
+
+
+def test_an_add_after_a_pending_clear_stays_a_draft(agents, tmp_path, held_loop):
+    database, _, _ = agents
+    with client() as api:
+        conducted(api, tmp_path)
+        group_approved(api)
+        cleared = queue_clear(api)
+        # The clear is still pending, so the route still resolves the old conductor.
+        receipt = conductor_add(api, "child")
+        refresh(api)
+        assert status(api, cleared)["status"] == "applied"
+        assert status(api, receipt)["status"] == "applied"
+        assert item_row(database, "child")[1] is None
+        assert show(api, "child")["rule"] == "approval_required"
+        assert approved_events(database, show(api, "child")["item_id"]) == []
+        assert conductor(api)["conductor"] == "unbound"
+
+
+def test_an_add_before_a_pending_clear_keeps_its_binding(agents, tmp_path, held_loop):
+    database, _, _ = agents
+    with client() as api:
+        conducted(api, tmp_path)
+        group_approved(api)
+        receipt = conductor_add(api, "child")
+        queue_clear(api)
+        refresh(api)
+        assert status(api, receipt)["status"] == "applied"
+        assert item_row(database, "child")[1] is not None
+        events = approved_events(database, show(api, "child")["item_id"])
+        assert [event.get("via") for event in events] == ["inherited"]
+        assert conductor(api)["conductor"] == "unbound"
+
+
+def test_adds_after_a_pending_bind_stay_drafts_for_both_launches(agents, tmp_path, held_loop):
+    from cli_agent_orchestrator.services.backlog.models import agent_principal, parse_intent
+
+    database, _, engines = agents
+    other = next_id()
+    with client() as api:
+        conducted(api, tmp_path)
+        group_approved(api)
+        launch_b = terminal(other, "cao-conductor-b", profile="cao_conductor", cwd=str(tmp_path))
+        response = conductor_put(api, {"terminal_id": other})
+        assert response.status_code == 202, response.text
+        from_a = conductor_add(api, "from-a")
+        # B is not bound yet, so the route refuses it: file it as the route would after binding.
+        intent = parse_intent(
+            {"kind": "add", "key": "from-b", "title": "B", "group": "feature", "check": ARTIFACT}
+        )
+        from_b = engines[-1].enqueue("demo", uuid4().hex, intent, agent_principal(launch_b))
+        refresh(api)
+        assert [status(api, r)["status"] for r in (from_a, from_b)] == ["applied", "applied"]
+        assert item_row(database, "from-a")[1] is None
+        assert item_row(database, "from-b")[1] is None
+        assert conductor(api)["binding"]["terminal_id"] == other
+
+
+def test_a_conductor_hold_after_a_pending_clear_is_checked_as_a_workers(
+    agents, tmp_path, held_loop
+):
+    with client() as api:
+        conducted(api, tmp_path, "one", "two")
+        before = agent_submit(api, CONDUCTOR, "hold", key="one", who="user", on="none", ask="A")
+        queue_clear(api)
+        after = agent_submit(api, CONDUCTOR, "hold", key="two", who="user", on="none", ask="B")
+        refresh(api)
+        assert status(api, before)["status"] == "applied"
+        assert status(api, after)["reason"] == "not_own_item"
+        assert show(api, "two")["state"] == "ready"
