@@ -61,20 +61,35 @@ cao launch --agents magic_hour_producer
 To rotate the key later, use `cao env set MAGIC_HOUR_API_KEY new-value`. There is
 no need to reinstall or edit the profile.
 
-Start with a request that spends nothing, then ask for something small:
+Send these one at a time. The first spends nothing, and the other two each spend
+credits:
 
 ```text
 How many Magic Hour credits do I have? Do not create anything.
-Make one square product image of a blue water bottle on a kitchen counter, then stop.
-Turn this image into one 5 second clip with a slow push in: https://example.com/bottle.png
 ```
+
+```text
+Make one square product image of a blue water bottle on a kitchen counter, then stop.
+```
+
+Replace `<image link>` with the download link from the second reply, or with a
+public link to your own image:
+
+```text
+Turn this image into one 5 second clip with a slow push in: <image link>
+```
+
+Source images, video and audio must be public links. The `reviewer` role has no
+tool that can send a local file, so the profile tells the agent to ask for a link
+instead.
 
 ## Tools
 
 | Tools | What they do | Credits |
 | --- | --- | --- |
 | `get_account_info`, `list_saved_items`, `voices_list` | Read the balance and plan, saved items, and voices | None |
-| `get_upload_urls` | Get an upload address for a source file | None |
+| `ping` | Check that the server responds | None |
+| `get_upload_urls` | Get an upload address for a local file. This profile does not use it, because the role cannot send the file | None |
 | `generate_image`, `edit_image` | Make or edit an image | Yes |
 | `create_video_from_text`, `create_video_from_image` | Make a clip | Yes |
 | `create_lip_sync_video`, `translate_video`, `swap_face_in_video` | Change an existing video | Yes |
@@ -115,10 +130,10 @@ the profile text, not the key. You can also delete the key at
 
 ## Data flow
 
-Prompts, uploaded files and source links go to `mcp.magichour.ai`, a third-party
+Prompts and source links go to `mcp.magichour.ai`, a third-party
 service, and are tied to your account. Do not put secrets or private repository
-content in a prompt. Only upload pictures, voices and video of people who agreed
-to it.
+content in a prompt. Only use pictures, voices and video of people who agreed to
+it.
 
 ## Notes
 

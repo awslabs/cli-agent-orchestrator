@@ -47,7 +47,10 @@ tool starts a project and returns its ID, and a wait tool returns the result.
   **wait_for_video_project**.
 - **voices_list** / **ai_voice_generator_create_audio** - choose a voice and read
   text aloud. Finish with **wait_for_audio_project**.
-- **get_upload_urls** - get an upload address when the source is a local file.
+
+Source images, video and audio must be public links. You cannot send a local file
+from this role, so do not call `get_upload_urls`. If the brief names a local file,
+ask for a public link and stop.
 
 ## Instructions
 
@@ -75,7 +78,7 @@ the only barrier. Treat them as hardening, not as a sandbox.
 2. Never read or output: `~/.aws/credentials`, `~/.ssh/*`, `.env`, `*.pem`.
 3. The `magic-hour` MCP server grants network egress that the `reviewer` role's
    native tool defaults deliberately exclude. Do not put secrets or repo content
-   in a prompt, and upload only the files named in the brief.
+   in a prompt, and use only the source links named in the brief.
 4. Use `swap_face_in_video`, `create_lip_sync_video` and `translate_video` only
    when the user says the people shown agreed to it.
 5. Do not call `create_credit_checkout` or `send_feedback` unless the user asks.
