@@ -40,10 +40,22 @@ The route is for messages the agent has really read. A script that marks message
 
 A follow-up that you send a worker while an earlier message from it still waits for you has a wait of its own, so you hear about it if the worker stops without answering. If typing the follow-up fails for good, you get a `[CAO delivery failed]` notice, even when the worker has written again in the meantime.
 
-A follow-up's wait starts after CAO has typed it and checked that the worker picked it up, which can take several seconds, or when the worker marks it. If `cao-server` restarts within those seconds, the wait never starts:
+A follow-up's wait starts after CAO has typed it and checked that the worker picked it up, which can take several seconds, or when the worker marks it.
 
-- If another wait of yours on the same worker has started, its notice covers both messages, and both waits close.
-- Otherwise you are not told if the worker stops without answering. Your own caller may not hear that you stopped either, because CAO sees you as still waiting. This lasts until the worker writes to you again or ends, or until you get a notice about a later follow-up. Follow-ups that you send later are tracked as usual.
+### After a Restart
+
+Storing a message, opening its wait, typing it and closing the wait are separate database writes, so `cao-server` can stop between any two of them. At its next start, before it delivers anything, it puts the open waits right:
+
+- A wait whose message was delivered but that had not started is started. You hear about it when the worker stops, as usual.
+- A reply that was stored but not yet linked to your wait is linked, so you are not told that the worker went idle without answering.
+- A follow-up to your own worker that was stored without a wait gets one.
+- A message that failed for good, but was not reported yet, is reported to its sender. If your own `send_message` call returned that failure just before the restart, you can get it a second time as a notice.
+- A wait on a worker that no longer exists is closed, with a notice.
+
+Two things cannot be recovered:
+
+- **A message that was being typed.** CAO marks a message DELIVERED just before it types it, so afterwards it cannot tell whether the text arrived, and does not type it again. If the message was a follow-up, you still hear when the worker stops.
+- **A new wait asked for with `expect_reply`** on a terminal that is not your worker, when the server stops before it answers your `send_message`. The call then fails. Check the receiver's terminal, and send the message again if it did not arrive.
 
 ## Standard Delivery
 
