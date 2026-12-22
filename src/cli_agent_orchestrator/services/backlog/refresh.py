@@ -13,6 +13,7 @@ from typing import Any, Callable, Literal
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.settings_service import get_event_settings
 from cli_agent_orchestrator.utils.backlog_mode import attempts_active
 
@@ -316,7 +317,7 @@ class RefreshCoordinator:
         with connect(self.database, "read") as connection:
             return store.item_history(connection, slug, item_id, after, limit)
 
-    def _refresh(self, slug: str) -> dict:
+    def _refresh(self, slug: str, git_budget: git_facts.GitBudget) -> dict:
         started = time.monotonic_ns()
         refresh_id = str(uuid4())
         attempts = self.attempts
@@ -333,7 +334,7 @@ class RefreshCoordinator:
         fence = RefreshFence.from_snapshot(snapshot)
         sampled = now_ms()
         plan = requests.plan_requests(snapshot, sampled)
-        observations = projector.prepare_facts(plan, sampled)
+        observations = projector.prepare_facts(plan, sampled, git_budget)
         mirror = _mirror_enabled()
         if self.pause_before_write is not None:
             self.pause_before_write(slug)
@@ -394,9 +395,11 @@ class RefreshCoordinator:
         if not lock.acquire(timeout=REFRESH_WAIT_SECONDS if wait else 0):
             raise RefreshConflict
         try:
+            # One git budget for the whole call, so a retry can't hold the lock for a second one.
+            git_budget = git_facts.GitBudget(git_facts.GIT_REFRESH_BUDGET_SECONDS)
             for attempt in range(retries + 1):
                 try:
-                    return self._refresh(slug)
+                    return self._refresh(slug, git_budget)
                 except RefreshConflict:
                     if attempt == retries:
                         raise
@@ -574,10 +577,12 @@ class RefreshCoordinator:
     def _reserve_with_prepass(
         self, slug: str, request_id: str, intent: Start, principal: Principal, launch: int
     ) -> tuple[int, dict]:
+        # One git budget for both rounds, as in refresh().
+        git_budget = git_facts.GitBudget(git_facts.GIT_REFRESH_BUDGET_SECONDS)
         for round_ in range(2):
             try:
                 # The pre-pass, under the lock this request already holds: never refresh().
-                self._refresh(slug)
+                self._refresh(slug, git_budget)
                 if self.pause_before_reserve is not None:
                     self.pause_before_reserve(slug)
                 return self._reserve(slug, request_id, intent, principal, launch)

@@ -3,7 +3,6 @@
 import hashlib
 import json
 import sqlite3
-import time
 from collections import Counter, defaultdict
 from dataclasses import replace
 from typing import Any, Literal, cast
@@ -42,10 +41,10 @@ def _available(snapshot: Snapshot, item: Item, now: int) -> bool:
     return source is not None and source.available(now)
 
 
-def prepare_facts(plan: requests.Plan, now: int) -> dict[str, Any]:
+def prepare_facts(plan: requests.Plan, now: int, budget: git_facts.GitBudget) -> dict[str, Any]:
+    """Read the facts of every open approved check. A git leaf read after ``budget`` is spent is
+    unknown."""
     snapshot = plan.snapshot
-    # One git time budget for the whole refresh: a leaf read after it runs out is unknown.
-    deadline = time.monotonic() + git_facts.GIT_REFRESH_BUDGET_SECONDS
     observations = {}
     for item in snapshot.items.values():
         projection = snapshot.projections.get(item.item_id)
@@ -59,7 +58,7 @@ def prepare_facts(plan: requests.Plan, now: int) -> dict[str, Any]:
             item.check, item.check_hash, snapshot.workplace.root
         ):
             observations[item.item_id] = facts.read_check(
-                item.check, snapshot.workplace, _available(snapshot, item, now), deadline
+                item.check, snapshot.workplace, _available(snapshot, item, now), budget
             )
     return observations
 

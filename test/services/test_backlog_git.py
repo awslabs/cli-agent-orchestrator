@@ -729,11 +729,13 @@ def test_the_refresh_budget_equals_the_lock_wait():
 def test_each_git_call_is_bounded_by_the_time_left(tmp_path, monkeypatch):
     from cli_agent_orchestrator.services.done_checks import git as git_facts
 
-    clock, calls = _fake_git(monkeypatch, MISSING)
-    assert git_facts.read_contains(str(tmp_path), MISSING, "main", deadline=clock.now + 2.5) is None
+    _clock, calls = _fake_git(monkeypatch, MISSING)
+    spent = git_facts.GitBudget(2.5)
+    assert git_facts.read_contains(str(tmp_path), MISSING, "main", budget=spent) is None
     assert _timeouts(calls) == [2.5, 1.5, 0.5]
     calls.clear()
-    found = git_facts.read_contains(str(tmp_path), MISSING, "main", deadline=clock.now + 100)
+    ample = git_facts.GitBudget(100)
+    found = git_facts.read_contains(str(tmp_path), MISSING, "main", budget=ample)
     assert found == {"ref_head": MISSING, "contains": True}
     assert _timeouts(calls) == [git_facts.GIT_TIMEOUT_SECONDS] * 4
 
@@ -744,13 +746,29 @@ def test_a_spent_budget_runs_no_more_git_and_reads_unknown(tmp_path, monkeypatch
 
     # ``fit`` reads fit in the budget; the next one finds no time left. Each stop point would
     # otherwise give a different answer: no head, commit_present False, no type, contains False.
-    clock, calls = _fake_git(monkeypatch, MISSING)
-    deadline = clock.now + fit
-    assert git_facts.read_contains(str(tmp_path), MISSING, "main", deadline=deadline) is None
+    _clock, calls = _fake_git(monkeypatch, MISSING)
+    budget = git_facts.GitBudget(fit)
+    assert git_facts.read_contains(str(tmp_path), MISSING, "main", budget=budget) is None
     assert len(calls) == fit
 
 
-def test_no_deadline_reads_as_before(tmp_path, monkeypatch):
+def test_a_git_call_that_times_out_is_taken_from_the_budget(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+    from cli_agent_orchestrator.utils.git import GitFailure
+
+    clock, calls = _fake_git(monkeypatch, MISSING)
+
+    def hang(args, **kwargs):
+        clock.now += kwargs["timeout"]
+        return GitFailure("timeout", TimeoutError())
+
+    monkeypatch.setattr(git_facts, "run_git", hang)
+    budget = git_facts.GitBudget(8)
+    assert git_facts.read_contains(str(tmp_path), MISSING, "main", budget=budget) is None
+    assert budget.remaining == 3
+
+
+def test_no_budget_reads_as_before(tmp_path, monkeypatch):
     from cli_agent_orchestrator.services.done_checks import git as git_facts
 
     _clock, calls = _fake_git(monkeypatch, MISSING, step=100.0)
@@ -761,17 +779,18 @@ def test_no_deadline_reads_as_before(tmp_path, monkeypatch):
     assert _timeouts(calls) == [git_facts.GIT_TIMEOUT_SECONDS] * 4
 
 
-def test_leaves_past_the_deadline_read_unknown_and_the_item_is_unknown(store, monkeypatch):
+def test_leaves_past_the_budget_read_unknown_and_the_item_is_unknown(store, monkeypatch):
     from cli_agent_orchestrator.services.backlog import facts
     from cli_agent_orchestrator.services.done_checks import evaluate_facts
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
 
     _, engine, root = store
     for name in ("r1", "r2", "r3"):
         (root / name).mkdir()
     spec = {"all": [leaf(MISSING, repo=name) for name in ("r1", "r2", "r3")]}
     workplace = _workplace(engine)
-    clock, calls = _fake_git(monkeypatch, MISSING)
-    observed = facts.read_check(spec, workplace, True, deadline=clock.now + 5)
+    _clock, calls = _fake_git(monkeypatch, MISSING)
+    observed = facts.read_check(spec, workplace, True, budget=git_facts.GitBudget(5))
     assert observed == [{"ref_head": MISSING, "contains": True}, None, None]
     # The first leaf takes four reads, the second gets one read with the second left, the third none.
     assert _timeouts(calls) == [5, 4, 3, 2, 1]
@@ -808,3 +827,69 @@ def test_one_refresh_stops_spending_git_time_after_the_budget(store, git_home, m
         ("unknown", "source_unavailable"),
         ("unknown", "source_unavailable"),
     ]
+
+
+def test_time_outside_git_calls_is_not_taken_from_the_budget(store, git_home, monkeypatch):
+    from cli_agent_orchestrator.services.backlog import facts
+
+    _, engine, root = store
+    make_repo(root, git_home)
+    artifact = {"kind": "artifact_present@1", "path": "out"}
+    add_and_approve(engine, {"all": [artifact, leaf(MISSING), artifact, leaf(MISSING)]})
+    clock, calls = _fake_git(monkeypatch, MISSING)
+
+    def slow_artifact(spec, workplace):
+        clock.now += 10
+        return {"exists": True, "size": 1, "sha256": "a" * 64}
+
+    monkeypatch.setattr(facts, "read_artifact", slow_artifact)
+    engine.refresh("demo")
+    # The first leaf takes four of the five seconds. The second gets the one left, however long
+    # the artifacts around it took.
+    assert _timeouts(calls) == [5, 4, 3, 2, 1]
+
+
+@pytest.mark.parametrize("failure", ["conflict", "locked"])
+def test_a_retried_refresh_shares_one_budget(store, git_home, monkeypatch, failure):
+    from cli_agent_orchestrator.services.backlog import refresh
+
+    _, engine, root = store
+    make_repo(root, git_home)
+    add_and_approve(engine, leaf(MISSING))
+    _clock, calls = _fake_git(monkeypatch, MISSING)
+    attempts = []
+
+    def fail_the_first_write(slug):
+        attempts.append(slug)
+        if len(attempts) == 1:
+            if failure == "conflict":
+                raise refresh.RefreshConflict
+            raise sqlite3.OperationalError("database is locked")
+
+    engine.pause_before_write = fail_the_first_write
+    engine.refresh("demo")
+    assert len(attempts) == 2
+    assert _timeouts(calls) == [5, 4, 3, 2, 1]
+    calls.clear()
+    # The next refresh starts with a full budget again.
+    engine.pause_before_write = None
+    engine.refresh("demo")
+    assert _timeouts(calls)[0] == 5
+
+
+def test_both_rounds_of_the_start_pre_pass_share_one_budget(store, git_home, monkeypatch):
+    from cli_agent_orchestrator.services.backlog import refresh
+
+    _, engine, root = store
+    make_repo(root, git_home)
+    # The absent artifact keeps the item open, so the second round reads the git leaf again.
+    add_and_approve(engine, {"all": [leaf(MISSING), {"kind": "artifact_present@1", "path": "out"}]})
+    _clock, calls = _fake_git(monkeypatch, MISSING)
+
+    def conflict(*args):
+        raise refresh.RefreshConflict
+
+    monkeypatch.setattr(engine, "_reserve", conflict)
+    status, body = engine._reserve_with_prepass("demo", "request", None, None, 1)
+    assert (status, body["reason"]) == (409, "busy")
+    assert _timeouts(calls) == [5, 4, 3, 2, 1]

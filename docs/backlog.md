@@ -86,9 +86,10 @@ never fetch, and they run no code from the repository:
 - every transport is refused, so a partial clone can't fetch a missing
   object;
 - each command has a five-second limit, and one refresh spends at most about
-  five seconds reading git in total, across all its leaves. A leaf left when
-  that time runs out reads `unknown` with the others and is read again on the
-  next refresh.
+  five seconds in git commands in total, across all its leaves and its one
+  retry. The refresh that `start` runs first has the same single limit over
+  its two tries. Time spent reading artifacts doesn't count. A leaf left when
+  the git time runs out reads `unknown` and is read again on the next refresh.
 
 | What git reports | Leaf | Item |
 |---|---|---|
