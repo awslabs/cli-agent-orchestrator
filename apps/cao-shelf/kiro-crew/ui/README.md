@@ -73,7 +73,9 @@ the dashboard chrome and the exact host look are only on the real host.
 * Host-neutral modules (`types.ts`, `format.ts`, `styles.ts`, `Section.tsx`) live in
   [`../../shelf-core/ui/`](../../shelf-core/ui/README.md) and are imported through the
   `shelf-core-ui` alias (`vite.config.ts`, `vitest.config.ts`, `tsconfig.json`).
-  `scripts/inputs_hash.py` includes them in the bundle input hash.
+  `scripts/inputs_hash.py` includes them in the bundle input hash. The shared files have no
+  `node_modules` above them, so `tsconfig.json` sets `typeRoots` to this folder's
+  `node_modules`: without it, `tsc` cannot find `react` or `react/jsx-runtime` for them.
 * Colours come from host tokens only: `shelf-core/ui/styles.ts` reads an allowlisted set
   of `var(--x)` with no fallback value, defines no variables, has no dark-mode branch and
   no colour literal. `test/styles.test.ts` and `test/kit-imports.test.ts` enforce it. Dark

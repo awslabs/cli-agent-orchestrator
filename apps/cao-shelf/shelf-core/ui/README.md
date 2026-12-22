@@ -17,11 +17,18 @@ components, API adapter and navigation.
 
 **Only allowed imports.** Files here may import only relative specifiers
 (`./`, `../`) that stay inside the shared folder, `react`,
-`react/jsx-runtime` and the `shelf-core-ui/` build alias. Everything else
-is refused. `kiro-crew/ui/test/shared-imports.test.ts` parses each source
-with the TypeScript compiler API and checks every module reference. The
-Kiro Crew install test (`kiro-crew/tests/test_cao_shelf_install_sh.py`)
-checks the bundle input hash.
+`react/jsx-runtime` and the `shelf-core-ui/` build alias (its path must also
+stay inside the shared folder). Everything else is refused.
+`kiro-crew/ui/test/shared-imports.test.ts` parses each source with the
+TypeScript compiler API and checks every module reference: imports,
+exports, `import()`, `require()`, type imports, triple-slash references,
+Vite's `import.meta.glob` (always refused) and `new URL(…, import.meta.url)`
+assets. The Kiro Crew install test
+(`kiro-crew/tests/test_cao_shelf_install_sh.py`) checks the bundle input hash.
+
+**Only `.ts`, `.tsx` and `.md` files.** The same test refuses any other file
+in this folder (`.js`, `.mts`, `.cts`, `.d.ts`, `.json`, `.css` and so on),
+so no file type can reach a host build without the import check reading it.
 
 **Same ESLint safety rules as `src/`.** The Kiro Crew `npm run lint` lints
 this directory with the same parser, `@eslint-react` recommended set, and

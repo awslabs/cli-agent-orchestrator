@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { checkFile, checkSource, walkTs, type Violation } from './check-shared-imports'
+import { relative } from 'node:path'
+import { ALLOWED_FILE, checkFile, checkSource, walkAll, walkTs, type Violation } from './check-shared-imports'
 
 const SHARED = resolve(process.cwd(), '../../shelf-core/ui')
 
@@ -10,6 +11,19 @@ describe('shared-imports: file scan', () => {
     expect(files.length).toBeGreaterThan(0)
     const violations: Violation[] = files.flatMap((f) => checkFile(f, SHARED))
     expect(violations.map((v) => `${v.file}:${v.line}:${v.col} ${v.specifier}`)).toEqual([])
+  })
+})
+
+describe('shared-imports: file types', () => {
+  it('the shared folder holds only .ts, .tsx and .md files (no .d.ts, .js, .mts, .cts, .json, .css)', () => {
+    const odd = walkAll(SHARED).filter((p) => !ALLOWED_FILE.test(p)).map((p) => relative(SHARED, p))
+    expect(odd).toEqual([])
+  })
+  it.each(['a.mts', 'a.cts', 'a.d.ts', 'a.d.mts', 'a.js', 'a.mjs', 'a.json', 'a.css'])('refuses %s', (name) => {
+    expect(ALLOWED_FILE.test(name)).toBe(false)
+  })
+  it.each(['a.ts', 'a.tsx', 'README.md'])('allows %s', (name) => {
+    expect(ALLOWED_FILE.test(name)).toBe(true)
   })
 })
 
@@ -59,6 +73,26 @@ describe('shared-imports: refused specifiers', () => {
       'shelf-core-ui/../../kiro-crew/ui/src/api',
     ],
     ['re-export star', "export * from '@kirocrew/app-sdk'\n", '@kirocrew/app-sdk'],
+    [
+      'vite import.meta.glob',
+      "const m = import.meta.glob('../../kiro-crew/ui/src/api.ts', { eager: true })\n",
+      'import.meta.glob()',
+    ],
+    [
+      'asset URL outside the shared folder',
+      "const u = new URL('../../kiro-crew/ui/src/api.ts', import.meta.url)\n",
+      '../../kiro-crew/ui/src/api.ts',
+    ],
+    [
+      'triple-slash path reference outside the shared folder',
+      '/// <reference path="../../kiro-crew/ui/src/sdk.d.ts" />\nexport {}\n',
+      '/// <reference path="../../kiro-crew/ui/src/sdk.d.ts">',
+    ],
+    [
+      'triple-slash types reference',
+      '/// <reference types="@kirocrew/app-sdk" />\nexport {}\n',
+      '/// <reference types="@kirocrew/app-sdk">',
+    ],
   ]
 
   it.each(cases)('%s', (_label, source, expectedSpec) => {
@@ -86,6 +120,8 @@ describe('shared-imports: allowed specifiers', () => {
     ['relative ./x', "import { foo } from './bar'\n"],
     ['relative ../x from subfolder (stays inside)', "import { foo } from '../bar'\n"],
     ['plain string not an import', "const s = '@kirocrew/app-sdk'\n"],
+    ['triple-slash lib reference', '/// <reference lib="dom" />\nexport {}\n'],
+    ['asset URL inside the shared folder', "const u = new URL('./icon.svg', import.meta.url)\n"],
   ]
 
   it.each(cases)('%s', (_label, source) => {

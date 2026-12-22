@@ -6,7 +6,8 @@ to ask a conductor, answer a waiting terminal, start a session and stop a sessio
 
 This folder holds the shared Python package `cao_shelf`. Every host of the CAO Shelf imports
 it. A host adds only its own page and the HTTP routes it serves. It does not copy this
-package into the repository.
+package into the repository. The `ui/` folder holds host-neutral TypeScript modules for the
+page. Each host imports them through a build alias (see `ui/README.md`).
 
 ## How hosts use it
 

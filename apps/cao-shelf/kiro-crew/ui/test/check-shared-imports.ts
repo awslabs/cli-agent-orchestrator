@@ -50,10 +50,16 @@ export function checkSource(source: string, fileName: string, fileAbsolute?: str
   const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, kind)
   const violations: Violation[] = []
 
-  function report(node: ts.Node, specifier: string) {
-    const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+  function reportAt(pos: number, specifier: string) {
+    const { line, character } = sf.getLineAndCharacterOfPosition(pos)
     violations.push({ file: fileName, line: line + 1, col: character + 1, specifier })
   }
+  function report(node: ts.Node, specifier: string) {
+    reportAt(node.getStart(sf), specifier)
+  }
+  /** `import.meta` itself, the receiver of Vite's glob and URL helpers. */
+  const isImportMeta = (e: ts.Expression) =>
+    ts.isMetaProperty(e) && e.keywordToken === ts.SyntaxKind.ImportKeyword && e.name.text === 'meta'
 
   function visit(node: ts.Node) {
     if (ts.isImportDeclaration(node) && node.moduleSpecifier) {
@@ -95,6 +101,25 @@ export function checkSource(source: string, fileName: string, fileAbsolute?: str
       }
     } else if (
       ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      isImportMeta(node.expression.expression)
+    ) {
+      // Vite's import.meta.glob / globEager expand into imports of every match: never in shared code
+      report(node, `import.meta.${node.expression.name.text}()`)
+    } else if (
+      ts.isNewExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'URL' &&
+      node.arguments?.length === 2 &&
+      ts.isPropertyAccessExpression(node.arguments[1]) &&
+      isImportMeta(node.arguments[1].expression)
+    ) {
+      // new URL('x', import.meta.url) makes Vite bundle the file 'x' as an asset
+      const spec = extractSpecifier(node.arguments[0])
+      if (spec === null) report(node, '<non-literal>')
+      else if (!insideShared(resolve(dirname(absPath), spec))) report(node, spec)
+    } else if (
+      ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
       node.expression.text === 'require'
     ) {
@@ -109,6 +134,13 @@ export function checkSource(source: string, fileName: string, fileAbsolute?: str
     ts.forEachChild(node, visit)
   }
 
+  // /// <reference path="..." /> must stay inside the shared folder; /// <reference types="..." /> pulls
+  // in a package's types, so it is refused. /// <reference lib="..." /> names a TypeScript lib only.
+  for (const ref of sf.referencedFiles) {
+    if (!insideShared(resolve(dirname(absPath), ref.fileName))) reportAt(ref.pos, `/// <reference path="${ref.fileName}">`)
+  }
+  for (const ref of sf.typeReferenceDirectives) reportAt(ref.pos, `/// <reference types="${ref.fileName}">`)
+
   visit(sf)
   return violations
 }
@@ -119,11 +151,19 @@ export function checkFile(filePath: string, rootDir: string): Violation[] {
   return checkSource(source, rel, filePath)
 }
 
-/** Every file the build or the type checker can read: .ts, .tsx (declaration files too), .js, .jsx, .mjs, .cjs. */
-export function walkTs(dir: string): string[] {
+/** Every file under `dir`, at any depth. */
+export function walkAll(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {
     const p = join(dir, n)
-    if (statSync(p).isDirectory()) return walkTs(p)
-    return /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(n) ? [p] : []
+    return statSync(p).isDirectory() ? walkAll(p) : [p]
   })
+}
+
+/** The shared folder holds TypeScript sources and their README only. Any other file (.js, .mts, .cts,
+ *  .json, .css ...) is refused, so no file type can reach the build without this guard reading it. */
+export const ALLOWED_FILE = /(?<!\.d)\.tsx?$|\.md$/
+
+/** The sources the guard parses: every .ts and .tsx file. */
+export function walkTs(dir: string): string[] {
+  return walkAll(dir).filter((p) => /\.tsx?$/.test(p))
 }
