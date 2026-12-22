@@ -49,6 +49,7 @@ from cli_agent_orchestrator.services.backlog.refresh import (
 )
 from cli_agent_orchestrator.services.backlog.requests import RequestConflict, canonical
 from cli_agent_orchestrator.services.backlog.store import MAX_PAGE, PAGE_SIZE, NotFound
+from cli_agent_orchestrator.services.backlog.wakes import WakeSettings
 
 READ = Depends(auth.require_any_scope(auth.SCOPE_READ, auth.SCOPE_WRITE, auth.SCOPE_ADMIN))
 WRITE = Depends(auth.require_any_scope(auth.SCOPE_WRITE, auth.SCOPE_ADMIN))
@@ -425,9 +426,15 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
 
 @asynccontextmanager
 async def serve(
-    mode: str, app: FastAPI, database: Path, attempts: AttemptSettings | None = None
+    mode: str,
+    app: FastAPI,
+    database: Path,
+    attempts: AttemptSettings | None = None,
+    wake: WakeSettings | None = None,
 ) -> AsyncIterator[None]:
-    loop = RefreshLoop(RefreshCoordinator(database, attempts)) if mode == "effective" else None
+    loop = (
+        RefreshLoop(RefreshCoordinator(database, attempts, wake)) if mode == "effective" else None
+    )
     before = tuple(app.router.routes)
     app.include_router(_router(loop))
     added = tuple(app.router.routes[len(before) :])

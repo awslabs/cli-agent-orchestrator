@@ -16,7 +16,7 @@ from weakref import WeakValueDictionary
 from cli_agent_orchestrator.services.settings_service import get_event_settings
 from cli_agent_orchestrator.utils.backlog_mode import attempts_active
 
-from . import conductor, history, projector, requests, store, tasks
+from . import conductor, history, projector, requests, store, tasks, wakes
 from .migration import connect
 from .models import (
     CONDUCTOR_KINDS,
@@ -162,10 +162,25 @@ class RefreshFence:
 
 
 class RefreshCoordinator:
-    def __init__(self, database: Path, attempts: AttemptSettings | None = None):
+    def __init__(
+        self,
+        database: Path,
+        attempts: AttemptSettings | None = None,
+        wake: wakes.WakeSettings | None = None,
+    ):
         self.database = database
         self.attempts_mode = attempts.mode if attempts is not None else "off"
         self.attempts = attempts if attempts is not None and attempts.active else None
+        # Slice 3: wakes need writable attempts; `wakes_mode` already says so, and this keeps it.
+        self.wake_settings = wake if wake is not None else wakes.WakeSettings("off")
+        self.wakes = (
+            wake
+            if wake is not None
+            and wake.active
+            and self.attempts is not None
+            and self.attempts.writes
+            else None
+        )
         self.server_instance_id = str(uuid4())
         self._locks: WeakValueDictionary[str, Lock] = WeakValueDictionary()
         self._locks_guard = Lock()
@@ -287,6 +302,11 @@ class RefreshCoordinator:
         if self.attempts is not None and self.attempts.agents_active:
             # 2c: the MCP tools file agent requests only where caller_id is honoured.
             result["agents"] = "effective"
+        if self.wake_settings.mode != "off":
+            # Slice 3: any mode but off is reported, invalid_settings and unavailable included.
+            result["wake"] = self.wake_settings.mode
+            if self.wake_settings.reason is not None:
+                result["wake_reason"] = self.wake_settings.reason
         if slug is not None:
             with connect(self.database, "read") as connection:
                 result |= store.workplace_status(connection, slug, now_ms())
