@@ -1147,29 +1147,77 @@ def test_task_tools_http_calls_run_off_the_event_loop(tmp_path: Path) -> None:
 
 
 def _requests_calls_on_the_loop(function: ast.AST) -> List[str]:
-    """``requests.<verb>(...)`` calls in a coroutine that are not handed to a thread."""
+    """``requests.<verb>(...)`` calls in a coroutine that run on the event loop.
+
+    A call handed to a thread hop (``asyncio.to_thread`` or ``_long_to_thread``) runs off the
+    loop, but only the callable itself: ``to_thread(requests.get, url)``, a lambda, and a
+    ``functools.partial`` of a reference are the thread's work. The other arguments are
+    evaluated first, here, so ``to_thread(f, requests.get(url))`` makes the request on the
+    loop, and the walker still looks inside them.
+    """
     found: List[str] = []
 
-    def walk(node: ast.AST) -> None:
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.Call):
-                callee = child.func
-                if (isinstance(callee, ast.Attribute) and callee.attr == "to_thread") or (
-                    isinstance(callee, ast.Name) and callee.id == "_long_to_thread"
-                ):
-                    continue  # whatever is handed to a thread runs off the loop
-                if (
-                    isinstance(callee, ast.Attribute)
-                    and isinstance(callee.value, ast.Name)
-                    and callee.value.id == "requests"
-                    and callee.attr in _EVERY_REQUESTS_FUNCTION
-                ):
-                    found.append(f"requests.{callee.attr} at line {child.lineno}")
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                continue  # a nested sync def or lambda only runs where it is called
-            walk(child)
+    def is_hop(callee: ast.AST) -> bool:
+        return (isinstance(callee, ast.Attribute) and callee.attr == "to_thread") or (
+            isinstance(callee, ast.Name) and callee.id == "_long_to_thread"
+        )
 
-    walk(function)
+    def is_partial(callee: ast.AST) -> bool:
+        return (isinstance(callee, ast.Attribute) and callee.attr == "partial") or (
+            isinstance(callee, ast.Name) and callee.id == "partial"
+        )
+
+    def visit_hop(call: ast.Call) -> None:
+        if call.args:
+            visit_callable(call.args[0])
+            for argument in call.args[1:]:
+                visit(argument)
+        for keyword in call.keywords:
+            visit(keyword.value)
+
+    def visit_callable(node: ast.AST) -> None:
+        """The first argument of a hop: what the thread will run."""
+        if isinstance(node, ast.Lambda):
+            # The body runs in the thread; the defaults are evaluated here.
+            for default in [*node.args.defaults, *node.args.kw_defaults]:
+                if default is not None:
+                    visit(default)
+        elif isinstance(node, ast.Name):
+            return
+        elif isinstance(node, ast.Attribute):
+            visit(node.value)  # ``requests.get`` is a reference; ``make().get`` calls make() here
+        elif isinstance(node, ast.Call) and is_partial(node.func):
+            # ``partial`` only binds: its own first argument is the callable, the rest are
+            # evaluated here.
+            if node.args:
+                visit_callable(node.args[0])
+                for argument in node.args[1:]:
+                    visit(argument)
+            for keyword in node.keywords:
+                visit(keyword.value)
+        else:
+            visit(node)  # e.g. ``to_thread(requests.get(url))``: a call, evaluated on the loop
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            return  # a nested sync def or lambda only runs where it is called
+        if isinstance(node, ast.Call):
+            callee = node.func
+            if is_hop(callee):
+                visit_hop(node)
+                return
+            if (
+                isinstance(callee, ast.Attribute)
+                and isinstance(callee.value, ast.Name)
+                and callee.value.id == "requests"
+                and callee.attr in _EVERY_REQUESTS_FUNCTION
+            ):
+                found.append(f"requests.{callee.attr} at line {node.lineno}")
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    for child in ast.iter_child_nodes(function):
+        visit(child)
     return found
 
 
@@ -1208,6 +1256,52 @@ def test_the_backstop_accepts_every_requests_function_in_a_thread(function: str)
     assert _on_the_loop(in_lambda.replace("asyncio.to_thread", "_long_to_thread")) == []
 
 
+_HOPS = ("asyncio.to_thread", "_long_to_thread")
+
+
+@pytest.mark.parametrize("hop", _HOPS)
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param('f, requests.get("http://x")', id="positional"),
+        pytest.param('f, url=requests.get("http://x")', id="keyword"),
+        pytest.param('f, (1, requests.get("http://x"))', id="in-a-tuple"),
+        pytest.param('f, {"k": [requests.get("http://x")]}', id="in-a-dict-and-list"),
+        pytest.param('f, *[requests.get("http://x")]', id="starred"),
+        pytest.param('requests.get("http://x")', id="as-the-callable"),
+        pytest.param('functools.partial(f, requests.get("http://x"))', id="bound-by-a-partial"),
+        pytest.param('lambda u=requests.get("http://x"): u', id="lambda-default"),
+    ],
+)
+def test_the_backstop_flags_a_request_made_before_the_thread_hop(hop: str, arguments: str) -> None:
+    """``to_thread(f, requests.get(url))`` makes the request on the loop, then hands the result
+    to a thread: the argument is evaluated before the hop. The walker must look at the
+    arguments, not skip the whole call, or a request made this way passes unseen.
+    """
+    found = _on_the_loop(f"async def tool():\n    return await {hop}({arguments})\n")
+    assert len(found) == 1 and found[0].endswith("at line 2"), found
+
+
+@pytest.mark.parametrize("hop", _HOPS)
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param('requests.get, "http://x"', id="bare-reference"),
+        pytest.param('lambda: requests.get("http://x")', id="lambda-body"),
+        pytest.param('functools.partial(requests.get, "http://x")', id="partial-of-a-reference"),
+        pytest.param('partial(requests.get, "http://x", timeout=5)', id="bare-partial"),
+        pytest.param('f, "http://x", timeout=5', id="plain-arguments"),
+        pytest.param("f, data=helper(1), *rest", id="a-call-that-is-not-a-request"),
+    ],
+)
+def test_the_backstop_accepts_what_only_binds_or_runs_in_the_thread(
+    hop: str, arguments: str
+) -> None:
+    """A bare ``requests.get``, a lambda body and a ``partial`` of a reference are the thread's
+    work: nothing is requested until the hop runs them. Only a call evaluated before it counts."""
+    assert _on_the_loop(f"async def tool():\n    return await {hop}({arguments})\n") == []
+
+
 def test_no_async_tool_calls_requests_on_the_loop() -> None:
     """No ``async def`` in ``server.py`` calls ``requests.<verb>`` outside ``to_thread`` or
     ``_long_to_thread``.
@@ -1224,3 +1318,20 @@ def test_no_async_tool_calls_requests_on_the_loop() -> None:
         if hits
     }
     assert not offenders, f"async tools call requests on the event loop: {offenders}"
+
+
+def test_no_async_backlog_tool_calls_requests_on_the_loop() -> None:
+    """The same backstop over ``backlog_tools.py``, whose four tools are registered on this server
+    but defined in another module, so the test above never reads them."""
+    tree = ast.parse(Path(backlog_tools.__file__).read_text())
+    tools = [node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)]
+    assert {node.name for node in tools} >= {
+        "backlog_list",
+        "backlog_get",
+        "backlog_request",
+        "backlog_start",
+    }, "the backstop no longer sees the backlog tools"
+    offenders = {
+        node.name: hits for node in tools for hits in [_requests_calls_on_the_loop(node)] if hits
+    }
+    assert not offenders, f"async backlog tools call requests on the event loop: {offenders}"
