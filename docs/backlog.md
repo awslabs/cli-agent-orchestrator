@@ -84,6 +84,12 @@ when dependencies, remaining holds, and source health allow it. The filer
 or local operator can run `release KEY HOLD_REQUEST_ID`. Group approval freezes
 the current group members' open, unapproved checks as one operation.
 
+A hold can't name a git ref yet: `git:REPO:REF` references are a planned
+follow-up. To wait until a commit is on a branch, add a helper item whose
+check is a `git_contains@1` leaf (see [Git checks](#git-checks)), approve it,
+and hold the waiting item with `--on item:HELPER_KEY`. The hold clears when
+the helper item is done, which is when the branch contains the commit.
+
 Run `cao backlog park KEY --workplace SLUG --reason TEXT` to keep an open
 item queued after its prerequisites finish. Item details show its reason
 and include `parked` among its blockers. The reason is limited to 160
