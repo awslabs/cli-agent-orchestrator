@@ -99,7 +99,8 @@ def read_contains(directory: str, commit: str, ref: str) -> dict | None:
     if kind is None or kind[0] != 0:
         return None
     if kind[1] != "commit":
-        return {"commit_present": False}
+        # A tag, tree or blob sha can never be contained: read it unknown, and never peel a tag.
+        return None
     ancestry = _run(directory, "merge-base", "--is-ancestor", commit, head[1])
     if ancestry is None or ancestry[0] not in (0, 1):
         return None
