@@ -121,14 +121,23 @@ class TestEveryPackageIsConformant:
         ``.claude-plugin/plugin.json``. Exactly four mirrored fields — a fifth
         would be a second source of truth for something. ``author`` is one of
         them because ``claude plugin validate --strict`` warns without it.
+
+        ``$schema`` is a fifth key but not a mirrored field: it is editor metadata
+        (SchemaStore's Claude Code manifest schema, ignored at load time), so it
+        names no value that ``plugin.json`` could disagree with. It comes first.
         """
         overlay = json.loads(
             (package_dir / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
         )
         root = manifest_of(package_dir)
-        assert set(overlay) == {"name", "version", "description", "author"}
+        assert list(overlay)[0] == "$schema"
+        assert overlay["$schema"] == "https://www.schemastore.org/claude-code-plugin-manifest.json"
+        assert overlay["$schema"] == builder.CLAUDE_PLUGIN_MANIFEST_SCHEMA
+        assert set(overlay) == {"$schema", "name", "version", "description", "author"}
+        mirrored = {key: value for key, value in overlay.items() if key != "$schema"}
+        assert set(mirrored) == {"name", "version", "description", "author"}
         assert overlay["author"] == builder.PACKAGE_AUTHOR
-        assert all(overlay[key] == root[key] for key in overlay)
+        assert all(overlay[key] == root[key] for key in mirrored)
 
     def test_the_package_author_is_the_first_pyproject_author(self):
         """``PACKAGE_AUTHOR`` is copied by hand, so tie it to its stated source.

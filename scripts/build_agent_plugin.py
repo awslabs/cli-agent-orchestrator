@@ -110,6 +110,11 @@ MARKETPLACE_OWNER = "awslabs"
 # The package author, from ``authors`` in pyproject.toml. Claude Code's
 # ``plugin validate --strict`` warns when a plugin declares none.
 PACKAGE_AUTHOR = {"name": "AWS Labs"}
+# SchemaStore's JSON Schemas for Claude Code's two manifests. Each file's first key
+# is a ``$schema`` pointing at one, so an editor validates and completes it. Both
+# schemas list ``$schema`` as a property and describe it as ignored at load time.
+CLAUDE_PLUGIN_MANIFEST_SCHEMA = "https://www.schemastore.org/claude-code-plugin-manifest.json"
+CLAUDE_MARKETPLACE_SCHEMA = "https://www.schemastore.org/claude-code-marketplace.json"
 MARKETPLACE_DESCRIPTION = (
     "CLI Agent Orchestrator (CAO) Agent Plugins: drive multi-agent sessions, "
     "contribute to CAO, and author AG-UI and Agent Plugins packages."
@@ -320,9 +325,11 @@ def render_claude_code_manifest(config: PackageConfig, version: str) -> str:
     description and author of the root manifest, rendered from the same
     ``PackageConfig`` so the two cannot disagree. ``author`` comes from
     ``PACKAGE_AUTHOR`` because ``claude plugin validate --strict`` warns
-    without it.
+    without it. A ``$schema`` key comes first; it is editor metadata and not one of
+    the mirrored fields.
     """
     manifest = {
+        "$schema": CLAUDE_PLUGIN_MANIFEST_SCHEMA,
         "name": config.name,
         "version": version,
         "description": config.description,
@@ -334,6 +341,7 @@ def render_claude_code_manifest(config: PackageConfig, version: str) -> str:
 def render_claude_marketplace(version: str) -> str:
     """Render ``.claude-plugin/marketplace.json`` for Claude Code, deterministically."""
     catalog = {
+        "$schema": CLAUDE_MARKETPLACE_SCHEMA,
         "name": MARKETPLACE_NAME,
         "owner": {"name": MARKETPLACE_OWNER},
         "metadata": {"description": MARKETPLACE_DESCRIPTION, "version": version},
