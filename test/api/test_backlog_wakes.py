@@ -924,19 +924,25 @@ def _snapshot(database):
         return found
 
 
-def test_a_dry_run_pass_writes_only_dry_run_rows_and_columns(cao, tmp_path, clock):
-    database, settings, engines = cao
+def test_a_dry_run_pass_writes_only_dry_run_rows_and_columns(cao, tmp_path, clock, monkeypatch):
+    from cli_agent_orchestrator.services.backlog import wakes as wake_module
+
+    database, settings, _ = cao
     configure(settings, DRY)
+    original = wake_module.after_refresh
+    unchanged = []
+
+    def bracketed(*args, **kwargs):
+        # Every pass, the first included: a row written once and never again shows here too.
+        before = _snapshot(database)
+        original(*args, **kwargs)
+        unchanged.append(_snapshot(database) == before)
+
+    monkeypatch.setattr(wake_module, "after_refresh", bracketed)
     with client() as api:
         small(api, tmp_path, clock, "a-1", "a-2")
-        seen = {}
-
-        def before(slug):
-            seen["before"] = _snapshot(database)
-
-        engine(engines).pause_before_wake = before
         tick(api, clock, 1_800)
-        assert _snapshot(database) == seen["before"]
+    assert len(unchanged) >= 2 and all(unchanged), unchanged
     assert [status for _, status, *_ in ledger(database)] == ["dry_run", "dry_run"]
     assert rows(database, "SELECT path, status FROM backlog_wakes WHERE path!='dry_run'") == []
     for key in ("a-1", "a-2"):
