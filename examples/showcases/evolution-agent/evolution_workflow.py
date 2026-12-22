@@ -274,7 +274,9 @@ def _halt(exc: BaseException | None) -> ShimHTTPError | None:
     return None
 
 
-def _load(path: Path, run: dict) -> tuple[EvolutionState, IslandArchive, ABMCTSController, int]:
+def _load(
+    path: Path, run: dict
+) -> tuple[EvolutionState, IslandArchive, ABMCTSController, int, str | None]:
     """Read the checkpoint that :func:`run_evolution` writes, and refuse anything else.
 
     :param path: the checkpoint file.
