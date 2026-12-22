@@ -14,9 +14,8 @@ from typing import Dict, List, Mapping, Tuple
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from cli_agent_orchestrator.backends import registry
 from cli_agent_orchestrator.backends.tmux_backend import TmuxBackend
@@ -63,15 +62,23 @@ class RecordingBackend:
 
 
 @pytest.fixture
-def db():
-    # One connection shared by every thread: the label worker reads the database too.
+def db(tmp_path):
+    """A file database, so each thread gets its own connection, as in the server.
+
+    The label publisher reads the database on its own thread while the test thread
+    reads it too, and one ``:memory:`` connection shared by both can crash the
+    interpreter inside sqlite3. fsync is off: nothing here outlives the test, and
+    the hung-write tests time commits against a one-second limit.
+    """
     engine = create_engine(
-        "sqlite:///:memory:", poolclass=StaticPool, connect_args={"check_same_thread": False}
+        f"sqlite:///{tmp_path / 'delegation.db'}", connect_args={"check_same_thread": False}
     )
+    event.listen(engine, "connect", lambda conn, _record: conn.execute("PRAGMA synchronous=OFF"))
     Base.metadata.create_all(bind=engine)
     session = sessionmaker(bind=engine)
     with patch("cli_agent_orchestrator.clients.database.SessionLocal", session):
         yield
+    engine.dispose()
 
 
 @pytest.fixture

@@ -13,7 +13,6 @@ latched IDLE and "PREVIOUS ANSWER" is on its screen. The pane itself is mocked.
 import asyncio
 import json
 import re
-import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -227,10 +226,16 @@ class TestForwardWaitsForTheDeliveredInput:
         assert _forwards_to(SUP) == []
 
 
-def _later(monkeypatch, seconds: float) -> None:
-    """Move the evaluator's clock ``seconds`` past now."""
-    now = time.monotonic()
-    monkeypatch.setattr(svc, "_monotonic", lambda: now + seconds)
+def _after_last_input(monkeypatch, seconds: float) -> None:
+    """Set the evaluator's clock to ``seconds`` after W1's last input.
+
+    The pickup timeout counts from that input. A clock based on the time of this
+    call would also count however long the test has run since, so a slow runner
+    could pass the timeout the test means to stay under.
+    """
+    sent_at = svc.status_monitor.last_input_at(W1)
+    assert sent_at is not None, "no input was sent to W1"
+    monkeypatch.setattr(svc, "_monotonic", lambda: sent_at + seconds)
 
 
 def _pickup_timeouts_to(receiver_id: str) -> list:
@@ -254,7 +259,7 @@ class TestDeliveryNeverPickedUp:
         assert svc.evaluate_completion(W1) == 0
 
     def test_late_pickup_forwards_the_new_answer(self, unconfirmed, monkeypatch):
-        _later(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS - 1)
+        _after_last_input(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS - 1)
         _worker_answers(unconfirmed, W1, "NEW ANSWER")
 
         assert svc.evaluate_completion(W1) == 1
@@ -263,13 +268,13 @@ class TestDeliveryNeverPickedUp:
         assert _pickup_timeouts_to(SUP) == []
 
     def test_no_forward_before_the_pickup_timeout(self, unconfirmed, monkeypatch):
-        _later(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS - 1)
+        _after_last_input(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS - 1)
 
         assert svc.evaluate_completion(W1) == 0
         assert _forwards_to(SUP) == []
 
     def test_sweep_tells_the_caller_after_the_pickup_timeout(self, unconfirmed, monkeypatch):
-        _later(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
+        _after_last_input(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
 
         svc.sweep()
 
@@ -284,9 +289,9 @@ class TestDeliveryNeverPickedUp:
         assert list_open_edges_into(W1) == []
 
     def test_timeout_counts_from_the_last_input(self, unconfirmed, monkeypatch):
-        _later(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
+        _after_last_input(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
         unconfirmed.monitor.notify_input_sent(W1)  # e.g. a resubmission just now
-        _later(monkeypatch, 1)
+        _after_last_input(monkeypatch, 1)
 
         assert svc.evaluate_completion(W1) == 0
 
@@ -384,7 +389,7 @@ class TestHerdrReportsTheTurnStart:
 
     def test_never_reported_work_is_forwarded_after_the_pickup_timeout(self, herdr, monkeypatch):
         self._herdr_reports("done")
-        _later(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
+        _after_last_input(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
 
         assert svc.evaluate_completion(W1) == 1
         (forward,) = _pickup_timeouts_to(SUP)
