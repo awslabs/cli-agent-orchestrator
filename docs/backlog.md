@@ -130,7 +130,7 @@ SHA:
 | `root_replaced`, `repo_moved` | The registered root or the repository directory is not the one that was checked. |
 | `read_failed` | Reading the repository failed in another way, for example the root is gone. |
 
-A leaf whose workplace source is unhealthy is `unknown` without this line.
+A leaf whose item's source is unobserved, stale or degraded is `unknown` without this line.
 
 ## Projection rules
 
