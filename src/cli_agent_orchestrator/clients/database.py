@@ -38,7 +38,7 @@ from sqlalchemy import (
     or_,
     text,
 )
-from sqlalchemy.orm import Session, declarative_base, sessionmaker
+from sqlalchemy.orm import Session, aliased, declarative_base, sessionmaker
 from sqlalchemy.types import TypeDecorator
 
 if TYPE_CHECKING:
@@ -5576,9 +5576,8 @@ def list_unarmed_assign_edges(worker_id: str) -> List[DelegationEdge]:
                 DelegationEdgeModel.delivered_at.is_(None),
             )
             .order_by(DelegationEdgeModel.id)
-            .all()
         )
-        return [_edge_from_row(r) for r in rows]
+        return _read_each(rows, DelegationEdgeModel, _edge_from_row)
 
 
 def close_delegation_edge(
@@ -5750,11 +5749,23 @@ def list_open_edges() -> List[DelegationEdge]:
         return _read_each(query, DelegationEdgeModel, _edge_from_row)
 
 
+def _readable() -> Any:
+    """That CAO knows the status and the date of a message, so that it can still settle it."""
+    known = InboxModel.status.in_([status.value for status in MessageStatus])
+    return and_(known, func.julianday(InboxModel.created_at).isnot(None))
+
+
+def list_unreadable_messages() -> List[int]:
+    """The ids of the messages that no delivery and no sweep will ever settle."""
+    with SessionLocal() as db:
+        return [row.id for row in db.query(InboxModel.id).filter(~_readable())]
+
+
 def _newest_messages(db: Session) -> Any:
     """The newest message of each sender to each receiver, failed ones apart; no CAO notices."""
     pair = [InboxModel.sender_id, InboxModel.receiver_id]
     failed = (InboxModel.status == MessageStatus.FAILED.value).label("failed")
-    query = db.query(*pair, failed, func.max(InboxModel.id).label("id"))
+    query = db.query(*pair, failed, func.max(InboxModel.id).label("id")).filter(_readable())
     return query.filter(InboxModel.is_system_notice == 0).group_by(*pair, failed).subquery()
 
 
@@ -5773,20 +5784,28 @@ def newest_replies() -> Dict[Tuple[int, bool], int]:
 
 
 def arm_typed_edges() -> None:
-    """Arm each OPEN edge whose message is no longer waiting; a status CAO does not know may be."""
+    """Arm each OPEN edge whose message was typed, is gone, or cannot be read."""
     with SessionLocal() as db:
-        done = [MessageStatus.DELIVERED.value, MessageStatus.FAILED.value]
-        waiting = db.query(InboxModel.id).filter(InboxModel.status.notin_(done))
+        not_typed = InboxModel.status != MessageStatus.DELIVERED.value
+        others = db.query(InboxModel.id).filter(not_typed, _readable())
         opener = DelegationEdgeModel.message_id
-        _arm_message_edges(db, db.query(opener).filter(opener.notin_(waiting)))
+        _arm_message_edges(db, db.query(opener).filter(opener.notin_(others)))
         db.commit()
 
 
 def list_untracked_messages() -> List[InboxMessage]:
-    """PENDING messages to the sender's own worker that opened no edge and have no answer yet."""
+    """PENDING messages to the sender's own worker that should have opened an edge but did not."""
     with SessionLocal() as db:
         newest = _newest_messages(db).c
         sender, receiver = InboxModel.sender_id, InboxModel.receiver_id
+        stored, wait, both = InboxModel.created_at, aliased(DelegationEdgeModel), [sender, receiver]
+        is_open = and_(wait.closed_at.is_(None), wait.created_at <= stored)
+        # A wait of the two that ended later shows that the server ran on: nothing was cut off.
+        covering = db.query(wait).filter(
+            wait.caller_id.in_(both),
+            wait.worker_id.in_(both),
+            or_(wait.closed_at >= stored, and_(wait.caller_id == receiver, is_open)),
+        )
         answer = and_(newest.sender_id == receiver, newest.receiver_id == sender, ~newest.failed)
         query = (
             db.query(InboxModel)
@@ -5800,20 +5819,20 @@ def list_untracked_messages() -> List[InboxMessage]:
                 DelegationEdgeModel.id.is_(None),
                 # Any later message of the worker ends the wait, also one that this message shares.
                 func.coalesce(newest.id, 0) < InboxModel.id,
+                ~covering.exists(),
             )
         )
         return _read_each(query, InboxModel, _inbox_message_from_row)
 
 
 def list_failed_wait_messages() -> List[InboxMessage]:
-    """The FAILED messages that opened an OPEN edge or are its reply, oldest first."""
+    """The FAILED messages that hold an OPEN edge and may not be reported yet, oldest first."""
     with SessionLocal() as db:
-        is_open = DelegationEdgeModel.state == EdgeState.OPEN.value
-        ids = db.query(DelegationEdgeModel.message_id).filter(is_open)
-        ids = ids.union(db.query(DelegationEdgeModel.reply_message_id).filter(is_open))
-        query = db.query(InboxModel).filter(
-            InboxModel.id.in_(ids), InboxModel.status == MessageStatus.FAILED.value
-        )
+        edge, is_open = DelegationEdgeModel, DelegationEdgeModel.state == EdgeState.OPEN.value
+        ids = db.query(edge.message_id).filter(is_open, edge.delivered_at.is_(None))
+        ids = ids.union(db.query(edge.reply_message_id).filter(is_open))
+        failed = InboxModel.status == MessageStatus.FAILED.value
+        query = db.query(InboxModel).filter(failed, InboxModel.id.in_(ids))
         return _read_each(query, InboxModel, _inbox_message_from_row)
 
 
@@ -5844,7 +5863,7 @@ def list_open_edges_into(
             query = query.filter(DelegationEdgeModel.delivered_at.isnot(None))
         if exclude_reply_in_flight:
             query = query.filter(DelegationEdgeModel.reply_message_id.is_(None))
-        return [_edge_from_row(r) for r in query.order_by(DelegationEdgeModel.id).all()]
+        return _read_each(query, DelegationEdgeModel, _edge_from_row)
 
 
 def list_open_edges_out_of(caller_id: str) -> List[DelegationEdge]:

@@ -43,8 +43,10 @@ from cli_agent_orchestrator.clients.database import (
     list_reply_in_flight_edges,
     list_terminal_ids,
     list_unarmed_assign_edges,
+    list_unreadable_messages,
     list_untracked_messages,
     mark_assign_edges_delivered,
+    mark_message_edges_delivered,
     mark_reply_in_flight,
     newest_replies,
 )
@@ -729,10 +731,11 @@ def handle_messages_failed(
         if close_delegation_edge(edge.id, EdgeState.WORKER_ENDED, exclude_reply_in_flight=True)
     ]
     refresh_waiting_labels(edge.caller_id for edge in closed_quietly)
+    # A reply in flight can keep such a wait: a restart must not report it again.
+    mark_message_edges_delivered(list(reported))
 
     by_id = {m.id: m for m in messages}
-    # The senders are told before the marks are cleared: after a restart in
-    # between, a mark still there is what shows that its reply was not settled.
+    # Told before the marks are cleared: after a restart, a mark shows what is left to settle.
     for message in messages:
         if message.id in reported or message.id in told or message.is_system_notice:
             continue
@@ -874,10 +877,9 @@ def handle_task_never_delivered(worker_id: str) -> int:
 def recover_waits_after_restart(registry: PluginRegistry | None = None) -> None:
     """Put right every wait that the last shutdown cut off between two commits.
 
-    Runs once at startup, when no agent message is being typed: a wait whose
-    message is DELIVERED but that never started, or whose message is FAILED,
-    can only be a leftover. Each step repeats safely when the server stops
-    inside it, and a damaged row stops only its own repair.
+    Runs once at startup, when no agent message is being typed: a wait that never
+    started although its message is DELIVERED can only be a leftover. Each step
+    can safely run again, and a damaged row stops only its own repair.
     """
     for step in (_resume_waits, _open_missing_waits, _report_failures, _end_lost_waits):
         with _keep_going(step.__name__):
@@ -903,6 +905,10 @@ def _first_task_state(edge: DelegationEdge) -> Optional[str]:
 
 def _resume_waits(_registry: PluginRegistry | None) -> None:
     """Link each open wait to a reply stored since, and start it if its message was delivered."""
+    if unreadable := list_unreadable_messages():
+        logger.warning("Skipped inbox rows with an unknown status or date: %s", unreadable)
+        with _keep_going("their waits"):
+            clear_reply_in_flight(unreadable)
     arm_typed_edges()
     replies, terminals = newest_replies(), list_terminal_ids()
     for edge in list_open_edges():
@@ -910,7 +916,7 @@ def _resume_waits(_registry: PluginRegistry | None) -> None:
             # An ended worker cannot resend, so even a failed reply is its answer.
             may_be_failed = (False, edge.worker_id not in terminals)
             reply_id = max(replies.get((edge.id, failed), 0) for failed in may_be_failed)
-            if reply_id and edge.reply_message_id is None:
+            if reply_id > (edge.reply_message_id or 0):
                 mark_reply_in_flight(edge.id, reply_id)
             if _first_task_state(edge) == "delivered":
                 mark_assign_edges_delivered(edge.worker_id)
@@ -923,19 +929,10 @@ def _open_missing_waits(_registry: PluginRegistry | None) -> None:
     so only messages to the sender's own workers are found.
     """
     for message in list_untracked_messages():
-        sender, receiver = message.sender_id, message.receiver_id
+        pair = message.sender_id, message.receiver_id
         with _keep_going(f"message {message.id}"):
-            answers = [
-                e
-                for e in list_open_edges_into(sender)
-                if e.caller_id == receiver and e.created_at <= message.created_at
-            ]
-            if not answers and not find_open_edge(
-                sender, receiver, exclude_reply_in_flight=True, exclude_undelivered=True
-            ):
-                create_delegation_edge(
-                    sender, receiver, EdgeSource.SEND_MESSAGE, message_id=message.id
-                )
+            if not find_open_edge(*pair, exclude_reply_in_flight=True, exclude_undelivered=True):
+                create_delegation_edge(*pair, EdgeSource.SEND_MESSAGE, message_id=message.id)
 
 
 def _report_failures(registry: PluginRegistry | None) -> None:
