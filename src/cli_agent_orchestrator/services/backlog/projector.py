@@ -3,10 +3,13 @@
 import hashlib
 import json
 import sqlite3
+import time
 from collections import Counter, defaultdict
 from dataclasses import replace
 from typing import Any
 from uuid import uuid4
+
+from cli_agent_orchestrator.services.done_checks import git as git_facts
 
 from . import conductor, facts, history, requests, store, tasks
 from .models import (
@@ -37,6 +40,8 @@ def _available(snapshot: Snapshot, item: Item, now: int) -> bool:
 
 def prepare_facts(plan: requests.Plan, now: int) -> dict[str, Any]:
     snapshot = plan.snapshot
+    # One git time budget for the whole refresh: a leaf read after it runs out is unknown.
+    deadline = time.monotonic() + git_facts.GIT_REFRESH_BUDGET_SECONDS
     observations = {}
     for item in snapshot.items.values():
         projection = snapshot.projections.get(item.item_id)
@@ -50,7 +55,7 @@ def prepare_facts(plan: requests.Plan, now: int) -> dict[str, Any]:
             item.check, item.check_hash, snapshot.workplace.root
         ):
             observations[item.item_id] = facts.read_check(
-                item.check, snapshot.workplace, _available(snapshot, item, now)
+                item.check, snapshot.workplace, _available(snapshot, item, now), deadline
             )
     return observations
 

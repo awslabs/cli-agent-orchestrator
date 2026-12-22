@@ -681,3 +681,130 @@ def test_a_path_separator_in_a_git_repo_path_refuses(tmp_path, repo):
         parse_intent(
             {"kind": "add", "key": "one", "title": "One", "check": leaf(MISSING, repo=repo)}
         )
+
+
+# --- one git time budget per refresh (bot F1) ------------------------------------------------
+
+
+class _Clock:
+    """A monotonic clock that only moves when a fake git call says so."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _fake_git(monkeypatch, sha: str, step: float = 1.0):
+    """Every git call takes ``step`` seconds of the fake clock and answers as if ``sha`` is on main."""
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    clock = _Clock()
+    calls = []
+
+    def fake(args, **kwargs):
+        args = list(args)
+        calls.append((args, kwargs["timeout"]))
+        clock.now += step
+        output = {"show-ref": sha}.get(args[0], "commit" if args[:2] == ["cat-file", "-t"] else "")
+        return subprocess.CompletedProcess(["git", *args], 0, f"{output}\n", "")
+
+    monkeypatch.setattr(git_facts, "run_git", fake)
+    monkeypatch.setattr(time, "monotonic", clock)
+    return clock, calls
+
+
+def _timeouts(calls) -> list[float]:
+    return [timeout for _args, timeout in calls]
+
+
+def test_the_refresh_budget_equals_the_lock_wait():
+    from cli_agent_orchestrator.services.backlog import refresh
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    assert git_facts.GIT_REFRESH_BUDGET_SECONDS == refresh.REFRESH_WAIT_SECONDS
+
+
+def test_each_git_call_is_bounded_by_the_time_left(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    clock, calls = _fake_git(monkeypatch, MISSING)
+    assert git_facts.read_contains(str(tmp_path), MISSING, "main", deadline=clock.now + 2.5) is None
+    assert _timeouts(calls) == [2.5, 1.5, 0.5]
+    calls.clear()
+    found = git_facts.read_contains(str(tmp_path), MISSING, "main", deadline=clock.now + 100)
+    assert found == {"ref_head": MISSING, "contains": True}
+    assert _timeouts(calls) == [git_facts.GIT_TIMEOUT_SECONDS] * 4
+
+
+@pytest.mark.parametrize("fit", [0, 1, 2, 3])
+def test_a_spent_budget_runs_no_more_git_and_reads_unknown(tmp_path, monkeypatch, fit):
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    # ``fit`` reads fit in the budget; the next one finds no time left. Each stop point would
+    # otherwise give a different answer: no head, commit_present False, no type, contains False.
+    clock, calls = _fake_git(monkeypatch, MISSING)
+    deadline = clock.now + fit
+    assert git_facts.read_contains(str(tmp_path), MISSING, "main", deadline=deadline) is None
+    assert len(calls) == fit
+
+
+def test_no_deadline_reads_as_before(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    _clock, calls = _fake_git(monkeypatch, MISSING, step=100.0)
+    assert git_facts.read_contains(str(tmp_path), MISSING, "main") == {
+        "ref_head": MISSING,
+        "contains": True,
+    }
+    assert _timeouts(calls) == [git_facts.GIT_TIMEOUT_SECONDS] * 4
+
+
+def test_leaves_past_the_deadline_read_unknown_and_the_item_is_unknown(store, monkeypatch):
+    from cli_agent_orchestrator.services.backlog import facts
+    from cli_agent_orchestrator.services.done_checks import evaluate_facts
+
+    _, engine, root = store
+    for name in ("r1", "r2", "r3"):
+        (root / name).mkdir()
+    spec = {"all": [leaf(MISSING, repo=name) for name in ("r1", "r2", "r3")]}
+    workplace = _workplace(engine)
+    clock, calls = _fake_git(monkeypatch, MISSING)
+    observed = facts.read_check(spec, workplace, True, deadline=clock.now + 5)
+    assert observed == [{"ref_head": MISSING, "contains": True}, None, None]
+    # The first leaf takes four reads, the second gets one read with the second left, the third none.
+    assert _timeouts(calls) == [5, 4, 3, 2, 1]
+    assert evaluate_facts(spec, observed) == "unknown"
+    calls.clear()
+    assert facts.read_check(spec, workplace, True) == [{"ref_head": MISSING, "contains": True}] * 3
+    assert len(calls) == 12
+
+
+def test_one_refresh_stops_spending_git_time_after_the_budget(store, git_home, monkeypatch):
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    _, engine, root = store
+    for key in ("one", "two", "three"):
+        sha = make_repo(root / key, git_home)
+        add_and_approve(engine, leaf(sha, repo=key), key=key)
+    assert {found["state"] for found in engine.list_items("demo")["items"]} == {"done"}
+    # Done items are final, so add three more that are not done yet and read only those.
+    for key in ("four", "five", "six"):
+        make_repo(root / key, git_home)
+        add_and_approve(engine, leaf(MISSING, repo=key), key=key)
+    monkeypatch.setattr(git_facts, "GIT_REFRESH_BUDGET_SECONDS", 6.0)
+    _clock, calls = _fake_git(monkeypatch, MISSING)
+    engine.refresh("demo")
+    # One budget for the whole refresh: four reads for one item and two for the next, then none.
+    assert _timeouts(calls) == [5, 5, 4, 3, 2, 1]
+    states = sorted(
+        (found["state"], found["rule"])
+        for found in engine.list_items("demo")["items"]
+        if found["key"] in ("four", "five", "six")
+    )
+    assert states == [
+        ("done", "check_passed"),
+        ("unknown", "source_unavailable"),
+        ("unknown", "source_unavailable"),
+    ]

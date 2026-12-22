@@ -88,7 +88,7 @@ def read_artifact(spec: dict, workplace: Workplace) -> dict | None:
             return {"exists": True, "size": size, "sha256": digest.hexdigest()}
 
 
-def read_git(spec: dict, workplace: Workplace) -> dict | None:
+def read_git(spec: dict, workplace: Workplace, deadline: float | None = None) -> dict | None:
     """Read a git leaf from a repository reached from the pinned root with no symlink."""
     directory_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
     with ExitStack() as stack:
@@ -113,7 +113,9 @@ def read_git(spec: dict, workplace: Workplace) -> dict | None:
         named = os.stat(path, follow_symlinks=False)
         if (named.st_dev, named.st_ino) != (walked.st_dev, walked.st_ino):
             return None
-        return git_facts.read_contains(path, spec["commit"], spec.get("ref", "main"))
+        return git_facts.read_contains(
+            path, spec["commit"], spec.get("ref", "main"), deadline=deadline
+        )
 
 
 def _children(spec: dict) -> list[dict] | None:
@@ -136,15 +138,18 @@ def addressed_to_local_operator(check: dict | None) -> bool:
     )
 
 
-def read_check(spec: dict, workplace: Workplace, source_available: bool) -> Any:
+def read_check(
+    spec: dict, workplace: Workplace, source_available: bool, deadline: float | None = None
+) -> Any:
+    """Read a check's facts. ``deadline`` (``time.monotonic()``) bounds the git reads only."""
     children = _children(spec)
     if children is not None:
-        return [read_check(child, workplace, source_available) for child in children]
+        return [read_check(child, workplace, source_available, deadline) for child in children]
     if spec["kind"] == "person_accepted@1" or not source_available:
         return None
     try:
         if spec["kind"] == GIT_CONTAINS:
-            return read_git(spec, workplace)
+            return read_git(spec, workplace, deadline)
         return read_artifact(spec, workplace)
     except Exception:
         # Fact adapters may fail independently of each other; their inputs are private.
