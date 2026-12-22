@@ -214,7 +214,9 @@ def _walk_tree(tree: ast.AST, findings: List[LintFinding]) -> None:
     Classifies import-shaped nodes AND the shim's ``step``/``run_step`` calls.
     One walk is a contract, not an implementation detail: the module docstring
     states it and two ``hypothesis`` properties rest on it, so a new rule
-    becomes another arm here rather than a second traversal.
+    becomes another arm here rather than a second traversal. A rule that
+    needs every call before it can judge one (duplicate step ids) collects
+    its calls in this loop and runs on that list after it.
 
     Every ``LintFinding`` in this function is constructed OUTSIDE
     ``lint_script``'s ``try``, so anything that raises here escapes a function
@@ -224,7 +226,7 @@ def _walk_tree(tree: ast.AST, findings: List[LintFinding]) -> None:
     """
     nodes = list(ast.walk(tree))
     cao_modules, cao_steps, cao_run_steps = _cao_workflow_bindings(tree, nodes)
-    _check_duplicate_step_ids(nodes, cao_modules, cao_steps, cao_run_steps, findings)
+    bound_calls: List[ast.Call] = []
     for node in nodes:
         if isinstance(node, ast.Call) and _is_bound_cao_step_call(
             node.func,
@@ -232,6 +234,7 @@ def _walk_tree(tree: ast.AST, findings: List[LintFinding]) -> None:
             cao_steps,
             cao_run_steps,
         ):
+            bound_calls.append(node)
             _check_literal_step_id(node, findings)
 
         if isinstance(node, ast.Import):
@@ -327,6 +330,7 @@ def _walk_tree(tree: ast.AST, findings: List[LintFinding]) -> None:
                         ),
                     )
                 )
+    _check_duplicate_step_ids(bound_calls, findings)
 
 
 def _cao_workflow_bindings(
@@ -531,10 +535,7 @@ def _check_literal_step_id(node: ast.Call, findings: List[LintFinding]) -> None:
 
 
 def _check_duplicate_step_ids(
-    nodes: Sequence[ast.AST],
-    module_names: set[str],
-    step_names: set[str],
-    run_step_names: set[str],
+    calls: Sequence[ast.Call],
     findings: List[LintFinding],
 ) -> None:
     """Warn when two CAO calls pass the same string-literal step_id (#1749).
@@ -546,12 +547,6 @@ def _check_duplicate_step_ids(
     position first; "first used" must mean first in the file, not first
     visited.
     """
-    calls = [
-        node
-        for node in nodes
-        if isinstance(node, ast.Call)
-        and _is_bound_cao_step_call(node.func, module_names, step_names, run_step_names)
-    ]
     seen: dict[str, int] = {}
     for node in sorted(calls, key=lambda n: (n.lineno, n.col_offset)):
         for keyword in node.keywords:
