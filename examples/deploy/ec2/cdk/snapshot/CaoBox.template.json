@@ -1,0 +1,495 @@
+{
+  "Conditions": {
+    "BackupsEnabled": {
+      "Fn::Equals": [
+        {
+          "Ref": "EnableBackups"
+        },
+        "true"
+      ]
+    }
+  },
+  "Outputs": {
+    "BackupBucketArn": {
+      "Condition": "BackupsEnabled",
+      "Value": {
+        "Fn::GetAtt": [
+          "BackupBucket",
+          "Arn"
+        ]
+      }
+    },
+    "BackupKeyArn": {
+      "Condition": "BackupsEnabled",
+      "Value": {
+        "Fn::GetAtt": [
+          "BackupKey",
+          "Arn"
+        ]
+      }
+    },
+    "DataVolumeId": {
+      "Value": {
+        "Ref": "DataVolume"
+      }
+    },
+    "InstanceId": {
+      "Value": {
+        "Ref": "BoxInstance"
+      }
+    },
+    "RoleName": {
+      "Value": {
+        "Ref": "BoxRole"
+      }
+    },
+    "SecurityGroupId": {
+      "Value": {
+        "Fn::GetAtt": [
+          "BoxSecurityGroup",
+          "GroupId"
+        ]
+      }
+    }
+  },
+  "Parameters": {
+    "BackupBucketName": {
+      "Default": "",
+      "Type": "String"
+    },
+    "DataVolumeGiB": {
+      "Default": 200,
+      "MinValue": 1,
+      "Type": "Number"
+    },
+    "EnableBackups": {
+      "AllowedValues": [
+        "true",
+        "false"
+      ],
+      "Default": "false",
+      "Type": "String"
+    },
+    "FoundationModelArns": {
+      "AllowedPattern": "^arn:aws[a-z-]*:bedrock:[a-z0-9-]*::foundation-model/[A-Za-z0-9.:-]+$",
+      "Type": "CommaDelimitedList"
+    },
+    "ImageId": {
+      "Type": "AWS::EC2::Image::Id"
+    },
+    "InferenceProfileArns": {
+      "AllowedPattern": "^arn:aws[a-z-]*:bedrock:[a-z0-9-]+:\\d+:inference-profile/[A-Za-z0-9.:-]+$",
+      "Type": "CommaDelimitedList"
+    },
+    "InstanceType": {
+      "AllowedValues": [
+        "m8g.4xlarge",
+        "m7g.4xlarge",
+        "c8g.4xlarge",
+        "r8g.4xlarge"
+      ],
+      "Default": "m8g.4xlarge",
+      "Type": "String"
+    },
+    "RootVolumeGiB": {
+      "Default": 50,
+      "MinValue": 1,
+      "Type": "Number"
+    },
+    "SubnetId": {
+      "Type": "AWS::EC2::Subnet::Id"
+    },
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id"
+    }
+  },
+  "Resources": {
+    "BackupBucket": {
+      "Condition": "BackupsEnabled",
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "KMSMasterKeyID": {
+                  "Fn::GetAtt": [
+                    "BackupKey",
+                    "Arn"
+                  ]
+                },
+                "SSEAlgorithm": "aws:kms"
+              }
+            }
+          ]
+        },
+        "BucketName": {
+          "Ref": "BackupBucketName"
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "VersioningConfiguration": {
+          "Status": "Enabled"
+        }
+      },
+      "Type": "AWS::S3::Bucket",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "BackupBucketPolicy": {
+      "Condition": "BackupsEnabled",
+      "Properties": {
+        "Bucket": {
+          "Ref": "BackupBucket"
+        },
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": "s3:*",
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              },
+              "Effect": "Deny",
+              "Principal": "*",
+              "Resource": [
+                {
+                  "Fn::GetAtt": [
+                    "BackupBucket",
+                    "Arn"
+                  ]
+                },
+                {
+                  "Fn::Sub": "${BackupBucket.Arn}/*"
+                }
+              ],
+              "Sid": "DenyPlainHttp"
+            },
+            {
+              "Action": "s3:PutObject",
+              "Condition": {
+                "StringNotEqualsIfExists": {
+                  "s3:x-amz-server-side-encryption-aws-kms-key-id": {
+                    "Fn::GetAtt": [
+                      "BackupKey",
+                      "Arn"
+                    ]
+                  }
+                }
+              },
+              "Effect": "Deny",
+              "Principal": "*",
+              "Resource": {
+                "Fn::Sub": "${BackupBucket.Arn}/*"
+              },
+              "Sid": "DenyPutsWithoutTheBackupKey"
+            },
+            {
+              "Action": "s3:PutObject",
+              "Condition": {
+                "StringNotEquals": {
+                  "s3:x-amz-server-side-encryption": "aws:kms"
+                }
+              },
+              "Effect": "Deny",
+              "Principal": "*",
+              "Resource": {
+                "Fn::Sub": "${BackupBucket.Arn}/*"
+              },
+              "Sid": "DenyPutsWithoutKms"
+            }
+          ],
+          "Version": "2012-10-17"
+        }
+      },
+      "Type": "AWS::S3::BucketPolicy"
+    },
+    "BackupKey": {
+      "Condition": "BackupsEnabled",
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "Description": "CAO box backups",
+        "EnableKeyRotation": true,
+        "KeyPolicy": {
+          "Statement": [
+            {
+              "Action": "kms:*",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":iam::",
+                      {
+                        "Ref": "AWS::AccountId"
+                      },
+                      ":root"
+                    ]
+                  ]
+                }
+              },
+              "Resource": "*",
+              "Sid": "EnableAccountIamPolicies"
+            }
+          ],
+          "Version": "2012-10-17"
+        }
+      },
+      "Type": "AWS::KMS::Key",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "BackupRolePolicy": {
+      "Condition": "BackupsEnabled",
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": [
+                "s3:PutObject",
+                "s3:GetObject"
+              ],
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::Sub": "arn:${AWS::Partition}:s3:::${BackupBucketName}/cao-box/*"
+              },
+              "Sid": "WriteAndReadBackupsOnly"
+            },
+            {
+              "Action": [
+                "kms:GenerateDataKey",
+                "kms:Decrypt"
+              ],
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "BackupKey",
+                  "Arn"
+                ]
+              },
+              "Sid": "BackupKey"
+            }
+          ],
+          "Version": "2012-10-17"
+        },
+        "PolicyName": "cao-box-backup",
+        "Roles": [
+          {
+            "Ref": "BoxRole"
+          }
+        ]
+      },
+      "Type": "AWS::IAM::Policy"
+    },
+    "BoxInstance": {
+      "DependsOn": [
+        "BoxRole"
+      ],
+      "Properties": {
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/sda1",
+            "Ebs": {
+              "Encrypted": true,
+              "VolumeSize": {
+                "Ref": "RootVolumeGiB"
+              },
+              "VolumeType": "gp3"
+            }
+          }
+        ],
+        "IamInstanceProfile": {
+          "Ref": "BoxProfile"
+        },
+        "ImageId": {
+          "Ref": "ImageId"
+        },
+        "InstanceType": {
+          "Ref": "InstanceType"
+        },
+        "MetadataOptions": {
+          "HttpEndpoint": "enabled",
+          "HttpPutResponseHopLimit": 1,
+          "HttpTokens": "required"
+        },
+        "SecurityGroupIds": [
+          {
+            "Fn::GetAtt": [
+              "BoxSecurityGroup",
+              "GroupId"
+            ]
+          }
+        ],
+        "SubnetId": {
+          "Ref": "SubnetId"
+        },
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "cao-box"
+          }
+        ]
+      },
+      "Type": "AWS::EC2::Instance"
+    },
+    "BoxProfile": {
+      "Properties": {
+        "Roles": [
+          {
+            "Ref": "BoxRole"
+          }
+        ]
+      },
+      "Type": "AWS::IAM::InstanceProfile"
+    },
+    "BoxRole": {
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Statement": [
+            {
+              "Action": "sts:AssumeRole",
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              }
+            }
+          ],
+          "Version": "2012-10-17"
+        },
+        "Policies": [
+          {
+            "PolicyDocument": {
+              "Statement": [
+                {
+                  "Action": [
+                    "ssm:UpdateInstanceInformation",
+                    "ssmmessages:*",
+                    "ec2messages:*"
+                  ],
+                  "Effect": "Allow",
+                  "Resource": "*",
+                  "Sid": "SessionManagerOnly"
+                },
+                {
+                  "Action": [
+                    "bedrock:InvokeModel",
+                    "bedrock:InvokeModelWithResponseStream"
+                  ],
+                  "Effect": "Allow",
+                  "Resource": {
+                    "Ref": "InferenceProfileArns"
+                  },
+                  "Sid": "InvokeNamedProfiles"
+                },
+                {
+                  "Action": [
+                    "bedrock:InvokeModel",
+                    "bedrock:InvokeModelWithResponseStream"
+                  ],
+                  "Condition": {
+                    "StringLike": {
+                      "bedrock:InferenceProfileArn": {
+                        "Ref": "InferenceProfileArns"
+                      }
+                    }
+                  },
+                  "Effect": "Allow",
+                  "Resource": {
+                    "Ref": "FoundationModelArns"
+                  },
+                  "Sid": "InvokeModelsOnlyThroughThoseProfiles"
+                }
+              ],
+              "Version": "2012-10-17"
+            },
+            "PolicyName": "cao-box"
+          }
+        ]
+      },
+      "Type": "AWS::IAM::Role"
+    },
+    "BoxSecurityGroup": {
+      "Properties": {
+        "GroupDescription": "CAO box: no inbound",
+        "SecurityGroupEgress": [
+          {
+            "CidrIp": "0.0.0.0/0",
+            "Description": "Allow all outbound traffic by default",
+            "IpProtocol": "-1"
+          }
+        ],
+        "VpcId": {
+          "Ref": "VpcId"
+        }
+      },
+      "Type": "AWS::EC2::SecurityGroup"
+    },
+    "DataAttachment": {
+      "Properties": {
+        "Device": "/dev/sdf",
+        "InstanceId": {
+          "Ref": "BoxInstance"
+        },
+        "VolumeId": {
+          "Ref": "DataVolume"
+        }
+      },
+      "Type": "AWS::EC2::VolumeAttachment"
+    },
+    "DataVolume": {
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "AvailabilityZone": {
+          "Fn::GetAtt": [
+            "BoxInstance",
+            "AvailabilityZone"
+          ]
+        },
+        "Encrypted": true,
+        "Size": {
+          "Ref": "DataVolumeGiB"
+        },
+        "VolumeType": "gp3"
+      },
+      "Type": "AWS::EC2::Volume",
+      "UpdateReplacePolicy": "Retain"
+    }
+  },
+  "Rules": {
+    "RequireBackupBucket": {
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Not": [
+              {
+                "Fn::Equals": [
+                  {
+                    "Ref": "BackupBucketName"
+                  },
+                  ""
+                ]
+              }
+            ]
+          },
+          "AssertDescription": "Supply BackupBucketName when backups are enabled."
+        }
+      ],
+      "RuleCondition": {
+        "Fn::Equals": [
+          {
+            "Ref": "EnableBackups"
+          },
+          "true"
+        ]
+      }
+    }
+  }
+}

@@ -9,6 +9,7 @@ import threading
 import time
 from pathlib import Path
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
+from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import MagicMock, patch
 
 import pyte
@@ -76,8 +77,8 @@ class TestClaudeCodeProviderInitialization:
         # First call is the pre-launch snapshot, subsequent calls return Claude output
         mock_tmux.get_history.side_effect = [
             "",
-            "Welcome to Claude Code v2.0",
-            "Welcome to Claude Code v2.0",
+            READY_SCREEN,
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -145,8 +146,8 @@ class TestClaudeCodeProviderInitialization:
         mock_wait_status.return_value = True
         mock_tmux.get_history.side_effect = [
             "",
-            "Welcome to Claude Code v2.0",
-            "Welcome to Claude Code v2.0",
+            READY_SCREEN,
+            READY_SCREEN,
         ]
         mock_profile = MagicMock()
         mock_profile.model = None
@@ -178,8 +179,8 @@ class TestClaudeCodeProviderInitialization:
         mock_load.side_effect = FileNotFoundError("Profile not found")
         mock_tmux.get_history.side_effect = [
             "",
-            "Welcome to Claude Code v2.0",
-            "Welcome to Claude Code v2.0",
+            READY_SCREEN,
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0", "my-native-agent")
@@ -242,8 +243,8 @@ class TestClaudeCodeProviderInitialization:
         mock_wait_status.return_value = True
         mock_tmux.get_history.side_effect = [
             "",
-            "Welcome to Claude Code v2.0",
-            "Welcome to Claude Code v2.0",
+            READY_SCREEN,
+            READY_SCREEN,
         ]
         mock_profile = MagicMock()
         mock_profile.model = None
@@ -272,8 +273,8 @@ class TestClaudeCodeProviderInitialization:
         mock_wait_status.return_value = True
         mock_tmux.get_history.side_effect = [
             "",
-            "Welcome to Claude Code v2.0",
-            "Welcome to Claude Code v2.0",
+            READY_SCREEN,
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -1602,6 +1603,61 @@ class TestClaudeCodeProviderMisc:
         assert server_env["CAO_TERMINAL_ID"] == "term-99"
 
     @patch("cli_agent_orchestrator.providers.claude_code.agent_profiles.load_agent_profile")
+    def test_build_command_mcp_forwards_local_token_by_reference(
+        self, mock_load, monkeypatch, tmp_path
+    ):
+        """Local-token mode (#1776): the bundled cao-mcp-server gets a ${VAR:-}
+        reference that Claude Code expands from the pane's environment when it
+        starts the server. The token's value is written neither into the
+        mcp.json nor the command, and a third-party server gets nothing."""
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-token-secret-value")
+        monkeypatch.setattr("cli_agent_orchestrator.providers.claude_code.CAO_HOME_DIR", tmp_path)
+        mock_profile = MagicMock()
+        mock_profile.model = None
+        mock_profile.system_prompt = None
+        mock_profile.mcpServers = {
+            "cao-mcp-server": {"command": "cao-mcp-server", "args": []},
+            "other": {"command": "third-party-server"},
+        }
+        mock_profile.permissionMode = None
+        mock_load.return_value = mock_profile
+
+        provider = ClaudeCodeProvider("term-77", "test-session", "window-0", "test-agent")
+        command = provider._build_claude_command()
+        mcp_text = (tmp_path / "tmp" / "term-77.mcp.json").read_text(encoding="utf-8")
+
+        mcp_data = _extract_mcp_config(command)
+        cao_env = mcp_data["mcpServers"]["cao-mcp-server"]["env"]
+        assert cao_env["CAO_AUTH_LOCAL_TOKEN"] == "${CAO_AUTH_LOCAL_TOKEN:-}"
+        assert cao_env["CAO_TERMINAL_ID"] == "term-77"
+        assert "CAO_AUTH_LOCAL_TOKEN" not in mcp_data["mcpServers"]["other"]["env"]
+        assert "local-token-secret-value" not in command
+        assert "local-token-secret-value" not in mcp_text
+
+    @pytest.mark.parametrize("token", [None, "", "   "])
+    @patch("cli_agent_orchestrator.providers.claude_code.agent_profiles.load_agent_profile")
+    def test_build_command_mcp_adds_no_token_ref_without_a_local_token(
+        self, mock_load, monkeypatch, token
+    ):
+        """An unset or blank CAO_AUTH_LOCAL_TOKEN leaves auth off: no reference is added."""
+        if token is None:
+            monkeypatch.delenv("CAO_AUTH_LOCAL_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", token)
+        mock_profile = MagicMock()
+        mock_profile.model = None
+        mock_profile.system_prompt = None
+        mock_profile.mcpServers = {"cao-mcp-server": {"command": "cao-mcp-server", "args": []}}
+        mock_profile.permissionMode = None
+        mock_load.return_value = mock_profile
+
+        provider = ClaudeCodeProvider("term-78", "test-session", "window-0", "test-agent")
+        command = provider._build_claude_command()
+
+        mcp_data = _extract_mcp_config(command)
+        assert "CAO_AUTH_LOCAL_TOKEN" not in mcp_data["mcpServers"]["cao-mcp-server"]["env"]
+
+    @patch("cli_agent_orchestrator.providers.claude_code.agent_profiles.load_agent_profile")
     def test_build_command_mcp_forwards_this_cao_address_and_home(self, mock_load, monkeypatch):
         """A CAO running on a non-default port/home tells its agents' bundled
         cao-mcp-server, so their tool calls reach this CAO and not the default."""
@@ -1629,9 +1685,9 @@ class TestClaudeCodeProviderMisc:
 
     @patch("cli_agent_orchestrator.providers.claude_code.agent_profiles.load_agent_profile")
     def test_build_command_mcp_adds_nothing_for_a_default_cao(self, mock_load, monkeypatch):
-        """A default CAO (none of the three address vars set) writes exactly the
-        same MCP config as before this fix."""
-        for key in ("CAO_API_HOST", "CAO_API_PORT", "CAO_HOME_DIR"):
+        """A default CAO (none of the three address vars set, auth off) writes
+        exactly the same MCP config as before this fix."""
+        for key in ("CAO_API_HOST", "CAO_API_PORT", "CAO_HOME_DIR", "CAO_AUTH_LOCAL_TOKEN"):
             monkeypatch.delenv(key, raising=False)
         mock_profile = MagicMock()
         mock_profile.model = None
@@ -2381,7 +2437,7 @@ class TestClaudeCodeProviderStartupPrompts:
             "❯ No, exit\n"
             "  Yes, I trust this folder\n"
             "Enter to confirm · Esc to cancel\n",
-            "Welcome to Claude Code v2.1.250",
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -2396,7 +2452,7 @@ class TestClaudeCodeProviderStartupPrompts:
     @patch("cli_agent_orchestrator.backends.registry._backend")
     async def test_handle_startup_prompts_not_needed(self, mock_tmux):
         """Test early return when Claude Code starts without prompts."""
-        mock_tmux.get_history.return_value = "Welcome to Claude Code v2.1.0"
+        mock_tmux.get_history.return_value = READY_SCREEN
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
         await provider._handle_startup_prompts(idle_gap=2.0)
@@ -2442,12 +2498,12 @@ class TestClaudeCodeProviderStartupPrompts:
     @patch("cli_agent_orchestrator.backends.registry._backend")
     async def test_handle_startup_prompts_empty_output_then_detected(self, mock_tmux):
         """Test trust prompt detection after initially empty output."""
-        # Banner frame last: accepting trust keeps the loop polling (the
-        # model-upgrade nudge can follow it), so the banner is what ends it.
+        # Ready frame last: accepting trust keeps the loop polling (the
+        # model-upgrade nudge can follow it), so the ready screen (the composer) ends it.
         mock_tmux.get_history.side_effect = [
             "",
             "❯ 1. Yes, I trust this folder\n  2. No",
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -2459,8 +2515,8 @@ class TestClaudeCodeProviderStartupPrompts:
     @patch("cli_agent_orchestrator.backends.registry._backend")
     async def test_handle_bypass_prompt_detected_and_accepted(self, mock_tmux):
         """Test that bypass permissions prompt is detected and auto-accepted."""
-        # First poll: bypass prompt; second poll: welcome banner (after dismissal)
-        mock_tmux.get_history.side_effect = frames(DIALOG, "Welcome to Claude Code v2.1.74")
+        # First poll: bypass prompt; second poll: the ready screen (after dismissal)
+        mock_tmux.get_history.side_effect = frames(DIALOG, READY_SCREEN)
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
         await provider._handle_startup_prompts(idle_gap=5.0, command=ASKS_FOR_BYPASS)
@@ -2476,12 +2532,12 @@ class TestClaudeCodeProviderStartupPrompts:
     async def test_handle_bypass_then_trust_prompt(self, mock_tmux):
         """Test that bypass prompt is handled, then trust prompt follows."""
         # Poll 1: bypass prompt; Poll 2: trust prompt (after bypass dismissed);
-        # Poll 3: banner, which is now what ends the loop — accepting trust only
+        # Poll 3: the ready screen, which is now what ends the loop — accepting trust only
         # continues it, since the model-upgrade nudge may render next.
         mock_tmux.get_history.side_effect = frames(
             DIALOG,
             "❯ 1. Yes, I trust this folder\n  2. No",
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         )
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -2506,7 +2562,7 @@ class TestClaudeCodeProviderStartupPrompts:
         """
         mock_tmux.get_history.side_effect = [
             _UPGRADE_NUDGE_FRAME,
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -2531,7 +2587,7 @@ class TestClaudeCodeProviderStartupPrompts:
             # in the scrollback below the new Sonnet one.
             _UPGRADE_NUDGE_FRAME + sonnet_frame,
             _UPGRADE_NUDGE_FRAME + sonnet_frame,
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
@@ -2598,7 +2654,7 @@ class TestClaudeCodeProviderStartupPrompts:
         mock_tmux.get_history.side_effect = [
             "",
             trust_output,
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
         with patch.object(provider, "get_status", return_value=TerminalStatus.IDLE):
@@ -2670,7 +2726,7 @@ class TestClaudeCodeProviderStartupPrompts:
         terminal_service.create_terminal tore the session down before the operator ever saw it."""
         mock_wait_shell.return_value = True
         mock_wait_status.return_value = True
-        mock_tmux.get_history.return_value = "Welcome to Claude Code v2.1.211"
+        mock_tmux.get_history.return_value = READY_SCREEN
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
         result = await provider.initialize()
@@ -4553,3 +4609,166 @@ class TestClaudeCode310PermissionFooterFixtures:
 
         raw_prompt = "\n".join(self._frame(name))
         assert classify_reason("claude_code", raw_prompt) == "claude-code:permission_request"
+
+
+class TestClaudeCode896HerdrDialogFixtures:
+    """Real ``herdr pane read --source recent --lines 50 --format text`` frames
+    from Claude Code 2.1.330 (#896), run through the two tmux status paths.
+
+    They are escape-free rendered screens, which is what both paths are written
+    for. Two pages were not recognised by either path before #896's follow-up:
+    the multi-question AskUserQuestion footer ``Enter to select · Tab/Arrow keys
+    to navigate · Esc to cancel`` and the footerless "Review your answers" page.
+    Both now are, on both paths, because the footer arm lives in the shared
+    ``WAITING_USER_ANSWER_PATTERN`` and the review page is one helper both call.
+
+    Plan approval is still recognised by the raw path only: the screen path has
+    no plan-approval branch (#405). That gap is older than these fixtures and is
+    pinned here, not changed.
+    """
+
+    FIXTURES = Path(__file__).parent / "fixtures"
+    DIALOGS = [
+        "single_question",
+        "preview",
+        "two_question_page1",
+        "two_question_page2",
+        "review_page",
+        "named_session_single",
+        "named_session_focus_type_something",
+        "named_session_focus_chat",
+        "named_session_typed_in_other",
+        "named_session_preview",
+        "named_session_two_question_preview_page1",
+        "named_session_two_question_preview_page2",
+        "review_page_named_session",
+    ]
+    READY = {
+        "idle": TerminalStatus.IDLE,
+        "finished_turn": TerminalStatus.COMPLETED,
+        "named_session_idle": TerminalStatus.COMPLETED,
+    }
+
+    @classmethod
+    def _frame(cls, name: str) -> list:
+        return (
+            (cls.FIXTURES / f"claude_code_896_herdr_{name}.txt")
+            .read_text(encoding="utf-8")
+            .split("\n")
+        )
+
+    @staticmethod
+    def _provider(mock_backend, *, dispatched: bool = False) -> ClaudeCodeProvider:
+        mock_backend.get_native_status.return_value = None
+        mock_backend.supports_event_inbox.return_value = False
+        mock_backend.get_history.return_value = ""
+        provider = ClaudeCodeProvider("test123", "test-session", "window-0")
+        if dispatched:
+            provider.mark_input_received()
+        return provider
+
+    @pytest.mark.parametrize("name", DIALOGS + ["plan_approval"])
+    @pytest.mark.parametrize("dispatched", [False, True])
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    def test_dialog_is_waiting_user_answer_on_raw_path(self, mock_backend, name, dispatched):
+        frame = self._frame(name)
+        assert (
+            self._provider(mock_backend, dispatched=dispatched).get_status("\n".join(frame))
+            == TerminalStatus.WAITING_USER_ANSWER
+        )
+
+    @pytest.mark.parametrize("name", DIALOGS)
+    @pytest.mark.parametrize("dispatched", [False, True])
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    def test_dialog_is_waiting_user_answer_on_screen_path(self, mock_backend, name, dispatched):
+        frame = self._frame(name)
+        assert (
+            self._provider(mock_backend, dispatched=dispatched).get_status_from_screen(frame)
+            == TerminalStatus.WAITING_USER_ANSWER
+        )
+
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    def test_plan_approval_is_unknown_on_screen_path(self, mock_backend):
+        """Pre-existing gap (#405), pinned so a change to it is a decision."""
+        frame = self._frame("plan_approval")
+        assert self._provider(mock_backend).get_status_from_screen(frame) == TerminalStatus.UNKNOWN
+
+    @pytest.mark.parametrize("name", sorted(READY))
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    def test_ready_pane_is_unchanged_on_both_paths(self, mock_backend, name):
+        frame = self._frame(name)
+        provider = self._provider(mock_backend)
+        assert provider.get_status("\n".join(frame)) == self.READY[name]
+        assert provider.get_status_from_screen(frame) == self.READY[name]
+
+    @pytest.mark.parametrize(
+        "footer",
+        [
+            "Enter to select · Tab/Arrow keys to navigate · Esc to cancel",
+            # Not captured here: the other navigate hints herdr's Claude Code
+            # manifest (2026.10.11.1, live_blocked_form) pairs with "enter to select".
+            "Enter to select · Arrow keys to navigate · Esc to cancel",
+            "Enter to select · arrows to navigate · Esc to cancel",
+            "Enter to select · ↑↓ to navigate · Esc to cancel",
+        ],
+    )
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    def test_select_and_navigate_hints_paired_on_one_line_are_a_footer(self, mock_backend, footer):
+        frame = self._frame("two_question_page1")
+        captured = "Enter to select · Tab/Arrow keys to navigate · Esc to cancel"
+        assert frame.count(captured) == 1
+        frame = [footer if row == captured else row for row in frame]
+        provider = self._provider(mock_backend)
+        assert provider.get_status("\n".join(frame)) == TerminalStatus.WAITING_USER_ANSWER
+        assert provider.get_status_from_screen(frame) == TerminalStatus.WAITING_USER_ANSWER
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            ["● Use Tab/Arrow keys to navigate between the questions."],
+            ["● Press Enter to select, then use the arrow keys to navigate."],
+            # The pairing split over two rows: a real footer is one row.
+            [
+                "● The footer reads Enter to select ·",
+                "  Tab/Arrow keys to navigate · Esc to cancel",
+            ],
+            ["● Review your answers", "  1. Submit answers", "  2. Cancel"],
+            [
+                "● The last page reads:",
+                "  Review your answers",
+                "  ❯ 1. Submit answers",
+                "    2. Cancel",
+            ],
+        ],
+        ids=["keys-only", "no-separator", "split-rows", "no-cursor", "quoted-page"],
+    )
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    def test_new_wording_in_a_reply_above_the_input_box_is_completed(self, mock_backend, reply):
+        frame = self._frame("finished_turn")
+        top_rail = max(i for i, row in enumerate(frame) if row.startswith("────")) - 2
+        assert frame[top_rail + 1].startswith("❯")
+        frame = frame[:top_rail] + reply + frame[top_rail:]
+        provider = self._provider(mock_backend)
+        assert provider.get_status("\n".join(frame)) == TerminalStatus.COMPLETED
+        assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED
+
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    def test_answered_review_page_left_in_the_transcript_is_completed(self, mock_backend):
+        """The page, then the reply that followed it: the screen has moved on."""
+        frame = self._frame("review_page")
+        while frame and not frame[-1].strip():
+            frame.pop()
+        frame += [
+            "",
+            "● Color: Red, Size: Small.",
+            "",
+            "✻ Sautéed for 3s · done 10:38 PM",
+            "",
+            "─" * 119,
+            "❯ ",
+            "─" * 119,
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+        ]
+        provider = self._provider(mock_backend)
+        assert provider.get_status("\n".join(frame)) == TerminalStatus.COMPLETED
+        assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED

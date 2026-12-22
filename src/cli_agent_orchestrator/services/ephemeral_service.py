@@ -575,9 +575,17 @@ def render_profile(
         **({"model": model} if model is not None else {}),
         "allowedTools": tools,
         "skills": [],
-        "mcpServers": {
-            "cao-mcp-server": {"type": "stdio", "command": "cao-mcp-server", "args": []}
-        },
+        # Only a grant that names CAO's server configures it: a workflow step declared
+        # without @cao-mcp-server gets no MCP server at all, not an unusable one.
+        **(
+            {
+                "mcpServers": {
+                    "cao-mcp-server": {"type": "stdio", "command": "cao-mcp-server", "args": []}
+                }
+            }
+            if "@cao-mcp-server" in tools
+            else {}
+        ),
     }
     effort_config = capability_for(provider).effort_config
     if effort is not None and effort_config is not None:

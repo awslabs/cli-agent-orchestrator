@@ -11,9 +11,10 @@ import shlex
 import stat
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
@@ -26,11 +27,12 @@ from cli_agent_orchestrator.providers.base import BaseProvider
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
+    forward_local_token_ref,
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
-from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+from cli_agent_orchestrator.utils.text import plain_screen_text, strip_terminal_escapes
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +61,29 @@ class _SettingsUnusable(Exception):
     def __init__(self, message: str, claude_code_complains: bool = True):
         super().__init__(message)
         self.claude_code_complains = claude_code_complains
+
+
+def _reject_non_json_constant(name: str) -> None:
+    """``parse_constant`` hook: ``NaN``, ``Infinity`` and ``-Infinity`` are not JSON.
+
+    Python's ``json.load`` accepts them, so without this hook CAO would treat a file
+    Claude Code rejects as usable and write it back.
+    """
+    raise ValueError(f"{name} is not JSON")
+
+
+def _parse_json_int(text: str) -> Any:
+    """``parse_int`` hook: an integer past Python's digit limit is valid JSON.
+
+    From Python 3.11 ``int()`` raises ``ValueError`` for more than 4300 digits, so
+    ``json.load`` would call a valid file "not valid JSON". Claude Code reads such a
+    number, so it is the same case as ``1e400``: return infinity, which loads fine and
+    later fails the ``allow_nan=False`` write-back, leaving the file as it is.
+    """
+    try:
+        return int(text)
+    except ValueError:
+        return float("inf")
 
 
 # Sentinel so _build_claude_command can tell "caller passed no profile, load it"
@@ -177,18 +202,18 @@ IDLE_PROMPT_PATTERN = r"[>❯][\s\xa0]"  # Handle both old ">" and new "❯" pro
 # never-before-seen CLI prompt used, distinct wording from the arrow-navigable case. This is
 # deliberately generic CHROME text, not any one prompt's own wording -- the point is to classify a
 # FUTURE, still-unrecognized choice-type prompt as WAITING_USER_ANSWER too, not just the specific
-# prompts this file happens to already special-case by name below. Confirmed this does not
-# overlap PLAN_APPROVAL_PATTERN's own dialog below: that dialog's real footer is "shift+tab to
-# approve with feedback" (see test_plan_approval_active_with_option_markers_is_waiting), not this
-# text, and PLAN_APPROVAL_PATTERN's own bottom_region check only runs once this check has already
-# missed. TRUST_PROMPT_PATTERN/BYPASS_PROMPT_PATTERN are explicitly excluded below so the
-# trust/bypass dialogs -- which this file DOES actively dismiss, in _handle_startup_prompts -- are
-# never reported as WAITING_USER_ANSWER while still unaccepted.
+# prompts this file happens to already special-case by name below. The plan dialog can also
+# carry a footer this pattern reads (2.1.351 draws "... · esc to cancel" under it), so the two do
+# overlap: the AG-UI bridge checks the plan dialog FIRST (see _classify_local in
+# services/agui/handoff_approval.py), and its approve walks to a verified row instead of
+# pressing a bare Enter. TRUST_PROMPT_PATTERN/BYPASS_PROMPT_PATTERN are explicitly excluded
+# below so the trust/bypass dialogs -- which this file DOES actively dismiss, in
+# _handle_startup_prompts -- are never reported as WAITING_USER_ANSWER while still unaccepted.
 #
 # "Enter to confirm" is anchored to the "[ \t]*·" that follows it in both live-captured footers
 # (e.g. "Enter to confirm · Esc to cancel") rather than matching the bare prose. A settled/completed
 # turn whose response TEXT happens to contain "...press Enter to confirm your changes..." within
-# the bottom_chrome window (get_status's last-6-lines anchor) is not followed by that chrome
+# the dialog_rows[-6:] window (get_status's last-6-lines anchor) is not followed by that chrome
 # separator, so it no longer false-matches as WAITING_USER_ANSWER (see
 # test_get_status_completed_response_mentioning_enter_to_confirm_is_not_waiting). Anchored to
 # same-line whitespace only (round-3 review nit, gutosantos82) -- a bare "\s*" also matches
@@ -199,17 +224,125 @@ IDLE_PROMPT_PATTERN = r"[>❯][\s\xa0]"  # Handle both old ">" and new "❯" pro
 # existing xfail test_agent_prose_with_nav_text_in_footer_false_waiting) but is left as-is here --
 # out of scope for this fix, which only addresses the "Enter to confirm" case flagged in review.
 #
-# Claude Code 2.1.310 tool-permission dialogs (e.g. Bash "Do you want to proceed?" and Write
-# "Do you want to create <file>?") render the footer "Esc to cancel · Tab to amend" instead of
-# "↑/↓ to navigate" or "Enter to confirm ·". Anchored to the same-line "[ \t]*·[ \t]*Tab to amend"
-# chrome structure so completed prose mentioning "Esc to cancel" or "Tab to amend" without the
-# "·" separator does not false-match.
-WAITING_USER_ANSWER_PATTERN = (
-    r"↑/↓ to navigate|Enter to confirm[ \t]*·|Esc to cancel[ \t]*·[ \t]*Tab to amend"
+# Claude Code tool-permission dialogs (e.g. Bash "Do you want to proceed?" and Write "Do you want
+# to create <file>?") render a footer of hints joined by "·" instead of "↑/↓ to navigate" or
+# "Enter to confirm ·". 2.1.310 drew "Esc to cancel · Tab to amend". 2.1.351 draws
+# "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel" (also seen without the
+# middle hint): lower case, the other order, and an extra hint. So the permission arm is not a
+# fixed string. It is a footer LINE: it starts at a line start, and "tab to amend" and "esc to
+# cancel" are each a whole "·"-separated segment of it, in either order and any letter case, with
+# any other hints between. Prose that mentions them is not a footer: a sentence has words before
+# the phrase ("you can press Esc to cancel"), or after it ("..., all on one line."), and each
+# phrase has to stand alone between separators. The two literal arms of 2.1.310 ("Enter to confirm
+# ·" and "Esc to cancel · Tab to amend", case-sensitive, anywhere on a line) are kept exactly as
+# they were, so a stream that places the footer mid-row still matches; "enter to confirm ·" gains
+# a line-start form in any case, because 2.1.351 draws "enter to confirm · esc to cancel" (the
+# workspace trust dialog, which CAO answers itself, is excluded below by its own, unchanged,
+# case-sensitive pattern).
+#
+# This stays ONE regular expression because ``services/agui/handoff_approval.py`` searches the
+# same string to give an interrupt its reason. The scoped flags ``(?im:...)`` keep it independent
+# of the flags a caller passes.
+#
+# Claude Code 2.1.330 multi-question AskUserQuestion pages without previews render the footer
+# "Enter to select · Tab/Arrow keys to navigate · Esc to cancel" (#896, captured live through
+# herdr: test/providers/fixtures/claude_code_896_herdr_two_question_page1.txt), which none of the
+# arms above match. The new arm does not match a bare "... to navigate" phrase: it requires the
+# select hint, the chrome separator and the navigate hint in that order on ONE line
+# ("Enter to select · <keys> to navigate"), the same same-line "[ \t]*·" anchoring as the
+# "Enter to confirm" and "Tab to amend" arms. That adjacency is the stable part of the footer
+# ("Esc to cancel" is not adjacent once "n to add notes" or "Tab to switch questions" sit between
+# them), and prose has to quote the whole footer to trip it, not just mention arrow keys.
+# "Tab/Arrow keys" is the captured wording. "Arrow keys", "Arrows" and "↑↓" are not captured
+# here: they are the other navigate hints herdr's own Claude Code detection manifest
+# (2026.10.11.1, rule live_blocked_form) pairs with "enter to select" for the same footer, and
+# they ride on the same anchor.
+#
+# The first four arms are the pattern as it was before the reworded footers: the legacy
+# footers, the footers CAO recognised before #1783 (the fourth is the AskUserQuestion
+# "Enter to select ·" footer, #896). They are kept as ``LEGACY_WAITING_PATTERN`` so the AG-UI
+# bridge can tell a dialog with a legacy footer (its approve is a bare Enter, as before, also on
+# a raw screen where a legacy footer followed by blank rows used to be missed) from any other
+# dialog (its approve needs a checked row, see ``cursor_option_text``).
+LEGACY_WAITING_PATTERN = (
+    r"↑/↓ to navigate"
+    r"|Enter to confirm[ \t]*·"
+    r"|Esc to cancel[ \t]*·[ \t]*Tab to amend"
+    r"|Enter to select[ \t]*·[ \t]*(?:Tab/Arrow keys|[Aa]rrow keys|[Aa]rrows|↑↓) to navigate"
 )
+WAITING_USER_ANSWER_PATTERN = (
+    LEGACY_WAITING_PATTERN
+    + r"|(?im:^[ \t]*+enter to confirm[ \t]*·)"
+    + r"|(?im:^[ \t]*+"
+    + r"(?=(?:[ \t]*+(?!tab to amend[ \t]*+(?:·|$))"
+    + r"[^\n·]*+·)*+[ \t]*+tab to amend[ \t]*+(?:·|$))"
+    + r"(?=(?:[ \t]*+(?!esc to cancel[ \t]*+(?:·|$))"
+    + r"[^\n·]*+·)*+[ \t]*+esc to cancel[ \t]*+(?:·|$))"
+    + r"[^\n]{0,200}$)"
+)
+# Numbered choices with a cursor on one of them: the SHAPE of a choice dialog. The shape alone
+# never decides a status (a numbered list typed into the composer looks the same without its
+# rails). It decides one in two limited ways on the screen path: together with a last row in
+# which "esc to cancel" or "tab to amend" is a whole segment, it reads a footer a narrow pane
+# wrapped or cut as waiting (see _wrapped_or_cut_footer); and it is the test for warning that a
+# dialog has a footer nobody has taught this file (see _warn_unrecognised_footer).
+_CHOICE_CURSOR_ROW = re.compile(r"^[ \t]*[❯>][ \t]*\d+\.[ \t]+\S")
+_CHOICE_ROW = re.compile(r"^[ \t]*(?:[❯>][ \t]*)?\d+\.[ \t]+\S")
+_RAIL_ROW = re.compile(r"^[ \t]*[─╌━]{8,}")
+# The two hints of a permission footer that stand alone as a whole "·"-separated segment. A
+# trailing "…" (a footer cut by a narrow pane) is ignored.
+_FOOTER_SEGMENTS = ("esc to cancel", "tab to amend")
+_WARNED_FOOTERS_MAX = 32
+_WARNED_FOOTER_CHARS = 120
 PLAN_APPROVAL_PATTERN = r"Would you like to proceed\?"
+# The last page of a multi-question AskUserQuestion (#896, Claude Code 2.1.330):
+#
+#   ←  ☒ Color  ☒ Size  ✔ Submit  →
+#
+#   Review your answers
+#
+#    ● Pick a color:
+#      → Red
+#    ● Pick a size:
+#      → Small
+#
+#   ❯ 1. Submit answers
+#     2. Cancel
+#
+# It has NO footer, so no arm of WAITING_USER_ANSWER_PATTERN can see it, and an Enter typed
+# into it submits the answers. Matched by structure, not by phrase (see
+# ``_review_answers_page_at_bottom``): the heading alone on a row, then the two choices as
+# consecutive numbered rows.
+REVIEW_ANSWERS_HEADING_PATTERN = re.compile(r"^[ \t]*Review your answers[ \t]*$")
+REVIEW_ANSWERS_SUBMIT_PATTERN = re.compile(
+    r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]+)?1\.[ \t]+Submit answers[ \t]*$"
+)
+REVIEW_ANSWERS_CANCEL_PATTERN = re.compile(
+    r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]+)?2\.[ \t]+Cancel[ \t]*$"
+)
+# A row that starts with the prompt glyph: the input box, or an echoed user turn.
+_PROMPT_ROW_PATTERN = re.compile(r"^[ \t]*[❯>](?:[\s\xa0]|$)")
+# The tab row that heads every page of a multi-question AskUserQuestion, e.g.
+# "←  ☒ Layout  ☒ Theme  ✔ Submit  →". The review page's heading is below it.
+_ASK_TAB_ROW_PATTERN = re.compile(r"^[ \t]*←.*→[ \t]*$")
+# How many NON-BLANK rows from the bottom the review page's two choices are looked for in:
+# "1. Submit answers", "2. Cancel", the session-name rule a named session draws under them,
+# and three rows for anything drawn under that. Counted in non-blank rows, not screen rows,
+# because the page keeps the height of the tallest question page before it: the named-session
+# capture (claude_code_896_herdr_review_page_named_session.txt) has 8 blank rows between
+# "2. Cancel" and the rule. The heading above the choices has NO row budget: the page prints
+# every question and answer in full, and a long one wraps, so its height is not bounded by
+# the number of questions. The search for it stops at the dialog's own top instead (the tab
+# row, or the rule above it), or at the first row of a read too short to show that top.
+_REVIEW_ANSWERS_CHOICES_BOTTOM_ROWS = 6
+# The rule a NAMED session draws as the last row under a dialog, e.g. "──────── my-session ─"
+# (claude_code_896_herdr_named_session_*.txt). A plain rule has no text in it.
+_SESSION_NAME_RULE_PATTERN = re.compile(r"^[ \t]*─{8,}[ \t]+\S(?:.*\S)?[ \t]+─+[ \t]*$")
 TRUST_PROMPT_PATTERN = r"Yes, I trust this folder"  # Workspace trust dialog
 BYPASS_PROMPT_PATTERN = r"Yes, I accept"  # Bypass permissions confirmation dialog
+# Claude Code's startup banner. A resumed session is ready on it; on a fresh launch it
+# only starts the startup handler's idle-gap clock (see _handle_startup_prompts).
+STARTUP_BANNER_PATTERN = r"Welcome to|Claude Code v\d+"
 # The rest of that dialog's shape, as recorded from Claude Code 2.1.352
 # (test/providers/fixtures/claude_code_1781_bypass_dialog.txt): the title row is a
 # "WARNING: ... Bypass Permissions mode" line, and the two options are a list with a
@@ -576,6 +709,173 @@ REDUCED_MOTION_SPINNER_PATTERN = re.compile(
     re.MULTILINE,
 )
 
+# The plan dialog ("Would you like to proceed?") lists what to do with the plan. Recorded on
+# 2.1.351:
+#
+#   ❯ 1. Yes, and use auto mode
+#     2. Yes, manually approve edits
+#     3. Tell Claude what to change
+#
+# Enter selects the row under the cursor, and the cursor starts on row 1. Only the option below
+# approves the plan and leaves the permission mode as it is. It is found by its text, never by
+# its position: another version may order, number or word the rows differently, and then nothing
+# matches and no approving key may be sent.
+PLAN_APPROVE_KEEP_MODE_OPTION = re.compile(r"yes,[ \t]+manually[ \t]+approve[ \t]+edits", re.I)
+_PLAN_QUESTION_ROW = re.compile(r"^[ \t]*Would you like to proceed\?[ \t]*$")
+# The two option rows only the plan dialog has (2.1.351). A numbered row with exactly one of
+# these texts marks a plan dialog whatever its question says, so a reworded question
+# ("Ready to code?") or a missing one does not turn a plan dialog into a permission dialog. The
+# footer's ``~/.claude/plans/`` segment is NOT used: it is one capture, the path can be wrapped
+# or cut by a narrow pane, and it is not needed, because a dialog that is not recognised as the
+# plan dialog only ever gets an approve for a row whose text is exactly ``Yes``.
+_PLAN_OPTION_ROW = re.compile(
+    r"yes,[ \t]+(?:and[ \t]+use[ \t]+auto[ \t]+mode|manually[ \t]+approve[ \t]+edits)", re.I
+)
+# Rows are right-stripped before they are matched, so the row text runs to the end of the row.
+_NUMBERED_CHOICE = re.compile(
+    r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]*)?(?P<number>\d+)\.[ \t]+(?P<text>\S.*)$"
+)
+
+
+@dataclass(frozen=True)
+class PlanDialog:
+    """A plan-approval dialog read from the rows of a screen.
+
+    ``options`` are the texts of the numbered rows, in order, with the number and cursor
+    removed. It is empty when the rows are not numbered 1..n, so nothing can be chosen from
+    them. ``cursor`` is the index in ``options`` of the row that carries the cursor, or None
+    unless exactly one row does. ``live`` is true when the dialog is the one on screen now: it
+    has the choice-dialog shape and no idle prompt box below it, which a dismissed dialog left
+    in the scrollback does not.
+    """
+
+    options: Tuple[str, ...]
+    cursor: Optional[int]
+    live: bool
+
+
+# One option row of the workspace trust dialog: the cursor glyph if it carries one, an optional
+# number (2.1.351 draws the rows unnumbered, older versions "1. Yes, I trust this folder"), and
+# the option text. The text is the real option text, so a quoted ">" line elsewhere on screen is
+# not an option row and does not count as a cursor row.
+_TRUST_OPTION_ROW = re.compile(
+    r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]*)?(?:\d+\.[ \t]+)?"
+    r"(?:(?P<yes>" + TRUST_PROMPT_PATTERN + r")|No\b)[^\n]*$"
+)
+
+
+def trust_cursor_on_trust_row(text: str) -> bool:
+    """Whether the cursor is seen on the trust row of the workspace trust dialog in ``text``.
+
+    True only when exactly one option row (``Yes, I trust this folder`` or a ``No...`` row)
+    carries the cursor and it is the trust row. With no cursor row on screen, or the cursor on
+    ``No, exit``, or on two rows, it is False: Enter selects the row under the cursor, and since
+    2.1.250 that is ``No, exit`` by default, which quits Claude Code.
+    """
+    cursor_rows = []
+    for row in text.split("\n"):
+        match = _TRUST_OPTION_ROW.match(row.rstrip())
+        if match and match.group("cursor"):
+            cursor_rows.append(match)
+    return len(cursor_rows) == 1 and cursor_rows[0].group("yes") is not None
+
+
+def _is_footer_segment(text: str) -> bool:
+    """Whether ``text`` is exactly one of the footer hints in ``_FOOTER_SEGMENTS``."""
+    return text.strip().rstrip("…").strip().lower() in _FOOTER_SEGMENTS
+
+
+def footer_waiting_on_screen(rows: List[str]) -> bool:
+    """Whether the rows of a screen end in a dialog footer the screen path reads as waiting.
+
+    This is the one detector behind both the screen status (``get_status_from_screen``) and the
+    AG-UI reason (``classify_reason``), so the two give one answer: a footer a pattern matches,
+    or a choice dialog whose footer a narrow pane wrapped or cut. The exclusions (trust, bypass,
+    model upgrade) and the precedence over other states stay with the caller.
+    """
+    return ClaudeCodeProvider._footer_waiting(rows) or ClaudeCodeProvider._wrapped_or_cut_footer(
+        rows
+    )
+
+
+def find_plan_dialog(text: str) -> Optional[PlanDialog]:
+    """Read the last plan-approval dialog in ``text`` (screen rows), or None if there is none.
+
+    A plan dialog is numbered option rows, at least one of which is a plan option
+    (``Yes, and use auto mode`` or ``Yes, manually approve edits``), with no idle prompt box
+    below them; or a row that is exactly ``Would you like to proceed?`` followed by at least one
+    numbered row, with no idle prompt box below the question. The question has to be a row of
+    its own, so the same words inside a tool's output or a sentence do not match, and it is
+    not needed when a plan option row is there: the question can be reworded or missing.
+    """
+    rows = [r.rstrip() for r in text.split("\n") if r.strip()]
+    questions = [i for i, r in enumerate(rows) if _PLAN_QUESTION_ROW.match(r)]
+    marked = [
+        i
+        for i, r in enumerate(rows)
+        if (m := _NUMBERED_CHOICE.match(r)) and _PLAN_OPTION_ROW.fullmatch(m.group("text"))
+    ]
+    if marked:
+        # The first row of the run of numbered rows that holds the last plan option row.
+        first = marked[-1]
+        while first > 0 and _NUMBERED_CHOICE.match(rows[first - 1]):
+            first -= 1
+        below = [""] + rows[first:]
+    elif questions:
+        below = rows[questions[-1] :]
+    else:
+        return None
+    if ClaudeCodeProvider._has_idle_prompt_box(below):
+        return None
+    choices = [m for m in (_NUMBERED_CHOICE.match(r) for r in below[1:]) if m]
+    if not choices:
+        return None
+    if [int(m.group("number")) for m in choices] != list(range(1, len(choices) + 1)):
+        return PlanDialog(options=(), cursor=None, live=False)
+    marked_rows = [i for i, m in enumerate(choices) if m.group("cursor")]
+    return PlanDialog(
+        options=tuple(m.group("text") for m in choices),
+        cursor=marked_rows[0] if len(marked_rows) == 1 else None,
+        live=ClaudeCodeProvider._choice_dialog_shape(below) is not None,
+    )
+
+
+def footer_matches_legacy_pattern(text: str) -> bool:
+    """Whether ``text`` ends in a legacy footer.
+
+    True when the LAST row that ``WAITING_USER_ANSWER_PATTERN`` matches (the footer the status
+    rule reads, see ``_footer_waiting``) also matches ``LEGACY_WAITING_PATTERN``, the pattern
+    before the reworded footers (the legacy footers). False for a reworded footer, for a footer a
+    narrow pane wrapped or cut (no row below the options matches), and when nothing matches. It
+    decides only whether an approve is a bare Enter, as it was before #1783 (True), or
+    needs a verified row (False). The test is on the footer, not on whether the code before
+    #1783 read this particular screen: on the raw path it read a narrower window, so a
+    legacy footer followed by blank rows used to be missed, and it gets the same bare Enter as
+    the same dialog without the blank rows. Rows above the dialog's last option row, such as an
+    old footer left in the scrollback, do not count.
+    """
+    rows = [r for r in text.split("\n") if r.strip()][-25:]
+    cursor_rows = [i for i, r in enumerate(rows) if _CHOICE_CURSOR_ROW.match(r)]
+    below = rows[cursor_rows[-1] + 1 :] if cursor_rows else rows
+    matched = [r for r in below if re.search(WAITING_USER_ANSWER_PATTERN, r)]
+    return bool(matched) and re.search(LEGACY_WAITING_PATTERN, matched[-1]) is not None
+
+
+def cursor_option_text(text: str) -> Optional[str]:
+    """The option text on the row that carries the cursor in the live choice dialog in ``text``.
+
+    The dialog is the one at the bottom of the screen (its last 25 rows). The answer is None
+    unless it has the choice-dialog shape (a cursor on one of at least two numbered rows, a
+    hint line below, no idle prompt box) and exactly one numbered row carries the cursor. The
+    text is the row's text with the number and the cursor removed, whole: ``Yes`` and
+    ``Yes, and don't ask again`` are different answers.
+    """
+    rows = [r.rstrip() for r in text.split("\n") if r.strip()][-25:]
+    if ClaudeCodeProvider._choice_dialog_shape(rows) is None:
+        return None
+    cursors = [m for m in (_NUMBERED_CHOICE.match(r) for r in rows) if m and m.group("cursor")]
+    return cursors[0].group("text") if len(cursors) == 1 else None
+
 
 class ClaudeCodeProvider(BaseProvider):
     """Provider for Claude Code CLI tool integration."""
@@ -617,6 +917,8 @@ class ClaudeCodeProvider(BaseProvider):
         """Initialize provider state."""
         super().__init__(terminal_id, session_name, window_name, allowed_tools, skill_prompt)
         self._initialized = False
+        # Footers already warned about (see _warn_unrecognised_footer); one warning each.
+        self._warned_footers: set = set()
         self._agent_profile = agent_profile
         # An ephemeral helper's launch. Set by the provider manager from the
         # launch's ephemeral binding, never from the profile: the launch also
@@ -836,6 +1138,49 @@ class ClaudeCodeProvider(BaseProvider):
                 if fallback_model:
                     command_parts.extend(["--fallback-model", str(fallback_model)])
 
+            # Build the MCP config text up front (the file is written further down), so a
+            # profile number that is not valid JSON fails the launch before any file is
+            # written.
+            # Forward CAO_TERMINAL_ID so MCP servers (e.g. cao-mcp-server)
+            # can identify the current terminal for handoff/assign operations
+            # and authorize them (#1062). Claude Code does not automatically
+            # forward parent shell env vars to MCP subprocesses, so we inject it
+            # explicitly via the env field.
+            # An ephemeral helper always gets the strict config, empty when its
+            # profile names no server, so no user or project MCP server loads
+            # in place of the ones CAO configured.
+            mcp_text = None
+            if profile.mcpServers or self._ephemeral:
+                mcp_config = {}
+                for server_name, server_config in (profile.mcpServers or {}).items():
+                    if isinstance(server_config, dict):
+                        mcp_config[server_name] = dict(server_config)
+                    else:
+                        mcp_config[server_name] = server_config.model_dump(exclude_none=True)
+
+                    # Resolve the bundled cao-mcp-server console script to a
+                    # PATH-independent invocation.
+                    mcp_config[server_name] = resolve_mcp_server_config(
+                        mcp_config[server_name], name=server_name
+                    )
+
+                    mcp_config[server_name] = forward_terminal_identity(
+                        mcp_config[server_name], self.terminal_id, server_name=server_name
+                    )
+                    # Local-token mode (#1776): the bundled server's bearer, by
+                    # reference, so the token is not written to the mcp.json.
+                    mcp_config[server_name] = forward_local_token_ref(mcp_config[server_name])
+
+                try:
+                    mcp_text = json.dumps({"mcpServers": mcp_config}, allow_nan=False)
+                except ValueError:
+                    # YAML reads .inf and .nan as floats, and json.dumps would write them
+                    # as the words Infinity and NaN, which Claude Code cannot parse.
+                    raise ProviderError(
+                        "The agent profile's mcpServers holds a number that is not valid "
+                        "JSON (NaN or infinity); fix it in the profile."
+                    ) from None
+
             # Add system prompt - escape newlines to prevent tmux chunking issues
             system_prompt = profile.system_prompt if profile.system_prompt is not None else ""
             system_prompt = self._apply_skill_prompt(system_prompt)
@@ -852,34 +1197,12 @@ class ClaudeCodeProvider(BaseProvider):
                     ["--append-system-prompt-file", self._translate_path(str(prompt_file), profile)]
                 )
 
-            # Add MCP config if present.
-            # Forward CAO_TERMINAL_ID so MCP servers (e.g. cao-mcp-server)
-            # can identify the current terminal for handoff/assign operations
-            # and authorize them (#1062). Claude Code does not automatically
-            # forward parent shell env vars to MCP subprocesses, so we inject it
-            # explicitly via the env field.
-            if profile.mcpServers:
-                mcp_config = {}
-                for server_name, server_config in profile.mcpServers.items():
-                    if isinstance(server_config, dict):
-                        mcp_config[server_name] = dict(server_config)
-                    else:
-                        mcp_config[server_name] = server_config.model_dump(exclude_none=True)
-
-                    # Resolve the bundled cao-mcp-server console script to a
-                    # PATH-independent invocation.
-                    mcp_config[server_name] = resolve_mcp_server_config(
-                        mcp_config[server_name], name=server_name
-                    )
-
-                    mcp_config[server_name] = forward_terminal_identity(
-                        mcp_config[server_name], self.terminal_id, server_name=server_name
-                    )
-
+            # Write the MCP config built above, if present.
+            if mcp_text is not None:
                 tmp_dir = CAO_HOME_DIR / "tmp"
                 tmp_dir.mkdir(parents=True, exist_ok=True)
                 mcp_file = tmp_dir / f"{self.terminal_id}.mcp.json"
-                mcp_file.write_text(json.dumps({"mcpServers": mcp_config}), encoding="utf-8")
+                mcp_file.write_text(mcp_text, encoding="utf-8")
                 try:
                     mcp_file.chmod(0o600)
                 except OSError:
@@ -1087,6 +1410,10 @@ class ClaudeCodeProvider(BaseProvider):
           tell what it would be discarding. Only a missing file counts as empty.
         * A read-only file is left alone too: one with no write bit in its mode (root
           included), or one the user running CAO cannot write.
+        * A file holding a number that cannot be written back as JSON, such as ``1e400``
+          (Python reads it as infinity) or an integer of more than 4300 digits (Python
+          refuses to convert it), is left alone too. Claude Code reads those numbers
+          fine, so it shows no error (``claude_code_complains=False``).
         * A symlink (a dotfiles manager's) is followed: the target is replaced
           and the link stays.
         * The file is read and written as UTF-8 whatever the locale says, and
@@ -1095,8 +1422,10 @@ class ClaudeCodeProvider(BaseProvider):
         Whatever goes wrong here costs one warning, never the file's content, and
         the launch goes on. For a file CAO leaves alone because it is unusable, Claude
         Code reports the same fault itself (a "Settings Error" dialog that CAO does
-        not answer, so the terminal waits for a person); for a failed write the
-        bypass dialog is the only consequence, and the startup handler answers it.
+        not answer, so the terminal waits for a person), except the overflow case
+        above, where it shows no error and the startup handler answers the bypass
+        dialog; for a failed write the bypass dialog is the only consequence, and
+        the startup handler answers it.
         """
         try:
             ClaudeCodeProvider._add_skip_bypass_prompt_key()
@@ -1145,7 +1474,9 @@ class ClaudeCodeProvider(BaseProvider):
             try:
                 existing_mode = stat.S_IMODE(os.stat(link_path).st_mode)
                 with open(link_path, encoding="utf-8") as f:
-                    loaded = json.load(f)
+                    loaded = json.load(
+                        f, parse_constant=_reject_non_json_constant, parse_int=_parse_json_int
+                    )
             except FileNotFoundError:
                 # Absent (or a link to nothing): nothing to lose, start empty.
                 existing_mode = None
@@ -1174,12 +1505,21 @@ class ClaudeCodeProvider(BaseProvider):
 
             settings["skipDangerousModePermissionPrompt"] = True
             try:
-                text = json.dumps(settings, indent=2, ensure_ascii=False)
-                text.encode("utf-8")
-            except UnicodeEncodeError:
-                # A lone surrogate escape in a value (legal JSON) cannot be UTF-8 text;
-                # keep it as the escape it was.
-                text = json.dumps(settings, indent=2)
+                try:
+                    text = json.dumps(settings, indent=2, ensure_ascii=False, allow_nan=False)
+                    text.encode("utf-8")
+                except UnicodeEncodeError:
+                    # A lone surrogate escape in a value (legal JSON) cannot be UTF-8 text;
+                    # keep it as the escape it was.
+                    text = json.dumps(settings, indent=2, allow_nan=False)
+            except ValueError:
+                # A valid number such as 1e400 loads as inf, which JSON cannot write
+                # back: the file would stop being JSON. Claude Code reads the number
+                # fine, so it shows no settings error; leave the file as it is.
+                raise _SettingsUnusable(
+                    "it holds a number too large to write back as JSON (such as 1e400)",
+                    claude_code_complains=False,
+                ) from None
             settings_path.parent.mkdir(parents=True, exist_ok=True)
             # PID-suffixed so a stale tmp file from a prior crashed process
             # can never collide with -- or be clobbered by -- this write.
@@ -1262,6 +1602,11 @@ class ClaudeCodeProvider(BaseProvider):
         loop would exit at the idle-gap boundary having never seen it. Before
         any prompt has been observed, only ``outer_timeout`` can end the loop;
         the idle-gap clock starts only once a prompt has actually been handled.
+        On a fresh launch the version banner also starts that clock (it proves
+        Claude Code is drawing), so a screen that never shows a two-rail
+        composer, such as the older one-separator TUI, ends one ``idle_gap``
+        after the banner instead of at ``outer_timeout``. Each dialog answered
+        after the banner resets the clock as usual.
 
         This method is awaited directly from initialize(), which runs on
         cao-server's single asyncio event loop. Every tmux-backed call here
@@ -1287,6 +1632,9 @@ class ClaudeCodeProvider(BaseProvider):
         outer_deadline = time.monotonic() + outer_timeout
         last_prompt_time = time.monotonic()
         any_prompt_handled = False
+        # Fresh launch only: the banner was seen, so the idle-gap clock runs even
+        # before any prompt is handled (see the docstring).
+        banner_clock_started = False
         asked_for_bypass = self._command_asks_for_bypass_mode(command)
         bypass_accepted = False
         bypass_mismatch_logged = False
@@ -1303,7 +1651,14 @@ class ClaudeCodeProvider(BaseProvider):
             if now >= outer_deadline:
                 logger.warning("Startup prompt handler hit provider_init_timeout outer cap")
                 return
-            if any_prompt_handled and now - last_prompt_time >= idle_gap:
+            if (any_prompt_handled or banner_clock_started) and now - last_prompt_time >= idle_gap:
+                if not any_prompt_handled:
+                    logger.info(
+                        "Terminal %s: Claude Code banner shown but no composer drawn within "
+                        "%ss; leaving readiness to wait_until_status",
+                        self.terminal_id,
+                        idle_gap,
+                    )
                 return  # no new prompt within the idle gap — startup settled
 
             output = await asyncio.to_thread(
@@ -1461,20 +1816,42 @@ class ClaudeCodeProvider(BaseProvider):
                 await asyncio.sleep(1.0)
                 continue
 
-            # 4) Claude Code fully started — no prompts needed.
-            #    The version banner is the ONLY reliable "ready" signal here: it
-            #    renders only once the REPL is up and cannot appear in the echoed
-            #    launch command. The old bare IDLE_PROMPT_PATTERN ("> "/"❯ ") check
-            #    was removed: the injected --append-system-prompt text contains
-            #    "> `memory_store`" (start of a line), which the echoed command
-            #    surfaces in the capture buffer within ~300ms and false-matches as
-            #    "idle". The handler then returned BEFORE the workspace-trust dialog
-            #    rendered, leaving it unaccepted; initialize() then blocked on
-            #    {IDLE, COMPLETED} for 30s and the session was killed. Trust/bypass
-            #    dialogs are handled explicitly above; if no banner ever appears the
-            #    loop just waits out its idle gap and the downstream
-            #    wait_until_status() remains the real readiness gate.
-            if re.search(r"Welcome to|Claude Code v\d+", clean_output):
+            # 4) Claude Code fully started: the EMPTY composer is drawn.
+            #    A fresh launch is ready only once the input box is on screen
+            #    (bare ❯ or its ``Try "..."`` placeholder between two rails;
+            #    extract_current_composer returns "" for exactly that). The
+            #    version banner alone is not ready: on a first run Claude Code
+            #    draws "Welcome to Claude Code" / "Claude Code v…" BEFORE the
+            #    folder-trust dialog, so returning on the banner left that dialog
+            #    unanswered and init timed out behind it. Keep polling and
+            #    answering the dialogs above until the composer shows. The echoed
+            #    launch command cannot pass this check either: its quoted "> "
+            #    lines have no rail above AND below them (the reason the old bare
+            #    IDLE_PROMPT_PATTERN check was removed), and no dialog above has
+            #    a prompt row right under its top rail. If no composer ever shows,
+            #    the loop ends one idle gap after the banner (or at its cap when
+            #    no banner shows either), and wait_until_status() remains the
+            #    real readiness gate. The banner is never the ready signal here:
+            #    it only starts the idle-gap clock, so a screen without a two-rail
+            #    composer (the older one-separator TUI) does not wait out the
+            #    whole cap. A resumed session keeps its own rule below.
+            if not self._resume_session_id:
+                if self.extract_current_composer(clean_output) == "":
+                    logger.info("Claude Code started (composer drawn)")
+                    self._startup_ready_seen = True
+                    return
+                if (
+                    not banner_clock_started
+                    and not any_prompt_handled
+                    and re.search(STARTUP_BANNER_PATTERN, clean_output)
+                ):
+                    banner_clock_started = True
+                    last_prompt_time = time.monotonic()
+                await asyncio.sleep(1.0)
+                continue
+
+            # A resumed session still counts the banner as ready, as before.
+            if re.search(STARTUP_BANNER_PATTERN, clean_output):
                 logger.info("Claude Code started without prompts")
                 self._startup_ready_seen = True
                 return
@@ -1490,8 +1867,8 @@ class ClaudeCodeProvider(BaseProvider):
             #    The echoed launch command cannot satisfy it (no rules around a
             #    bare prompt), and neither can a choice dialog ("❯ No, exit" is
             #    not an empty prompt); every dialog above is also checked first
-            #    in the same pass. Only a resume uses it: a fresh launch always
-            #    draws the banner, so the narrower rule costs nothing there.
+            #    in the same pass. Only a resume uses this check; a fresh launch
+            #    uses the composer check in step 4.
             if self._resume_session_id and NEW_TUI_BOX_PATTERN.search(clean_output):
                 logger.info("Resumed Claude Code session ready (composer drawn)")
                 self._startup_ready_seen = True
@@ -1730,6 +2107,173 @@ class ClaudeCodeProvider(BaseProvider):
         )
         return False
 
+    @staticmethod
+    def _without_session_name_rule(lines: List[str]) -> List[str]:
+        """``lines`` without a trailing session-name rule and the blank rows above it.
+
+        A named session draws "──────── <name> ─" as the last row under a dialog.
+        All pages of one AskUserQuestion call keep the height of the tallest page,
+        and the padding goes under the footer, above that rule: a page shorter
+        than an earlier one has blank rows there that no ``rstrip`` can reach.
+        Returns ``lines`` unchanged when the last non-blank row is anything else,
+        so an idle input box (whose last rule is plain) is not touched.
+        """
+        last = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
+        if last is None or not _SESSION_NAME_RULE_PATTERN.match(lines[last]):
+            return lines
+        while last > 0 and not lines[last - 1].strip():
+            last -= 1
+        return lines[:last]
+
+    @staticmethod
+    def _review_answers_page_at_bottom(rows: List[str]) -> bool:
+        """Whether escape-free screen rows end in AskUserQuestion's "Review your answers" page.
+
+        Structure, blank rows dropped first:
+
+        - "1. Submit answers" directly followed by "2. Cancel", each alone on its
+          row, within the last ``_REVIEW_ANSWERS_CHOICES_BOTTOM_ROWS`` rows, and
+          exactly one of the two carrying the selection cursor. A numbered list an
+          agent wrote has no cursor; a live Select always has exactly one.
+        - the heading "Review your answers", alone on a row, above them, with no
+          rule and no tab row between: the search goes up from the choices and
+          stops at the dialog's own top, however many rows the answers take.
+        - below them no prompt row and no response marker: either means the screen
+          has moved on and the page is transcript, not a live dialog. The
+          session-name rule a named session draws under the page is neither.
+
+        ``rows`` is a bounded read (the visible screen, or the last 50 lines on
+        herdr), and the page is not bounded, so the read can start below the
+        heading: inside the answers, with the heading, the tab row and the rule
+        above them all cut off. When the search reaches the first row of
+        ``rows`` having met none of the three, the dialog's top was never in
+        the read, and the answer is True: a missed page gets a message typed
+        into it and its Enter submits a person's answers, while a wrong True
+        only holds a message. A read that does show the dialog's top (a tab row
+        or a rule) and no heading under it is still not the page.
+        """
+        region = [ln for ln in rows if ln.strip()]
+        floor = max(len(region) - _REVIEW_ANSWERS_CHOICES_BOTTOM_ROWS + 1, 1)
+        for i in range(len(region) - 1, floor - 1, -1):
+            submit = REVIEW_ANSWERS_SUBMIT_PATTERN.match(region[i - 1])
+            cancel = REVIEW_ANSWERS_CANCEL_PATTERN.match(region[i])
+            if submit and cancel:
+                break
+        else:
+            return False
+        if bool(submit.group("cursor")) == bool(cancel.group("cursor")):
+            return False
+        for row in reversed(region[: i - 1]):
+            if REVIEW_ANSWERS_HEADING_PATTERN.match(row):
+                break
+            if _ASK_TAB_ROW_PATTERN.match(row) or re.match(r"[ \t]*─{20,}", row):
+                return False
+        # No ``else``: running off the top of a read that never showed the
+        # dialog's top is a page taller than the read. See the docstring.
+        return not any(
+            _PROMPT_ROW_PATTERN.match(ln) or EXTRACTION_RESPONSE_PATTERN.search(ln)
+            for ln in region[i + 1 :]
+        )
+
+    @staticmethod
+    def _user_answer_dialog_at_bottom(output: str, raw_output: Optional[str] = None) -> bool:
+        """Whether escape-free pane text ends in a dialog only a user may answer.
+
+        The one definition of the AskUserQuestion / permission / plan-approval
+        detection, shared by ``get_status``'s buffer path and
+        ``shows_user_answer_dialog`` so the two cannot drift.
+
+        ``raw_output`` is the same read before its escapes were stripped, when the caller
+        has it (``get_status`` does; ``shows_user_answer_dialog`` reads a rendered pane and
+        does not). The footer rule anchors to a line start, and a raw pipe-pane stream draws
+        the rows of a dialog with cursor moves and no newline between them, so the footer is
+        searched in the raw text with those moves turned into newlines.
+        """
+        # Anchor dialog detection to the bottom region only. Dialog chrome is
+        # always rendered at the bottom; matching the full buffer false-positives
+        # on stale scrollback containing "↑/↓ to navigate" (issue #405).
+        # A named session's rule under the dialog, and the padding a shorter page
+        # leaves above it, would push the footer out of the windows below (#896).
+        lines = ClaudeCodeProvider._without_session_name_rule(output.split("\n"))
+        bottom_region = "\n".join(lines[-_DIALOG_BOTTOM_LINES:])
+        # AskUserQuestion footer can be pushed down by notes-hint, error banner,
+        # or IDE status line — use a 6-line anchor.
+        # Deliberately asymmetric window sizes (round-3 review, gutosantos82): the trust/bypass
+        # exclusion below reads the last 15 rows while the WAITING match itself reads only the
+        # last 6 (``dialog_rows[-6:]``). Both windows are cut from the SAME list of non-blank
+        # rows (``dialog_rows``), so the exclusion window is a strict superset of the match
+        # window however many blank rows the buffer ends in. This is fail-closed, not a bug --
+        # a trust/bypass dialog can only ever be excluded MORE often, never less, so it can't
+        # accidentally let a real trust/bypass dialog through as WAITING_USER_ANSWER. (The 15
+        # lines of ``bottom_region`` keep blank rows; with 13 or more of them the trust row fell
+        # outside it while the footer was still in the match window.)
+        #
+        # The raw stream draws the rows of a dialog with cursor moves and no newline between
+        # them ("3. No" and the footer arrive as one run), and the footer pattern anchors to a
+        # line start. So the rows are read from text with those row moves turned into newlines,
+        # the same helper the approval bridge reads the stream with. The session-name rule a
+        # named session draws under a dialog (and the padding above it) is dropped first, so it
+        # cannot push the footer out of either window (#896).
+        footer_source = output if raw_output is None else raw_output
+        dialog_rows = [
+            r
+            for r in ClaudeCodeProvider._without_session_name_rule(
+                plain_screen_text(footer_source).split("\n")
+            )
+            if r.strip()
+        ]
+        dialog_window = "\n".join(dialog_rows[-_DIALOG_BOTTOM_LINES:])
+
+        if (
+            not re.search(TRUST_PROMPT_PATTERN, dialog_window)
+            and not re.search(BYPASS_PROMPT_PATTERN, dialog_window)
+            # Same reason as trust/bypass: _handle_startup_prompts declines this
+            # one itself, so surfacing it as WAITING_USER_ANSWER would ask an
+            # operator to answer a dialog that is about to answer itself. Its
+            # footer is "Enter to confirm · Esc to cancel", which the WAITING
+            # match below would otherwise hit.
+            and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, dialog_window)
+        ):
+            # AskUserQuestion: "↑/↓ to navigate" in bottom chrome (last 6 lines).
+            # Known residual: agent prose containing this exact string in the
+            # 6-line footer window of an idle prompt will false-positive as
+            # WAITING. Full fix needs structural composer detection (out of scope).
+            # There is no unrecognised-footer warning on this path: a raw row can be many
+            # rows merged.
+            if ClaudeCodeProvider._footer_waiting(dialog_rows[-6:]):
+                return True
+            # Plan-approval: "Would you like to proceed?" with no nav footer.
+            # Guard against dismissed dialog in scrollback: only classify as
+            # WAITING if option markers appear AFTER the plan text AND neither
+            # a separator (────) nor a response marker (⏺/●) follows them —
+            # either indicates the agent proceeded past the dialog.
+            plan_match = re.search(PLAN_APPROVAL_PATTERN, bottom_region)
+            if plan_match:
+                after_plan = bottom_region[plan_match.end() :]
+                has_option_markers = re.search(r"^\s*(?:[❯>]\s*)?\d+\.", after_plan, re.MULTILINE)
+                sep_after_plan = re.search(r"─{20,}", after_plan)
+                response_after_options = False
+                if has_option_markers:
+                    last_option = None
+                    for m in re.finditer(r"^\s*(?:[❯>]\s*)?\d+\.", after_plan, re.MULTILINE):
+                        last_option = m
+                    if last_option:
+                        after_options = after_plan[last_option.end() :]
+                        # EXTRACTION_RESPONSE_PATTERN (not RESPONSE_PATTERN):
+                        # the newest TUI's response marker is ● which
+                        # RESPONSE_PATTERN deliberately excludes, and its
+                        # effort-footer lookahead keeps a "● high · /effort"
+                        # line from counting as dismissal evidence.
+                        response_after_options = bool(
+                            EXTRACTION_RESPONSE_PATTERN.search(after_options)
+                        )
+                if has_option_markers and not sep_after_plan and not response_after_options:
+                    return True
+            # AskUserQuestion "Review your answers": no footer either (#896).
+            if ClaudeCodeProvider._review_answers_page_at_bottom(lines):
+                return True
+        return False
+
     def get_status(self, output: str) -> TerminalStatus:
         """Get Claude Code status.
 
@@ -1769,6 +2313,7 @@ class ClaudeCodeProvider(BaseProvider):
         # Strip escapes / normalize cursor moves to newlines so the structural
         # checks below see clean, line-oriented text. On already-clean input
         # (unit fixtures, capture-pane output) this is a near no-op.
+        raw_output = output
         output = strip_terminal_escapes(output)
         if not output.strip():
             return TerminalStatus.UNKNOWN
@@ -1853,64 +2398,8 @@ class ClaudeCodeProvider(BaseProvider):
             if last_idle is None or last_processing.start() > last_idle.start():
                 return TerminalStatus.PROCESSING
 
-        # Anchor dialog detection to the bottom region only. Dialog chrome is
-        # always rendered at the bottom; matching the full buffer false-positives
-        # on stale scrollback containing "↑/↓ to navigate" (issue #405).
-        lines = output.split("\n")
-        bottom_region = "\n".join(lines[-_DIALOG_BOTTOM_LINES:])
-        # AskUserQuestion footer can be pushed down by notes-hint, error banner,
-        # or IDE status line — use a 6-line anchor.
-        # Deliberately asymmetric window sizes (round-3 review, gutosantos82): the trust/bypass
-        # exclusion below reads the wider 15-line bottom_region while the WAITING match itself
-        # reads only the narrower 6-line bottom_chrome. This is fail-closed, not a bug -- the
-        # exclusion window being a strict superset of the match window means a trust/bypass dialog
-        # can only ever be excluded MORE often, never less, so it can't accidentally let a real
-        # trust/bypass dialog through as WAITING_USER_ANSWER.
-        bottom_chrome = "\n".join(lines[-6:])
-
-        if (
-            not re.search(TRUST_PROMPT_PATTERN, bottom_region)
-            and not re.search(BYPASS_PROMPT_PATTERN, bottom_region)
-            # Same reason as trust/bypass: _handle_startup_prompts declines this
-            # one itself, so surfacing it as WAITING_USER_ANSWER would ask an
-            # operator to answer a dialog that is about to answer itself. Its
-            # footer is "Enter to confirm · Esc to cancel", which the WAITING
-            # match below would otherwise hit.
-            and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, bottom_region)
-        ):
-            # AskUserQuestion: "↑/↓ to navigate" in bottom chrome (last 6 lines).
-            # Known residual: agent prose containing this exact string in the
-            # 6-line footer window of an idle prompt will false-positive as
-            # WAITING. Full fix needs structural composer detection (out of scope).
-            if re.search(WAITING_USER_ANSWER_PATTERN, bottom_chrome):
-                return TerminalStatus.WAITING_USER_ANSWER
-            # Plan-approval: "Would you like to proceed?" with no nav footer.
-            # Guard against dismissed dialog in scrollback: only classify as
-            # WAITING if option markers appear AFTER the plan text AND neither
-            # a separator (────) nor a response marker (⏺/●) follows them —
-            # either indicates the agent proceeded past the dialog.
-            plan_match = re.search(PLAN_APPROVAL_PATTERN, bottom_region)
-            if plan_match:
-                after_plan = bottom_region[plan_match.end() :]
-                has_option_markers = re.search(r"^\s*(?:[❯>]\s*)?\d+\.", after_plan, re.MULTILINE)
-                sep_after_plan = re.search(r"─{20,}", after_plan)
-                response_after_options = False
-                if has_option_markers:
-                    last_option = None
-                    for m in re.finditer(r"^\s*(?:[❯>]\s*)?\d+\.", after_plan, re.MULTILINE):
-                        last_option = m
-                    if last_option:
-                        after_options = after_plan[last_option.end() :]
-                        # EXTRACTION_RESPONSE_PATTERN (not RESPONSE_PATTERN):
-                        # the newest TUI's response marker is ● which
-                        # RESPONSE_PATTERN deliberately excludes, and its
-                        # effort-footer lookahead keeps a "● high · /effort"
-                        # line from counting as dismissal evidence.
-                        response_after_options = bool(
-                            EXTRACTION_RESPONSE_PATTERN.search(after_options)
-                        )
-                if has_option_markers and not sep_after_plan and not response_after_options:
-                    return TerminalStatus.WAITING_USER_ANSWER
+        if self._user_answer_dialog_at_bottom(output, raw_output):
+            return TerminalStatus.WAITING_USER_ANSWER
 
         # New Claude Code TUI PROCESSING: the input prompt is BOXED between two
         # separators, and the live spinner renders on the line DIRECTLY ABOVE the
@@ -2119,6 +2608,113 @@ class ClaudeCodeProvider(BaseProvider):
     # The raw rolling window never holds this TUI's input box mid-turn (GH #865).
     status_recheck_uses_screen = True
 
+    @staticmethod
+    def _has_idle_prompt_box(rows: List[str]) -> bool:
+        """True when ``rows`` show the idle prompt box: a ``❯`` row with a ``────`` rail within
+        two rows above and below it. A permission or choice dialog REPLACES this box, so a
+        footer-looking line above one is text the agent printed, not a dialog."""
+        rows = [r.rstrip() for r in rows if r.strip()]
+        rails = [i for i, r in enumerate(rows) if re.search(r"─{8,}", r)]
+        for i, r in enumerate(rows):
+            if re.search(r"^[ \t]*[>❯](?:[\s\xa0]|$)", r) and (
+                any(0 < i - k <= 2 for k in rails) and any(0 < k - i <= 2 for k in rails)
+            ):
+                return True
+        return False
+
+    @classmethod
+    def _footer_waiting(cls, rows: List[str]) -> bool:
+        """Whether ``WAITING_USER_ANSWER_PATTERN`` matches a row with no idle prompt box below it.
+
+        A line that is exactly a footer, quoted in a code block of the agent's answer, matches the
+        pattern by itself. A real dialog has no prompt box beneath it, so a box under the last
+        matching row means the line was printed text.
+        """
+        matched = [i for i, r in enumerate(rows) if re.search(WAITING_USER_ANSWER_PATTERN, r)]
+        if not matched:
+            return False
+        return not cls._has_idle_prompt_box(rows[matched[-1] + 1 :])
+
+    @classmethod
+    def _choice_dialog_shape(cls, rows: List[str]) -> Optional[str]:
+        """The last row of a choice dialog, else None.
+
+        A choice dialog has a cursor on one of at least two numbered rows, is not the prompt box,
+        has NO idle prompt box anywhere on screen (a dialog replaces it), and ends in a hint line
+        made of ``·``-separated hints (the last two rows joined when a narrow pane wrapped the
+        footer so that its last row has no ``·``). The shape alone is not a status rule: with the box on
+        screen, a numbered brief echoed as ``❯ 1. ...`` has the same rows.
+        """
+        rows = [r.rstrip() for r in rows if r.strip()]
+        cursor_rows = [i for i, r in enumerate(rows) if _CHOICE_CURSOR_ROW.match(r)]
+        if not cursor_rows or cls._has_idle_prompt_box(rows):
+            return None
+        cursor = cursor_rows[-1]
+        if len([r for r in rows[cursor:] if _CHOICE_ROW.match(r)]) < 2:
+            return None
+        last = rows[-1].strip()
+        if _RAIL_ROW.match(last) or _CHOICE_ROW.match(last):
+            return None
+        if "·" in last:
+            return last
+        # A hint line has a "·". A footer a narrow pane wrapped after its last "·" (or inside
+        # its last hint) ends in a row without one: ``esc to cancel`` alone, or ``to cancel``.
+        # The footer is then the row above, which has a "·", and this one joined.
+        above = rows[-2].strip() if len(rows) >= 2 else ""
+        if "·" in above and not _RAIL_ROW.match(above) and not _CHOICE_ROW.match(above):
+            return f"{above} {last}"
+        return None
+
+    @classmethod
+    def _wrapped_or_cut_footer(cls, rows: List[str]) -> bool:
+        """A choice dialog whose footer was wrapped or cut by a narrow pane.
+
+        ``tab to amend · ctrl+x r to report unwanted`` / ``prompt · esc to cancel`` has neither
+        phrase pair on one row, and ``... report unwanted pr…`` is cut. What survives is the
+        choice-dialog shape and a last row in which ``esc to cancel`` or ``tab to amend`` is a
+        whole ``·``-separated segment (a trailing ``…`` ignored).
+        """
+        last = cls._choice_dialog_shape(rows)
+        if last is None:
+            return False
+        return any(_is_footer_segment(seg) for seg in last.split("·"))
+
+    def _warn_unrecognised_footer(self, rows: List[str], whole: str) -> None:
+        """Log once per footer when a choice dialog ends in a footer no pattern recognises.
+
+        Screen path only: a raw row may be many rows merged, and its text can be a user's own.
+        Skipped while an idle prompt box is on screen, for a footer a pattern knows, and for the
+        dialogs that have their own handling (plan approval, trust, bypass, model upgrade). At
+        most 32 footers are remembered and 120 characters of each are logged, so a status line
+        that changes under an echoed numbered brief cannot fill the log or the set.
+        """
+        if len(self._warned_footers) >= _WARNED_FOOTERS_MAX:
+            return
+        footer = self._choice_dialog_shape(rows)
+        if footer is None:
+            return
+        footer = footer[:_WARNED_FOOTER_CHARS]
+        if footer in self._warned_footers:
+            return
+        if re.search(WAITING_USER_ANSWER_PATTERN, footer) or any(
+            re.search(known, whole)
+            for known in (
+                PLAN_APPROVAL_PATTERN,
+                TRUST_PROMPT_PATTERN,
+                BYPASS_PROMPT_PATTERN,
+                MODEL_UPGRADE_PROMPT_PATTERN,
+            )
+        ):
+            return
+        self._warned_footers.add(footer)
+        logger.warning(
+            "[claude_code] terminal=%s: numbered choices with a cursor and an unrecognised "
+            "footer %r; not reporting waiting_user_answer. If this is a permission dialog, "
+            "WAITING_USER_ANSWER_PATTERN needs the new wording.",
+            self.terminal_id,
+            footer,
+        )
+
     def get_status_from_screen(self, screen_lines: List[str]) -> TerminalStatus:
         """Detect status from a pyte-composited viewport (escape-free rows).
 
@@ -2209,14 +2805,19 @@ class ClaudeCodeProvider(BaseProvider):
         ):
             return TerminalStatus.PROCESSING
 
-        bottom_joined = "\n".join(bottom)
         if (
-            re.search(WAITING_USER_ANSWER_PATTERN, bottom_joined)
+            (
+                footer_waiting_on_screen(bottom)
+                # The "Review your answers" page has no footer (#896); the same
+                # structural check the raw path and the herdr pane check run.
+                or self._review_answers_page_at_bottom(rows)
+            )
             and not re.search(TRUST_PROMPT_PATTERN, joined)
             and not re.search(BYPASS_PROMPT_PATTERN, joined)
             and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, joined)
         ):
             return TerminalStatus.WAITING_USER_ANSWER
+        self._warn_unrecognised_footer(bottom, joined)
 
         # Background task still running (GH #392): "✻ Waiting for N dynamic
         # workflow(s)…" has no spinner ellipsis, so the spinner check above
@@ -2311,6 +2912,23 @@ class ClaudeCodeProvider(BaseProvider):
         worker alive for answer_user_prompt rather than auto-pasting into it.
         """
         return True
+
+    def shows_user_answer_dialog(self, pane_text: str) -> bool:
+        """Whether a fresh pane read ends in a dialog that would swallow a paste (#896).
+
+        Runs the buffer path's detection rather than ``get_status_from_screen``:
+        it is the only one that knows the plan-approval dialog (#405), and its
+        6-line footer window is the tighter of the two against agent prose that
+        merely quotes a footer. A rendered pane pads the rows under the TUI with
+        blanks, which the buffer path never sees, so they are dropped first to
+        keep the footer inside that window. The shared helper then drops a named
+        session's rule and the padding above it. Trust, bypass and model-upgrade
+        dialogs stay excluded, as in ``get_status``: ``initialize`` answers those.
+        """
+        clean = strip_terminal_escapes(pane_text).rstrip()
+        if not clean:
+            return False
+        return self._user_answer_dialog_at_bottom(clean)
 
     def mark_input_received(self) -> None:
         """Capture content-based snapshots for the staleness guard (issue #407).

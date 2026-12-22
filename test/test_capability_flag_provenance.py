@@ -218,13 +218,7 @@ class TestCapabilityFlagsAreExercised:
     # flag -> ``module::Class::test`` for flags no shipped provider sets at a
     # non-default value: a class in that module must declare the flag at the
     # non-default value, and the named test must exist.
-    SYNTHETIC_ONLY = {
-        "assume_processing_on_dispatch": (
-            "test/services/test_terminal_service_full.py::"
-            "TestDispatchLatchDeclaredOnAProvider::"
-            "test_declared_flag_reaches_the_monitor_and_the_probe_still_runs"
-        ),
-    }
+    SYNTHETIC_ONLY: dict[str, str] = {}
 
     NON_CONSTANT = object()
 

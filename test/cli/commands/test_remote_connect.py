@@ -2699,3 +2699,51 @@ def test_unparseable_config_markers_count_as_artifacts(box, tmp_path):
     ssh.mkdir()
     (ssh / "config").write_text(f"{MARKER.format(host='cao-box-1')}\nHost x\n", encoding="utf-8")
     assert has_ssh_artifacts(box, tmp_path)
+
+
+def test_remove_end_marker_only_config_refuses_and_says_what_to_fix(box, tmp_path, monkeypatch):
+    # CAO never writes an end marker alone, so the block was edited by hand. Keep the
+    # registration and the file, and name the file and the lines to fix.
+    from cli_agent_orchestrator.services.remote import registry
+    from cli_agent_orchestrator.services.remote.connect import END_MARKER
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    original = (
+        f"Host cao-box-1\n  HostName i-0123456789abcdef\n{END_MARKER.format(host='cao-box-1')}\n"
+    )
+    config.write_text(original, encoding="utf-8")
+    assert has_ssh_artifacts(box, tmp_path)
+    result = CliRunner().invoke(cli, ["remote", "remove", box.name, "--yes"])
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert result.output.count("SSH config has out-of-order CAO markers") == 1
+    assert str(config) in result.output
+    assert "fix or delete the CAO marker lines for cao-box-1" in result.output
+    assert "Removed remote box" not in result.output
+    assert registry.load(box.name) == box
+    assert config.read_text(encoding="utf-8") == original
+    assert not (config.parent / "config.cao-backup").exists()
+
+
+def test_remove_ignores_another_box_end_marker_only(box, tmp_path, monkeypatch):
+    # A stray end marker for a different box is not this box's entry: unregister, exit 0.
+    from cli_agent_orchestrator.services.remote import registry
+    from cli_agent_orchestrator.services.remote.connect import END_MARKER
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    original = f"{END_MARKER.format(host='cao-box-2')}\nHost personal\n  User me\n"
+    config.write_text(original, encoding="utf-8")
+    assert not has_ssh_artifacts(box, tmp_path)
+    result = CliRunner().invoke(cli, ["remote", "remove", box.name], input="")
+    assert result.exit_code == 0, result.output
+    assert "Remove managed SSH entries" not in result.output
+    assert not registry.path_for(box.name).exists()
+    assert config.read_text(encoding="utf-8") == original

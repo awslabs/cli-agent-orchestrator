@@ -1772,6 +1772,7 @@ def init_db() -> None:
     # Appended LAST (reply-delivery-failure). Three additive columns on inbox and
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
+    _migrate_tasks()
     from cli_agent_orchestrator.services.memory_entities import configuration, ensure_tables
 
     enabled, _ = configuration()
@@ -1784,6 +1785,9 @@ def init_db() -> None:
     _migrate_add_spawn_edges()
     # Appended LAST (#1329). Nullable handoff receipt and id-fenced delegation receipts.
     _migrate_memory_receipts()
+    # Appended LAST (issue #1768, ``needs_you_record``). Runs after both plan tables so the
+    # backfill (rerun on every start, idempotent) and approval reconcile can read them.
+    _migrate_needs_you_record()
 
 
 def _migrate_memory_receipts() -> None:
@@ -1821,6 +1825,39 @@ def _migrate_memory_receipts() -> None:
             "Memory receipt migration failed (%s); delegation edge reads and receipt snapshots may fail",
             type(exc).__name__,
         )
+
+
+def _migrate_tasks() -> None:
+    """Add task records and their transactionally coupled local history."""
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    with closing_transaction(__import__("sqlite3").connect(str(DATABASE_FILE))) as conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, expected_output TEXT NOT NULL,
+                working_directory TEXT NOT NULL, owner TEXT NOT NULL, assignee TEXT,
+                state TEXT NOT NULL, worker_status TEXT, depends_on TEXT NOT NULL,
+                done_check TEXT, check_hash TEXT, approved_by TEXT, check_result TEXT,
+                check_event_id TEXT, evidence TEXT NOT NULL, correlation TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1, tenant_id TEXT, owner_id TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_events (
+                id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL,
+                actor TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, created_at);
+            CREATE TABLE IF NOT EXISTS task_assignment_acceptances (
+                task_id TEXT NOT NULL, assignment_id TEXT NOT NULL, report_id TEXT NOT NULL,
+                who TEXT NOT NULL, channel TEXT NOT NULL, trust TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, assignment_id, report_id, who)
+            );
+            CREATE TABLE IF NOT EXISTS task_baselines (
+                task_id TEXT PRIMARY KEY, assignment_id TEXT NOT NULL, check_hash TEXT NOT NULL,
+                facts TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            """)
 
 
 def _migrate_event_store() -> None:
@@ -2503,6 +2540,67 @@ def _migrate_workflow_plan_request() -> None:
         # A warning, not a debug line: without this table every ``GET /needs-you`` is a 503 and the
         # refusal write fails, and the cause must be findable. Type only, so no path or content.
         logger.warning("workflow_plan_request migration failed: %s", type(e).__name__)
+
+
+def _ensure_needs_you_record_schema(conn: Any) -> None:
+    """Create ``needs_you_record`` and its open-item partial unique index if missing."""
+    # Value lists stay in code: SQLite cannot alter CHECK without rebuild; later slices add more.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS needs_you_record ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "kind TEXT NOT NULL, "
+        "subject_id TEXT NOT NULL, "
+        "launch_id INTEGER NULL, "
+        "raised_at TEXT NOT NULL, "
+        "closed_at TEXT NULL, "
+        "outcome TEXT NULL, "
+        "closed_via TEXT NULL, "
+        "closed_by TEXT NULL, "
+        "CHECK ((closed_at IS NULL) = (outcome IS NULL)), "
+        "CHECK (closed_at IS NOT NULL OR (closed_via IS NULL AND closed_by IS NULL))"
+        ")"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_needs_you_record_open "
+        "ON needs_you_record (kind, subject_id) WHERE closed_at IS NULL"
+    )
+
+
+def _migrate_needs_you_record() -> None:
+    """Create ``needs_you_record``, backfill plan requests, and reconcile approvals (issue #1768).
+
+    Runs on every ``init_db``. Idempotent, zero-arg, self-connecting; failures are logged at
+    WARNING with the exception type only and never propagated, matching
+    ``_migrate_workflow_plan_request``. Backfill inserts at most one row per
+    ``workflow_plan_request`` that has no ``needs_you_record`` row at all (open or closed) and was
+    not already approved when first requested, then reconciles open rows against
+    ``workflow_plan_approval`` in the same transaction so approved plans land closed and reruns
+    never duplicate or reopen closed rows.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+    from cli_agent_orchestrator.services.needs_you_record import (
+        backfill_plan_records,
+        reconcile_plan_approvals,
+    )
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            _ensure_needs_you_record_schema(conn)
+            existing = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    "AND name IN ('workflow_plan_request', 'workflow_plan_approval')"
+                )
+            }
+            if "workflow_plan_request" in existing:
+                backfill_plan_records(conn, approvals_table="workflow_plan_approval" in existing)
+            if "workflow_plan_approval" in existing:
+                reconcile_plan_approvals(conn)
+    except Exception as e:  # noqa: BLE001 — never raised; only the exception type is logged
+        logger.warning("needs_you_record migration failed: %s", type(e).__name__)
 
 
 def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = False) -> None:
@@ -4429,6 +4527,36 @@ def _delete_kept_rows(db: Any, terminal_ids: List[str]) -> None:
         ).delete(synchronize_session=False)
 
 
+def _release_tasks_best_effort(terminal_ids: List[str]) -> None:
+    """Release linked tasks after the terminal deletion has committed."""
+    if not terminal_ids:
+        return
+    try:
+        from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+        if not is_tasks_enabled():
+            return
+    except Exception as exc:
+        logger.warning("Task release setting check failed: %s", type(exc).__name__)
+        return
+    for terminal_id in terminal_ids:
+        try:
+            from cli_agent_orchestrator.services.task_service import terminal_ended
+
+            terminal_ended(terminal_id)
+        except Exception as exc:
+            logger.warning(
+                "Task release failed for terminal %s: %s", terminal_id, type(exc).__name__
+            )
+    try:
+        # Best effort: a refresh hint never fails teardown. The backlog timer stays the guarantee.
+        from cli_agent_orchestrator.services.backlog import refresh as backlog_refresh
+
+        backlog_refresh.hint()
+    except Exception as exc:
+        logger.debug("Backlog refresh hint failed: %s", type(exc).__name__)
+
+
 def mark_terminal_kept(
     terminal_id: str,
     session_name: str,
@@ -4553,6 +4681,7 @@ def delete_terminal(terminal_id: str, *, end_reason: str) -> bool:
         db.commit()
     if deleted:
         _finalize_launch_records_best_effort([terminal_id], end_reason)
+        _release_tasks_best_effort([terminal_id])
         _event(
             "terminal.ended",
             subject_type="terminal",
@@ -4595,6 +4724,7 @@ def delete_terminals_by_session(tmux_session: str, *, end_reason: str) -> int:
             )
         maybe_emit_session_ended(tmux_session, existed=True)
         _finalize_launch_records_best_effort(ids, end_reason)
+        _release_tasks_best_effort(ids)
     return deleted
 
 
@@ -4673,6 +4803,7 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
             maybe_emit_session_ended(session_name, existed=True)
     if deleted_ids:
         _finalize_launch_records_best_effort(deleted_ids, end_reason)
+        _release_tasks_best_effort(deleted_ids)
     return len(deleted_ids)
 
 

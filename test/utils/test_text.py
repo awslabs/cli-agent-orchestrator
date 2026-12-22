@@ -42,3 +42,8 @@ class TestStripTerminalEscapes:
         """
         assert strip_terminal_escapes("hello\x1b[46;1H›") == "hello\n›"
         assert strip_terminal_escapes("a\x1b[1;1Hb") == "a\nb"
+
+    def test_cup_defaults_to_column_one(self):
+        for move in ("\x1b[H", "\x1b[46H", "\x1b[46;H", "\x1b[;1H"):
+            assert strip_terminal_escapes(f"done{move}›") == "done\n›"
+        assert strip_terminal_escapes("a\x1b[46;11Hb") == "ab"

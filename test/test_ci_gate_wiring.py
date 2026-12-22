@@ -3,6 +3,7 @@
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -207,7 +208,45 @@ def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
     basetemp = '--basetemp="${RUNNER_TEMP}/cao-e2e-pytest"'
     assert basetemp in e2e["run"]
     assert '"${RUNNER_TEMP}/cao-e2e-pytest"' in logs["run"]
-    assert "*/cao_home_session*/server.log" in logs["run"]
+    assert '"${RUNNER_TEMP}/cao-e2e-claude-pytest"' in logs["run"]
+    # The mock_cli session home and the Claude fixture's cao_home_claude* both match.
+    assert "*/cao_home*/server.log" in logs["run"]
+
+
+def test_keyless_e2e_job_runs_the_real_claude_cli_against_a_fake_model():
+    """#1489: the pinned, checksum-verified Claude Code binary runs on every PR, keyless."""
+    steps = _ci_jobs()["e2e-mock"]["steps"]
+    names = [step.get("name") for step in steps]
+    install = steps[names.index("Install Claude Code")]
+    run = steps[names.index("Run real Claude Code e2e against a fake model")]
+    assert names.index("Install dependencies") < names.index("Install Claude Code")
+    assert names.index("Install Claude Code") < names.index(run["name"])
+    assert install["uses"] == "./.github/actions/install-claude-code"
+    assert run["env"] == {
+        "CAO_MUST_RUN": "e2e-claude-fake",
+        "CAO_E2E_CLAUDE_BIN": "/usr/local/bin/claude",
+    }
+    assert "-m e2e test/e2e/test_claude_code_fake_llm.py" in run["run"]
+    assert "-u PYTEST_ADDOPTS" in run["run"] and "secrets." not in str(run)
+    assert install["timeout-minutes"] and run["timeout-minutes"]
+
+    action = yaml.safe_load(
+        (CI_WORKFLOW.parents[1] / "actions" / "install-claude-code" / "action.yml").read_text()
+    )
+    (step,) = action["runs"]["steps"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", step["env"]["CLAUDE_CODE_VERSION"])
+    assert re.fullmatch(r"[0-9a-f]{64}", step["env"]["CLAUDE_CODE_SHA256"])
+    script = step["run"]
+    # The mismatch branch itself must stop the run before anything is installed.
+    compare = script.index('if [ "${ACTUAL_SHA256}" != "${CLAUDE_CODE_SHA256}" ]; then')
+    install = script.index("sudo install")
+    mismatch = script[compare:install]
+    assert "sha256sum claude" in script[:compare]
+    # Split on the `fi` keyword line, not the substring: "file" or "verification"
+    # in the error text must not end the branch early.
+    branch = re.split(r"^\s*fi\s*$", mismatch, maxsplit=1, flags=re.M)[0]
+    assert "exit 1" in branch, "a hash mismatch must exit before install"
+    assert "install.sh" not in script and "| bash" not in script and "| sh" not in script
 
 
 def _filtered_jobs_mapping() -> dict[str, str]:
@@ -237,6 +276,7 @@ def test_every_filtered_condition_and_gate_mapping_refer_to_the_same_filter():
         "docs-build": "docs",
         "hermes-cao-shelf-page": "hermes_shelf",
         "cao-shelf-apps": "cao_shelf",
+        "remote-ec2-cdk": "remote_ec2_cdk",
     }
     assert mapping == expected
     assert set(jobs["filtered-gate"]["needs"]) == set(mapping) | {"changed-paths"}
@@ -461,3 +501,87 @@ def test_unit_tests_always_run_and_drop_only_the_3_11_leg_for_non_python_changes
         "matrix.python-version == '3.12'"
     )
     assert steps["Upload coverage ratchet report"]["if"] == "matrix.python-version == '3.12'"
+
+
+def test_changed_paths_is_bounded_because_unit_tests_and_filtered_jobs_wait_on_it():
+    timeout = _ci_jobs()["changed-paths"].get("timeout-minutes")
+    assert isinstance(timeout, int) and 0 < timeout <= 10, timeout
+
+
+def test_the_pinned_claude_version_lives_only_in_the_install_action():
+    """Docs and ci.yml point at CLAUDE_CODE_VERSION instead of copying it, so a bump
+    that edits only action.yml leaves nothing stale (#1873 review)."""
+    root = CI_WORKFLOW.parents[2]
+    action = yaml.safe_load((root / ".github/actions/install-claude-code/action.yml").read_text())
+    version = action["runs"]["steps"][0]["env"]["CLAUDE_CODE_VERSION"]
+    for relpath in (".github/workflows/ci.yml", "DEVELOPMENT.md"):
+        assert version not in (root / relpath).read_text(), relpath
+
+
+def test_only_the_3_12_unit_leg_measures_coverage():
+    """#1726: 3.11 runs the same selection with --no-cov; 3.12 keeps the gate and the uploads."""
+    steps = _ci_jobs()["test"]["steps"]
+    run = next(step for step in steps if step.get("name") == "Run unit tests with coverage")
+    assert run["env"]["PYTEST_ADDOPTS"] == (
+        "${{ matrix.python-version == '3.11' && '--no-cov' || '' }}"
+    )
+    assert "--no-cov" not in run["run"], "3.12 must keep measuring coverage"
+    assert "--cov-fail-under=80" in run["run"]
+    for name in ("Upload coverage to Codecov", "Upload coverage ratchet report"):
+        upload = next(step for step in steps if step.get("name") == name)
+        assert upload.get("if") == "matrix.python-version == '3.12'", name
+
+
+# Bare names too: `from sys import version_info`, `platform.python_version_tuple()`.
+# Known limit: feature detection (a 3.11-only `except ImportError` fallback) reads
+# no version name, so this cannot see it.
+_READS_PYTHON_VERSION = re.compile(
+    r"\b(?:version_info|hexversion|python_version(?:_tuple)?)\b"
+    r"|\bsys\.version\b|\bsys\.implementation\.version\b"
+)
+
+
+def test_no_source_module_branches_on_the_python_version():
+    """The 3.11 leg skips coverage because it would cover the same lines as 3.12.
+    A version check in src/ would make 3.11-only lines invisible to the floor."""
+    pattern = _READS_PYTHON_VERSION
+    src = Path(__file__).resolve().parents[1] / "src"
+    hits = [
+        str(path.relative_to(src))
+        for path in sorted(src.rglob("*.py"))
+        if pattern.search(path.read_text(encoding="utf-8"))
+    ]
+    assert not hits, (
+        f"{hits} branch on the Python version: measure coverage on 3.11 again "
+        "(drop PYTEST_ADDOPTS=--no-cov in ci.yml) or keep the check out of src/"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sys\nif sys.version_info >= (3, 12): pass\n",
+        "from sys import version_info\n",
+        "import sys\nNEW = sys.hexversion > 0x030C0000\n",
+        "import platform\nV = platform.python_version_tuple()\n",
+        "from platform import python_version\n",
+        "import sys\nOLD = sys.version.startswith('3.11')\n",
+        "import sys\nNEW = sys.implementation.version >= (3, 12)\n",
+    ],
+)
+def test_the_version_guard_catches_each_way_to_read_the_python_version(source: str):
+    assert _READS_PYTHON_VERSION.search(source)
+
+
+def test_every_codecov_upload_names_its_report_with_files():
+    """codecov-action v5+ takes `files`; `file` is ignored with a warning (#1726)."""
+    uploads = [
+        (job_id, step)
+        for job_id, job in _ci_jobs().items()
+        for step in job.get("steps", [])
+        if step.get("uses", "").startswith("codecov/codecov-action@")
+    ]
+    assert uploads
+    for job_id, step in uploads:
+        assert "file" not in step.get("with", {}), job_id
+        assert step["with"]["files"] == "./coverage.xml", job_id

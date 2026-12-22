@@ -50,6 +50,7 @@ SHIPPED_SKILLS: List[str] = [
     "cao-session-liveness",
     "cao-supervisor-protocols",
     "cao-worker-protocols",
+    "cao-code-coach",
     "cao-memory",
     "cao-learning",
     "cao-workflow",

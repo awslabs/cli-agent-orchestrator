@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -1227,6 +1228,15 @@ def test_minimax_code_requires_workspace_access_confirmation():
     assert "mcode" in PROVIDERS_REQUIRING_WORKSPACE_ACCESS
 
 
+def test_vibe_requires_workspace_access_confirmation():
+    """Vibe reads and writes the workspace, so `cao launch` asks before it starts."""
+    from cli_agent_orchestrator.cli.commands.launch import (
+        PROVIDERS_REQUIRING_WORKSPACE_ACCESS,
+    )
+
+    assert "vibe" in PROVIDERS_REQUIRING_WORKSPACE_ACCESS
+
+
 # ── Server-side initial_message delivery (caom-7it) ────────────────────
 
 
@@ -1533,9 +1543,26 @@ class TestAsyncLaunchWaitsForADurableDeliveryOutcome:
         }
         result, _, _ = self._invoke([_pending_response(), failed])
         assert result.exit_code != 0
-        assert "not delivered" in result.output
-        assert "provider_init_error" in result.output
+        # The handler that writes provider_init_error also covers a failure after
+        # the send, so the CLI does not claim the message was not delivered (#882).
+        assert "was not confirmed (provider_init_error)" in result.output
+        assert "failed to initialize: boom" in result.output
         assert "Running in background" not in result.output
+
+    def test_async_provider_exit_before_the_send_says_not_delivered(self):
+        """``provider_exited`` is the one kind written only when nothing was typed."""
+        result, _, _ = self._invoke(
+            [
+                _pending_response(),
+                _failed_delivery_response(
+                    "provider_exited", "provider process exited; nothing was typed into the pane."
+                ),
+            ]
+        )
+        assert result.exit_code != 0
+        assert "Initial message was not delivered" in result.output
+        assert "(provider_exited)" in result.output
+        assert "was not confirmed" not in result.output
 
     def test_async_startup_prompt_surfaces_instead_of_dropping_the_message(self):
         result, _, _ = self._invoke(
@@ -2015,3 +2042,118 @@ def test_launch_is_quiet_about_a_scheduled_memory_sidecar():
         result = runner.invoke(launch, ["--agents", "reviewer", "--headless", "--yolo", "--memory"])
     assert result.exit_code == 0, result.output
     assert "NOT launched" not in result.output
+
+
+# ── cao launch from inside a CAO terminal: refusals and messages ─────────
+
+
+def _launch_in_terminal(monkeypatch, terminal_id, args, post_setup=None, wait_side_effect=None):
+    if terminal_id is None:
+        monkeypatch.delenv("CAO_TERMINAL_ID", raising=False)
+    else:
+        monkeypatch.setenv("CAO_TERMINAL_ID", terminal_id)
+    with (
+        patch("cli_agent_orchestrator.cli.commands.launch.api_http.post") as mock_post,
+        patch("cli_agent_orchestrator.cli.commands.launch.get_backend"),
+        patch("cli_agent_orchestrator.cli.commands.launch.wait_until_terminal_status"),
+        patch(
+            "cli_agent_orchestrator.cli.commands.launch.wait_for_initial_delivery",
+            side_effect=wait_side_effect,
+        ),
+    ):
+        mock_post.return_value.json.return_value = {"session_name": "s", "id": "t", "name": "n"}
+        mock_post.return_value.raise_for_status.return_value = None
+        if post_setup:
+            post_setup(mock_post.return_value)
+        result = CliRunner().invoke(launch, ["--agents", "test-agent", *args])
+    return result, mock_post
+
+
+def test_launch_refuses_a_malformed_cao_terminal_id(monkeypatch):
+    result, mock_post = _launch_in_terminal(monkeypatch, "not-an-id", ["--yolo"])
+    assert result.exit_code != 0
+    assert "Invalid CAO_TERMINAL_ID" in result.output
+    mock_post.assert_not_called()
+
+
+def _refuse_403(response):
+    import requests
+
+    response.status_code = 403
+    from cli_agent_orchestrator.cli.commands.launch import NO_CALLER_ROW_MARKER
+
+    # The marker the real refusal carries (pinned in test_spawn_edges_paths).
+    response.json.return_value = {"detail": f"Delegation refused: caller {NO_CALLER_ROW_MARKER}"}
+    response.raise_for_status.side_effect = requests.HTTPError("403", response=response)
+
+
+def test_launch_403_from_a_terminal_names_the_stale_id_remedy(monkeypatch):
+    result, _ = _launch_in_terminal(monkeypatch, "abcd1234", ["--yolo"], post_setup=_refuse_403)
+    assert result.exit_code != 0
+    assert "made from terminal abcd1234" in result.output
+    assert "unset CAO_TERMINAL_ID" in result.output
+
+
+def test_launch_403_from_an_operator_shell_has_no_remedy_text(monkeypatch):
+    result, _ = _launch_in_terminal(monkeypatch, None, ["--yolo"], post_setup=_refuse_403)
+    assert result.exit_code != 0
+    assert "unset CAO_TERMINAL_ID" not in result.output
+
+
+def test_launch_headless_failed_start_from_a_terminal_names_the_inbox(monkeypatch):
+    boom = click.ClickException(
+        "Failed to poll terminal delivery state: 404 Client Error: Not Found for url: "
+        "http://localhost:9889/terminals/t"
+    )
+    result, _ = _launch_in_terminal(
+        monkeypatch, "abcd1234", ["--headless", "--yolo", "do it"], wait_side_effect=boom
+    )
+    assert result.exit_code != 0
+    assert "inbox of terminal abcd1234" in result.output
+
+
+def test_launch_headless_failed_start_from_an_operator_shell_is_unchanged(monkeypatch):
+    boom = click.ClickException(
+        "Failed to poll terminal delivery state: 404 Client Error: Not Found for url: "
+        "http://localhost:9889/terminals/t"
+    )
+    result, _ = _launch_in_terminal(
+        monkeypatch, None, ["--headless", "--yolo", "do it"], wait_side_effect=boom
+    )
+    assert result.exit_code != 0
+    assert "inbox of terminal" not in result.output
+
+
+def test_launch_prompt_says_the_ceiling_is_capped_by_the_launching_terminal(monkeypatch):
+    result, _ = _launch_in_terminal(monkeypatch, "abcd1234", [], post_setup=None)
+    assert "(capped by the ceiling of terminal abcd1234)" in result.output
+    result, _ = _launch_in_terminal(monkeypatch, None, [], post_setup=None)
+    assert "capped by the ceiling" not in result.output
+
+
+def test_launch_ceiling_403_from_a_terminal_gives_no_unset_remedy(monkeypatch):
+    import requests
+
+    def refuse(response):
+        response.status_code = 403
+        response.json.return_value = {
+            "detail": "Delegation refused: terminal abcd1234 may not launch with execute_bash."
+        }
+        response.raise_for_status.side_effect = requests.HTTPError("403", response=response)
+
+    result, _ = _launch_in_terminal(monkeypatch, "abcd1234", ["--yolo"], post_setup=refuse)
+    assert result.exit_code != 0
+    assert "unset CAO_TERMINAL_ID" not in result.output
+
+
+def test_launch_headless_auth_failure_from_a_terminal_is_not_called_a_failed_start(monkeypatch):
+    # A 401 whose URL happens to contain "404" is still not a removed terminal.
+    boom = click.ClickException(
+        "Failed to poll terminal delivery state: 401 Client Error: Unauthorized for url: "
+        "http://localhost:9889/terminals/a4041234"
+    )
+    result, _ = _launch_in_terminal(
+        monkeypatch, "abcd1234", ["--headless", "--yolo", "do it"], wait_side_effect=boom
+    )
+    assert result.exit_code != 0
+    assert "inbox of terminal" not in result.output

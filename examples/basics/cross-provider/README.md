@@ -6,10 +6,12 @@ their frontmatter.
 
 ## How It Works
 
-Each worker profile is identical to its counterpart in `examples/basics/assign/` except for
-the added `provider` field. When a supervisor calls `assign` or `handoff` with one of
-these profiles, CAO reads the `provider` key and launches the worker on that provider —
-regardless of which provider the supervisor is running on.
+Each data-analysis worker profile (`data_analyst_*` and `report_generator_*`) is based on
+its counterpart in `examples/basics/assign/` and adds a `provider` field;
+`developer_vibe.md` is the built-in `developer` profile with `provider: vibe`. When a
+supervisor calls `assign` or `handoff` with one of these profiles, CAO reads the
+`provider` key and launches the worker on that provider — regardless of which provider the
+supervisor is running on.
 
 ## Profiles
 
@@ -42,6 +44,16 @@ if you want to use other providers:
 | Profile | Provider Override |
 |---------|------------------|
 | `report_generator_codex.md` | `codex` |
+
+### Developer on Mistral Vibe
+
+| Profile | Provider Override |
+|---------|------------------|
+| `developer_vibe.md` | `vibe` |
+
+The built-in `developer` profile with `provider: vibe`. A supervisor on any provider
+reaches it by name, for example with `handoff` and `agent_profile: developer_vibe`.
+See [docs/vibe-cli.md](../../../docs/vibe-cli.md).
 
 ## Setup
 
@@ -144,7 +156,7 @@ mcpServers:
 
 Valid provider values: `kiro_cli`, `claude_code`, `codex`, `antigravity_cli`,
 `kimi_cli`, `qwen_cli`, `copilot_cli`, `opencode_cli`, `cursor_cli`, `hermes`,
-`grok_cli`, `omp`, `mcode`.
+`grok_cli`, `omp`, `mcode`, `vibe`.
 
 ## E2E Tests
 
