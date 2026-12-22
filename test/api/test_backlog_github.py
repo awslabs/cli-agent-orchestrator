@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import sqlite3
 from test.api.test_backlog import (  # noqa: F401
     ARTIFACT,
@@ -16,7 +17,9 @@ from test.api.test_backlog import (  # noqa: F401
     register,
     show,
     status,
+    submit,
 )
+from test.api.test_backlog_agents import configure as configure_agents
 from test.api.test_backlog_attempts import clock  # noqa: F401
 from test.api.test_backlog_attempts import configure as configure_attempts
 from test.api.test_backlog_attempts import feed, observe, rows, tables
@@ -25,6 +28,8 @@ from uuid import uuid4
 
 import pytest
 
+from cli_agent_orchestrator.security import auth
+from cli_agent_orchestrator.services import task_service
 from cli_agent_orchestrator.services.backlog import migration, store
 
 REPO = "owner/repo"
@@ -549,3 +554,163 @@ def test_invalid_github_leaves_are_rejected(isolated, tmp_path, check):
         register(api, tmp_path)
         response = post(api, {"kind": "add", "key": "bad", "title": "Bad", "check": check})
         assert response.status_code == 422, response.text
+
+
+@pytest.mark.parametrize("mode", ["attempts-off", "attempts-on", "agents-on"])
+def test_caller_id_refused_with_zero_rows(isolated, tmp_path, clock, mode):
+    database, settings = isolated
+    if mode == "agents-on":
+        configure_agents(settings)
+    else:
+        configure_attempts(settings, attempts=mode == "attempts-on")
+    with client() as api:
+        register(api, tmp_path)
+        for fields in ({"facts": {}}, {"unchanged_since": clock[0] - 1}):
+            for caller_id in ("", "deadbeef"):
+                response = api.post(
+                    f"{WORKPLACE}/requests",
+                    params={"caller_id": caller_id},
+                    json=body(clock[0], **fields),
+                    headers={"Idempotency-Key": uuid4().hex},
+                )
+                assert response.status_code == 403, response.text
+        assert rows(database, "SELECT * FROM backlog_requests") == []
+        assert rows(database, "SELECT * FROM backlog_sources") == []
+        assert rows(database, "SELECT * FROM backlog_github_facts") == []
+
+
+def test_idp_can_read_github_route_but_cannot_file_facts(isolated, tmp_path, clock, monkeypatch):
+    database, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+    monkeypatch.setenv("CAO_AUTH_JWKS_URI", "http://test.invalid/jwks")
+    monkeypatch.setenv("CAO_AUTH_ISSUER", "https://issuer.invalid")
+    monkeypatch.setattr(
+        auth,
+        "verified_claims",
+        lambda token: {
+            "iss": "https://issuer.invalid",
+            "sub": "test",
+            "scope": "cao:read cao:write",
+        },
+    )
+    headers = {"Authorization": "Bearer stub", "Idempotency-Key": "idp"}
+    with client() as api:
+        for fields in ({"facts": {}}, {"unchanged_since": clock[0] - 1}):
+            response = api.post(
+                f"{WORKPLACE}/requests", json=body(clock[0], **fields), headers=headers
+            )
+            assert response.status_code == 403, response.text
+        assert api.get(f"{WORKPLACE}/github").status_code == 401
+        assert api.get(f"{WORKPLACE}/github", headers=headers).status_code == 200
+    assert rows(database, "SELECT * FROM backlog_requests") == []
+
+
+def read_github(api):
+    response = api.get(f"{WORKPLACE}/github")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_github_route_shows_wanted_stuck_and_record_age_without_writes(isolated, tmp_path, clock):
+    database, settings = isolated
+    configure(settings)
+    original = clock[0]
+    with client() as api:
+        register(api, tmp_path)
+        assert read_github(api) == {"repos": {}, "wanted": {}, "stuck": []}
+        add(api, "draft", pr_check(1))
+        approved_check(api, "cancelled", pr_check(2))
+        submit(api, "cancel", key="cancelled")
+        approved_check(api, "done", pr_check(3))
+        approved_check(api, "closed", {"all": [pr_check(4), pr_check(4)]})
+        approved_check(api, "wrong-base", pr_check(5))
+        approved_check(api, "ci-red", pr_check(6, kind="ci_green@1"))
+        approved_check(api, "open", pr_check(7))
+        approved_check(api, "missing", pr_check(8))
+        entries = [
+            pr(3, state="merged"),
+            pr(4, state="closed"),
+            pr(5, state="merged", base="1234567890abcdef"),
+            pr(6, state="merged", ci="red"),
+            pr(7, state="open"),
+        ]
+        observed = {"prs": entries, "issues": [issue(7)]}
+        file(api, original, facts=observed)
+        refresh(api)
+        clock[0] += 123
+        with migration.connect(database, "read") as connection:
+            before = tuple(connection.iterdump())
+        assert api.get("/backlog/workplaces/other/github").status_code == 404
+        assert read_github(api) == {
+            "repos": {
+                REPO: {
+                    "source_generation": original,
+                    "source_health": "healthy",
+                    "facts_generation": original,
+                    "confirmed_generation": original,
+                    "age_ms": 123,
+                    "usable": True,
+                    "facts": observed,
+                }
+            },
+            "wanted": {REPO: {"prs": [4, 5, 6, 7, 8], "issues": []}},
+            "stuck": [
+                {"key": "ci-red", "repo": REPO, "pr": 6},
+                {"key": "closed", "repo": REPO, "pr": 4},
+                {"key": "wrong-base", "repo": REPO, "pr": 5},
+            ],
+        }
+        with migration.connect(database, "read") as connection:
+            assert tuple(connection.iterdump()) == before
+        clock[0] = original + 3_600_000
+        stale = read_github(api)
+        assert stale["repos"][REPO]["usable"] is False
+        assert stale["repos"][REPO]["age_ms"] == 3_600_000
+        assert stale["stuck"] == []
+        assert stale["wanted"] == {REPO: {"prs": [4, 5, 6, 7, 8], "issues": []}}
+
+
+def test_github_fact_canaries_stay_out_of_history_events_and_logs(
+    isolated, tmp_path, clock, caplog
+):
+    database, settings = isolated
+    configure(settings)
+    caplog.set_level(logging.DEBUG)
+    branch_digest = "a44cc156dab89f00"
+    head = "62be8b53d35f2aa1904fff5b83817cfb2edf01a2"
+    title = "GitHub title canary 9cf730"
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        response = post(api, body(clock[0], facts={"prs": [pr(title=title)]}))
+        assert response.status_code == 422, response.text
+        receipt = file(api, clock[0], facts={"prs": [pr(base=branch_digest, head=head)]})
+        refresh(api)
+        assert status(api, receipt)["status"] == "applied"
+        assert outcome(api) == ("waiting", "github_pending", "unknown")
+        for canary in (branch_digest, head, title):
+            assert canary not in response.text
+            assert canary not in caplog.text
+            for table in ("backlog_history", "cao_events"):
+                payloads = rows(database, f"SELECT payload FROM {table}")
+                assert payloads
+                assert all(canary not in payload for (payload,) in payloads)
+
+
+def test_flag_off_has_no_github_route_or_table_and_tasks_refuse_kinds(cao, tmp_path):
+    database, settings, _ = cao
+    configure(settings, backlog=False, tasks=True)
+    with client() as api:
+        assert api.get(f"{WORKPLACE}/github").status_code == 404
+        assert not [
+            path for path in api.get("/openapi.json").json()["paths"] if path.startswith("/backlog")
+        ]
+        for kind in ("pr_merged@1", "ci_green@1"):
+            task = task_service.create(
+                "work", "result", actor="owner", working_directory=str(tmp_path)
+            )
+            with pytest.raises(ValueError, match="unsupported check kind"):
+                task_service.approve(task["id"], actor="owner", check=pr_check(kind=kind))
+    assert not tables(database)

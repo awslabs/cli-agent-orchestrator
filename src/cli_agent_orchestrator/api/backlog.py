@@ -211,6 +211,11 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         _read_access(request)
         return _call(engine.workplace, _value(SLUG_ADAPTER, workplace))
 
+    @router.get(WPATH + "/github", dependencies=[READ])
+    def github(request: Request, workplace: str):
+        _read_access(request)
+        return _call(engine.github, _value(SLUG_ADAPTER, workplace))
+
     @router.get(WPATH + "/items", dependencies=[READ])
     def items(
         request: Request,
@@ -255,7 +260,15 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
     @router.post(WPATH + "/requests", dependencies=[WRITE], status_code=202)
     async def add_request(request: Request, workplace: str):
         _read_access(request)
-        intent = _model(parse_any_intent if attempts else parse_intent, await _body(request))
+        data = await _body(request)
+        if (
+            "caller_id" in request.query_params
+            and isinstance(data, dict)
+            and data.get("kind") == "observe_source"
+            and ("facts" in data or "unchanged_since" in data)
+        ):
+            raise HTTPException(403, "advisory local operator required")
+        intent = _model(parse_any_intent if attempts else parse_intent, data)
         if agents and "caller_id" in request.query_params:
             # Roles are enforced here, before any row: a refused kind writes nothing.
             slug = _value(SLUG_ADAPTER, workplace)

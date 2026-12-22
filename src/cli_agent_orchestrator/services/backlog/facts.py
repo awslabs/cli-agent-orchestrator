@@ -140,6 +140,10 @@ def _leaves(spec: dict) -> Iterator[dict]:
             yield from _leaves(child)
 
 
+def github_leaves(spec: dict) -> Iterator[dict]:
+    return (leaf for leaf in _leaves(spec) if leaf["kind"] in GITHUB_KINDS)
+
+
 def addressed_to_local_operator(check: dict | None) -> bool:
     return check is not None and any(
         leaf["kind"] == "person_accepted@1" and leaf["who"] == LOCAL_OPERATOR.identity

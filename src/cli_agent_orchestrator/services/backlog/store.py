@@ -2,12 +2,15 @@
 
 import json
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict
 from typing import cast
 
-from . import conductor, requests
+from cli_agent_orchestrator.services.done_checks import evaluate_facts
+
+from . import conductor, facts, requests
 from .models import (
+    GITHUB_SOURCE_PREFIX,
     ITEM_FINAL,
     Attempt,
     CloseAttempt,
@@ -507,6 +510,51 @@ def attempt_status(connection: sqlite3.Connection, slug: str) -> dict:
         "live_attempts": live,
         "heavy_live": heavy,
         "conductor": "unbound" if row is None else row[0],
+    }
+
+
+def github(connection: sqlite3.Connection, slug: str, now: int) -> dict:
+    workplace(connection, slug)
+    sources = load_sources(connection, slug)
+    pull_requests = facts.github_prs(sources, now)
+    repos = {}
+    for source_key, source in sorted(sources.items()):
+        record = source.github
+        if record is None:
+            continue
+        confirmed = source.github_confirmed
+        repos[source_key.removeprefix(GITHUB_SOURCE_PREFIX)] = {
+            "source_generation": source.generation,
+            "source_health": source.health,
+            "facts_generation": record.facts_generation,
+            "confirmed_generation": record.confirmed_generation,
+            "age_ms": now - (source.observed_at if confirmed else record.facts_generation),
+            "usable": confirmed and source.available(now),
+            "facts": record.facts.model_dump(exclude_none=True),
+        }
+    wanted: dict[str, set[int]] = defaultdict(set)
+    stuck = set()
+    for key, check in connection.execute(
+        """SELECT i.item_key,i.check_spec FROM backlog_items i JOIN backlog_projection p
+             ON p.workplace=i.workplace AND p.item_id=i.item_id
+           WHERE i.workplace=? AND i.approved_at IS NOT NULL AND i.check_spec IS NOT NULL
+             AND p.state NOT IN ('done','cancelled')""",
+        (slug,),
+    ):
+        for leaf in facts.github_leaves(json.loads(check)):
+            repo, number = leaf["repo"], leaf["pr"]
+            wanted[repo].add(number)
+            pr = pull_requests.get((repo, number))
+            if (
+                pr is not None
+                and pr.state != "open"
+                and evaluate_facts(leaf, facts.github_observation(leaf, pr)) != "pass"
+            ):
+                stuck.add((key, repo, number))
+    return {
+        "repos": repos,
+        "wanted": {repo: {"prs": sorted(wanted[repo]), "issues": []} for repo in sorted(wanted)},
+        "stuck": [{"key": key, "repo": repo, "pr": number} for key, repo, number in sorted(stuck)],
     }
 
 
