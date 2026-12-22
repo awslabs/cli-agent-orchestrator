@@ -3,8 +3,11 @@
 CAO's own linter and input loader must accept the script, its default providers must be ones
 that CAO knows, a scratch copy of it must find the kit through ``kit_dir``, and a run with
 stubbed agent steps must stop with a reason and report every summary key. The real provider
-commands must forward both workflow IDs to the reviewer's MCP server. The more detailed tests
-live in examples/showcases/evolution-agent/tests/, which CI does not collect.
+commands must forward both workflow IDs to the reviewer's MCP server. The gate must reject a
+request for changes, a blocking finding, a malformed or missing report, and changed evidence.
+The weekly guard must allow a fresh run and explain skips for checkpoints, open holds and
+leftover files. The more detailed tests live in examples/showcases/evolution-agent/tests/,
+which CI does not collect.
 """
 
 import importlib
@@ -16,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -182,7 +186,7 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
     """Distil a winning patch and read the two reports on its actual review checkout."""
     from distiller import distill_patch
     from evaluator import BoundedEvaluator, HoldoutGate
-    from integrity import EvaluatorManifest
+    from integrity import EvaluatorManifest, IntegrityError
     from review_gate import build_local_review_evidence, run_review_gate
     from worktree import WorktreeManager
 
@@ -233,10 +237,44 @@ def test_distill_and_review_a_fixture_patch(tmp_path, target_repo):
             gate = run_review_gate(
                 evidence, checkout, step_fn=agent_step, read_view=lambda: view, attempt="1"
             )
-        assert gate.approved and [v.summary for v in gate.verdicts] == [
-            f"claude_code {summary}",
-            f"codex {summary}",
-        ]
+            assert gate.approved and [v.summary for v in gate.verdicts] == [
+                f"claude_code {summary}",
+                f"codex {summary}",
+            ]
+
+            approval = {"verdict": "approve", "blocking_findings": 0, "summary": "ok"}
+
+            def check_rejected(report):
+                """One bad report must block the patch even when the other reviewer approves."""
+                view = {}
+
+                def review_step(provider, agent, prompt, *, step_id, **options):
+                    """Store the supplied report only for the second reviewer."""
+                    output = json.dumps(approval) if provider == "claude_code" else report
+                    view[step_id] = {"id": step_id, "state": "completed", "output_json": output}
+                    return SimpleNamespace(output="done")
+
+                result = run_review_gate(
+                    evidence, checkout, step_fn=review_step, read_view=lambda: view, attempt="1"
+                )
+                assert result.approved is False
+                assert [v.approved for v in result.verdicts] == [True, False]
+
+            check_rejected(json.dumps(approval | {"verdict": "changes_requested"}))
+            check_rejected(json.dumps(approval | {"blocking_findings": 1}))
+            check_rejected("not JSON")
+            check_rejected(None)
+
+            def change_diff(provider, agent, prompt, **options):
+                """Replace the diff during the first review, with both reviewers approving."""
+                if provider == "claude_code":
+                    (evidence / "diff.patch").write_text("diff --git a/x b/x\n")
+                return agent_step(provider, agent, prompt, **options)
+
+            with pytest.raises(IntegrityError, match="changed during the review"):
+                run_review_gate(
+                    evidence, checkout, step_fn=change_diff, read_view=lambda: view, attempt="1"
+                )
 
 
 @pytest.fixture
@@ -291,3 +329,25 @@ def test_the_weekly_flow_passes_cao_flow_checks_with_a_provider_that_cao_knows()
     assert os.access(KIT / metadata["script"], os.X_OK)
     is_due = runpy.run_path(str(KIT / metadata["script"]))["is_due"]
     assert all(is_due(fire.date()) for fire in next_fire_times(metadata["schedule"], 10))
+
+
+@pytest.mark.parametrize(
+    "filename, contents, reason",
+    [
+        ("state.json", '{"state": {"ledger": {"reserved": {}}}}', "a run's checkpoint"),
+        ("state.json", '{"state": {"ledger": {"reserved": {"attempt": "0.50"}}}}', "open hold"),
+        ("state.json", "not JSON", "unreadable checkpoint"),
+        ("state.json.staged", "", "leftover files"),
+        ("state.json.patches/winner.diff", "", "leftover files"),
+    ],
+)
+def test_weekly_guard_explains_what_blocks_a_due_run(tmp_path, capsys, filename, contents, reason):
+    """A due run can start until a checkpoint, staged diff or leftover patch blocks it."""
+    decide = runpy.run_path(str(KIT / "evolution_schedule_guard.py"))["decide"]
+    sunday, state = date(2026, 1, 4), tmp_path / "state.json"
+    assert decide(sunday, state)["execute"] is True
+    path = tmp_path / filename
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(contents)
+    assert decide(sunday, state)["execute"] is False
+    assert reason in capsys.readouterr().err
