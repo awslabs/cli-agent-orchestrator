@@ -846,6 +846,39 @@ The spec-route scope checks apply when authentication is enabled.
   retention note in [Configuration](configuration.md#memory-memory). It is a
   superset of the older status-snapshot shape, so callers reading only
   `state`/`current_step_id`/`steps[].{id,state,attempts}` are unaffected.
+  The terminal journal write is made up to three times (two retries). If every
+  attempt fails, the server logs `terminal journal write failed for run '<run_id>'`
+  at ERROR, and this route reports the run's in-memory terminal `state` and
+  `current_step_id`, so `cao workflow wait` and MCP `workflow_wait` end. The journal
+  row stays non-terminal, and nothing repairs it yet (reconciling it is tracked in
+  [#1663](https://github.com/awslabs/cli-agent-orchestrator/issues/1663)). To
+  recover such a run:
+
+  1. Check the run. `cao workflow status <run_id>` shows the terminal state.
+     `cao workflow result <run_id>`, `GET /workflows/runs` and the result that MCP
+     `workflow_wait` returns still show the row's non-terminal state, and
+     `cao workflow events` keeps following the run. Ctrl-C stops `cao workflow wait`
+     or `cao workflow events` without cancelling the run.
+  2. Note the terminal state now. It is held only in memory: after a restart the
+     status route reads the row again and reports the run as running.
+  3. Cancel and delete are refused until a restart: `cao workflow cancel` answers
+     `409` because the in-memory run is terminal, and `DELETE
+     /workflows/runs/{run_id}` answers `409` because the row is not.
+  4. Fix what made the write fail (the logged error names it), then restart
+     cao-server. Until step 5, the status route reports the run as running, so
+     `cao workflow wait` on it polls until you press Ctrl-C.
+  5. Cancel the run. The row is marked `cancelled`, even for a run that had
+     completed, and the status and result routes then agree.
+     - Script run: `cao workflow cancel <run_id>` marks the row `cancelled` at any
+       point after the restart.
+     - YAML run: until #1663 lands, `cao workflow cancel <run_id>` marks the row
+       `cancelled` only when it is the first request for the run after the
+       restart. A status read first (`cao workflow status`, `cao workflow wait`,
+       the web UI) loads the run back into memory with nothing driving it. Cancel
+       then answers `200`, but the row stays `running`. If that happens, restart
+       cao-server again and cancel the run before anything reads it.
+       `cao workflow resume <run_id>` also accepts the row, but it runs again every
+       step that is not journaled as completed.
   - `steps[].terminal_id` is set as soon as the step's terminal exists, while the step
     runs. Before the run view it was set only after the step ended, and never for YAML
     runs.
