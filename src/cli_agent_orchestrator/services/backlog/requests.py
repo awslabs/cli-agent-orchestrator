@@ -12,6 +12,8 @@ from . import facts, history
 from .models import (
     APPLIED_SLICE2_KINDS,
     DAY_MS,
+    GITHUB_CLOCK_SKEW_MS,
+    GITHUB_SOURCE_PREFIX,
     ITEM_FINAL,
     LOCAL_OPERATOR,
     SLICE2_KINDS,
@@ -26,6 +28,7 @@ from .models import (
     ClearConductor,
     CloseAttempt,
     Dependency,
+    GitHubRecord,
     Hold,
     HoldIntent,
     Intent,
@@ -362,6 +365,33 @@ def _not_own_item(snapshot: Snapshot, request: Pending, item: Item) -> bool:
     return False
 
 
+def _observe_source(snapshot: Snapshot, request: Pending, intent: ObserveSource) -> Applied:
+    key, generation, received = intent.source_key, intent.source_generation, request.received_at
+    old = snapshot.sources.get(key)
+    ceiling = received + GITHUB_CLOCK_SKEW_MS
+    github_key = key.startswith(GITHUB_SOURCE_PREFIX)
+    if github_key and generation > ceiling:
+        return Applied(request, reason="stale_generation")
+    if (
+        old is not None
+        and generation <= old.generation
+        and not (github_key and old.generation > ceiling)
+    ):
+        return Applied(request, reason="stale_generation")
+    github = old.github if old is not None else None
+    if intent.facts is not None:
+        github = GitHubRecord(generation, generation, intent.facts)
+    elif intent.unchanged_since is not None:
+        if github is None or intent.unchanged_since != github.facts_generation:
+            return Applied(request, reason="stale_generation")
+        github = replace(github, confirmed_generation=generation)
+    elif github is not None:
+        github = replace(github, confirmed_generation=None)
+    observed_at = min(generation, received) if intent.confirms_github else received
+    snapshot.sources[key] = Source(generation, intent.source_health, observed_at, github)
+    return Applied(request)
+
+
 def _apply(plan: Plan, request: Pending, now: int) -> Applied:
     snapshot = plan.snapshot
     intent = request.intent
@@ -394,13 +424,7 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
     if isinstance(intent, Approve):
         return _approve(plan, request, intent, now)
     if isinstance(intent, ObserveSource):
-        old = snapshot.sources.get(intent.source_key)
-        if old is not None and intent.source_generation <= old.generation:
-            return Applied(request, reason="stale_generation")
-        snapshot.sources[intent.source_key] = Source(
-            intent.source_generation, intent.source_health, request.received_at
-        )
-        return Applied(request)
+        return _observe_source(snapshot, request, intent)
     if isinstance(intent, (ObserveAttempt, CloseAttempt)):
         return _apply_attempt(plan, request, intent, now)
     if isinstance(intent, Accept):

@@ -18,6 +18,7 @@ MAX_REPO_PATH = 1024
 MAX_BRANCH_NAME = 200
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _BRANCH = re.compile(r"[A-Za-z0-9._/-]+")
+_GITHUB_REPO = re.compile(r"[a-z0-9_-][a-z0-9._-]*/[a-z0-9._-]+")
 PERSON_ACCEPTANCE_CHANNEL = "cli"
 APPROVAL_POLICY = "owner_or_cli"
 
@@ -68,6 +69,15 @@ def valid_repo_path(repo: object) -> bool:
     if any(ord(char) < 32 or ord(char) == 127 for char in repo) or os.pathsep in repo:
         return False
     return repo == "." or all(part not in ("", ".", "..") for part in repo.split("/"))
+
+
+def valid_github_repo(repo: object) -> bool:
+    return (
+        isinstance(repo, str)
+        and len(repo) <= 110
+        and _GITHUB_REPO.fullmatch(repo) is not None
+        and repo.split("/")[1] not in {".", ".."}
+    )
 
 
 def _validate_git(node: dict, working_directory: Path) -> None:
