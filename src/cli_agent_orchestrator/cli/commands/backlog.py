@@ -2,6 +2,7 @@
 
 import json
 import os
+from difflib import get_close_matches
 from functools import wraps
 from uuid import uuid4
 
@@ -21,8 +22,8 @@ workplace_option = click.option("--workplace", required=True, metavar="SLUG")
 json_option = click.option("--json", "as_json", is_flag=True, help="Print JSON.")
 SLICE1_STATES = ("waiting", "unknown", "queued", "ready", "done", "cancelled")
 ATTEMPT_LEAVES = frozenset({"attempts", "close-attempt"})
-# Slice 3 (3a-1): listed and found only while the CLI's settings show wakes active.
-WAKE_LEAVES = frozenset({"wakes"})
+# Slice 3 (3a-1, 3a-2): listed and found only while the CLI's settings show wakes active.
+WAKE_LEAVES = frozenset({"wakes", "needs-you"})
 weights = click.Choice(["light", "heavy"])
 
 
@@ -63,6 +64,16 @@ class _BacklogGroup(click.Group):
         if cmd_name in WAKE_LEAVES and not _wakes_visible():
             return None
         return super().get_command(ctx, cmd_name)
+
+    def resolve_command(self, ctx, args):
+        try:
+            return super().resolve_command(ctx, args)
+        except click.UsageError as exc:
+            # Click 8.4 suggests from every registered name, so it would name the hidden leaf.
+            if getattr(exc, "possibilities", None) and not _wakes_visible():
+                names = [name for name in self.commands if name != "needs-you"]
+                setattr(exc, "possibilities", get_close_matches(args[0], names))
+            raise
 
 
 @click.group(cls=_BacklogGroup)
@@ -500,6 +511,25 @@ def wakes(workplace, preview, after, as_json):
         click.echo(f"{wake['wake_id'][:12]}  {wake['path']}  {wake['status']}  {keys}")
     if value["next_cursor"] is not None:
         click.echo(f"Next cursor: {value['next_cursor']}")
+
+
+@backlog.command("needs-you")
+@workplace_option
+@json_option
+def needs_you(workplace, as_json):
+    """List what in the workplace is waiting for you, and how to act on it."""
+    value = _call("GET", _path(workplace) + "/needs-you")
+    if as_json:
+        _show(value, True)
+        return
+    for row in value["items"]:
+        mark = "  (simulated)" if row.get("simulated") else ""
+        line = (
+            f"{row['reason']}  {row.get('key', row['workplace'])}  since {row['waiting_since']}"
+            f"  {row['action']}{mark}"
+        )
+        # A hold's ask and a group are free text: print no control character to the terminal.
+        click.echo("".join(char if char.isprintable() else "?" for char in line))
 
 
 @backlog.group()
