@@ -643,7 +643,7 @@ spelling of each key. The keys don't appear in `cao config list`.
 
 ### The wake rule
 
-Each ready item gets one decision, the first gate it fails, in this order:
+Each item with an open or suspended ready episode, or an active hold, gets one decision, the first gate it fails, in this order:
 
 1. `not_ready`: the item isn't `ready`.
 2. `attempt_live`: it has a live attempt.
@@ -675,7 +675,7 @@ cao backlog wakes --workplace SLUG --after CURSOR --json
 ```
 
 The preview reads the last committed projection and writes nothing. For each
-ready item it shows the decision, the episode, the wake count and
+such item it shows the decision, the episode, the wake count and
 `ready_before_counts`, which is true when the item passes gates 1 to 6 and only
 the episode cap or spacing can hold it back. It
 lists the items a pass would wake in `would_send`, which is empty while a
@@ -687,7 +687,7 @@ Each pass that picks items writes one ledger row with path and status
 The pass runs once, after a refresh succeeds, and spacing then holds back the
 items it picked. A unique index also allows only one row per refresh and path.
 The ledger
-holds IDs, keys, times and counts, never titles or other item text.
+stores IDs, times and counts, never titles or other item text; the route adds each item's key.
 
 Per workplace, `GET /backlog/status?workplace=SLUG` reports `wake` with the
 mode, the conductor gate, the workplace gate (null when open),
