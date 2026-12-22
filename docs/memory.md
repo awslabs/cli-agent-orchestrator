@@ -136,12 +136,14 @@ change.
 CAO terminal), whether the read was local or came from another node, the size of
 the reply in bytes, and the note's key, scope, scope ID and source (`native` or
 `vault`). For session and agent notes the scope ID is stored as a digest,
-because it is the session or profile name.
+because it is the session or profile name. The digest has no salt: anyone who
+can read the database can test a guessed session or profile name against it, and
+the terminal ID links to launch records that hold those names.
 
-**What is never stored:** note text, titles, tags, file paths, queries, task
-text, the working directory, the profile or the session name. A key can still
-hint at the content: when an agent gives no key, CAO builds one from the first
-six words of the note.
+**What a receipt never holds:** note text, titles, tags, file paths, queries,
+task text, the working directory, or the profile or session name in plain text.
+A key can still hint at the content: when an agent gives no key, CAO builds one
+from the first six words of the note.
 
 **Remote memory owners:** with `CAO_MEMORY_API_URL` set, the node that owns the
 notes writes the receipt, and that node's switch decides. The terminal ID in
@@ -155,15 +157,24 @@ process ends first, the count is lost, so reports say "at least".
 **Limits:** one terminal keeps at most 2,000 receipts; later ones are only
 counted, in one `gap` row. The server deletes receipts older than 90 days, and
 the oldest ones above 300,000 stored note names, when it starts and then once a
-day. This also happens with the switch off.
+day. This also happens with the switch off. Receipts marked `remote` have a
+total of their own, 50,000 names, and never push out local ones. Ages follow the
+system clock: if it jumps far ahead, a sweep can delete receipts early, and a
+receipt written during the jump stays longer.
 
 **Forgetting:** when a note is forgotten or expires, its key and scope ID are
 removed from its receipts and the counts stay. This also happens with the
-switch off. If the database stays busy for about five seconds, the forget still
-succeeds, the name stays until its receipts age out, and the log says so. A
-note that is only updated or superseded keeps its receipts. Recall, injection,
-ranking and expiry never read receipts, so a receipt never causes a note to be
-deleted.
+switch off, and when `cao memory heal` deletes a note. If the database stays busy
+for about five seconds, the forget still succeeds, the name stays until its
+receipts age out, and the log says so. A note that is only updated or superseded
+keeps its receipts, but an OKF import that replaces a note clears its name from
+them, because the import forgets the old note first. Recall, injection, ranking
+and expiry never read receipts, so a receipt never causes a note to be deleted.
+
+If a note is forgotten while an agent opens it, CAO checks again after writing
+the receipt and removes the name. The name can still stay until the receipt ages
+out if the process stops between those two steps, or if the database is busy for
+more than 250 ms at that moment, which the log then says.
 
 **Who can read them:** `cao memory doctor --check usage`, on the server host,
 is the only reader. No HTTP route, MCP tool or web page shows receipts. CAO
