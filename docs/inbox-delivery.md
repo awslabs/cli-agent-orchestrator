@@ -48,15 +48,15 @@ Storing a message, opening its wait, typing it and closing the wait are separate
 
 - A wait whose message was delivered but that had not started is started. You hear about it when the worker stops, as usual.
 - A reply that was stored but not yet linked to your wait is linked, so you are not told that the worker went idle without answering.
-- A follow-up to your own worker that was stored without a wait gets one, unless the worker has written to you since: any later message from it ends the wait.
-- A message that failed for good, but was not reported yet, is reported to its sender. If your own `send_message` call already returned that failure, you can get it a second time as a notice when the server stopped before the wait closed. That is usually a matter of milliseconds, but if the worker wrote to you while your message was being typed, the wait stays open until the worker's message is delivered.
+- A follow-up to your own worker that was stored without a wait gets one. It gets none if the worker has written to you since, because any later message from it ends the wait, or if a wait between the two of you has ended since: then the server was still running, and the follow-up was not cut off.
+- A message that failed for good, but was not reported yet, is reported to its sender. If your own `send_message` call already returned that failure, you can get it a second time as a notice when the server stopped in the few milliseconds before the failure was settled.
 - A wait on a worker that no longer exists is closed, with a notice.
 
-A row that cannot be read is skipped and named in the server log by its id. The other waits are still put right.
+A message with an unknown status or an unreadable date, and a wait that cannot be read, are skipped and named in the server log by their ids. The other waits are still put right, and nobody waits for good because of such a message: you hear about it when the worker stops. CAO cannot notice a row whose values can be read but are wrong, such as another sender's id.
 
 Three things cannot be recovered:
 
-- **A message that was being typed.** CAO marks a message DELIVERED just before it types it, so afterwards it cannot tell whether the text arrived, and does not type it again. If the message was a follow-up, you still hear when the worker stops.
+- **A message that was being typed.** CAO marks a message DELIVERED just before it types it, so afterwards it cannot tell whether the text arrived, and does not type it again. If the message was a follow-up, you still hear when the worker stops. If the first task or an earlier message shares its wait with a follow-up, and that wait ends with a notice at the start, the follow-up gets no wait of its own.
 - **A new wait asked for with `expect_reply`** on a terminal that is not your worker, when the server stops before it answers your `send_message`. The call then fails. Check the receiver's terminal, and send the message again if it did not arrive.
 - **Terminals lost in a reboot of the machine.** Their rows are still there but their panes are gone, so CAO cannot tell whether those workers ended. Waits on them stay open until those terminals are deleted or cleaned up.
 
