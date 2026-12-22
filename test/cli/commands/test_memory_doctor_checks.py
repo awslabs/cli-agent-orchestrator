@@ -1042,3 +1042,181 @@ def test_entry_timestamps_follow_the_recall_parser_heading_rule(store):
     untimed = {n["key"] for n in report["expiry"]["no_timestamp_notes"]}
     assert untimed == {"time-later", "entry-word"}
     assert report["recall"]["saves"]["files"] == {"notes": 3, "entries": 1}
+
+
+# =============================================================================
+# Refusal and error paths
+# =============================================================================
+
+
+def _invoke(*args: str):
+    return CliRunner().invoke(memory, ["doctor", *args])
+
+
+def test_fixtures_and_a_check_together_are_refused(store):
+    store.note("alpha-note")
+
+    result = _invoke("--fixtures", "--check", "state")
+
+    assert result.exit_code == 2
+    assert "Run --fixtures and --check separately." in result.output
+    assert "DRY-RUN" not in result.output and "state notes" not in result.output
+
+
+def test_sample_out_without_the_families_check_is_refused(store, tmp_path):
+    _family_store(store, 1)
+    target = tmp_path / "sample.csv"
+
+    result = _invoke("--check", "state", "--sample-out", str(target))
+
+    assert result.exit_code == 2
+    assert "--sample-out needs --check families (or all)." in result.output
+    assert not target.exists()
+
+
+def test_sample_out_naming_an_existing_file_is_refused_and_leaves_it(store, tmp_path):
+    _family_store(store, 1)
+    target = tmp_path / "sample.csv"
+    target.write_text("keep me\n", encoding="utf-8")
+
+    result = _invoke("--check", "families", "--sample-out", str(target))
+
+    assert result.exit_code == 2
+    assert "--sample-out must name a new file." in result.output
+    assert target.read_text(encoding="utf-8") == "keep me\n"
+
+
+def test_sample_out_inside_the_database_folder_is_refused(store):
+    _family_store(store, 1)
+    target = store.db_path.parent / "sample.csv"
+
+    result = _invoke("--check", "families", "--sample-out", str(target))
+
+    assert result.exit_code == 2
+    assert "outside the memory home and the database folder" in result.output
+    assert not target.exists()
+
+
+def _labels_file(tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "labels.csv"
+    if kind == "not-utf8":
+        path.write_bytes(b"key_a,key_b,label\n\xff\xfe,b,same\n")
+    elif kind == "malformed":
+        # One cell over the csv module's field limit: the reader raises csv.Error.
+        path.write_text("key_a,key_b,label\n" + "x" * 200_000 + ",b,same\n", encoding="utf-8")
+    else:
+        path.write_text("key_a,key_b,label\na,b,same\n", encoding="utf-8")
+        real_open = Path.open
+
+        def refusing_open(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", refusing_open)
+    return path
+
+
+@pytest.mark.parametrize("kind", ["not-utf8", "malformed", "unreadable"])
+def test_a_labels_file_that_cannot_be_read_is_an_input_error(store, tmp_path, monkeypatch, kind):
+    _family_store(store, 1)
+    labels = _labels_file(tmp_path, kind, monkeypatch)
+
+    result = _invoke("--check", "families", "--labels", str(labels))
+
+    assert result.exit_code == 1
+    assert f"cannot read labels file {labels}" in result.output
+    assert isinstance(result.exception, SystemExit)  # a clean refusal, not a traceback
+
+
+@pytest.mark.parametrize("missing", ["key_a", "key_b", "label"])
+def test_a_labels_file_without_a_needed_column_is_an_input_error(store, tmp_path, missing):
+    _family_store(store, 1)
+    columns = [c for c in ("pair_id", "scope", "key_a", "key_b", "signal", "label") if c != missing]
+    labels = tmp_path / "labels.csv"
+    with labels.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        writer.writerow({c: "same" if c == "label" else "note-0-a" for c in columns})
+
+    result = _invoke("--check", "families", "--labels", str(labels))
+
+    assert result.exit_code == 1
+    assert "labels file needs key_a, key_b and label columns" in result.output
+
+
+@pytest.mark.parametrize("failure", ["not-a-database", "open-fails"])
+def test_an_unreadable_database_is_reported_as_unreadable(store, monkeypatch, failure):
+    store.note("night-handoff", access_count=3)
+    if failure == "not-a-database":
+        store.db_path.write_bytes(b"this is not an sqlite file\n" * 64)
+    else:
+
+        def refuse(_path):
+            raise sqlite3.OperationalError("unable to open database file")
+
+        monkeypatch.setattr(memory_doctor, "_connect_read_only", refuse)
+
+    report = _run("--check", "state", "--check", "recall", "--check", "usage")
+    text = _text("--check", "recall")
+
+    assert report["store"]["db"] == "unreadable"
+    assert report["store"]["relationships"] == "unreadable"
+    assert report["checks"]["recall"]["saves"]["db"]["metadata_rows"] is None
+    assert report["checks"]["recall"]["saves"]["differ"] is False
+    assert report["checks"]["usage"]["returned"]["notes"] is None
+    assert report["checks"]["state"]["notes"][0]["access_count"] is None
+    assert "db=unreadable" in text and "db n/a rows" in text
+
+
+def test_a_compiled_topic_counts_only_canonical_entry_headings(store):
+    """A cao-compiled topic splits on exact ``## <ISO>`` headings only, as recall does."""
+    path = store.note("compiled-topic", dates=())
+    header = path.read_text(encoding="utf-8").splitlines()[0]
+    path.write_text(
+        "\n".join(
+            [
+                header,
+                "<!-- cao-compiled: 2026-01-03T00:00:00Z entries=2 -->",
+                "",
+                "# compiled-topic",
+                "",
+                "## 2026-01-02T03:04:05Z",
+                "first entry",
+                "",
+                "## 2026-01-01T03:04:05Z (edited)",
+                "body text, not an entry, in a compiled topic",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    legacy = store.note("legacy-topic", dates=())
+    legacy.write_text(
+        legacy.read_text(encoding="utf-8") + "## 2026-01-01T03:04:05Z (edited)\nan entry\n",
+        encoding="utf-8",
+    )
+
+    report = _run("--check", "recall", "--check", "expiry")["checks"]
+
+    assert report["recall"]["saves"]["files"] == {"notes": 2, "entries": 2}
+    assert report["expiry"]["no_timestamp"] == 0
+
+
+def test_unparsable_index_dates_count_only_the_ones_expiry_would_reach(store):
+    store.note("bad-project", scope="project", scope_id="p", index_updated="2026-13-45")
+    store.note(
+        "bad-feedback",
+        scope="project",
+        scope_id="p",
+        memory_type="feedback",
+        index_updated="yesterday",
+    )
+    store.note("bad-global", index_updated="2026-01-01")
+
+    report = _run("--check", "expiry")["checks"]["expiry"]
+
+    flags = {n["key"]: n["subject_to_expiry"] for n in report["unparsable_notes"]}
+    assert flags == {"bad-project": True, "bad-feedback": False, "bad-global": False}
+    assert report["unparsable_index_dates"] == 3
+    assert report["unparsable_subject_to_expiry"] == 1
