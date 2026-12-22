@@ -14,8 +14,9 @@ from cli_agent_orchestrator.services.done_checks import (
     PERSON_ACCEPTANCE_CHANNEL,
     canonical_hash,
     evaluate_facts,
-    validate_check,
 )
+from cli_agent_orchestrator.services.done_checks import git as git_facts
+from cli_agent_orchestrator.services.done_checks import validate_check
 
 from .models import LOCAL_OPERATOR, Result, Workplace
 
@@ -84,6 +85,34 @@ def read_artifact(spec: dict, workplace: Workplace) -> dict | None:
             ):
                 return None
             return {"exists": True, "size": size, "sha256": digest.hexdigest()}
+
+
+def read_git(spec: dict, workplace: Workplace) -> dict | None:
+    """Read a git leaf from a repository reached from the pinned root with no symlink."""
+    directory_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    with ExitStack() as stack:
+        directory = os.open(workplace.root, directory_flags)
+        stack.callback(os.close, directory)
+        root = os.fstat(directory)
+        if (root.st_dev, root.st_ino) != (workplace.root_device, workplace.root_inode):
+            return None
+        repo = spec["repo"]
+        segments = [] if repo == "." else repo.split("/")
+        if any(segment in ("", ".", "..") for segment in segments):
+            return None
+        try:
+            for segment in segments:
+                directory = os.open(segment, directory_flags, dir_fd=directory)
+                stack.callback(os.close, directory)
+        except OSError:
+            return None
+        walked = os.fstat(directory)
+        path = os.path.join(workplace.root, *segments)
+        # git takes a path: it must still name the directory the walk reached.
+        named = os.stat(path, follow_symlinks=False)
+        if (named.st_dev, named.st_ino) != (walked.st_dev, walked.st_ino):
+            return None
+        return git_facts.read_contains(path, spec["commit"], spec.get("ref", "main"))
 
 
 def _children(spec: dict) -> list[dict] | None:
