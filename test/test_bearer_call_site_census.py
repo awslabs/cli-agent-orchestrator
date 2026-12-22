@@ -99,6 +99,28 @@ def _is_requests_call(node: ast.Call) -> bool:
     )
 
 
+def _requests_call_view(node: ast.AST) -> ast.Call | None:
+    """The ``requests.<verb>(...)`` call ``node`` makes, or ``None`` if it makes none.
+
+    A hop handed to a worker thread, ``asyncio.to_thread(requests.get, url, ...)``, is
+    viewed as the call it makes, ``requests.get(url, ...)``, with the same keywords.
+    Matching only a direct call left every hop written that way unseen (#1883).
+    """
+    if not isinstance(node, ast.Call):
+        return None
+    if _is_requests_call(node):
+        return node
+    func = node.func
+    if (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
+        isinstance(func, ast.Name) and func.id == "to_thread"
+    ):
+        if node.args and isinstance(node.args[0], ast.Attribute):
+            hop = ast.Call(func=node.args[0], args=node.args[1:], keywords=node.keywords)
+            if _is_requests_call(hop):
+                return ast.copy_location(hop, node)
+    return None
+
+
 def _url_argument(node: ast.Call):
     """``requests.<verb>(url, ...)`` or ``requests.request(method, url, ...)``."""
     for kw in node.keywords:
@@ -179,9 +201,10 @@ def _violations():
         scopes = _enclosing_scopes(tree)
         rel = path.relative_to(SRC.parent.parent)
         for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call) and _is_requests_call(node)):
+            call = _requests_call_view(node)
+            if call is None:
                 continue
-            url = _url_argument(node)
+            url = _url_argument(call)
             if url is None:
                 continue
             base = _base_url_name(url)
@@ -190,7 +213,7 @@ def _violations():
             key = f"{rel}:{node.lineno}"
             if key in ALLOWLIST:
                 continue
-            headers = next((kw.value for kw in node.keywords if kw.arg == "headers"), None)
+            headers = next((kw.value for kw in call.keywords if kw.arg == "headers"), None)
             if headers is None:
                 yield f"{key}: request to {{{base}}} sends no headers -- 401 when auth is enabled"
                 continue
@@ -247,8 +270,9 @@ def test_the_census_finds_the_sites_it_polices():
     for path in sorted(SRC.rglob("*.py")):
         tree = src_ast.parse_file(path)
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and _is_requests_call(node):
-                url = _url_argument(node)
+            call = _requests_call_view(node)
+            if call is not None:
+                url = _url_argument(call)
                 if url is not None and _base_url_name(url) is not None:
                     seen += 1
     assert seen >= 50, f"census found only {seen} base-URL call sites; the walker is likely blind"

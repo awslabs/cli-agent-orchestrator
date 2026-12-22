@@ -36,6 +36,28 @@ def _is_requests_call(node: ast.Call) -> bool:
     )
 
 
+def _requests_call_view(node: ast.AST) -> ast.Call | None:
+    """The ``requests.<verb>(...)`` call ``node`` makes, or ``None`` if it makes none.
+
+    A hop handed to a worker thread, ``asyncio.to_thread(requests.get, url, ...)``, is
+    viewed as the call it makes, ``requests.get(url, ...)``, with the same keywords.
+    Matching only a direct call left every hop written that way unseen (#1883).
+    """
+    if not isinstance(node, ast.Call):
+        return None
+    if _is_requests_call(node):
+        return node
+    func = node.func
+    if (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
+        isinstance(func, ast.Name) and func.id == "to_thread"
+    ):
+        if node.args and isinstance(node.args[0], ast.Attribute):
+            hop = ast.Call(func=node.args[0], args=node.args[1:], keywords=node.keywords)
+            if _is_requests_call(hop):
+                return ast.copy_location(hop, node)
+    return None
+
+
 def _called_names(expr: ast.AST):
     for sub in ast.walk(expr):
         if isinstance(sub, ast.Call):
@@ -75,15 +97,16 @@ def _violations():
     for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call) and _is_requests_call(node)):
+            call = _requests_call_view(node)
+            if call is None:
                 continue
-            headers = next((kw.value for kw in node.keywords if kw.arg == "headers"), None)
+            headers = next((kw.value for kw in call.keywords if kw.arg == "headers"), None)
             if headers is None:
                 continue
             names = set(_called_names(headers))
             if not (names & UNSCOPED) or (names & SCOPED):
                 continue
-            url = _url_argument(node)
+            url = _url_argument(call)
             if url is None or not _url_starts_with_api_base(url):
                 rel = path.relative_to(SRC.parent.parent)
                 yield f"{rel}:{node.lineno}: unscoped bearer helper on a URL not built on API_BASE_URL"
@@ -101,8 +124,9 @@ def test_the_guard_sees_the_known_remote_capable_sites():
     for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and _is_requests_call(node):
-                headers = next((kw.value for kw in node.keywords if kw.arg == "headers"), None)
+            call = _requests_call_view(node)
+            if call is not None:
+                headers = next((kw.value for kw in call.keywords if kw.arg == "headers"), None)
                 if headers is not None and set(_called_names(headers)) & SCOPED:
                     seen.add(path.name)
     assert {"orchestration.py", "server.py"} <= seen, seen

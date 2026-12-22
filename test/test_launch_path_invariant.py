@@ -186,6 +186,28 @@ def _is_launch_call(call: ast.Call) -> bool:
     return not NOT_A_LAUNCHER.search(text)
 
 
+def _threaded_post_view(call: ast.Call) -> ast.Call:
+    """``asyncio.to_thread(requests.post, url, json=...)`` viewed as ``requests.post(url, json=...)``.
+
+    A post handed to a worker thread is the same launch as a direct one. Without this
+    the walker cannot see a launch route written that way (#1883). Any other call is
+    returned unchanged.
+    """
+    func = call.func
+    if (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
+        isinstance(func, ast.Name) and func.id == "to_thread"
+    ):
+        first = call.args[0] if call.args else None
+        if (
+            isinstance(first, ast.Attribute)
+            and isinstance(first.value, ast.Name)
+            and first.value.id == "requests"
+        ):
+            hop = ast.Call(func=first, args=call.args[1:], keywords=call.keywords)
+            return ast.copy_location(hop, call)
+    return call
+
+
 def _http_launch_url(call: ast.Call, consts: Dict[str, object]) -> Optional[str]:
     name, base = _callee(call)
     url: Optional[ast.AST] = None
@@ -350,7 +372,8 @@ def launch_sites() -> Dict[str, dict]:
                 if _is_launch_call(call):
                     kind, detail = "call", _callee(call)[0]
                 else:
-                    url = _http_launch_url(call, scope)
+                    post = _threaded_post_view(call)
+                    url = _http_launch_url(post, scope)
                     if url:
                         kind, detail = "http", url
                 if kind is None:
@@ -365,7 +388,7 @@ def launch_sites() -> Dict[str, dict]:
                     call_kwargs = {kw.arg for kw in call.keywords if kw.arg}
                     threads = bool(call_kwargs & CEILING_KEYS)
                 else:
-                    threads = _http_payload_threads(call, functions.get(function), functions)
+                    threads = _http_payload_threads(post, functions.get(function), functions)
                 entry = sites.setdefault(
                     key, {"kinds": set(), "details": set(), "threads": False, "line": call.lineno}
                 )

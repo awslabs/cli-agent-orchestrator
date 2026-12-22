@@ -404,7 +404,12 @@ def _request_auth_failures(
     """Audit direct requests hops in reachable functions.
 
     This fails closed for direct ``requests`` calls in the scanned module,
-    including imported aliases and module-level helpers passed by name. HTTP
+    including imported aliases and module-level helpers passed by name. A hop
+    handed to a worker thread counts too: ``asyncio.to_thread(requests.get, url,
+    headers=...)`` (``to_thread`` as an attribute, or imported from ``asyncio``)
+    is recorded and its ``headers=`` keyword is checked like a direct call's.
+    Only a ``requests`` verb as the first positional argument is recognised;
+    a verb wrapped in ``functools.partial`` or bound to a name first is not. HTTP
     helpers from other modules (for example ``mcp_utils.get_json``) remain
     outside this AST scan and are pinned by the executed client tests instead.
     Parameters named ``auth_headers`` are trusted without inspecting their call
@@ -431,6 +436,13 @@ def _request_auth_failures(
         for node in tree.body
         if isinstance(node, ast.ImportFrom) and node.module == "requests"
         for alias in node.names
+    }
+    to_thread_names = {
+        alias.asname or alias.name
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.module == "asyncio"
+        for alias in node.names
+        if alias.name == "to_thread"
     }
     reachable = set(functions) if roots is None else set(roots)
     missing_roots = reachable - functions.keys()
@@ -473,7 +485,23 @@ def _request_auth_failures(
                 and func.value.id in request_modules
             )
             is_imported_call = isinstance(func, ast.Name) and func.id in request_functions
-            if not (is_module_call or is_imported_call):
+            is_to_thread = (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
+                isinstance(func, ast.Name) and func.id in to_thread_names
+            )
+            first_arg = call.args[0] if call.args else None
+            is_threaded_call = (
+                is_to_thread
+                and first_arg is not None
+                and (
+                    (
+                        isinstance(first_arg, ast.Attribute)
+                        and isinstance(first_arg.value, ast.Name)
+                        and first_arg.value.id in request_modules
+                    )
+                    or (isinstance(first_arg, ast.Name) and first_arg.id in request_functions)
+                )
+            )
+            if not (is_module_call or is_imported_call or is_threaded_call):
                 continue
             inspected_calls.append(f"{name}:{call.lineno}")
             headers = next((kw.value for kw in call.keywords if kw.arg == "headers"), None)

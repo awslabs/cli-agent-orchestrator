@@ -834,7 +834,8 @@ if TASKS_ENABLED:
         if not caller:
             return {"ok": False, "error": "caller terminal required"}
         try:
-            response = requests.post(
+            response = await asyncio.to_thread(
+                requests.post,
                 f"{API_BASE_URL}/tasks",
                 params={"caller_id": caller},
                 json={
@@ -858,7 +859,8 @@ if TASKS_ENABLED:
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         try:
-            response = requests.get(
+            response = await asyncio.to_thread(
+                requests.get,
                 f"{API_BASE_URL}/tasks/{quote(task_id, safe='')}",
                 headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),
@@ -880,7 +882,8 @@ if TASKS_ENABLED:
         if not caller:
             return {"ok": False, "error": "caller terminal required"}
         try:
-            response = requests.post(
+            response = await asyncio.to_thread(
+                requests.post,
                 f"{API_BASE_URL}/tasks/{quote(task_id, safe='')}/status",
                 params={"caller_id": caller},
                 json={"worker_status": worker_status, "evidence": evidence or []},
@@ -1210,8 +1213,8 @@ async def send_message(
     # Called directly (not through FastMCP), the unset default is the FieldInfo
     # object, which is truthy. Only an explicit True asks for a reply.
     if expect_reply is True:
-        return _send_message_impl(receiver_id, message, expect_reply=True)
-    return _send_message_impl(receiver_id, message)
+        return await asyncio.to_thread(_send_message_impl, receiver_id, message, expect_reply=True)
+    return await asyncio.to_thread(_send_message_impl, receiver_id, message)
 
 
 @mcp.tool()
@@ -1231,7 +1234,7 @@ async def complete_assignment(
     from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
     receipt_unavailable = is_memory_receipt_enabled()
-    delivered = _send_message_impl(None, message)
+    delivered = await asyncio.to_thread(_send_message_impl, None, message)
     if delivered.get("delivery") == "uncertain":
         # The result may already be with the supervisor: releasing would end the
         # worker on a result nobody saw, and a blind resend could deliver it twice.
@@ -1251,7 +1254,8 @@ async def complete_assignment(
             "error": "result delivery failed; worker was not released",
         }
     try:
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{broker_url}/workers/{worker_id}/complete",
             headers={"X-CAO-Release-Token": release_token},
             timeout=(REMOTE_CONNECT_TIMEOUT, _mcp_timeout()),
@@ -1302,7 +1306,8 @@ async def emit_ui(
         Dict with the emitted event id and component name.
     """
     terminal_id = os.getenv("CAO_TERMINAL_ID")
-    response = requests.post(
+    response = await asyncio.to_thread(
+        requests.post,
         f"{API_BASE_URL}/agui/v1/emit_ui",
         json={
             "component": component,
@@ -1336,7 +1341,7 @@ async def answer_user_prompt(
     Use this only when the target terminal status is WAITING_USER_ANSWER. Normal
     task delivery should use assign, handoff, or send_message instead.
     """
-    return _send_user_prompt_answer(terminal_id, answer)
+    return await asyncio.to_thread(_send_user_prompt_answer, terminal_id, answer)
 
 
 @mcp.tool(description=LOAD_SKILL_TOOL_DESCRIPTION)
@@ -1344,7 +1349,7 @@ async def load_skill(
     name: str = Field(description="Name of the skill to retrieve"),
 ) -> Any:
     """Retrieve skill content from cao-server."""
-    return _load_skill_impl(name)
+    return await asyncio.to_thread(_load_skill_impl, name)
 
 
 @mcp.tool()
@@ -1795,7 +1800,7 @@ async def list_siblings(
     grant this tool needs; it checks the sibling list itself, so a terminal
     that is not your sibling (or has since left the group) is refused.
     """
-    return _list_siblings_impl(depth, cross_session)
+    return await asyncio.to_thread(_list_siblings_impl, depth, cross_session)
 
 
 @mcp.tool()
@@ -1825,7 +1830,7 @@ async def update_metadata(
     sibling that can discover you -- treat it as you would any other
     inter-agent message, not as private state.
     """
-    return _update_metadata_impl(metadata)
+    return await asyncio.to_thread(_update_metadata_impl, metadata)
 
 
 # =============================================================================
@@ -2337,7 +2342,7 @@ async def memory_store(
         return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
 
     try:
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         if remote_memory_url():
             memory = await store_memory(
                 content=content,
@@ -2482,7 +2487,7 @@ async def memory_recall(
         detail_value: Literal["full", "snippet"] = (
             detail if isinstance(detail, str) and detail in {"full", "snippet"} else "full"
         )
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         kwargs: Dict[str, Any] = {
             "query": query,
             "scope": scope,
@@ -2654,7 +2659,7 @@ async def memory_related(
     if not is_memory_enabled():
         return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
     try:
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         if remote_memory_url():
             return await related_memory(
                 key=key,
@@ -2711,7 +2716,7 @@ async def memory_map(
             entity_id=entity_id,
             kind=kind,
             limit=limit,
-            terminal_context=_get_terminal_context_from_env(),
+            terminal_context=await asyncio.to_thread(_get_terminal_context_from_env),
         )
     except ValueError:
         return {
@@ -2755,7 +2760,7 @@ async def memory_restore(
     if not is_memory_enabled():
         return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
     try:
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         if remote_memory_url():
             return await restore_memory(
                 key=key, scope=scope, terminal_context=terminal_context, version=version
@@ -2813,7 +2818,7 @@ async def memory_forget(
         return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
 
     try:
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         deleted = (
             await forget_memory(
                 key=key,
@@ -2972,7 +2977,7 @@ async def report_outcome(
     disabled payload without recording anything.
     """
     try:
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         if not terminal_context:
             return {
                 "success": False,
@@ -2982,10 +2987,11 @@ async def report_outcome(
             # Stops a live outsider before anything is posted. POST /outcomes
             # is the authority: it re-checks against the stored launch record,
             # which also covers a torn-down target this lookup cannot see.
-            denial = _target_binding_denial(terminal_id)
+            denial = await asyncio.to_thread(_target_binding_denial, terminal_id)
             if denial:
                 return {"success": False, "error": denial}
-        payload = mcp_utils.post_body_json(
+        payload = await asyncio.to_thread(
+            mcp_utils.post_body_json,
             "/outcomes",
             {
                 "session_name": terminal_context["session_name"],
@@ -3040,7 +3046,7 @@ async def list_outcomes(
             # own session is REQUIRED. Proceeding with None would run an
             # unfiltered cross-session query, leaking other sessions'
             # friction notes on a transient context-lookup failure.
-            terminal_context = _get_terminal_context_from_env()
+            terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
             session_name = (terminal_context or {}).get("session_name")
             if not session_name:
                 return {
@@ -3052,7 +3058,8 @@ async def list_outcomes(
                     ),
                     "outcomes": [],
                 }
-        payload = mcp_utils.get_json(
+        payload = await asyncio.to_thread(
+            mcp_utils.get_json,
             "/outcomes",
             session_name=session_name,
             agent_profile=agent_profile,
@@ -3136,7 +3143,8 @@ async def store_lesson(
         }
 
     try:
-        payload = mcp_utils.post_body_json(
+        payload = await asyncio.to_thread(
+            mcp_utils.post_body_json,
             "/lessons",
             {
                 "target_agent_profile": target,
@@ -3211,7 +3219,8 @@ async def workflow_return(
         payload["output_schema"] = output_schema
 
     try:
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/runs/{run_id}/steps/{step_id}/output",
             json=payload,
             headers=mcp_utils._auth_headers() or None,
@@ -3314,7 +3323,7 @@ async def workflow_run(
     # sentinel, which is not a str) — FR-1.2.
     if isinstance(run_id, str):
         payload["run_id"] = run_id
-    root = _workflow_default_root(working_directory)
+    root = await asyncio.to_thread(_workflow_default_root, working_directory)
     if root is not None:
         payload["working_directory"] = root
     auth_headers = mcp_utils._auth_headers() or None
@@ -3323,7 +3332,8 @@ async def workflow_run(
         # The server awaits the WHOLE run inline (Q1=A), so this blocks for the full
         # run duration — use the worst-case-covering run timeout, NOT the short
         # per-call _mcp_timeout() (mirrors handoff's timeout + 180.0 reasoning).
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/runs",
             json=payload,
             headers=auth_headers,
@@ -3421,7 +3431,8 @@ async def workflow_resume(
         # delegation ceiling.
         resume_body: Dict[str, Any] = {"decisions": dict(supplied)} if supplied else {}
         _attach_workflow_caller(resume_body)
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/resume",
             json=resume_body or None,
             headers=mcp_utils._auth_headers() or None,
@@ -3461,7 +3472,8 @@ async def workflow_cancel(
         return {"ok": False, "error": denied}
 
     try:
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/cancel",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
@@ -3538,14 +3550,15 @@ async def workflow_start(
     # through FastMCP (Field default -> None) or called directly (FieldInfo sentinel).
     if isinstance(run_id, str):
         payload["run_id"] = run_id
-    root = _workflow_default_root(working_directory)
+    root = await asyncio.to_thread(_workflow_default_root, working_directory)
     if root is not None:
         payload["working_directory"] = root
     auth_headers = mcp_utils._auth_headers() or None
     _attach_workflow_caller(payload)
     try:
         # Async submit — the normal per-call timeout, NOT the long blocking one (TR-1).
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/runs:submit",
             json=payload,
             headers=auth_headers,
@@ -3609,7 +3622,8 @@ async def workflow_plan_approval(
     Returns a structured envelope on EVERY path — never raises into the agent loop (EV-1).
     """
     try:
-        response = requests.get(
+        response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/plan",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
@@ -3646,7 +3660,8 @@ async def workflow_status(
     structured envelope on EVERY path — never raises into the agent loop (EV-1).
     """
     try:
-        response = requests.get(
+        response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
@@ -3698,7 +3713,8 @@ async def workflow_result(
     unaffected — read them from ``steps[].output``.
     """
     try:
-        response = requests.get(
+        response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/result",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
@@ -3731,7 +3747,8 @@ async def workflow_list(
     if isinstance(state, str):
         params["state"] = state
     try:
-        response = requests.get(
+        response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/runs",
             params=params,
             headers=mcp_utils._auth_headers() or None,
@@ -3770,7 +3787,8 @@ async def workflow_wait(
     deadline = time.monotonic() + WORKFLOW_RUN_REQUEST_TIMEOUT
     while True:
         try:
-            response = requests.get(
+            response = await asyncio.to_thread(
+                requests.get,
                 f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
                 headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),
@@ -3797,7 +3815,8 @@ async def workflow_wait(
 
     # Terminal — fetch the retained result for the full envelope (MR-2).
     try:
-        result_response = requests.get(
+        result_response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/result",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
@@ -3912,6 +3931,17 @@ async def workflow_events(
     consumer). The reconnect/resume logic proper (``?after_seq`` re-open on a
     dropped socket) is the CLI follower's; the bounded MCP tool reads a single
     stream and returns what it drained.
+    """
+    return await asyncio.to_thread(_workflow_events_impl, run_id, after_seq, max_events)
+
+
+def _workflow_events_impl(
+    run_id: str, after_seq: Optional[int], max_events: Optional[int]
+) -> Dict[str, Any]:
+    """Drain ``workflow_events``' bounded window. Blocking: the tool runs it on a thread.
+
+    The stream is read line by line for up to ``WORKFLOW_EVENTS_MCP_MAX_SECONDS``, so the
+    whole body, not only the first GET, has to stay off the event loop (issue #1883).
     """
     limit = max_events if isinstance(max_events, int) else WORKFLOW_EVENTS_MCP_MAX_EVENTS
     if limit <= 0:
@@ -4176,7 +4206,8 @@ async def workflow_create(
         return refusal
     auth_headers = mcp_utils._auth_headers() or None
     try:
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows",
             json={"name": name, "source": source},
             headers=auth_headers,
@@ -4230,7 +4261,8 @@ async def workflow_update(
     encoded_name = quote(name, safe="")
     auth_headers = mcp_utils._auth_headers() or None
     try:
-        response = requests.put(
+        response = await asyncio.to_thread(
+            requests.put,
             f"{API_BASE_URL}/workflows/{encoded_name}",
             json={"source": source, "expected_hash": expected_hash},
             headers=auth_headers,
@@ -4270,7 +4302,8 @@ async def workflow_get(
     encoded_name = quote(name, safe="")
     auth_headers = mcp_utils._auth_headers() or None
     try:
-        response = requests.get(
+        response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/{encoded_name}",
             headers=auth_headers,
             timeout=_mcp_timeout(),
@@ -4307,7 +4340,8 @@ async def workflow_validate(
     """
     auth_headers = mcp_utils._auth_headers() or None
     try:
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/validate",
             json={"source": source},
             headers=auth_headers,

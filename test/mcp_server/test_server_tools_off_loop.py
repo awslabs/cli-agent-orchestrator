@@ -1,0 +1,607 @@
+"""The cao-mcp-server tools must not run their HTTP calls on the event loop (issue #1883).
+
+Every tool in ``mcp_server/server.py`` is a coroutine served by one FastMCP event loop. A
+blocking ``requests`` call made straight from a coroutine stops that loop, so while one tool
+waits on cao-server no other tool call from the same agent is served, for up to the request
+timeout. PR #1882 fixed this for the MCP Apps tools with ``asyncio.to_thread``; these tests
+hold the main server's tools to the same rule, with the same two checks:
+
+* ``test_tool_http_calls_run_off_the_event_loop`` records the thread each ``requests`` call
+  runs on and asserts it is not the loop thread. It fails if a tool goes back to calling
+  ``requests`` (directly or through a helper) on the loop.
+* ``test_two_tools_run_concurrently`` runs two tools under ``gather`` on a shared
+  ``threading.Barrier(2)``, which only opens when both calls are in flight at once.
+
+``test_no_async_tool_calls_requests_on_the_loop`` is a source-level backstop for the direct
+case: it fails on any ``async def`` in ``server.py`` that calls ``requests.<verb>`` outside
+``asyncio.to_thread``, including for a tool this file has no case for yet.
+
+The task tools exist only when ``tasks.enabled`` is true at import. The case table reaches
+them through the ``task_server`` fixture, a second copy of ``server.py`` run in this process
+(so coverage sees their lines), and ``test_task_tools_http_calls_run_off_the_event_loop``
+checks the same thing in a subprocess against the real import, the way
+``test_task_report_status_callback.py`` does.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+import requests
+
+from cli_agent_orchestrator.mcp_server import server
+
+TERMINAL = "a1b2c3d4"
+CALLER = "bbbbbbbb"
+TASK = "7f3c1a52-8b9d-4e6f-a1c2-3d4e5f607182"  # a canonical UUIDv4, as validate_task_id requires
+_VERBS = ("get", "post", "put", "patch", "delete")
+
+
+class _Resp:
+    """The slice of ``requests.Response`` the tools read."""
+
+    def __init__(self, status_code: int, body: Any, lines: Optional[List[str]] = None) -> None:
+        self.status_code = status_code
+        self.ok = status_code < 400
+        self.headers: Dict[str, str] = {}
+        self.text = json.dumps(body)
+        self._body = body
+        self._lines = lines or []
+
+    def json(self) -> Any:
+        return self._body
+
+    def raise_for_status(self) -> None:
+        if not self.ok:
+            raise requests.HTTPError(f"{self.status_code}", response=self)  # type: ignore[arg-type]
+
+    def iter_lines(self, decode_unicode: bool = False) -> Any:
+        return iter(self._lines)
+
+    def close(self) -> None:
+        return None
+
+
+def _terminal_row() -> Dict[str, Any]:
+    return {
+        "id": TERMINAL,
+        "session_name": "cao-session",
+        "provider": "kiro_cli",
+        "agent_profile": "dev",
+        "allowed_tools": ["*"],
+        "ephemeral": False,
+        "status": "idle",
+        "caller_id": CALLER,
+    }
+
+
+_RUN = {"run_id": "x", "state": "completed", "steps": [], "kind": "script"}
+_SPEC = {"name": "wf", "path": "/p/wf.py", "content_hash": "h"}
+
+
+def _answer(verb: str, url: str) -> _Resp:
+    """The answer cao-server would give, shaped so each tool reaches its HTTP call."""
+    path = url.split("://", 1)[-1].split("/", 1)[-1]
+    path = "/" + path.split("?", 1)[0]
+    if path.endswith("/events"):
+        data = json.dumps({"seq": 1, "event_type": "run.completed", "state": "completed"})
+        return _Resp(200, {}, ["event: run.completed", f"data: {data}", "id: 1", ""])
+    if path.endswith("/working-directory"):
+        return _Resp(200, {"working_directory": "/tmp"})
+    if path.endswith("/siblings"):
+        return _Resp(200, [])
+    if path.endswith("/metadata"):
+        return _Resp(200, {"metadata": {}})
+    if path.endswith("/inbox/messages"):
+        return _Resp(200, {"success": True, "delivery": "delivered"})
+    if re.search(r"/terminals/[^/]+$", path):
+        return _Resp(200, _terminal_row())
+    if path == "/outcomes":
+        if verb == "post":
+            return _Resp(200, {"outcome": {"id": 7}, "launch_linked": False})
+        return _Resp(200, {"outcomes": []})
+    if path == "/lessons":
+        return _Resp(
+            200, {"key": "k", "scope": "agent", "scope_id": "dev", "target_agent_profile": "dev"}
+        )
+    if path.startswith("/skills/"):
+        return _Resp(200, {"content": "body"})
+    if path == "/agui/v1/emit_ui":
+        return _Resp(200, {"ok": True})
+    if path.endswith("/steps/s1/output"):
+        return _Resp(200, {"validated": True, "errors": []})
+    if path.endswith("/plan"):
+        return _Resp(200, {"run_id": "x", "plan_id": "p", "approved": False})
+    if path == "/workflows/runs:submit":
+        return _Resp(202, {**_RUN, "links": {"status": "/workflows/runs/x"}})
+    if path == "/workflows/runs" and verb == "get":
+        return _Resp(200, [])
+    if path.startswith("/workflows/runs"):
+        return _Resp(200, _RUN)
+    if path == "/workflows/validate":
+        return _Resp(200, {"status": "pass", "findings": []})
+    if path.startswith("/workflows"):
+        return _Resp(200, _SPEC)
+    return _Resp(200, {})
+
+
+class _Calls:
+    """Every ``requests`` call, with the thread it ran on."""
+
+    def __init__(self, answer: Callable[[str, str], _Resp] = _answer) -> None:
+        self.calls: List[Tuple[str, str, int]] = []
+        self._answer = answer
+
+    def hook(self, verb: str) -> Callable[..., _Resp]:
+        def _call(url: str, *args: Any, **kwargs: Any) -> _Resp:
+            self.calls.append((verb, url, threading.get_ident()))
+            return self._answer(verb, url)
+
+        return _call
+
+    def seen(self, verb: str, fragment: str) -> bool:
+        return any(v == verb and fragment in url for v, url, _ in self.calls)
+
+
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
+    """Route every ``requests`` verb to a recorder; no test reaches a real server.
+
+    ``server.requests`` is the one shared ``requests`` module, so this also covers the
+    calls made from ``mcp_server.utils``, ``utils.orchestration`` and ``utils.caller_tools``.
+    """
+    for name in list(os.environ):
+        if name.startswith("CAO_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("CAO_TERMINAL_ID", TERMINAL)
+    recorder = _Calls()
+    for verb in _VERBS:
+        monkeypatch.setattr(server.requests, verb, recorder.hook(verb))
+    return recorder
+
+
+@pytest.fixture
+def memory_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Memory on, with the store itself faked: these tests are about the HTTP calls."""
+    from cli_agent_orchestrator.services import memory_entities, memory_gateway
+    from cli_agent_orchestrator.services import memory_service as memory_service_module
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "is_memory_store_scope_feedback_enabled", lambda: False)
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: None)
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (True, None))
+    monkeypatch.setattr(
+        memory_gateway, "map_memory_entities", AsyncMock(return_value={"success": True})
+    )
+    stored = SimpleNamespace(
+        key="k",
+        scope="project",
+        scope_id="s",
+        file_path="/tmp/k.md",
+        action="created",
+        created_at=1,
+        updated_at=1,
+        superseded=[],
+    )
+    deleted = MagicMock()
+    deleted.__bool__.return_value = True
+    deleted.action = "deleted"
+    deleted.path = "/tmp/k.md"
+    fake = MagicMock()
+    fake.return_value.store = AsyncMock(return_value=stored)
+    fake.return_value.recall = AsyncMock(return_value=[])
+    fake.return_value.related = AsyncMock(return_value={"success": True})
+    fake.return_value.restore = AsyncMock(return_value={"success": True})
+    fake.return_value.forget = AsyncMock(return_value=deleted)
+    monkeypatch.setattr(memory_service_module, "MemoryService", fake)
+
+
+@pytest.fixture
+def task_server(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``server.py`` executed once more, under another name, with ``tasks.enabled`` true.
+
+    The task tools exist only when ``tasks.enabled`` is true at import, and ``server`` was
+    imported with it off. Running the same source again with the switch on gives their
+    code to this process, so the case table below can call them like any other tool and
+    coverage sees the lines. The copy has its own ``mcp``; nothing it registers touches the
+    ``server`` the other cases use, and it shares ``requests`` with it.
+    """
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    name = "cli_agent_orchestrator.mcp_server._server_with_tasks"
+    spec = importlib.util.spec_from_file_location(name, server.__file__)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(module)
+    assert hasattr(module, "task_create"), "tasks are not enabled in the copy"
+    return module
+
+
+def _elastic_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAO_ELASTIC_WORKER_ID", "deadbeef")
+    monkeypatch.setenv("CAO_ELASTIC_BROKER_URL", "http://broker:9890")
+    monkeypatch.setenv("CAO_ELASTIC_RELEASE_TOKEN", "release-token")
+
+
+def _workflow_step_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", "r1")
+    monkeypatch.setenv("CAO_WORKFLOW_STEP_ID", "s1")
+
+
+def _unbound(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CAO_TERMINAL_ID")
+
+
+# (tool, kwargs, extra setup, [(verb, url fragment) the tool must have called]).
+# Every parameter is passed explicitly: called directly, an omitted ``Field(...)`` default
+# arrives as a ``FieldInfo`` object, not its default.
+_Setup = Optional[Callable[[pytest.MonkeyPatch], None]]
+CASES: List[Tuple[str, Dict[str, Any], _Setup, List[Tuple[str, str]]]] = [
+    # --- the 16 tools that call ``requests`` directly (the 3 task tools are listed below) ---
+    (
+        "complete_assignment",
+        {"message": "done"},
+        _elastic_env,
+        [("get", f"/terminals/{TERMINAL}"), ("post", "/workers/deadbeef/complete")],
+    ),
+    ("emit_ui", {"component": "progress", "props": {}}, None, [("post", "/agui/v1/emit_ui")]),
+    (
+        "workflow_return",
+        {"output": {}, "output_schema": None},
+        _workflow_step_env,
+        [("post", "/workflows/runs/r1/steps/s1/output")],
+    ),
+    ("workflow_plan_approval", {"run_id": "x"}, None, [("get", "/workflows/runs/x/plan")]),
+    ("workflow_status", {"run_id": "x"}, None, [("get", "/workflows/runs/x")]),
+    ("workflow_result", {"run_id": "x"}, None, [("get", "/workflows/runs/x/result")]),
+    ("workflow_list", {"state": None, "limit": 5}, None, [("get", "/workflows/runs")]),
+    (
+        "workflow_wait",
+        {"run_id": "x"},
+        None,
+        [("get", "/workflows/runs/x"), ("get", "/workflows/runs/x/result")],
+    ),
+    (
+        "workflow_events",
+        {"run_id": "x", "after_seq": None, "max_events": 5},
+        None,
+        [("get", "/workflows/runs/x/events")],
+    ),
+    ("workflow_create", {"name": "wf", "source": "s"}, None, [("post", "/workflows")]),
+    (
+        "workflow_update",
+        {"name": "wf", "source": "s", "expected_hash": "h"},
+        None,
+        [("put", "/workflows/wf")],
+    ),
+    ("workflow_get", {"name": "wf"}, None, [("get", "/workflows/wf")]),
+    ("workflow_validate", {"source": "s"}, None, [("post", "/workflows/validate")]),
+    # --- the 13 tools that reach ``requests`` through a helper ---
+    (
+        "answer_user_prompt",
+        {"terminal_id": CALLER, "answer": "1"},
+        _unbound,
+        [("get", f"/terminals/{CALLER}")],
+    ),
+    ("load_skill", {"name": "s"}, None, [("get", "/skills/s")]),
+    (
+        "list_siblings",
+        {"depth": None, "cross_session": False},
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("get", "/siblings")],
+    ),
+    ("update_metadata", {"metadata": {"a": 1}}, None, [("patch", "/metadata")]),
+    (
+        "memory_store",
+        {"content": "c", "scope": "project", "memory_type": "project", "key": None, "tags": None},
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("get", "/working-directory")],
+    ),
+    (
+        "memory_recall",
+        {
+            "query": None,
+            "scope": None,
+            "memory_type": None,
+            "limit": 5,
+            "search_mode": None,
+            "sort_by": None,
+            "include_related": False,
+        },
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("get", "/working-directory")],
+    ),
+    (
+        "memory_related",
+        {
+            "key": "k",
+            "scope": None,
+            "depth": 1,
+            "types": None,
+            "direction": "both",
+            "limit": 5,
+        },
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("get", "/working-directory")],
+    ),
+    (
+        "memory_map",
+        {"scope": None, "entity_id": None, "kind": None, "limit": 5},
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("get", "/working-directory")],
+    ),
+    (
+        "memory_restore",
+        {"key": "k", "scope": "project", "version": None},
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("get", "/working-directory")],
+    ),
+    (
+        "memory_forget",
+        {"key": "k", "scope": "project"},
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("get", "/working-directory")],
+    ),
+    (
+        "report_outcome",
+        {
+            "task_label": "t",
+            "success": True,
+            "workflow_name": None,
+            "agent_profile": None,
+            "score": None,
+            "friction_notes": "",
+            "terminal_id": None,
+        },
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("post", "/outcomes")],
+    ),
+    (
+        "list_outcomes",
+        {"session_name": None, "agent_profile": None, "workflow_name": None, "limit": 5},
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("get", "/outcomes")],
+    ),
+    (
+        "store_lesson",
+        {"target_agent_profile": "dev", "content": "c", "key": None, "tags": None},
+        None,
+        [("post", "/lessons")],
+    ),
+    # --- the task tools: from the ``task_server`` copy of server.py, see that fixture ---
+    (
+        "task_create",
+        {"title": "t", "expected_output": "o", "working_directory": "/tmp", "depends_on": None},
+        None,
+        [("post", "/tasks")],
+    ),
+    ("task_get", {"task_id": TASK}, None, [("get", f"/tasks/{TASK}")]),
+    (
+        "task_report_status",
+        {"task_id": TASK, "worker_status": "working", "evidence": None},
+        None,
+        [("post", f"/tasks/{TASK}/status")],
+    ),
+    # --- found beyond the issue's 29: same defect, same file ---
+    (
+        "workflow_run",
+        {"name_or_path": "wf", "inputs": None, "run_id": None, "working_directory": None},
+        None,
+        [("get", "/working-directory"), ("post", "/workflows/runs")],
+    ),
+    (
+        "workflow_start",
+        {"name_or_path": "wf", "inputs": None, "run_id": None, "working_directory": None},
+        None,
+        [("get", "/working-directory"), ("post", "/workflows/runs:submit")],
+    ),
+    (
+        "workflow_resume",
+        {"run_id": "x", "decisions": None},
+        None,
+        [("post", "/workflows/runs/x/resume")],
+    ),
+    ("workflow_cancel", {"run_id": "x"}, None, [("post", "/workflows/runs/x/cancel")]),
+    (
+        "send_message",
+        {"message": "m", "receiver_id": None, "expect_reply": False},
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("post", f"/terminals/{CALLER}/inbox/messages")],
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_name, kwargs, setup, expected", CASES, ids=[case[0] for case in CASES]
+)
+async def test_tool_http_calls_run_off_the_event_loop(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    calls: _Calls,
+    memory_backend: None,
+    tool_name: str,
+    kwargs: Dict[str, Any],
+    setup: _Setup,
+    expected: List[Tuple[str, str]],
+) -> None:
+    """Each tool's blocking ``requests`` calls must not run on the event-loop thread.
+
+    Fails if a tool goes back to calling ``requests`` on the loop, directly or through a
+    sync helper. The tool must also have made the calls listed for it: a tool that returned
+    early would otherwise pass without having exercised its HTTP path.
+    """
+    if setup is not None:
+        setup(monkeypatch)
+    owner = request.getfixturevalue("task_server") if tool_name.startswith("task_") else server
+    tool = getattr(owner, tool_name)
+
+    loop_thread = threading.get_ident()
+    await tool(**kwargs)
+
+    for verb, fragment in expected:
+        assert calls.seen(verb, fragment), (
+            f"{tool_name} made no requests.{verb} call to {fragment}; "
+            f"saw {[(v, u) for v, u, _ in calls.calls]}"
+        )
+    on_loop = [(verb, url) for verb, url, thread in calls.calls if thread == loop_thread]
+    assert not on_loop, f"{tool_name}: requests ran on the event loop thread: {on_loop}"
+
+
+@pytest.mark.asyncio
+async def test_two_tools_run_concurrently(monkeypatch: pytest.MonkeyPatch, calls: _Calls) -> None:
+    """Two tools under gather have their HTTP calls in flight at the same time.
+
+    Each patched request waits on a shared ``Barrier(2)``. The barrier only opens when both
+    calls are waiting at once, so it passes only if the tools do not block the event loop.
+    Run one after another, or on the loop thread, the first call times out and raises
+    ``BrokenBarrierError``.
+    """
+    barrier = threading.Barrier(2, timeout=5)
+
+    def _meet(url: str, *args: Any, **kwargs: Any) -> _Resp:
+        barrier.wait()
+        return _answer("get", url)
+
+    monkeypatch.setattr(server.requests, "get", _meet)
+    monkeypatch.setattr(server.requests, "post", _meet)
+
+    status, created = await asyncio.gather(
+        server.workflow_status(run_id="x"),
+        server.workflow_validate(source="s"),
+    )
+
+    assert status["ok"] is True and status["run_id"] == "x"
+    assert created["ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# The task tools: registered only when ``tasks.enabled`` is true at import.
+
+_TASK_SCENARIO = r"""
+import asyncio, json, os, sys, threading
+
+os.environ["CAO_TERMINAL_ID"] = "a1b2c3d4"
+TASK = "7f3c1a52-8b9d-4e6f-a1c2-3d4e5f607182"  # a canonical UUIDv4, as validate_task_id requires
+
+from cli_agent_orchestrator.mcp_server import server
+
+assert hasattr(server, "task_create"), "tasks are not enabled in this process"
+seen = []
+
+
+def hook(verb):
+    def call(url, *args, **kwargs):
+        seen.append((verb, url, threading.get_ident()))
+        r = type("R", (), {})()
+        r.status_code, r.ok, r.headers, r.text = 200, True, {}, "{}"
+        r.json = lambda: {"id": "t1"}
+        r.raise_for_status = lambda: None
+        return r
+    return call
+
+
+for verb in ("get", "post"):
+    setattr(server.requests, verb, hook(verb))
+
+
+async def main():
+    loop_thread = threading.get_ident()
+    await server.task_create("title", "out", "/tmp", None)
+    await server.task_get(TASK)
+    await server.task_report_status(TASK, "working", None)
+    return loop_thread
+
+
+loop_thread = asyncio.run(main())
+print(json.dumps({
+    "loop": loop_thread,
+    "calls": [[v, u, t] for v, u, t in seen],
+}))
+"""
+
+
+def test_task_tools_http_calls_run_off_the_event_loop(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "settings.json").write_text(json.dumps({"tasks": {"enabled": True}}))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CAO_")}
+    env["CAO_HOME_DIR"] = str(home)
+    result = subprocess.run(
+        [sys.executable, "-c", _TASK_SCENARIO],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout.strip().splitlines()[-1])
+
+    seen = {(verb, url.rsplit("/", 1)[-1]) for verb, url, _ in report["calls"]}
+    assert ("post", "tasks") in seen  # task_create
+    assert ("get", "7f3c1a52-8b9d-4e6f-a1c2-3d4e5f607182") in seen  # task_get
+    assert ("post", "status") in seen  # task_report_status
+    on_loop = [(verb, url) for verb, url, thread in report["calls"] if thread == report["loop"]]
+    assert not on_loop, f"task tools ran requests on the event loop thread: {on_loop}"
+
+
+# ---------------------------------------------------------------------------
+# Source-level backstop.
+
+
+def _requests_calls_on_the_loop(function: ast.AST) -> List[str]:
+    """``requests.<verb>(...)`` calls in a coroutine that are not handed to a thread."""
+    found: List[str] = []
+
+    def walk(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Call):
+                callee = child.func
+                if isinstance(callee, ast.Attribute) and callee.attr == "to_thread":
+                    continue  # whatever is handed to a thread runs off the loop
+                if (
+                    isinstance(callee, ast.Attribute)
+                    and isinstance(callee.value, ast.Name)
+                    and callee.value.id == "requests"
+                    and callee.attr in _VERBS
+                ):
+                    found.append(f"requests.{callee.attr} at line {child.lineno}")
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                continue  # a nested sync def or lambda only runs where it is called
+            walk(child)
+
+    walk(function)
+    return found
+
+
+def test_no_async_tool_calls_requests_on_the_loop() -> None:
+    """No ``async def`` in ``server.py`` calls ``requests.<verb>`` outside ``to_thread``.
+
+    A direct-call backstop only: it cannot see a call made through a helper, which
+    ``test_tool_http_calls_run_off_the_event_loop`` covers for the tools it lists.
+    """
+    tree = ast.parse(Path(server.__file__).read_text())
+    offenders = {
+        node.name: hits
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef)
+        for hits in [_requests_calls_on_the_loop(node)]
+        if hits
+    }
+    assert not offenders, f"async tools call requests on the event loop: {offenders}"
