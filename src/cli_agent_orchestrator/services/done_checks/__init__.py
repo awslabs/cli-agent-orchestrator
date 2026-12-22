@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -10,6 +11,13 @@ MAX_DEPTH = 3
 MAX_LEAVES = 16
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 CORE_KINDS = frozenset({"artifact_present@1", "person_accepted@1"})
+GIT_CONTAINS = "git_contains@1"
+# Backlog items also accept the local git leaf. Task records keep CORE_KINDS.
+BACKLOG_KINDS = CORE_KINDS | {GIT_CONTAINS}
+MAX_REPO_PATH = 1024
+MAX_BRANCH_NAME = 200
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+_BRANCH = re.compile(r"[A-Za-z0-9._/-]+")
 PERSON_ACCEPTANCE_CHANNEL = "cli"
 APPROVAL_POLICY = "owner_or_cli"
 
@@ -34,7 +42,44 @@ def _contained(path: str, working_directory: Path) -> Path:
     return Path(checked)
 
 
-def validate_check(spec: dict, working_directory: str | Path) -> str:
+def valid_branch(name: object) -> bool:
+    """A strict subset of ``git check-ref-format`` for a name read only as ``refs/heads/<name>``."""
+    if not isinstance(name, str) or not 0 < len(name) <= MAX_BRANCH_NAME:
+        return False
+    if not _BRANCH.fullmatch(name) or name.startswith("-") or ".." in name:
+        return False
+    if name.endswith(".") or any(
+        not part or part.startswith(".") or part.endswith(".lock") for part in name.split("/")
+    ):
+        return False
+    return True
+
+
+def valid_repo_path(repo: object) -> bool:
+    """``.`` or relative segments, none empty, ``.`` or ``..``, with no control character."""
+    if not isinstance(repo, str) or not 0 < len(repo) <= MAX_REPO_PATH:
+        return False
+    if any(ord(char) < 32 or ord(char) == 127 for char in repo):
+        return False
+    return repo == "." or all(part not in ("", ".", "..") for part in repo.split("/"))
+
+
+def _validate_git(node: dict, working_directory: Path) -> None:
+    if set(node) - {"kind", "repo", "commit", "ref"}:
+        raise ValueError("unknown git fields")
+    if not valid_repo_path(node.get("repo")):
+        raise ValueError("invalid git repo path")
+    _contained(node["repo"], working_directory)
+    commit = node.get("commit")
+    if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
+        raise ValueError("git commit must be a full sha")
+    if "ref" in node and not valid_branch(node["ref"]):
+        raise ValueError("invalid git branch name")
+
+
+def validate_check(
+    spec: dict, working_directory: str | Path, kinds: frozenset[str] = CORE_KINDS
+) -> str:
     """Reject unknown kinds, fields, malformed trees and paths outside the workdir."""
     leaf_count = 0
 
@@ -52,7 +97,7 @@ def validate_check(spec: dict, working_directory: str | Path) -> str:
                 visit(child, depth + 1)
             return
         kind = node.get("kind")
-        if not isinstance(kind, str) or kind not in CORE_KINDS:
+        if not isinstance(kind, str) or kind not in kinds:
             raise ValueError("unsupported check kind")
         leaf_count += 1
         if leaf_count > MAX_LEAVES:
@@ -73,6 +118,8 @@ def validate_check(spec: dict, working_directory: str | Path) -> str:
                 type(node["min_bytes"]) is not int or node["min_bytes"] < 0
             ):
                 raise ValueError("invalid min_bytes")
+        elif kind == GIT_CONTAINS:
+            _validate_git(node, Path(working_directory))
         else:
             if set(node) != {"kind", "who", "ask"} or not all(
                 isinstance(node[field], str) and 0 < len(node[field]) <= 200

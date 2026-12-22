@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator, cast
 
 from cli_agent_orchestrator.services.done_checks import (
+    BACKLOG_KINDS,
     MAX_ARTIFACT_BYTES,
     PERSON_ACCEPTANCE_CHANNEL,
     canonical_hash,
@@ -30,7 +31,7 @@ def validated_hash(check: dict | None, root: str) -> str | None:
     if check is None:
         return None
     try:
-        return validate_check(check, root)
+        return validate_check(check, root, BACKLOG_KINDS)
     except (OSError, ValueError):
         return None
 

@@ -5,6 +5,13 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 
+from cli_agent_orchestrator.services.done_checks import (
+    MAX_BRANCH_NAME,
+    MAX_REPO_PATH,
+    valid_branch,
+    valid_repo_path,
+)
+
 Slug = Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=r"^[a-z0-9-]+$")]
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 IdempotencyKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:/-]{1,128}$")]
@@ -123,6 +130,27 @@ ArtifactPath = Annotated[
 ]
 
 
+def _repo_path(value: str) -> str:
+    if not valid_repo_path(value):
+        raise ValueError("invalid repo path")
+    return value
+
+
+def _branch(value: str) -> str:
+    if not valid_branch(value):
+        raise ValueError("invalid branch name")
+    return value
+
+
+RepoPath = Annotated[
+    str, StringConstraints(min_length=1, max_length=MAX_REPO_PATH), AfterValidator(_repo_path)
+]
+BranchName = Annotated[
+    str, StringConstraints(min_length=1, max_length=MAX_BRANCH_NAME), AfterValidator(_branch)
+]
+CommitSha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
+
+
 class Body(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
@@ -140,6 +168,14 @@ class PersonCheck(Body):
     ask: Annotated[str, StringConstraints(min_length=1, max_length=200)]
 
 
+class GitCheck(Body):
+    kind: Literal["git_contains@1"]
+    repo: RepoPath
+    commit: CommitSha
+    # Absent means main. Bodies are dumped without None, so an absent ref stays absent.
+    ref: BranchName | None = None
+
+
 class AllCheck(Body):
     all: Annotated[list["Check"], Field(min_length=1, max_length=16)]
 
@@ -148,7 +184,7 @@ class AnyCheck(Body):
     any: Annotated[list["Check"], Field(min_length=1, max_length=16)]
 
 
-Check = ArtifactCheck | PersonCheck | AllCheck | AnyCheck
+Check = ArtifactCheck | PersonCheck | GitCheck | AllCheck | AnyCheck
 AllCheck.model_rebuild()
 AnyCheck.model_rebuild()
 
