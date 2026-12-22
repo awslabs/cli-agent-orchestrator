@@ -191,5 +191,5 @@ def test_start_refuses_an_item_with_no_artifact_leaf_as_no_worker_check(
         assert refused.status_code == 409, refused.text
         assert refused.json()["reason"] == "no_worker_check"
         assert show(api, "one")["state"] == "ready"
-    with sqlite3.connect(database) as connection:
+    with closing_transaction(sqlite3.connect(database)) as connection:
         assert connection.execute("SELECT COUNT(*) FROM backlog_attempts").fetchone()[0] == 0
