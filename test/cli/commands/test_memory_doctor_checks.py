@@ -13,10 +13,11 @@ import json
 import os
 import random
 import sqlite3
+import tracemalloc
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from itertools import combinations
+from itertools import combinations, zip_longest
 from pathlib import Path
 
 import pytest
@@ -627,6 +628,30 @@ def test_candidate_pairs_score_far_fewer_pairs_than_every_pair(monkeypatch):
     calls.clear()
     assert _as_rows(_brute_force_pairs(list(notes), memory_doctor.Options())) == _as_rows(pairs)
     assert len(calls) == every
+
+
+def test_candidate_index_pairs_come_row_by_row_without_holding_every_pair():
+    """Notes under 10 words index every word, so 600 notes that share one word make
+    every pair a candidate (179,700). They come one row at a time, in combinations
+    order, so the peak allocation stays near the size of the word index: about
+    0.74 MB here, against 21.8 MB when every pair was held in one set."""
+    count = 600
+    members = [
+        _bare_note(f"n{i:03d}", frozenset({"cao", *(f"u{i}x{j}" for j in range(6))}))
+        for i in range(count)
+    ]
+    tracemalloc.start()
+    try:
+        pairs = memory_doctor._group_candidates(members, 0.2, 3)
+        matched = sum(
+            1 for got, want in zip_longest(pairs, combinations(range(count), 2)) if got == want
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert matched == count * (count - 1) // 2
+    assert peak < 4_000_000, peak
 
 
 def _family_store(store: Store, count: int) -> None:

@@ -20,6 +20,7 @@ The checks:
 
 from __future__ import annotations
 
+import bisect
 import csv
 import hashlib
 import json
@@ -419,7 +420,7 @@ class Pair:
 
 def _group_candidates(
     members: list[Note], floor: float, prefix_tokens: int
-) -> Iterable[tuple[int, int]]:
+) -> Iterator[tuple[int, int]]:
     """Index pairs ``(i, j)``, ``i < j``, of the members that can make a family pair.
 
     The order is the order of ``combinations(members, 2)``. Every pair left out
@@ -429,29 +430,50 @@ def _group_candidates(
     Text uses prefix filtering. Two word sets with a Jaccard score of at least
     ``floor`` share at least ``floor * len(set)`` words, so with every set in
     one order (rarest word first) they share a word among each set's first
-    ``len(set) - floor * len(set) + 1`` words. Only those words are indexed,
-    so a word that most notes hold rarely makes a candidate. Rounding
+    ``len(set) - floor * len(set) + 1`` words. The order must be the same for
+    every note, or two sets can miss the word they share. Only those words are
+    indexed, so for notes of 10 words or more a word that most notes hold
+    rarely makes a candidate (shorter notes index every word). Rounding
     ``floor * len(set)`` down keeps the prefix long enough.
+
+    The pairs come one row ``i`` at a time, so the extra memory is the word
+    index and one row, not every candidate pair.
     """
     if floor <= 0 or prefix_tokens <= 0:
         return combinations(range(len(members)), 2)  # every pair qualifies
-    found: set[tuple[int, int]] = set()
+    return _candidate_rows(members, floor, prefix_tokens)
+
+
+def _candidate_rows(
+    members: list[Note], floor: float, prefix_tokens: int
+) -> Iterator[tuple[int, int]]:
     frequency = Counter(token for note in members for token in note.text_tokens)
+    prefixes: list[list[str]] = []
     postings: dict[str, list[int]] = defaultdict(list)
     for index, note in enumerate(members):
         ordered = sorted(note.text_tokens, key=lambda token: (frequency[token], token))
         shared = max(1, math.floor(floor * len(ordered)))
-        for token in ordered[: len(ordered) - shared + 1]:
-            found.update((other, index) for other in postings[token])
+        prefix = ordered[: len(ordered) - shared + 1]
+        prefixes.append(prefix)
+        for token in prefix:
             postings[token].append(index)
     buckets: dict[tuple[str, ...], list[int]] = defaultdict(list)
+    bucket_of: list[list[int]] = []
     for index, note in enumerate(members):
         parts = note.key.split("-")
-        if len(parts) >= prefix_tokens:
-            buckets[tuple(parts[:prefix_tokens])].append(index)
-    for bucket in buckets.values():
-        found.update(combinations(bucket, 2))
-    return sorted(found)
+        bucket = buckets[tuple(parts[:prefix_tokens])] if len(parts) >= prefix_tokens else []
+        bucket.append(index)
+        bucket_of.append(bucket)
+    # Every postings list and bucket holds indexes in ascending order.
+    for index, prefix in enumerate(prefixes):
+        later: set[int] = set()
+        for token in prefix:
+            listed = postings[token]
+            later.update(listed[bisect.bisect_right(listed, index) :])
+        bucket = bucket_of[index]
+        later.update(bucket[bisect.bisect_right(bucket, index) :])
+        for other in sorted(later):
+            yield index, other
 
 
 def candidate_pairs(notes: list[Note], options: Options) -> list[Pair]:
