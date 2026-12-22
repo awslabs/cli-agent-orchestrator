@@ -12,6 +12,7 @@ from test.services.test_delegation_callback_service import (
     _attempt,
     _failure_notices,
     _inbox,
+    _not_sent,
     _send,
 )
 from unittest.mock import AsyncMock, MagicMock
@@ -34,10 +35,15 @@ from cli_agent_orchestrator.clients.database import (
     mark_reply_in_flight,
     update_message_status,
 )
+from cli_agent_orchestrator.constants import INBOX_MAX_DELIVERY_ATTEMPTS
 from cli_agent_orchestrator.models.delegation import EdgeState
 from cli_agent_orchestrator.models.event_store import validate_payload
 from cli_agent_orchestrator.models.inbox import MessageStatus
-from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.models.terminal import (
+    TerminalInputBlockedError,
+    TerminalInputBlockedReason,
+    TerminalStatus,
+)
 from cli_agent_orchestrator.services import delegation_callback_service as svc
 from cli_agent_orchestrator.services import event_store
 from cli_agent_orchestrator.services import inbox_service as inbox_module
@@ -67,6 +73,13 @@ def _type_next(live, terminal_id):  # noqa: F811
     _attempt(terminal_id)
 
 
+def _fail_next(live, terminal_id, error=None):  # noqa: F811
+    """CAO tries to type the oldest pending message and fails: for good, unless ``error`` says not."""
+    live.paste.dispatch_input.side_effect = error or RuntimeError("lost while typing")
+    _type_next(live, terminal_id)
+    live.paste.dispatch_input.side_effect = None
+
+
 def _stop(live, terminal_id):  # noqa: F811
     """The terminal's turn ends; returns how many callers are told."""
     _status(live, TerminalStatus.IDLE)
@@ -83,6 +96,11 @@ def _ended(terminal_id):
 
 def _typed(live):  # noqa: F811
     return [call.args[1] for call in live.paste.dispatch_input.call_args_list]
+
+
+def _edge_states():
+    with database.SessionLocal() as db:
+        return [e.state for e in db.query(database.DelegationEdgeModel).order_by("id")]
 
 
 def _state(message_id):
@@ -125,6 +143,24 @@ class TestMarkRead:
         assert find_any_edge(S, W).state == EdgeState.REPLIED
         assert _stop(busy, W) == 0
         assert _forwards(S) == []
+
+    def test_replies_of_two_workers_marked_together_end_both_waits(self, busy):
+        _armed(C, S)
+        _armed(C, W)
+        replies = [_send(S, C, "from S"), _send(W, C, "from W")]
+
+        assert _mark(C, *replies) == replies
+
+        assert list_open_edges_out_of(C) == []
+        assert (_stop(busy, S), _stop(busy, W)) == (0, 0)
+
+    def test_questions_of_two_callers_marked_together_start_both_waits(self, busy):
+        questions = [_send(S, W, "from S"), _send(C, W, "from C", expect_reply=True)]
+
+        assert _mark(W, *questions) == questions
+
+        assert _stop(busy, W) == 2
+        assert (len(_forwards(S)), len(_forwards(C))) == (1, 1)
 
     def test_a_marked_question_left_unanswered_gives_one_notice(self, busy):
         question = _send(S, W, "question")
@@ -303,12 +339,129 @@ class TestFollowUps:
         assert find_open_edge(W, S) is None
         assert find_open_edge(S, W).reply_message_id == question
 
-    def test_a_second_follow_up_opens_no_third_wait(self, busy):
+    def test_a_second_follow_up_opens_no_third_wait_once_the_first_was_typed(self, busy):
         _armed(S, W)
         _send(W, S, "progress")
         _send(S, W, "first follow-up")
+        _type_next(busy, W)
         _send(S, W, "second follow-up")
         assert len(list_open_edges_out_of(S)) == 2
+
+
+FAILURES = pytest.mark.parametrize(
+    "error, attempts",
+    [
+        (RuntimeError("lost while typing"), 1),
+        (_not_sent("no pane"), INBOX_MAX_DELIVERY_ATTEMPTS),
+        (
+            TerminalInputBlockedError("gone", reason=TerminalInputBlockedReason.PROVIDER_ERROR),
+            1,
+        ),
+    ],
+    ids=["while-typing", "never-typed", "refused"],
+)
+
+
+class TestFailedFollowUp:
+    """Typing S's follow-up to W fails for good, although W has written again."""
+
+    @FAILURES
+    @pytest.mark.parametrize("earlier_wait", [True, False])
+    def test_its_sender_is_told_once(self, busy, earlier_wait, error, attempts):
+        if earlier_wait:
+            _armed(S, W)
+            _send(W, S, "progress")
+        follow_up = _send(S, W, "follow-up")
+        reply = _send(W, S, "more progress")
+
+        for _ in range(attempts):
+            assert _failure_notices(S) == []
+            _fail_next(busy, W, error)
+
+        (notice,) = _failure_notices(S)
+        assert f"message {follow_up} " in notice.message
+        while _state(reply) == MessageStatus.PENDING:
+            _type_next(busy, S)
+        assert list_open_edges_out_of(S) == []
+
+    def test_no_wait_stays_open_when_the_replies_fail_too(self, busy):
+        """Else S waits for ever, and its own caller C never hears that S stopped."""
+        _armed(C, S)
+        _armed(S, W)
+        _send(W, S, "progress")
+        _send(S, W, "follow-up")
+        _send(W, S, "more progress")
+        _fail_next(busy, W)
+        _fail_next(busy, S)
+        _fail_next(busy, S)
+        while get_pending_messages(W, limit=1):
+            _type_next(busy, W)
+
+        assert _stop(busy, W) == 1
+        while get_pending_messages(S, limit=1):
+            _type_next(busy, S)
+        assert list_open_edges_out_of(S) == []
+        assert _stop(busy, S) == 1
+        assert len(_forwards(C)) == 1
+
+    def test_a_newer_reply_keeps_its_wait_until_that_one_fails_too(self, busy, monkeypatch):
+        follow_up = _send(S, W, "follow-up")
+        _send(W, S, "first reply")
+        _fail_next(busy, W)
+        real_clear = svc.clear_reply_in_flight
+
+        def clear_then_reply(message_ids):
+            edges = real_clear(message_ids)
+            _send(W, S, "second reply")
+            return edges
+
+        with monkeypatch.context() as during:
+            during.setattr(svc, "clear_reply_in_flight", clear_then_reply)
+            _fail_next(busy, S)
+        (edge,) = list_open_edges_out_of(S)
+        assert edge.message_id == follow_up
+
+    def test_a_reply_lost_after_its_worker_ended_still_reaches_the_sender(self, busy):
+        """The failed follow-up's wait is the only one that still carries the reply."""
+        _send(S, W, "follow-up")
+        _send(W, S, "the final answer")
+        _fail_next(busy, W)
+        svc.handle_worker_ended(W, "was deleted")
+        database.delete_terminal(W, end_reason="deleted")
+        _fail_next(busy, S)
+
+        assert ["the final answer" in m.message for m in _failure_notices(S)] == [False, True]
+        assert list_open_edges_out_of(S) == []
+
+    def test_a_reply_failing_leaves_the_wait_of_a_delivered_follow_up(self, busy):
+        _send(S, W, "follow-up")
+        _type_next(busy, W)
+        _send(W, S, "answer")
+        _fail_next(busy, S)
+        assert find_open_edge(S, W) is not None
+
+    @pytest.mark.parametrize("earlier_wait", [True, False])
+    def test_the_next_follow_up_is_still_tracked(self, busy, earlier_wait):
+        """It must not depend on the wait of the one that failed."""
+        if earlier_wait:
+            _armed(S, W)
+            _mark(S, _send(W, S, "progress"))
+        _send(S, W, "first follow-up")
+        _send(S, W, "second follow-up")
+        _fail_next(busy, W)
+        _type_next(busy, W)
+
+        assert _stop(busy, W) == 1
+        assert len(_forwards(S)) == 1
+
+    def test_the_label_is_published_when_the_wait_ends(self, busy, monkeypatch):
+        _send(S, W, "follow-up")
+        _send(W, S, "answer")
+        _fail_next(busy, W)
+        refreshed = []
+        monkeypatch.setattr(svc, "refresh_waiting_labels", lambda ids: refreshed.extend(ids))
+        _fail_next(busy, S)
+        assert S in refreshed
 
 
 class TestOneNoticePerCaller:
@@ -330,12 +483,12 @@ class TestOneNoticePerCaller:
         assert _stop(two_waits, W) == 1
         assert len(_forwards(S)) == 1
         assert list_open_edges_out_of(S) == []
-        assert find_any_edge(S, W).state == EdgeState.AUTO_FORWARDED
+        assert _edge_states() == [EdgeState.AUTO_FORWARDED] * 2
 
     def test_an_ended_worker(self, two_waits):
         svc.handle_worker_ended(W, "was deleted")
         assert len(_ended(S)) == 1
-        assert list_open_edges_out_of(S) == []
+        assert _edge_states() == [EdgeState.WORKER_ENDED] * 2
 
     def test_another_caller_gets_its_own(self, two_waits):
         _armed(C, W)

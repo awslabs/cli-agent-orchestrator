@@ -1,6 +1,7 @@
 """The ``read_inbox`` tool: read your own waiting messages, and mark the ones dealt with (#1904)."""
 
 import asyncio
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -150,17 +151,57 @@ def test_without_an_own_terminal_nothing_is_called(api, monkeypatch):
     assert api.calls == []
 
 
+def test_more_than_100_ids_says_what_to_do_and_marks_nothing(api):
+    result = _read(mark_read=list(range(1, 128)))
+
+    assert result["success"] is False
+    assert "127 ids" in result["error"] and "at most 100" in result["error"]
+    assert "Nothing was marked" in result["error"] and "several calls" in result["error"]
+    assert api.calls == []
+
+
+def test_100_ids_are_marked(api):
+    assert len(_read(mark_read=list(range(1, 101)))["marked"]) == 100
+
+
 class TestPageSize:
+    """The limit counts the JSON text that the client gets, not only the messages' own text."""
+
+    def _sent(self, **arguments):
+        """Run the tool through FastMCP: the parsed result, and the length of its text."""
+
+        async def run():
+            tool = await server.mcp.get_tool("read_inbox")
+            return await tool.run(arguments)
+
+        (content,) = asyncio.run(run()).content
+        return json.loads(content.text), len(content.text)
+
     def _ids(self, result):
         return [m["id"] for m in result["messages"]], result["more"]
 
-    def test_exactly_at_the_limit_is_one_page(self, api):
-        api.rows = [_row(1, "x" * (LIMIT - 1)), _row(2, "y")]
-        assert self._ids(_read()) == ([1, 2], False)
+    def _fill(self, api, over, **arguments):
+        """Two messages whose page is ``over`` characters longer than the limit."""
+        api.rows = [_row(1, ""), _row(2, "y")]
+        _, empty = self._sent(**arguments)
+        api.rows[0]["message"] = "x" * (LIMIT - empty + over)
+
+    @pytest.mark.parametrize("arguments", [{}, {"mark_read": list(range(1000, 1100))}])
+    def test_exactly_at_the_limit_is_one_page(self, api, arguments):
+        self._fill(api, 0, **arguments)
+        result, length = self._sent(**arguments)
+        assert (self._ids(result), length) == (([1, 2], False), LIMIT)
 
     def test_one_character_over_stops_before_that_message(self, api):
-        api.rows = [_row(1, "x" * LIMIT), _row(2, "y"), _row(3, "")]
-        assert self._ids(_read()) == ([1], True)
+        self._fill(api, 1)
+        api.rows.append(_row(3, ""))
+        assert self._ids(self._sent()[0]) == ([1], True)
+
+    def test_escaped_text_counts_as_it_is_sent(self, api):
+        api.rows = [_row(n, '\n"\\\u00e9\u6f22' * 400) for n in range(1, 21)]
+        result, length = self._sent()
+        assert LIMIT - 4_000 < length <= LIMIT
+        assert result["more"] is True
 
     def test_an_oversized_first_message_comes_whole(self, api):
         api.rows = [_row(1, "x" * (LIMIT + 1)), _row(2, "y")]
