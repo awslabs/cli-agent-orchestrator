@@ -6,7 +6,8 @@ holds that token, the message text is not on screen, and the first-task
 confirm loop used to read that as "paste dropped" and paste the whole task
 again. The next Enter then submitted both copies.
 
-The screens are real captures (``test/providers/fixtures/COMPOSER_FIXTURES.md``).
+The fixture screens are real captures with made-up text
+(``test/providers/fixtures/COMPOSER_FIXTURES.md``); the short panes below are made up.
 """
 
 import asyncio
@@ -18,7 +19,7 @@ import pytest
 from cli_agent_orchestrator.models.inbox import OrchestrationType
 from cli_agent_orchestrator.providers.base import ComposerPasteToken
 from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
-from cli_agent_orchestrator.providers.codex import CodexProvider
+from cli_agent_orchestrator.providers.codex import CodexProvider, _composer_between_rules
 from cli_agent_orchestrator.providers.kiro_cli import KiroCliProvider
 from cli_agent_orchestrator.services import terminal_service as ts
 
@@ -54,7 +55,8 @@ def run_first_task(provider, fixture: str, message: str = TASK, *, earlier=None)
 
     with (
         patch.object(
-            ts, "_capture_current_composer_region",
+            ts,
+            "_capture_current_composer_region",
             side_effect=lambda tid: provider.extract_current_composer(box),
         ),
         patch.object(ts, "_wait_for_post_dispatch_start", side_effect=never_started),
@@ -109,6 +111,49 @@ def test_codex_0177_shows_its_draft_and_its_empty_box():
     draft = codex.extract_current_composer(screen("codex_composer_draft.txt"))
     assert draft.startswith("L01 quiet river") and draft.endswith("last word: marblefinch")
     assert codex.extract_current_composer(screen("codex_composer_empty.txt")) == ""
+
+
+@pytest.mark.parametrize(
+    "cls, fixture, token",
+    [
+        (ClaudeCodeProvider, "claude_code_composer_paste_token.txt", "[Pasted text #4 +299 lines]"),
+        (KiroCliProvider, "kiro_cli_tui_composer_paste_token.txt", "300 lines ▸"),
+    ],
+)
+def test_a_token_with_typed_text_below_it_is_not_one_paste(cls, fixture, token):
+    rows = screen(fixture).splitlines()
+    at = next(index for index, row in enumerate(rows) if token in row)
+    pane = "\n".join(rows[: at + 1] + ["  and a typed line"] + rows[at + 1 :])
+    composer = reader(cls).extract_current_composer(pane)
+    assert composer.endswith("and a typed line")
+    assert not isinstance(composer, ComposerPasteToken)
+
+
+def test_codex_0177_token_reads_as_a_token_on_a_full_pane_too():
+    # A full pane puts the box in the rows the older footer scan reads.
+    pane = screen("codex_composer_paste_token.txt").rstrip()
+    assert isinstance(reader(CodexProvider).extract_current_composer(pane), ComposerPasteToken)
+
+
+RULE = "─" * 40
+
+
+@pytest.mark.parametrize(
+    "pane, expected",
+    [
+        # Only the lower rule: not the 0.177 box.
+        (f"› a draft\n{RULE}\n  model · /work\n", None),
+        # More than the status and hint rows below the lower rule.
+        (f"{RULE}\n› a draft\n{RULE}\n  model · /work\n  one\n  two\n", None),
+        # No prompt row between the rules.
+        (f"{RULE}\nplain text\n{RULE}\n  model · /work\n", None),
+        (f"{RULE}\n{RULE}\n  model · /work\n", None),
+        # The placeholder without the shortcuts hint is still an empty box.
+        (f"{RULE}\n› Ask Codex to do anything\n{RULE}\n  model · /work\n", ""),
+    ],
+)
+def test_codex_0177_box_reader_reads_only_its_own_box(pane, expected):
+    assert _composer_between_rules(pane.splitlines()) == expected
 
 
 @pytest.mark.parametrize(
@@ -184,7 +229,8 @@ def test_inbox_and_step_recovery_send_nothing_for_a_token(inbox):
     with (
         patch.object(ts.provider_manager, "get_provider", return_value=provider),
         patch.object(
-            ts, "_capture_current_composer_region",
+            ts,
+            "_capture_current_composer_region",
             side_effect=lambda tid: provider.extract_current_composer(box),
         ),
         patch.object(ts, "_dialog_blocks_orchestrated_input", return_value=False),

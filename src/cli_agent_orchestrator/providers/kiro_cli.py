@@ -30,7 +30,7 @@ from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.kiro_engine import KiroEngine, resolve_kiro_engine
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.providers.base import BaseProvider
+from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
 from cli_agent_orchestrator.providers.kiro_attest import (
     KiroAttestationError,
     McpServerRow,
@@ -1914,6 +1914,9 @@ class KiroCliProvider(BaseProvider):
         if self._COMPOSER_CHROME_RE.search(first):
             return ""
         continuation = [row.strip() for row in rows[prompt_index + 1 :] if row.strip()]
+        token = re.fullmatch(r"(\d+) lines ▸(?:\s+Press Tab to expand)?", first)
+        if token and not continuation:
+            return ComposerPasteToken(first, int(token.group(1)), "lines")
         return "\n".join([first] + continuation).strip()
 
     def extract_last_message_from_script(self, script_output: str) -> str:

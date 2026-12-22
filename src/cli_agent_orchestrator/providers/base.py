@@ -91,6 +91,28 @@ class OutputExtractionRejected(OutputExtractionError):
     """
 
 
+class ComposerPasteToken(str):
+    """A composer holding exactly one collapsed paste, such as ``[Pasted text #4 +299 lines]``.
+
+    The pasted text is not on screen, only its size as the token reports it:
+    ``newlines`` (Claude Code), ``lines`` (Kiro) or ``chars`` (Codex).
+    """
+
+    size: int
+    unit: str
+
+    def __new__(cls, token: str, size: int, unit: str) -> "ComposerPasteToken":
+        composer = super().__new__(cls, token)
+        composer.size, composer.unit = size, unit
+        return composer
+
+    def covers(self, message: str) -> bool:
+        """Whether this paste is at least as large as *message* (CAO may add, never remove)."""
+        newlines = message.count("\n")
+        needed = {"newlines": newlines, "lines": newlines + 1}.get(self.unit, len(message))
+        return self.size >= needed
+
+
 class BaseProvider(ABC):
     """Abstract base class for CLI tool providers.
 

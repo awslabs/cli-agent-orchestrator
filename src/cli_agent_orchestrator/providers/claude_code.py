@@ -23,7 +23,7 @@ from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.providers.base import BaseProvider
+from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
@@ -3001,6 +3001,9 @@ class ClaudeCodeProvider(BaseProvider):
         if self._COMPOSER_PLACEHOLDER_RE.match(first):
             first = ""
         continuation = [row.strip() for row in body[prompt_index + 1 :] if row.strip()]
+        token = re.fullmatch(r"\[Pasted text #\d+ \+(\d+) lines\]", first)
+        if token and not continuation:
+            return ComposerPasteToken(first, int(token.group(1)), "newlines")
         return "\n".join([first] + continuation).strip()
 
     def extract_last_message_from_script(self, script_output: str) -> str:

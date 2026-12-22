@@ -141,6 +141,7 @@ from cli_agent_orchestrator.plugins import (
 from cli_agent_orchestrator.providers import kiro_launch_home
 from cli_agent_orchestrator.providers.base import (
     BaseProvider,
+    ComposerPasteToken,
     OutputExtractionError,
     OutputExtractionRejected,
 )
@@ -5916,7 +5917,9 @@ def _normalized_box_text(text: str) -> str:
     return "".join(character.casefold() for character in text if character.isalnum())
 
 
-def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
+def _message_in_composer(
+    terminal_id: str, message: str, seen: Optional[list[Optional[str]]] = None
+) -> Optional[bool]:
     """Whether the current editable composer contains the message text, if knowable.
 
     Three answers, and the difference between the last two is load-bearing:
@@ -5930,12 +5933,15 @@ def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
       tail, or the message is too short to probe for. Nothing is known about
       what a full re-send would land
       on top of. A caller that must not duplicate (the inbox path) sends nothing
-      in this case; the deferred-init path's ``_message_visible_in_box`` keeps
-      treating it like ``False`` (its worker is fresh, see
+      in this case; the deferred-init path still re-sends when the box it
+      read is empty or unreadable, never when it holds anything (see
       ``redeliver_dropped_message_with_boundary``).
 
     The pane can retain historical deliveries, so cursor-adjacent or transcript
     text is never an input boundary; only the provider's own composer is.
+
+    ``seen``, when given, receives the composer as read, so a caller can tell
+    an empty box from one holding something else without reading it twice.
     """
     normalized_message = _normalized_box_text(message)
     probe = normalized_message[-_CURRENT_COMPOSER_PROBE_MAX_CHARS:]
@@ -5943,6 +5949,8 @@ def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
         return None
 
     composer = _capture_current_composer_region(terminal_id)
+    if seen is not None:
+        seen.append(composer)
     if composer is None:
         return None
     certain = getattr(composer, "certain_prefix", composer)
@@ -6006,6 +6014,7 @@ def redeliver_dropped_message_with_boundary(
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
     boundary_samples: "DispatchBoundarySamples | None" = None,
+    enter_on_paste_token: bool = False,
 ) -> tuple[bool, Optional[int]]:
     """Re-deliver a message the TUI never accepted and report the new dispatch boundary.
 
@@ -6086,6 +6095,13 @@ def redeliver_dropped_message_with_boundary(
     ``boundary_samples``, when given, is handed to the full re-send's
     ``dispatch_input`` and receives both of its samples. It is left untouched
     when nothing is sent and by the bare Enter, which takes one sample.
+
+    A full re-send never lands on a box that reads as holding anything: a
+    collapsed paste (``ComposerPasteToken``, content unknown), other text, or an
+    ambiguous tail. Only an exactly empty or unreadable box keeps the paths
+    above. ``enter_on_paste_token`` (new worker only) allows one bare Enter, on
+    attempt 1, for a box holding just one paste token at least as large as
+    *message*: CAO's own paste into a box it started empty.
     """
     if provider is None:
         try:
@@ -6102,8 +6118,14 @@ def redeliver_dropped_message_with_boundary(
             accept_retained_completed=not screen_may_show_previous_turn,
         ):
             return True, None
-    in_composer = _message_in_composer(terminal_id, message)
-    if in_composer is True:
+    seen: list[Optional[str]] = []
+    in_composer = _message_in_composer(terminal_id, message, seen)
+    composer = seen[0] if seen else None
+    token = composer if isinstance(composer, ComposerPasteToken) else None
+    submit_token = (
+        token is not None and enter_on_paste_token and attempt == 1 and token.covers(message)
+    )
+    if in_composer is True or submit_token:
         # The bare Enter is machine-originated input too, and it is the ONE
         # recovery that does not go through ``dispatch_input`` -- so #896's
         # dialog guard, which lives there, never sees it. An Enter into an open
@@ -6145,6 +6167,15 @@ def redeliver_dropped_message_with_boundary(
         boundary = status_monitor.output_generation(terminal_id)
         send_special_key(terminal_id, "Enter")
         return False, boundary
+    if composer is not None and composer.strip():
+        logger.warning(
+            "Delivery to %s not accepted and its composer holds %s; not pasting the "
+            "message again (attempt %d)",
+            terminal_id,
+            "a collapsed paste" if token is not None else "other text",
+            attempt,
+        )
+        return False, None
     if full_resend_requires_composer_evidence and in_composer is None:
         # The composer cannot be read, so a full re-send might land on top of
         # the first paste and submit the instruction twice. Send nothing; the
@@ -6334,7 +6365,8 @@ async def _confirm_worker_started_or_resubmit(
     decides. If it shows the task, the Enter was swallowed and the recovery
     below submits it: that is the case #709 fixed. If it does not show the task
     (empty, or unreadable), the task is counted as started, which is what the
-    earlier boundary alone concluded before #709.
+    earlier boundary alone concluded before #709. A collapsed paste token is
+    the task still unsubmitted, so it counts as not started.
 
     A full re-send goes through ``dispatch_input`` again, so it takes both
     samples too and has the same in-between window: its wait gets the same
@@ -6385,8 +6417,10 @@ async def _confirm_worker_started_or_resubmit(
             return True
         if not refused_earlier_evidence:
             return False
-        in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message)
-        if in_composer is True:
+        seen: list[Optional[str]] = []
+        in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message, seen)
+        if in_composer is True or (seen and isinstance(seen[0], ComposerPasteToken)):
+            # A collapsed paste is the task, unsubmitted: not started.
             return False
         logger.info(
             "First task to %s: the only started status was earned from output that "
@@ -6415,6 +6449,7 @@ async def _confirm_worker_started_or_resubmit(
             sender_id=sender_id,
             orchestration_type=orchestration_type,
             boundary_samples=redelivery_samples,
+            enter_on_paste_token=True,
         )
         if already_started:
             return True
