@@ -1163,7 +1163,7 @@ def test_the_needs_you_leaf_prints_rows_and_json(cao, tmp_path, clock, monkeypat
         assert "cao conductor backlog set --workplace demo <session>" in lines[0]
         # Text someone wrote has its own line, apart from the command, with no control character.
         assert lines[1].endswith("  cao backlog approve --workplace demo --group <group>")
-        assert lines[2] == "    group: g???1??2"
+        assert lines[2] == "    group: g?[31m??1??2"
         assert "cao backlog release --workplace demo held " in lines[3]
         assert lines[4] == "    ask: Pick?$(touch x)??"
         assert "(simulated)" in lines[5] and "(simulated)" not in lines[0]

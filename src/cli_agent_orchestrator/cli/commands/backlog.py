@@ -69,10 +69,12 @@ class _BacklogGroup(click.Group):
         try:
             return super().resolve_command(ctx, args)
         except click.UsageError as exc:
-            # Click 8.4 suggests from every registered name, so it would name the hidden leaf.
-            if getattr(exc, "possibilities", None) and not _wakes_visible():
+            # Click 8.4 suggests from every registered name, so it would name the hidden leaf. Only
+            # its unknown-command error does; older versions have neither the class nor the hint.
+            unknown = getattr(click.exceptions, "NoSuchCommand", ())
+            if isinstance(exc, unknown) and not _wakes_visible():
                 names = [name for name in self.commands if name != "needs-you"]
-                setattr(exc, "possibilities", get_close_matches(args[0], names))
+                setattr(exc, "possibilities", get_close_matches(exc.command_name, names))
             raise
 
 
@@ -524,12 +526,15 @@ def needs_you(workplace, as_json):
         return
     for row in value["items"]:
         mark = "  (simulated)" if row.get("simulated") else ""
-        line = (
+        click.echo(
             f"{row['reason']}  {row.get('key', row['workplace'])}  since {row['waiting_since']}"
             f"  {row['action']}{mark}"
         )
-        # A hold's ask and a group are free text: print no control character to the terminal.
-        click.echo("".join(char if char.isprintable() else "?" for char in line))
+        for name in ("group", "ask"):
+            if name in row:
+                # Free text, apart from the command: print no control character to the terminal.
+                text = "".join(char if char.isprintable() else "?" for char in row[name])
+                click.echo(f"    {name}: {text}")
 
 
 @backlog.group()

@@ -6,6 +6,7 @@ the shared ``GET /needs-you`` doesn't read them.
 """
 
 import json
+import re
 import shlex
 import sqlite3
 from datetime import datetime, timezone
@@ -25,11 +26,21 @@ REASONS = (
 )
 
 
+# The only group names a command may hold. Any other name is text, and the row carries it apart.
+_PLAIN_GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]*")
+
+
 def command(leaf: str, slug: str, *arguments: str, group: str | None = None) -> str:
-    """A `cao backlog` line to paste. A key may start with `-`, so it never reads as an option."""
-    options = ["--group", group] if group is not None else []
+    """A `cao backlog` line to paste, built from validated ids and never from written text.
+
+    A key may start with `-`, so it never reads as an option. A group may be any text, so one that
+    doesn't look like an id is left for the reader to fill in.
+    """
     end = ["--"] if arguments and arguments[0].startswith("-") else []
-    return shlex.join(["cao", "backlog", leaf, "--workplace", slug, *options, *end, *arguments])
+    line = shlex.join(["cao", "backlog", leaf, "--workplace", slug, *end, *arguments])
+    if group is None:
+        return line
+    return f"{line} --group {group if _PLAIN_GROUP.fullmatch(group) else '<group>'}"
 
 
 def _iso(ms: int) -> str:
@@ -119,7 +130,8 @@ def rows(
         if item["item_id"] not in listed and active:
             hold = active[0]
             release = command("release", slug, item["item_key"], hold["hold_id"])
-            add("user_hold", hold["created_at"], f"{hold['ask']}; then {release}", item)
+            # An agent may have written the ask, and people paste `action` into a shell.
+            add("user_hold", hold["created_at"], release, item, extra={"ask": hold["ask"]})
 
     late = wakes.late_items(connection, slug, settings)
     unbound_since = _unbound_since(connection, slug)
@@ -195,7 +207,8 @@ def _approvals(items: list[sqlite3.Row], slug: str, add: Any) -> None:
         elif group not in groups:
             groups.add(group)
             action = command("approve", slug, group=group)
-            add("approval_required", item["entered_at"], action, item, group=group)
+            extra = {"group": group}
+            add("approval_required", item["entered_at"], action, item, group=group, extra=extra)
 
 
 def _acceptable(connection: sqlite3.Connection, slug: str, item: sqlite3.Row) -> bool:
