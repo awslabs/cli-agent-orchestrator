@@ -48,7 +48,15 @@ TERMINAL = "a1b2c3d4"
 CALLER = "bbbbbbbb"
 WORKER = "cccccccc"  # a terminal TERMINAL created: its row names TERMINAL as caller_id
 TASK = "7f3c1a52-8b9d-4e6f-a1c2-3d4e5f607182"  # a canonical UUIDv4, as validate_task_id requires
+# The verbs the tools use, and so the ones ``calls`` patches: its fake takes the URL as the first
+# argument, which ``requests.request(method, url)`` does not.
 _VERBS = ("get", "post", "put", "patch", "delete")
+# Every module-level request function ``requests.api`` defines. The backstop at the end of this
+# file matches these, so a coroutine cannot call ``requests.head``, ``requests.options`` or the
+# generic ``requests.request`` on the loop unseen. The bearer guards keep their own verb sets
+# (``test_bearer_call_site_census.VERBS`` and ``test_bearer_scope_boundary.VERBS``), and those lack
+# ``options``, so they are not reused here.
+_EVERY_REQUESTS_FUNCTION = ("get", "post", "put", "patch", "delete", "head", "options", "request")
 
 
 class _Resp:
@@ -706,7 +714,7 @@ def _requests_calls_on_the_loop(function: ast.AST) -> List[str]:
                     isinstance(callee, ast.Attribute)
                     and isinstance(callee.value, ast.Name)
                     and callee.value.id == "requests"
-                    and callee.attr in _VERBS
+                    and callee.attr in _EVERY_REQUESTS_FUNCTION
                 ):
                     found.append(f"requests.{callee.attr} at line {child.lineno}")
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -715,6 +723,37 @@ def _requests_calls_on_the_loop(function: ast.AST) -> List[str]:
 
     walk(function)
     return found
+
+
+def _on_the_loop(source: str) -> List[str]:
+    """Run the backstop's own walker on the first function in ``source``."""
+    return _requests_calls_on_the_loop(ast.parse(source).body[0])
+
+
+@pytest.mark.parametrize("function", _EVERY_REQUESTS_FUNCTION)
+def test_the_backstop_flags_every_requests_function_on_the_loop(function: str) -> None:
+    """A call to any ``requests`` function from a coroutine is flagged, not only the common five.
+
+    ``requests.request("GET", url)`` is the generic form and ``requests.head`` and
+    ``requests.options`` are verbs of their own; a walker keyed to get/post/put/patch/delete
+    would pass a tool that called one of them on the loop.
+    """
+    args = '"GET", "http://x"' if function == "request" else '"http://x"'
+    found = _on_the_loop(f"async def tool():\n    return requests.{function}({args})\n")
+    assert found == [f"requests.{function} at line 2"], found
+
+
+@pytest.mark.parametrize("function", _EVERY_REQUESTS_FUNCTION)
+def test_the_backstop_accepts_every_requests_function_in_a_thread(function: str) -> None:
+    """Control: the same calls handed to ``asyncio.to_thread``, directly or in a lambda, are clean."""
+    args = '"GET", "http://x"' if function == "request" else '"http://x"'
+    direct = f"async def tool():\n    return await asyncio.to_thread(requests.{function}, {args})\n"
+    in_lambda = (
+        f"async def tool():\n"
+        f"    return await asyncio.to_thread(lambda: requests.{function}({args}))\n"
+    )
+    assert _on_the_loop(direct) == []
+    assert _on_the_loop(in_lambda) == []
 
 
 def test_no_async_tool_calls_requests_on_the_loop() -> None:
