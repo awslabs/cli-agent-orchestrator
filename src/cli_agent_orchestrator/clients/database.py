@@ -5778,12 +5778,18 @@ def find_any_edge(caller_id: str, worker_id: str) -> Optional[DelegationEdge]:
 
 
 def find_open_edge(
-    caller_id: str, worker_id: str, *, exclude_reply_in_flight: bool = False
+    caller_id: str,
+    worker_id: str,
+    *,
+    exclude_reply_in_flight: bool = False,
+    exclude_undelivered: bool = False,
 ) -> Optional[DelegationEdge]:
     """The oldest OPEN edge caller -> worker.
 
     ``exclude_reply_in_flight`` skips an edge whose reply is stored but not yet
     delivered. That reply closes it, so it cannot track a later message.
+    ``exclude_undelivered`` skips an edge opened by a message that is not yet
+    delivered. If that message fails for good, the edge closes with it.
     """
     with SessionLocal() as db:
         query = db.query(DelegationEdgeModel).filter(
@@ -5793,6 +5799,13 @@ def find_open_edge(
         )
         if exclude_reply_in_flight:
             query = query.filter(DelegationEdgeModel.reply_message_id.is_(None))
+        if exclude_undelivered:
+            query = query.filter(
+                or_(
+                    DelegationEdgeModel.message_id.is_(None),
+                    DelegationEdgeModel.delivered_at.isnot(None),
+                )
+            )
         row = query.order_by(DelegationEdgeModel.id).first()
         return _edge_from_row(row) if row else None
 
