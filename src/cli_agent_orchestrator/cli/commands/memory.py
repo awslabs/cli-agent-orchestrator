@@ -175,14 +175,17 @@ def memory_project_list() -> None:
 @click.argument("join_id")
 def memory_project_split(join_id: str) -> None:
     """Undo one join by its receipt ID without moving notes."""
-    from cli_agent_orchestrator.clients.database import split_project_join
+    from cli_agent_orchestrator.clients.database import list_all_project_joins, split_project_join
     from cli_agent_orchestrator.services.memory_service import _project_identity_enabled
 
     if not _project_identity_enabled():
         raise click.ClickException("Enable memory.project_identity.enabled before splitting a join")
-    if not _identity_query(split_project_join, join_id):
+    join = next(
+        (row for row in _identity_query(list_all_project_joins) if row["id"] == join_id), None
+    )
+    if join is None or not _identity_query(split_project_join, join_id):
         raise click.ClickException("Unknown or already split join")
-    click.echo(f"Split: {join_id}")
+    click.echo(f"Split: {join['source_id']} from {join['project_id']} ({join_id})")
 
 
 @memory_project.command(name="link")
@@ -201,7 +204,7 @@ def memory_project_link(join_id: str) -> None:
         raise click.ClickException("Unknown join receipt")
     if not join["undone"] or not _identity_query(link_project_join, join_id):
         raise click.ClickException("Join is already active")
-    click.echo(f"Linked: {join_id}")
+    click.echo(f"Linked: {join['source_id']} into {join['project_id']} ({join_id})")
 
 
 @memory.command(

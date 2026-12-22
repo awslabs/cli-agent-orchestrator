@@ -1735,7 +1735,8 @@ def test_renamed_remote_is_joined_only_by_the_link_command(
     assert f"cao memory project link {join_id}" in caplog.text
     assert "note-of-a" in _memory_cli(monkeypatch, svc, repo, "list", "--all")
 
-    _memory_cli(monkeypatch, svc, repo, "project", "link", join_id)
+    linked = _memory_cli(monkeypatch, svc, repo, "project", "link", join_id)
+    assert linked == f"Linked: {_ID_A} into {new_id} ({join_id})\n"
     assert _sees(svc, repo)
     # Resolving again keeps the user's link, silently.
     caplog.clear()
@@ -1746,7 +1747,8 @@ def test_renamed_remote_is_joined_only_by_the_link_command(
     assert _sees(svc, repo)
     assert "was not joined" not in caplog.text
 
-    _memory_cli(monkeypatch, svc, repo, "project", "split", join_id)
+    split = _memory_cli(monkeypatch, svc, repo, "project", "split", join_id)
+    assert split == f"Split: {_ID_A} from {new_id} ({join_id})\n"
     assert not _sees(svc, repo)
     assert _join_actions(join_id) == ["skip", "link", "split"]
     assert "note-of-a" in _memory_cli(monkeypatch, svc, repo, "list", "--all")
@@ -1831,11 +1833,12 @@ def test_skipped_join_is_warned_and_recorded_once_without_the_url(
     ]
     (join_id,) = [join["id"] for join in _all_joins() if join["kind"] == "known_path"]
     assert len(warnings) == 1
-    assert _ID_A in warnings[0] and _ID_B in warnings[0]
+    for absent in (_ID_A, _ID_B, str(repo), "s3cret", "user:", "://", "Body of"):
+        assert absent not in caplog.text
     assert f"cao memory project link {join_id}" in warnings[0]
+    # The log names the receipt; `project list` shows the projects.
+    assert "cao memory project list" in warnings[0]
     assert "only if" in warnings[0]
-    for private in ("s3cret", "user:", "://", "Body of", str(repo)):
-        assert private not in caplog.text
     assert _join_actions(join_id) == ["skip"]
 
 
@@ -1905,8 +1908,12 @@ def test_third_repository_in_one_folder_gets_a_warning_but_no_receipt(
     assert not _sees(svc, repo)
     assert _known_path_receipts() == [(_ID_A, _ID_B, True)]
     assert "was not joined" in caplog.text
+    for absent in (_ID_A, _ID_B, "github-com-third-thing", str(repo)):
+        assert absent not in caplog.text
     assert "cao memory list --all" in caplog.text
     assert "cao memory project link" not in caplog.text
+    (join_id,) = [join["id"] for join in _all_joins() if join["kind"] == "known_path"]
+    assert join_id in caplog.text and "cao memory project list" in caplog.text
 
 
 def test_split_made_by_the_user_is_kept_when_the_folder_resolves_again(

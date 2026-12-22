@@ -259,11 +259,11 @@ previously known folder hash, or a folder that gains a remote) are recorded
 automatically. A folder whose remote changes to a different repository is **not**
 joined to its old project, because CAO cannot tell a renamed repository from a fork
 or an unrelated clone. CAO records that join as an undone receipt, which is not
-searched, and logs a warning with its ID once per process. If the repository was
-renamed, run `cao memory project link JOIN_ID` (the ID is also in
-`cao memory project list`) to bring the old notes back into recall and injection;
-`cao memory project split JOIN_ID` hides them again. Do not link a fork or another
-repository: it stays its own project.
+searched, and logs a warning once per process. The log names the receipt;
+`cao memory project list` shows the projects. If the repository was renamed, run
+`cao memory project link JOIN_ID` to bring the old notes back into recall and
+injection; `cao memory project split JOIN_ID` hides them again. Both commands print
+the two projects. Do not link a fork or another repository: it stays its own project.
 
 Recall and injection search the joined identities, including old project
 directories; notes are never moved or rewritten on upgrade.

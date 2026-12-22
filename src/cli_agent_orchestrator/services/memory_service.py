@@ -700,21 +700,19 @@ def _skip_known_path_join(path: str, previous: str, project_id: str) -> None:
     _warned_skipped_joins.add(warning_key)
     if linkable:
         logger.warning(
-            "This folder belonged to project %s, but its remote is now project %s, so the old "
-            "project was not joined (receipt %s). Run `cao memory project link %s` only if this "
-            "is the same repository renamed, not a fork or another repository.",
-            previous,
-            project_id,
+            "This folder's remote changed and CAO cannot tell whether it is the same repository, "
+            "so its old project was not joined (receipt %s). `cao memory project list` shows both "
+            "projects. Run `cao memory project link %s` only if this is the same repository "
+            "renamed, not a fork or another repository.",
             receipt["id"],
             receipt["id"],
         )
     else:
         logger.warning(
-            "This folder belonged to project %s, but its remote is now project %s, so the old "
-            "project was not joined. Its join receipt %s names another project, so it cannot be "
-            "linked here; `cao memory list --all` still finds its notes.",
-            previous,
-            project_id,
+            "This folder's remote changed and CAO cannot tell whether it is the same repository, "
+            "so its old project was not joined. The old project's receipt %s is for another "
+            "project, so it cannot be linked here. `cao memory project list` shows the projects "
+            "it names; `cao memory list --all` still finds the notes.",
             receipt["id"],
         )
 
