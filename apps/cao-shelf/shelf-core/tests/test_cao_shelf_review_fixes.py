@@ -226,31 +226,18 @@ def test_f3_another_key_or_another_request_is_a_new_launch(tmp_path: Path) -> No
 
 
 # --------------------------------------------------- F4: model is part of the start fingerprint
-def test_f4_same_key_different_model_sends_two_launches(tmp_path: Path) -> None:
+def test_f4_same_key_only_the_model_differs_is_a_new_launch(tmp_path: Path) -> None:
+    """Same key and the same fields, only the model differs: the second request is a new
+    launch with its own model, not the first request's cached result. The fake CAO keeps
+    the name, so it refuses the second launch (409); the request it got is what counts."""
     rig = ActionsRig(tmp_path, "busy").warm()
-    first_a = rig.actions.start(start_body(name="m-a", idempotency_key=KEY, model="a"))
-    first_b = rig.actions.start(start_body(name="m-b", idempotency_key=KEY, model="b"))
+    first = rig.actions.start(start_body(name="m-one", idempotency_key=KEY, model="a"))
+    second = err(rig.actions.start, start_body(name="m-one", idempotency_key=KEY, model="b"))
+    assert second.code == "cao_error"
     queries = post_queries(rig)
-    assert len(queries) == 2
-    assert queries[0]["model"] == "a"
-    assert queries[1]["model"] == "b"
-    retry_a = rig.actions.start(start_body(name="m-a", idempotency_key=KEY, model="a"))
-    retry_b = rig.actions.start(start_body(name="m-b", idempotency_key=KEY, model="b"))
-    assert retry_a == first_a
-    assert retry_b == first_b
-    assert len(post_queries(rig)) == 2  # no extra POST
-
-
-def test_f4_same_key_and_name_different_model_is_distinct(tmp_path: Path) -> None:
-    """Same key AND name, only model differs. The second hits CAO (which rejects the
-    duplicate name), proving model is in the fingerprint. Without it in the fingerprint
-    the second call would return the first's cached result and never call CAO."""
-    rig = ActionsRig(tmp_path, "busy").warm()
-    rig.actions.start(start_body(name="m-dup", idempotency_key=KEY, model="a"))
-    assert (
-        err(rig.actions.start, start_body(name="m-dup", idempotency_key=KEY, model="b")).code
-        == "cao_error"
-    )
+    assert [q["model"] for q in queries] == ["a", "b"]
+    # a retry of the first request still gets its own first result, without a CAO call
+    assert rig.actions.start(start_body(name="m-one", idempotency_key=KEY, model="a")) == first
     assert len(post_queries(rig)) == 2
 
 
