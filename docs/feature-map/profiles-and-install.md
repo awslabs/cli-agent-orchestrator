@@ -40,11 +40,11 @@ Four profile commands support authoring and discovery.
 templates such as `aws/sqs-monitor` and `aws/stepfunction`).
 `cao profile create --template <name> --config <config.json>` renders one
 template with values from the JSON config into a ready-to-install `.md`
-profile (`cli/commands/profile.py:353`); it writes a file only, so the result
+profile (`cli/commands/profile.py:384`); it writes a file only, so the result
 still needs `cao install <file>`. `cao profile find "<query>"` searches
 installed and built-in profiles by name, description, tags and capabilities
 and ranks matches by score (`--limit`, `--json` supported;
-`cli/commands/profile.py:403`); it is how a supervisor finds a suitable
+`cli/commands/profile.py:434`); it is how a supervisor finds a suitable
 profile when it does not know the name.
 `cao profile preview --provider mock_cli -- reviewer` reports the worker's
 default tool grants and delegation ceiling as JSON. This CLI-only command

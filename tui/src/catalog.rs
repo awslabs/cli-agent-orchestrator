@@ -1569,7 +1569,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "--template", required: true, kind: ParamKind::Text }, Param { name: "--config", required: true, kind: ParamKind::Text }, Param { name: "--output-dir", required: false, kind: ParamKind::Text }],
             handoff_reason: Some(
-                "no HTTP route: agent_scaffold.render_template is in-process (profile.py:318); OQ-6",
+                "no HTTP route: agent_scaffold.render_template is in-process (profile.py:409); OQ-6",
             ),
         },
         CommandId::ProfileFind => Command {
@@ -1613,7 +1613,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "name", required: true, kind: ParamKind::Text }, Param { name: "--yes", required: false, kind: ParamKind::Flag }],
             handoff_reason: Some(
-                "no HTTP route: unlink() locally; no DELETE on /agents/* (profile.py:250); OQ-6",
+                "no HTTP route: unlink() locally; no DELETE on /agents/* (profile.py:336); OQ-6",
             ),
         },
         CommandId::ProfileShow => Command {
@@ -1633,7 +1633,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[],
             handoff_reason: Some(
-                "no HTTP route: agent_scaffold.list_templates (profile.py:277); OQ-6",
+                "no HTTP route: agent_scaffold.list_templates (profile.py:347); OQ-6",
             ),
         },
         CommandId::ProfileValidate => Command {
@@ -1644,7 +1644,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "name_or_path", required: true, kind: ParamKind::Text }],
             handoff_reason: Some(
-                "no HTTP route: schema validation is local (profile.py:207); OQ-6",
+                "no HTTP route: schema validation is local (profile.py:298); OQ-6",
             ),
         },
 
