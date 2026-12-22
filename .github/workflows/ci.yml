@@ -178,7 +178,7 @@ jobs:
         # the Python version, so the 3.11 run covered the same lines; it only paid
         # the branch-coverage overhead (~14%) on what is usually the slower leg.
         # `--no-cov` wins over the `--cov*` flags below, and skips the
-        # `--cov-fail-under` check with them; 3.11 still runs every test.
+        # `--cov-fail-under` check with them; 3.11 still runs the same selection.
         env:
           CAO_MUST_RUN: ${{ matrix.python-version == '3.12' && 'unit' || '' }}
           PYTEST_ADDOPTS: ${{ matrix.python-version == '3.11' && '--no-cov' || '' }}
