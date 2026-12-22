@@ -1,17 +1,19 @@
 """Agent profile lifecycle management commands.
 
-Provides list/show/validate/remove/create/templates for installed CAO agent profiles.
+Manage, discover and preview installed CAO agent profiles.
 Ref: https://github.com/awslabs/cli-agent-orchestrator/issues/340
 """
 
 import json
+import logging
+import threading
 from pathlib import Path
 from typing import Optional
 
 import click
 import frontmatter
 
-from cli_agent_orchestrator.constants import LOCAL_AGENT_STORE_DIR
+from cli_agent_orchestrator.constants import LOCAL_AGENT_STORE_DIR, PROVIDERS
 from cli_agent_orchestrator.services.profile_store import (
     InvalidProfileNameError,
     ProfileNotFoundError,
@@ -21,6 +23,7 @@ from cli_agent_orchestrator.services.profile_store import (
 from cli_agent_orchestrator.services.profile_validator import validate_frontmatter
 from cli_agent_orchestrator.utils.agent_profiles import (
     list_agent_profiles,
+    preview_profile_policy,
 )
 
 
@@ -103,6 +106,7 @@ def profile():
     Examples:
       cao profile list
       cao profile find "code review" --limit 3
+      cao profile preview --provider mock_cli -- reviewer
     """
 
 
@@ -184,6 +188,51 @@ def show_cmd(name_or_path: str):
 
     body_len = len(post.content) if post.content else 0
     click.echo(f"  prompt:       {body_len} chars")
+
+
+@profile.command("preview")
+@click.option("--provider", type=click.Choice(PROVIDERS), required=True, help="Step provider.")
+@click.argument("name")
+def preview_cmd(name: str, provider: str) -> None:
+    """Preview an installed worker's grants and literal step arguments as JSON.
+
+    Use the server's installation and CAO home. NAME is a lookup key, not a path.
+    This local check never launches a provider or approves a workflow.
+    """
+    from cli_agent_orchestrator.models import agent_profile
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.utils import tool_mapping
+
+    # A legacy params warning can include an expanded name or key. Keep the
+    # warning signal without formatting private records or changing root logging.
+    thread = threading.get_ident()
+    warned = False
+
+    def redact(record: logging.LogRecord) -> bool:
+        nonlocal warned
+        if threading.get_ident() != thread:
+            return True
+        warned |= record.levelno >= logging.WARNING
+        return False
+
+    loggers = (agent_profile.logger, settings_service.logger, tool_mapping.logger)
+    for logger in loggers:
+        logger.addFilter(redact)
+    try:
+        policy = preview_profile_policy(name)
+    except FileNotFoundError:
+        raise click.ClickException("No installed worker by that name. Search again.") from None
+    except Exception:
+        # YAML, validation and storage errors can quote private source text.
+        raise click.ClickException(
+            "Cannot verify the profile and its tool policy. Check the source and settings locally."
+        ) from None
+    finally:
+        for logger in loggers:
+            logger.removeFilter(redact)
+    if warned:
+        click.echo("Check settings and run 'cao profile validate' locally for warnings.", err=True)
+    click.echo(json.dumps({"step_args": f"provider={provider!a}, agent={name!a}", **policy}))
 
 
 @profile.command("validate")

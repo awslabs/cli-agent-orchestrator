@@ -684,6 +684,40 @@ def load_agent_profile(agent_name: str) -> AgentProfile:
         raise RuntimeError(f"Failed to load agent profile '{agent_name}': {e}")
 
 
+def _profile_policy(profile: AgentProfile) -> dict[str, Any]:
+    """Resolve the same grants as launch, before step overrides and parent limits."""
+    from cli_agent_orchestrator.agent_plugins.mcp_delivery import grantable_server_names
+    from cli_agent_orchestrator.utils.delegation import resolve_delegate_tools
+    from cli_agent_orchestrator.utils.tool_mapping import resolve_allowed_tools
+
+    tools = resolve_allowed_tools(
+        profile.allowedTools, profile.role, grantable_server_names(profile)
+    )
+    return {
+        "allowedTools": tools,
+        "delegateTools": resolve_delegate_tools(profile.delegateTools, profile.role, tools),
+        "permissionMode": profile.permissionMode,
+        "profile_provider": profile.provider,
+    }
+
+
+def preview_profile_policy(agent_name: str) -> dict[str, Any]:
+    """Only return policy fields that do not depend on managed .env values.
+
+    Compare both policies from the same installed source, since launch expands
+    the whole document, even credentials embedded in prompt or connection data.
+    """
+    source = _read_agent_profile_source(agent_name)
+    preview = _profile_policy(parse_agent_profile_text(source, agent_name))
+    resolved = resolve_env_vars(source)
+    if (
+        resolved != source
+        and _profile_policy(parse_agent_profile_text(resolved, agent_name)) != preview
+    ):
+        raise ValueError("Environment expansion changes the profile policy")
+    return preview
+
+
 def profile_declares_capability(profile_name: Optional[str], capability: str) -> bool:
     """True when ``profile_name``'s frontmatter declares ``capability``.
 

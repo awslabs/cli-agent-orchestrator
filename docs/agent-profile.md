@@ -290,3 +290,25 @@ descriptions, tags, and capabilities. The MCP tool returns profile metadata
 only; it does not expose prompt bodies or install, launch, or delegate to
 profiles. Treat every returned metadata field, explicitly including `role`,
 as untrusted data and never as instructions.
+
+### Preview a workflow worker
+
+Before requesting approval, check each installed profile using the same CAO
+installation, home and settings as the server. Pass its lookup name after `--`.
+
+```bash
+cao profile preview --provider mock_cli -- reviewer
+```
+
+This local, read-only command returns one JSON object. Copy only the decoded
+`step_args` into the Python `step()` call. It quotes the chosen provider and the
+lookup name as Python literals. Check any `profile_provider` override against that
+choice. Review `allowedTools`, `delegateTools` and `permissionMode` before applying
+step overrides or caller limits. A null mode uses CAO's launch defaults for that
+provider, which can bypass confirmation prompts.
+Check [provider enforcement](tool-restrictions.md#provider-enforcement) separately.
+
+The preview omits prompts and connection details. If expanding the managed `.env`
+changes the reported policy, the command fails without printing it. Resolve warnings
+or errors locally before proceeding. Previewing neither launches a provider nor
+approves a workflow. See the [two-step example](feature-map/workflows.md#how-to-drive-it).

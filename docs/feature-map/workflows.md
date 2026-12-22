@@ -16,10 +16,8 @@ check covers authoring up to the approval preview, with no provider calls.
 ## How to drive it
 
 Start a [scratch server](README.md#conventions) with `cao init` and `cao-server`.
-In a shell with the same `CAO_HOME_DIR` and `CAO_API_PORT`, check the top matches
-before inspecting them. This example uses the
-[`uv tool install` instructions in the root README](../../README.md#install-cao).
-Stop if a command fails. Keep the scratch environment active while you diagnose it.
+Use the same installation, `CAO_HOME_DIR` and `CAO_API_PORT` in a second shell.
+Check the top matches before inspecting them. Stop if a command fails.
 
 ```bash
 cao profile find --json -- "implement Python API pytest tests"
@@ -31,18 +29,12 @@ cao profile find --json -- "review code security correctness"
 [{"name": "reviewer", …}]
 ```
 
+Preview each [worker's policy](../agent-profile.md#preview-a-workflow-worker)
+with the step provider you plan to use.
+
 ```bash
-(
-  tools="$(uv tool dir)" || exit 1
-  py="$tools/cli-agent-orchestrator/bin/python"
-  test -x "$py" || exit 1
-  skills="$("$py" -I -c 'from cli_agent_orchestrator.constants import SKILLS_DIR; print(SKILLS_DIR)')" || exit 1
-  helper="$skills/cao-workflow/scripts/inspect_worker.py"
-  test -f "$helper" || exit 1
-  for name in developer reviewer; do
-    "$py" -I "$helper" -- "$name" mock_cli || exit 1
-  done
-)
+cao profile preview --provider mock_cli -- developer
+cao profile preview --provider mock_cli -- reviewer
 ```
 
 ```text
@@ -79,17 +71,22 @@ shut down the scratch server. Even an attempt to run can execute an approved pla
 
 Paths refer to `src/cli_agent_orchestrator/` at `4de6c14`.
 
-- A missing helper after an upgrade can mean `cao init` kept an existing skill
-  (`cli/commands/init.py:177-190`). Compare and back up local edits first. To
-  replace that copy, run `cao skills add --force skills/cao-workflow` from the
+- Old authoring instructions after an upgrade can mean `cao init` kept an existing
+  skill (`cli/commands/init.py:177-190`). Compare and back up local edits first.
+  To replace that copy, run `cao skills add --force skills/cao-workflow` from the
   trusted checkout matching your CAO version (`cli/commands/skills.py:157-165`).
 - `find_profiles` can return `[]` on a search error (`mcp_server/server.py:1746-1749`).
   Cross-check with the CLI and broaden the query before reporting a missing worker.
 - `valid` means the script passed static checks (`api/main.py:7875`). A profile can
-  still be missing. Inspect each name in the server's environment with the same
-  loader CAO uses (`utils/agent_profiles.py:676-684`).
-- Empty tool fields can inherit role defaults (`utils/tool_mapping.py:264-301`,
-  `utils/delegation.py:184-207`). A step's explicit `allowed_tools` replaces
-  the profile allowlist and feeds the delegation check
-  (`services/terminal_service.py:3042-3049,3161-3168,3186-3190`). Review both
-  lists against the override.
+  still be missing. Preview each lookup key in the server's environment. Launch
+  reads the installed profile again (`utils/agent_profiles.py:676-684`).
+- Omitting `allowedTools` can grant role defaults. An explicit `[]` grants no tools
+  (`utils/tool_mapping.py:264-316`). Check delegation separately, especially for
+  supervisors (`utils/delegation.py:184-207`). A step's explicit `allowed_tools`
+  replaces the profile allowlist and feeds the delegation check
+  (`services/terminal_service.py:3042-3049,3161-3168,3186-3190`). The preview
+  merges the worker's own grants into its delegation ceiling. For an existing
+  override, use the original declaration to verify the ceiling locally. For
+  example, a reviewer with `allowedTools: [fs_read]` has the same default
+  preview whether it declares `delegateTools: [fs_read]` or omits it. Under
+  `allowed_tools=[]`, only the explicit declaration retains that grant.
