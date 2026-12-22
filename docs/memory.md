@@ -826,9 +826,11 @@ Options and defaults:
 takes every text pair first, then key-prefix pairs to fill the sample, because
 key-prefix pairs far outnumber text pairs and a plain random sample would leave
 almost no text matches to label. Its `label` column is left empty; fill it with
-`same` or `different`. A title or first-lines cell that starts with `=`, `+`,
-`-`, `@`, a tab or a carriage return gets a leading single quote, so a
-spreadsheet shows it as text rather than running it as a formula. The file must
+`same` or `different`. A title, first-lines, key, scope or scope id cell that
+starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a single quote gets
+a leading single quote, so a spreadsheet shows it as text rather than running it
+as a formula. `--labels` takes that one quote off the key, scope and scope id
+cells before it matches them to the notes. The file must
 be new, and it must sit outside the memory home and the database folder. Pass it back with `--labels FILE` to get
 the false-match rate. Labels for pairs whose notes no longer exist are counted
 separately and left out of the rate.

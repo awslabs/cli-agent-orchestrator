@@ -480,11 +480,30 @@ def _family_pairs(pairs: list[Pair], options: Options) -> list[Pair]:
 
 
 _FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+_CELL_QUOTE = "'"
+# Sample columns that ``--labels`` matches against the notes. They are quoted
+# like the text cells (a key or scope id may start with '-'), so the reader
+# takes the quote off them again.
+_IDENTITY_FIELDS: tuple[str, ...] = ("scope", "scope_id", "key_a", "key_b")
 
 
 def _csv_cell(text: str) -> str:
-    """Note text as a CSV cell a spreadsheet shows as text: a leading quote stops a formula."""
-    return "'" + text if text.startswith(_FORMULA_STARTS) else text
+    """Text as a CSV cell a spreadsheet shows as text: a leading quote stops a formula.
+
+    A text that starts with a quote of its own gets one more, so that
+    ``_csv_uncell`` can take off exactly the quote added here.
+    """
+    return _CELL_QUOTE + text if text.startswith((*_FORMULA_STARTS, _CELL_QUOTE)) else text
+
+
+def _csv_uncell(cell: str) -> str:
+    """The inverse of ``_csv_cell``: drop the one quote it added and nothing else.
+
+    A cell saved without that quote (a spreadsheet may drop it) is kept as it is.
+    """
+    if cell.startswith(_CELL_QUOTE) and cell[1:].startswith((*_FORMULA_STARTS, _CELL_QUOTE)):
+        return cell[1:]
+    return cell
 
 
 def _sample_rows(pairs: list[Pair], options: Options) -> list[dict[str, str]]:
@@ -508,10 +527,10 @@ def _sample_rows(pairs: list[Pair], options: Options) -> list[dict[str, str]]:
         rows.append(
             {
                 "pair_id": pair.pair_id,
-                "scope": pair.a.scope,
-                "scope_id": pair.a.scope_id or "",
-                "key_a": pair.a.key,
-                "key_b": pair.b.key,
+                "scope": _csv_cell(pair.a.scope),
+                "scope_id": _csv_cell(pair.a.scope_id or ""),
+                "key_a": _csv_cell(pair.a.key),
+                "key_b": _csv_cell(pair.b.key),
                 "signal": "+".join(
                     pair.signals(options.family_threshold, options.key_prefix_tokens)
                 ),
@@ -563,6 +582,10 @@ def _read_labels(path: Path) -> list[dict[str, str]]:
         raise DoctorInputError(f"cannot read labels file {path}: {exc}") from exc
     if rows and not {"key_a", "key_b", "label"} <= set(rows[0]):
         raise DoctorInputError("labels file needs key_a, key_b and label columns")
+    for row in rows:
+        for name in _IDENTITY_FIELDS:
+            if row.get(name) is not None:
+                row[name] = _csv_uncell(row[name])
     return rows
 
 

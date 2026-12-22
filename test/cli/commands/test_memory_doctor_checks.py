@@ -667,7 +667,7 @@ def test_family_sample_quotes_free_text_cells_a_spreadsheet_would_run(store, tmp
     for name, char in _FORMULA_STARTS.items():
         assert cells[f"csv-cell-probe-{name}"] == {f"'{char}HYPERLINK(1)", f"'{char}2+3 cells"}
     assert cells["csv-cell-probe-plain"] == {"Plain title", "plain body"}
-    # Keys and scores are not escaped, so the labelled file still matches the notes.
+    # These keys start with no formula character, so their cells are as written.
     labelled = _run("--check", "families", "--labels", str(sample))["checks"]["families"]
     assert labelled["false_match_rate"]["stale_labels"] == 0
     assert labelled["false_match_rate"]["unlabelled"] == len(rows)
@@ -675,6 +675,49 @@ def test_family_sample_quotes_free_text_cells_a_spreadsheet_would_run(store, tmp
     for char in ("=", "+", "-", "@", "\t", "\r"):
         assert memory_doctor._csv_cell(f"{char}1") == f"'{char}1"
     assert memory_doctor._csv_cell("a=1") == "a=1"
+
+
+def test_family_sample_quotes_keys_and_scope_ids_and_reads_them_back(store, tmp_path):
+    """A key or scope id may start with '-'. The sample quotes it like the text cells,
+    and --labels takes the quote off again, so the labelled pair still matches its notes."""
+    store.note("-lead-probe", body=_SHARED)
+    store.note("lead-probe-twin", body=_SHARED)
+    store.note("-sess-probe", scope="session", scope_id="-s1", body=_SHARED)
+    store.note("sess-probe-twin", scope="session", scope_id="-s1", body=_SHARED)
+    sample = tmp_path / "sample.csv"
+
+    _run("--check", "families", "--sample-out", str(sample))
+
+    rows = list(csv.DictReader(sample.open(encoding="utf-8", newline="")))
+    by_scope = {row["scope"]: row for row in rows}
+    assert set(by_scope) == {"global", "session"}
+    assert (by_scope["global"]["key_a"], by_scope["global"]["key_b"]) == (
+        "'-lead-probe",
+        "lead-probe-twin",
+    )
+    assert by_scope["session"]["scope_id"] == "'-s1"
+    assert by_scope["session"]["key_a"] == "'-sess-probe"
+    for row in rows:
+        row["label"] = "same"
+    labels = tmp_path / "labels.csv"
+    with labels.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    rate = _run("--check", "families", "--labels", str(labels))["checks"]["families"][
+        "false_match_rate"
+    ]
+
+    assert rate["stale_labels"] == 0
+    assert rate["labelled"] == 2
+    assert rate["text"]["same"] == 2
+
+
+@pytest.mark.parametrize("text", ["-x", "=1", "'-x", "'", "''", "'plain", "plain", "", "a-b"])
+def test_csv_cell_quote_is_taken_off_exactly(text):
+    """Reading a written cell gives the text back, a leading quote of its own included."""
+    assert memory_doctor._csv_uncell(memory_doctor._csv_cell(text)) == text
 
 
 def test_labels_give_a_false_match_rate_and_skip_pairs_that_no_longer_exist(store, tmp_path):
