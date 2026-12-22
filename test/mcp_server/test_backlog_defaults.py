@@ -83,15 +83,15 @@ def test_disabled_config_output_is_byte_identical_to_base(disabled_output):
     # Re-pinned by PR #1657, which adds `memory.role_family.enabled = false` to `cao config list`.
     assert (
         hashlib.sha256(bytes.fromhex(output["config"])).hexdigest()
-        == "5e506224902e213e4d51e0617ce230be431cee7027b3447d2b5023cb317d80c9"
+        == "527c69e0845035091b8dd8a23cbd51c4379a08fd68ccb27724bd7f04353446ff"
     )
 
 
 def test_disabled_mcp_descriptions_are_byte_identical_to_base(disabled_output):
     tasks_enabled, output = disabled_output
     expected = {
-        False: "102848e1524df6b0e84a4a8a39c3efe3be418f770b38c84b1cb8436e4408b309",
-        True: "3595442577ceb5c9a32929b7bf792653c8315e243c0b02a309ed8cfcb5e69975",
+        False: "e37a82415910452efefd196e0d10b05c7df0afff22e53de82c8c4ec2687eb150",
+        True: "2e830bfe44e20e562f740d9f7330bbdab95310ffc066ff5cf361177d2a81e1d3",
     }
     assert (
         hashlib.sha256(bytes.fromhex(output["descriptions"])).hexdigest() == expected[tasks_enabled]

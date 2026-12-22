@@ -54,6 +54,7 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 | [Set up the fleet coordinator](fleet.md) | `fleet` | Two or more CAO nodes on a private network, a `fleet.json` registry and the per-node `bin/fleet` helper, the panel with `CAO_PANEL_TOKEN`, launch, reply and removal on the intended node, the optional Claude Code conductor, and one teardown | Rehearsed on one Linux host with two scratch nodes, mock_cli and the panel. The two-machine run, bootstrap on Linux and macOS, the panel service and the AI conductor are pending |
 | [Set up OpenTelemetry for CAO](otel.md) | `otel` | The server's `otel` extra, OTLP export, and a dispatch span and counter in a local Collector | Rehearsed with mock_cli and a loopback OTLP/HTTP receiver; Collector pending |
 | [Run a CAO agent in headless CI](headless-ci.md) | `headless-ci` | Runner setup, a credential-free smoke test, status and cleanup checks, and a GitHub Actions workflow | Rehearsed with mock_cli locally; GitHub Actions pending |
+| [Set up the Rust TUI](tui.md) | `tui` | Check for the bundled binary, rebuild from source with Cargo, open the TUI and recheck after upgrades | Rehearsed on Linux with existing toolchains |
 
 ## Planned guides
 
@@ -68,7 +69,6 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 | Server add-ons and surviving `cao update` | `add-ons.md` | Event plugins and extras in the server's Python, recorded in uv's receipt; agent plugins; re-checking after `cao update` | Planned |
 | Agent profiles, tool restrictions and settings | `profiles.md` | Install and verify a profile per provider, `role` or `allowedTools`, which providers enforce, writing settings safely | Planned |
 | Control-plane auth and network | `auth.md` | Local-token and IdP modes, the web UI token, widening the allowed hosts and origins only as needed | Planned |
-| Rust TUI | `tui.md` | Whether the install has the `cao tui` binary, and building it with `cargo` if not | Planned |
 | Multi-machine setups | to be named | EKS elastic workers, the self-hosted decision model and the super-agent kit, each with a cost OK and a teardown | Planned |
 
 ## Front matter

@@ -319,12 +319,16 @@ def test_v2_keeps_shared_parser_signatures():
     from cli_agent_orchestrator.services.memory_service import MemoryService
 
     for method in (MemoryService._parse_wiki_file, MemoryService._parse_wiki_file_with_split):
-        assert list(inspect.signature(method).parameters) == [
+        parameters = inspect.signature(method).parameters
+        assert list(parameters) == [
             "self",
             "wiki_file",
             "file_content",
             "entry",
+            "count_entries",
         ]
+        assert parameters["count_entries"].kind is inspect.Parameter.KEYWORD_ONLY
+        assert parameters["count_entries"].default is False
 
 
 def test_v2_two_scopes_parse_exact_bound_and_batch_dormancy(tmp_path, monkeypatch):

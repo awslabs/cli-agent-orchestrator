@@ -225,6 +225,40 @@ def test_f3_another_key_or_another_request_is_a_new_launch(tmp_path: Path) -> No
     assert len(post_queries(rig)) == 3
 
 
+# --------------------------------------------------- F4: model is part of the start fingerprint
+def test_f4_same_key_only_the_model_differs_is_a_new_launch(tmp_path: Path) -> None:
+    """Same key and the same fields, only the model differs: the second request is a new
+    launch with its own model, not the first request's cached result. The fake CAO keeps
+    the name, so it refuses the second launch (409); the request it got is what counts."""
+    rig = ActionsRig(tmp_path, "busy").warm()
+    first = rig.actions.start(start_body(name="m-one", idempotency_key=KEY, model="a"))
+    second = err(rig.actions.start, start_body(name="m-one", idempotency_key=KEY, model="b"))
+    assert second.code == "cao_error"
+    queries = post_queries(rig)
+    assert [q["model"] for q in queries] == ["a", "b"]
+    # a retry of the first request still gets its own first result, without a CAO call
+    assert rig.actions.start(start_body(name="m-one", idempotency_key=KEY, model="a")) == first
+    assert len(post_queries(rig)) == 2
+
+
+def test_f4_omitted_and_null_model_share_one_launch(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy").warm()
+    first = rig.actions.start(start_body(name="m-none", idempotency_key=KEY))
+    second = rig.actions.start(start_body(name="m-none", idempotency_key=KEY, model=None))
+    assert second == first
+    queries = post_queries(rig)
+    assert len(queries) == 1
+    assert "model" not in queries[0]
+
+
+def test_f4_empty_model_is_refused(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy").warm()
+    assert (
+        err(rig.actions.start, start_body(idempotency_key=KEY, model="")).code == "invalid_request"
+    )
+    assert post_queries(rig) == []
+
+
 # --------------------------------------------------------------- F5: names the shelf cannot show
 def test_f5_sessions_with_unsupported_names_are_counted_not_dropped() -> None:
     view = {

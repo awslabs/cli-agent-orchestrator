@@ -337,6 +337,12 @@ def test_off_surface_matches_recall_schema(service, monkeypatch):
                 "description": "When True, expand each result's cross-references and append related articles after the primary results. Default False preserves the non-expanded recall behaviour.",
                 "type": "boolean",
             },
+            "detail": {
+                "default": "full",
+                "description": 'Response body detail: "full" preserves complete recalled content; "snippet" returns a matched-term window and memory_get hint.',
+                "enum": ["full", "snippet"],
+                "type": "string",
+            },
         },
         "type": "object",
     }
