@@ -229,6 +229,7 @@ def memory_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     fake.return_value.related = AsyncMock(return_value={"success": True})
     fake.return_value.restore = AsyncMock(return_value={"success": True})
     fake.return_value.forget = AsyncMock(return_value=deleted)
+    fake.return_value.get_memory = AsyncMock(return_value={"key": "k", "content": "c"})
     monkeypatch.setattr(memory_service_module, "MemoryService", fake)
 
 
@@ -377,6 +378,12 @@ CASES: List[Tuple[str, Dict[str, Any], _Setup, List[Tuple[str, str]]]] = [
     (
         "memory_forget",
         {"key": "k", "scope": "project"},
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("get", "/working-directory")],
+    ),
+    (
+        "memory_get",
+        {"key": "k", "scope": None, "include_history": False, "max_chars": 100},
         None,
         [("get", f"/terminals/{TERMINAL}"), ("get", "/working-directory")],
     ),

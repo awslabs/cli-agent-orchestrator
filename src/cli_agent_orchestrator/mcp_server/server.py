@@ -2608,7 +2608,7 @@ async def memory_get(
             "error": "scope must be one of: global, project, session, agent, federated",
         }
     try:
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         kwargs: Dict[str, Any] = {
             "key": key,
             "scope": scope,
