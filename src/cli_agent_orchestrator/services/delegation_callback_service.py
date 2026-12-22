@@ -406,6 +406,12 @@ def _last_response(terminal_id: str) -> Optional[str]:
         return None
 
 
+def _opening_status(edge: DelegationEdge) -> Optional[MessageStatus]:
+    """The status of the message that opened ``edge``; None for an assign edge."""
+    message = get_inbox_message(edge.message_id) if edge.message_id is not None else None
+    return message.status if message else None
+
+
 def _close_and_notify(edge: DelegationEdge, state: EdgeState, sender_id: str, text: str) -> bool:
     """Claim ``edge`` and queue ``text`` for its caller in one commit. True if claimed.
 
@@ -568,7 +574,20 @@ def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None
                 return build_auto_forward_message(terminal_id, profile, edge.reason, last)
             return build_pickup_timeout_message(terminal_id, profile, waited, last)
 
-        forwarded = _close_and_notify_once(inbound, EdgeState.AUTO_FORWARDED, terminal_id, text)
+        # A restart right after a message was typed leaves its edge unarmed for
+        # good: no delivery runs while the lock is held. The caller's notice
+        # covers that message too, so the edge closes with it.
+        callers = {edge.caller_id for edge in inbound}
+        never_armed = [
+            edge
+            for edge in list_open_edges_into(terminal_id)
+            if edge.caller_id in callers
+            and edge.delivered_at is None
+            and _opening_status(edge) == MessageStatus.DELIVERED
+        ]
+        forwarded = _close_and_notify_once(
+            [*inbound, *never_armed], EdgeState.AUTO_FORWARDED, terminal_id, text
+        )
     # Started after the worker's lock is released, and not waited for: the
     # delivery takes the caller's lock and can wait out a submit confirmation.
     for edge in forwarded:
@@ -744,8 +763,7 @@ def _tell_caller_if_replier_ended(
     That one notice also ends any other wait of this caller on the ended worker.
     """
     if get_terminal_metadata(edge.worker_id) is not None:
-        opening = get_inbox_message(edge.message_id) if edge.message_id is not None else None
-        if opening is not None and opening.status == MessageStatus.FAILED:
+        if _opening_status(edge) == MessageStatus.FAILED:
             if close_delegation_edge(edge.id, EdgeState.WORKER_ENDED, exclude_reply_in_flight=True):
                 refresh_waiting_labels([edge.caller_id])
         return
