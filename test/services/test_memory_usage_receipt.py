@@ -11,10 +11,13 @@ import shutil
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from test.fixtures.usage_receipt_parity import CONTEXT, build_store, collect, fast_engine
 from test.fixtures.vault_factory import build_vault_fixture
+from types import SimpleNamespace
+from typing import Iterator
 
 import pytest
 from click.testing import CliRunner
@@ -24,6 +27,7 @@ from sqlalchemy.orm import sessionmaker
 import cli_agent_orchestrator
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.api import main
+from cli_agent_orchestrator.cli.commands import memory as memory_command
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.mcp_server import server
 from cli_agent_orchestrator.services import (
@@ -533,6 +537,47 @@ def test_the_sweep_removes_receipts_after_ninety_days(home, enabled):
 
     assert [event["id"] for event in home.events()] == [2, 3]
     assert [note["event_id"] for note in home.notes()] == [2, 3]
+
+
+@contextmanager
+def _reader_after_a_slow_start(home: Home, monkeypatch) -> Iterator[None]:
+    """The first lock wait is used up, and a reader holds up the commit for half a second."""
+    monkeypatch.setattr(_receipts(), "BUSY_TIMEOUT_MS", 30_000)  # far more than the reader needs
+    clock = iter(range(0, 1_000_000, 60))  # each look at the clock is a minute later
+    monkeypatch.setattr(_receipts(), "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    reader = sqlite3.connect(home.db, isolation_level=None, check_same_thread=False)
+    reader.execute("begin")
+    reader.execute(f"select count(*) from {EVENTS}").fetchone()
+    release = threading.Timer(0.5, reader.rollback)
+    release.start()
+    try:
+        yield
+    finally:
+        release.join()
+        reader.close()
+
+
+def test_a_slow_sweep_can_still_wait_for_a_reader(home, monkeypatch):
+    """Deleting many rows can use up the lock wait, so its commit has a wait of its own."""
+    home.open()
+    _age(home, 1, days=91)
+    monkeypatch.setattr(_receipts(), "LOCK_ATTEMPTS", 1)
+
+    with _reader_after_a_slow_start(home, monkeypatch):
+        assert _receipts().sweep() == 1
+
+    assert home.events() == []
+
+
+def test_blanking_has_no_second_wait_for_its_commit(home, monkeypatch):
+    """An agent can be waiting for it, and it is told how long that takes at most."""
+    home.open()
+
+    with _reader_after_a_slow_start(home, monkeypatch):
+        with pytest.raises(sqlite3.OperationalError):
+            _receipts().blank_note("cobalt-rule", "global", None, "native", attempts=1)
+
+    assert [n["key"] for n in home.notes()] == ["cobalt-rule"]
 
 
 def test_the_sweep_drops_whole_oldest_events_over_the_row_cap(home, monkeypatch):
@@ -1347,6 +1392,55 @@ def test_a_heal_that_fails_blanks_only_when_the_file_is_gone(heal_home, monkeypa
     kept = broken == "unlink"
     assert path.exists() is kept
     assert heal_home.notes()[0]["key"] == ("project-fact" if kept else "")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize(
+    "scope,scope_id", [("global", None), ("project", "parity-project"), ("agent", "transformer")]
+)
+def test_quarantining_a_fixture_note_blanks_its_name(
+    home, tmp_path, monkeypatch, enabled, scope, scope_id
+):
+    monkeypatch.setattr(memory_command, "MEMORY_BASE_DIR", home.base)
+    topic = MemoryService(base_dir=home.base).get_wiki_path(scope, scope_id, "topic-x")
+    topic.parent.mkdir(parents=True, exist_ok=True)
+    topic.write_text("# topic-x\n\n## 2026-01-02T00:00:00Z\nalpha\n\nbeta\n", encoding="utf-8")
+    for note in [("topic-x", scope, scope_id, "native"), ("topic-x", scope, scope_id, "vault")]:
+        _receipts().record("opened", terminal_id=TERMINAL, origin="local", notes=[note])
+    home.open()
+    before = home.events()
+    _switch(enabled)
+    doctor = ["doctor", "--fixtures"]
+
+    assert CliRunner().invoke(memory_command.memory, doctor).exit_code == 0
+    assert [n["key"] for n in home.notes()] == ["topic-x", "topic-x", "cobalt-rule"]
+
+    apply = [*doctor, "--apply", "--backup", str(tmp_path / "backup")]
+    result = CliRunner().invoke(memory_command.memory, apply)
+    assert result.exit_code == 0 and "moved=1" in result.output
+
+    names = [(n["key"], n["scope_id"]) for n in home.notes()]
+    assert names[0] == ("", None)
+    assert [key for key, _scope_id in names[1:]] == ["topic-x", "cobalt-rule"]
+    assert home.events() == before
+
+
+def test_a_quarantine_that_fails_later_has_blanked_the_name(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(memory_command, "MEMORY_BASE_DIR", home.base)
+    topic = MemoryService(base_dir=home.base).get_wiki_path("global", None, "topic-x")
+    topic.write_text("# topic-x\n\n## 2026-01-02T00:00:00Z\nalpha\n\nbeta\n", encoding="utf-8")
+    note = ("topic-x", "global", None, "native")
+    _receipts().record("opened", terminal_id=TERMINAL, origin="local", notes=[note])
+
+    def fail(*args, **kwargs):
+        raise OSError("no space")
+
+    monkeypatch.setattr(MemoryService, "_update_index", fail)
+    apply = ["doctor", "--fixtures", "--apply", "--backup", str(tmp_path / "backup")]
+    result = CliRunner().invoke(memory_command.memory, apply)
+
+    assert isinstance(result.exception, OSError) and not topic.exists()
+    assert [n["key"] for n in home.notes()] == [""]
 
 
 # -- the notes themselves ----------------------------------------------------------------

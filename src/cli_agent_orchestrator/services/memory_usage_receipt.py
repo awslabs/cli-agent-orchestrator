@@ -26,7 +26,8 @@ from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 logger = logging.getLogger(__name__)
 
 BUSY_TIMEOUT_MS = 250
-# Forgetting and the sweep are not reads, so they may ask for the lock again: about 5 s in all.
+# Forgetting and the sweep are not reads, so they may ask for the lock again: about 5 s in all,
+# or twice that for the sweep, whose commit has a wait of its own.
 LOCK_ATTEMPTS = 20
 NOTES_PER_EVENT = 50
 EVENTS_PER_TERMINAL = 2_000
@@ -66,12 +67,13 @@ def _stamp(moment: datetime) -> str:
 
 @contextmanager
 def _transaction(
-    database_file: Union[str, Path], *, write: bool = True
+    database_file: Union[str, Path], *, write: bool = True, own_commit_wait: bool = False
 ) -> Iterator[sqlite3.Connection]:
     """One transaction that waits at most ``BUSY_TIMEOUT_MS`` for locks in all.
 
     ``mode=rw`` never creates a database. With ``write=False`` it doesn't ask for the
-    write lock, so another writer doesn't hold it up.
+    write lock, so another writer doesn't hold it up. With ``own_commit_wait=True`` the
+    commit may wait ``BUSY_TIMEOUT_MS`` again, for work that can use up the first wait.
     """
     deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
     connection = sqlite3.connect(
@@ -84,8 +86,9 @@ def _transaction(
         connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield connection
         # The commit can wait too, for a reader. It gets only what is left.
-        left_ms = max(0, int((deadline - time.monotonic()) * 1000))
-        connection.execute(f"PRAGMA busy_timeout = {left_ms}")
+        if not own_commit_wait:
+            left_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            connection.execute(f"PRAGMA busy_timeout = {left_ms}")
 
 
 def count_lost(error: Exception) -> None:
@@ -220,6 +223,7 @@ def _maintain(
     work: Callable[[sqlite3.Connection], int],
     *,
     write: bool = True,
+    own_commit_wait: bool = False,
     attempts: Optional[int] = None,
 ) -> int:
     """Run ``work`` in one transaction, asking again while the database is busy.
@@ -231,7 +235,9 @@ def _maintain(
     last = attempts or LOCK_ATTEMPTS
     for attempt in range(1, last + 1):
         try:
-            with _transaction(database_file, write=write) as connection:
+            with _transaction(
+                database_file, write=write, own_commit_wait=own_commit_wait
+            ) as connection:
                 if not connection.execute(
                     "SELECT 1 FROM sqlite_master WHERE name = 'memory_usage_notes'"
                 ).fetchone():
@@ -303,4 +309,4 @@ def sweep() -> int:
             ).rowcount
         return deleted
 
-    return _maintain(constants.DATABASE_FILE, work)
+    return _maintain(constants.DATABASE_FILE, work, own_commit_wait=True)
