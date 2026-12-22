@@ -11,9 +11,9 @@ SOURCE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 
 ALLOWED_SPECIFIERS = re.compile(
     r"^(?:"
-    r"\./|\.\./|"  # relative
-    r"react(?:/jsx-runtime)?|"  # react and react/jsx-runtime
-    r"shelf-core-ui/"  # the build alias
+    r"\./|\.\./|"  # relative (a prefix)
+    r"shelf-core-ui/|"  # the build alias (a prefix)
+    r"react$|react/jsx-runtime$"  # exactly these two, so react-dom or reactive-x is refused
     r")"
 )
 
@@ -112,6 +112,12 @@ _SHOULD_REFUSE = [
     ("import { Icon } from 'lucide-react'", "lucide-react"),
     # @hermes/plugin-sdk
     ("import { ctx } from '@hermes/plugin-sdk'", "@hermes/plugin-sdk"),
+    # names that start with "react" but are other packages
+    ("import { createRoot } from 'react-dom/client'", "react-dom/client"),
+    ("import type { FC } from 'react-dom'", "react-dom"),
+    ("import x from 'reactive-x'", "reactive-x"),
+    # a multiline module string after `from`
+    ("import def, { a } from\n  'lodash'", "lodash"),
 ]
 
 _SHOULD_ALLOW = [

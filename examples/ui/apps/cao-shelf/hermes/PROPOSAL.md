@@ -396,8 +396,8 @@ The three steps are done:
 
 1. **Done (phase 1a).** `shelf-core/ui/` sources are in the hash. Shared paths use
    `../../shelf-core/ui/<path>` relative to `ui/`, so the hash is stable across locations.
-   (`test_cao_shelf_install_sh.py::test_inputs_hash_includes_shared_sources`.)
-2. **Done (phase 1a).** Regression test: `test_cao_shelf_install_sh.py::test_inputs_hash_includes_shared_sources`
+   (`test_cao_shelf_install_sh.py::test_an_edited_shared_source_makes_the_bundle_stale`.)
+2. **Done (phase 1a).** Regression test: `test_cao_shelf_install_sh.py::test_an_edited_shared_source_makes_the_bundle_stale`
    edits a `.ts` file under `shelf-core/ui/`, re-runs `inputs_hash.py --check`, and asserts
    exit code 1 (hash mismatch).
 3. **Done (phase 1a).** `bundle-drift` passes after the hasher change.
