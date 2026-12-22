@@ -240,3 +240,102 @@ def migrate_attempts(database: Path) -> None:
                    ON CONFLICT (component) DO UPDATE SET version=excluded.version""",
                 (ATTEMPTS_COMPONENT, ATTEMPTS_VERSION),
             )
+
+
+WAKES_COMPONENT = "wakes"
+# Slice 3's one component version. Every column of every part is here, so no later part bumps it.
+WAKES_VERSION = 1
+WAKES_DDL = (
+    # Times are INTEGER epoch ms and launch ids INTEGER, as the v1 and attempts columns are.
+    """CREATE TABLE IF NOT EXISTS backlog_wake_episodes (
+        workplace TEXT NOT NULL, item_id TEXT NOT NULL, episode_id TEXT NOT NULL,
+        ready_since INTEGER NOT NULL,
+        wake_count INTEGER NOT NULL DEFAULT 0,
+        last_wake_at INTEGER, last_path TEXT,
+        dry_run_count INTEGER NOT NULL DEFAULT 0, dry_run_last_at INTEGER,
+        late_at INTEGER, late_reason TEXT,
+        dry_run_late_at INTEGER, dry_run_late_reason TEXT,
+        closed_at INTEGER,
+        version INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (workplace, item_id, episode_id),
+        FOREIGN KEY (workplace, item_id) REFERENCES backlog_items(workplace, item_id)
+    )""",
+    # The ledger, one row per wake. conductor_terminal_id is a delivery address, never an event.
+    """CREATE TABLE IF NOT EXISTS backlog_wakes (
+        workplace TEXT NOT NULL, wake_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        status TEXT NOT NULL,
+        conductor_launch_id INTEGER,
+        conductor_terminal_id TEXT,
+        conductor_gate TEXT NOT NULL,
+        idempotency_key TEXT,
+        refresh_id TEXT,
+        inbox_id INTEGER, created_at INTEGER NOT NULL,
+        delivered_seen_at INTEGER,
+        outcome_at INTEGER,
+        server_instance_id TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (workplace, wake_id)
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS backlog_wakes_outstanding
+        ON backlog_wakes(workplace, conductor_launch_id)
+        WHERE status IN ('enqueuing', 'queued')""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS backlog_wakes_claim_key
+        ON backlog_wakes(workplace, idempotency_key) WHERE idempotency_key IS NOT NULL""",
+    # One ledger row per pass and path, structurally.
+    """CREATE UNIQUE INDEX IF NOT EXISTS backlog_wakes_pass
+        ON backlog_wakes(workplace, refresh_id, path) WHERE refresh_id IS NOT NULL""",
+    """CREATE INDEX IF NOT EXISTS backlog_wakes_created
+        ON backlog_wakes(workplace, created_at)""",
+    """CREATE TABLE IF NOT EXISTS backlog_wake_items (
+        workplace TEXT NOT NULL, wake_id TEXT NOT NULL, item_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL, position INTEGER NOT NULL, weight TEXT NOT NULL,
+        prior_last_wake_at INTEGER,
+        PRIMARY KEY (workplace, wake_id, item_id),
+        FOREIGN KEY (workplace, wake_id) REFERENCES backlog_wakes(workplace, wake_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS backlog_wake_workplace (
+        workplace TEXT PRIMARY KEY REFERENCES backlog_workplaces(slug),
+        unbound_since INTEGER,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        stale_withdrawals INTEGER NOT NULL DEFAULT 0,
+        message_path TEXT NOT NULL DEFAULT 'ok',
+        last_real_wake_at INTEGER,
+        last_real_wake_launch_id INTEGER,
+        dry_run_last_wake_at INTEGER,
+        last_skip_reason TEXT, last_change_at INTEGER,
+        version INTEGER NOT NULL DEFAULT 0
+    )""",
+)
+
+
+def migrate_wakes(database: Path) -> None:
+    """Create or check the wakes component, as `migrate_attempts` does. Run only when wakes are active.
+
+    A newer stored version whose own objects match is served on; rows it may have written with a
+    status or path this binary doesn't know are left alone and counted by nobody.
+    """
+    names = set(_expected(WAKES_DDL)) - set(_expected(()))
+    with connect(database, "write") as connection:
+        # The attempts component created this table already; wakes need effective attempts.
+        connection.execute(ATTEMPTS_DDL[0])
+        row = connection.execute(
+            "SELECT version FROM backlog_component_schema WHERE component=?",
+            (WAKES_COMPONENT,),
+        ).fetchone()
+        stored = row[0] if row is not None else None
+        if stored is None or stored <= WAKES_VERSION:
+            for statement in WAKES_DDL:
+                try:
+                    connection.execute(statement)
+                except sqlite3.OperationalError as exc:
+                    if "no such column" not in str(exc):
+                        raise
+                    raise sqlite3.DatabaseError("incompatible backlog wakes schema") from None
+        if not _compatible(connection, WAKES_DDL, names):
+            raise sqlite3.DatabaseError("incompatible backlog wakes schema")
+        if stored is None or stored < WAKES_VERSION:
+            connection.execute(
+                """INSERT INTO backlog_component_schema VALUES (?, ?)
+                   ON CONFLICT (component) DO UPDATE SET version=excluded.version""",
+                (WAKES_COMPONENT, WAKES_VERSION),
+            )

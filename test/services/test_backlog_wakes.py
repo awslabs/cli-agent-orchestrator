@@ -199,7 +199,9 @@ def test_migrate_wakes_is_idempotent_additive_and_records_its_component(tmp_path
     with closing_transaction(sqlite3.connect(database)) as connection:
         connection.row_factory = sqlite3.Row
         after = migration._schema(connection)
-        assert connection.execute("SELECT version FROM backlog_schema").fetchall() == [(1,)]
+        assert [tuple(row) for row in connection.execute("SELECT version FROM backlog_schema")] == [
+            (1,)
+        ]
     assert {name: after[name] for name in before} == before
 
 
