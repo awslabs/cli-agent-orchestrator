@@ -1176,7 +1176,9 @@ def test_every_wake_event_validates_and_carries_only_its_fields(cao, tmp_path, c
     assert sent["path"] == "dry_run" and sent["item_count"] == 2 and sent["simulated"] is True
     assert type(sent["conductor_launch_id"]) is int
     assert [payload["wake_count"] for _, _, payload in found[1:3]] == [1, 1]
-    mirrored = rows(database, "SELECT kind FROM cao_events WHERE kind GLOB 'backlog.wake_*'")
+    mirrored = rows(
+        database, "SELECT kind FROM cao_events WHERE kind GLOB 'backlog.wake_*' ORDER BY seq"
+    )
     assert [kind for (kind,) in mirrored] == kinds
 
 

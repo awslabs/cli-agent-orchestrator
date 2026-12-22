@@ -25,6 +25,7 @@ from .models import (
     Reason,
     Result,
     Rule,
+    SkipReason,
     State,
     StatusReason,
 )
@@ -72,6 +73,13 @@ class BacklogEvent(EventPayload):
     # 2c: only an approval inherited from a group receipt carries it, so operator approval
     # payloads stay byte-identical to 2b's.
     via: Literal["inherited"] | None = None
+    # Slice 3 (3a-1). No key, title, text, terminal id, session or caller id is ever a field.
+    wake_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
+    path: Literal["message", "stop_hook", "dry_run"] | None = None
+    item_count: Annotated[int, Field(ge=0, le=10)] | None = None
+    wake_count: Annotated[int, Field(ge=0, le=10)] | None = None
+    skip_reason: SkipReason | None = None
+    simulated: bool | None = None
 
 
 # Python serializes module imports before refresh and request threads can record.
@@ -110,6 +118,9 @@ FIELDS = {
     "conductor_bound": {"request_id", "conductor_launch_id"},
     "conductor_cleared": {"request_id"},
     "conductor_observed": {"conductor_launch_id", "observed"},
+    "wake_sent": {"wake_id", "path", "item_count", "conductor_launch_id", "simulated"},
+    "wake_item": {"wake_id", "episode_id", "wake_count", "path", "simulated"},
+    "wake_skipped": {"skip_reason"},
 }
 
 

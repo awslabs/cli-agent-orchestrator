@@ -10,14 +10,14 @@ import logging
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from uuid import uuid4
 
 from cli_agent_orchestrator.utils.backlog_mode import wakes_active
 
-from . import conductor, store, tasks
+from . import conductor, history, store, tasks
 from .migration import connect
-from .models import SOURCE_TTL_MS, Source
+from .models import SOURCE_TTL_MS, SkipReason, Source
 
 logger = logging.getLogger(__name__)
 
@@ -34,14 +34,6 @@ STATUSES = (
     "lost",
 )
 PATHS = ("message", "stop_hook", "dry_run")
-SkipReason = Literal[
-    "pass_error",
-    "db_busy",
-    "projection_moved",
-    "conductor_unbound",
-    "conductor_spacing",
-    "no_wake_ready",
-]
 
 
 @dataclass(frozen=True)
@@ -352,6 +344,7 @@ def _skip(
         "UPDATE backlog_wake_workplace SET last_skip_reason=? WHERE workplace=?",
         (reason, slug),
     )
+    history.record(connection, slug, now, "wake_skipped", mirror=mirror, skip_reason=reason)
     return True
 
 
@@ -476,6 +469,7 @@ def _dry_run(
            VALUES (?,?,'dry_run','dry_run',?,?,?,?,?)""",
         (slug, wake_id, launch, gate, refresh_id, now, server_instance_id),
     )
+    items: list[dict[str, Any]] = []
     for position, candidate in enumerate(selection, start=1):
         connection.execute(
             """INSERT INTO backlog_wake_items
@@ -497,6 +491,30 @@ def _dry_run(
                WHERE workplace=? AND item_id=? AND episode_id=?""",
             (now, slug, candidate.item_id, candidate.episode_id),
         )
+        items.append(
+            dict(
+                item_id=candidate.item_id,
+                wake_id=wake_id,
+                episode_id=candidate.episode_id,
+                wake_count=candidate.count + 1,
+                path="dry_run",
+                simulated=True,
+            )
+        )
+    history.record(
+        connection,
+        slug,
+        now,
+        "wake_sent",
+        mirror=mirror,
+        wake_id=wake_id,
+        path="dry_run",
+        item_count=len(selection),
+        simulated=True,
+        **({"conductor_launch_id": launch} if launch is not None else {}),
+    )
+    for item in items:
+        history.record(connection, slug, now, "wake_item", mirror=mirror, **item)
     _ensure_workplace(connection, slug)
     connection.execute(
         """UPDATE backlog_wake_workplace SET dry_run_last_wake_at=?, last_skip_reason=NULL
