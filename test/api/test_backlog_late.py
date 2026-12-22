@@ -798,6 +798,34 @@ def test_a_ready_person_only_item_no_one_here_can_accept_is_late_not_person(cao,
         assert reasons(api) == [("late", "a-1")]
 
 
+def test_a_delivered_row_keeps_its_time_across_a_source_outage(cao, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        register(api, tmp_path)
+        terminal(CONDUCTOR, profile="cao_conductor", cwd=str(tmp_path))
+        assert conductor_put(api).status_code == 202
+        feed(api, 1)
+        ready(api, "mixed", check={"all": [ARTIFACT, PERSON]}, source_key="feed")
+        refresh(api)
+        deliver(api, database, tmp_path, "mixed")
+        delivered = clock[0]
+        tick(api, clock, 601)
+        assert show(api, "mixed")["rule"] == "source_unavailable" and reasons(api) == []
+        tick(api, clock, 60, generation=2)
+        (row,) = needs(api)
+        assert (row["reason"], row["waiting_since"]) == ("person_accept", iso(delivered))
+
+
+def test_a_ready_item_a_worker_can_finish_is_not_a_person_row(cao, tmp_path, clock):
+    """Accepting would pass this check, but a worker can too, so it waits for no one."""
+    _, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "a-1", check={"any": [ARTIFACT, PERSON]})
+        assert reasons(api) == []
+
+
 def test_rows_whose_history_is_gone_date_from_the_last_refresh(cao, tmp_path, clock):
     database, settings, _ = cao
     configure(settings, DRY)

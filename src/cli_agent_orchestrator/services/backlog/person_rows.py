@@ -93,9 +93,10 @@ def rows(
         found.append((REASONS.index(reason), since, item["item_key"] if item else "", row))
 
     items = _items(connection, slug)
-    _approvals(items, slug, add, listed)
+    # The next three read different rules or checks, so no item meets two of them.
+    _approvals(items, slug, add)
     for item in items:
-        if item["item_id"] not in listed and _acceptable(connection, slug, item):
+        if _acceptable(connection, slug, item):
             delivered = item["rule"] == "attempt_delivered"
             add(
                 "person_accept",
@@ -104,7 +105,7 @@ def rows(
                 item,
             )
     for item in items:
-        if item["item_id"] not in listed and _failing_delivery(item):
+        if _failing_delivery(item):
             add(
                 "delivered_check_failing",
                 item["delivered_at"],
@@ -179,7 +180,7 @@ def _items(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def _approvals(items: list[sqlite3.Row], slug: str, add: Any, listed: set[str]) -> None:
+def _approvals(items: list[sqlite3.Row], slug: str, add: Any) -> None:
     """One row per group, dated and named by its oldest item; an item with no group has its own."""
     waiting = sorted(
         (item for item in items if item["rule"] == "approval_required"),
@@ -195,7 +196,6 @@ def _approvals(items: list[sqlite3.Row], slug: str, add: Any, listed: set[str]) 
             groups.add(group)
             action = command("approve", slug, group=group)
             add("approval_required", item["entered_at"], action, item, group=group)
-        listed.add(item["item_id"])
 
 
 def _acceptable(connection: sqlite3.Connection, slug: str, item: sqlite3.Row) -> bool:
