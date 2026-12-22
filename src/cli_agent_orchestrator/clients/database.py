@@ -1813,6 +1813,9 @@ def init_db() -> None:
     _migrate_add_spawn_edges()
     # Appended LAST (#1329). Nullable handoff receipt and id-fenced delegation receipts.
     _migrate_memory_receipts()
+    # Appended LAST (issue #1768, ``needs_you_record``). Runs after both plan tables so the
+    # backfill (rerun on every start, idempotent) and approval reconcile can read them.
+    _migrate_needs_you_record()
 
 
 def _migrate_memory_receipts() -> None:
@@ -2565,6 +2568,67 @@ def _migrate_workflow_plan_request() -> None:
         # A warning, not a debug line: without this table every ``GET /needs-you`` is a 503 and the
         # refusal write fails, and the cause must be findable. Type only, so no path or content.
         logger.warning("workflow_plan_request migration failed: %s", type(e).__name__)
+
+
+def _ensure_needs_you_record_schema(conn: Any) -> None:
+    """Create ``needs_you_record`` and its open-item partial unique index if missing."""
+    # Value lists stay in code: SQLite cannot alter CHECK without rebuild; later slices add more.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS needs_you_record ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "kind TEXT NOT NULL, "
+        "subject_id TEXT NOT NULL, "
+        "launch_id INTEGER NULL, "
+        "raised_at TEXT NOT NULL, "
+        "closed_at TEXT NULL, "
+        "outcome TEXT NULL, "
+        "closed_via TEXT NULL, "
+        "closed_by TEXT NULL, "
+        "CHECK ((closed_at IS NULL) = (outcome IS NULL)), "
+        "CHECK (closed_at IS NOT NULL OR (closed_via IS NULL AND closed_by IS NULL))"
+        ")"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_needs_you_record_open "
+        "ON needs_you_record (kind, subject_id) WHERE closed_at IS NULL"
+    )
+
+
+def _migrate_needs_you_record() -> None:
+    """Create ``needs_you_record``, backfill plan requests, and reconcile approvals (issue #1768).
+
+    Runs on every ``init_db``. Idempotent, zero-arg, self-connecting; failures are logged at
+    WARNING with the exception type only and never propagated, matching
+    ``_migrate_workflow_plan_request``. Backfill inserts at most one row per
+    ``workflow_plan_request`` that has no ``needs_you_record`` row at all (open or closed) and was
+    not already approved when first requested, then reconciles open rows against
+    ``workflow_plan_approval`` in the same transaction so approved plans land closed and reruns
+    never duplicate or reopen closed rows.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+    from cli_agent_orchestrator.services.needs_you_record import (
+        backfill_plan_records,
+        reconcile_plan_approvals,
+    )
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            _ensure_needs_you_record_schema(conn)
+            existing = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    "AND name IN ('workflow_plan_request', 'workflow_plan_approval')"
+                )
+            }
+            if "workflow_plan_request" in existing:
+                backfill_plan_records(conn, approvals_table="workflow_plan_approval" in existing)
+            if "workflow_plan_approval" in existing:
+                reconcile_plan_approvals(conn)
+    except Exception as e:  # noqa: BLE001 — never raised; only the exception type is logged
+        logger.warning("needs_you_record migration failed: %s", type(e).__name__)
 
 
 def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = False) -> None:

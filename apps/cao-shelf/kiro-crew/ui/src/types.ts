@@ -240,6 +240,7 @@ export interface StartRequest {
   provider?: string | null
   working_directory: string
   message?: string | null
+  model?: string | null
 }
 
 export interface StartResponse {
@@ -254,6 +255,7 @@ export interface RelayStart {
   agent_profile: string
   provider?: string | null
   working_directory: string
+  model?: string | null
 }
 
 export interface StopPlanRequest {

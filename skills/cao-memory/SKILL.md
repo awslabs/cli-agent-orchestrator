@@ -12,7 +12,7 @@ CAO memory is shared by every agent, session and provider, and is separate from 
 provider-native memory. This skill is technique only: each tool's description and reply say
 what it accepts and what to do next, and `docs/memory.md` in the CAO repository has the
 full contract.
-The tools are `memory_store`, `memory_recall`, `memory_related` and `memory_forget`.
+The tools are `memory_store`, `memory_recall`, `memory_get`, `memory_related` and `memory_forget`.
 `memory_restore` is exposed only when `memory.supersede.auto` is on at server startup.
 `memory_map` is exposed only when `memory.entities.enabled` is on at MCP server startup.
 
@@ -43,6 +43,8 @@ for what it doesn't cover.
   only when you know where it lives.
 - A miss is an answer: if two specific queries find nothing, ask the user or work it out,
   then save what you learned.
+
+For a compact reply, use `memory_recall(query=..., detail="snippet")`; each result carries a `memory_get` hint. `memory_get(key=..., scope=...)` fetches one note's latest entry, and `include_history=True` adds its history.
 
 ## Chains, and when to stop
 

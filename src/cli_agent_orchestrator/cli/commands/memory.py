@@ -15,8 +15,13 @@ from typing import Optional
 
 import click
 
-from cli_agent_orchestrator.constants import MEMORY_ARCHIVE_DEFAULT_FORMAT, MEMORY_BASE_DIR
+from cli_agent_orchestrator.constants import (
+    DATABASE_FILE,
+    MEMORY_ARCHIVE_DEFAULT_FORMAT,
+    MEMORY_BASE_DIR,
+)
 from cli_agent_orchestrator.models.memory import MemoryScope, MemoryType
+from cli_agent_orchestrator.services import memory_doctor
 from cli_agent_orchestrator.services.memory_service import MemoryDisabledError, MemoryService
 from cli_agent_orchestrator.services.settings_service import is_non_accessing_inspection_enabled
 
@@ -412,6 +417,24 @@ def _prepare_fixture_backup(base_dir: Path, backup: Path, findings: list[_Fixtur
         shutil.copy2(finding.path, destination, follow_symlinks=False)
 
 
+_DOCTOR_CHECK_CHOICES = (*memory_doctor.CHECK_NAMES, "all")
+
+
+def _split_words(value: str) -> tuple[str, ...]:
+    words = tuple(dict.fromkeys(w.strip().lower() for w in value.split(",") if w.strip()))
+    if not words:
+        raise click.BadParameter("give at least one word", param_hint="'--state-words'")
+    return words
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 @memory.command(name="doctor")
 @click.option(
     "--fixtures",
@@ -422,7 +445,7 @@ def _prepare_fixture_backup(base_dir: Path, backup: Path, findings: list[_Fixtur
     "--apply",
     "do_apply",
     is_flag=True,
-    help="Back up and move matching topic files into memory/.quarantine/.",
+    help="Back up and move matching topic files into memory/.quarantine/ (--fixtures only).",
 )
 @click.option(
     "--backup",
@@ -430,10 +453,128 @@ def _prepare_fixture_backup(base_dir: Path, backup: Path, findings: list[_Fixtur
     default=None,
     help="Required backup directory for --apply.",
 )
-def doctor_cmd(fixtures: bool, do_apply: bool, backup: Path | None) -> None:
-    """Inspect memory hygiene. Fixture cleanup is a dry-run by default."""
+@click.option(
+    "--check",
+    "checks",
+    multiple=True,
+    type=click.Choice(_DOCTOR_CHECK_CHOICES),
+    help=(
+        "Run a read-only check; repeat it for several, or use 'all'. state: notes that look "
+        "like working state (dry run). families: pairs of notes about the same thing. "
+        "expiry: notes the expiry sweep never reaches or has not reached. recall: recall "
+        "cost and repeats from the audit log, save counts from files and the DB. usage: "
+        "handed out vs returned vs opened. These checks never write to the memory home, "
+        "the database, the audit log or an index."
+    ),
+)
+@click.option("--json", "as_json", is_flag=True, help="Print the --check report as JSON.")
+@click.option(
+    "--state-words",
+    default=",".join(memory_doctor.DEFAULT_STATE_WORDS),
+    show_default=True,
+    help=(
+        "Comma-separated words; a note without a state tag is a state candidate when one "
+        "is a whole word of its key or title. The default lists words that name a task's "
+        "progress rather than a lasting fact. A note tagged state or kind=state is a candidate."
+    ),
+)
+@click.option(
+    "--family-threshold",
+    type=click.FloatRange(0.0, 1.0, min_open=True),
+    default=memory_doctor.DEFAULT_FAMILY_THRESHOLD,
+    show_default=True,
+    help=(
+        "Word-overlap (Jaccard) score on the title and first body lines at or above which "
+        "two notes in one scope are a family pair. Below about 0.4, short notes that only "
+        "share a topic start to pair; above it, rewordings of one note are missed."
+    ),
+)
+@click.option(
+    "--family-lines",
+    type=click.IntRange(min=1),
+    default=memory_doctor.DEFAULT_FAMILY_LINES,
+    show_default=True,
+    help="Body lines, after the title, compared for families. A note's gist is near the top.",
+)
+@click.option(
+    "--key-prefix-tokens",
+    type=click.IntRange(min=1),
+    default=memory_doctor.DEFAULT_KEY_PREFIX_TOKENS,
+    show_default=True,
+    help=(
+        "Shared leading key tokens (split on '-') that make a separate key-prefix signal. "
+        "Fewer than 3 pairs most keys that only share a product or project name."
+    ),
+)
+@click.option(
+    "--sample",
+    "sample_size",
+    type=click.IntRange(min=0),
+    default=memory_doctor.DEFAULT_SAMPLE_SIZE,
+    show_default=True,
+    help="Family pairs in the labelling sample; enough to see a false-match rate near 1 in 6.",
+)
+@click.option(
+    "--seed",
+    "sample_seed",
+    type=int,
+    default=memory_doctor.DEFAULT_SAMPLE_SEED,
+    show_default=True,
+    help="Random seed for the labelling sample, so a rerun picks the same pairs.",
+)
+@click.option(
+    "--sample-out",
+    type=click.Path(path_type=Path, dir_okay=False),
+    default=None,
+    help="Write the family labelling sample (CSV, label column empty) to this new file.",
+)
+@click.option(
+    "--labels",
+    type=click.Path(path_type=Path, exists=True, dir_okay=False),
+    default=None,
+    help="A labelled sample (label = same or different) to compute the false-match rate.",
+)
+def doctor_cmd(
+    fixtures: bool,
+    do_apply: bool,
+    backup: Path | None,
+    checks: tuple[str, ...],
+    as_json: bool,
+    state_words: str,
+    family_threshold: float,
+    family_lines: int,
+    key_prefix_tokens: int,
+    sample_size: int,
+    sample_seed: int,
+    sample_out: Path | None,
+    labels: Path | None,
+) -> None:
+    """Inspect memory hygiene. Fixture cleanup is a dry-run by default; --check only reads."""
+    if fixtures and checks:
+        raise click.UsageError("Run --fixtures and --check separately.")
+    if checks:
+        if do_apply or backup is not None:
+            raise click.UsageError("--apply and --backup work with --fixtures only.")
+        _doctor_checks(
+            checks,
+            as_json=as_json,
+            options=memory_doctor.Options(
+                state_words=_split_words(state_words),
+                family_threshold=family_threshold,
+                family_lines=family_lines,
+                key_prefix_tokens=key_prefix_tokens,
+                sample_size=sample_size,
+                sample_seed=sample_seed,
+                labels=labels,
+            ),
+            sample_out=sample_out,
+        )
+        return
     if not fixtures:
-        raise click.UsageError("Select a doctor check; currently available: --fixtures.")
+        raise click.UsageError(
+            "Select a doctor check: --fixtures, or --check "
+            f"{{{','.join(_DOCTOR_CHECK_CHOICES)}}}."
+        )
     if do_apply and backup is None:
         raise click.UsageError("--apply requires --backup PATH.")
     if backup is not None and not do_apply:
@@ -487,6 +628,47 @@ def doctor_cmd(fixtures: bool, do_apply: bool, backup: Path | None) -> None:
         moved += 1
         click.echo(f"moved {relative.as_posix()} -> {destination.relative_to(base_dir).as_posix()}")
     click.echo(f"moved={moved} backup={backup}")
+
+
+def _doctor_checks(
+    checks: tuple[str, ...],
+    *,
+    as_json: bool,
+    options: memory_doctor.Options,
+    sample_out: Path | None,
+) -> None:
+    """Run the read-only checks. The only write is the sample, outside the store."""
+    base_dir = Path(MEMORY_BASE_DIR)
+    db_path = Path(DATABASE_FILE)
+    selected = memory_doctor.CHECK_NAMES if "all" in checks else checks
+    if sample_out is not None:
+        if "families" not in selected:
+            raise click.UsageError("--sample-out needs --check families (or all).")
+        if _inside(sample_out, base_dir) or _inside(sample_out, db_path.parent):
+            raise click.UsageError(
+                "--sample-out must be outside the memory home and the database folder."
+            )
+        if sample_out.exists():
+            raise click.UsageError("--sample-out must name a new file.")
+    try:
+        report, sample = memory_doctor.run_checks(base_dir, db_path, selected, options)
+    except memory_doctor.DoctorInputError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if sample_out is not None:
+        try:
+            memory_doctor.write_sample(sample_out, sample)
+        except OSError as exc:
+            raise click.ClickException(f"cannot write the sample: {exc}") from exc
+        report["checks"]["families"]["sample"] = {
+            "path": str(sample_out),
+            "size": len(sample),
+            "seed": options.sample_seed,
+        }
+    if as_json:
+        click.echo(json.dumps(report, indent=2, sort_keys=True))
+        return
+    for line in memory_doctor.render_text(report):
+        click.echo(line)
 
 
 @memory.command(name="repair")
