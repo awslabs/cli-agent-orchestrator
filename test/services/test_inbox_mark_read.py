@@ -1,0 +1,419 @@
+"""Marking inbox messages as read, and tracking a follow-up sent meanwhile (#1904)."""
+
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from test.services.test_delegation_callback_service import live  # noqa: F401
+from test.services.test_delegation_callback_service import (
+    C,
+    S,
+    W,
+    _armed,
+    _attempt,
+    _failure_notices,
+    _inbox,
+    _send,
+)
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import text as sql
+
+from cli_agent_orchestrator.clients import database
+from cli_agent_orchestrator.clients.database import (
+    count_open_edges_by_caller,
+    create_inbox_message,
+    find_any_edge,
+    find_open_edge,
+    get_inbox_message,
+    get_inbox_messages,
+    get_pending_messages,
+    list_open_edges_out_of,
+    mark_message_edges_delivered,
+    mark_reply_in_flight,
+    update_message_status,
+)
+from cli_agent_orchestrator.models.delegation import EdgeState
+from cli_agent_orchestrator.models.event_store import validate_payload
+from cli_agent_orchestrator.models.inbox import MessageStatus
+from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.services import delegation_callback_service as svc
+from cli_agent_orchestrator.services import event_store
+from cli_agent_orchestrator.services import inbox_service as inbox_module
+from cli_agent_orchestrator.services.inbox_service import InboxService
+
+NOT_WORKING = [s for s in TerminalStatus if s != TerminalStatus.PROCESSING]
+
+
+@pytest.fixture
+def busy(live):  # noqa: F811
+    """The ``live`` terminals, all in the middle of a turn."""
+    _status(live, TerminalStatus.PROCESSING)
+    return live
+
+
+def _status(live, status):  # noqa: F811
+    live.monitor.get_status.return_value = status
+
+
+def _mark(terminal_id, *ids, registry=None):
+    return InboxService().mark_read(terminal_id, list(ids), registry)
+
+
+def _type_next(live, terminal_id):  # noqa: F811
+    """The receiver becomes ready and CAO types its oldest pending message."""
+    _status(live, TerminalStatus.IDLE)
+    _attempt(terminal_id)
+
+
+def _stop(live, terminal_id):  # noqa: F811
+    """The terminal's turn ends; returns how many callers are told."""
+    _status(live, TerminalStatus.IDLE)
+    return svc.evaluate_completion(terminal_id)
+
+
+def _forwards(terminal_id):
+    return [m for m in _inbox(terminal_id) if m.message.startswith("[CAO auto-forward]")]
+
+
+def _ended(terminal_id):
+    return [m for m in _inbox(terminal_id) if m.message.startswith("[CAO worker ended]")]
+
+
+def _typed(live):  # noqa: F811
+    return [call.args[1] for call in live.paste.dispatch_input.call_args_list]
+
+
+def _state(message_id):
+    return get_inbox_message(message_id).status
+
+
+class TestMarkRead:
+    def test_a_marked_message_is_never_typed_and_an_unmarked_one_is(self, busy):
+        read = _send(W, S, "already read")
+        _send(W, S, "not read")
+
+        assert _mark(S, read) == [read]
+
+        for _ in range(3):
+            _type_next(busy, S)
+        assert _typed(busy) == ["not read"]
+
+    def test_other_terminals_failed_and_unknown_ids_are_ignored(self, busy):
+        mine = _send(W, S, "mine")
+        other = _send(S, W, "for W")
+        failed = _send(W, S, "failed")
+        update_message_status(failed, MessageStatus.FAILED)
+
+        assert _mark(S, other, failed, 999_999, mine) == [mine]
+
+        assert _state(other) == MessageStatus.PENDING
+        assert _state(failed) == MessageStatus.FAILED
+
+    def test_marking_twice_changes_it_once(self, busy):
+        read = _send(W, S, "read")
+        assert _mark(S, read, read) == [read]
+        assert _mark(S, read) == []
+
+    def test_marking_a_reply_ends_the_wait_at_once(self, busy):
+        _armed(S, W)
+        reply = _send(W, S, "answer")
+
+        _mark(S, reply)
+
+        assert find_any_edge(S, W).state == EdgeState.REPLIED
+        assert _stop(busy, W) == 0
+        assert _forwards(S) == []
+
+    def test_a_marked_question_left_unanswered_gives_one_notice(self, busy):
+        question = _send(S, W, "question")
+        _mark(W, question)
+        assert svc.evaluate_completion(W) == 0, "W is still working on it"
+
+        assert _stop(busy, W) == 1
+        assert svc.evaluate_completion(W) == 0
+        assert len(_forwards(S)) == 1
+
+    @pytest.mark.parametrize("status", NOT_WORKING)
+    def test_nothing_is_marked_unless_the_receiver_is_working(self, live, status):  # noqa: F811
+        """Otherwise S's previous answer would go to C as if it were this turn's."""
+        _armed(C, S)
+        _armed(S, W)
+        reply = _send(W, S, "answer")
+        _status(live, status)
+
+        assert _mark(S, reply) is None
+
+        assert _state(reply) == MessageStatus.PENDING
+        assert svc.evaluate_completion(S) == 0
+        assert _forwards(C) == []
+
+    def test_an_error_while_starting_the_wait_undoes_the_mark(self, busy):
+        question = _send(S, W, "question")
+        with database.SessionLocal() as db:
+            db.execute(
+                sql(
+                    "CREATE TRIGGER no_start BEFORE UPDATE OF delivered_at ON delegation_edges "
+                    "BEGIN SELECT RAISE(ABORT, 'cannot start the wait'); END"
+                )
+            )
+            db.commit()
+
+        with pytest.raises(Exception, match="cannot start the wait"):
+            _mark(W, question)
+
+        assert _state(question) == MessageStatus.PENDING
+
+    def test_marked_after_a_delivery_read_it_is_not_typed(self, busy, monkeypatch):
+        read = _send(W, S, "read")
+
+        def list_then_mark(terminal_id, limit):
+            messages = get_pending_messages(terminal_id, limit=limit)
+            _status(busy, TerminalStatus.PROCESSING)
+            assert _mark(S, read) == [read]
+            _status(busy, TerminalStatus.IDLE)
+            return messages
+
+        monkeypatch.setattr(inbox_module, "get_pending_messages", list_then_mark)
+        _type_next(busy, S)
+
+        assert _typed(busy) == []
+
+    def test_a_message_a_delivery_has_claimed_is_not_marked(self, busy):
+        claimed = _send(W, S, "being typed")
+        update_message_status(claimed, MessageStatus.DELIVERED)
+        assert _mark(S, claimed) == []
+
+    def test_one_event_and_one_plugin_event_per_marked_message(self, busy, monkeypatch, caplog):
+        events = []
+        monkeypatch.setattr(
+            event_store, "emit", lambda kind, **kwargs: events.append((kind, kwargs))
+        )
+        registry = MagicMock(dispatch=AsyncMock())
+        first = _send(W, S, "first text")
+        second = _send(C, S, "second text")
+        other = _send(S, W, "for W")
+        events.clear()
+
+        with caplog.at_level(logging.DEBUG):
+            _mark(S, first, second, other, registry=registry)
+
+        assert events == [
+            (
+                "message.read",
+                {"subject_type": "message", "subject_id": str(i), "payload": {"inbox_id": i}},
+            )
+            for i in (first, second)
+        ]
+        sent = [call.args for call in registry.dispatch.await_args_list]
+        assert [name for name, _ in sent] == ["post_send_message"] * 2
+        assert [
+            (e.session_id, e.sender, e.receiver, e.message, e.orchestration_type) for _, e in sent
+        ] == [
+            ("cao-s", W, S, "first text", "send_message"),
+            ("cao-s", C, S, "second text", "send_message"),
+        ]
+        assert "first text" not in caplog.text
+
+    def test_a_failing_plugin_step_does_not_hide_what_was_marked(self, busy, monkeypatch):
+        read = _send(W, S, "read")
+        monkeypatch.setattr(
+            inbox_module, "get_terminal_metadata", MagicMock(side_effect=RuntimeError("locked"))
+        )
+        assert _mark(S, read, registry=MagicMock(dispatch=AsyncMock())) == [read]
+
+    def test_message_read_is_a_known_kind_and_refuses_extra_fields(self):
+        assert validate_payload("message.read", {"inbox_id": 1}) == {"inbox_id": 1}
+        with pytest.raises(ValidationError):
+            validate_payload("message.read", {"inbox_id": 1, "message": "text"})
+
+
+class TestFollowUps:
+    """S sends W a follow-up while an earlier message of W still waits for S."""
+
+    @pytest.mark.parametrize("how", ["marked", "typed"])
+    def test_an_unanswered_follow_up_gives_one_notice(self, busy, how):
+        _armed(S, W)
+        note = _send(W, S, "progress")
+        _send(S, W, "follow-up")
+        if how == "marked":
+            _mark(S, note)
+        else:
+            _type_next(busy, S)
+
+        _type_next(busy, W)
+
+        assert _stop(busy, W) == 1
+        assert len(_forwards(S)) == 1
+
+    def test_a_real_answer_ends_the_follow_ups_wait(self, busy):
+        _armed(S, W)
+        note = _send(W, S, "progress")
+        _send(S, W, "follow-up")
+        assert len(list_open_edges_out_of(S)) == 2
+        _mark(S, note)
+        _type_next(busy, W)
+        _status(busy, TerminalStatus.PROCESSING)
+
+        _mark(S, _send(W, S, "answer to the follow-up"))
+
+        assert list_open_edges_out_of(S) == []
+        assert _stop(busy, W) == 0
+        assert _forwards(S) == []
+
+    def test_an_answer_sent_before_the_wait_was_started_still_counts(self, busy):
+        follow_up = _send(S, W, "follow-up")
+        update_message_status(follow_up, MessageStatus.DELIVERED)  # typed, not yet confirmed
+        _send(W, S, "fast answer")
+        mark_message_edges_delivered([follow_up])
+
+        assert _stop(busy, W) == 0
+        _type_next(busy, S)
+        assert _forwards(S) == []
+        assert find_any_edge(S, W).state == EdgeState.REPLIED
+
+    @pytest.mark.parametrize("earlier_wait", [False, True])
+    @pytest.mark.parametrize("tool", [True, False], ids=["read_inbox", "plain-get"])
+    def test_an_answer_sent_before_the_follow_up_is_marked_or_typed_counts(
+        self, busy, tool, earlier_wait
+    ):
+        """W read the follow-up and answers it while its row is still pending."""
+        if earlier_wait:
+            _armed(S, W)
+            _send(W, S, "progress")
+        follow_up = _send(S, W, "follow-up")
+        _send(W, S, "answer to the follow-up")
+        if tool:
+            _mark(W, follow_up)
+        else:
+            _type_next(busy, W)  # typed later; W has nothing to add
+        while get_pending_messages(S, limit=1):
+            _type_next(busy, S)
+
+        assert _stop(busy, W) == 0
+        assert _forwards(S) == []
+        assert list_open_edges_out_of(S) == []
+
+    def test_an_early_question_opens_no_wait_the_other_way(self, busy):
+        """The follow-up is the only open wait; the question counts as its answer."""
+        _send(S, W, "follow-up")
+        question = _send(W, S, "question", expect_reply=True)
+
+        assert find_open_edge(W, S) is None
+        assert find_open_edge(S, W).reply_message_id == question
+
+    def test_a_second_follow_up_opens_no_third_wait(self, busy):
+        _armed(S, W)
+        _send(W, S, "progress")
+        _send(S, W, "first follow-up")
+        _send(S, W, "second follow-up")
+        assert len(list_open_edges_out_of(S)) == 2
+
+
+class TestOneNoticePerCaller:
+    @pytest.fixture
+    def two_waits(self, busy):
+        """S waits on W twice: W's reply to the first failed for good."""
+        _armed(S, W)
+        _send(W, S, "reply")
+        _send(S, W, "follow-up")
+        busy.paste.dispatch_input.side_effect = RuntimeError("lost while typing")
+        _type_next(busy, S)
+        busy.paste.dispatch_input.side_effect = None
+        while get_pending_messages(W, limit=1):
+            _type_next(busy, W)
+        assert [e.reply_message_id for e in list_open_edges_out_of(S)] == [None, None]
+        return busy
+
+    def test_an_idle_worker(self, two_waits):
+        assert _stop(two_waits, W) == 1
+        assert len(_forwards(S)) == 1
+        assert list_open_edges_out_of(S) == []
+        assert find_any_edge(S, W).state == EdgeState.AUTO_FORWARDED
+
+    def test_an_ended_worker(self, two_waits):
+        svc.handle_worker_ended(W, "was deleted")
+        assert len(_ended(S)) == 1
+        assert list_open_edges_out_of(S) == []
+
+    def test_another_caller_gets_its_own(self, two_waits):
+        _armed(C, W)
+        assert _stop(two_waits, W) == 2
+        assert (len(_forwards(S)), len(_forwards(C))) == (1, 1)
+
+    @pytest.mark.parametrize("end", ["idle", "ended"])
+    def test_no_notice_when_the_first_wait_was_answered_since_the_listing(
+        self, two_waits, monkeypatch, end
+    ):
+        """A reply marks the waits one by one; the second must not be claimed in between."""
+        first, _ = list_open_edges_out_of(S)
+        real_list = svc.list_open_edges_into
+
+        def list_then_mark_the_first(terminal_id, **kwargs):
+            edges = real_list(terminal_id, **kwargs)
+            mark_reply_in_flight(first.id, create_inbox_message(W, S, "answer").id)
+            return edges
+
+        monkeypatch.setattr(svc, "list_open_edges_into", list_then_mark_the_first)
+        if end == "idle":
+            assert _stop(two_waits, W) == 0
+        else:
+            svc.handle_worker_ended(W, "was deleted")
+
+        assert _forwards(S) == _ended(S) == []
+
+    def test_a_lost_reply_of_an_ended_worker(self, two_waits):
+        """Both waits carry the reply; its text reaches S once."""
+        _send(W, S, "the final answer")
+        svc.handle_worker_ended(W, "was deleted")
+        database.delete_terminal(W, end_reason="deleted")
+        two_waits.paste.dispatch_input.side_effect = RuntimeError("lost while typing")
+        _type_next(two_waits, S)
+
+        (notice,) = [m for m in _failure_notices(S) if m.sender_id == W]
+        assert "the final answer" in notice.message
+        assert list_open_edges_out_of(S) == []
+
+    def test_the_waiting_label_counts_the_worker_once(self, two_waits, monkeypatch):
+        published = {}
+
+        class Backend:
+            def set_waiting_counts(self, counts, *, complete):
+                published.update(counts)
+
+        assert count_open_edges_by_caller() == {S: 1}
+        monkeypatch.setattr(svc, "peek_backend", Backend)
+        svc.refresh_waiting_labels([S])
+        assert svc.flush_waiting_labels()
+        assert published == {S: 1}
+
+
+class TestCursor:
+    def test_after_id_reaches_every_message_when_times_and_ids_disagree(self, busy):
+        ids = [create_inbox_message(W, S, f"m{n}").id for n in range(4)]
+        now = datetime.now(timezone.utc)
+        with database.SessionLocal() as db:
+            for age, message_id in enumerate(ids):  # a later id has an earlier time
+                db.query(database.InboxModel).filter_by(id=message_id).update(
+                    {"created_at": now - timedelta(minutes=age)}
+                )
+            db.commit()
+
+        seen, cursor = [], 0
+        while page := get_inbox_messages(S, limit=2, after_id=cursor):
+            seen += [m.id for m in page]
+            cursor = page[-1].id
+            assert len(seen) <= len(ids), "a message came twice"
+
+        assert seen == ids
+        assert [m.id for m in get_inbox_messages(S)] == ids[::-1], "oldest first by time"
+        assert [m.id for m in get_inbox_messages(S, newest_first=True, after_id=ids[0])] == ids[1:]
+
+
+def test_mark_read_is_safe_inside_a_worker_thread(busy):
+    """The route calls it with ``asyncio.to_thread``, where no event loop runs."""
+    read = _send(W, S, "read")
+    registry = MagicMock(dispatch=AsyncMock())
+    assert asyncio.run(asyncio.to_thread(_mark, S, read, registry=registry)) == [read]
+    registry.dispatch.assert_awaited_once()
