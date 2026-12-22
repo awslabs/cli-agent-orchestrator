@@ -32,7 +32,13 @@ a `plan_id` such as `plan-v2:<digest>`), report the refusal and that
 not retry: only a person approves a plan.
 
 With `--wait --json`, the command blocks until the run ends and prints the run
-result as JSON. Report that complete JSON result. The accepted patches stay in
-`[[state_path]].patches/` for a person to review. Do not apply, commit or push
-them, and do not open a pull request. If the run ID already exists, inspect it
-with `cao workflow status [[run_id]]` instead of starting a duplicate run.
+result as JSON. Report that complete JSON result. If your shell returns before
+the command ends, do not start the run again. Wait for the command to end, and
+then report its JSON. If that output is lost, run `cao workflow wait [[run_id]]`
+and then `cao workflow result [[run_id]] --json`, and say that the run summary
+is missing.
+
+The accepted patches stay in `[[state_path]].patches/` for a person to review.
+Do not apply, commit or push them, and do not open a pull request. If the run ID
+already exists, inspect it with `cao workflow status [[run_id]]` instead of
+starting a duplicate run.
