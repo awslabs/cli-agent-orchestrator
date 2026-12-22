@@ -404,10 +404,12 @@ emit_output({"approved": review.approved, "blocking_findings": review.blocking_f
 
 ### Set up the weekly schedule
 
-The flow's agent may start the command, but CAO still refuses a workflow plan
-that no person approved. The plan covers the script, its inputs, the working
-directory and the installed agent profiles. So approve the exact weekly plan
-once, before the first Sunday:
+The flow's agent may start the command, but CAO refuses a workflow plan that has
+no approval. CAO does not check who approved it: by default, only text tells the
+agent not to approve a plan (see [Limits](#limits)). The plan covers the main
+script, its inputs, the working directory and the installed agent profiles. For
+an input path such as `kit_dir`, it covers only the path, not the files there.
+So approve the exact weekly plan once, before the first Sunday:
 
 1. Edit the paths in the command of `evolution-weekly.md` for your setup, and
    `ANCHOR` or `STATE_PATH` in the guard if you need to. Install the agent
@@ -415,8 +417,8 @@ once, before the first Sunday:
    if you use the default review gate. Changing the installed profiles
    changes every plan.
 2. Make the working directory of the command, and keep it. CAO identifies a
-   folder outside git by its device and inode, so a moved or new folder makes
-   a new plan:
+   folder outside git by its path, device and inode, so a moved or new folder
+   can make a new plan:
 
    ```bash
    mkdir -p ~/evo/weekly
@@ -488,6 +490,14 @@ once, before the first Sunday:
   prompt-only. Codex can run commands and write files as your user. If you
   need enforcement, isolate the reviewer or use a provider with hard tool
   restrictions, for example `reviewers=(("claude_code", "evolution_reviewer"),)`.
+- Plan approval does not stop the flow's agent from approving a plan itself.
+  With API authentication off, which is the default, any local process can run
+  `cao workflow approve`. Only the prompt and CAO's refusal message forbid it. A
+  shared `CAO_AUTH_LOCAL_TOKEN` does not stop the flow's agent, because the
+  agent needs that token to start the run, and the token grants every scope. To
+  refuse such an approval at the API, use an identity provider and an agent
+  token without `cao:admin`. See
+  [What an approval does not cover](../../../docs/workflows.md#what-an-approval-does-not-cover).
 - This is not a sandbox. Candidate code runs as your user, so it can read your
   files, the hidden holdout's answers included, and signal your processes. For
   real isolation, run candidates as another user or in a container.
