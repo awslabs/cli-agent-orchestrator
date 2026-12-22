@@ -486,6 +486,85 @@ class TestFailedFollowUp:
         assert S in refreshed
 
 
+class TestRestartAfterTyping:
+    """cao-server restarts after typing a message to W, before that message's wait starts."""
+
+    @pytest.fixture
+    def type_then_restart(self, busy, monkeypatch):
+        def type_it(terminal_id):
+            with monkeypatch.context() as restart:
+                restart.setattr(InboxService, "_arm_message_edges", lambda *_args: None)
+                _type_next(busy, terminal_id)
+
+        return type_it
+
+    def test_the_second_of_two_follow_ups(self, busy, type_then_restart):
+        """One notice covers both, and S's own caller still hears that S stopped."""
+        _armed(C, S)
+        _send(S, W, "first")
+        _send(S, W, "second")
+        _type_next(busy, W)
+        type_then_restart(W)
+
+        assert _stop(busy, W) == 1
+        assert _edge_states()[1:] == [EdgeState.AUTO_FORWARDED] * 2
+        assert len(_forwards(S)) == 1
+        _type_next(busy, S)
+        assert _stop(busy, S) == 1
+        assert len(_forwards(C)) == 1
+
+    def test_a_reply_on_its_way_settles_the_wait_itself(self, busy, type_then_restart, monkeypatch):
+        _send(S, W, "first")
+        _send(S, W, "second")
+        _type_next(busy, W)
+        type_then_restart(W)
+        _, second = list_open_edges_out_of(S)
+        real_close = svc._close_and_notify
+
+        def close_then_reply(*args):
+            claimed = real_close(*args)
+            mark_reply_in_flight(second.id, create_inbox_message(W, S, "answer").id)
+            return claimed
+
+        monkeypatch.setattr(svc, "_close_and_notify", close_then_reply)
+        assert _stop(busy, W) == 1
+        assert [e.id for e in list_open_edges_out_of(S)] == [second.id]
+
+    @pytest.mark.parametrize("then", ["waiting", "marked"])
+    def test_a_follow_up_sent_during_the_check_keeps_its_wait(self, busy, monkeypatch, then):
+        """W has not worked on it yet, so the notice is not about it."""
+        _send(S, W, "first")
+        _type_next(busy, W)
+        sent = []
+
+        def read_then_send(_terminal_id):
+            sent.append(create_inbox_message(S, W, "second").id)
+            svc.create_delegation_edge(S, W, svc.EdgeSource.SEND_MESSAGE, message_id=sent[0])
+            if then == "marked":
+                database.mark_messages_read(W, sent)
+            return "the screen"
+
+        monkeypatch.setattr(svc, "_last_response", read_then_send)
+        assert _stop(busy, W) == 1
+        assert [e.message_id for e in list_open_edges_out_of(S)] == sent
+
+    def test_the_wait_of_a_task_not_yet_typed_stays(self, busy):
+        svc.create_delegation_edge(S, W, svc.EdgeSource.ASSIGN)
+        typed = create_inbox_message(S, W, "typed before the task").id
+        svc.create_delegation_edge(S, W, svc.EdgeSource.SEND_MESSAGE, message_id=typed)
+        _type_next(busy, W)
+        assert _stop(busy, W) == 1
+        assert [e.message_id for e in list_open_edges_out_of(S)] == [None]
+
+    def test_another_callers_wait_is_not_closed_for_it(self, busy, type_then_restart):
+        _send(S, W, "from S")
+        _send(C, W, "from C", expect_reply=True)
+        _type_next(busy, W)
+        type_then_restart(W)
+        assert _stop(busy, W) == 1
+        assert find_open_edge(C, W) is not None
+
+
 class TestOneNoticePerCaller:
     @pytest.fixture
     def two_waits(self, busy):
