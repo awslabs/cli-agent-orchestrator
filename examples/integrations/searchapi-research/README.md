@@ -93,9 +93,9 @@ Find three recent research papers on retrieval-augmented generation evaluation a
 
 The server exposes many more tools, for other Google products (Maps,
 Shopping, Flights, Hotels, Jobs, Trends and more) and other engines (Bing,
-YouTube, Amazon and more). They are all read-only searches, but each call
-counts against the SearchApi account, so the profile tells the agent to stay
-with the four above unless the question needs another source.
+YouTube, Amazon and more). They are all read-only searches. To keep the agent
+focused, the profile tells it to stay with the four above unless the question
+needs another source.
 
 ## Redirect links
 
