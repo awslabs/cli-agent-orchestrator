@@ -268,7 +268,7 @@ UNTRUSTED_TEXT_LIMIT = 200
 
 
 def _escape_and_cap(text: str, limit: int = UNTRUSTED_TEXT_LIMIT) -> str:
-    """Escape what a terminal could act on, and cap the length, of a plugin-controlled string.
+    """Escape the non-printable characters of a key path, and cap its length.
 
     A port of ``escape_and_cap`` in CAO's ``agent_plugins/untrusted_text.py``, written out
     here for the same reason as ``_first_non_finite_number``: the script cannot import CAO.
@@ -380,8 +380,9 @@ def check_mcp(root: Path, schema: Dict[str, Any], report: Report) -> None:
             SKIPPED,
             "mcp.invalid_json",
             "mcp.json",
-            f"non-finite number (inf or nan) at {_escape_and_cap(bad_path)}; CAO refuses the whole file, "
-            "delivers none of its servers, and still loads the skills",
+            f"mcp.json holds a non-finite number at {_escape_and_cap(bad_path)}; CAO skips the "
+            "plugin's MCP configuration, so none of its servers are delivered, and still loads "
+            "the skills",
         )
         return
     errors = _schema_errors(schema, data)

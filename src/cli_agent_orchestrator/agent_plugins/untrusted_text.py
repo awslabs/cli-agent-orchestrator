@@ -1,20 +1,20 @@
-"""Render plugin-controlled text so it is safe to print and bounded in size.
+"""Escape and cap the key path in the non-finite ``mcp.invalid_json`` finding.
 
-A finding message reaches a terminal through ``click.echo``. A key or name taken from a
-plugin's ``mcp.json`` can hold anything JSON can spell, so it is passed through
-:func:`escape_and_cap` before it goes into a message (#1893).
+``mcp_mapping.load_and_map`` names the key path of a non-finite number in that finding. The
+path is made of keys from the plugin's ``mcp.json``, so it goes through :func:`escape_and_cap`
+before it is put in the message (#1893).
 """
 
 from __future__ import annotations
 
 from typing import List
 
-#: The most rendered characters :func:`escape_and_cap` keeps. About one terminal line.
+#: The most rendered characters :func:`escape_and_cap` keeps.
 UNTRUSTED_TEXT_LIMIT = 200
 
 
 def escape_and_cap(text: str, limit: int = UNTRUSTED_TEXT_LIMIT) -> str:
-    """Escape what a terminal could act on, and cap the length.
+    """Escape the non-printable characters of a key path, and cap its length.
 
     * Every character ``str.isprintable()`` rejects is written as a backslash escape
       (``\\x1b``, ``\\x9b``, ``\\u202e``, ``\\ud800``, ``\\U000e0001``). That is the C0 and C1

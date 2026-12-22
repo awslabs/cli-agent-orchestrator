@@ -1022,7 +1022,7 @@ def load_and_map(
         # json.loads reads NaN, Infinity and -Infinity (not JSON) and 1e400 as non-finite (#1842).
         bad_path = _first_non_finite_number(cfg, MCP_FILENAME, set())
         if bad_path is not None:
-            raise ValueError(f"non-finite number (inf or nan) at {escape_and_cap(bad_path)}")
+            return _non_finite_result(bad_path)
     except (OSError, ValueError, RecursionError) as exc:
         return MappedMcpResult(
             findings=(
@@ -1042,6 +1042,26 @@ def load_and_map(
         )
 
     return map_mcp_config(root, data_dir, cfg, provider=provider, plugin_schema_id=plugin_schema_id)
+
+
+def _non_finite_result(bad_path: str) -> MappedMcpResult:
+    """Refuse the whole ``mcp.json``: it holds a number no provider can be given (#1842)."""
+    return MappedMcpResult(
+        findings=(
+            Finding(
+                severity=Severity.SKIPPED,
+                code="mcp.invalid_json",
+                spec_ref="§7.2.2",
+                message=(
+                    f"mcp.json holds a non-finite number at {escape_and_cap(bad_path)}; "
+                    f"the plugin's MCP configuration is skipped. Its skills are unaffected."
+                ),
+                path=MCP_FILENAME,
+            ),
+        ),
+        present=True,
+        valid=False,
+    )
 
 
 def is_pre_expanded(entry: Mapping[str, Any]) -> bool:

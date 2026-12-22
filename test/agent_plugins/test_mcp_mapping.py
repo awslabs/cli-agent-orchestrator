@@ -731,6 +731,24 @@ class TestLoadAndMap:
         assert "mcp.json.mcpServers.demo.timeout" in result.findings[0].message
         assert result.servers == ()
 
+    def test_the_non_finite_finding_says_what_it_found_not_that_parsing_failed(self, tmp_path):
+        root = build_plugin(tmp_path / "p", "demo", mcp_text=_mcp_text_with_key("demo"))
+        finding = load_and_map(root, tmp_path / "data").findings[0]
+        assert (finding.code, finding.severity, finding.path) == (
+            "mcp.invalid_json",
+            Severity.SKIPPED,
+            "mcp.json",
+        )
+        assert finding.message == (
+            "mcp.json holds a non-finite number at mcp.json.mcpServers.demo.timeout; "
+            "the plugin's MCP configuration is skipped. Its skills are unaffected."
+        )
+
+        # A file that is not JSON at all keeps the parse-failure wording.
+        broken = build_plugin(tmp_path / "q", "demo", mcp_text="}{ nope")
+        message = load_and_map(broken, tmp_path / "data").findings[0].message
+        assert message.startswith("mcp.json could not be parsed (")
+
     def test_a_non_finite_number_nested_in_a_list_names_its_index(self, tmp_path):
         text = (
             '{"$schema": "%s", "mcpServers": {"demo": {"type": "stdio", '
@@ -827,7 +845,7 @@ class TestLoadAndMap:
         key = "clé.値 [0] a-b_c\\d"
         root = build_plugin(tmp_path / "p", "demo", mcp_text=_mcp_text_with_key(key))
         message = load_and_map(root, tmp_path / "data").findings[0].message
-        assert f"at mcp.json.mcpServers.{key}.timeout)" in message
+        assert f"at mcp.json.mcpServers.{key}.timeout;" in message
         assert "characters in all" not in message
 
     def test_a_finite_number_is_left_to_the_schema_and_siblings_still_map(self, tmp_path):

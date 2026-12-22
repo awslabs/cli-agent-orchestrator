@@ -78,6 +78,17 @@ def test_the_audit_and_cao_refuse_the_whole_file_with_the_same_code(tmp_path, li
     assert not any("valid against the bundled mcp.schema.json" in line for line in lines)
 
 
+def test_the_audit_says_what_it_found_in_its_own_words(tmp_path):
+    root = build_plugin(tmp_path / "p", "demo", mcp_text=_mcp_text("NaN"))
+    line = next(
+        line for line in _audit(root).stdout.splitlines() if "mcp.invalid_json [mcp.json]" in line
+    )
+    assert line.startswith("SKIPPED")
+    assert "mcp.json holds a non-finite number at mcp.json.mcpServers.demo.timeout;" in line
+    assert "none of its servers are delivered" in line
+    assert "not valid JSON" not in line and "could not be parsed" not in line
+
+
 def test_a_non_finite_number_in_a_list_names_its_index(tmp_path):
     text = (
         '{"$schema": "%s", "mcpServers": {"demo": {"type": "stdio", '

@@ -1,4 +1,4 @@
-"""``escape_and_cap`` renders plugin-controlled text safely and bounded (#1893).
+"""``escape_and_cap`` renders the key path in the non-finite finding safely and bounded (#1893).
 
 The helper is imported inside each test, so a base without it fails these tests one by
 one rather than breaking the collection of the whole file.
@@ -38,7 +38,8 @@ def escape(request):
     return request.param
 
 
-# Every character a terminal, or a reader of the output, could be fooled by.
+# Characters whose raw bytes would change how the message displays: controls, separators,
+# bidirectional and zero-width marks, surrogates.
 _HOSTILE = (
     [chr(c) for c in range(0x00, 0x20)]  # C0 controls, including ESC, BEL, CR, LF
     + ["\x7f"]  # DEL
