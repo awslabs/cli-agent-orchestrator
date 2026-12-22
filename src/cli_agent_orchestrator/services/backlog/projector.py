@@ -41,11 +41,18 @@ def _available(snapshot: Snapshot, item: Item, now: int) -> bool:
     return source is not None and source.available(now)
 
 
-def prepare_facts(plan: requests.Plan, now: int, budget: git_facts.GitBudget) -> dict[str, Any]:
+def prepare_facts(
+    plan: requests.Plan, now: int, budget: git_facts.GitBudget
+) -> tuple[dict[str, Any], dict[str, set[str] | None]]:
     """Read the facts of every open approved check. A git leaf read after ``budget`` is spent is
-    unknown."""
+    unknown.
+
+    The second mapping has every open approved item by key: the reason codes of its unknown git
+    reads, empty when none was unknown, or None when its check wasn't read.
+    """
     snapshot = plan.snapshot
     observations = {}
+    git_unknown: dict[str, set[str] | None] = {}
     for item in snapshot.items.values():
         projection = snapshot.projections.get(item.item_id)
         if (
@@ -54,13 +61,18 @@ def prepare_facts(plan: requests.Plan, now: int, budget: git_facts.GitBudget) ->
             or (projection is not None and projection.state in ITEM_FINAL)
         ):
             continue
+        git_unknown[item.key] = None
         if item.check is not None and facts.frozen_check_is_valid(
             item.check, item.check_hash, snapshot.workplace.root
         ):
-            observations[item.item_id] = facts.read_check(
-                item.check, snapshot.workplace, _available(snapshot, item, now), budget
-            )
-    return observations
+            available = _available(snapshot, item, now)
+            with git_facts.collect_unknown_reasons() as reasons:
+                observations[item.item_id] = facts.read_check(
+                    item.check, snapshot.workplace, available, budget
+                )
+            if available:
+                git_unknown[item.key] = reasons
+    return observations, git_unknown
 
 
 def _save_item(connection: sqlite3.Connection, workplace: str, item: Item) -> None:

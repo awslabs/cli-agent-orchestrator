@@ -98,7 +98,7 @@ def read_git(
         stack.callback(os.close, directory)
         root = os.fstat(directory)
         if (root.st_dev, root.st_ino) != (workplace.root_device, workplace.root_inode):
-            git_facts.log_unknown("root_replaced")
+            git_facts.note_unknown("root_replaced")
             return None
         repo = spec["repo"]
         segments = [] if repo == "." else repo.split("/")
@@ -110,14 +110,14 @@ def read_git(
                 stack.callback(os.close, directory)
         except OSError:
             # A symlink on the way, or a directory that is missing or can't be opened.
-            git_facts.log_unknown("repo_unreachable")
+            git_facts.note_unknown("repo_unreachable")
             return None
         walked = os.fstat(directory)
         path = os.path.join(workplace.root, *segments)
         # git takes a path: it must still name the directory the walk reached.
         named = os.stat(path, follow_symlinks=False)
         if (named.st_dev, named.st_ino) != (walked.st_dev, walked.st_ino):
-            git_facts.log_unknown("repo_moved")
+            git_facts.note_unknown("repo_moved")
             return None
         return git_facts.read_contains(path, spec["commit"], spec.get("ref", "main"), budget=budget)
 
@@ -161,7 +161,7 @@ def read_check(
     except Exception:
         # Fact adapters may fail independently of each other; their inputs are private.
         if spec["kind"] == GIT_CONTAINS:
-            git_facts.log_unknown("read_failed")
+            git_facts.note_unknown("read_failed")
         return None
 
 

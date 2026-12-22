@@ -4,18 +4,19 @@ Only four plumbing reads run, each as an argv list with no shell, a timeout and 
 environment. Every failure reads ``None`` (unknown), never satisfied and never false.
 
 Facts are ``{"ref_head": <sha>, "contains": bool}``, ``{"commit_present": False}`` or ``None``.
-Each ``None`` logs a fixed reason code, never the path, ref or SHA.
+Each ``None`` notes a fixed reason code, never the path, ref or SHA, for a caller that reads inside
+:func:`collect_unknown_reasons`.
 """
 
-import logging
 import os
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Iterator
 
 from cli_agent_orchestrator.utils.git import GitFailure, run_git, scrubbed_git_environment
-
-logger = logging.getLogger(__name__)
 
 GIT_TIMEOUT_SECONDS: float = 5
 # The git time one refresh may spend in total, across every leaf. It equals how long a second
@@ -32,9 +33,25 @@ class GitBudget:
     remaining: float
 
 
-def log_unknown(reason: str) -> None:
-    """Tell the operator why a git leaf reads unknown. ``reason`` is a fixed code: no inputs."""
-    logger.warning("Backlog git check unknown: %s", reason)
+_unknown_reasons: ContextVar[set[str] | None] = ContextVar("git_unknown_reasons", default=None)
+
+
+@contextmanager
+def collect_unknown_reasons() -> Iterator[set[str]]:
+    """Gather the reason codes of the unknown git reads made inside the block."""
+    reasons: set[str] = set()
+    token = _unknown_reasons.set(reasons)
+    try:
+        yield reasons
+    finally:
+        _unknown_reasons.reset(token)
+
+
+def note_unknown(reason: str) -> None:
+    """Record why a git leaf reads unknown. ``reason`` is a fixed code: no inputs."""
+    reasons = _unknown_reasons.get()
+    if reasons is not None:
+        reasons.add(reason)
 
 
 def _prefix(directory: str) -> list[str]:
@@ -73,7 +90,7 @@ def _run(directory: str, *args: str, budget: GitBudget | None = None) -> tuple[i
     timeout = GIT_TIMEOUT_SECONDS
     if budget is not None:
         if budget.remaining <= 0:
-            log_unknown("budget_spent")
+            note_unknown("budget_spent")
             return None
         timeout = min(GIT_TIMEOUT_SECONDS, budget.remaining)
     started = time.monotonic()
@@ -90,7 +107,7 @@ def _run(directory: str, *args: str, budget: GitBudget | None = None) -> tuple[i
     if budget is not None:
         budget.remaining -= time.monotonic() - started
     if isinstance(outcome, GitFailure):
-        log_unknown(outcome.kind)
+        note_unknown(outcome.kind)
         return None
     return outcome.returncode, outcome.stdout.strip()
 
@@ -105,7 +122,7 @@ def read_contains(
     if os.pathsep in os.path.dirname(directory):
         # Git splits GIT_CEILING_DIRECTORIES on the path separator, so this ceiling would not
         # apply and git could read a repository above the named one: unknown, with no git run.
-        log_unknown("path_separator")
+        note_unknown("path_separator")
         return None
     # Read the one exact ref. A revision lookup would fall back to refs/tags/refs/heads/<ref> and
     # other DWIM names when the branch is missing.
@@ -121,10 +138,10 @@ def read_contains(
     if head is None:
         return None
     if head[0] != 0:
-        log_unknown(f"show_ref_exit_{head[0]}")
+        note_unknown(f"show_ref_exit_{head[0]}")
         return None
     if not _SHA.fullmatch(head[1]):
-        log_unknown("bad_output")
+        note_unknown("bad_output")
         return None
     present = _run(directory, "cat-file", "-e", commit, budget=budget)
     if present is None:
@@ -132,22 +149,22 @@ def read_contains(
     if present[0] == 1:
         return {"commit_present": False}
     if present[0] != 0:
-        log_unknown(f"cat_file_exit_{present[0]}")
+        note_unknown(f"cat_file_exit_{present[0]}")
         return None
     kind = _run(directory, "cat-file", "-t", commit, budget=budget)
     if kind is None:
         return None
     if kind[0] != 0:
-        log_unknown(f"cat_file_exit_{kind[0]}")
+        note_unknown(f"cat_file_exit_{kind[0]}")
         return None
     if kind[1] != "commit":
         # A tag, tree or blob sha can never be contained: read it unknown, and never peel a tag.
-        log_unknown("not_a_commit")
+        note_unknown("not_a_commit")
         return None
     ancestry = _run(directory, "merge-base", "--is-ancestor", commit, head[1], budget=budget)
     if ancestry is None:
         return None
     if ancestry[0] not in (0, 1):
-        log_unknown(f"merge_base_exit_{ancestry[0]}")
+        note_unknown(f"merge_base_exit_{ancestry[0]}")
         return None
     return {"ref_head": head[1], "contains": ancestry[0] == 0}

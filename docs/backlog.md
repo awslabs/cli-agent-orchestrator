@@ -109,9 +109,13 @@ later, for `show-ref --end-of-options`; with an older git the leaf reads
 Item details show the check and its last result. They don't say which
 `fail` case applies, or why a leaf is `unknown`.
 
-For an `unknown` git leaf the server log has a warning,
-`Backlog git check unknown: REASON`. The reason is one of these fixed codes,
-and the line never holds the path, ref or SHA:
+For an item with an `unknown` git leaf the server log has a warning,
+`Backlog git check unknown: workplace=SLUG item=KEY reason=CODE`, with the
+codes of all its unknown git leaves, separated by commas. It is logged when
+that set of codes changes: the first time, on a different set, and again after
+the item's git leaves had all read normally in between. A restarted server logs
+it once more. The codes are fixed, and the line never holds the path, ref or
+SHA:
 
 | Reason | Meaning |
 |---|---|
