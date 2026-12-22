@@ -60,6 +60,8 @@ class _Resp:
         self.text = json.dumps(body)
         self._body = body
         self._lines = lines or []
+        #: The thread each streamed line was read on. ``_Calls`` points this at its own list.
+        self.read_threads: List[int] = []
 
     def json(self) -> Any:
         return self._body
@@ -69,7 +71,11 @@ class _Resp:
             raise requests.HTTPError(f"{self.status_code}", response=self)  # type: ignore[arg-type]
 
     def iter_lines(self, decode_unicode: bool = False) -> Any:
-        return iter(self._lines)
+        # A generator, so the thread is noted when a line is read, not when the stream is
+        # opened: a read loop moved back onto the event loop is what this must show.
+        for line in self._lines:
+            self.read_threads.append(threading.get_ident())
+            yield line
 
     def close(self) -> None:
         return None
@@ -143,12 +149,15 @@ class _Calls:
 
     def __init__(self, answer: Callable[[str, str], _Resp] = _answer) -> None:
         self.calls: List[Tuple[str, str, int]] = []
+        self.read_threads: List[int] = []
         self._answer = answer
 
     def hook(self, verb: str) -> Callable[..., _Resp]:
         def _call(url: str, *args: Any, **kwargs: Any) -> _Resp:
             self.calls.append((verb, url, threading.get_ident()))
-            return self._answer(verb, url)
+            response = self._answer(verb, url)
+            response.read_threads = self.read_threads
+            return response
 
         return _call
 
@@ -462,6 +471,13 @@ async def test_tool_http_calls_run_off_the_event_loop(
         )
     on_loop = [(verb, url) for verb, url, thread in calls.calls if thread == loop_thread]
     assert not on_loop, f"{tool_name}: requests ran on the event loop thread: {on_loop}"
+    if tool_name == "workflow_events":
+        # The GET is only the start: the tool then reads the SSE stream line by line, for up
+        # to WORKFLOW_EVENTS_MCP_MAX_SECONDS. Threading only the GET would leave that on the loop.
+        assert calls.read_threads, "workflow_events read no line of the stream"
+        assert (
+            loop_thread not in calls.read_threads
+        ), "workflow_events read the SSE stream on the event loop thread"
 
 
 @pytest.mark.asyncio
