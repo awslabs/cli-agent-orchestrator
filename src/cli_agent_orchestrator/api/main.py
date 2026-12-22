@@ -2111,7 +2111,7 @@ async def lifespan(app: FastAPI):
     app.state.plugin_registry = registry
 
     # Waits that the last shutdown cut off between two commits (#1904). After the
-    # recoveries above have settled first tasks, and before anything is delivered.
+    # recoveries above have settled first tasks, and before the consumers and sweeps start.
     await asyncio.to_thread(delegation_callback_service.recover_waits_after_restart, registry)
 
     # Ephemeral residue (#1079). Awaited, so this pass ends before any request is served

@@ -14,6 +14,7 @@ from typing import (
     NamedTuple,
     Optional,
     Sequence,
+    Set,
     Tuple,
     TypeVar,
     cast,
@@ -5314,7 +5315,7 @@ def mark_assign_edges_delivered(worker_id: str) -> int:
         return count
 
 
-def _arm_message_edges(db: Session, message_ids: List[int]) -> int:
+def _arm_message_edges(db: Session, message_ids: Any) -> int:
     return (
         db.query(DelegationEdgeModel)
         .filter(
@@ -5721,57 +5722,109 @@ def close_delegation_edge_with_message(
         return count > 0
 
 
+def _read_each(query: Any, model: Any, read: Any) -> List[Any]:
+    """``read`` the rows of ``query`` by age; one that fails is logged by its id and skipped."""
+    try:
+        return [read(row) for row in query.order_by(model.id)]
+    except Exception:  # noqa: BLE001 - find the damaged row and keep the others
+        found = []
+        for (row_id,) in query.with_entities(model.id).order_by(model.id).all():
+            try:
+                found.append(read(query.filter(model.id == row_id).one()))
+            except Exception as exc:  # noqa: BLE001 - its text could hold a message's text
+                name = f"{model.__tablename__} row {row_id}: {type(exc).__name__}"
+                logger.warning("Skipped damaged %s", name)
+        return found
+
+
+def list_terminal_ids() -> Set[str]:
+    """The id of every terminal CAO still has a row for."""
+    with SessionLocal() as db:
+        return {row.id for row in db.query(TerminalModel.id)}
+
+
 def list_open_edges() -> List[DelegationEdge]:
-    """Every OPEN edge, oldest first (the input of the recovery after a restart)."""
+    """Every readable OPEN edge, oldest first."""
     with SessionLocal() as db:
         query = db.query(DelegationEdgeModel).filter_by(state=EdgeState.OPEN.value)
-        return [_edge_from_row(r) for r in query.order_by(DelegationEdgeModel.id).all()]
+        return _read_each(query, DelegationEdgeModel, _edge_from_row)
 
 
-def find_reply_since(edge: DelegationEdge, *, include_failed: bool) -> Optional[int]:
-    """The id of the worker's newest message (not a CAO notice) to the caller since ``edge`` opened."""
+def _newest_messages(db: Session) -> Any:
+    """The newest message of each sender to each receiver, failed ones apart; no CAO notices."""
+    pair = [InboxModel.sender_id, InboxModel.receiver_id]
+    failed = (InboxModel.status == MessageStatus.FAILED.value).label("failed")
+    query = db.query(*pair, failed, func.max(InboxModel.id).label("id"))
+    return query.filter(InboxModel.is_system_notice == 0).group_by(*pair, failed).subquery()
+
+
+def newest_replies() -> Dict[Tuple[int, bool], int]:
+    """The worker's newest message since each OPEN edge opened, by (edge id, whether it failed)."""
     with SessionLocal() as db:
-        query = db.query(InboxModel.id).filter(
-            InboxModel.sender_id == edge.worker_id,
-            InboxModel.receiver_id == edge.caller_id,
-            InboxModel.is_system_notice == 0,
+        edge, newest = DelegationEdgeModel, _newest_messages(db).c
+        rows = db.query(edge.id, newest.failed, newest.id).filter(
+            edge.state == EdgeState.OPEN.value,
+            newest.sender_id == edge.worker_id,
+            newest.receiver_id == edge.caller_id,
+            InboxModel.id == newest.id,
             InboxModel.created_at >= edge.created_at,
         )
-        if not include_failed:
-            query = query.filter(InboxModel.status != MessageStatus.FAILED.value)
-        row = query.order_by(InboxModel.id.desc()).first()
-        return row[0] if row else None
+        return {(edge_id, bool(failed)): reply_id for edge_id, failed, reply_id in rows}
+
+
+def arm_typed_edges() -> None:
+    """Arm each OPEN edge whose message is no longer waiting; a status CAO does not know may be."""
+    with SessionLocal() as db:
+        done = [MessageStatus.DELIVERED.value, MessageStatus.FAILED.value]
+        waiting = db.query(InboxModel.id).filter(InboxModel.status.notin_(done))
+        opener = DelegationEdgeModel.message_id
+        _arm_message_edges(db, db.query(opener).filter(opener.notin_(waiting)))
+        db.commit()
 
 
 def list_untracked_messages() -> List[InboxMessage]:
-    """PENDING messages to the sender's own worker that opened no edge, oldest first."""
+    """PENDING messages to the sender's own worker that opened no edge and have no answer yet."""
     with SessionLocal() as db:
-        rows = (
+        newest = _newest_messages(db).c
+        sender, receiver = InboxModel.sender_id, InboxModel.receiver_id
+        answer = and_(newest.sender_id == receiver, newest.receiver_id == sender, ~newest.failed)
+        query = (
             db.query(InboxModel)
-            .join(TerminalModel, TerminalModel.id == InboxModel.receiver_id)
+            .join(TerminalModel, TerminalModel.id == receiver)
             .outerjoin(DelegationEdgeModel, DelegationEdgeModel.message_id == InboxModel.id)
+            .outerjoin(newest.id.table, answer)
             .filter(
                 InboxModel.status == MessageStatus.PENDING.value,
                 InboxModel.is_system_notice == 0,
-                TerminalModel.caller_id == InboxModel.sender_id,
+                TerminalModel.caller_id == sender,
                 DelegationEdgeModel.id.is_(None),
+                # Any later message of the worker ends the wait, also one that this message shares.
+                func.coalesce(newest.id, 0) < InboxModel.id,
             )
-            .order_by(InboxModel.id)
-            .all()
         )
-        return [_inbox_message_from_row(r) for r in rows]
+        return _read_each(query, InboxModel, _inbox_message_from_row)
+
+
+def list_failed_wait_messages() -> List[InboxMessage]:
+    """The FAILED messages that opened an OPEN edge or are its reply, oldest first."""
+    with SessionLocal() as db:
+        is_open = DelegationEdgeModel.state == EdgeState.OPEN.value
+        ids = db.query(DelegationEdgeModel.message_id).filter(is_open)
+        ids = ids.union(db.query(DelegationEdgeModel.reply_message_id).filter(is_open))
+        query = db.query(InboxModel).filter(
+            InboxModel.id.in_(ids), InboxModel.status == MessageStatus.FAILED.value
+        )
+        return _read_each(query, InboxModel, _inbox_message_from_row)
 
 
 def has_system_notice(sender_id: str, receiver_id: str, starts_with: str = "") -> bool:
     """True if CAO wrote ``receiver_id`` a notice about ``sender_id`` that starts this way."""
     with SessionLocal() as db:
-        query = db.query(InboxModel.id).filter(
-            InboxModel.sender_id == sender_id,
-            InboxModel.receiver_id == receiver_id,
-            InboxModel.is_system_notice == 1,
-            InboxModel.message.startswith(starts_with, autoescape=True),
+        notices = db.query(InboxModel.id).filter_by(
+            sender_id=sender_id, receiver_id=receiver_id, is_system_notice=1
         )
-        return query.first() is not None
+        start = InboxModel.message.startswith(starts_with, autoescape=True)
+        return notices.filter(start).first() is not None
 
 
 def list_open_edges_into(

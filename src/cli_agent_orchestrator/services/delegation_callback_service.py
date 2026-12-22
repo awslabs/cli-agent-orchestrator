@@ -12,12 +12,14 @@ import functools
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable, Collection, Dict, Iterable, List, Mapping, Optional, Set
+from typing import Callable, Collection, Dict, Iterable, Iterator, List, Mapping, Optional, Set
 
 from cli_agent_orchestrator.backends.base import TerminalBackend
 from cli_agent_orchestrator.backends.registry import peek_backend
 from cli_agent_orchestrator.clients.database import (
+    arm_typed_edges,
     clear_reply_in_flight,
     close_delegation_edge,
     close_delegation_edge_with_message,
@@ -28,22 +30,23 @@ from cli_agent_orchestrator.clients.database import (
     create_delegation_edge,
     create_inbox_message,
     find_open_edge,
-    find_reply_since,
     get_inbox_message,
     get_pending_messages,
     get_terminal_metadata,
     has_system_notice,
     list_armed_worker_ids,
+    list_failed_wait_messages,
     list_open_edges,
     list_open_edges_into,
     list_open_edges_out_of,
     list_open_message_edges,
     list_reply_in_flight_edges,
+    list_terminal_ids,
     list_unarmed_assign_edges,
     list_untracked_messages,
     mark_assign_edges_delivered,
-    mark_message_edges_delivered,
     mark_reply_in_flight,
+    newest_replies,
 )
 from cli_agent_orchestrator.constants import DELEGATION_PICKUP_TIMEOUT_SECONDS
 from cli_agent_orchestrator.models.delegation import (
@@ -419,11 +422,7 @@ def _opening_status(edge: DelegationEdge) -> Optional[MessageStatus]:
 
 
 def _close_and_notify(
-    edge: DelegationEdge,
-    state: EdgeState,
-    sender_id: str,
-    text: str,
-    covered: Iterable[DelegationEdge] = (),
+    edge: DelegationEdge, state: EdgeState, sender_id: str, text: str, rest: Collection[int] = ()
 ) -> bool:
     """Claim ``edge`` and queue ``text`` for its caller in one commit. True if claimed.
 
@@ -431,17 +430,11 @@ def _close_and_notify(
     same edge, and only the one that closes it may send. The message is
     queued in the same commit as the close (see
     ``close_delegation_edge_with_message``). Everything sent here is a notice
-    CAO wrote, so it is marked as one. ``covered`` are other waits of the same
-    caller that ``text`` answers too; they close in that commit.
+    CAO wrote, so it is marked as one. ``rest`` names the caller's other waits
+    that ``text`` answers too; they close in that commit.
     """
     return close_delegation_edge_with_message(
-        edge.id,
-        state,
-        sender_id,
-        edge.caller_id,
-        text,
-        is_system_notice=True,
-        also_close=[e.id for e in covered],
+        edge.id, state, sender_id, edge.caller_id, text, is_system_notice=True, also_close=rest
     )
 
 
@@ -455,9 +448,8 @@ def _close_and_notify_once(
 
     A caller can have two edges open to the same worker (see
     ``on_send_message``). Its first edge carries the notice and the rest close
-    quietly in the same commit. When the first cannot be claimed, the worker has
-    just replied or another evaluator has it, so the caller's other edges are
-    left alone.
+    quietly in that commit. When it cannot be claimed, the worker just replied or
+    another evaluator has it, so the caller's other edges are left alone.
     """
     by_caller: Dict[str, List[DelegationEdge]] = {}
     for edge in edges:
@@ -465,7 +457,7 @@ def _close_and_notify_once(
     return [
         first
         for first, *rest in by_caller.values()
-        if _close_and_notify(first, state, sender_id, text(first), rest)
+        if _close_and_notify(first, state, sender_id, text(first), [e.id for e in rest])
     ]
 
 
@@ -738,6 +730,7 @@ def handle_messages_failed(
     ]
     refresh_waiting_labels(edge.caller_id for edge in closed_quietly)
 
+    by_id = {m.id: m for m in messages}
     # The senders are told before the marks are cleared: after a restart in
     # between, a mark still there is what shows that its reply was not settled.
     for message in messages:
@@ -758,7 +751,6 @@ def handle_messages_failed(
             continue  # the sender's row went away in between
         _deliver(message.sender_id, receiver_id, registry)
 
-    by_id = {m.id: m for m in messages}
     for edge in clear_reply_in_flight(ids):
         reply = by_id.get(edge.reply_message_id) if edge.reply_message_id is not None else None
         _tell_caller_if_replier_ended(
@@ -789,7 +781,7 @@ def _tell_caller_if_replier_ended(
         return
     text = build_reply_lost_message(edge.worker_id, reason, reply, uncertain=uncertain)
     others = [
-        e
+        e.id
         for e in list_open_edges_into(edge.worker_id, exclude_reply_in_flight=True)
         if e.caller_id == edge.caller_id
     ]
@@ -882,36 +874,46 @@ def handle_task_never_delivered(worker_id: str) -> int:
 def recover_waits_after_restart(registry: PluginRegistry | None = None) -> None:
     """Put right every wait that the last shutdown cut off between two commits.
 
-    Runs once at startup, before any delivery and before the status consumers.
-    Nothing is being typed then, so a wait whose message is DELIVERED but that
-    never started, or whose message is FAILED, can only be a leftover. Each
-    step repeats safely when the server stops inside it.
+    Runs once at startup, when no agent message is being typed: a wait whose
+    message is DELIVERED but that never started, or whose message is FAILED,
+    can only be a leftover. Each step repeats safely when the server stops
+    inside it, and a damaged row stops only its own repair.
     """
-    for step in (_restart_open_waits, _open_missing_waits, _end_failed_waits):
-        try:
+    for step in (_resume_waits, _open_missing_waits, _report_failures, _end_lost_waits):
+        with _keep_going(step.__name__):
             step(registry)
-        except Exception as exc:  # noqa: BLE001 - the other steps still help their callers
-            logger.warning("delegation: recovery after the restart is incomplete: %s", exc)
 
 
-def _restart_open_waits(_registry: PluginRegistry | None) -> None:
+@contextmanager
+def _keep_going(what: str) -> Iterator[None]:
+    """Log an error by its type only: its text can hold a message's text."""
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 - everyone else's waits are still repaired
+        logger.warning("delegation: restart recovery skipped %s: %s", what, type(exc).__name__)
+
+
+def _first_task_state(edge: DelegationEdge) -> Optional[str]:
+    """The state of the task that ``edge`` still waits to see delivered; None if there is none."""
+    if edge.message_id or edge.delivered_at:
+        return None
+    worker = get_terminal_metadata(edge.worker_id) or {}
+    return (worker.get("initial_delivery") or {}).get("state")
+
+
+def _resume_waits(_registry: PluginRegistry | None) -> None:
     """Link each open wait to a reply stored since, and start it if its message was delivered."""
+    arm_typed_edges()
+    replies, terminals = newest_replies(), list_terminal_ids()
     for edge in list_open_edges():
-        worker = get_terminal_metadata(edge.worker_id)
-        if edge.reply_message_id is None:
+        with _keep_going(f"wait {edge.id}"):
             # An ended worker cannot resend, so even a failed reply is its answer.
-            reply_id = find_reply_since(edge, include_failed=worker is None)
-            if reply_id is not None:
+            may_be_failed = (False, edge.worker_id not in terminals)
+            reply_id = max(replies.get((edge.id, failed), 0) for failed in may_be_failed)
+            if reply_id and edge.reply_message_id is None:
                 mark_reply_in_flight(edge.id, reply_id)
-        if edge.message_id is None:
-            if _task_state(worker) == "delivered":
+            if _first_task_state(edge) == "delivered":
                 mark_assign_edges_delivered(edge.worker_id)
-        elif _opening_status(edge) != MessageStatus.PENDING:
-            mark_message_edges_delivered([edge.message_id])
-
-
-def _task_state(worker: Optional[Dict[str, Any]]) -> Optional[str]:
-    return ((worker or {}).get("initial_delivery") or {}).get("state")
 
 
 def _open_missing_waits(_registry: PluginRegistry | None) -> None:
@@ -922,39 +924,57 @@ def _open_missing_waits(_registry: PluginRegistry | None) -> None:
     """
     for message in list_untracked_messages():
         sender, receiver = message.sender_id, message.receiver_id
-        answers = [
-            e
-            for e in list_open_edges_into(sender)
-            if e.caller_id == receiver and e.created_at <= message.created_at
-        ]
-        if not answers and not find_open_edge(
-            sender, receiver, exclude_reply_in_flight=True, exclude_undelivered=True
-        ):
-            create_delegation_edge(sender, receiver, EdgeSource.SEND_MESSAGE, message_id=message.id)
+        with _keep_going(f"message {message.id}"):
+            answers = [
+                e
+                for e in list_open_edges_into(sender)
+                if e.caller_id == receiver and e.created_at <= message.created_at
+            ]
+            if not answers and not find_open_edge(
+                sender, receiver, exclude_reply_in_flight=True, exclude_undelivered=True
+            ):
+                create_delegation_edge(
+                    sender, receiver, EdgeSource.SEND_MESSAGE, message_id=message.id
+                )
 
 
-def _end_failed_waits(registry: PluginRegistry | None) -> None:
-    """Report failures that still hold a wait, and end waits on workers that are gone."""
-    edges = list_open_edges()
-    ids = dict.fromkeys(i for e in edges for i in (e.message_id, e.reply_message_id) if i)
+def _report_failures(registry: PluginRegistry | None) -> None:
+    """Tell the senders of failed messages that still hold a wait."""
     # Listed before any notice goes out: its delivery could fail too, and reports that itself.
-    failed = [m for m in map(get_inbox_message, ids) if m and m.status == MessageStatus.FAILED]
-    for message in failed:
-        sender, receiver = message.sender_id, message.receiver_id
-        told = f"[CAO delivery failed] Your message {message.id} to "
-        if not has_system_notice(receiver, sender, told):
+    for message in list_failed_wait_messages():
+        with _keep_going(f"message {message.id}"):
+            sender, receiver = message.sender_id, message.receiver_id
+            told = f"[CAO delivery failed] Your message {message.id} to "
+            if has_system_notice(receiver, sender, told):
+                # The reply was reported, but the wait it answered can still be marked.
+                _settle_reply_mark(receiver, message.id, registry)
+                continue
             reason = message.last_error or "cao-server restarted"
             handle_messages_failed(receiver, [message], reason, uncertain=True, registry=registry)
-    settle_stale_reply_marks(registry)  # a reply already reported still marks its wait
+
+
+def _end_lost_waits(registry: PluginRegistry | None) -> None:
+    """Close waits on workers that are gone, or never got their first task, with a notice."""
+    edges, ended, told = list_open_edges(), EdgeState.WORKER_ENDED, {}
+    gone = {edge.worker_id for edge in edges} - list_terminal_ids()
+    for worker_id in gone:
+        with _keep_going(f"worker {worker_id}"):
+            text = build_worker_ended_message(worker_id, None, "ended", None)
+            # A reply on its way settles its own wait.
+            waits = [e for e in edges if e.worker_id == worker_id and not e.reply_message_id]
+            for edge in _close_and_notify_once(waits, ended, worker_id, lambda _edge: text):
+                told[edge.caller_id] = worker_id
     for edge in edges:
-        worker = get_terminal_metadata(edge.worker_id)
-        if worker is None:
-            handle_worker_ended(edge.worker_id, "ended", registry)
-        elif edge in list_unarmed_assign_edges(edge.worker_id) and _task_state(worker) == "failed":
-            if has_system_notice(edge.worker_id, edge.caller_id):
-                close_delegation_edge(edge.id, EdgeState.WORKER_ENDED)
-            else:
-                handle_task_never_delivered(edge.worker_id)
+        with _keep_going(f"wait {edge.id}"):
+            if edge.caller_id in gone:
+                close_delegation_edge(edge.id, ended)
+            elif _first_task_state(edge) == "failed":
+                if has_system_notice(edge.worker_id, edge.caller_id):
+                    close_delegation_edge(edge.id, ended)
+                else:
+                    handle_task_never_delivered(edge.worker_id)
+    for caller_id, worker_id in told.items():
+        _deliver(caller_id, worker_id, registry)
 
 
 def _log_cycles(worker_ids: List[str]) -> None:
