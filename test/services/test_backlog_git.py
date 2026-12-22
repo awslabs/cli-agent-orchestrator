@@ -223,6 +223,15 @@ def test_a_repo_symlinked_out_of_the_root_is_refused_at_add(store, tmp_path, git
     assert engine.list_items("demo")["items"] == []
 
 
+def test_a_repo_symlinked_inside_the_root_is_accepted_at_add_and_reads_unknown(store, git_home):
+    _, engine, root = store
+    first = make_repo(root / "real", git_home)
+    (root / "link").symlink_to(root / "real", target_is_directory=True)
+    accepted = add_and_approve(engine, leaf(first, repo="link"))
+    assert accepted["status"] == "applied"
+    assert item(engine) == ("unknown", "source_unavailable", "unknown")
+
+
 def test_the_wire_model_carries_the_leaf_and_refuses_unknown_fields():
     from pydantic import ValidationError
 

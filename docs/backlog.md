@@ -59,23 +59,30 @@ cao backlog add kit:example --workplace demo --title "Land the change" \
 ```
 
 - `repo` is a git repository below the registered root, as a relative path;
-  `.` is the root itself. Paths with `..`, empty or `.` segments are refused,
-  and so is a symlink anywhere on the way to the repository. A path may not
-  contain a colon (`:`), because git splits its discovery limit on colons.
-  The repository's own `.git` file or symlink, or its alternates, may still
-  point outside the root, so protect the root: anyone who can write in it can
-  make the leaf pass.
+  `.` is the root itself. Paths with `..`, empty or `.` segments are refused.
+  A symlink that leads out of the root is refused when the item is added
+  (`invalid_check`). Any other symlink on the way to the repository is
+  accepted then, but at refresh the leaf reads `unknown`
+  (`source_unavailable`). A path may not contain a colon (`:`): CAO sets
+  `GIT_CEILING_DIRECTORIES` so that git does not search above the repository,
+  and git splits that list on colons. The repository's own `.git` file or
+  symlink, or its alternates, may still point outside the root, so protect the
+  root: anyone who can write in it can make the leaf pass.
 - `commit` is a full 40-character lowercase SHA-1. A short SHA is refused.
 - `ref` is a branch name, read as exactly `refs/heads/REF`. It defaults to
   `main`. Names that start with `-` or `refs/`, are `HEAD`, contain `..`, `@{`,
   spaces, control characters or other characters outside letters, digits, `.`,
-  `_`, `/` and `-`, or are longer than 200 characters, are refused.
+  `_`, `/` and `-`, or are longer than 200 characters, are refused. So are
+  names that end with `.`, and names with a part between slashes that is empty
+  (a leading, trailing or doubled `/`), starts with `.` or ends with `.lock`.
 - Other fields are refused. Backlog items accept this leaf; task records
   don't.
 
 Each refresh reads the repository with four read-only git commands
 (`show-ref --verify`, `cat-file -e`, `cat-file -t` and `merge-base --is-ancestor`). They
-never fetch, and they run no code from the repository:
+never fetch, and they run no code from the repository. They need git 2.24 or
+later, for `show-ref --end-of-options`; with an older git the leaf reads
+`unknown`. The reads are limited like this:
 
 - hooks and the file-system monitor are switched off on the command line;
 - every inherited `GIT_*` variable is dropped, and the system git config is
