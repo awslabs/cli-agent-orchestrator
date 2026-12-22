@@ -204,6 +204,27 @@ def test_store_scope_feedback_requires_explicit_boolean_opt_in(settings_file):
         settings_service.set_memory_setting("store_scope_feedback.enabled", "true")
 
 
+def test_usage_receipts_require_a_literal_true(settings_file, monkeypatch):
+    assert settings_service.is_memory_usage_receipt_enabled() is False
+    assert settings_service.get_memory_settings()["usage_receipt"] == {"enabled": False}
+    monkeypatch.setenv("CAO_MEMORY_USAGE_RECEIPT_ENABLED", "true")  # there is no such override
+    for value in ("true", 1, "on", None, False):
+        settings_file.write_text(json.dumps({"memory": {"usage_receipt": {"enabled": value}}}))
+        assert settings_service.is_memory_usage_receipt_enabled() is False
+    for section in (True, "true", ["enabled"], None):
+        settings_file.write_text(json.dumps({"memory": {"usage_receipt": section}}))
+        assert settings_service.is_memory_usage_receipt_enabled() is False
+    settings_file.write_text("{broken")
+    assert settings_service.is_memory_usage_receipt_enabled() is False
+    settings_file.write_text("{}")
+
+    settings_service.set_memory_setting("usage_receipt.enabled", True)
+    assert settings_service.is_memory_usage_receipt_enabled() is True
+    assert settings_service.is_memory_receipt_enabled() is False
+    with pytest.raises(ValueError, match="must be a bool"):
+        settings_service.set_memory_setting("usage_receipt.enabled", "true")
+
+
 def test_memory_injection_project_file_writes_default_off_and_round_trip(settings_file):
     assert settings_service.get_memory_settings()["injection"]["write_project_files"] is False
 

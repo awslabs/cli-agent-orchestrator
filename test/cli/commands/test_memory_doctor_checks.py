@@ -1168,6 +1168,97 @@ def test_usage_counts_briefed_and_returned_and_opened_is_not_measurable(store):
     assert "opened: not measurable yet" in text
 
 
+def _switch_usage_receipts(value: bool) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    settings_service.set_memory_setting("usage_receipt.enabled", value)
+
+
+def _usage_event(store, kind: str, *notes: tuple, days: float = 0, **fields) -> None:
+    created = (NOW - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S.000000")
+    with closing_transaction(sqlite3.connect(store.db_path)) as connection:
+        event_id = connection.execute(
+            "insert into memory_usage_events "
+            "(kind, terminal_id, origin, result_count, outcome, created_at) values (?,?,?,?,?,?)",
+            (
+                kind,
+                "abcdef12",
+                fields.get("origin", "local"),
+                fields.get("count", 1),
+                "ok",
+                created,
+            ),
+        ).lastrowid
+        for position, (key, scope, scope_id, source_kind) in enumerate(notes, start=1):
+            connection.execute(
+                "insert into memory_usage_notes "
+                "(event_id, position, key, scope, scope_id, source_kind) values (?,?,?,?,?,?)",
+                (event_id, position, key, scope, scope_id, source_kind),
+            )
+
+
+def test_usage_reports_opened_notes_from_the_receipts(store):
+    from cli_agent_orchestrator.services.memory_usage_receipt import stored_scope_id
+
+    _switch_usage_receipts(True)
+    store.note("kept")
+    store.note("in-session", scope="session", scope_id="blue-session")
+    store.note("in-project", scope="project", scope_id="proj-1")
+    _usage_event(store, "opened", ("kept", "global", None, "native"), days=3)
+    _usage_event(store, "opened", ("kept", "global", None, "native"), origin="remote")
+    _usage_event(
+        store,
+        "opened",
+        ("in-session", "session", stored_scope_id("session", "blue-session"), "native"),
+    )
+    _usage_event(store, "opened", ("in-project", "project", "proj-1", "native"))
+    _usage_event(store, "opened", ("kept", "project", "proj-1", "native"))  # no such note
+    _usage_event(store, "opened", ("in-vault", "global", None, "vault"))  # not checked
+    _usage_event(store, "opened", ("", "global", None, "native"))  # forgotten
+    _usage_event(store, "gap", count=4)
+    _usage_event(store, "gap", count=1)
+    _usage_event(store, "recall_served", ("kept", "global", None, "native"), days=9)
+
+    opened = _run("--check", "usage")["checks"]["usage"]["opened"]
+    text = _text("--check", "usage")
+
+    assert opened == {
+        "status": "measured",
+        "count": 7,
+        "notes": 5,
+        "remote": 1,
+        "forgotten": 1,
+        "missing": 1,
+        "lost": 5,
+        "since": _stamp(3),
+    }
+    assert (
+        f"opened: 7 times, 5 notes, since {_stamp(3)} (1 from remote nodes, 1 of forgotten notes, "
+        "1 notes no longer exist, at least 5 receipts lost; not counted: cao memory show, "
+        "the web page, memory_related and memory_map)" in text
+    )
+
+
+def test_usage_opened_is_zero_only_when_receipts_are_on(store):
+    store.note("kept")
+    unmeasured = {"status": "not measurable yet", "count": None}
+    assert _run("--check", "usage")["checks"]["usage"]["opened"] == unmeasured
+
+    _switch_usage_receipts(True)
+    opened = _run("--check", "usage")["checks"]["usage"]["opened"]
+    assert (opened["status"], opened["count"], opened["since"]) == ("measured", 0, None)
+    assert "opened: 0 times, 0 notes (" in _text("--check", "usage")
+
+    _usage_event(store, "opened", ("kept", "global", None, "native"))
+    _switch_usage_receipts(False)  # what was recorded still counts
+    assert _run("--check", "usage")["checks"]["usage"]["opened"]["count"] == 1
+
+    store.sql("drop table memory_usage_notes")
+    store.sql("drop table memory_usage_events")
+    _switch_usage_receipts(True)
+    assert _run("--check", "usage")["checks"]["usage"]["opened"] == unmeasured
+
+
 def test_usage_with_an_unreadable_briefing_record_still_reports(store):
     store.note("read-once", access_count=1)
     store.sql(

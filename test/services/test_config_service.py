@@ -32,6 +32,23 @@ def test_memory_store_scope_feedback_round_trips_through_config_service(_isolate
     assert ConfigService.get("memory.store_scope_feedback.enabled") is True
 
 
+def test_memory_usage_receipt_round_trips_through_config_service(_isolated_settings):
+    assert ConfigService.get("memory.usage_receipt.enabled") is False
+    assert ConfigService.get_config().memory.usage_receipt == {"enabled": False}
+
+    ConfigService.set("memory.receipt.enabled", True)  # the write receipts are another switch
+    assert ConfigService.get("memory.usage_receipt.enabled") is False
+
+    ConfigService.set("memory.usage_receipt.enabled", True)
+    assert ConfigService.get("memory.usage_receipt.enabled") is True
+    assert ConfigService.list_all()["memory.usage_receipt.enabled"] is True
+    assert ConfigService.get_config().memory.usage_receipt == {"enabled": True}
+
+    with pytest.raises(ValueError):
+        ConfigService.set("memory.usage_receipt.enabled", "maybe")
+    assert ConfigService.get("memory.usage_receipt.enabled") is True
+
+
 @pytest.fixture(autouse=True)
 def _isolated_settings(tmp_path, monkeypatch):
     """Redirect both the unified file and the legacy config.json to temp paths.
