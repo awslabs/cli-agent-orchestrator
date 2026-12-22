@@ -76,6 +76,8 @@ For Kimi, a bare Enter requires the same words in the same order, including punc
 
 A partial or unrelated draft, a collapsed paste, a busy screen or an unrecognized layout also stops recovery. The legacy Kimi prompt has no reader.
 
+Sometimes CAO cannot read the box, for example because Kimi shows a long paste as `[paste #1 +29 lines]` instead of its text. PROCESSING then confirms the delivery only after Kimi's spinner has appeared since the send. If it does not appear before the timeout, CAO logs the drop and sends nothing.
+
 The providers with no composer reader are copilot_cli, cursor_cli, grok_cli, hermes, mcode, mock_cli, omp, opencode_cli and vibe. `TestInboxRecoveryCoverageByProvider` in `test/services/test_inbox_service.py` pins that list (`NO_RECOVERY`), and issue #1494 tracks adding composer readers.
 
 The `WAITING_USER_ANSWER` guard protects dialogs from both recovery paths (issue #896). A full re-send uses the guard in `dispatch_input`. The bare-Enter path checks the same guard before sending Enter, and on herdr the pane check under Standard Delivery too. It skips the key when the receiver is waiting on a prompt and the provider sets `blocks_orchestrated_input_while_waiting_user_answer`. Nearly all recorded dialog captures for Antigravity CLI, Claude Code, Codex, and Qwen Code hide the composer. The exception found so far is a Claude Code AskUserQuestion in a named session with the cursor on "Chat about this": that row is drawn between two rules and reads as a composer. The guard also covers dialogs that leave it visible.

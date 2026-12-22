@@ -364,6 +364,24 @@ class TestInboxSubmitConfirmation:
             assert monitor.status_observation.call_count == 3
             assert pending.call_count == 2
 
+    def test_unreadable_box_is_checked_again_without_a_new_stamp(self):
+        """A running spinner can keep one PROCESSING stamp for seconds."""
+        from cli_agent_orchestrator.services import inbox_service
+        from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+        with (
+            patch.object(inbox_service, "status_monitor") as monitor,
+            patch.object(inbox_service, "_SUBMIT_CONFIRM_POLL_INTERVAL", 0),
+            patch.object(
+                inbox_service.terminal_service, "inbox_draft_pending", side_effect=[None, False]
+            ) as pending,
+        ):
+            monitor.status_observation.return_value = StatusObservation(
+                TerminalStatus.PROCESSING, 8
+            )
+            assert InboxService()._wait_for_pickup("t1", 7)
+            assert pending.call_count == 2
+
     @pytest.mark.parametrize(
         "status",
         [TerminalStatus.PROCESSING, TerminalStatus.COMPLETED, TerminalStatus.WAITING_USER_ANSWER],
@@ -2316,6 +2334,7 @@ class TestInboxRecoveryNeverDuplicates:
             pytest.param(MESSAGE[:-4], False, id="partial-paste"),
             pytest.param(MESSAGE[:-4], True, id="partial-repaint"),
             pytest.param("an unrelated draft", True, id="unrelated-repaint"),
+            pytest.param("[paste #1 +29 lines]", True, id="collapsed-repaint"),
         ],
     )
     def test_kimi_never_appends_to_or_submits_an_unverified_draft(self, draft, repaint, caplog):

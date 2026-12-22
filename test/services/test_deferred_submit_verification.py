@@ -976,6 +976,44 @@ def test_kimi_paused_old_probe_cannot_certify_real_new_send_input(monkeypatch):
     assert ts._worker_is_started_direct(provider.terminal_id, provider) is False
 
 
+@pytest.mark.parametrize(
+    ("fixture", "menu", "pending"),
+    [
+        pytest.param("kimi_code_composer_transcript_only.txt", False, False, id="empty-box"),
+        pytest.param("kimi_code_composer_transcript_and_draft.txt", False, True, id="draft"),
+        pytest.param("kimi_code_composer_collapsed.txt", False, None, id="collapsed-paste"),
+        pytest.param("kimi_code_composer_transcript_and_draft.txt", True, None, id="open-menu"),
+        pytest.param("kimi_code_0431_02_processing_turn.txt", False, False, id="running-turn"),
+    ],
+)
+def test_kimi_unreadable_box_needs_activity_to_count_as_pickup(monkeypatch, fixture, menu, pending):
+    """A running turn and an unsent collapsed paste both read as PROCESSING without a draft."""
+    from pathlib import Path
+
+    from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider, KimiDialect
+    from cli_agent_orchestrator.services.status_monitor import StatusMonitor
+    from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+    screen = (Path(__file__).parents[1] / "providers" / "fixtures" / fixture).read_text()
+    if menu:
+        screen = screen.replace("example  ", "│ → menu   ")
+    provider = KimiCliProvider("t1", "s", "w")
+    provider._dialect = KimiDialect.CODE
+    provider.mark_input_received()
+    monitor = StatusMonitor()
+    monitor._buffers["t1"] = screen
+    backend = MagicMock()
+    backend.get_history.return_value = strip_terminal_escapes(screen)
+    monkeypatch.setattr(monitor, "get_status", lambda _: TerminalStatus.PROCESSING)
+    monkeypatch.setattr(ts, "status_monitor", monitor)
+    monkeypatch.setattr(ts, "get_backend", lambda: backend)
+    monkeypatch.setattr(
+        ts, "get_terminal_metadata", lambda _: {"tmux_session": "s", "tmux_window": "w"}
+    )
+    monkeypatch.setattr(ts.provider_manager, "get_provider", lambda _: provider)
+    assert ts.inbox_draft_pending("t1") is pending
+
+
 class TestMessageInComposerTriState:
     """PR #1004 review, P2-3: "message absent" and "composer unreadable" differ."""
 

@@ -896,12 +896,16 @@ class InboxService:
                 if observation.status != TerminalStatus.PROCESSING:
                     return True
                 # A draft repaint can earn PROCESSING without a submit.
-                # Read at most once per stamp. Recovery rechecks the live
-                # composer after the usual timeout before it sends Enter.
+                # Read a visible draft at most once per stamp. Recovery rechecks
+                # the live composer after the usual timeout before it sends Enter.
                 if observation.output_generation != pending_generation:
-                    if not terminal_service.inbox_draft_pending(terminal_id):
+                    pending = terminal_service.inbox_draft_pending(terminal_id)
+                    if pending is False:
                         return True
-                    pending_generation = observation.output_generation
+                    # Read an unreadable box again on the next poll. A running
+                    # spinner can keep the same stamp for seconds.
+                    if pending:
+                        pending_generation = observation.output_generation
             if time.monotonic() >= deadline:
                 return False
             time.sleep(_SUBMIT_CONFIRM_POLL_INTERVAL)
