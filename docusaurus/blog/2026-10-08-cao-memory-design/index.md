@@ -233,14 +233,20 @@ specific project, session, or agent when needed.
 | Scope | Applies to | Retention |
 | --- | --- | --- |
 | `session` | One run | 14 days |
-| `project` | One repository | Permanent |
+| `project` | One repository | 90 days |
 | `global` | All projects | Permanent |
 | `agent` | One agent profile | Permanent |
 | `federated` | All projects on one machine | Permanent |
 
-Session memory is temporary. Project decisions can stay useful across many sessions, so
-CAO keeps project memory until someone removes it. Cleanup runs when `cao-server` starts.
-The `user` and `feedback` memory types are exempt from expiry in every scope.
+The retention periods match the expected lifetime of each scope. Session memory is temporary,
+so it expires first. Project memory lasts longer because project decisions often stay useful
+across many sessions. Global, agent, and federated memory are designed to cross project or
+session boundaries, so they do not expire. Cleanup runs when `cao-server` starts. It is not
+a continuous sweep.
+
+Scope is not the only thing that controls retention. Two memory types, `user` and
+`feedback`, never expire regardless of scope, so a `feedback` lesson saved in `project`
+scope is kept past the 90-day window.
 
 The `federated` scope is machine-wide and shared, so it is credential-gated: a federated
 write whose content matches a known secret pattern is rejected before anything is stored,
