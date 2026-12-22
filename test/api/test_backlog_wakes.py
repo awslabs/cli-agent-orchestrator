@@ -254,6 +254,13 @@ def woken(database, wake_id):
     ]
 
 
+def newest_woken(database):
+    """The keys of the wake recorded last, in history order, whatever the clock said."""
+    sent = wake_events(database, "wake_sent")
+    assert sent, "expected a wake_sent event"
+    return woken(database, sent[-1][2]["wake_id"])
+
+
 def last_woken(database):
     found = ledger(database)
     assert found, "expected a dry-run ledger row"
@@ -1157,11 +1164,11 @@ def test_a_wake_time_ahead_of_the_clock_counts_as_elapsed(cao, tmp_path, clock, 
     if restart:
         with client() as api:
             refresh(api)
+    # The ledger sorts by time, and this wake's time is earlier: find it in history order.
+    assert len(ledger(database)) == 3 and newest_woken(database) == ["a-1", "b-1"]
     with client() as api:
-        assert last_woken(database) == ["a-1", "b-1"]
-        assert len(ledger(database)) == 3
         tick(api, clock, 1_800)
-        assert last_woken(database) == ["b-1"]
+        assert len(ledger(database)) == 4 and newest_woken(database) == ["b-1"]
         assert decisions(api)["a-1"] == "episode_cap"
 
 

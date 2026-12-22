@@ -238,11 +238,7 @@ def evaluate(
         candidate.ready_before_counts = reason is None
         if reason is None and candidate.count >= settings.max_per_episode:
             reason = "episode_cap"
-        elif (
-            reason is None
-            and candidate.last is not None
-            and now - candidate.last < settings.spacing_ms
-        ):
+        elif reason is None and _within(candidate.last, now, settings.spacing_ms):
             reason = "spacing"
         candidate.decision = reason or "would_wake"
         if reason is None and len(selection) < settings.max_items:
@@ -262,18 +258,23 @@ def workplace_gate(
         # In dry_run the unbound gate is only recorded, so measure e runs with no conductor.
         return "conductor_unbound"
     if settings.simulated:
-        last = row["dry_run_last_wake_at"]
-        if last is not None and now - last < settings.min_interval_ms:
+        if _within(row["dry_run_last_wake_at"], now, settings.min_interval_ms):
             return "conductor_spacing"
-    else:
-        last = row["last_real_wake_at"]
-        if (
-            last is not None
-            and row["last_real_wake_launch_id"] == launch
-            and now - last < settings.min_interval_ms
-        ):
-            return "conductor_spacing"
+    elif row["last_real_wake_launch_id"] == launch and _within(
+        row["last_real_wake_at"], now, settings.min_interval_ms
+    ):
+        return "conductor_spacing"
     return None
+
+
+def _within(last: int | None, now: int, limit_ms: int) -> bool:
+    """Whether a wake at ``last`` is less than ``limit_ms`` ago.
+
+    A time later than now (the clock stepped back) counts as elapsed. Otherwise every wake would
+    stop for as long as the clock had been ahead, restarts included. The episode cap still limits
+    the repeats.
+    """
+    return last is not None and last <= now and now - last < limit_ms
 
 
 # ------------------------------------------------------------------ the pass (§2.2)
