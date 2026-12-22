@@ -509,6 +509,10 @@ def test_the_read_walk_refuses_a_symlinked_repo_component(store, tmp_path, git_h
     workplace = _workplace(engine)
     assert facts.read_git(leaf(outside, repo="link"), workplace) is None
     assert facts.read_git(leaf(outside, repo="nest/link"), workplace) is None
+    # A symlinked middle component: only the no-follow walk refuses it, because a path stat
+    # follows every component but the last.
+    deep = make_repo(tmp_path / "outside" / "deep", git_home)
+    assert facts.read_git(leaf(deep, repo="link/deep"), workplace) is None
     inner = make_repo(root / "nest" / "inner", git_home)
     assert facts.read_git(leaf(inner, repo="nest/inner"), workplace)["contains"] is True
     head = make_repo(root, git_home)
