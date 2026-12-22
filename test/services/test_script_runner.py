@@ -161,6 +161,59 @@ async def test_terminal_write_exhaustion_logs_and_does_not_raise(
     )
 
 
+def _writer_records(caplog, levelno):
+    return [
+        record
+        for record in caplog.records
+        if record.name == script_runner.logger.name
+        and record.levelno == levelno
+        and "terminal journal write" in record.getMessage()
+    ]
+
+
+def test_terminal_write_logs_each_retried_failure(monkeypatch, caplog, _patched_journal):
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    run_id = "retry-warned"
+    _seed_script_run(run_id, generation="1")
+    attempts = _fail_initial_terminal_writes(monkeypatch, failures=2)
+    caplog.set_level(logging.DEBUG, logger=script_runner.logger.name)
+
+    write_terminal_run_state(run_id, "completed", "now", script_runner.logger)
+
+    assert len(attempts) == 3
+    assert workflow_journal.get_run(run_id).state == "completed"
+    warnings = _writer_records(caplog, logging.WARNING)
+    assert len(warnings) == 2
+    for number, record in enumerate(warnings, start=1):
+        message = record.getMessage()
+        assert f"attempt {number} of 3" in message
+        assert run_id in message and "'completed'" in message
+        assert "transient journal failure" in message
+    assert _writer_records(caplog, logging.ERROR) == []
+
+
+def test_terminal_write_exhaustion_warns_twice_then_errors_once(
+    monkeypatch, caplog, _patched_journal
+):
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    run_id = "retry-exhausted-logged"
+    _seed_script_run(run_id, generation="1")
+    attempts = _fail_initial_terminal_writes(monkeypatch, failures=3)
+    caplog.set_level(logging.DEBUG, logger=script_runner.logger.name)
+
+    write_terminal_run_state(run_id, "failed", "now", script_runner.logger)
+
+    assert len(attempts) == 3
+    assert len(_writer_records(caplog, logging.WARNING)) == 2
+    errors = _writer_records(caplog, logging.ERROR)
+    assert [record.getMessage() for record in errors] == [
+        f"terminal journal write failed for run '{run_id}' state 'failed': "
+        "transient journal failure"
+    ]
+
+
 @pytest.mark.asyncio
 async def test_terminal_retry_replaces_stale_settlement(monkeypatch, _patched_journal):
     from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state

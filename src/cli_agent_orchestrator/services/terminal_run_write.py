@@ -26,5 +26,13 @@ def write_terminal_run_state(
                 )
                 return None
             else:
+                logger.warning(
+                    "terminal journal write attempt %d of 3 for run '%s' state '%s' "
+                    "failed, retrying: %s",
+                    attempt + 1,
+                    run_id,
+                    state,
+                    exc,
+                )
                 time.sleep(0.01 * (attempt + 1))
     return None
