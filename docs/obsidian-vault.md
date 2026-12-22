@@ -396,9 +396,9 @@ atomically on that filesystem. A non-empty managed note whose frontmatter
 cannot be recognized is a conflict, not permission to rewrite it. Resolve the
 note and run `cao memory vault reconcile --apply` before retrying.
 
-Retention may remove CAO's native copy in a vault-backed scope, but it never
-deletes the vault file. A vault-backed memory can therefore outlive the native
-scope retention period until its vault note is changed or removed by its owner.
+Age-based [retention](memory.md#retention) removes nothing in a vault-backed
+scope. A vault mapping covers `global`, `project` or `agent` scope, and notes in
+those scopes do not expire.
 
 The release-one writer coordinates CAO writers, not Obsidian or a sync client.
 "Obsidian open and writing" is not a guarantee in this release. Avoid a

@@ -1,0 +1,1 @@
+- Project-scope memory notes are no longer deleted by age: `cao-server` used to delete, at startup, project notes not updated for more than 90 days (types `user` and `feedback` excepted). Project notes now stay until someone forgets them, so the store can grow. Session notes still expire after 14 days (#1329).

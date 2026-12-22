@@ -1535,7 +1535,7 @@ Retention is keyed on **scope**, with one override for memory type:
 | Scope | Retention |
 |---|---|
 | `global` | Never expires |
-| `project` | 90 days since last update |
+| `project` | Never expires |
 | `session` | 14 days |
 | `agent` | Never expires |
 | `federated` | Never expires |
@@ -1543,6 +1543,8 @@ Retention is keyed on **scope**, with one override for memory type:
 Memories with `memory_type` of `user` or `feedback` are operator-curated knowledge and never expire regardless of scope.
 
 Cleanup runs automatically in the background when `cao-server` starts.
+
+Only `session` notes are deleted by age. Project notes stay until someone forgets them, so the store can grow.
 
 ## Adding Memory Instructions to an Agent Profile
 
