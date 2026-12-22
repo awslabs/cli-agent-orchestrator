@@ -16,6 +16,7 @@ managed folder, then writes it through the same validated whole-object
 setter described below:
 
 ```bash
+mkdir -p /path/to/your-vault/Notes /path/to/your-vault/Projects/your-project
 cd /path/to/your/project
 cao memory vault init /path/to/your-vault \
   --map 'Notes:global' \

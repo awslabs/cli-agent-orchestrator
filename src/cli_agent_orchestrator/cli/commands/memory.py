@@ -684,10 +684,12 @@ def _parse_vault_map(value: str, project_dir: Path) -> dict:
     scope = ""
     scope_id: Optional[str] = None
     # Match the scope segment case-insensitively for every scope, the same
-    # way the suffix check below does; the profile name keeps its case.
-    agent_at = value.lower().rfind(":agent:")
-    if agent_at != -1:
-        folder, scope_id = value[:agent_at], value[agent_at + len(":agent:") :]
+    # way the suffix check below does; the profile name keeps its case. A
+    # regex on the original string, not an index into value.lower():
+    # lowercasing can change length (e.g. 'İ'), which would shift the split.
+    agent_match = re.fullmatch(r"(.*):agent:(.*)", value, re.IGNORECASE | re.DOTALL)
+    if agent_match is not None:
+        folder, scope_id = agent_match.group(1), agent_match.group(2)
         scope = "agent"
         if not scope_id:
             raise click.ClickException(
@@ -790,6 +792,16 @@ def vault_init(root, maps, managed, vault_id, project_dir, force):
             "create the vault folder first, then re-run init"
         )
     root = root.resolve()
+
+    # get_vault_config reads leniently (unreadable settings.json looks like
+    # no config), so check readability explicitly: refuse early, before
+    # creating anything, instead of failing in the settings rewrite after
+    # the managed folder exists. --force cannot replace an unreadable file
+    # either; the locked rewrite is fail-closed.
+    if not settings_service.settings_readable():
+        raise click.ClickException(
+            "existing settings.json is unreadable; fix or remove it, then re-run init"
+        )
 
     try:
         existing = settings_service.get_vault_config(canonicalize=False)

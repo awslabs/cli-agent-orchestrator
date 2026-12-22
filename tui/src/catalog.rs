@@ -1396,7 +1396,7 @@ fn entry(id: CommandId) -> Command {
             params: &[Param { name: "key", required: true, kind: ParamKind::Text }, Param { name: "--scope", required: false, kind: ParamKind::Text }],
             handoff_reason: None,
         },
-        // ── `cao memory vault *` — all five HIDE ─────────────────────────────────────────
+        // ── `cao memory vault *` — all six HIDE ─────────────────────────────────────────
         //
         // These commands read and maintain local vault files. U11 deliberately ships no MCP
         // tool for them: an agent must not be able to schedule vault reads without the operator
@@ -2471,7 +2471,7 @@ mod tests {
     ///
     /// Returns `(in_app, handoff, hidden)`. The counts are *derived*; every number they are
     /// compared against is a hard-coded literal in the test body. That direction matters — see
-    /// [`the_policy_distribution_is_twentyfour_eighteen_onehundredtwelve`].
+    /// [`the_policy_distribution_is_twentyfour_eighteen_onehundredthirteen`].
     fn distribution() -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
         for id in DISPLAY_ORDER {
@@ -2562,7 +2562,7 @@ mod tests {
     /// HIDE too, giving **24/18/110 = 152**. The two `cao conductor backlog` leaves, shown
     /// under the same flag, are HIDE as well, giving **24/18/112 = 154**. `cao memory vault init` (#722) adds one more HIDE leaf, giving **24/18/113 = 155**.
     #[test]
-    fn the_policy_distribution_is_twentyfour_eighteen_onehundredtwelve() {
+    fn the_policy_distribution_is_twentyfour_eighteen_onehundredthirteen() {
         let (in_app, handoff, hidden) = distribution();
 
         assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
@@ -2602,7 +2602,7 @@ mod tests {
     /// production. "The compiler has my back" is exactly where a contributor stops checking, so
     /// the uncovered case needs a test rather than a caveat in a doc comment.
     ///
-    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_onehundredtwelve`]
+    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_onehundredthirteen`]
     /// counts what `DISPLAY_ORDER` *contains*, so a variant missing from it is simply never
     /// counted; and its `distinct.len() == 155` assertion detects a **duplicate**, which is the
     /// opposite direction. [`COMMAND_COUNT`] pins the array's *length*, never its membership.

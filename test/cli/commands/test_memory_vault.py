@@ -217,9 +217,13 @@ class _FakeVaultSettings:
         self.enabled = enabled
         self.saved = None
 
+    def settings_readable(self):
+        return not self.unreadable
+
     def get_vault_config(self, *, canonicalize=True):
+        # Match the real reader: lenient, unreadable looks like no config.
         if self.unreadable and self.saved is None:
-            raise ValueError("settings.json is not valid JSON")
+            return SimpleNamespace(enabled=False, vaults=[])
         vaults = self.existing_vaults
         if self.saved is not None:
             vaults = [SimpleNamespace(id=self.saved["vaults"][0]["id"])]
@@ -237,6 +241,7 @@ def _install_fake_settings(monkeypatch, fake):
     from cli_agent_orchestrator.services import memory_service, settings_service
 
     monkeypatch.setattr(settings_service, "get_vault_config", fake.get_vault_config)
+    monkeypatch.setattr(settings_service, "settings_readable", fake.settings_readable)
     monkeypatch.setattr(settings_service, "set_memory_setting", fake.set_memory_setting)
     monkeypatch.setattr(
         memory_service, "resolve_project_id", lambda cwd: f"project-from-{cwd.name}"
@@ -489,10 +494,14 @@ def test_vault_init_refuses_unreadable_existing_config(monkeypatch, tmp_path) ->
     refused = CliRunner().invoke(memory, _init_args(root))
     forced = CliRunner().invoke(memory, _init_args(root, "--force"))
 
+    # Refused early, before creating the managed folder; --force cannot
+    # replace an unreadable settings.json either (fail-closed rewrite).
     assert refused.exit_code != 0
-    assert "existing vault configuration is unreadable" in refused.output
-    assert forced.exit_code == 0, forced.output
-    assert fake.saved is not None
+    assert "existing settings.json is unreadable" in refused.output
+    assert forced.exit_code != 0
+    assert "existing settings.json is unreadable" in forced.output
+    assert not (root / "Notes" / "_cao").exists()
+    assert fake.saved is None
 
 
 def test_vault_init_refuses_managed_path_that_is_a_file(monkeypatch, tmp_path) -> None:
@@ -604,3 +613,17 @@ def test_vault_init_map_scope_case_is_consistent(monkeypatch, tmp_path) -> None:
         "writable": False,
         "scope_id": "reviewer",
     }
+
+
+def test_parse_vault_map_agent_split_with_non_ascii_folder(tmp_path) -> None:
+    # 'İ'.lower() is two code points, so an index taken from value.lower()
+    # would shift the split by one. VaultConfig rejects non-ASCII folders
+    # later; the parser itself must still split at the right place so the
+    # error names the real folder.
+    from cli_agent_orchestrator.cli.commands.memory import _parse_vault_map
+
+    mapping = _parse_vault_map("Projeler/İş:agent:reviewer", tmp_path)
+
+    assert mapping["folder"] == "Projeler/İş"
+    assert mapping["scope"] == "agent"
+    assert mapping["scope_id"] == "reviewer"
