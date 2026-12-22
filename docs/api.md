@@ -202,9 +202,9 @@ behaves as attempts off.
 
 The item routes use opaque item UUIDs. Resolve display keys with the exact
 `key` list filter. The `park` request takes `key` and a reason up to 160 characters.
-The `unpark` request takes `key`. New requests return 202 pending. A terminal replay returns
-200 with its existing outcome. An incompatible replay or stale refresh
-returns 409.
+The `unpark` request takes `key`. New requests return 202 pending. A replay returns the
+stored receipt: 202 while the request is still pending, and 200 once it is
+applied or rejected. An incompatible replay or stale refresh returns 409.
 
 ### Profiles, providers, and settings
 

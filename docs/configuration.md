@@ -111,6 +111,15 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
   "tasks": {
     "enabled": false
   },
+  "backlog": {
+    "enabled": false,
+    "max_heavy": 2,
+    "attempts": {
+      "enabled": false,
+      "external_ttl_seconds": 900,
+      "reservation_seconds": 900
+    }
+  },
   "ephemeral": {
     "enabled": false,
     "allow_runtime_in_workflows": false,
@@ -136,11 +145,12 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
 ```
 
 Every top-level key is optional — omit any section/key you don't want to override; `ConfigService` fills in built-in defaults.
-The `events`, `ephemeral`, `decisions`, `model_tiers`, `kiro` and `tasks` blocks are read outside `ConfigService`. See
+The `events`, `ephemeral`, `decisions`, `model_tiers`, `kiro` and `tasks` blocks are read outside `ConfigService`, and so is the `backlog` block. See
 [Ephemeral agents (`ephemeral`)](#ephemeral-agents-ephemeral) below for every `ephemeral` key,
 [Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`,
-[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`, and
-[Tasks (`tasks`)](#tasks-tasks) for `tasks`.
+[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`,
+[Tasks (`tasks`)](#tasks-tasks) for `tasks`, and
+[Backlog (`backlog`)](#backlog-backlog) for `backlog`.
 
 ## `cao config` CLI
 
