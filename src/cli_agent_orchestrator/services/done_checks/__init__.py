@@ -48,6 +48,9 @@ def valid_branch(name: object) -> bool:
         return False
     if not _BRANCH.fullmatch(name) or name.startswith("-") or ".." in name:
         return False
+    # A full ref name or HEAD would be read as refs/heads/refs/... or refs/heads/HEAD: refuse it.
+    if name.startswith("refs/") or name == "HEAD":
+        return False
     if name.endswith(".") or any(
         not part or part.startswith(".") or part.endswith(".lock") for part in name.split("/")
     ):
