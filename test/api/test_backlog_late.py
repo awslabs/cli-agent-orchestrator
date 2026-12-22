@@ -263,6 +263,21 @@ def test_the_needs_you_leaf_is_found_only_while_wakes_are_active(isolated, wake,
     assert called.exit_code == (0 if visible else 2), called.output
 
 
+def test_a_hidden_needs_you_leaf_is_never_suggested(isolated):
+    """Click suggests from every registered command, and off must read as if this one didn't exist."""
+    _, settings = isolated
+
+    def typed(name):
+        return CliRunner().invoke(cli, ["backlog", name]).output
+
+    configure(settings, None)
+    for name in ("needs-you", "need-you"):
+        assert typed(name).endswith(f"No such command '{name}'.\n")
+    assert "'approve'" in typed("aprove")
+    configure(settings, DRY)
+    assert "Did you mean 'needs-you'?" in typed("need-you")
+
+
 def test_the_shared_needs_you_list_has_no_backlog_row(own_needs_you, tmp_path, clock):
     """3d feeds `GET /needs-you`. Here it stays as it was, even with `needs_you_feed` set."""
     _, settings, _ = own_needs_you
@@ -597,12 +612,14 @@ def test_every_reason_is_listed_in_order_with_its_action(cao, tmp_path, clock):
     database, settings, _ = cao
     configure(settings, DRY, max_heavy=0)
     failing = {"kind": "artifact_present@1", "path": "failing"}
+    # Its own path: the artifact its worker leaves must not pass the other items' checks.
+    mixed = {"kind": "artifact_present@1", "path": "mixed"}
     with client() as api:
         bound_world(api, tmp_path, clock)
         ready(api, "b-late", weight="heavy")
         ready(api, "a-late", weight="heavy")
         ready(api, "person", check=PERSON)
-        ready(api, "mixed", check={"all": [ARTIFACT, PERSON]})
+        ready(api, "mixed", check={"all": [mixed, PERSON]})
         ready(api, "failing", check=failing)
         add(api, "g-1", group="g1")
         add(api, "solo")
@@ -610,7 +627,7 @@ def test_every_reason_is_listed_in_order_with_its_action(cao, tmp_path, clock):
         refresh(api)
         first = clock[0]
         clock[0] += SECOND
-        deliver(api, database, tmp_path, "mixed")
+        deliver(api, database, tmp_path, "mixed", "mixed")
         clock[0] += SECOND
         attempt = deliver(api, database, tmp_path, "failing", "failing", keep=False)
         clock[0] += SECOND
@@ -781,6 +798,25 @@ def test_a_ready_person_only_item_no_one_here_can_accept_is_late_not_person(cao,
         assert reasons(api) == [("late", "a-1")]
 
 
+def test_rows_whose_history_is_gone_date_from_the_last_refresh(cao, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        bound_world(api, tmp_path, clock, "mixed", check={"all": [ARTIFACT, PERSON]})
+        add(api, "draft")
+        deliver(api, database, tmp_path, "mixed")
+        tick(api, clock, 60)
+        execute(
+            database,
+            """DELETE FROM backlog_history
+               WHERE kind IN ('backlog.state_changed','backlog.attempt_delivered')""",
+        )
+        assert [(row["key"], row["waiting_since"]) for row in needs(api)] == [
+            ("draft", iso(clock[0])),
+            ("mixed", iso(clock[0])),
+        ]
+
+
 @pytest.mark.parametrize("who", ["User", "USER", "agent"])
 def test_only_a_hold_on_exactly_user_is_a_user_hold(cao, tmp_path, clock, who):
     _, settings, _ = cao
@@ -799,6 +835,7 @@ def test_two_user_holds_give_one_row_and_a_released_one_none(cao, tmp_path, cloc
     with client() as api:
         small(api, tmp_path, clock, "a-1")
         old = submit(api, "hold", key="a-1", who="user", on="none", ask="First")
+        refresh(api)
         clock[0] += SECOND
         new = submit(api, "hold", key="a-1", who="user", on="none", ask="Second")
         refresh(api)

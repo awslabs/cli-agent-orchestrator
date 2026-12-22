@@ -387,7 +387,7 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         return JSONResponse(value, status_code=code)
 
     if engine.wakes is not None:
-        # Slice 3, part 3a-1: read routes only, mounted only while wakes are active.
+        # Slice 3, parts 3a-1 and 3a-2: read routes only, mounted only while wakes are active.
 
         @router.get(WPATH + "/wakes", dependencies=[READ])
         def wake_ledger(
@@ -408,6 +408,11 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         def wake_preview(request: Request, workplace: str):
             _read_access(request)
             return _call(engine.wake_preview, _value(SLUG_ADAPTER, workplace))
+
+        @router.get(WPATH + "/needs-you", dependencies=[READ])
+        def needs_you(request: Request, workplace: str):
+            _read_access(request)
+            return _call(engine.needs_you, _value(SLUG_ADAPTER, workplace))
 
     @router.get(WPATH + "/conductor", dependencies=[READ])
     def conductor_info(request: Request, workplace: str):

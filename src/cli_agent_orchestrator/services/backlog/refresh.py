@@ -17,7 +17,7 @@ from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.settings_service import get_event_settings
 from cli_agent_orchestrator.utils.backlog_mode import attempts_active
 
-from . import conductor, history, projector, requests, store, tasks, wakes
+from . import conductor, history, person_rows, projector, requests, store, tasks, wakes
 from .migration import connect
 from .models import (
     CONDUCTOR_KINDS,
@@ -353,6 +353,12 @@ class RefreshCoordinator:
     def wake_ledger(self, slug: str, after: int | None, limit: int) -> dict:
         with connect(self.database, "read") as connection:
             return wakes.ledger(connection, slug, after, limit)
+
+    def needs_you(self, slug: str) -> dict:
+        """Slice 3 (3a-2): what waits for a person here, in a read transaction. Writes nothing."""
+        assert self.wakes is not None
+        with connect(self.database, "read") as connection:
+            return {"items": person_rows.rows(connection, slug, self.wakes)}
 
     def item_attempts(self, slug: str, item_id: str, after: str | None, limit: int) -> dict:
         with connect(self.database, "read") as connection:
