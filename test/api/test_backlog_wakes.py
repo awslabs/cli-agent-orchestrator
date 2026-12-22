@@ -654,7 +654,8 @@ def test_a_source_that_expires_between_the_refresh_and_the_pass_is_source_unavai
         assert decisions(api)["src"] == "source_unavailable"
 
 
-@pytest.mark.parametrize(("age", "stale"), [(599, False), (601, True)])
+# At exactly SOURCE_TTL_MS the projection is stale, as a source is unavailable at its TTL.
+@pytest.mark.parametrize(("age", "stale"), [(599, False), (600, True), (601, True)])
 def test_a_projection_older_than_the_source_ttl_is_stale(cao, tmp_path, clock, age, stale):
     database, settings, engines = cao
     configure(settings, DRY)
