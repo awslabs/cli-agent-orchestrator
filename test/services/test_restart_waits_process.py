@@ -215,3 +215,22 @@ def test_a_stored_answer_is_not_reported_as_silence_after_a_kill(server):
     time.sleep(1)  # five more sweeps
 
     assert server.typed_into(S) == ["the answer"]
+
+
+def test_an_answer_to_both_requests_is_all_the_sender_gets_after_a_kill(server):
+    """The follow-up shares the wait that the answer ends, and is still waiting to be typed."""
+    server.start()
+    assert server.send(S, W, "a question")["delivery"] == "delivered"
+    (server.home / "busy").write_text(f"{S} {W}")
+    server.send(S, W, "one more detail")
+    server.send(W, S, "the answer to both")
+    server.process.kill()
+    server.was_killed()
+
+    (server.home / "busy").write_text("")
+    server.start()
+    server.wait_for(lambda: server.typed_into(S) and not server.open_waits())
+    time.sleep(1)  # five more sweeps
+
+    assert server.typed_into(W) == ["a question", "one more detail"]
+    assert server.typed_into(S) == ["the answer to both"]

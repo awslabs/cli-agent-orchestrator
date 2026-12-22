@@ -29,6 +29,7 @@ from test.services.test_inbox_mark_read import (
 
 import pytest
 from sqlalchemy import event
+from sqlalchemy import text as sql
 from sqlalchemy.orm import Session
 
 from cli_agent_orchestrator.clients import database
@@ -92,6 +93,17 @@ def _run_dry(live):  # noqa: F811
                 _type_next(live, terminal_id)
             _status(live, TerminalStatus.IDLE)
         svc.sweep()
+
+
+def _raw_waits():
+    """Every wait as stored, damaged ones included."""
+    with database.SessionLocal() as db:
+        return db.execute(
+            sql(
+                "SELECT caller_id, worker_id, state, delivered_at IS NOT NULL AS started"
+                " FROM delegation_edges ORDER BY id"
+            )
+        ).fetchall()
 
 
 def _all_waits_closed():
@@ -181,9 +193,54 @@ class TestTheWaitOfAFollowUp:
         _restart(busy)
         assert list_open_edges_out_of(S) == []
 
-    def test_a_question_sent_after_the_follow_up_does_not_hide_it(self, busy):  # noqa: F811
+    def test_an_answer_ends_the_wait_that_a_waiting_follow_up_shares(self, busy):  # noqa: F811
+        """Any restart while the follow-up is queued: W has answered, so nobody "went idle"."""
+        _armed(C, S)
+        _send(S, W, "question")
+        _type_next(busy, W)
+        _send(S, W, "one more detail")
+        _send(W, S, "answer to both")
+
+        _restart(busy)
+        _run_dry(busy)
+
+        assert [m.message for m in _inbox(S)] == ["answer to both"]
+        assert len(_forwards(C)) == 1
+        assert _all_waits_closed()
+
+    @pytest.mark.parametrize(
+        "sender, receiver, status, by_cao, opened",
+        [
+            (W, S, MessageStatus.PENDING, False, False),
+            (W, S, MessageStatus.DELIVERED, False, False),
+            (W, S, MessageStatus.FAILED, False, True),
+            (W, S, MessageStatus.PENDING, True, True),
+            (W, C, MessageStatus.PENDING, False, True),
+            (C, S, MessageStatus.PENDING, False, True),
+        ],
+        ids=["waiting", "read", "failed", "a notice", "to another", "from another"],
+    )
+    def test_only_a_later_message_of_its_worker_answers_it(
+        self, busy, sender, receiver, status, by_cao, opened  # noqa: F811
+    ):
+        """As in the running server, where any later message from W ends S's wait."""
         lost = create_inbox_message(S, W, "follow-up").id
-        _send(W, S, "a question", expect_reply=True)
+        later = create_inbox_message(sender, receiver, "text", is_system_notice=by_cao).id
+        update_message_status(later, status)
+        _restart(busy)
+        assert [e.message_id for e in list_open_edges_out_of(S)] == ([lost] if opened else [])
+
+    def test_a_later_question_that_failed_does_not_hide_it(self, busy):  # noqa: F811
+        lost = create_inbox_message(S, W, "follow-up").id
+        question = _send(W, S, "a question", expect_reply=True)
+        update_message_status(question, MessageStatus.FAILED)
+        _restart(busy)
+        assert [e.message_id for e in list_open_edges_out_of(S)] == [lost]
+        assert len(_failure_notices(W)) == 1
+
+    def test_an_earlier_message_of_its_worker_does_not_answer_it(self, busy):  # noqa: F811
+        create_inbox_message(W, S, "earlier")
+        lost = create_inbox_message(S, W, "follow-up").id
         _restart(busy)
         assert [e.message_id for e in list_open_edges_out_of(S)] == [lost]
 
@@ -304,6 +361,15 @@ class TestAFailure:
         assert len(_forwards(S)) == 1, "W read that and stopped"
         assert _all_waits_closed()
 
+    def test_a_failure_whose_wait_has_closed_is_not_reported(self, busy):  # noqa: F811
+        """The sender had it from its own send_message."""
+        message = _send(S, W, "follow-up")
+        update_message_status(message, MessageStatus.FAILED)
+        (wait,) = list_open_edges_out_of(S)
+        database.close_delegation_edge(wait.id, EdgeState.WORKER_ENDED)
+        _restart(busy)
+        assert _inbox(S) == []
+
     def test_a_failed_reply_does_not_split_the_notice_of_two_waits(self, busy):  # noqa: F811
         """W stops before the first sweep: the wait R answered closes with the other one."""
         _armed(S, W)
@@ -333,6 +399,7 @@ class TestAFailure:
 
         for _ in range(2):
             _restart(busy)
+            assert len(_failure_notices(S)) == 1
         _run_dry(busy)
 
         (notice,) = _failure_notices(S)
@@ -395,6 +462,53 @@ class TestClosing:
         assert [e.worker_id for e in list_open_edges_out_of(S)] == []
         assert [e.worker_id for e in list_open_edges_out_of(C)] == [S], "S is still there"
         assert list_open_edges_out_of(W) == []
+
+
+class TestAnEndedWorker:
+    def test_a_message_that_failed_before_is_the_one_notice(self, busy):  # noqa: F811
+        """S must learn that its message never arrived, not only that W is gone."""
+        message = _send(S, W, "follow-up")
+        update_message_status(message, MessageStatus.FAILED)
+        with _stops_after("delete_terminal"):
+            database.delete_terminal(W, end_reason="deleted")
+        _restart(busy)
+        (notice,) = _inbox(S)
+        assert f"Your message {message} to worker {W}" in notice.message
+        assert _all_waits_closed()
+
+    def test_a_wait_that_closed_earlier_does_not_hide_the_open_one(self, busy):  # noqa: F811
+        _armed(S, W)
+        _stop(busy, W)
+        _armed(S, W)
+        with _stops_after("delete_terminal"):
+            database.delete_terminal(W, end_reason="deleted")
+        _restart(busy)
+        assert len(_ended(S)) == 1
+        assert _all_waits_closed()
+
+    def test_a_reply_on_its_way_does_not_keep_the_next_wait(self, busy):  # noqa: F811
+        """W answered, S asked again, and W is gone: S gets the answer and one notice."""
+        _armed(S, W)
+        _send(W, S, "answer")
+        _send(S, W, "one more")
+        with _stops_after("delete_terminal"):
+            database.delete_terminal(W, end_reason="deleted")
+        _restart(busy)
+        assert [(e.worker_id, e.state) for e in _raw_waits()] == [(W, "open"), (W, "worker_ended")]
+        _run_dry(busy)
+        assert len([m for m in _inbox(S) if m.is_system_notice]) == 1
+        assert _all_waits_closed()
+
+    @pytest.mark.parametrize("worker_gone", [False, True])
+    def test_the_wait_of_a_caller_on_another_node_is_kept(self, busy, worker_gone):  # noqa: F811
+        """A remote caller has no row here either, but it is not known to be gone."""
+        _armed("feed0001", W)
+        _armed(W if worker_gone else S, C)
+        if worker_gone:
+            database.delete_terminal(W, end_reason="deleted")
+        _restart(busy)
+        closed = "worker_ended" if worker_gone else "open"
+        assert [e.state for e in _raw_waits()] == [closed, closed]
 
 
 class TestTheFirstTask:
@@ -491,10 +605,129 @@ class TestTheStartupStep:
         update_message_status(failed, MessageStatus.FAILED)
 
         def broken():
-            raise RuntimeError("database is locked")
+            raise RuntimeError("its text")
 
         monkeypatch.setattr(svc, "list_untracked_messages", broken)
         _restart(busy)
         assert all(e.delivered_at for e in list_open_edges_out_of(S))
         assert len(_failure_notices(C)) == 1
-        assert "database is locked" in caplog.text
+        assert "RuntimeError" in caplog.text
+        assert "its text" not in caplog.text
+
+    @pytest.mark.parametrize("own", ["idle", "ended", "failed"])
+    @pytest.mark.parametrize(
+        "damage",
+        [
+            "UPDATE delegation_edges SET source = 'newer' WHERE id = 1",
+            "UPDATE delegation_edges SET created_at = NULL WHERE id = 1",
+            "UPDATE delegation_edges SET created_at = 'half' WHERE id = 1",
+            "UPDATE inbox SET status = 'newer' WHERE id = 1",
+            "UPDATE inbox SET status = 'failed', created_at = 'half' WHERE id = 1",
+            "UPDATE inbox SET status = 'pending', created_at = 'half' WHERE id = 1",
+            "UPDATE terminals SET metadata = '{\"half' WHERE id = 'dddd0004'",
+            "UPDATE terminals SET initial_delivery = '{\"half' WHERE id = 'dddd0004'",
+        ],
+    )
+    def test_a_damaged_row_stops_only_its_own_repair(self, busy, damage, own):  # noqa: F811
+        """The damaged wait is the first one, and C waits for the same worker as S."""
+        database.create_terminal("dddd0004", "cao-s", "d", "claude_code", caller_id=S)
+        for caller in (S, C):
+            broken = create_inbox_message(caller, "dddd0004", "secret text").id
+            svc.create_delegation_edge(
+                caller, "dddd0004", EdgeSource.SEND_MESSAGE, message_id=broken
+            )
+            update_message_status(broken, MessageStatus.DELIVERED)
+        for caller in (S, C):
+            sent = _send(caller, W, "follow-up", expect_reply=True)
+            update_message_status(
+                sent, MessageStatus.FAILED if own == "failed" else MessageStatus.DELIVERED
+            )
+        if own == "ended":
+            database.delete_terminal(W, end_reason="deleted")
+        with database.SessionLocal() as db:
+            db.execute(sql(damage))
+            db.commit()
+
+        _restart(busy)
+
+        waits = [e for e in _raw_waits() if e.worker_id == W]
+        if own == "idle":
+            assert [e.state for e in waits] == ["open"] * 2
+            assert all(e.started for e in waits)
+        else:
+            assert [e.state for e in waits] == ["worker_ended"] * 2
+        assert all(e.started for e in _raw_waits() if e.caller_id == C and e.worker_id != W)
+
+    @pytest.mark.parametrize("status, starts", [("failed", True), ("newer", False)])
+    def test_the_wait_of_a_message_it_cannot_read(self, busy, status, starts):  # noqa: F811
+        """A failed one is over, so its wait must not stay silent; an unknown one may still wait."""
+        _send(S, W, "follow-up")
+        with database.SessionLocal() as db:
+            db.execute(sql("UPDATE inbox SET created_at = 'half', status = :s"), {"s": status})
+            db.commit()
+        _restart(busy)
+        assert [(e.state, bool(e.started)) for e in _raw_waits()] == [("open", starts)]
+
+    def test_a_damaged_row_is_named_by_its_id_only(self, busy, caplog):  # noqa: F811
+        _send(S, W, "secret text")
+        lost = create_inbox_message(C, S, "secret too").id
+        with database.SessionLocal() as db:
+            db.execute(sql("UPDATE delegation_edges SET source = 'secret'"))
+            db.execute(sql("UPDATE inbox SET created_at = 'secret' WHERE id = :i"), {"i": lost})
+            db.commit()
+        _restart(busy)
+        assert "delegation_edges row 1" in caplog.text
+        assert f"inbox row {lost}" in caplog.text
+        assert "secret" not in caplog.text
+
+    def test_the_wait_it_cannot_report_is_named(self, busy, monkeypatch, caplog):  # noqa: F811
+        first, second = _send(S, W, "secret text"), _send(C, S, "other")
+        for message in (first, second):
+            update_message_status(message, MessageStatus.FAILED)
+        real = svc.handle_messages_failed
+
+        def fails_once(receiver, messages, *args, **kwargs):
+            if messages[0].id == first:
+                raise ValueError(messages[0].message)
+            real(receiver, messages, *args, **kwargs)
+
+        monkeypatch.setattr(svc, "handle_messages_failed", fails_once)
+        _restart(busy)
+        assert len(_failure_notices(C)) == 1
+        assert f"message {first}" in caplog.text
+        assert "secret" not in caplog.text
+
+    def test_it_does_not_read_wait_by_wait(self, busy):  # noqa: F811
+        """A thousand waits in good order must not hold up the start."""
+
+        def statements(waits):
+            for i in range(waits):
+                message = create_inbox_message(S, W, f"typed {i}").id
+                svc.create_delegation_edge(S, W, EdgeSource.SEND_MESSAGE, message_id=message)
+            with database.SessionLocal() as db:
+                db.execute(sql("UPDATE inbox SET status = 'delivered'"))
+                db.commit()
+            seen = []
+            listener = lambda *args: seen.append(args[2])  # noqa: E731
+            engine = database.SessionLocal.kw["bind"]
+            event.listen(engine, "before_cursor_execute", listener)
+            try:
+                _restart(busy)
+            finally:
+                event.remove(engine, "before_cursor_execute", listener)
+            assert all(e.started for e in _raw_waits())
+            return len(seen)
+
+        assert statements(3) == statements(30)
+
+    @pytest.mark.parametrize("left", ["failed", "ended"])
+    def test_its_notices_go_out_with_the_plugin_registry(self, busy, left):  # noqa: F811
+        registry = object()
+        message = _send(S, W, "follow-up")
+        if left == "failed":
+            update_message_status(message, MessageStatus.FAILED)
+        else:
+            database.delete_terminal(W, end_reason="deleted")
+        _status(busy, TerminalStatus.PROCESSING)
+        svc.recover_waits_after_restart(registry)
+        assert busy.delivered == [(S, W, registry)]
