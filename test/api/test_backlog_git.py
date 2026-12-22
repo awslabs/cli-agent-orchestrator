@@ -24,6 +24,7 @@ from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 REPO_CANARY = "repo-canary-3f1d"
 REF_CANARY = "ref-canary-9c2e"
+MISSING = "0123456789abcdef0123456789abcdef01234567"
 
 
 @pytest.fixture
@@ -180,7 +181,7 @@ def test_start_refuses_an_item_with_no_artifact_leaf_as_no_worker_check(
     git_leaf = {
         "kind": "git_contains@1",
         "repo": ".",
-        "commit": "0123456789abcdef" * 2 + "01234567",
+        "commit": MISSING,
     }
     check = git_leaf if shape == "git" else {"all": [git_leaf, PERSON]}
     with client() as api:
