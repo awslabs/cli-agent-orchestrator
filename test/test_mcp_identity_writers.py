@@ -76,8 +76,10 @@ the launching terminal's id in each provider's real output -- is
 from __future__ import annotations
 
 import ast
+from collections import deque
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from test._support import src_ast
+from typing import Deque, Dict, List, Optional, Sequence, Set, Tuple
 
 import pytest
 
@@ -373,7 +375,7 @@ def _module_level_aliases(tree: ast.Module) -> Set[str]:
 def _package_aliases() -> Set[str]:
     found: Set[str] = set()
     for path in sorted(SRC.rglob("*.py")):
-        found |= _module_level_aliases(ast.parse(path.read_text(encoding="utf-8")))
+        found |= _module_level_aliases(src_ast.parse_file(path))
     return found
 
 
@@ -382,7 +384,7 @@ def _package_aliases() -> Set[str]:
 MODULE_LEVEL_ALIASES = _package_aliases()
 
 
-def _local_identity_names(tree: ast.Module) -> Set[str]:
+def _local_identity_names(tree: ast.Module, nodes: Sequence[ast.AST]) -> Set[str]:
     """``IDENTITY_NAMES`` plus every alias a constant or an import gave one.
 
     ``from ...mcp_resolution import CAO_TERMINAL_ID_ENV as TERMINAL_KEY`` leaves
@@ -393,7 +395,7 @@ def _local_identity_names(tree: ast.Module) -> Set[str]:
     """
     known = set(IDENTITY_NAMES) | MODULE_LEVEL_ALIASES | _module_level_aliases(tree)
     names = set(known)
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
                 if alias.asname and alias.name.split(".")[-1] in known:
@@ -401,7 +403,7 @@ def _local_identity_names(tree: ast.Module) -> Set[str]:
     return names
 
 
-def _discarded_strings(tree: ast.Module) -> Set[int]:
+def _discarded_strings(nodes: Sequence[ast.AST]) -> Set[int]:
     """Every string that is a bare expression statement -- a docstring.
 
     Python evaluates and throws these away, so one cannot write anything. This
@@ -411,7 +413,7 @@ def _discarded_strings(tree: ast.Module) -> Set[int]:
     """
     return {
         id(node.value)
-        for node in ast.walk(tree)
+        for node in nodes
         if isinstance(node, ast.Expr)
         and isinstance(node.value, ast.Constant)
         and isinstance(node.value.value, str)
@@ -445,42 +447,52 @@ def _identity_occurrence(node: ast.AST, names: Set[str]) -> Optional[str]:
     return None
 
 
-def _owner_map(tree: ast.Module) -> Dict[int, str]:
-    """Every node's nearest enclosing function name (``<module>`` if none)."""
-    owner: Dict[int, str] = {}
+def _walk_with_owner(tree: ast.Module) -> Tuple[List[ast.AST], List[str]]:
+    """Every node in ``ast.walk`` order, paired with its enclosing function name.
 
-    def visit(node: ast.AST, current: str) -> None:
+    The owner is the nearest enclosing ``def``/``async def`` name (``<module>``
+    if none); a function node owns itself. One pass so the walker parses and
+    traverses each module once -- it runs over the whole package at import time.
+    """
+    nodes: List[ast.AST] = []
+    owners: List[str] = []
+    todo: Deque[Tuple[ast.AST, str]] = deque([(tree, "<module>")])
+    while todo:
+        node, current = todo.popleft()
+        nodes.append(node)
+        owners.append(current)
         for child in ast.iter_child_nodes(node):
             inner = (
                 child.name
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
                 else current
             )
-            owner[id(child)] = inner
-            visit(child, inner)
-
-    visit(tree, "<module>")
-    return owner
+            todo.append((child, inner))
+    return nodes, owners
 
 
 def sites_in_source(source: str, rel: str) -> Dict[str, dict]:
     """Every identity-naming and MCP-writer site in one module's source."""
-    tree = ast.parse(source, filename=rel)
-    owner = _owner_map(tree)
-    names = _local_identity_names(tree)
-    discarded = _discarded_strings(tree)
+    return sites_in_tree(ast.parse(source, filename=rel), rel)
+
+
+def sites_in_tree(tree: ast.Module, rel: str) -> Dict[str, dict]:
+    """:func:`sites_in_source` for an already-parsed module. Does not mutate it."""
+    nodes, owners = _walk_with_owner(tree)
+    names = _local_identity_names(tree, nodes)
+    discarded = _discarded_strings(nodes)
     forwarding: Set[str] = {
-        owner.get(id(node), "<module>")
-        for node in ast.walk(tree)
+        owner
+        for node, owner in zip(nodes, owners)
         if isinstance(node, ast.Call) and _callee(node) == FORWARDER
     }
     dropping: Set[str] = {
-        owner.get(id(node), "<module>")
-        for node in ast.walk(tree)
+        owner
+        for node, owner in zip(nodes, owners)
         if isinstance(node, ast.Call) and _callee(node) == DROPPER
     }
     found: Dict[str, dict] = {}
-    for node in ast.walk(tree):
+    for node, function in zip(nodes, owners):
         kind = None if id(node) in discarded else _identity_occurrence(node, names)
         is_occurrence = kind is not None
         if kind is None and isinstance(node, ast.Call):
@@ -492,7 +504,6 @@ def sites_in_source(source: str, rel: str) -> Dict[str, dict]:
                 kind = f"{called}()"
         if kind is None:
             continue
-        function = owner.get(id(node), "<module>")
         entry = found.setdefault(
             f"{rel}::{function}",
             {
@@ -514,7 +525,7 @@ def identity_sites() -> Dict[str, dict]:
     """Every site in the whole package, keyed ``<path>::<function>``."""
     sites: Dict[str, dict] = {}
     for path in sorted(SRC.rglob("*.py")):
-        sites.update(sites_in_source(path.read_text(encoding="utf-8"), str(path.relative_to(SRC))))
+        sites.update(sites_in_tree(src_ast.parse_file(path), str(path.relative_to(SRC))))
     return sites
 
 

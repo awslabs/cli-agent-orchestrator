@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from test._support import src_ast
 from typing import (
     Dict,
     FrozenSet,
@@ -375,7 +376,7 @@ def _module_name(path: Path, package_root: Path = _PACKAGE_ROOT) -> str:
 
 
 def _parse(path: Path) -> ast.AST:
-    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return src_ast.parse_file(path)
 
 
 def _scoped_imports(tree: ast.AST, scope: str = MODULE_SCOPE) -> Iterator[ImportSite]:

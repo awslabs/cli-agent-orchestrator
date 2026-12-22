@@ -29,6 +29,7 @@ expected to stay empty.
 
 import ast
 from pathlib import Path
+from test._support import src_ast
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "cli_agent_orchestrator"
 
@@ -60,14 +61,21 @@ def _discover_bearer_helpers() -> set[str]:
     (``_auth_headers_for`` -> ``_auth_headers``), which is as deep as the real
     chains go.
     """
-    bodies: dict[str, str] = {}
+    # A later ``def`` of the same name replaces an earlier one, so keep only the
+    # last node per name and unparse those: ~1,000 of the ~5,500 defs are
+    # shadowed, and ``ast.unparse`` is the expensive step at import time.
+    last_def: dict[str, ast.AST] = {}
     for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = src_ast.parse_file(path)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                # Body only: the ``def <name>`` line would let a helper match itself
-                # by substring (``elastic_worker_gateway_headers`` contains ``_headers``).
-                bodies[node.name] = ast.unparse(ast.Module(body=node.body, type_ignores=[]))
+                last_def[node.name] = node
+    # Body only: the ``def <name>`` line would let a helper match itself
+    # by substring (``elastic_worker_gateway_headers`` contains ``_headers``).
+    bodies: dict[str, str] = {
+        name: ast.unparse(ast.Module(body=node.body, type_ignores=[]))
+        for name, node in last_def.items()
+    }
     found = {name for name, body in bodies.items() if "'Authorization'" in body}
     for _ in range(2):
         found |= {
@@ -166,8 +174,7 @@ def _enclosing_scopes(tree: ast.AST) -> dict[int, str]:
 
 def _violations():
     for path in sorted(SRC.rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(path))
+        tree = src_ast.parse_file(path)
         assigns = _header_sources(path, tree)
         scopes = _enclosing_scopes(tree)
         rel = path.relative_to(SRC.parent.parent)
@@ -238,7 +245,7 @@ def test_the_census_finds_the_sites_it_polices():
     would pass by finding nothing. Assert it still sees the known population."""
     seen = 0
     for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = src_ast.parse_file(path)
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and _is_requests_call(node):
                 url = _url_argument(node)
