@@ -334,6 +334,20 @@ def test_preview_rejects_paths_unreadable_profiles_and_unknown_providers(catalog
     assert "read access" in result.stderr and "private path" not in result.stderr
 
 
+def test_preview_refuses_invalid_utf8_without_echoing_source(catalog):
+    path = catalog("bad-encoding", "inventory", "role: reviewer")
+    path.write_bytes(b"private-source-marker\xff")
+
+    result = preview("bad-encoding")
+
+    assert result.exit_code == 1
+    assert not result.stdout
+    assert "Check its UTF-8 encoding" in result.stderr
+    assert "Invalid worker name" not in result.stderr
+    assert "private-source-marker" not in result.stderr
+    assert str(path) not in result.stderr
+
+
 def test_preview_scopes_private_diagnostics_to_the_command(catalog, caplog, monkeypatch):
     monkeypatch.setattr(logging, "logThreads", False)
     original = list(agent_profile.logger.filters)

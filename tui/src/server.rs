@@ -504,7 +504,7 @@ fn route(id: CommandId) -> Option<Route> {
         // gives. (Note `skeleton-endpoint-verify` asserts the LIST shape only, for that reason.)
         //
         // **The field is `name_or_path`, the placeholder is `{name}`.** The CLI declares
-        // `@click.argument("name_or_path")` (`profile.py:166`) while the route is
+        // `@click.argument("name_or_path")` (`profile.py:147`) while the route is
         // `/agents/profiles/{name}`. Binding by placeholder name alone would find no field called
         // `name` and leave the command unrunnable; binding by field name alone would substitute
         // nothing into `{name}` and send a literal brace. The pair is the fix.
@@ -519,7 +519,7 @@ fn route(id: CommandId) -> Option<Route> {
             &[],
         ),
         // **`profile find` is the one IN-APP command with no route** — 23 routes for 24
-        // commands. `search_profiles` is reachable only from the CLI (`profile.py:385`) and the
+        // commands. `search_profiles` is reachable only from the CLI (`profile.py:453`) and the
         // **stdio-only** MCP server (`mcp_server/server.py:2120`, `mcp.run()`), so it is not
         // HTTP-reachable at all. Served client-side by `find_profiles` over `GET
         // /agents/profiles`; `None` here is correct, not an omission. (OQ-6 Q2)
@@ -1382,7 +1382,7 @@ impl ServerClient {
     /// claim to keep.
     ///
     /// Why it is client-side at all: **no search route exists.** `search_profiles` is called
-    /// only from the CLI (`profile.py:385`) and from the stdio-only MCP server
+    /// only from the CLI (`profile.py:453`) and from the stdio-only MCP server
     /// (`mcp_server/server.py:2120`), so it is not HTTP-reachable — but `GET /agents/profiles`
     /// returns exactly the fields the tokenizer reads.
     ///
