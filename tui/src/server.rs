@@ -524,6 +524,8 @@ fn route(id: CommandId) -> Option<Route> {
         // HTTP-reachable at all. Served client-side by `find_profiles` over `GET
         // /agents/profiles`; `None` here is correct, not an omission. (OQ-6 Q2)
         CommandId::ProfileFind => None,
+        // The local profile preview has no server route.
+        CommandId::ProfilePreview => None,
         // HANDOFF, all four — OQ-6. `profile create`/`templates` call `agent_scaffold`
         // in-process, `profile validate` runs `Draft202012Validator` locally, and `profile
         // remove` is a local `unlink()` with **no DELETE on `/agents/*`** anywhere.
