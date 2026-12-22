@@ -1,19 +1,27 @@
 """GitHub observations through the backlog API, using an isolated database."""
 
 import json
+import sqlite3
 from test.api.test_backlog import (  # noqa: F401
     WORKPLACE,
+    add,
+    approval,
     client,
     configure,
     isolated,
     refresh,
     register,
+    show,
     status,
 )
-from test.api.test_backlog_attempts import clock, feed  # noqa: F401
+from test.api.test_backlog_attempts import clock  # noqa: F401
+from test.api.test_backlog_attempts import configure as configure_attempts
+from test.api.test_backlog_attempts import feed, observe, rows, tables
 from uuid import uuid4
 
 import pytest
+
+from cli_agent_orchestrator.services.backlog import migration, store
 
 REPO = "owner/repo"
 SOURCE = f"github:{REPO}"
@@ -205,3 +213,89 @@ def test_clock_correction_allows_a_new_generation(isolated, tmp_path, clock):
         honest = feed(api, now, source=SOURCE)
         refresh(api)
         assert status(api, honest)["status"] == "applied"
+
+
+def test_fact_ttl_is_shared_by_status_items_and_external_attempts(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure_attempts(settings, ttl=7200)
+    generation = clock[0]
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "own-source", source_key=SOURCE)
+        approval(api, "own-source")
+        add(api, "external")
+        approval(api, "external")
+        receipt = file(api, generation, facts={"prs": [pr()]})
+        opened = observe(api, key="external", source=SOURCE, generation=generation)
+        refresh(api)
+        assert status(api, receipt)["status"] == "applied"
+        assert status(api, opened)["status"] == "applied"
+        for age in (11 * 60_000, 59 * 60_000):
+            clock[0] = generation + age
+            refresh(api)
+            assert api.get("/backlog/status?workplace=demo").json()["source_health"] == {
+                "healthy": 1
+            }
+            assert show(api, "own-source")["state"] == "ready"
+            assert show(api, "external")["attempt"]["status"] == "active"
+
+        clock[0] = generation + 3_600_000
+        refresh(api)
+        assert api.get("/backlog/status?workplace=demo").json()["source_health"] == {"degraded": 1}
+        assert show(api, "own-source")["rule"] == "source_unavailable"
+        attempt = show(api, "external")["attempt"]
+        assert (attempt["status"], attempt["status_reason"]) == ("stale", "source_unavailable")
+
+
+def test_migrate_existing_schema_twice_then_enable_attempts(isolated, tmp_path):
+    database, settings = isolated
+    configure(settings)
+    with migration.connect(database, "write") as connection:
+        for statement in migration.DDL:
+            if "backlog_github_facts" not in statement:
+                connection.execute(statement)
+        connection.execute("INSERT INTO backlog_schema VALUES (1,1)")
+    with client() as api:
+        register(api, tmp_path)
+    for _ in range(2):
+        migration.migrate(database)
+    assert "backlog_github_facts" in tables(database)
+    assert "backlog_component_schema" not in tables(database)
+    configure_attempts(settings)
+    with client() as api:
+        assert api.get("/backlog/status").json()["attempts"] == "effective"
+    assert "backlog_component_schema" in tables(database)
+    assert rows(database, "SELECT version FROM backlog_schema") == [(1,)]
+
+
+def test_migration_refuses_incompatible_fact_table(isolated):
+    database, _ = isolated
+    with migration.connect(database, "write") as connection:
+        connection.execute("CREATE TABLE backlog_github_facts (facts TEXT)")
+    with pytest.raises(sqlite3.DatabaseError, match="incompatible backlog schema"):
+        migration.migrate(database)
+
+
+def test_facts_persist_and_are_scoped_by_workplace(isolated, tmp_path, clock):
+    database, settings = isolated
+    configure(settings)
+    initial = clock[0]
+    with client() as api:
+        register(api, tmp_path)
+        register(api, tmp_path, "other")
+        file(api, initial, facts={"prs": [pr(1)]})
+        file(api, initial, path="/backlog/workplaces/other", facts={"prs": [pr(2)]})
+        refresh(api)
+        assert api.post("/backlog/workplaces/other/refresh").status_code == 200
+    with client() as api:
+        clock[0] += 1
+        renewed = file(api, clock[0], unchanged_since=initial)
+        refresh(api)
+        assert status(api, renewed)["status"] == "applied"
+    with migration.connect(database, "read") as connection:
+        for slug, pr_number, confirmed_at in (("demo", 1, initial + 1), ("other", 2, initial)):
+            source = store.snapshot(connection, slug).sources[SOURCE]
+            assert source.github is not None
+            assert source.github.facts_generation == initial
+            assert source.github.confirmed_generation == confirmed_at
+            assert [entry.pr for entry in source.github.facts.prs] == [pr_number]

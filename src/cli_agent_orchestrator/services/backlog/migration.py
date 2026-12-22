@@ -75,6 +75,12 @@ DDL = (
         generation INTEGER NOT NULL, health TEXT NOT NULL, observed_at INTEGER NOT NULL,
         PRIMARY KEY (workplace, source_key)
     )""",
+    """CREATE TABLE IF NOT EXISTS backlog_github_facts (
+        workplace TEXT NOT NULL, source_key TEXT NOT NULL, facts_generation INTEGER NOT NULL,
+        confirmed_generation INTEGER, facts TEXT NOT NULL,
+        PRIMARY KEY (workplace, source_key),
+        FOREIGN KEY (workplace, source_key) REFERENCES backlog_sources (workplace, source_key)
+    )""",
     """CREATE TABLE IF NOT EXISTS backlog_acceptances (
         workplace TEXT NOT NULL, item_id TEXT NOT NULL, check_hash TEXT NOT NULL, who TEXT NOT NULL,
         channel TEXT NOT NULL, trust TEXT NOT NULL, accepted_at INTEGER NOT NULL,

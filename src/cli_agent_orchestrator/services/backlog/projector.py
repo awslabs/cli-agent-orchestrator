@@ -139,12 +139,28 @@ def _save_intent(
                 ),
             )
     for key, source in snapshot.sources.items():
-        if source != original.sources.get(key):
+        previous = original.sources.get(key)
+        if source != previous:
             connection.execute(
                 """INSERT INTO backlog_sources VALUES (?,?,?,?,?)
                    ON CONFLICT (workplace,source_key) DO UPDATE SET generation=excluded.generation,
                      health=excluded.health, observed_at=excluded.observed_at""",
                 (workplace, key, source.generation, source.health, source.observed_at),
+            )
+        github = source.github
+        if github is not None and (previous is None or github != previous.github):
+            connection.execute(
+                """INSERT INTO backlog_github_facts VALUES (?,?,?,?,?)
+                   ON CONFLICT (workplace,source_key) DO UPDATE SET
+                     facts_generation=excluded.facts_generation,
+                     confirmed_generation=excluded.confirmed_generation, facts=excluded.facts""",
+                (
+                    workplace,
+                    key,
+                    github.facts_generation,
+                    github.confirmed_generation,
+                    github.facts.model_dump_json(exclude_none=True),
+                ),
             )
     for outcome in plan.outcomes:
         _save_outcome(connection, workplace, outcome, now, mirror=mirror)

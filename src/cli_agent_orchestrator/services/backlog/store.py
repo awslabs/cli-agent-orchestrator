@@ -11,6 +11,8 @@ from .models import (
     ITEM_FINAL,
     Attempt,
     CloseAttempt,
+    GitHubFacts,
+    GitHubRecord,
     Hold,
     Item,
     Projection,
@@ -155,6 +157,25 @@ def _live_attempts(
     }
 
 
+def load_sources(connection: sqlite3.Connection, slug: str) -> dict[str, Source]:
+    sources = {}
+    for key, generation, health, observed_at, facts_at, confirmed_at, raw in connection.execute(
+        """SELECT s.source_key,s.generation,s.health,s.observed_at,
+                  g.facts_generation,g.confirmed_generation,g.facts
+           FROM backlog_sources s LEFT JOIN backlog_github_facts g
+             ON g.workplace=s.workplace AND g.source_key=s.source_key
+           WHERE s.workplace=?""",
+        (slug,),
+    ):
+        github = (
+            GitHubRecord(facts_at, confirmed_at, GitHubFacts.model_validate_json(raw))
+            if raw is not None
+            else None
+        )
+        sources[key] = Source(generation, health, observed_at, github)
+    return sources
+
+
 def snapshot(
     connection: sqlite3.Connection,
     slug: str,
@@ -190,11 +211,7 @@ def snapshot(
         (slug,),
     ):
         result.holds[row["hold_id"]] = Hold(**dict(row))
-    for key, generation, health, at in connection.execute(
-        "SELECT source_key,generation,health,observed_at FROM backlog_sources WHERE workplace=?",
-        (slug,),
-    ):
-        result.sources[key] = Source(generation, health, at)
+    result.sources = load_sources(connection, slug)
     result.pending = requests.pending(connection, slug, apply_attempts=apply_attempts)
     if attempts:
         closes = tuple(
@@ -502,14 +519,16 @@ def workplace_status(connection: sqlite3.Connection, slug: str, now: int) -> dic
         )
     )
     source_counts: Counter[str] = Counter()
-    for generation, health, observed_at in connection.execute(
-        """SELECT s.generation,s.health,s.observed_at
-           FROM (SELECT source_key FROM backlog_sources WHERE workplace=?
-                 UNION SELECT source_key FROM backlog_items WHERE workplace=? AND source_key IS NOT NULL) k
-           LEFT JOIN backlog_sources s ON s.workplace=? AND s.source_key=k.source_key""",
-        (slug, slug, slug),
-    ):
-        source = Source(generation, health, observed_at) if generation is not None else None
+    sources = load_sources(connection, slug)
+    item_keys = {
+        key
+        for (key,) in connection.execute(
+            "SELECT DISTINCT source_key FROM backlog_items WHERE workplace=? AND source_key IS NOT NULL",
+            (slug,),
+        )
+    }
+    for key in sorted(sources.keys() | item_keys):
+        source = sources.get(key)
         source_counts[
             "healthy" if source is not None and source.available(now) else "degraded"
         ] += 1
