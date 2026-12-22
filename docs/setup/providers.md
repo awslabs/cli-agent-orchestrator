@@ -415,8 +415,8 @@ are missing, the provider section's MCP check says where it broke.
 >
 > Inspect the actual tool result for `HANDOFF_OK`: the user attaches to the supervisor's
 > pane (`tmux attach -t "$SESSION"`) and reads the `handoff` result there without typing.
-> No `cao` command shows a handoff's returned result, and CAO removes the handoff worker
-> once it answers (check before use). Treat supervisor stdout alone
+> No `cao` command shows a handoff's returned result (check before use). CAO removes the handoff worker
+> once it answers, unless `terminal.keep_finished.enabled` is on: then it keeps a worker whose handoff succeeded idle until its keep window ends. Treat supervisor stdout alone
 > as inconclusive. Stop if the CLI cannot show the result, the tool failed or evidence is missing. Report both markers and
 > end through [Undo](#7-undo). A `mock_cli` run checks only CAO orchestration.
 

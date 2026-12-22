@@ -1,7 +1,7 @@
 ---
 feature: herdr
 title: Set up a Herdr terminal backend
-applies_to: cao config path, get and set, cao-server --terminal, GET /health, cao launch, session list, agent send-message
+applies_to: cao config path, get and set, cao-server --terminal, GET /health, cao launch, session list, status and send, the inbox messages route
 user_steps: [3, 5, 6, 8]
 consent_before: [1, 3, 4, 5, 6, 7, 8]
 touches: [dedicated CAO home, settings.json, server startup, Herdr binary, Herdr session, Herdr backend state, dedicated agent profiles if prepared, optional desktop machine entry, smoke-test terminals]
@@ -27,7 +27,10 @@ A single CAO server uses one backend at a time.
   shifted punctuation such as `?`, `!`, `_` or `:` are rejected before anything is typed.
 - Antigravity (`antigravity_cli`) and Grok (`grok_cli`) need a provider-specific
   [launch and inbox check](#7-launch-and-check-inbox-delivery) before you rely
-  on them with Herdr. Use tmux for either provider if that check fails.
+  on them with Herdr. Use tmux for either provider if that check fails. The
+  [Antigravity page](../antigravity-cli.md#backend-support) still calls Herdr
+  unsupported. The provider now reads Herdr's agent state or the live pane,
+  so that check decides.
 
 ## Before you start
 
@@ -35,9 +38,9 @@ A single CAO server uses one backend at a time.
   their backend.
 - Use an installed CAO build on Linux or macOS and a configured provider. Pick a
   conductor and worker profile. Both must resolve in the dedicated CAO home.
-  See [provider setup](providers.md). You need `python3`, `curl`, `lsof`
-  and either `shasum` or `sha256sum` for the checks, `tar` for a core archive and
-  tmux to switch back to it.
+  See [provider setup](providers.md). You need `python3`, `curl`, `lsof`, `ps`, `awk`,
+  `ss` from iproute2 on Linux and either `shasum` or `sha256sum` for the checks,
+  `tar` for a core archive and tmux to switch back to it.
 - Agree on the server host and account, a new dedicated CAO home, an unused
   loopback port, a fresh Herdr session name beginning with `cao-`, and the smoke
   test's working directory and profile. A new CAO home gives the first Herdr
@@ -109,12 +112,13 @@ check_new_cao_home() {
     printf '%s\n' 'Stop: use the physical absolute path for the dedicated CAO home.'
     return 1
   fi
+  check_free_cao_port || return 1
   if ! settings="$(cao config path)" || [ "$settings" != "$CAO_HOME_DIR/settings.json" ]; then
     printf '%s\n' 'Stop: the settings path did not match the dedicated CAO home.'
     return 1
   fi
   printf 'Settings path verified: %s/settings.json\n' "$CAO_HOME_DIR"
-  check_free_cao_port && cao config get terminal.backend
+  cao config get terminal.backend
 }
 check_new_cao_home
 ```
@@ -137,7 +141,7 @@ cao config set --help
 cao launch --help
 cao session list --help
 cao session status --help
-cao agent send-message --help
+cao session send --help
 cao shutdown --help
 ```
 
@@ -166,8 +170,8 @@ PATH="$BIN_DIR:$PATH" CAO_LOG_LEVEL=DEBUG cao-server --host 127.0.0.1 --port "$C
 
 **What you should see** is a complete start/stop plan for the chosen method.
 The probes exit 0. The server help includes `--terminal {tmux,herdr,herdr-app}`.
-Launch includes `--session-name`, `--provider`, `--headless` and `--auto-approve`. The session
-and agent commands in the smoke test include `--json`. Shutdown includes
+Launch includes `--session-name`, `--provider`, `--headless` and `--auto-approve`. Session
+list and status include `--json`, and session send includes `--async`. Shutdown includes
 `--session`.
 
 ## 3. Verify and install the pinned binary
@@ -279,7 +283,18 @@ check_herdr_name "$APP_SESSION"
 ```
 
 For a fresh backend, check the socket path and service names, including inactive
-units or jobs. Choose another name if either is taken. Disable TUI auto-start.
+units or jobs. Choose another name if either is taken. Run the socket check for
+your backend:
+
+```bash
+check_free_herdr_socket "$TUI_SOCKET_PATH"
+```
+
+```bash
+check_free_herdr_socket "$CORE_SOCKET_PATH"
+```
+
+Disable TUI auto-start.
 
 ```bash
 check_herdr_name "$HERDR_SESSION" &&
@@ -300,8 +315,9 @@ check_herdr_name "$APP_SESSION" &&
 ```
 
 A startup `--terminal` option overrides `CAO_TERMINAL_BACKEND`, which
-overrides `terminal.backend`. Likewise `CAO_HERDR_SESSION` and
-`CAO_HERDR_APP_SESSION` override their settings. [Terminal settings](../configuration.md#terminal-backend-terminal)
+overrides `terminal.backend`. Likewise `CAO_HERDR_SESSION`, `CAO_HERDR_AUTO_START`
+and `CAO_HERDR_APP_SESSION` override their settings. Check that the launcher does not set
+`CAO_HERDR_AUTO_START`. [Terminal settings](../configuration.md#terminal-backend-terminal)
 
 **What you should see** is the chosen backend and session name in JSON.
 A fresh backend also prints `No existing socket at <path>`.
@@ -346,9 +362,11 @@ check_herdr_name "$APP_SESSION" && check_free_herdr_socket "$CORE_SOCKET_PATH" &
 ```
 
 Record the Step 1 physical home as `RECORDED_HOME`, the port as `CAO_PORT`,
-and the chosen `BACKEND` and `BACKEND_SOCKET`. Use launch or operator-supplied PIDs for
+and the chosen `BACKEND` (`herdr` or `herdr-app`) and `BACKEND_SOCKET`. Use launch or operator-supplied PIDs for
 `BACKEND_PID` and `CAO_SERVER_PID` (for a child, `$!`), and capture
 `BACKEND_START` and `CAO_SERVER_START` with `LC_ALL=C ps -o lstart= -p <pid>`.
+For a backend child started above, that is `BACKEND_PID=$TUI_PID BACKEND_SOCKET=$TUI_SOCKET_PATH`
+or `BACKEND_PID=$CORE_PID BACKEND_SOCKET=$CORE_SOCKET_PATH`.
 
 Run each named TUI or core call and open in the recorded host, account and HOME/XDG scope
 of that backend, stopping if you cannot establish it. After startup, use
@@ -393,12 +411,12 @@ verify_launch() {
 }
 ```
 
-Require `verify_backend` to pass before starting CAO, then allow about ten
-seconds for its bind and health.
+Require `verify_backend` to pass before starting CAO, then allow about 30
+seconds for its bind and health, the bound of the shared restart snippet.
 
 ```bash
 wait_for_launch() {
-  local deadline=$((SECONDS + 10)) status health
+  local deadline=$((SECONDS + 30)) status health
   while :; do
     status=0
     verify_launch waiting || status=$?
@@ -410,14 +428,17 @@ wait_for_launch() {
     [ "$SECONDS" -lt "$deadline" ] || break
     sleep 1
   done
-  echo 'Stop: the recorded launch did not become healthy within ten seconds.' >&2
+  echo 'Stop: the recorded launch did not become healthy within 30 seconds.' >&2
   return 1
 }
 wait_for_launch
 ```
 
-Use recorded `CAO_SERVER_PID` for [Python discovery](snippets.md#find-the-servers-python).
-Match CLI paths, keep process arguments operator-local and leave MCP on its original server.
+Run `verify_launch`, then [Python discovery](snippets.md#find-the-servers-python) in its
+normal mode: leave `CAO_DISCOVERY_MODE` unset and keep `CAO_API_PORT` at the dedicated port.
+It stops unless the `cao` on PATH belongs to the server's install. Then
+`[ "$PID" = "$CAO_SERVER_PID" ]` must exit 0. Keep the `ps` process line local.
+Leave MCP clients on their original server; do not point them at this port.
 
 ```bash
 verify_launch && cao config path &&
