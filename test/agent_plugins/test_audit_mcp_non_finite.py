@@ -10,6 +10,7 @@ verdict that disagrees with CAO's own fails here.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -160,3 +161,63 @@ def test_a_plugin_json_that_json_cannot_read_is_reported_as_cao_does(tmp_path):
         line.startswith("FATAL") and "manifest.invalid_json [plugin.json]" in line
         for line in audit.stdout.splitlines()
     ), audit.stdout
+
+
+def _mcp_text_with_key(key: str) -> str:
+    return (
+        '{"$schema": %s, "mcpServers": {%s: {"type": "stdio", "command": "demo-server", '
+        '"timeout": NaN}}}' % (json.dumps(MCP_SCHEMA_ID), json.dumps(key))
+    )
+
+
+def _invalid_json_line(audit: subprocess.CompletedProcess) -> str:
+    lines = [line for line in audit.stdout.splitlines() if "mcp.invalid_json [mcp.json]" in line]
+    assert len(lines) == 1, audit.stdout
+    return lines[0]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "x\x1b]52;c;QUFB\x07",  # OSC 52
+        "x\x1b[2J\x1b[H",  # CSI
+        "x\x9b2J",  # the 8-bit CSI
+        "x\r\n  FATAL fake finding",  # a forged line
+        "x\u2028y",  # line separator
+        "x\u202eyz",  # right-to-left override
+        "x\u200b\ufeffy",  # zero-width and BOM
+        "x\ud800y",  # a lone surrogate
+    ],
+)
+def test_a_key_that_acts_on_a_terminal_is_escaped_in_the_audit_output(tmp_path, key):
+    root = build_plugin(tmp_path / "p", "demo", mcp_text=_mcp_text_with_key(key))
+    audit = _audit(root)
+    assert audit.returncode == 1, audit.stderr
+    # The whole output, not only the finding: the only control character is the newline.
+    assert all(char.isprintable() or char == "\n" for char in audit.stdout), ascii(audit.stdout)
+    line = _invalid_json_line(audit)
+    assert "mcp.json.mcpServers.x" in line and "\\" in line
+
+
+def test_the_osc_52_key_is_rendered_as_text_in_the_audit_output(tmp_path):
+    root = build_plugin(tmp_path / "p", "demo", mcp_text=_mcp_text_with_key("x\x1b]52;c;QUFB\x07"))
+    assert "mcp.json.mcpServers.x\\x1b]52;c;QUFB\\x07.timeout" in _audit(root).stdout
+
+
+@pytest.mark.parametrize("fill", ["k", "\x1b", "\u202e"])
+def test_a_one_megabyte_key_is_capped_in_the_audit_output(tmp_path, fill):
+    root = build_plugin(tmp_path / "p", "demo", mcp_text=_mcp_text_with_key(fill * 1_000_000))
+    audit = _audit(root)
+    line = _invalid_json_line(audit)
+    assert len(line) < 600, len(line)
+    assert len(audit.stdout) < 3000, len(audit.stdout)
+    assert "1000028 characters in all" in line
+    assert all(char.isprintable() or char == "\n" for char in audit.stdout)
+
+
+def test_printable_keys_render_byte_for_byte_in_the_audit_output(tmp_path):
+    key = "clé.値 [0] a-b_c\\d"
+    root = build_plugin(tmp_path / "p", "demo", mcp_text=_mcp_text_with_key(key))
+    line = _invalid_json_line(_audit(root))
+    assert f"at mcp.json.mcpServers.{key}.timeout;" in line
+    assert "characters in all" not in line

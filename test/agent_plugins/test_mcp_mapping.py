@@ -44,6 +44,16 @@ def config(servers: dict, schema: str = MCP_SCHEMA_ID) -> dict:
     return {"$schema": schema, "mcpServers": servers}
 
 
+def _mcp_text_with_key(key: str) -> str:
+    """An mcp.json whose one server is named ``key`` and holds a NaN. ``json.dumps`` spells
+    every control or non-ASCII character as a ``\\u`` escape, so the file itself is plain ASCII.
+    """
+    return (
+        '{"$schema": %s, "mcpServers": {%s: {"type": "stdio", "command": "demo-server", '
+        '"timeout": NaN}}}' % (json.dumps(MCP_SCHEMA_ID), json.dumps(key))
+    )
+
+
 def codes(result) -> list:
     return [f.code for f in result.findings]
 
@@ -755,6 +765,70 @@ class TestLoadAndMap:
             "mcp.json.mcpServers.demo.extensions.com.example.timeout" in result.findings[0].message
         )
         assert result.servers == ()
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "x\x1b]52;c;QUFB\x07",  # OSC 52: write to the clipboard
+            "x\x1b[2J\x1b[H",  # CSI: clear the screen
+            "x\x9b2J",  # the 8-bit CSI, a C1 control
+            "x\x9d0;title\x9c",  # the 8-bit OSC and ST
+            "x\r\n  FATAL fake finding",  # a forged line
+            "x\u2028y\u2029z",  # line and paragraph separators
+            "x\u202eyz",  # right-to-left override
+            "x\u2066y\u2069z",  # bidirectional isolates
+            "x\u200b\u200c\u200d\u200e\u200f\ufeffy",  # zero-width, marks, BOM
+            "x\ud800y",  # a lone surrogate, which cannot be encoded for output
+        ],
+    )
+    def test_a_key_that_acts_on_a_terminal_is_escaped_in_the_message(self, tmp_path, key):
+        # A plugin controls this key and ``click.echo`` prints the message (#1893).
+        root = build_plugin(tmp_path / "p", "demo", mcp_text=_mcp_text_with_key(key))
+        result = load_and_map(root, tmp_path / "data")
+        assert codes(result) == ["mcp.invalid_json"]
+        message = result.findings[0].message
+        assert all(char.isprintable() for char in message), ascii(message)
+        message.encode("utf-8")  # a lone surrogate would raise here
+        assert "mcp.json.mcpServers.x" in message and message.rstrip().endswith("unaffected.")
+        assert "\\" in message  # the hostile character is written out as an escape
+
+    def test_the_osc_52_key_is_rendered_as_text_beside_the_nan(self, tmp_path):
+        root = build_plugin(
+            tmp_path / "p", "demo", mcp_text=_mcp_text_with_key("x\x1b]52;c;QUFB\x07")
+        )
+        message = load_and_map(root, tmp_path / "data").findings[0].message
+        assert "mcp.json.mcpServers.x\\x1b]52;c;QUFB\\x07.timeout" in message
+
+    @pytest.mark.parametrize("fill", ["k", "\x1b", "\u202e", "\ud800"])
+    def test_a_one_megabyte_key_is_capped(self, tmp_path, fill):
+        # A control byte renders as four characters, so a key of them must be capped on the
+        # rendered text, not on the key.
+        root = build_plugin(tmp_path / "p", "demo", mcp_text=_mcp_text_with_key(fill * 1_000_000))
+        message = load_and_map(root, tmp_path / "data").findings[0].message
+        assert len(message) < 500, len(message)
+        assert all(char.isprintable() for char in message)
+        assert "characters in all" in message and "1000028" in message.replace(",", "")
+
+    def test_a_path_made_of_many_short_keys_is_capped_as_a_whole(self, tmp_path):
+        document = {"timeout": float("nan")}
+        for index in range(60):
+            document = {f"level{index:02d}": document}
+        text = '{"$schema": "%s", "mcpServers": %s}' % (
+            MCP_SCHEMA_ID,
+            json.dumps(document),
+        )
+        root = build_plugin(tmp_path / "p", "demo", mcp_text=text)
+        message = load_and_map(root, tmp_path / "data").findings[0].message
+        assert "mcp.json.mcpServers.level59.level58" in message
+        assert "characters in all" in message
+        assert len(message) < 500, len(message)
+
+    def test_printable_keys_render_byte_for_byte(self, tmp_path):
+        key = "clé.値 [0] a-b_c\\d"
+        root = build_plugin(tmp_path / "p", "demo", mcp_text=_mcp_text_with_key(key))
+        message = load_and_map(root, tmp_path / "data").findings[0].message
+        assert f"at mcp.json.mcpServers.{key}.timeout)" in message
+        assert "characters in all" not in message
 
     def test_a_finite_number_is_left_to_the_schema_and_siblings_still_map(self, tmp_path):
         # The walk refuses only non-finite numbers. A finite one is the schema's

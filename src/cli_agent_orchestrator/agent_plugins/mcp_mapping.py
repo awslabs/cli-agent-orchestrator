@@ -47,6 +47,7 @@ from urllib.parse import urlsplit
 
 from cli_agent_orchestrator.agent_plugins.containment import resolve_within_root
 from cli_agent_orchestrator.agent_plugins.models import Finding, MappedServer, Severity
+from cli_agent_orchestrator.agent_plugins.untrusted_text import escape_and_cap
 from cli_agent_orchestrator.agent_plugins.validation import (
     DEFAULT_SPEC_VERSION,
     MCP_SCHEMA_FILENAME,
@@ -1021,7 +1022,7 @@ def load_and_map(
         # json.loads reads NaN, Infinity and -Infinity (not JSON) and 1e400 as non-finite (#1842).
         bad_path = _first_non_finite_number(cfg, MCP_FILENAME, set())
         if bad_path is not None:
-            raise ValueError(f"non-finite number (inf or nan) at {bad_path}")
+            raise ValueError(f"non-finite number (inf or nan) at {escape_and_cap(bad_path)}")
     except (OSError, ValueError, RecursionError) as exc:
         return MappedMcpResult(
             findings=(

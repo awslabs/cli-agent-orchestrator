@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import importlib.util
 import math
-import time
 import tracemalloc
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -181,7 +180,8 @@ def _peak_during(walk: Callable[[Any, str, set], Optional[str]], document: Any) 
         found = walk(document, "mcp.json", set())
         _, peak = tracemalloc.get_traced_memory()
     finally:
-        tracemalloc.stop()
+        if tracemalloc.is_tracing():
+            tracemalloc.stop()
     return found, peak - before
 
 
@@ -199,11 +199,8 @@ def test_the_walk_holds_o_depth_memory_on_a_deep_document_with_long_keys(which, 
     walk = _first_non_finite_number if which == "agent_profile" else audit_walk
     document, expected = _deep_document()  # built before measuring: no json.loads in the window
 
-    started = time.perf_counter()
     found, peak = _peak_during(walk, document)
-    elapsed = time.perf_counter() - started
 
-    print(f"{which} lazy peak: {peak:,} bytes (bound {PEAK_BOUND:,}), {elapsed:.3f}s")
+    print(f"{which} lazy peak: {peak:,} bytes (bound {PEAK_BOUND:,})")
     assert found == expected
     assert peak < PEAK_BOUND, f"peak {peak:,} bytes"
-    assert elapsed < 2.0

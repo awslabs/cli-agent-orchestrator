@@ -264,6 +264,32 @@ def _first_non_finite_number(value: Any, path: str, seen: set) -> Optional[str]:
     return path + "".join(reversed(segments))
 
 
+UNTRUSTED_TEXT_LIMIT = 200
+
+
+def _escape_and_cap(text: str, limit: int = UNTRUSTED_TEXT_LIMIT) -> str:
+    """Escape what a terminal could act on, and cap the length, of a plugin-controlled string.
+
+    A port of ``escape_and_cap`` in CAO's ``agent_plugins/untrusted_text.py``, written out
+    here for the same reason as ``_first_non_finite_number``: the script cannot import CAO.
+    Every character ``str.isprintable()`` rejects is written as a backslash escape: the C0
+    and C1 controls and DEL, U+2028 and U+2029, the bidirectional overrides and isolates,
+    the zero-width and format characters (U+200B-200F, U+FEFF, ...), non-ASCII spaces, lone
+    surrogates, private-use and unassigned code points. Printable text is returned byte for
+    byte. At most ``limit`` rendered characters are kept, then a marker with the original
+    length; an escape is never cut in half.
+    """
+    rendered: List[str] = []
+    used = 0
+    for char in text:
+        piece = char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        if used + len(piece) > limit:
+            return "".join(rendered) + f"... [cut here; {len(text)} characters in all]"
+        rendered.append(piece)
+        used += len(piece)
+    return "".join(rendered)
+
+
 def check_manifest(root: Path, schema: Dict[str, Any], report: Report) -> Optional[Dict[str, Any]]:
     path = root / "plugin.json"
     if not path.is_file():
@@ -354,7 +380,7 @@ def check_mcp(root: Path, schema: Dict[str, Any], report: Report) -> None:
             SKIPPED,
             "mcp.invalid_json",
             "mcp.json",
-            f"non-finite number (inf or nan) at {bad_path}; CAO refuses the whole file, "
+            f"non-finite number (inf or nan) at {_escape_and_cap(bad_path)}; CAO refuses the whole file, "
             "delivers none of its servers, and still loads the skills",
         )
         return
