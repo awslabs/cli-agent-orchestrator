@@ -48,6 +48,59 @@ check, inspect it, and run `cao backlog accept KEY --workplace SLUG`.
 The next refresh evaluates the saved acceptance. Acceptance applies to one
 workplace, item, and frozen check hash.
 
+## Git checks
+
+A `git_contains@1` leaf is done when a commit is on a local branch, for
+example when your work has landed on `main`:
+
+```bash
+cao backlog add kit:example --workplace demo --title "Land the change" \
+  --check '{"kind":"git_contains@1","repo":".","commit":"FULL_40_HEX_SHA","ref":"main"}'
+```
+
+- `repo` is a git repository below the registered root, as a relative path;
+  `.` is the root itself. Paths with `..`, empty or `.` segments are refused,
+  and so is a symlink anywhere on the way to the repository. A path may not
+  contain a colon (`:`), because git splits its discovery limit on colons.
+  The repository's own `.git` file or symlink, or its alternates, may still
+  point outside the root, so protect the root: anyone who can write in it can
+  make the leaf pass.
+- `commit` is a full 40-character lowercase SHA-1. A short SHA is refused.
+- `ref` is a branch name, read as exactly `refs/heads/REF`. It defaults to
+  `main`. Names that start with `-` or `refs/`, are `HEAD`, contain `..`, `@{`,
+  spaces, control characters or other characters outside letters, digits, `.`,
+  `_`, `/` and `-`, or are longer than 200 characters, are refused.
+- Other fields are refused. Backlog items accept this leaf; task records
+  don't.
+
+Each refresh reads the repository with four read-only git commands
+(`show-ref --verify`, `cat-file -e`, `cat-file -t` and `merge-base --is-ancestor`). They
+never fetch, and they run no code from the repository:
+
+- hooks and the file-system monitor are switched off on the command line;
+- every inherited `GIT_*` variable is dropped, and the system git config is
+  skipped;
+- git never looks for a repository above the named directory. When the path
+  above the repository contains a colon, for example in the root's own path,
+  the leaf reads `unknown` and no git runs;
+- every transport is refused, so a partial clone can't fetch a missing
+  object;
+- each command has a five-second limit, and one refresh spends at most about
+  five seconds reading git in total, across all its leaves. A leaf left when
+  that time runs out reads `unknown` with the others and is read again on the
+  next refresh.
+
+| What git reports | Leaf | Item |
+|---|---|---|
+| The branch contains the commit | `pass` | `done` |
+| The branch doesn't contain it yet | `fail` | Unchanged, for example `ready` |
+| The commit isn't in this clone | `fail` | Unchanged. Fetch it yourself; the backlog never fetches. |
+| The SHA names a tag, tree or blob, not a commit (tags aren't peeled) | `unknown` | `unknown` with `source_unavailable` |
+| No such branch, the repository can't be read, git is missing or too slow, or the refresh ran out of its git time | `unknown` | `unknown` with `source_unavailable` |
+
+Item details show the check and its last result. They don't say which
+`fail` case applies.
+
 ## Projection rules
 
 The first matching rule wins.
@@ -85,6 +138,12 @@ suggest a recheck when dependencies, remaining holds, and source health allow
 it. The filer or local operator can run `release KEY HOLD_REQUEST_ID`. Group approval freezes
 the current group members' open, unapproved checks as one operation.
 
+A hold can't name a git ref yet: `git:REPO:REF` references are a planned
+follow-up. To wait until a commit is on a branch, add a helper item whose
+check is a `git_contains@1` leaf (see [Git checks](#git-checks)), approve it,
+and hold the waiting item with `--on item:HELPER_KEY`. The hold clears when
+the helper item is done, which is when the branch contains the commit.
+
 Run `cao backlog park KEY --workplace SLUG --reason TEXT` to keep an open
 item queued after its prerequisites finish. Item details show its reason
 and include `parked` among its blockers. The reason is limited to 160
@@ -119,9 +178,10 @@ from the verified issuer and subject. A verified human channel for trusted
 approval and acceptance is a later capability.
 
 Registration pins an absolute directory and its filesystem identity. Only
-relative file checks below that root are supported. The server rejects
-symlink traversal during evidence reads and checks only regular files up to
-64 MiB. Protect the registered root and the files your checks trust.
+relative file and repository checks below that root are supported. The server
+rejects symlink traversal during evidence reads and checks only regular files
+up to 64 MiB. Protect the registered root and the files and repositories
+your checks trust.
 
 ## Replay and source health
 
@@ -329,9 +389,9 @@ The bound conductor starts work on a `ready` item with
 CAO then:
 
 1. reserves an attempt for the item, which reads `working / attempt_reserved`;
-2. creates and approves a task whose check is the item's check with its
-   person-only parts removed (an item with no worker-checkable part is refused
-   as `no_worker_check`);
+2. creates and approves a task whose check keeps only the artifact leaves of
+   the item's check (an item whose check has no artifact leaf, such as a git-
+   or person-only one, is refused as `no_worker_check`);
 3. links the task to the attempt and returns 201 with the attempt, the
    `task_id`, `reserved_until` and `next`, the `assign(task_id=...)` call to
    make.
@@ -353,7 +413,7 @@ in this order:
   between the caller check and the reservation;
 - `attempt_live`: the item already has a live attempt, which is in the body;
 - `item_not_ready`;
-- `no_worker_check`: the item's check has only person leaves;
+- `no_worker_check`: the item's check has no artifact leaf;
 - `heavy_capacity`: `backlog.max_heavy` live heavy attempts per workplace
   (default 2) are already open.
 

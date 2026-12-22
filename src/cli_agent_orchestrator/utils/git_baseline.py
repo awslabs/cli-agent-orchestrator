@@ -26,13 +26,10 @@ are ONE plan, on one machine or two (pinned by
 ``test_git_baseline.py::test_captures_no_branch_and_no_path``). The pair is therefore added exactly
 where the identity was otherwise path-only.
 
-ON THE DUPLICATION WITH ``worktree_service._run_git``. That function already has this module's exact
-never-raises contract, and it is private to a service whose purpose (worktree management) is unrelated to
-freezing a manifest. Promoting it would have been the THIRD Bolt-1-file promotion in a single Construction
-pass, so a second wrapper is accepted here for testability and layering rather than because the sibling was
-overlooked. **IF A THIRD CALLER EVER NEEDS A NEVER-RAISES GIT WRAPPER, CONSOLIDATE INTO A SHARED
-``utils/git.py`` RATHER THAN ADDING A FOURTH.** Two is a bounded, documented cost; three is a pattern nobody
-decided on.
+THE NEVER-RAISES GIT RUNNER AND THE SCRUBBED ENVIRONMENT LIVE IN ``utils/git.py``. ``_run_git`` and
+``_git_environment`` here only map that module's outcome to this module's closed reasons; a caller that
+needs to run git without raising uses ``utils/git.py`` too, rather than a wrapper of its own. This module
+kept its own copy until #1648, whose third caller moved the copies there.
 """
 
 import errno
@@ -42,6 +39,8 @@ import os
 import stat
 import subprocess
 from typing import Any, Dict, Optional, Union
+
+from cli_agent_orchestrator.utils.git import GitFailure, run_git, scrubbed_git_environment
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +127,7 @@ def root_identity(path: str) -> Dict[str, Any]:
 # Bounded so a hung git process cannot delay run start. Generous relative to the work — two local
 # invocations that read refs — because the point is to fail eventually, not quickly.
 _GIT_TIMEOUT_SECONDS = 10
+_GIT_PREFIX = ("git", "--no-optional-locks", "-c", "core.fsmonitor=false")
 _HASH_CHUNK_BYTES = 64 * 1024
 _UNTRACKED_HASH_BUDGET_BYTES = 64 * 1024 * 1024  # 64 MiB
 
@@ -183,36 +183,40 @@ def _run_git(
     Failures return a fixed reason, distinguishing a timeout, launch failure and nonzero exit.
     No stderr or working-directory value becomes a reason.
     """
-    try:
-        completed = subprocess.run(
-            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
-            cwd=cwd,
-            capture_output=True,
-            text=text,
-            timeout=_GIT_TIMEOUT_SECONDS,
-            env=environment,
-        )
-    except subprocess.TimeoutExpired:
-        return "git_timeout"
-    except OSError:
-        return "git_unavailable"
+    completed = _git(args, cwd, environment, text=text)
+    if isinstance(completed, GitFailure):
+        return _failure_reason(completed)
     if completed.returncode != 0:
         return "repository_unreadable"
     return completed
 
 
+def _git(
+    args: list[str], cwd: str, environment: Dict[str, str], *, text: bool = True
+) -> Union[subprocess.CompletedProcess[Any], GitFailure]:
+    return run_git(
+        args,
+        prefix=_GIT_PREFIX,
+        cwd=cwd,
+        env=environment,
+        timeout=_GIT_TIMEOUT_SECONDS,
+        output="text" if text else "bytes",
+    )
+
+
+def _failure_reason(failure: GitFailure) -> str:
+    """The closed reason for a git run that gave no exit code."""
+    if failure.kind == "timeout":
+        return "git_timeout"
+    if failure.kind == "unavailable":
+        return "git_unavailable"
+    # A decode or argument error was never caught here, and still is not: no reason changes.
+    raise failure.error
+
+
 def _git_environment() -> Dict[str, str]:
     """Return a deterministic Git environment with inherited redirects removed."""
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    environment.update(
-        {
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_OPTIONAL_LOCKS": "0",
-            "LC_ALL": "C",
-            "LANG": "C",
-        }
-    )
-    return environment
+    return scrubbed_git_environment()
 
 
 def _worktree_state(cwd: str, environment: Dict[str, str]) -> Dict[str, str]:
@@ -405,26 +409,9 @@ def derive_baseline(cwd: str, *, identity: Optional[Dict[str, Any]] = None) -> D
     marker_before = _git_marker_state(cwd)
     if marker_before is None:
         return {"available": False, "reason": "git_unavailable"}
-    try:
-        probe = subprocess.run(
-            [
-                "git",
-                "--no-optional-locks",
-                "-c",
-                "core.fsmonitor=false",
-                "rev-parse",
-                "--is-inside-work-tree",
-            ],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT_SECONDS,
-            env=environment,
-        )
-    except subprocess.TimeoutExpired:
-        return {"available": False, "reason": "git_timeout"}
-    except OSError:
-        return {"available": False, "reason": "git_unavailable"}
+    probe = _git(["rev-parse", "--is-inside-work-tree"], cwd, environment)
+    if isinstance(probe, GitFailure):
+        return {"available": False, "reason": _failure_reason(probe)}
     if probe.returncode != 0:
         marker_after = _git_marker_state(cwd)
         if marker_before is False and marker_after is False:
