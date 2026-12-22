@@ -116,3 +116,24 @@ row and the `❯ Press up to edit queued messages` placeholder fills it, so the
 raw walk never finds the input box. `TestLiveCaptureFixtures` asserts that
 verdict as-is rather than skipping it, so the gap is recorded; accepting the
 placeholder is a follow-up.
+
+## Collapsed pastes (a new worker's first task)
+
+Real `tmux capture-pane -p` snapshots at 220x50, taken on Linux on 2026-12-22 with
+tmux 3.4. The text was pasted as CAO pastes below tmux 3.7: hand-wrapped
+`ESC[200~ … ESC[201~` through `load-buffer` and `paste-buffer -r`. Enter was not
+sent, and the capture was taken 2 s after the paste. The texts are made up, and every line is numbered. The
+test folder's path is replaced by `<test-folder>` padded to the same length.
+
+| File | TUI | Composer content |
+|------|-----|------------------|
+| `claude_code_composer_paste_token.txt` | Claude Code 2.1.356 (Bedrock) | 300 lines, 30,000 characters, shown as `[Pasted text #4 +299 lines]` |
+| `kiro_cli_tui_composer_paste_token.txt` | kiro-cli 3.9.0, v2 engine | the same text, shown as `300 lines ▸   Press Tab to expand` |
+| `kiro_cli_tui_composer_two_paste_tokens.txt` | kiro-cli 3.9.0, v2 engine | a 10-line paste that Ctrl+C did not clear, then the 300-line one: `10 lines ▸  300 lines ▸` |
+| `codex_composer_paste_token.txt` | codex-cli 0.177.4 | the same text, shown as `[Pasted Content 30000 chars]` |
+| `codex_composer_draft.txt` | codex-cli 0.177.4 | 10 lines, 612 characters, shown in full |
+| `codex_composer_empty.txt` | codex-cli 0.177.4 | an empty box under the end of an earlier turn |
+
+Claude Code collapses a paste of 7 lines or more. Kiro collapses at 10 lines, and the
+older fixtures above show it at 3 and 5 lines. Codex shows 612 characters in full and
+collapses 30,000. One Enter submitted the 30,000-character paste on all three.
