@@ -48,6 +48,49 @@ check, inspect it, and run `cao backlog accept KEY --workplace SLUG`.
 The next refresh evaluates the saved acceptance. Acceptance applies to one
 workplace, item, and frozen check hash.
 
+## Git checks
+
+A `git_contains@1` leaf is done when a commit is on a local branch, for
+example when your work has landed on `main`:
+
+```bash
+cao backlog add kit:example --workplace demo --title "Land the change" \
+  --check '{"kind":"git_contains@1","repo":".","commit":"FULL_40_HEX_SHA","ref":"main"}'
+```
+
+- `repo` is a git repository below the registered root, as a relative path;
+  `.` is the root itself. Paths with `..`, empty or `.` segments, or a
+  symlink anywhere on the way are refused.
+- `commit` is a full 40-character lowercase SHA-1. A short SHA is refused.
+- `ref` is a branch name, read as `refs/heads/REF`. It defaults to `main`.
+  Names that start with `-`, contain `..`, `@{`, spaces, control characters or
+  other characters outside letters, digits, `.`, `_`, `/` and `-`, or are
+  longer than 200 characters, are refused.
+- Other fields are refused. Backlog items accept this leaf; task records
+  don't.
+
+Each refresh reads the repository with four read-only git commands
+(`rev-parse`, `cat-file -e`, `cat-file -t` and `merge-base --is-ancestor`). They
+never fetch, and they run no code from the repository:
+
+- hooks and the file-system monitor are switched off on the command line;
+- every inherited `GIT_*` variable is dropped, and the system git config is
+  skipped;
+- git never looks for a repository above the named directory;
+- every transport is refused, so a partial clone can't fetch a missing
+  object;
+- each command has a five-second limit.
+
+| What git reports | Leaf | Item |
+|---|---|---|
+| The branch contains the commit | `pass` | `done` |
+| The branch doesn't contain it yet | `fail` | Unchanged, for example `ready` |
+| The commit isn't in this clone | `fail` | Unchanged. Fetch it yourself; the backlog never fetches. |
+| No such branch, the repository can't be read, git is missing or too slow | `unknown` | `unknown` with `source_unavailable` |
+
+Item details show the check and its last result. They don't say which
+`fail` case applies.
+
 ## Projection rules
 
 The first matching rule wins.
@@ -120,9 +163,10 @@ from the verified issuer and subject. A verified human channel for trusted
 approval and acceptance is a later capability.
 
 Registration pins an absolute directory and its filesystem identity. Only
-relative file checks below that root are supported. The server rejects
-symlink traversal during evidence reads and checks only regular files up to
-64 MiB. Protect the registered root and the files your checks trust.
+relative file and repository checks below that root are supported. The server
+rejects symlink traversal during evidence reads and checks only regular files
+up to 64 MiB. Protect the registered root and the files and repositories
+your checks trust.
 
 ## Replay and source health
 
