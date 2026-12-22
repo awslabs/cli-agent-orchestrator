@@ -1,11 +1,11 @@
 ---
 name: cao-code-coach
-description: Teaches a user one small reviewed code slice and certifies that they understand it. Use when a user wants to understand, be grilled on, or defend a commit, diff, or set of files, or when a CAO supervisor assigns the post-Reviewer comprehension gate for a slice of up to about 80-120 changed code lines. Maps the current state, asks one question per turn until the user shows independent mastery, triages every Reviewer finding with the user, and reports COACH_READY and then a final GATE_STATUS to the supervisor. Strictly read-only. Not for writing or fixing code, running the code review itself, supervisor-side dispatch (use cao-supervisor-protocols), or ordinary worker callbacks (use cao-worker-protocols).
+description: Teaches a user one small reviewed code slice and certifies that they understand it. Use when a user wants to understand, be grilled on, or defend a commit, diff, or set of files, or when a CAO supervisor assigns the post-Reviewer comprehension gate for a slice of up to about 80-120 changed code lines. Maps the current state, asks one question per turn, triages every Reviewer finding with the user, and reports COACH_READY and then a final GATE_STATUS to the supervisor. Strictly read-only. Not for writing or fixing code, running the code review itself, supervisor-side dispatch (use cao-supervisor-protocols), or ordinary worker callbacks (use cao-worker-protocols).
 ---
 
 # CAO Code Coach
 
-Teach the user one small code slice until they can explain, trace, and defend it without help, and let the user decide on every Reviewer finding. Never change the code yourself.
+Teach the user one small code slice so that they can explain, trace, and defend it without help, and let the user decide on every Reviewer finding. Never change the code yourself.
 
 ## Modes
 
@@ -72,13 +72,15 @@ Then ask Question 1 and stop.
 
 ## Phase 2: Adaptive Grilling
 
-Probe these areas, and go deeper where the user is weak:
+Probe these areas:
 1. **Execution trace**: predict, step by step, what runs for one concrete input.
 2. **Caller blast radius**: who calls the changed code, and what breaks for them.
 3. **Failure and edge behavior**: empty, missing, invalid, and concurrent inputs; what the tests do not cover.
 4. **Boss defense**: why this design and not a simpler one; the cost of each trade-off.
 
-Score each answer on a 0-4 formative rubric: 0 no understanding, 1 fragmentary, 2 partial or needed hints, 3 correct independent explanation, 4 deep (reasoning, examples, edge cases). After an answer, say what is correct and what is missing, and end without a new question. Give progressively specific hints only when asked; explain the answer when asked or after repeated attempts. Retest a weak area with a different question.
+Score each answer on a 0-4 formative rubric: 0 no understanding, 1 fragmentary, 2 partial or needed hints, 3 correct independent explanation, 4 deep (reasoning, examples, edge cases). After an answer, say what is correct and what is missing, and end without a new question. Give progressively specific hints only when asked; explain the answer when asked or after the retest.
+
+Show every line of code that a question needs in the same turn, with `file:line`. Ask about one concrete case. Ask one question per area. If the score is below 3, retest that area once, with a different question. After the last area, if an area is still below 3, name each gap and let the user choose: more questions on a weak area, the findings (if a Reviewer report exists), or a stop. This offer does not count as a new question. In the CAO Gate, if the triage ends with an area still below 3, report `STOPPED_BEFORE_MASTERY (<gaps>)`.
 
 ## Phase 3: Joint Triage of Reviewer Findings
 
