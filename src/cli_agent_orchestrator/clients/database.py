@@ -72,7 +72,10 @@ from cli_agent_orchestrator.models.delegation import (
 from cli_agent_orchestrator.models.flow import Flow
 from cli_agent_orchestrator.models.inbox import InboxMessage, MessageStatus
 from cli_agent_orchestrator.models.kiro_engine import canonical_kiro_engine
-from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+from cli_agent_orchestrator.utils.sqlite_connection import (
+    RollbackOnFailedCommitConnection,
+    closing_transaction,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1691,7 +1694,10 @@ def _ensure_db_dir() -> None:
 
 # Module-level singletons
 _ensure_db_dir()
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False, "factory": RollbackOnFailedCommitConnection},
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
