@@ -538,6 +538,41 @@ class TestDuplicateStepIdRule:
         assert all("line 3" in f.message for f in findings)
         assert result.status == "pass"
 
+    def test_nested_first_use_is_first_in_the_file(self):
+        # ast.walk is breadth-first: the top-level call is visited before the
+        # nested one, so this pins the sort by source position.
+        source = (
+            SHIM_IMPORT
+            + "if True:\n"
+            + "    step('p', 'a', 'x', step_id='build', recovery='idempotent')\n"
+            + "step('p', 'a', 'y', step_id='build', recovery='idempotent')\n"
+        )
+        result = lint_script(source, "s.py")
+
+        findings = _findings_by_rule(result, "duplicate-step-id")
+        assert [f.line for f in findings] == [5]
+        assert "line 4" in findings[0].message
+
+    def test_unbound_calls_do_not_warn(self):
+        source = (
+            "runner.run_step('p', 'a', 'x', step_id='build')\n"
+            "runner.run_step('p', 'a', 'y', step_id='build')\n"
+        )
+        result = lint_script(source, "s.py")
+
+        assert _findings_by_rule(result, "duplicate-step-id") == []
+
+    def test_duplicate_warning_keeps_walk_order_with_other_rules(self):
+        source = (
+            "import random\n"
+            + SHIM_IMPORT
+            + "step('p', 'a', 'x', step_id='build', recovery='idempotent')\n"
+            + "step('p', 'a', 'y', step_id='build', recovery='idempotent')\n"
+        )
+        result = lint_script(source, "s.py")
+
+        assert [f.line for f in result.findings] == [1, 5]
+
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 # (file, name of the step-id helper its fan-out example defines)
