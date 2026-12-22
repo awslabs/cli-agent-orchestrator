@@ -102,6 +102,8 @@ class Note:
     header_tags: str = ""
     db: Optional[dict[str, Any]] = None
     text_tokens: frozenset[str] = field(default_factory=frozenset)
+    # The topic file could not be read: it has no title, lines or dates to report.
+    unreadable: bool = False
 
     @property
     def identity(self) -> tuple[str, str, str]:
@@ -248,10 +250,12 @@ def _read_note(container: str, path: Path, family_lines: int, lenient: bool) -> 
     wiki = path.parents[0]
     while wiki.name != "wiki":
         wiki = wiki.parent
+    unreadable = False
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
+        unreadable = True
     scope, scope_id = _identity_from_path(container, wiki, path)
     memory_type = "project"
     header_tags = ""
@@ -288,6 +292,7 @@ def _read_note(container: str, path: Path, family_lines: int, lenient: bool) -> 
         first_lines=body,
         dated_entries=dated,
         header_tags=header_tags,
+        unreadable=unreadable,
     )
     # CAO writes a new topic's title as ``# <key>``: such a title is the key, not text.
     text_title = "" if title == note.key else title
@@ -817,6 +822,12 @@ def check_expiry(store: Store) -> dict[str, Any]:
         for n in store.notes
         if n.identity not in indexed
     ]
+    unreadable = [
+        {"key": n.key, "scope": n.scope, "scope_id": n.scope_id}
+        for n in store.notes
+        if n.unreadable
+    ]
+    # A file that could not be read has no dates to find: it is counted apart.
     no_timestamp = [
         {
             "key": n.key,
@@ -825,7 +836,7 @@ def check_expiry(store: Store) -> dict[str, Any]:
             "db_created": _iso(_parse_db_time(n.db.get("created_at"))) if n.db else None,
         }
         for n in store.notes
-        if not n.dated_entries
+        if not n.dated_entries and not n.unreadable
     ]
     return {
         "retention_days": retention,
@@ -843,6 +854,8 @@ def check_expiry(store: Store) -> dict[str, Any]:
         "not_in_index_notes": not_in_index,
         "no_timestamp": len(no_timestamp),
         "no_timestamp_notes": no_timestamp,
+        "unreadable": len(unreadable),
+        "unreadable_notes": unreadable,
     }
 
 
@@ -1090,7 +1103,8 @@ def render_text(report: dict[str, Any]) -> list[str]:
             f"index lines not parsed {e['index_lines_not_parsed']}; "
             f"notes not in an index {e['not_in_index']}; "
             f"notes with no timestamp {e['no_timestamp']}; "
-            f"expiry last ran: {e['expiry_last_run']}"
+            + (f"unreadable notes {e['unreadable']}; " if e["unreadable"] else "")
+            + f"expiry last ran: {e['expiry_last_run']}"
         )
     if "recall" in checks:
         r = checks["recall"]

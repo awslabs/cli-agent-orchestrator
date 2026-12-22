@@ -881,6 +881,34 @@ def test_expiry_lists_unparsable_dates_missing_index_lines_and_untimestamped_not
     assert report["overdue"] == {"project": 0, "session": 0}
 
 
+def test_an_unreadable_topic_file_is_counted_apart_from_notes_with_no_timestamp(store, monkeypatch):
+    locked = store.note("locked-note")
+    store.note("no-heading", dates=())
+    refuse = [True]
+    real_read_text = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if refuse[0] and self == locked:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+    report = _run("--check", "expiry")["checks"]["expiry"]
+    text = _text("--check", "expiry")
+
+    assert report["unreadable"] == 1
+    assert report["unreadable_notes"] == [
+        {"key": "locked-note", "scope": "global", "scope_id": None}
+    ]
+    assert report["no_timestamp"] == 1
+    assert [n["key"] for n in report["no_timestamp_notes"]] == ["no-heading"]
+    assert "notes with no timestamp 1; unreadable notes 1;" in text
+    refuse[0] = False
+    assert "unreadable notes" not in _text("--check", "expiry")
+    assert _run("--check", "expiry")["checks"]["expiry"]["unreadable"] == 0
+
+
 def test_expiry_keeps_the_previous_scope_at_an_unknown_index_heading(store):
     """The sweep ignores a ``## `` heading that names no scope and keeps reading the
     entries below it under the previous scope; the doctor reads the index the same way."""
