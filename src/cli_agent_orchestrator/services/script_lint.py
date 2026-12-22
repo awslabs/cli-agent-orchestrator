@@ -11,7 +11,7 @@ guarantee). Path safety is the caller's job; ``display_path`` is used only
 for message rendering. ``lint_script`` never raises on bad input — a syntax
 error is a finding, not an exception (U1-BR-6).
 
-Rule catalogue — eight rules:
+Rule catalogue — nine rules:
 - ``syntax`` (ERROR) — ``ast.parse`` failed; anchored at ``e.lineno`` or 1.
   Also carries the pre-parse oversize verdict: a source over
   ``SCRIPT_LINT_MAX_SOURCE_CHARS`` is refused WITHOUT being parsed, because on
@@ -59,6 +59,10 @@ Rule catalogue — eight rules:
   text alone already breaks it (``f"review:{name}"``: no value of ``name`` can
   remove the colon, #1396). Other computed ids are left to the existing runtime
   validation because static analysis cannot resolve them.
+- ``duplicate-step-id`` (WARNING) — two or more CAO ``step()`` or
+  ``run_step()`` calls in the same script pass the same string-literal
+  ``step_id=``. Reported on each subsequent call in source order, naming the
+  line of the first; a warning because separate branches may never both run.
 
 ``status == "fail"`` iff at least one ERROR finding (U1-BR-1); ERRORs are
 mirrored into the legacy ``errors`` list as ``"line N: [rule_id] message"``
@@ -219,6 +223,7 @@ def _walk_tree(tree: ast.AST, findings: List[LintFinding]) -> None:
     """
     nodes = list(ast.walk(tree))
     cao_modules, cao_steps, cao_run_steps = _cao_workflow_bindings(tree, nodes)
+    literal_step_ids: list[tuple[int, int, str]] = []
     for node in nodes:
         if isinstance(node, ast.Call) and _is_bound_cao_step_call(
             node.func,
@@ -226,7 +231,9 @@ def _walk_tree(tree: ast.AST, findings: List[LintFinding]) -> None:
             cao_steps,
             cao_run_steps,
         ):
-            _check_literal_step_id(node, findings)
+            literal_id = _check_literal_step_id(node, findings)
+            if literal_id is not None:
+                literal_step_ids.append((node.lineno, node.col_offset, literal_id))
 
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -321,6 +328,8 @@ def _walk_tree(tree: ast.AST, findings: List[LintFinding]) -> None:
                         ),
                     )
                 )
+
+    _check_duplicate_step_ids(literal_step_ids, findings)
 
 
 def _cao_workflow_bindings(
@@ -479,8 +488,12 @@ def _is_run_step_call(func: ast.expr) -> bool:
     return False
 
 
-def _check_literal_step_id(node: ast.Call, findings: List[LintFinding]) -> None:
-    """Reject a literal step id the shared server-side identifier rule rejects."""
+def _check_literal_step_id(node: ast.Call, findings: List[LintFinding]) -> str | None:
+    """Reject a literal step id the shared server-side identifier rule rejects.
+
+    Returns the string-literal ``step_id`` when present so the walk can detect
+    duplicates in one pass without re-scanning call keywords.
+    """
     for keyword in node.keywords:
         if keyword.arg != "step_id":
             continue
@@ -498,6 +511,7 @@ def _check_literal_step_id(node: ast.Call, findings: List[LintFinding]) -> None:
                         ),
                     )
                 )
+            return value.value
         elif isinstance(value, ast.JoinedStr):
             # Only the f-string's own text is known statically. Any non-empty
             # run of a valid id is itself a valid id under WORKFLOW_NAME_RE (one
@@ -521,7 +535,31 @@ def _check_literal_step_id(node: ast.Call, findings: List[LintFinding]) -> None:
                         ),
                     )
                 )
-        return
+        return None
+    return None
+
+
+def _check_duplicate_step_ids(
+    occurrences: Sequence[tuple[int, int, str]],
+    findings: List[LintFinding],
+) -> None:
+    """Warn on repeated string-literal ``step_id=`` values in source order."""
+    first_seen: dict[str, int] = {}
+    for lineno, _col_offset, step_id in sorted(occurrences):
+        first_line = first_seen.get(step_id)
+        if first_line is None:
+            first_seen[step_id] = lineno
+        else:
+            findings.append(
+                LintFinding(
+                    rule_id="duplicate-step-id",
+                    severity="warning",
+                    line=lineno,
+                    message=(
+                        f"duplicate step_id '{step_id}' " f"(first used on line {first_line})"
+                    ),
+                )
+            )
 
 
 def _check_module(dotted: str, lineno: int, findings: List[LintFinding]) -> None:
