@@ -13,7 +13,7 @@ provider plus a model, launched. Six profiles ship built in
 records it locally. The pieces:
 
 - CLI: `src/cli_agent_orchestrator/cli/commands/profile.py` (`list`, `show`,
-  `validate`, `remove`, `templates`, `create`, `find`) and
+  `validate`, `remove`, `templates`, `create`, `find`, `preview`) and
   `cli/commands/install.py` (`cao install`).
 - Service: `install_agent()` in
   `src/cli_agent_orchestrator/services/install_service.py:1996`, plus
@@ -30,22 +30,26 @@ records it locally. The pieces:
 ## How a user reaches it
 
 ```bash
-cao profile list            # also show, validate, remove, templates, create, find
+cao profile list            # also show, validate, remove, templates, create, find, preview
 cao profile validate developer
 cao install developer --provider opencode_cli
 ```
 
-Three profile commands are for authoring and discovery, not launching.
+Four profile commands support authoring and discovery.
 `cao profile templates` lists the bundled scaffolding templates (AWS task
 templates such as `aws/sqs-monitor` and `aws/stepfunction`).
 `cao profile create --template <name> --config <config.json>` renders one
 template with values from the JSON config into a ready-to-install `.md`
-profile (`cli/commands/profile.py:281`); it writes a file only, so the result
+profile (`cli/commands/profile.py:353`); it writes a file only, so the result
 still needs `cao install <file>`. `cao profile find "<query>"` searches
 installed and built-in profiles by name, description, tags and capabilities
 and ranks matches by score (`--limit`, `--json` supported;
-`cli/commands/profile.py:350`); it is how a supervisor finds a suitable
+`cli/commands/profile.py:403`); it is how a supervisor finds a suitable
 profile when it does not know the name.
+`cao profile preview --provider mock_cli -- reviewer` reports the worker's
+default tool grants and delegation ceiling as JSON. Use the server's CAO
+installation and home. See the [workflow walkthrough](workflows.md#how-to-drive-it)
+for the output and the checks before requesting approval.
 
 `cao install` takes a built-in name, a local `.md` path, or an HTTPS URL.
 Provider precedence is the `--provider` flag, then the profile's frontmatter

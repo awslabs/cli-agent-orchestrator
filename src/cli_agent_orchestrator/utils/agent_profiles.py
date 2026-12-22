@@ -684,15 +684,21 @@ def load_agent_profile(agent_name: str) -> AgentProfile:
         raise RuntimeError(f"Failed to load agent profile '{agent_name}': {e}")
 
 
-def _profile_policy(profile: AgentProfile) -> dict[str, Any]:
-    """Resolve the same grants as launch, before step overrides and parent limits."""
+class ProfilePreviewError(ValueError):
+    """A fixed message safe to show without the profile or environment."""
+
+
+def _profile_policy(profile: AgentProfile, step_tools: Optional[List[str]]) -> dict[str, Any]:
+    """Resolve step grants as terminal creation does, before parent limits."""
     from cli_agent_orchestrator.agent_plugins.mcp_delivery import grantable_server_names
     from cli_agent_orchestrator.utils.delegation import resolve_delegate_tools
     from cli_agent_orchestrator.utils.tool_mapping import resolve_allowed_tools
 
-    tools = resolve_allowed_tools(
-        profile.allowedTools, profile.role, grantable_server_names(profile)
-    )
+    tools = step_tools
+    if tools is None:
+        tools = resolve_allowed_tools(
+            profile.allowedTools, profile.role, grantable_server_names(profile)
+        )
     return {
         "allowedTools": tools,
         "delegateTools": resolve_delegate_tools(profile.delegateTools, profile.role, tools),
@@ -701,21 +707,43 @@ def _profile_policy(profile: AgentProfile) -> dict[str, Any]:
     }
 
 
-def preview_profile_policy(agent_name: str) -> dict[str, Any]:
+def preview_profile_policy(
+    agent_name: str, step_tools: Optional[List[str]] = None
+) -> dict[str, Any]:
     """Only return policy fields that do not depend on managed .env values.
 
     Compare both policies from the same installed source, since launch expands
     the whole document, even credentials embedded in prompt or connection data.
     """
-    source = _read_agent_profile_source(agent_name)
-    preview = _profile_policy(parse_agent_profile_text(source, agent_name))
+    try:
+        source = _read_agent_profile_source(agent_name)
+    except UnicodeError:
+        raise ProfilePreviewError("Cannot verify the worker. Check its UTF-8 encoding.") from None
+    except ValueError:
+        raise ProfilePreviewError("Invalid worker name. Use the profile lookup name.") from None
     resolved = resolve_env_vars(source)
-    if (
-        resolved != source
-        and _profile_policy(parse_agent_profile_text(resolved, agent_name)) != preview
-    ):
-        raise ValueError("Environment expansion changes the profile policy")
-    return preview
+    # Launch validates the complete *expanded* profile. An unexpanded integer
+    # timeout or engine placeholder is not a valid value of the final type.
+    policy = _profile_policy(parse_agent_profile_text(resolved, agent_name), step_tools)
+    if resolved == source:
+        return policy
+
+    # Only the inputs to the reported grants matter for this comparison. Never
+    # return environment-derived data or include parser text in the diagnostic.
+    keys = ("role", "allowedTools", "delegateTools", "mcpServers", "permissionMode", "provider")
+    try:
+        raw = frontmatter.loads(source).metadata
+        fields = {key: raw[key] for key in keys if key in raw}
+        baseline = AgentProfile(name=agent_name, description="", **fields)
+        if _profile_policy(baseline, step_tools) == policy:
+            return policy
+    except Exception:
+        raise ProfilePreviewError(
+            "Cannot verify the unexpanded policy. Check placeholders in the profile and .env."
+        ) from None
+    raise ProfilePreviewError(
+        "Cannot verify the worker. Managed .env expansion changes the policy."
+    )
 
 
 def profile_declares_capability(profile_name: Optional[str], capability: str) -> bool:
