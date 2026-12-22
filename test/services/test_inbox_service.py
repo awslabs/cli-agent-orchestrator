@@ -2326,6 +2326,11 @@ class TestSwallowedEnterRecoveryOnRealComposers:
         def __init__(self, idle_screen, msg1_screen, msg1):
             super().__init__(idle_screen)
             self.msg1_screen, self.msg1 = msg1_screen, msg1
+            self.pastes = []
+
+        def send_keys(self, session, window, text, enter_count=1, **kw):
+            self.pastes.append(text)
+            super().send_keys(session, window, text, enter_count=enter_count, **kw)
 
         def get_history(self, *a, **k):
             return self.msg1_screen if self.composer == self.msg1 else self.screen
@@ -2350,6 +2355,27 @@ class TestSwallowedEnterRecoveryOnRealComposers:
                 "agy_composer_transcript_only.txt",
                 "agy_composer_transcript_and_draft.txt",
                 "Reply with exactly one word: PONG",
+            ),
+            (
+                "qwen_cli",
+                "qwen_cli_composer_transcript_only.txt",
+                "qwen_cli_composer_transcript_and_draft.txt",
+                "CAO record this retained draft only once",
+            ),
+            pytest.param(
+                "qwen_cli",
+                "qwen_cli_composer_launch_empty.txt",
+                "qwen_cli_composer_launch_draft.txt",
+                "CAO launch mode retains this draft once.",
+                id="qwen-default-launch-draft",
+            ),
+            pytest.param(
+                "qwen_cli",
+                "qwen_cli_composer_launch_empty.txt",
+                "qwen_cli_composer_launch_wrapped.txt",
+                "CAO wrap probe: keep the retained draft when a single input line "
+                "wraps across visible rows; confirm the trailing marker 82174 exactly once.",
+                id="qwen-default-launch-soft-wrap",
             ),
         ],
     )
@@ -2430,8 +2456,51 @@ class TestSwallowedEnterRecoveryOnRealComposers:
             # MSG2's own Enter lands (only MSG1's frame is captured for real).
             svc.deliver_pending("term-1", registry=MagicMock())  # MSG2
 
+        assert pane.pastes == [msg1, self.MSG2], "recovery must not paste again"
+        assert pane.enters == 3, "initial Enter, bare retry, and the second message's Enter"
         assert pane.submitted == [msg1, self.MSG2], "each message must reach the agent alone"
         assert pane.composer == ""
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "qwen_cli_composer_transcript_only.txt",
+        "qwen_cli_composer_slash_picker.txt",
+        "qwen_cli_composer_launch_empty.txt",
+        "qwen_cli_composer_launch_wrapped.txt",
+    ],
+)
+def test_qwen_recovery_never_submits_without_a_matching_draft(fixture):
+    from cli_agent_orchestrator.providers.qwen_cli import QwenCliProvider
+    from cli_agent_orchestrator.services import terminal_service as ts
+
+    provider = QwenCliProvider("term-1", "s", "w")
+    pane = MagicMock()
+    pane.get_history.return_value = (
+        TestSwallowedEnterRecoveryOnRealComposers.FIXTURES / fixture
+    ).read_text()
+    with (
+        patch.object(ts, "get_backend", return_value=pane),
+        patch.object(
+            ts, "get_terminal_metadata", return_value={"tmux_session": "s", "tmux_window": "w"}
+        ),
+        patch.object(ts.provider_manager, "get_provider", return_value=provider),
+        patch.object(ts, "send_special_key") as send_key,
+        patch.object(ts, "dispatch_input") as dispatch,
+    ):
+        assert ts.redeliver_dropped_message_with_boundary(
+            "term-1",
+            "CAO record this retained draft only once",
+            1,
+            provider=provider,
+            full_resend_requires_probe=True,
+            full_resend_requires_composer_evidence=True,
+            screen_may_show_previous_turn=True,
+        ) == (False, None)
+    pane.get_history.assert_called_once_with("s", "w", strip_escapes=True, visible_only=True)
+    send_key.assert_not_called()
+    dispatch.assert_not_called()
 
 
 class TestCodexNoStatusSubmitRecovery:
@@ -2595,9 +2664,6 @@ class TestInboxRecoveryCoverageByProvider:
         "grok_cli",
         "hermes",
         "kimi_cli",
-        # Qwen has no composer reader, so a swallowed submit cannot be retried
-        # safely without risking duplicate input.
-        "qwen_cli",
         "omp",
         "mock_cli",
         # Probe but no composer reader: the probe can confirm a working agent
@@ -2654,6 +2720,7 @@ class TestDialogGuardCoversSubmitRecovery:
         "antigravity_cli": "agy_",
         "claude_code": "claude_code",
         "codex": "codex",
+        "qwen_cli": "qwen_cli_",
     }
 
     def test_overlap_matches_providers_with_dialog_block_and_reader(self):
