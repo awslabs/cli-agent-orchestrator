@@ -141,9 +141,10 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
   per call and none after 8 s of CAO time, oldest cache first. A failed read leaves that
   session's cache as it was and the answer marked incomplete.
 * A failed Start returns `cao_error` with `detail.cao_status` and a fixed message. CAO's text
-  is never copied. Start accepts an optional `model` (at most 128 characters of
+  is never copied. Start accepts an optional `model` (1 to 128 characters of
   `[A-Za-z0-9._:/-]`). When set, the backend sends it as the `model` query parameter to
-  CAO's `POST /sessions`. When null or absent, no `model` parameter is sent.
+  CAO's `POST /sessions`. Send `null` or leave the field out for no model override; an empty
+  string is refused.
 * `GET /health` of CAO is read at start, after an outage and every 5 minutes (not every
   minute): the design budget of about 2.75 requests per tick leaves no room for it.
 * Closed-helper history is read four sessions per tick. `history_total` stays `null` until
