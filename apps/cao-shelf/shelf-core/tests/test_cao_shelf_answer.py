@@ -806,9 +806,7 @@ def test_start_model_bad_characters_refused_before_cao(rig: ActionsRig) -> None:
     assert rig.cao.writes() == []
 
 
-# The exact charset: CAO uses MODEL_ID_RE = r"^[A-Za-z0-9._:/-]+$" with
-# fullmatch; shelf-core uses MODEL_ID_PATTERN = r"[A-Za-z0-9._:/-]+" with
-# fullmatch. Both accept and refuse the same sample set.
+# Samples that CAO's MODEL_ID_RE and shelf-core's MODEL_ID_PATTERN must both accept or both refuse.
 _MODEL_ACCEPT = [
     "claude-sonnet-4-6",
     "o3",
@@ -831,34 +829,44 @@ _MODEL_REFUSE_PATTERN = [
     "at@sign",
     "paren(open",
 ]
+# CAO's own constants, read from this repository so that a change in CAO fails this test.
+_CAO_CONSTANTS = sup.ROOT.parents[2] / "src" / "cli_agent_orchestrator" / "constants.py"
 
 
-def test_model_pattern_matches_cao_regex(rig: ActionsRig) -> None:
-    from cao_shelf.actions import MODEL_ID_PATTERN
+def _cao_model_rule() -> tuple:
+    text = _CAO_CONSTANTS.read_text("utf-8")
+    pattern = re.search(r'^MODEL_ID_RE = r"([^"]+)"$', text, re.M)
+    max_len = re.search(r"^MODEL_ID_MAX_LEN = (\d+)$", text, re.M)
+    assert pattern and max_len, "CAO's MODEL_ID_RE or MODEL_ID_MAX_LEN moved; update this test"
+    return pattern.group(1), int(max_len.group(1))
 
-    cao_re = re.compile(r"^[A-Za-z0-9._:/-]+$")
+
+def test_model_pattern_matches_cao_regex() -> None:
+    from cao_shelf.actions import MODEL_ID_PATTERN, START
+
+    cao_pattern, cao_max_len = _cao_model_rule()
+    assert START["model"].max_len == cao_max_len
+    cao_re = re.compile(cao_pattern)
     shelf_re = re.compile(MODEL_ID_PATTERN)
     for sample in _MODEL_ACCEPT:
-        if len(sample) <= 128:
-            assert cao_re.fullmatch(sample), f"CAO should accept {sample!r}"
-            assert shelf_re.fullmatch(sample), f"shelf should accept {sample!r}"
+        assert cao_re.fullmatch(sample), f"CAO should accept {sample!r}"
+        assert shelf_re.fullmatch(sample), f"shelf should accept {sample!r}"
     for sample in _MODEL_REFUSE_PATTERN:
-        if sample:
-            assert cao_re.fullmatch(sample) is None, f"CAO should refuse {sample!r}"
-            assert shelf_re.fullmatch(sample) is None, f"shelf should refuse {sample!r}"
+        assert cao_re.fullmatch(sample) is None, f"CAO should refuse {sample!r}"
+        assert shelf_re.fullmatch(sample) is None, f"shelf should refuse {sample!r}"
 
 
 def test_start_schema_and_python_spec_agree_on_model() -> None:
-    from cao_shelf.actions import START
+    from cao_shelf.actions import MODEL_ID_PATTERN, START
 
     schema = sup.load(sup.SCHEMAS / "actions.schema.json")
-    start_props = schema["$defs"]["StartRequest"]["properties"]
     assert "model" in START, "Python START must have model"
-    assert "model" in start_props, "schema StartRequest must have model"
-    assert start_props["model"]["maxLength"] == START["model"].max_len
-    relay_props = schema["$defs"]["RelayStart"]["properties"]
-    assert "model" in relay_props, "schema RelayStart must have model"
-    assert relay_props["model"]["maxLength"] == START["model"].max_len
+    for name in ("StartRequest", "RelayStart"):
+        prop = schema["$defs"][name]["properties"].get("model")
+        assert prop is not None, f"schema {name} must have model"
+        assert prop["type"] == ["string", "null"]
+        assert prop["maxLength"] == START["model"].max_len
+        assert prop["pattern"] == f"^{MODEL_ID_PATTERN}$"
 
 
 def test_profiles_are_cached_for_a_minute(rig: ActionsRig) -> None:
