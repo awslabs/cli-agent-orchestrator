@@ -7,6 +7,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 
 from cli_agent_orchestrator.services.done_checks import (
     MAX_BRANCH_NAME,
+    MAX_GITHUB_NUMBER,
     MAX_REPO_PATH,
     valid_branch,
     valid_github_repo,
@@ -38,6 +39,7 @@ Rule = Literal[
     "dependency_pending",
     "parked",
     "active_hold",
+    "github_pending",
     "eligible",
     "check_passed",
     "cancelled",
@@ -198,6 +200,33 @@ class GitCheck(Body):
     ref: BranchName | None = None
 
 
+def _github_repo(value: str) -> str:
+    if not valid_github_repo(value):
+        raise ValueError("invalid GitHub repository")
+    return value
+
+
+GitHubNumber = Annotated[int, Field(ge=1, le=MAX_GITHUB_NUMBER)]
+
+
+class GitHubCheck(Body):
+    repo: Annotated[str, AfterValidator(_github_repo)]
+    pr: GitHubNumber
+
+
+class PRMergedCheck(GitHubCheck):
+    kind: Literal["pr_merged@1"]
+    base: BranchName | None = None
+
+    def model_post_init(self, __context: object) -> None:
+        if "base" in self.model_fields_set and self.base is None:
+            raise ValueError("omit the base to use main")
+
+
+class CIGreenCheck(GitHubCheck):
+    kind: Literal["ci_green@1"]
+
+
 class AllCheck(Body):
     all: Annotated[list["Check"], Field(min_length=1, max_length=16)]
 
@@ -206,7 +235,7 @@ class AnyCheck(Body):
     any: Annotated[list["Check"], Field(min_length=1, max_length=16)]
 
 
-Check = ArtifactCheck | PersonCheck | GitCheck | AllCheck | AnyCheck
+Check = ArtifactCheck | PersonCheck | GitCheck | PRMergedCheck | CIGreenCheck | AllCheck | AnyCheck
 AllCheck.model_rebuild()
 AnyCheck.model_rebuild()
 
@@ -299,7 +328,6 @@ class Release(Body):
     hold_id: Digest
 
 
-GitHubNumber = Annotated[int, Field(ge=1, le=9_999_999)]
 EpochMs = Annotated[int, Field(ge=0, le=2**63 - 1)]
 Generation = Annotated[int, Field(ge=1, le=2**63 - 1)]
 

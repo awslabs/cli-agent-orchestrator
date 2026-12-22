@@ -47,6 +47,7 @@ def prepare_facts(plan: requests.Plan, now: int) -> dict[str, Any]:
     # One git time budget for the whole refresh: a leaf read after it runs out is unknown.
     deadline = time.monotonic() + git_facts.GIT_REFRESH_BUDGET_SECONDS
     observations = {}
+    pull_requests = facts.github_prs(snapshot.sources, now)
     for item in snapshot.items.values():
         projection = snapshot.projections.get(item.item_id)
         if (
@@ -59,7 +60,11 @@ def prepare_facts(plan: requests.Plan, now: int) -> dict[str, Any]:
             item.check, item.check_hash, snapshot.workplace.root
         ):
             observations[item.item_id] = facts.read_check(
-                item.check, snapshot.workplace, _available(snapshot, item, now), deadline
+                item.check,
+                snapshot.workplace,
+                _available(snapshot, item, now),
+                deadline,
+                pull_requests=pull_requests,
             )
     return observations
 
@@ -686,6 +691,13 @@ def project(
                 current,
                 item_id in conflicts,
             )
+            if (
+                rule == "eligible"
+                and item.check is not None
+                and facts.has_pending_github(item.check, observations[item_id])
+                and tasks.derived_check(item.check) is None
+            ):
+                state, rule = "waiting", "github_pending"
             if rule == "attempt_conflict" and (prior is None or prior.rule != rule):
                 live_id, closed_id, assignment_id = conflicts[item_id]
                 history.record(

@@ -10,7 +10,9 @@ from typing import Any, Iterator, cast
 
 from cli_agent_orchestrator.services.done_checks import (
     BACKLOG_KINDS,
+    CI_GREEN,
     GIT_CONTAINS,
+    GITHUB_KINDS,
     MAX_ARTIFACT_BYTES,
     PERSON_ACCEPTANCE_CHANNEL,
     canonical_hash,
@@ -19,7 +21,14 @@ from cli_agent_orchestrator.services.done_checks import (
 from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.done_checks import validate_check
 
-from .models import LOCAL_OPERATOR, Result, Workplace
+from .models import (
+    GITHUB_SOURCE_PREFIX,
+    LOCAL_OPERATOR,
+    GitHubPullRequest,
+    Result,
+    Source,
+    Workplace,
+)
 
 
 @dataclass(frozen=True)
@@ -138,15 +147,48 @@ def addressed_to_local_operator(check: dict | None) -> bool:
     )
 
 
+def github_prs(sources: dict[str, Source], now: int) -> dict[tuple[str, int], GitHubPullRequest]:
+    return {
+        (key.removeprefix(GITHUB_SOURCE_PREFIX), pr.pr): pr
+        for key, source in sources.items()
+        if source.github is not None and source.github_confirmed and source.available(now)
+        for pr in source.github.facts.prs
+    }
+
+
+def github_observation(spec: dict, pr: GitHubPullRequest | None) -> dict | None:
+    if pr is None or (spec["kind"] == CI_GREEN and pr.ci is None):
+        return None
+    return {"state": pr.state, "base": pr.base, "ci": pr.ci}
+
+
+def has_pending_github(spec: dict, observed: Any) -> bool:
+    children = _children(spec)
+    if children is not None:
+        return any(has_pending_github(child, fact) for child, fact in zip(children, observed))
+    return spec["kind"] in GITHUB_KINDS and evaluate_facts(spec, observed) != "pass"
+
+
 def read_check(
-    spec: dict, workplace: Workplace, source_available: bool, deadline: float | None = None
+    spec: dict,
+    workplace: Workplace,
+    source_available: bool,
+    deadline: float | None = None,
+    *,
+    pull_requests: dict[tuple[str, int], GitHubPullRequest] | None = None,
 ) -> Any:
     """Read a check's facts. ``deadline`` (``time.monotonic()``) bounds the git reads only."""
     children = _children(spec)
     if children is not None:
-        return [read_check(child, workplace, source_available, deadline) for child in children]
+        return [
+            read_check(child, workplace, source_available, deadline, pull_requests=pull_requests)
+            for child in children
+        ]
     if spec["kind"] == "person_accepted@1" or not source_available:
         return None
+    if spec["kind"] in GITHUB_KINDS:
+        pr = pull_requests.get((spec["repo"], spec["pr"])) if pull_requests is not None else None
+        return github_observation(spec, pr)
     try:
         if spec["kind"] == GIT_CONTAINS:
             return read_git(spec, workplace, deadline)

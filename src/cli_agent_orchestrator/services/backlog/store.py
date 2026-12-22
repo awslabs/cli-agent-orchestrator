@@ -340,7 +340,7 @@ def show(
         } | {"overdue": hold["returns_at"] is not None and now >= hold["returns_at"]}
 
     blockers: list[Rule] = []
-    if projection.rule in ("invalid_check", "source_unavailable"):
+    if projection.rule in ("invalid_check", "source_unavailable", "github_pending"):
         blockers.append(projection.rule)
     if live is not None:
         conflict = projection.rule == "attempt_conflict"

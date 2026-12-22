@@ -1,8 +1,11 @@
 """GitHub observations through the backlog API, using an isolated database."""
 
+import hashlib
 import json
 import sqlite3
 from test.api.test_backlog import (  # noqa: F401
+    ARTIFACT,
+    PERSON,
     WORKPLACE,
     add,
     approval,
@@ -17,6 +20,7 @@ from test.api.test_backlog import (  # noqa: F401
 from test.api.test_backlog_attempts import clock  # noqa: F401
 from test.api.test_backlog_attempts import configure as configure_attempts
 from test.api.test_backlog_attempts import feed, observe, rows, tables
+from test.api.test_backlog_conductor import cao, conducted, started, task_row  # noqa: F401
 from uuid import uuid4
 
 import pytest
@@ -299,3 +303,249 @@ def test_facts_persist_and_are_scoped_by_workplace(isolated, tmp_path, clock):
             assert source.github.facts_generation == initial
             assert source.github.confirmed_generation == confirmed_at
             assert [entry.pr for entry in source.github.facts.prs] == [pr_number]
+
+
+def pr_check(number=5, *, kind="pr_merged@1", **fields):
+    return {"kind": kind, "repo": REPO, "pr": number, **fields}
+
+
+def approved_check(api, key, check, **fields):
+    add(api, key, check, **fields)
+    approval(api, key)
+
+
+def outcome(api, key="one"):
+    item = show(api, key)
+    return item["state"], item["rule"], item["check_result"]
+
+
+def test_merged_fact_completes_in_same_refresh_and_latches(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        refresh(api)
+        assert outcome(api) == ("unknown", "source_unavailable", "unknown")
+        receipt = file(api, clock[0], facts={"prs": [pr(state="merged")]})
+        projected = refresh(api)
+        applied = status(api, receipt)
+        assert applied["status"] == "applied"
+        assert outcome(api) == ("done", "check_passed", "pass")
+        assert show(api, "one")["done_at"] == applied["applied_at"] == projected["computed_at"]
+        clock[0] += 1
+        file(api, clock[0], facts={"prs": [pr()]})
+        refresh(api)
+        assert outcome(api) == ("done", "check_passed", "pass")
+
+
+def test_open_wrong_base_and_closed_prs_wait(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    release = hashlib.sha256(b"release").hexdigest()[:16]
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        approved_check(api, "branch", pr_check(base="release"))
+        for entry, result in (
+            (pr(), "unknown"),
+            (pr(state="merged", base=release), "fail"),
+            (pr(state="closed"), "fail"),
+        ):
+            clock[0] += 1
+            file(api, clock[0], facts={"prs": [entry]})
+            refresh(api)
+            assert outcome(api) == ("waiting", "github_pending", result)
+            item = show(api, "one")
+            assert item["blockers"] == ["github_pending"]
+            assert item["ready_since"] is None
+        assert outcome(api, "branch") == ("done", "check_passed", "pass")
+
+
+def test_each_ci_value_and_absent(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    entries = (
+        ("green", ("done", "check_passed", "pass")),
+        ("red", ("waiting", "github_pending", "fail")),
+        ("red_shared", ("waiting", "github_pending", "unknown")),
+        ("pending", ("waiting", "github_pending", "unknown")),
+        ("incomplete", ("waiting", "github_pending", "fail")),
+        (None, ("unknown", "source_unavailable", "unknown")),
+    )
+    with client() as api:
+        register(api, tmp_path)
+        facts = []
+        for number, (value, _) in enumerate(entries, 1):
+            approved_check(api, f"ci-{number}", pr_check(number, kind="ci_green@1"))
+            facts.append(pr(number, **({"ci": value} if value is not None else {})))
+        file(api, clock[0], facts={"prs": facts})
+        refresh(api)
+        for number, (_, expected) in enumerate(entries, 1):
+            assert outcome(api, f"ci-{number}") == expected
+
+
+def test_missing_degraded_and_unconfirmed_pr_facts(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        refresh(api)
+        assert outcome(api) == ("unknown", "source_unavailable", "unknown")
+        for fields in (
+            {"facts": {"prs": [pr(6)]}},
+            {"facts": {"prs": [pr()]}},
+            {"health": "degraded"},
+            {"facts": {"prs": [pr()]}},
+            {},
+        ):
+            clock[0] += 1
+            receipt = file(api, clock[0], **fields)
+            refresh(api)
+            assert status(api, receipt)["status"] == "applied"
+            if fields == {"facts": {"prs": [pr()]}}:
+                assert outcome(api) == ("waiting", "github_pending", "unknown")
+            else:
+                assert outcome(api) == ("unknown", "source_unavailable", "unknown")
+
+
+def test_age_is_read_time_and_ttls_have_exact_boundaries(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    now = clock[0]
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        approved_check(api, "plain", ARTIFACT, source_key="feed")
+        file(api, now - 3_599_999, facts={"prs": [pr()]})
+        feed(api, 1)
+        refresh(api)
+        assert outcome(api) == ("waiting", "github_pending", "unknown")
+        clock[0] = now + 1
+        refresh(api)
+        assert outcome(api) == ("unknown", "source_unavailable", "unknown")
+        clock[0] = now + 599_999
+        refresh(api)
+        assert show(api, "plain")["state"] == "ready"
+        clock[0] = now + 600_000
+        refresh(api)
+        assert show(api, "plain")["rule"] == "source_unavailable"
+
+
+def test_clock_rollback_immediately_hides_future_facts(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    now = clock[0]
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        clock[0] = now + 86_400_000
+        file(api, clock[0], facts={"prs": [pr()]})
+        refresh(api)
+        assert outcome(api) == ("waiting", "github_pending", "unknown")
+        clock[0] = now
+        refresh(api)
+        assert outcome(api) == ("unknown", "source_unavailable", "unknown")
+        receipt = file(api, now, facts={"prs": [pr(state="merged")]})
+        refresh(api)
+        assert status(api, receipt)["status"] == "applied"
+        assert outcome(api) == ("done", "check_passed", "pass")
+
+
+def test_renewal_extends_age_but_wrong_generation_does_not(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    initial = clock[0]
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        file(api, initial, facts={"prs": [pr()]})
+        refresh(api)
+        clock[0] = initial + 3_600_000
+        file(api, clock[0], unchanged_since=initial)
+        refresh(api)
+        assert outcome(api) == ("waiting", "github_pending", "unknown")
+        clock[0] += 3_600_000
+        bad = file(api, clock[0], unchanged_since=initial + 3_600_000)
+        refresh(api)
+        assert status(api, bad)["reason"] == "stale_generation"
+        assert outcome(api) == ("unknown", "source_unavailable", "unknown")
+
+
+def test_person_fallback_and_person_after_merge(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "either", {"any": [pr_check(), PERSON]})
+        approved_check(api, "both", {"all": [pr_check(), PERSON]})
+        file(api, clock[0], facts={"prs": [pr()]})
+        refresh(api)
+        either = show(api, "either")
+        accepted = api.post(
+            f"{WORKPLACE}/items/{either['item_id']}/accept",
+            json={"check_hash": either["check_hash"]},
+            headers={"Idempotency-Key": "accept-either"},
+        )
+        assert accepted.status_code == 202, accepted.text
+        refresh(api)
+        assert outcome(api, "either") == ("done", "check_passed", "pass")
+        assert outcome(api, "both") == ("waiting", "github_pending", "fail")
+        clock[0] += 1
+        file(api, clock[0], facts={"prs": [pr(state="merged")]})
+        refresh(api)
+        assert outcome(api, "both") == ("ready", "eligible", "fail")
+
+
+def test_live_attempt_precedes_github_pending(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure_attempts(settings)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        file(api, clock[0], facts={"prs": [pr()]})
+        feed(api, 1)
+        opened = observe(api)
+        refresh(api)
+        assert status(api, opened)["status"] == "applied"
+        assert outcome(api) == ("working", "attempt_external", "unknown")
+
+
+def test_fix_ci_can_complete_without_report_or_start_with_report_only(cao, tmp_path, clock):
+    database, _, _ = cao
+    ci = pr_check(kind="ci_green@1")
+    check = {"any": [ci, {"all": [ARTIFACT, ci]}]}
+    with client() as api:
+        conducted(api, tmp_path, "work", "green", check=check)
+        file(api, clock[0], facts={"prs": [pr(ci="red")]})
+        refresh(api)
+        assert outcome(api, "work") == ("ready", "eligible", "fail")
+        started_attempt = started(api, "work")
+        task = task_row(database, started_attempt["task_id"])
+        assert json.loads(task["done_check"]) == ARTIFACT
+        clock[0] += 1
+        file(api, clock[0], facts={"prs": [pr(ci="green")]})
+        refresh(api)
+        assert not (tmp_path / ARTIFACT["path"]).exists()
+        assert outcome(api, "green") == ("done", "check_passed", "pass")
+        assert outcome(api, "work") == ("done", "check_passed", "pass")
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        pr_check(repo="Owner/repo"),
+        pr_check(number=True),
+        pr_check(base="-main"),
+        pr_check(kind="ci_green@1", base="main"),
+        pr_check(title="not part of the check"),
+    ],
+)
+def test_invalid_github_leaves_are_rejected(isolated, tmp_path, check):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        response = post(api, {"kind": "add", "key": "bad", "title": "Bad", "check": check})
+        assert response.status_code == 422, response.text
