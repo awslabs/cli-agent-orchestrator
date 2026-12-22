@@ -1230,19 +1230,18 @@ def _ok_response(payload: Any) -> MagicMock:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "tool_name, args, kwargs, http_method",
+    "tool_name, args, http_method",
     [
-        ("render_dashboard", (), {}, "get"),
-        ("render_agent_view", ("t1",), {}, "get"),
-        ("render_graph_view", ("memory",), {}, "get"),
-        ("submit_command", ("interrupt", {"terminal_id": "t1"}), {}, "post"),
+        ("render_dashboard", (), "get"),
+        ("render_agent_view", ("t1",), "get"),
+        ("render_graph_view", ("memory",), "get"),
+        ("submit_command", ("interrupt", {"terminal_id": "t1"}), "post"),
     ],
 )
 async def test_app_tool_http_call_runs_off_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
     tool_name: str,
     args: tuple,
-    kwargs: Dict[str, Any],
     http_method: str,
 ) -> None:
     """Each tool's blocking requests call must not run on the event-loop thread.
@@ -1259,11 +1258,11 @@ async def test_app_tool_http_call_runs_off_the_event_loop(
 
     def _record_thread(url: str, params=None, headers=None, timeout=None):
         call_threads.append(threading.get_ident())
-        # An empty list serves /sessions, the terminal listing and the rest.
-        return _ok_response([] if "/sessions" in url and not url.endswith("/key") else {})
+        # The /sessions routes return lists; every other route here returns a dict.
+        return _ok_response([] if "/sessions" in url else {})
 
     monkeypatch.setattr(app_tools.requests, http_method, _record_thread)
-    await tool(*args, **kwargs)
+    await tool(*args)
 
     assert call_threads, f"{tool_name} made no requests.{http_method} call"
     assert all(
