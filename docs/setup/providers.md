@@ -10,8 +10,8 @@ undo: true
 
 # Set up a provider for CAO: a runbook an agent can follow
 
-Hermes, Kimi Code and OpenCode (the second wave) and Copilot, Cursor, Antigravity, Qwen,
-MiniMax, OMP and Grok (the third wave) use this standalone guide with a running CAO until
+Hermes, Kimi Code, OpenCode, Copilot, Cursor, Antigravity, Qwen, MiniMax, OMP and Grok
+use this standalone guide with a running CAO until
 [Install CAO and launch a first supervisor](install.md) supports them.
 
 **Why a runbook.** Sign-in prompts can block launch. The server and pane can pick different
@@ -380,10 +380,10 @@ cao session send "$SESSION" "Reply with one line: the names of your tools that c
 **What you should see:** a reply that names `assign`, `handoff` and `send_message`. If they
 are missing, the provider section's MCP check says where it broke.
 
-### Second-wave supervisor round trip
+### Supervisor round trip
 
-> **User step.** The signed-in round trip is pending for the second- and third-wave providers (every provider
-> here except Claude Code, Codex and Kiro CLI v2).
+> **User step.** The signed-in round trip is pending for every provider here except
+> Claude Code, Codex and Kiro CLI v2.
 > Confirm the supervisor's provider with `cao session status "$SESSION"` and get approval for model calls and cost.
 > Verify the enabled flat profile's provider as in [step 5](#5-launch-under-cao).
 > For both workers, verify the live provider and actual pane working directory. Pass the approved directory only if the
@@ -987,7 +987,7 @@ See [Per-Worker KIMI_CODE_HOME](../kimi-cli.md#per-worker-kimi_code_home) for co
 **5–6. Launch and verify.** Set `PROVIDER=kimi_cli` and follow
 [shared launch](#5-launch-under-cao) from the approved workspace. The operator checks logs locally and reports only `kimi_dialect_resolved`, `kimi_runtime_home_built` or `kimi_runtime_home_trust_skip`, the dialect label and whether `cao-mcp-server` is listed. Expect `dialect=code` and a built runtime home.
 Stop and ask on a skipped, truncated or `not-a-directory` trust snapshot.
-Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and use the first assigned worker in the [round trip](#second-wave-supervisor-round-trip) to check trust. Verify its callback and directory before handoff. Stop on a trust prompt or refusal.
+Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and use the first assigned worker in the [round trip](#supervisor-round-trip) to check trust. Verify its callback and directory before handoff. Stop on a trust prompt or refusal.
 
 **7. Undo.** Follow [shared Undo](#7-undo). CAO removes the stopped
 worker's runtime home on cleanup. The user reverses the trust granted
@@ -1072,7 +1072,7 @@ preview or launch. Stop on any mismatch.
 
 **6. MCP check** (pending user step). Have the operator confirm the inline `--additional-mcp-config` includes
 `cao-mcp-server` for this terminal and report yes/no only. Follow the
-[shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
+[shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#supervisor-round-trip).
 Stop if a tool is missing or CAO reports `Copilot initialization timed out after 60 seconds`.
 
 **7. Undo.** Follow [shared Undo](#7-undo). With approval, the user removes the recorded Copilot agent file only if its
@@ -1115,7 +1115,7 @@ Expect idle after the composer appears.
 
 **6. MCP check** (pending user step). The operator privately checks `<CAO home>/tmp/<terminal-id>-cursor-plugins/plugin.json`
 for this terminal's `cao-mcp-server` and reports yes/no. See the [generated plugin manifest](../cursor-cli.md#agent-profile-integration).
-Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
+Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#supervisor-round-trip).
 Stop on missing tools or an MCP approval dialog.
 
 **7. Undo.** Use [shared Undo](#7-undo). CAO removes its plugin directory. The user handles native trust changes.
@@ -1151,7 +1151,7 @@ via `caoTerminalIds`. Each `agy` starts all entries and inherits its own `CAO_TE
 **6. MCP check** (pending user step). Have the operator check the generated `cao-mcp-server-<digest>` entry and
 the terminal's ownership privately. Report yes/no only.
 Expect the `? for shortcuts` ready footer and follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up)
-and [supervisor round trip](#second-wave-supervisor-round-trip). Stop if readiness or tools cannot be verified.
+and [supervisor round trip](#supervisor-round-trip). Stop if readiness or tools cannot be verified.
 
 **7. Undo.** Follow [shared Undo](#7-undo). CAO releases each stopped terminal's registrations and removes entries with
 their last owner. The user verifies this run's terminal IDs are absent from `caoTerminalIds`, entries with other owners
@@ -1189,7 +1189,7 @@ CAO writes a private `--mcp-config` file and `--json-file` journal. Confirm scre
 private (see [Qwen status notes](../qwen-cli.md#status-and-response-handling)).
 
 **6. MCP check** (pending user step). The operator checks the server's `cao_qwen_mcp_*.json` named by `--mcp-config`
-for this terminal's MCP entry and reports yes/no. Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
+for this terminal's MCP entry and reports yes/no. Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#supervisor-round-trip).
 Use `mcp__cao-mcp-server__send_message` for the callback. CAO passes `--exclude-tools send_message` to prevent
 the native tool from intercepting it. Stop on an auth picker, missing tools or an unacknowledged dispatch.
 
@@ -1221,7 +1221,7 @@ Set `PROVIDER=mcode` and follow [shared launch](#5-launch-under-cao). CAO puts t
 Expect `CAO_MCODE_READY` and a settled bootstrap. Stop on a login screen, approval prompt or timeout.
 
 **6. MCP check** (pending user step). Have the operator check the generated Plugin for this terminal's
-`cao-mcp-server` and report yes/no. Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip). Stop on missing tools.
+`cao-mcp-server` and report yes/no. Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#supervisor-round-trip). Stop on missing tools.
 
 **7. Undo.** Follow [shared Undo](#7-undo). CAO removes its private terminal data directory. The user owns source-home edits.
 
@@ -1246,7 +1246,7 @@ CAO writes its [paste overlay and role context](../omp-cli.md#native-configurati
 **6. MCP check** (pending user step). The extension's `.mcp.json` is delivered via `--extension`. Native
 same-name entries take precedence.
 The user privately confirms the entry resolves to this CAO and isn't shadowed. Report yes/no and stop on a conflict. Follow the
-[shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
+[shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#supervisor-round-trip).
 
 **7. Undo.** Follow [shared Undo](#7-undo). CAO removes its per-terminal files. The user handles native configuration edits.
 
@@ -1283,7 +1283,7 @@ prompt. The user resolves project config before retrying.
 
 **6. MCP check** (pending user step). The operator privately checks `cao-mcp-server` and this terminal's identity in `config.toml`
 in the terminal home under `<CAO home>/grok/terminals/` and reports yes/no (see [private Grok home](../grok-cli.md#mcp-isolation)).
-Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
+Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#supervisor-round-trip).
 Stop on missing tools.
 
 **7. Undo.** Follow [shared Undo](#7-undo). CAO removes its generated home and auth link. The user owns source-home and project edits.

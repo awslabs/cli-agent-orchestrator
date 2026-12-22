@@ -41,11 +41,14 @@ finding codes and recall behavior.
   source note. Your own vault can show the same finding for links that work
   in Obsidian. The demo README's zero-finding baseline is incorrect. For
   this walkthrough, run `./vault-demo.sh up` in the demo's folder of a CAO
-  checkout. It writes seven Markdown files under `DemoVault` in
-  `${CAO_VAULT_DEMO_DIR:-${TMPDIR:-/tmp}/cao-vault-demo}`.
-  Copy the six `Notes/*.md` files into a disposable vault; step 4 adds the
-  seventh, `CAO/Agent Notes.md`. Use a separate CAO home. The
-  demo's `up` command already applies its own index. [Repository demo](../../examples/integrations/obsidian-vault-demo/README.md)
+  git checkout, with `git`, `uv` and `sqlite3` on `PATH`. It writes seven
+  Markdown files under `DemoVault` in
+  `${CAO_VAULT_DEMO_DIR:-${TMPDIR:-/tmp}/cao-vault-demo}`, and stops if that
+  demo directory already exists; then set `CAO_VAULT_DEMO_DIR` to a new path.
+  Copy the `Notes` folder, with its six `.md` files, into the root of a
+  disposable vault; step 4 adds the seventh, `CAO/Agent Notes.md`. Use a
+  separate CAO home. The demo's `up` command already applies its own index.
+  [Repository demo](../../examples/integrations/obsidian-vault-demo/README.md)
 - The HTTP checks below use a local server with auth off. If auth is on, use
   the user's existing authenticated client for the same requests with read
   access and keep credentials out of the transcript.
@@ -190,6 +193,11 @@ mapping, a nonempty canonical project ID. Use that ID in step 5.
 For a mapped scope with an existing native note, record its key and scope.
 For example, use the agreed global key and ask the server for its source.
 
+These requests use global scope. For a project key, use
+`?scope=project&scope_id=<resolved project ID>` instead of `?scope=global`
+here and in the native-key checks of steps 8 and 10. It then prints
+`<native key> project native`.
+
 ```bash
 NATIVE_KEY='<existing native global memory key>'
 curl -fsS "http://127.0.0.1:${PORT}/memory/${NATIVE_KEY}?scope=global" | "$CAO_PY" -c 'import json, sys; row = json.load(sys.stdin); print(row["key"], row["scope"], row["source_kind"])'
@@ -199,11 +207,6 @@ With the user's OK, follow [Back up settings.json](snippets.md#back-up-settingsj
 Keep the printed backup or absence marker path and retain that file until
 the user chooses to close the Undo window. If this scope starts empty,
 record that baseline and proceed with the backup.
-
-These requests use global scope. For a project key, use
-`?scope=project&scope_id=<resolved project ID>` instead of `?scope=global`
-here and in the native-key checks of steps 8 and 10. It then prints
-`<native key> project native`.
 
 **What you should see** is `<native key> global native` for the global
 baseline when one exists, followed by the settings path and the backup or
@@ -323,8 +326,10 @@ The example sets the explicit recall limit to the injection scope budget
 and uses the default [scan bounds](../obsidian-vault.md#scan-selection-and-bounds).
 Both mappings set `inject: false`, so the 1000 cap only clips explicit recall:
 a longer note body comes back cut, ending in `[Content truncated for recall]`.
-It also avoids the warning CAO logs for a cap above 1000. Keep the
-default 4096 if full bodies matter.
+It also avoids the warning CAO logs for a cap above 1000. The default,
+4096, still cuts a body longer than 4096 characters and logs that warning.
+If full bodies matter, set a higher cap, up to the limit of 65536. It logs
+the warning too, and a body longer than the cap is still cut.
 
 Follow [Restart the server and wait for health](snippets.md#restart-the-server-and-wait-for-health)
 and present the exact stop and start actions when asking for the user's OK.
