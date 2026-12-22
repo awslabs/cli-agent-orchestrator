@@ -521,12 +521,11 @@ class TestRestartAfterTyping:
         _, second = list_open_edges_out_of(S)
         real_close = svc._close_and_notify
 
-        def close_then_reply(*args):
-            claimed = real_close(*args)
+        def reply_then_close(*args):
             mark_reply_in_flight(second.id, create_inbox_message(W, S, "answer").id)
-            return claimed
+            return real_close(*args)
 
-        monkeypatch.setattr(svc, "_close_and_notify", close_then_reply)
+        monkeypatch.setattr(svc, "_close_and_notify", reply_then_close)
         assert _stop(busy, W) == 1
         assert [e.id for e in list_open_edges_out_of(S)] == [second.id]
 
@@ -618,18 +617,17 @@ class TestOneNoticePerCaller:
 
         assert _forwards(S) == _ended(S) == []
 
-    def test_a_reply_right_after_the_notice_still_settles_the_second_wait(
+    def test_a_reply_just_before_the_notice_still_settles_the_second_wait(
         self, two_waits, monkeypatch
     ):
         _, second = list_open_edges_out_of(S)
         real_close = svc._close_and_notify
 
-        def close_then_reply(*args):
-            claimed = real_close(*args)
+        def reply_then_close(*args):
             mark_reply_in_flight(second.id, create_inbox_message(W, S, "answer").id)
-            return claimed
+            return real_close(*args)
 
-        monkeypatch.setattr(svc, "_close_and_notify", close_then_reply)
+        monkeypatch.setattr(svc, "_close_and_notify", reply_then_close)
         assert _stop(two_waits, W) == 1
 
         assert [e.id for e in list_open_edges_out_of(S)] == [second.id]

@@ -129,10 +129,14 @@ def env():
     """
     sent = []
 
-    def claim_and_record(edge_id, state, sender_id, receiver_id, message, *, is_system_notice):
+    def claim_and_record(
+        edge_id, state, sender_id, receiver_id, message, *, is_system_notice, also_close
+    ):
         assert is_system_notice is True, "every message queued with a closing edge is a notice"
         if not close_delegation_edge(edge_id, state):
             return False
+        for other_id in also_close:
+            close_delegation_edge(other_id, state, exclude_reply_in_flight=True)
         sent.append((sender_id, receiver_id, message))
         return True
 

@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients.database import (
     Base,
     close_delegation_edge,
@@ -24,6 +25,7 @@ from cli_agent_orchestrator.clients.database import (
     list_unarmed_assign_edges,
     mark_assign_edges_delivered,
     mark_message_edges_delivered,
+    mark_reply_in_flight,
     update_message_status,
 )
 from cli_agent_orchestrator.models.delegation import EdgeReason, EdgeSource, EdgeState
@@ -193,6 +195,42 @@ class TestCloseWithMessage:
 
         assert [e.id for e in list_open_edges_into("w1")] == [edge.id]
         assert get_inbox_messages("sup") == []
+
+    def test_covered_edges_close_in_the_same_commit(self, db):
+        """Not one that a reply is about to settle, nor one closed before (#1904)."""
+        first, covered, answered, closed, other = [
+            create_delegation_edge("sup", "w1", EdgeSource.SEND_MESSAGE, message_id=i)
+            for i in range(5)
+        ]
+        mark_reply_in_flight(answered.id, 9)
+        close_delegation_edge(closed.id, EdgeState.REPLIED)
+
+        assert close_delegation_edge_with_message(
+            first.id,
+            EdgeState.AUTO_FORWARDED,
+            "w1",
+            "sup",
+            "result",
+            also_close=[covered.id, answered.id, closed.id],
+        )
+
+        assert [e.id for e in list_open_edges_into("w1")] == [answered.id, other.id]
+        with database.SessionLocal() as db_session:
+            states = [
+                e.state for e in db_session.query(database.DelegationEdgeModel).order_by("id")
+            ]
+        assert states == ["auto_forwarded", "auto_forwarded", "open", "replied", "open"]
+
+    def test_a_lost_claim_closes_no_covered_edge(self, db):
+        first = create_delegation_edge("sup", "w1", EdgeSource.ASSIGN)
+        covered = create_delegation_edge("sup", "w1", EdgeSource.SEND_MESSAGE, message_id=1)
+        close_delegation_edge(first.id, EdgeState.REPLIED)
+
+        assert not close_delegation_edge_with_message(
+            first.id, EdgeState.AUTO_FORWARDED, "w1", "sup", "result", also_close=[covered.id]
+        )
+
+        assert [e.id for e in list_open_edges_into("w1")] == [covered.id]
 
 
 def test_bulk_row_deletion_closes_edges_in_both_directions(db):

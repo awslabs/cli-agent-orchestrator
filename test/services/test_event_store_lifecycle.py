@@ -287,3 +287,14 @@ def test_close_with_message_emits_once(lifecycle_db):
     )
     closed = [row for row in event_store.read()["events"] if row["kind"] == "assignment.closed"]
     assert [row["subject_id"] for row in closed] == [str(edge.id)]
+
+
+def test_close_with_message_emits_once_for_each_covered_edge(lifecycle_db):
+    first, covered = [
+        database.create_delegation_edge("caller", "worker", EdgeSource.ASSIGN) for _ in range(2)
+    ]
+    assert database.close_delegation_edge_with_message(
+        first.id, EdgeState.REPLIED, "worker", "caller", "done", also_close=[covered.id]
+    )
+    closed = [row for row in event_store.read()["events"] if row["kind"] == "assignment.closed"]
+    assert sorted(row["subject_id"] for row in closed) == [str(first.id), str(covered.id)]
