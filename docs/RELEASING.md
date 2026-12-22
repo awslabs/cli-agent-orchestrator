@@ -112,29 +112,34 @@ In GitHub: **Settings → Environments**.
   rulesets on `main` list deploy keys as an `always` bypass actor, so this key pushes to
   `main` with no PR and no review. Keep it only as an environment secret.
 - **Rotating the key:** add the new public key as a deploy key with write access, put the
-  private key in the `release-deploy` environment secret, wait for a run that proves the
-  new key (below), then delete the old deploy key. An environment secret takes precedence
-  over a repository secret of the same name, so changing only a repository-level
-  `RELEASE_DEPLOY_KEY` does nothing for these jobs. If the old key may have leaked, delete
-  the old deploy key at once. Then a release or repin fails until the new key is in place.
+  private key in the `release-deploy` environment secret, wait for a run that started
+  after that secret's update time and proves the new key (below), then delete the old
+  deploy key. An environment secret takes precedence over a repository secret of the
+  same name, so changing only a repository-level `RELEASE_DEPLOY_KEY` does nothing for
+  these jobs. If the old key may have leaked, delete the old deploy key at once. Then a
+  release or repin fails until the new key is in place.
 - **The old repository-level secret:** `RELEASE_DEPLOY_KEY` used to be a repository
   secret, which any workflow run in the repository can read, a workflow pushed on a branch
   included. It is deleted once both of these hold:
-  - the `release-deploy` environment lists `RELEASE_DEPLOY_KEY`, and a run on `main` has
-    proved the key (below) after the secret was added;
+  - the `release-deploy` environment lists `RELEASE_DEPLOY_KEY`, and a run on `main` that
+    started after the update time that `gh secret list` shows has proved the key (below);
   - every tag cut before the move has been published. A publish dispatched from an older
     tag runs that tag's workflow file, which still reads the repository secret.
 
   A repository admin then deletes it, following the steps in section 5.
 - **What proves the key can push:** before deleting the repository secret, a repository
   admin runs `gh secret list --env release-deploy -R awslabs/cli-agent-orchestrator` and
-  confirms that `RELEASE_DEPLOY_KEY` is listed (names only, never values). After the
-  environment secret is present, any of these proves the key works:
+  confirms that `RELEASE_DEPLOY_KEY` is listed (names only, never values), and notes the
+  update time shown for it. After the environment secret is present, any of these proves
+  the key works if its run started after that update time, because a job reads its secrets
+  when it starts:
   - a green `release` job of `release.yml`, which pushes the release commit and its tag;
   - a green `regenerate-agent-plugin` run that pushed a repin commit;
   - a green **Release key proof** run (section 5), whose dry-run push shows that the key
     has write access.
 
+  A green run that started before the environment secret's update time is not proof: it may
+  have used the repository copy instead.
   A repin with nothing to commit checks out with the key but never pushes, so it shows
   only that the key can read. A green run alone does not prove the environment secret
   exists while a repository-level copy remains: without it, the job can use that copy.
@@ -197,8 +202,8 @@ whether a secret of that name is visible there:
 To remove the repository-level secret:
 
 1. Run the proof. It must be green; the warning is expected. Because of that warning,
-   also check that the environment lists the secret ("What proves the key can push",
-   section 2).
+   also check that the environment lists the secret, and that the run started after the
+   secret's update time ("What proves the key can push", section 2).
 2. Check that every tag cut before the key moved to the environment has been published
    (section 2). On `main`, every job that uses the key already declares the
    `release-deploy` environment. `TestWhoReadsTheReleaseKey` in
