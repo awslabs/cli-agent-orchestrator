@@ -408,6 +408,36 @@ def test_a_failed_relationships_read_shows_unknown_not_no_newer_note(store):
     assert "3 unknown (the supersedes edges could not be read)" in text
 
 
+def test_a_family_pair_without_a_date_to_compare_shows_unknown(store):
+    """No dated section and no database creation time: the pair cannot be compared,
+    so the note shows unknown, not no; an edge still says newer."""
+    store.note("night-handoff-undated", title="Docker rebuild", body=_SHARED, dates=())
+    store.note("night-handoff-dated", title="Docker rebuild", body=_SHARED, dates=(_stamp(3),))
+    other = "rotate the signing key every week on the release host"
+    store.note("plan-undated-edge", title="Key rotation", body=other, dates=())
+    store.note("replacement-note", title="Unrelated", body="lunch menu", dates=(_stamp(50),))
+    store.edge("replacement-note", "plan-undated-edge")
+    store.note("plan-rotation-twin", title="Key rotation", body=other, dates=(_stamp(4),))
+    store.note("lonely-pending", title="Lonely", body="nothing alike", dates=())
+
+    report = _run("--check", "state")
+    text = _text("--check", "state")
+
+    state = report["checks"]["state"]
+    notes = {n["key"]: n["newer_in_family"] for n in state["notes"]}
+    assert report["store"]["relationships"] == "ok"
+    assert notes == {
+        "night-handoff-undated": None,
+        "night-handoff-dated": None,
+        "plan-undated-edge": True,
+        "plan-rotation-twin": None,
+        "lonely-pending": False,
+    }
+    assert state["newer_in_family_unknown"] == 3
+    assert state["with_newer_in_family"] == 1
+    assert "3 unknown (a family pair has no date to compare)" in text
+
+
 def test_a_note_without_a_row_never_takes_another_scopes_row(store):
     store.note("deploy-status", db=False)
     store.note(

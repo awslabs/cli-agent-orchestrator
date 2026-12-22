@@ -711,11 +711,14 @@ def check_state(store: Store, options: Options, pairs: list[Pair]) -> dict[str, 
             continue
         newest = note.newest
         newer = sorted(k[2] for k in superseded_by.get(note.identity, set()) if k in by_identity)
-        if newest is not None:
-            for other_id in relatives.get(note.identity, set()):
-                other_newest = by_identity[other_id].newest
-                if other_newest is not None and other_newest > newest:
-                    newer.append(other_id[2])
+        # A family pair where either note has no date cannot say which is newer.
+        incomparable = False
+        for other_id in relatives.get(note.identity, set()):
+            other_newest = by_identity[other_id].newest
+            if newest is None or other_newest is None:
+                incomparable = True
+            elif other_newest > newest:
+                newer.append(other_id[2])
         newer = sorted(set(newer))
         last_read = _parse_db_time(note.db.get("last_accessed_at")) if note.db else None
         notes_out.append(
@@ -729,8 +732,11 @@ def check_state(store: Store, options: Options, pairs: list[Pair]) -> dict[str, 
                 "age_days": (store.now - newest).days if newest is not None else None,
                 "last_read": _iso(last_read),
                 "access_count": int(note.db.get("access_count") or 0) if note.db else None,
-                # Unknown (None) when no family pair is newer and the edges were not read.
-                "newer_in_family": True if newer else (False if edges_read else None),
+                # Unknown (None) when nothing says newer and either the edges were not
+                # read or a family pair has no date to compare.
+                "newer_in_family": (
+                    True if newer else (None if incomparable or not edges_read else False)
+                ),
                 "newer_keys": newer[:5],
             }
         )
@@ -1062,11 +1068,15 @@ def render_text(report: dict[str, Any]) -> list[str]:
     ]
     if "state" in checks:
         s = checks["state"]
-        unknown = (
-            f", {s['newer_in_family_unknown']} unknown (the supersedes edges could not be read)"
-            if report["store"]["relationships"] != "ok"
-            else ""
-        )
+        unknown = ""
+        if report["store"]["relationships"] != "ok":
+            unknown = (
+                f", {s['newer_in_family_unknown']} unknown (the supersedes edges could not be read)"
+            )
+        elif s["newer_in_family_unknown"]:
+            unknown = (
+                f", {s['newer_in_family_unknown']} unknown (a family pair has no date to compare)"
+            )
         lines.append(
             f"state notes (dry run): {s['candidates']} candidates "
             f"(tag {s['by_source']['tag']}, word rule {s['by_source']['word_rule']}); "
