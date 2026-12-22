@@ -46,7 +46,7 @@ def git(directory, *args, home):
             "-c",
             "user.name=Test",
             "-c",
-            "user.email=test@example.invalid",
+            "user.email=local",
             "-c",
             "commit.gpgsign=false",
             *args,

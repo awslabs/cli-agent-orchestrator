@@ -5,6 +5,7 @@ the network: the only remote is a ``file://`` promisor for the partial-clone cas
 """
 
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -47,7 +48,7 @@ def git(directory: Path, *args: str, home: Path, check: bool = True) -> str:
             "-c",
             "user.name=Test",
             "-c",
-            "user.email=test@example.invalid",
+            "user.email=local",
             "-c",
             "commit.gpgsign=false",
             *args,
@@ -278,7 +279,11 @@ def test_a_git_timeout_is_unknown_and_bounded(tmp_path, git_home, monkeypatch):
     fake = tmp_path / "slow-git"
     fake.mkdir()
     script = fake / "git"
-    script.write_text(f"#!/bin/sh\nsleep 5\necho {MISSING}\necho commit\n")
+    # An absolute sleep: PATH below holds only the fake git. Without a timeout every call would
+    # answer rc 0 after five seconds, and the read would not be None.
+    sleep = shutil.which("sleep")
+    assert sleep is not None
+    script.write_text(f"#!/bin/sh\n{sleep} 5\necho {MISSING}\n")
     script.chmod(0o755)
     monkeypatch.setenv("PATH", str(fake))
     monkeypatch.setattr(git_facts, "GIT_TIMEOUT_SECONDS", 0.5)
