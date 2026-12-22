@@ -195,6 +195,8 @@ class RefreshCoordinator:
         self.pause_after_reserve: Callable[[str], None] | None = None
         self.pause_before_guard_wait: Callable[[str], None] | None = None
         self.pause_after_unlock: Callable[[str], None] | None = None
+        # Slice 3: after a refresh commits and before its wake pass, under the workplace lock.
+        self.pause_before_wake: Callable[[str], None] | None = None
 
     def register(
         self, slug: str, root: str, actor: Principal = LOCAL_OPERATOR
@@ -416,7 +418,7 @@ class RefreshCoordinator:
         try:
             for attempt in range(retries + 1):
                 try:
-                    return self._refresh(slug)
+                    receipt = self._refresh(slug)
                 except RefreshConflict:
                     if attempt == retries:
                         raise
@@ -425,9 +427,31 @@ class RefreshCoordinator:
                         raise
                     if attempt == retries:
                         raise RefreshConflict from exc
+                else:
+                    self._wake_pass(slug, receipt)
+                    return receipt
         finally:
             lock.release()
         raise RuntimeError("refresh had no attempts")
+
+    def _wake_pass(self, slug: str, receipt: dict) -> None:
+        """Slice 3: the wake pass after a refresh, still under its lock. Never after start's
+        pre-pass, which calls `_refresh` directly. Its own failures never fail the refresh."""
+        if self.wakes is None or self.attempts is None:
+            return
+        if self.pause_before_wake is not None:
+            self.pause_before_wake(slug)
+        wakes.after_refresh(
+            self.database,
+            slug,
+            self.wakes,
+            refresh_id=receipt["refresh_id"],
+            committed=self._committed.get(slug),
+            max_heavy=self.attempts.max_heavy,
+            server_instance_id=self.server_instance_id,
+            mirror=_mirror_enabled(),
+            now=now_ms(),
+        )
 
     # ------------------------------------------------------------- conductor binding (2b)
 

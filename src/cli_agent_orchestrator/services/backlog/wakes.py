@@ -5,9 +5,43 @@ this binary (§10). The pass writes only the wake tables and their events, never
 projection, attempt or request row, and never bumps ``input_revision``.
 """
 
+import json
+import logging
+import sqlite3
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+from uuid import uuid4
 
 from cli_agent_orchestrator.utils.backlog_mode import wakes_active
+
+from . import conductor, store, tasks
+from .migration import connect
+from .models import SOURCE_TTL_MS, Source
+
+logger = logging.getLogger(__name__)
+
+# A row whose status or path this binary doesn't know (a newer binary wrote it) counts for nobody.
+STATUSES = (
+    "dry_run",
+    "claimed",
+    "enqueuing",
+    "queued",
+    "pasted",
+    "failed",
+    "withdrawn",
+    "orphaned",
+    "lost",
+)
+PATHS = ("message", "stop_hook", "dry_run")
+SkipReason = Literal[
+    "pass_error",
+    "db_busy",
+    "projection_moved",
+    "conductor_unbound",
+    "conductor_spacing",
+    "no_wake_ready",
+]
 
 
 @dataclass(frozen=True)
@@ -42,3 +76,430 @@ class WakeSettings:
             numbers["wake_min_interval_seconds"] * 1000,
             numbers["wake_max_items"],
         )
+
+
+# ------------------------------------------------------------------ the rule (§2.1)
+
+
+@dataclass
+class Candidate:
+    """A ready or near-ready item, with its first failing gate once evaluated."""
+
+    item_id: str
+    key: str
+    weight: str
+    priority: int
+    state: str
+    rule: str
+    ready_since: int | None
+    episode_id: str | None
+    computed_at: int
+    check: Any
+    source_key: str | None
+    count: int = 0
+    last: int | None = None
+    decision: str = "not_ready"
+    ready_before_counts: bool = False
+
+
+def conductor_gate(connection: sqlite3.Connection, slug: str) -> tuple[str, int | None]:
+    """`live` with the bound launch, else `unbound`, `ended` or `missing`; the one address seam.
+
+    `live` is 2c's `live_binding`: the stored `observed` is `live` and `launch_live` still holds.
+    """
+    row = conductor.binding_row(connection, slug)
+    if row is None:
+        return "unbound", None
+    launch = conductor.live_binding(connection, slug)
+    if launch is not None:
+        return "live", launch
+    if row["observed"] != "live":
+        return str(row["observed"]), None
+    seen = conductor.observe(connection, row["launch_id"], row["terminal_id"])
+    return ("missing" if seen == "live" else seen), None
+
+
+def _workplace_row(connection: sqlite3.Connection, slug: str) -> dict[str, Any]:
+    row = connection.execute(
+        "SELECT * FROM backlog_wake_workplace WHERE workplace=?", (slug,)
+    ).fetchone()
+    if row is not None:
+        return dict(row)
+    return {
+        "workplace": slug,
+        "unbound_since": None,
+        "last_real_wake_at": None,
+        "last_real_wake_launch_id": None,
+        "dry_run_last_wake_at": None,
+        "last_skip_reason": None,
+        "last_change_at": None,
+        "message_path": "ok",
+    }
+
+
+def candidates(
+    connection: sqlite3.Connection, slug: str, settings: WakeSettings
+) -> list[Candidate]:
+    """Items in an open episode (suspended ones too) or with an active hold, in wake order.
+
+    The order is priority descending, then `ready_since` ascending, then the key's bytes.
+    """
+    found = []
+    episodes = {
+        (row["item_id"], row["episode_id"]): row
+        for row in connection.execute(
+            """SELECT item_id, episode_id, wake_count, last_wake_at, dry_run_count,
+                      dry_run_last_at FROM backlog_wake_episodes
+               WHERE workplace=? AND closed_at IS NULL""",
+            (slug,),
+        )
+    }
+    for row in connection.execute(
+        """SELECT p.item_id, p.state, p.rule, p.priority, p.ready_since, p.episode_id,
+                  p.computed_at, i.item_key, i.weight, i.check_spec, i.source_key
+           FROM backlog_projection p JOIN backlog_items i
+             ON i.workplace=p.workplace AND i.item_id=p.item_id
+           WHERE p.workplace=? AND (p.episode_id IS NOT NULL OR p.hold_ids!='[]')""",
+        (slug,),
+    ):
+        candidate = Candidate(
+            item_id=row["item_id"],
+            key=row["item_key"],
+            weight=row["weight"],
+            priority=row["priority"],
+            state=row["state"],
+            rule=row["rule"],
+            ready_since=row["ready_since"],
+            episode_id=row["episode_id"],
+            computed_at=row["computed_at"],
+            check=json.loads(row["check_spec"]) if row["check_spec"] is not None else None,
+            source_key=row["source_key"],
+        )
+        counts = episodes.get((candidate.item_id, candidate.episode_id))
+        if counts is not None:
+            # Each mode reads its own columns: dry-run never touches a real count or time.
+            if settings.simulated:
+                candidate.count, candidate.last = counts["dry_run_count"], counts["dry_run_last_at"]
+            else:
+                candidate.count, candidate.last = counts["wake_count"], counts["last_wake_at"]
+        found.append(candidate)
+    found.sort(
+        key=lambda c: (
+            -c.priority,
+            c.ready_since if c.ready_since is not None else 2**63,
+            c.key.encode(),
+        )
+    )
+    return found
+
+
+def evaluate(
+    connection: sqlite3.Connection,
+    slug: str,
+    settings: WakeSettings,
+    max_heavy: int,
+    now: int,
+) -> tuple[list[Candidate], list[Candidate]]:
+    """Gates 1-8 in order for every candidate, and the selection a pass would take now.
+
+    Gates 1-6 are "ready before counts". Attempts and sources are read here, in the caller's
+    transaction, so an attempt reserved or a source gone stale since the refresh is seen.
+    """
+    found = candidates(connection, slug, settings)
+    live = {
+        row[0]
+        for row in connection.execute(
+            "SELECT item_id FROM backlog_attempts WHERE workplace=? AND closed_at IS NULL",
+            (slug,),
+        )
+    }
+    (heavy_live,) = connection.execute(
+        """SELECT COUNT(*) FROM backlog_attempts
+           WHERE workplace=? AND closed_at IS NULL AND weight='heavy'""",
+        (slug,),
+    ).fetchone()
+    sources = {
+        row["source_key"]: Source(row["generation"], row["health"], row["observed_at"])
+        for row in connection.execute(
+            "SELECT source_key, generation, health, observed_at FROM backlog_sources "
+            "WHERE workplace=?",
+            (slug,),
+        )
+    }
+    selection: list[Candidate] = []
+    heavy_taken = 0
+    for candidate in found:
+        source = sources.get(candidate.source_key) if candidate.source_key else None
+        reason = None
+        if (candidate.state, candidate.rule) != ("ready", "eligible") or not candidate.episode_id:
+            reason = "not_ready"
+        elif candidate.item_id in live:
+            reason = "attempt_live"
+        elif tasks.derived_check(candidate.check) is None:
+            reason = "no_worker_check"
+        elif candidate.source_key is not None and (source is None or not source.available(now)):
+            reason = "source_unavailable"
+        elif now - candidate.computed_at >= SOURCE_TTL_MS:
+            reason = "projection_stale"
+        elif candidate.weight == "heavy" and max_heavy - heavy_live - heavy_taken <= 0:
+            reason = "heavy_capacity"
+        candidate.ready_before_counts = reason is None
+        if reason is None and candidate.count >= settings.max_per_episode:
+            reason = "episode_cap"
+        elif (
+            reason is None
+            and candidate.last is not None
+            and now - candidate.last < settings.spacing_ms
+        ):
+            reason = "spacing"
+        candidate.decision = reason or "would_wake"
+        if reason is None and len(selection) < settings.max_items:
+            selection.append(candidate)
+            if candidate.weight == "heavy":
+                heavy_taken += 1
+    return found, selection
+
+
+def workplace_gate(
+    settings: WakeSettings, gate: str, launch: int | None, row: dict[str, Any], now: int
+) -> str | None:
+    """The first closed workplace gate, or None. 3b adds the message path's own three."""
+    if not settings.active:
+        return "mode_off"
+    if settings.mode == "on" and gate != "live":
+        # In dry_run the unbound gate is only recorded, so measure e runs with no conductor.
+        return "conductor_unbound"
+    if settings.simulated:
+        last = row["dry_run_last_wake_at"]
+        if last is not None and now - last < settings.min_interval_ms:
+            return "conductor_spacing"
+    else:
+        last = row["last_real_wake_at"]
+        if (
+            last is not None
+            and row["last_real_wake_launch_id"] == launch
+            and now - last < settings.min_interval_ms
+        ):
+            return "conductor_spacing"
+    return None
+
+
+# ------------------------------------------------------------------ the pass (§2.2)
+
+_SKIPS: dict[str, SkipReason] = {
+    "conductor_unbound": "conductor_unbound",
+    "conductor_spacing": "conductor_spacing",
+    "no_wake_ready": "no_wake_ready",
+}
+
+
+def after_refresh(
+    database: Path,
+    slug: str,
+    settings: WakeSettings,
+    *,
+    refresh_id: str,
+    committed: int | None,
+    max_heavy: int,
+    server_instance_id: str,
+    mirror: bool,
+    now: int,
+) -> None:
+    """The wake pass after a successful refresh, under its lock. It never raises into refresh."""
+    try:
+        _pass(
+            database,
+            slug,
+            settings,
+            refresh_id=refresh_id,
+            committed=committed,
+            max_heavy=max_heavy,
+            server_instance_id=server_instance_id,
+            mirror=mirror,
+            now=now,
+        )
+    except sqlite3.OperationalError as exc:
+        busy = "locked" in str(exc).lower() or "busy" in str(exc).lower()
+        logger.warning("Backlog wake pass skipped (%s)", "db_busy" if busy else type(exc).__name__)
+        _skip_safely(database, slug, "db_busy" if busy else "pass_error", now, mirror)
+    except Exception as exc:
+        logger.warning("Backlog wake pass failed (%s)", type(exc).__name__)
+        _skip_safely(database, slug, "pass_error", now, mirror)
+
+
+def _skip_safely(database: Path, slug: str, reason: SkipReason, now: int, mirror: bool) -> None:
+    try:
+        with connect(database, "write") as connection:
+            if _skip(connection, slug, _workplace_row(connection, slug), reason, now, mirror):
+                _touch(connection, slug, now)
+    except Exception as exc:
+        logger.warning("Backlog wake skip not recorded (%s)", type(exc).__name__)
+
+
+def _skip(
+    connection: sqlite3.Connection,
+    slug: str,
+    row: dict[str, Any],
+    reason: SkipReason,
+    now: int,
+    mirror: bool,
+) -> bool:
+    """Record a skip only when its reason changed; a wake resets it, so a repeat shows again."""
+    if row["last_skip_reason"] == reason:
+        return False
+    _ensure_workplace(connection, slug)
+    connection.execute(
+        "UPDATE backlog_wake_workplace SET last_skip_reason=? WHERE workplace=?",
+        (reason, slug),
+    )
+    return True
+
+
+def _ensure_workplace(connection: sqlite3.Connection, slug: str) -> None:
+    connection.execute(
+        "INSERT OR IGNORE INTO backlog_wake_workplace (workplace) VALUES (?)", (slug,)
+    )
+
+
+def _touch(connection: sqlite3.Connection, slug: str, now: int) -> None:
+    connection.execute(
+        """UPDATE backlog_wake_workplace SET last_change_at=?, version=version+1
+           WHERE workplace=?""",
+        (now, slug),
+    )
+
+
+def _episodes(connection: sqlite3.Connection, slug: str, now: int) -> bool:
+    """Close the episodes the projection no longer shows; open a row for each new ready one."""
+    changed = False
+    current = {
+        row[0]: row[1]
+        for row in connection.execute(
+            """SELECT item_id, episode_id FROM backlog_projection
+               WHERE workplace=? AND episode_id IS NOT NULL""",
+            (slug,),
+        )
+    }
+    for item_id, episode_id in connection.execute(
+        """SELECT item_id, episode_id FROM backlog_wake_episodes
+           WHERE workplace=? AND closed_at IS NULL""",
+        (slug,),
+    ).fetchall():
+        if current.get(item_id) != episode_id:
+            connection.execute(
+                """UPDATE backlog_wake_episodes SET closed_at=?, version=version+1
+                   WHERE workplace=? AND item_id=? AND episode_id=? AND closed_at IS NULL""",
+                (now, slug, item_id, episode_id),
+            )
+            changed = True
+    inserted = connection.execute(
+        """INSERT OR IGNORE INTO backlog_wake_episodes (workplace,item_id,episode_id,ready_since)
+           SELECT workplace, item_id, episode_id, ready_since FROM backlog_projection
+           WHERE workplace=? AND state='ready' AND rule='eligible' AND episode_id IS NOT NULL
+             AND ready_since IS NOT NULL""",
+        (slug,),
+    )
+    return changed or inserted.rowcount > 0
+
+
+def _pass(
+    database: Path,
+    slug: str,
+    settings: WakeSettings,
+    *,
+    refresh_id: str,
+    committed: int | None,
+    max_heavy: int,
+    server_instance_id: str,
+    mirror: bool,
+    now: int,
+) -> None:
+    """W1: one write transaction. Nothing is written when nothing changed (§2.2)."""
+    with connect(database, "write") as connection:
+        row = _workplace_row(connection, slug)
+        if store.workplace(connection, slug).input_revision != committed:
+            # Something wrote after the refresh this pass follows; its hint brings the next pass.
+            if _skip(connection, slug, row, "projection_moved", now, mirror):
+                _touch(connection, slug, now)
+            return
+        gate, launch = conductor_gate(connection, slug)
+        changed = _episodes(connection, slug, now)
+        if (gate == "live") == (row["unbound_since"] is not None):
+            _ensure_workplace(connection, slug)
+            connection.execute(
+                "UPDATE backlog_wake_workplace SET unbound_since=? WHERE workplace=?",
+                (None if gate == "live" else now, slug),
+            )
+            changed = True
+        _, selection = evaluate(connection, slug, settings, max_heavy, now)
+        closed = workplace_gate(settings, gate, launch, row, now)
+        if settings.simulated and closed is None and selection:
+            _dry_run(
+                connection,
+                slug,
+                selection,
+                gate=gate,
+                launch=launch,
+                refresh_id=refresh_id,
+                server_instance_id=server_instance_id,
+                mirror=mirror,
+                now=now,
+            )
+            changed = True
+        elif settings.simulated or closed is not None:
+            # `on` with no path built writes no wake row and no skip: it keeps episodes current.
+            reason = _SKIPS.get(closed or "no_wake_ready", "pass_error")
+            changed = _skip(connection, slug, row, reason, now, mirror) or changed
+        if changed:
+            _ensure_workplace(connection, slug)
+            _touch(connection, slug, now)
+
+
+def _dry_run(
+    connection: sqlite3.Connection,
+    slug: str,
+    selection: list[Candidate],
+    *,
+    gate: str,
+    launch: int | None,
+    refresh_id: str,
+    server_instance_id: str,
+    mirror: bool,
+    now: int,
+) -> None:
+    """One final `dry_run` ledger row; only the dry-run columns move (P1-3)."""
+    wake_id = uuid4().hex
+    connection.execute(
+        """INSERT INTO backlog_wakes
+           (workplace,wake_id,path,status,conductor_launch_id,conductor_gate,refresh_id,
+            created_at,server_instance_id)
+           VALUES (?,?,'dry_run','dry_run',?,?,?,?,?)""",
+        (slug, wake_id, launch, gate, refresh_id, now, server_instance_id),
+    )
+    for position, candidate in enumerate(selection, start=1):
+        connection.execute(
+            """INSERT INTO backlog_wake_items
+               (workplace,wake_id,item_id,episode_id,position,weight,prior_last_wake_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (
+                slug,
+                wake_id,
+                candidate.item_id,
+                candidate.episode_id,
+                position,
+                candidate.weight,
+                candidate.last,
+            ),
+        )
+        connection.execute(
+            """UPDATE backlog_wake_episodes SET dry_run_count=dry_run_count+1,
+               dry_run_last_at=?, version=version+1
+               WHERE workplace=? AND item_id=? AND episode_id=?""",
+            (now, slug, candidate.item_id, candidate.episode_id),
+        )
+    _ensure_workplace(connection, slug)
+    connection.execute(
+        """UPDATE backlog_wake_workplace SET dry_run_last_wake_at=?, last_skip_reason=NULL
+           WHERE workplace=?""",
+        (now, slug),
+    )
