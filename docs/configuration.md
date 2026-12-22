@@ -68,6 +68,7 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
     "compile_mode": "llm",
     "flush_threshold": 0.85,
     "explain_enabled": true,
+    "recall": {"v2_fields": false},
     "non_accessing_inspection": true,
     "lifecycle": {"enabled": false},
     "relationships": {"content_links": false},
@@ -256,6 +257,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `store_scope_feedback.enabled` | `false` | Opt into a one-line scope reach description on successful MCP stores and an advisory two-call move (store in project, then forget global only after success) for newly created repository-specific global notes. Set with `cao config set memory.store_scope_feedback.enabled true`. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
+| `recall.v2_fields` | `false` | Add `fact_date`, `edited_at`, `match`, `status`, and `earlier_entries` to recall results. Env override: `CAO_MEMORY_RECALL_V2_FIELDS`. |
 | `lifecycle.enabled` | `false` | Opt-in active supersedes exclusion for injection plus recall demotion/labels. Nested under `memory.lifecycle`; env override `CAO_MEMORY_LIFECYCLE_ENABLED`. Read/validation errors leave it off. |
 | `injection.clear_on_empty` | `true` | Replace an existing managed provider block with an empty stamped block after a successful retrieval selects no memories. |
 | `injection.v1_fixes` | `true` | Enable project-alias traversal, per-scope clipping, and skip-oversized injection hygiene fixes. |
@@ -644,6 +646,7 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_SPAWN_EDGES_RETENTION_DAYS` | `data_foundation.spawn_edges.retention_days` | int (default 90, `0` = forever) |
 | `CAO_LOG_LEVEL` | `logging.level` | str |
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |
+| `CAO_MEMORY_RECALL_V2_FIELDS` | `memory.recall.v2_fields` | bool |
 | `CAO_MEMORY_LIFECYCLE_ENABLED` | `memory.lifecycle.enabled` | bool |
 | `CAO_MEMORY_SUPERSEDE_AUTO` | `memory.supersede.auto` | bool |
 | `CAO_MEMORY_ENTITIES_ENABLED` | `memory.entities.enabled` | bool |

@@ -739,6 +739,136 @@ def test_two_launches_with_two_dialog_keys_send_two_keys(rig: ActionsRig) -> Non
     assert keys == ["a" * 20, "b" * 20]
 
 
+def test_start_with_model_sends_it_as_a_query_parameter(rig: ActionsRig) -> None:
+    got = rig.actions.start(
+        {
+            "idempotency_key": f"{3:032x}",
+            "name": "model-run",
+            "agent_profile": "developer",
+            "working_directory": "/w",
+            "model": "claude-sonnet-4-6",
+        }
+    )
+    validate("actions.schema.json", got, "StartResponse")
+    _, _, query = rig.cao.calls[-1]
+    assert query["model"] == "claude-sonnet-4-6"
+
+
+def test_start_without_model_sends_no_model_parameter(rig: ActionsRig) -> None:
+    rig.actions.start(
+        {
+            "idempotency_key": f"{4:032x}",
+            "agent_profile": "developer",
+            "working_directory": "/w",
+        }
+    )
+    _, _, query = rig.cao.calls[-1]
+    assert "model" not in query
+
+
+def test_start_with_null_model_sends_no_model_parameter(rig: ActionsRig) -> None:
+    rig.actions.start(
+        {
+            "idempotency_key": f"{5:032x}",
+            "agent_profile": "developer",
+            "working_directory": "/w",
+            "model": None,
+        }
+    )
+    _, _, query = rig.cao.calls[-1]
+    assert "model" not in query
+
+
+def test_start_model_too_long_is_refused(rig: ActionsRig) -> None:
+    body = {
+        "idempotency_key": f"{6:032x}",
+        "agent_profile": "developer",
+        "working_directory": "/w",
+        "model": "a" * 129,
+    }
+    with pytest.raises(ShelfError) as exc:
+        rig.actions.start(body)
+    assert exc.value.code == "invalid_request"
+    assert rig.cao.writes() == []
+
+
+def test_start_model_bad_characters_refused_before_cao(rig: ActionsRig) -> None:
+    for bad in ["has space", "semi;colon", "dollar$sign", "new\nline"]:
+        body = {
+            "idempotency_key": f"{7:032x}",
+            "agent_profile": "developer",
+            "working_directory": "/w",
+            "model": bad,
+        }
+        with pytest.raises(ShelfError) as exc:
+            rig.actions.start(body)
+        assert exc.value.code == "invalid_request", bad
+    assert rig.cao.writes() == []
+
+
+# Samples that CAO's MODEL_ID_RE and shelf-core's MODEL_ID_PATTERN must both accept or both refuse.
+_MODEL_ACCEPT = [
+    "claude-sonnet-4-6",
+    "o3",
+    "vendor/model-name",
+    "my.model:latest",
+    "A" * 128,
+    "gpt-4.1-2025-04-14",
+    "anthropic/claude-3.5-sonnet:beta",
+]
+_MODEL_REFUSE_PATTERN = [
+    "",
+    "has space",
+    "semi;colon",
+    "dollar$sign",
+    "new\nline",
+    "tab\there",
+    "back\\slash",
+    "question?mark",
+    "hash#tag",
+    "at@sign",
+    "paren(open",
+]
+# CAO's own constants, read from this repository so that a change in CAO fails this test.
+_CAO_CONSTANTS = sup.ROOT.parents[2] / "src" / "cli_agent_orchestrator" / "constants.py"
+
+
+def _cao_model_rule() -> tuple:
+    text = _CAO_CONSTANTS.read_text("utf-8")
+    pattern = re.search(r'^MODEL_ID_RE = r"([^"]+)"$', text, re.M)
+    max_len = re.search(r"^MODEL_ID_MAX_LEN = (\d+)$", text, re.M)
+    assert pattern and max_len, "CAO's MODEL_ID_RE or MODEL_ID_MAX_LEN moved; update this test"
+    return pattern.group(1), int(max_len.group(1))
+
+
+def test_model_pattern_matches_cao_regex() -> None:
+    from cao_shelf.actions import MODEL_ID_PATTERN, START
+
+    cao_pattern, cao_max_len = _cao_model_rule()
+    assert START["model"].max_len == cao_max_len
+    cao_re = re.compile(cao_pattern)
+    shelf_re = re.compile(MODEL_ID_PATTERN)
+    for sample in _MODEL_ACCEPT:
+        assert cao_re.fullmatch(sample), f"CAO should accept {sample!r}"
+        assert shelf_re.fullmatch(sample), f"shelf should accept {sample!r}"
+    for sample in _MODEL_REFUSE_PATTERN:
+        assert cao_re.fullmatch(sample) is None, f"CAO should refuse {sample!r}"
+        assert shelf_re.fullmatch(sample) is None, f"shelf should refuse {sample!r}"
+
+
+def test_start_schema_and_python_spec_agree_on_model() -> None:
+    from cao_shelf.actions import MODEL_ID_PATTERN, START
+
+    schema = sup.load(sup.SCHEMAS / "actions.schema.json")
+    assert "model" in START, "Python START must have model"
+    for name in ("StartRequest", "RelayStart"):
+        prop = schema["$defs"][name]["properties"].get("model")
+        assert prop is not None, f"schema {name} must have model"
+        assert prop["type"] == ["string", "null"]
+        assert prop["maxLength"] == START["model"].max_len
+        assert prop["pattern"] == f"^{MODEL_ID_PATTERN}$"
+
+
 def test_profiles_are_cached_for_a_minute(rig: ActionsRig) -> None:
     rig.actions.profiles()
     rig.now += 59
