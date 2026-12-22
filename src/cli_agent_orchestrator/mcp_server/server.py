@@ -103,37 +103,26 @@ def _path_segment(value: str) -> str:
 
 
 # The long pool is for calls that can outlive any client timeout: the workflow_run and
-# workflow_resume POSTs (WORKFLOW_RUN_REQUEST_TIMEOUT, 8820 s, constants.py:1174).
+# workflow_resume POSTs (WORKFLOW_RUN_REQUEST_TIMEOUT, 8820 s). A cancelled ``asyncio.to_thread``
+# keeps its thread until the call returns, and the default pool (``min(32, cpu + 4)``) also runs
+# the allowlist gate and every other tool, so enough cancelled runs there would stall them all.
 #
-# A cancelled ``asyncio.to_thread`` keeps its thread until the blocking call returns, and the
-# default pool (``min(32, cpu + 4)``) is also where the allowlist gate and every other tool run.
-# A run holds a thread for hours, far past what any client waits for, so enough cancelled runs on
-# the default pool would stall every tool. Those two POSTs, and only those, use this pool.
+# Every other threaded call in this file stays on the default pool. They are shorter, not short:
+#   - most calls: ``mcp_request_timeout``, 30 s by default;
+#   - ``send_message``: a 55 s inbox POST (INBOX_DELIVERY_OUTCOME_WAIT + 10), after up to five
+#     30 s GETs (0 to 3 for the caller and target checks, up to 2 for an ``@`` message);
+#   - ``workflow_events``: 10 s to connect (WORKFLOW_EVENTS_CONNECT_TIMEOUT), up to 60 s for the
+#     response to start (WORKFLOW_EVENTS_READ_TIMEOUT), a 45 s window
+#     (WORKFLOW_EVENTS_MCP_MAX_SECONDS), then one more read of up to 60 s, since the window is
+#     checked only when a line arrives: about 175 s at worst, 115 s when the response is prompt;
+#   - ``assign_elastic``: the broker POST reads up to 360 s; the assignment waits for the worker,
+#     120 s by default (CAO_ELASTIC_WORKER_READY_WAIT).
+# ``handoff`` and ``assign`` still run on the event loop; that is out of scope here.
 #
-# Every other call stays on the default pool. They are shorter, not short; the bounds, from the
-# code, so nobody has to guess:
-#   - most calls: ``mcp_request_timeout``, 30 s by default (settings_service.py:612), which a user
-#     can raise;
-#   - ``send_message``: the inbox POST is ``max(mcp timeout, INBOX_DELIVERY_OUTCOME_WAIT + 10)``,
-#     55 s (orchestration.py:77-84, constants.py:445), after 1 to 3 GETs of 30 s for the caller
-#     and the target check, and 2 more if the message leads with ``@``; a 404 from this node,
-#     with a callback node recorded, repeats the POST there once (``_send_to_inbox`` in
-#     orchestration.py);
-#   - ``workflow_events``: about 115 s. 10 s to connect (constants.py:1307), a 45 s window
-#     (constants.py:1327), then one more read of up to 60 s (constants.py:1308), because the
-#     window is checked only when a line arrives (``_deadline_bounded`` in
-#     ``_workflow_events_impl``), so a last line just inside it starts a read that can block;
-#   - ``assign_elastic``'s two hops: the broker POST reads for up to 360 s and the assignment
-#     waits up to 120 s for the worker (``CAO_ELASTIC_WORKER_READY_WAIT``). Bounded in minutes,
-#     and on the default pool as on main.
-#
-# The pool is small and bounded: 8 threads. There is one MCP process per terminal, so the pool
-# serves one agent, which rarely holds more than a few runs at once; the warning below shows
-# when it saturates. When it is full a further long call queues, with no bound of its own beyond
-# a worker freeing up; a client that cancels while it waits drops it before it starts. The call
-# that finds the pool full logs one warning, naming its tool, so an operator can see why a
-# ``workflow_run`` is waiting. The threads are not daemons, so a call still running at exit
-# delays exit, as it did on the default pool.
+# 8 threads: one MCP process per terminal serves one agent, which rarely holds more than a few
+# runs at once. When the pool is full a further call queues, with no bound beyond a worker freeing
+# up, and logs a warning naming its tool; a client that cancels while it waits drops it before it
+# starts. The threads are not daemons, so a call still running at exit delays exit.
 LONG_CALL_MAX_WORKERS = 8
 _LONG_CALL_EXECUTOR = ThreadPoolExecutor(
     max_workers=LONG_CALL_MAX_WORKERS, thread_name_prefix="cao-mcp-long"
