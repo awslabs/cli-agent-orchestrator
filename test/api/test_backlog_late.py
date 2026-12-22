@@ -978,6 +978,22 @@ def test_another_workplace_keeps_its_own_late_items_and_rows(cao, tmp_path, cloc
     assert len(late_events(database)) == 3
 
 
+def test_each_unbound_workplace_keeps_its_own_time(cao, tmp_path, clock):
+    _, settings, _ = cao
+    configure(settings, DRY)
+    root = tmp_path / "other"
+    root.mkdir()
+    with client() as api:
+        small(api, tmp_path, clock, "a-1", bound=False)
+        clock[0] += 60 * SECOND
+        register(api, root, slug="other")
+        add(api, "b-1", path=OTHER)
+        submit(api, "approve", key="b-1", path=OTHER)
+        assert api.post(f"{OTHER}/refresh").status_code == 200
+        assert [row["waiting_since"] for row in needs(api)] == [iso(T0)]
+        assert [row["waiting_since"] for row in needs(api, OTHER)] == [iso(T0 + 60 * SECOND)]
+
+
 def test_a_needs_you_read_writes_nothing(cao, tmp_path, clock, monkeypatch):
     from cli_agent_orchestrator.services.backlog import refresh as runtime
 
