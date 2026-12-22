@@ -17,7 +17,7 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 - `desktop/`, `dashboard/`, `plugin_api.py`, `plugin.js`: the Hermes app, `apps/cao-shelf/hermes/` (`plugin_api.py` is in `dashboard/`, `plugin.js` in `desktop/`).
 - `cao_shelf/`, `relays.py`, `gateway.py`, `http.py`, `auth.py`, `actions.py`: shelf-core, `apps/cao-shelf/shelf-core/cao_shelf/`.
 - `gateway/`, `hermes_cli/`, `tui_gateway/`, `tools/`, `agent/`, `persistence/`, `bots/`: the Hermes Agent source at `851cb2d820`.
-- Kiro Crew UI file names without a folder (`*.tsx`, `api.ts`, `chat.ts`, `format.ts` and the other `*.ts` files in the Kiro Crew column): `apps/cao-shelf/kiro-crew/ui/src/`, components in `components/`.
+- Kiro Crew UI file names without a folder (`*.tsx`, `api.ts`, `chat.ts` and the other `*.ts` files in the Kiro Crew column): `apps/cao-shelf/kiro-crew/ui/src/`, components in `components/`. Host-neutral modules moved in phase 1a (`format.ts`, `styles.ts`, `types.ts`, `Section.tsx`): `apps/cao-shelf/shelf-core/ui/`.
 - Desktop rig files (`seed.py`, `procs.py`, `fake_provider.py`): Hermes Agent `scripts/desktop_rig/`. `runtime-loader.ts`: Hermes Agent `apps/desktop/src/contrib/`.
 - Files that phases 1-5 create (`hermes_gateway_adapter.py`, `test_relay_prompt_template.py`) do not exist yet. `relays.json` is the relay store that shelf-core writes at run time (`data/relays.json` in Kiro Crew; Hermes gets it with the relay work).
 
@@ -389,19 +389,18 @@ treats `file:` deps as linked packages in the dependency security gate's shipped
 `npm run build` produces the same `bundle/index.mjs`. The 14 e2e journey tests and
 `bundle-drift` check (`Makefile`) run against the rebuilt bundle.
 
-**`inputs_hash.py` must be extended in phase 1.** Today's `input_files()`
-(`kiro-crew/ui/scripts/inputs_hash.py:39-46`) globs only `ui/src/**/*` (filtered by
-`SOURCE_SUFFIXES`) plus four config files (`package.json`, `package-lock.json`,
-`vite.config.ts`, `tsconfig.json`). It does not scan local dependencies: a change to a file
-in `shelf-core/ui/` produces the same hash but a different bundle. Phase 1 must:
+**`inputs_hash.py` extended in phase 1a.** `input_files()`
+(`kiro-crew/ui/scripts/inputs_hash.py:44-57`) now walks `ui/src` and
+`../../shelf-core/ui/` (filtered by `SOURCE_SUFFIXES`, dot-parts skipped).
+The three steps are done:
 
-1. Add `shelf-core/ui/` sources to the hash by walking the local dependency's directory the
-   same way `input_files()` walks `ui/src` (glob, filter by `SOURCE_SUFFIXES`, skip dot-parts).
-2. Add a regression test: edit a `.ts` file under `shelf-core/ui/`, re-run `inputs_hash.py
-   --check`, and assert exit code 1 (hash mismatch). This guards against a future extraction
-   that moves sources out of `ui/src` without updating the hasher.
-3. Verify that the `bundle-drift` Makefile target still passes: `make check` after the
-   hasher change rebuilds the bundle and verifies the recorded hash matches.
+1. **Done (phase 1a).** `shelf-core/ui/` sources are in the hash. Shared paths use
+   `../../shelf-core/ui/<path>` relative to `ui/`, so the hash is stable across locations.
+   (`test_cao_shelf_install_sh.py::test_inputs_hash_includes_shared_sources`.)
+2. **Done (phase 1a).** Regression test: `test_cao_shelf_install_sh.py::test_inputs_hash_includes_shared_sources`
+   edits a `.ts` file under `shelf-core/ui/`, re-runs `inputs_hash.py --check`, and asserts
+   exit code 1 (hash mismatch).
+3. **Done (phase 1a).** `bundle-drift` passes after the hasher change.
 
 Risk: a change to a shared module can break the Kiro Crew bundle. Mitigation: `make check`
 runs `bundle-drift` (hash + rebuild + git-diff guard) and `check-ui` (typecheck, lint,

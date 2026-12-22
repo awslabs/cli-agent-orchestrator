@@ -8,9 +8,10 @@
 #
 # What it does, in order:
 #   1. finds `kirocrew` and checks its version (this App needs 0.12.2 or later)
-#   2. makes sure ui/bundle/index.mjs exists and was built from the current ui/src (the input hash
-#      recorded in ui/bundle/.inputs-sha256 matches; file times are not used); rebuilds it when needed
-#      (needs Node 22.12 or later and npm; skipped when the committed bundle is fresh)
+#   2. makes sure ui/bundle/index.mjs exists and was built from the current ui/src and the shared
+#      shelf-core/ui/ sources (the input hash recorded in ui/bundle/.inputs-sha256 matches; file
+#      times are not used); rebuilds it when needed (needs Node 22.12 or later and npm; skipped
+#      when the committed bundle is fresh)
 #   3. installs the App from this folder (`kirocrew app install`), or updates it when already installed
 #   4. reports the third-party trust setting and enables the App
 #
@@ -346,9 +347,10 @@ fi
 BUNDLE="$HERE/ui/bundle/index.mjs"
 
 bundle_state() {
-    # prints: fresh, stale, missing. Fresh means the content hash of the build inputs (ui/src and the
-    # build config) equals the one the build recorded in ui/bundle/.inputs-sha256. File times are
-    # not used: a fresh clone writes ui/src after ui/bundle, so every source looks newer.
+    # prints: fresh, stale, missing. Fresh means the content hash of the build inputs (ui/src,
+    # shelf-core/ui/ and the build config) equals the one the build recorded in
+    # ui/bundle/.inputs-sha256. File times are not used: a fresh clone writes sources after
+    # ui/bundle, so every source looks newer.
     if [[ ! -f "$BUNDLE" ]]; then
         echo missing
     elif python3 -B "$HERE/ui/scripts/inputs_hash.py" --check "$HERE/ui" 2>/dev/null; then

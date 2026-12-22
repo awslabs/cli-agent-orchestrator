@@ -26,7 +26,8 @@ export default defineConfig({
     // measured figures, so a change that drops coverage fails, while normal churn does not.
     coverage: {
       provider: 'v8',
-      include: ['src/**', '../../shelf-core/ui/**'],
+      allowExternal: true,
+      include: ['src/**', resolve(here, '../../shelf-core/ui') + '/**'],
       reporter: ['text-summary', 'json-summary'],
       thresholds: { statements: 92, branches: 83, functions: 90, lines: 94 },
     },

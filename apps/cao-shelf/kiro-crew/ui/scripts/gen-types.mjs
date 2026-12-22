@@ -1,4 +1,4 @@
-// Generates src/types.ts from apps/cao-shelf/shelf-core/schemas/*.json. `node scripts/gen-types.mjs --check` fails when
+// Generates shelf-core/ui/types.ts from shelf-core/schemas/*.json. `node scripts/gen-types.mjs --check` fails when
 // the checked-in file is out of date (also covered by test/types.test.ts).
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -77,7 +77,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv.includes('--check')) {
     let cur = ''
     try { cur = readFileSync(out, 'utf8') } catch { /* missing */ }
-    if (cur !== text) { console.error('src/types.ts is out of date: run npm run gen:types'); process.exit(1) }
+    if (cur !== text) { console.error('shelf-core/ui/types.ts is out of date: run npm run gen:types'); process.exit(1) }
   } else {
     writeFileSync(out, text)
     console.log('wrote', out)
