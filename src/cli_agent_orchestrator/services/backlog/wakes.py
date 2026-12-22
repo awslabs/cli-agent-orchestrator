@@ -511,7 +511,7 @@ def _dry_run(
         path="dry_run",
         item_count=len(selection),
         simulated=True,
-        **({"conductor_launch_id": launch} if launch is not None else {}),
+        conductor_launch_id=launch,
     )
     for item in items:
         history.record(connection, slug, now, "wake_item", mirror=mirror, **item)
