@@ -6348,7 +6348,7 @@ async def _confirm_worker_started_or_resubmit(
     after it sees nothing but the composer now reads empty, the task left the
     input box: the turn was too fast to show a PROCESSING frame, and it counts
     as started instead of being typed again (#1524). An unreadable composer is
-    not that evidence.
+    not that evidence, and neither is an empty one while the status is ERROR.
     """
     if provider is None:
         try:
@@ -6448,7 +6448,9 @@ async def _confirm_worker_started_or_resubmit(
             return True
         if redelivery_samples.bare_enter_sent:
             composer = await asyncio.to_thread(_capture_current_composer_region, terminal_id)
-            if composer == "":
+            # A provider that failed on the task also goes back to an empty prompt.
+            # Leave that to the next attempt, whose re-send is refused on ERROR.
+            if composer == "" and status_monitor.get_status(terminal_id) != TerminalStatus.ERROR:
                 logger.info(
                     "First task to %s: the composer showed the task before the bare Enter "
                     "and is empty after it; counting it as started rather than typing it again",

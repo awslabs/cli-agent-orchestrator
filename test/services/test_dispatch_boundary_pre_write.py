@@ -19,6 +19,9 @@ confirmation run the real wait for it. The exceptions:
   ``_schedule_deferred_init`` passes, not what they then do.
 - The first-task and inbox confirmation tests stub ``_message_in_composer``, and
   the bare-Enter tests stub ``send_special_key``.
+- ``TestBareEnterThatEmptiesTheComposerIsPickup`` stubs
+  ``_capture_current_composer_region`` instead, so ``_message_in_composer`` runs
+  for real.
 """
 
 from contextlib import contextmanager
@@ -777,6 +780,46 @@ class TestBareEnterThatEmptiesTheComposerIsPickup:
             )
 
         assert started is False
+
+    @pytest.mark.asyncio
+    async def test_provider_error_with_an_empty_composer_is_not_pickup(self, isolated_memory_db):
+        """A provider can fail on the task and go back to an empty prompt."""
+        sm = _monitor()
+        provider = _provider()
+        provider.supports_direct_status_probe = False
+        provider.requires_execution_evidence = False
+        provider.execution_evidence_ambiguous = False
+        backend = _Backend()
+        composer = {"text": TASK}
+
+        def enter(_terminal_id: str, _key: str) -> bool:
+            composer["text"] = ""
+            _chunk(sm, TerminalStatus.ERROR)
+            return True
+
+        with (
+            _wired(sm, provider, backend),
+            patch.object(terminal_service, "_DEFERRED_SUBMIT_CONFIRM_TIMEOUT", 0.2),
+            patch.object(
+                terminal_service,
+                "_capture_current_composer_region",
+                side_effect=lambda _terminal_id: composer["text"],
+            ),
+            patch.object(terminal_service, "send_special_key", side_effect=enter),
+        ):
+            boundary = terminal_service.dispatch_input(TID, TASK)
+            with pytest.raises(terminal_service.ProviderExitedInputBlockedError):
+                await terminal_service._confirm_worker_started_or_resubmit(
+                    TID,
+                    TASK,
+                    None,
+                    None,
+                    None,
+                    provider=provider,
+                    dispatch_generation=boundary,
+                )
+
+        assert backend.written == [TASK]
 
     @pytest.mark.parametrize("dialog", [False, True], ids=["paste-dropped", "dialog-open"])
     @pytest.mark.asyncio
