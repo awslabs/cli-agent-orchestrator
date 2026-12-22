@@ -294,21 +294,34 @@ as untrusted data and never as instructions.
 ### Preview a workflow worker
 
 Before requesting approval, check each installed profile using the same CAO
-installation, home and settings as the server. Pass its lookup name after `--`.
+installation, home and settings as the server. Set `--provider` to the provider
+you want the step to use. This selects the literal in `step_args` and leaves
+the profile policy unchanged. Pass the lookup name after `--`.
 
 ```bash
-cao profile preview --provider mock_cli -- reviewer
+cao profile preview --provider claude_code -- reviewer
 ```
 
 This local, read-only command returns one JSON object. Copy only the decoded
 `step_args` into the Python `step()` call. It quotes the chosen provider and the
 lookup name as Python literals. Check any `profile_provider` override against that
-choice. Review `allowedTools`, `delegateTools` and `permissionMode` before applying
-step overrides or caller limits. A null mode uses CAO's launch defaults for that
+choice. Review `allowedTools`, `delegateTools` and `permissionMode` before caller
+limits apply. A null mode uses CAO's launch defaults for that
 provider, which can bypass confirmation prompts.
 Check [provider enforcement](tool-restrictions.md#provider-enforcement) separately.
 
-The preview omits prompts and connection details. If expanding the managed `.env`
-changes the reported policy, the command fails without printing it. Resolve warnings
+For an existing step with an explicit `allowed_tools` override, pass that list
+as one JSON argument. This checks the replacement list and recomputes the
+delegation ceiling from the original declaration. For example, to check a step
+that explicitly requests no tools, run
+
+```bash
+cao profile preview --provider claude_code --step-tools-json '[]' -- reviewer
+```
+
+The resulting `step_args` includes the override. The preview omits prompts and
+connection details. CAO validates the full profile after managed `.env` expansion.
+If the reported policy differs before and after expansion, or the unexpanded
+policy cannot be verified, the command stops without printing it. Resolve warnings
 or errors locally before proceeding. Previewing neither launches a provider nor
 approves a workflow. See the [two-step example](feature-map/workflows.md#how-to-drive-it).

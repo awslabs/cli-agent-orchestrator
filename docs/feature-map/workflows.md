@@ -11,7 +11,7 @@ The user reviews the validated script and the reasons for those choices before a
 
 Ask an authoring agent to “build a workflow to implement a parser, then review the diff”.
 It can use `find_profiles` or `cao profile find` to discover workers. The following CLI
-check covers authoring up to the approval preview, with no provider calls.
+check covers authoring up to the approval summary, with no provider calls.
 
 ## How to drive it
 
@@ -64,7 +64,7 @@ created parser_review
 valid
 ```
 
-Preview both choices, their permissions, limits and recovery policy. Stop here and
+Present both choices, their permissions, limits and recovery policy. Stop here and
 shut down the scratch server. Even an attempt to run can execute an approved plan.
 
 ## What usually lies
@@ -86,7 +86,7 @@ Paths refer to `src/cli_agent_orchestrator/` at `4de6c14`.
   replaces the profile allowlist and feeds the delegation check
   (`services/terminal_service.py:3042-3049,3161-3168,3186-3190`). The preview
   merges the worker's own grants into its delegation ceiling. For an existing
-  override, use the original declaration to verify the ceiling locally. For
+  override, pass the actual list using `--step-tools-json` to recompute both. For
   example, a reviewer with `allowedTools: [fs_read]` has the same default
   preview whether it declares `delegateTools: [fs_read]` or omits it. Under
   `allowed_tools=[]`, only the explicit declaration retains that grant.

@@ -239,6 +239,83 @@ def test_preview_uses_custom_role_and_only_profile_declared_servers(catalog, mon
     assert policy["allowedTools"] == policy["delegateTools"] == ["fs_read", "@inventory"]
 
 
+def test_preview_validates_typed_placeholders_after_expansion(catalog, monkeypatch):
+    catalog("worker", "inventory", "role: reviewer\nprovider_init_timeout: ${T}\nengine: ${E}")
+    monkeypatch.setattr(
+        agent_profiles,
+        "resolve_env_vars",
+        lambda text: text.replace("${T}", "144").replace("${E}", "v2"),
+    )
+    assert agent_profiles.load_agent_profile("worker").provider_init_timeout == 144
+    result = preview("worker")
+    assert result.exit_code == 0
+    assert "fs_read" in json.loads(result.stdout)["allowedTools"]
+    assert "144" not in result.output
+
+    # The full resolved profile is still validated, including non-policy keys.
+    monkeypatch.setattr(
+        agent_profiles,
+        "resolve_env_vars",
+        lambda text: text.replace("${T}", "private-value").replace("${E}", "v2"),
+    )
+    bad = preview("worker")
+    assert bad.exit_code == 1 and not bad.stdout
+    assert "private-value" not in bad.stderr and "field values" in bad.stderr
+
+
+@pytest.mark.parametrize(
+    "declaration, expected", [("", []), ("delegateTools: [fs_read]", ["fs_read"])]
+)
+def test_step_override_resolves_the_original_delegation_declaration(catalog, declaration, expected):
+    catalog("worker", "inventory", f"role: reviewer\nallowedTools: [fs_read]\n{declaration}")
+    assert json.loads(preview("worker").stdout)["delegateTools"] == ["fs_read"]
+    result = CliRunner().invoke(
+        profile, ["preview", "--provider", "claude_code", "--step-tools-json", "[]", "--", "worker"]
+    )
+    assert result.exit_code == 0, result.output
+    policy = json.loads(result.stdout)
+    assert policy["allowedTools"] == []
+    assert policy["delegateTools"] == expected
+    assert policy["step_args"] == "provider='claude_code', agent='worker', allowed_tools=[]"
+
+
+def test_override_replaces_profile_grants_and_keeps_explicit_delegation(catalog):
+    catalog("worker", "inventory", "allowedTools: [fs_read]\ndelegateTools: [fs_write]")
+    tools = ["fs_list"]
+    result = CliRunner().invoke(
+        profile,
+        ["preview", "--provider", "codex", "--step-tools-json", json.dumps(tools), "--", "worker"],
+    )
+    assert result.exit_code == 0, result.output
+    policy = json.loads(result.stdout)
+    assert policy["allowedTools"] == tools
+    assert policy["delegateTools"] == ["fs_list", "fs_write"]
+    parsed = ast.parse(f"step({policy['step_args']})", mode="eval").body
+    assert ast.literal_eval(parsed.keywords[-1].value) == tools
+
+
+@pytest.mark.parametrize("bad", ["null", "{}", "true", "1", "[42]", "not-json", '[" "]'])
+def test_preview_refuses_malformed_override(catalog, bad):
+    catalog("worker", "inventory", "role: reviewer")
+    result = CliRunner().invoke(
+        profile, ["preview", "--provider", "mock_cli", "--step-tools-json", bad, "--", "worker"]
+    )
+    assert result.exit_code == 2 and not result.stdout
+    assert "JSON array" in result.stderr
+
+
+def test_override_does_not_publish_expanded_delegation(catalog, monkeypatch):
+    catalog("worker", "inventory", "role: reviewer\ndelegateTools: ['${KEY}']")
+    monkeypatch.setattr(
+        agent_profiles, "resolve_env_vars", lambda s: s.replace("${KEY}", "private-value")
+    )
+    result = CliRunner().invoke(
+        profile, ["preview", "--provider", "mock_cli", "--step-tools-json", "[]", "--", "worker"]
+    )
+    assert result.exit_code == 1 and not result.stdout
+    assert ".env expansion" in result.stderr and "private-value" not in result.stderr
+
+
 def test_preview_rejects_paths_unreadable_profiles_and_unknown_providers(catalog):
     path = catalog("valid", "inventory", "role: reviewer")
     catalog("invalid", "inventory", "role: unknown-role")
@@ -247,12 +324,14 @@ def test_preview_rejects_paths_unreadable_profiles_and_unknown_providers(catalog
         assert result.exit_code == 1 and not result.stdout
         assert "unknown-role" not in result.stderr and str(path) not in result.stderr
     assert preview("valid", "nonexistent").exit_code == 2
+    assert "Invalid worker name" in preview(str(path)).stderr
+    assert "YAML" in preview("invalid").stderr
     with patch.object(
         agent_profiles, "_read_agent_profile_source", side_effect=PermissionError("private path")
     ):
         result = preview("invalid")
     assert result.exit_code == 1 and not result.stdout
-    assert "Cannot verify" in result.stderr and "private path" not in result.stderr
+    assert "read access" in result.stderr and "private path" not in result.stderr
 
 
 def test_preview_scopes_private_diagnostics_to_the_command(catalog, caplog, monkeypatch):
