@@ -359,9 +359,9 @@ A shared package at `apps/cao-shelf/shelf-core/ui/` with no host SDK imports:
 |---|---|---|---|
 | `types.ts` | `kiro-crew/ui/src/types.ts` | 395 | Generated TypeScript interfaces from `schemas/`. |
 | `format.ts` | `kiro-crew/ui/src/format.ts` | 29 | `fmtAge()`, `ageSince()`, `hours()`. |
-| `styles.css` | `kiro-crew/ui/src/styles.ts` | 178 | CSS stylesheet, host-agnostic CSS variables. |
+| `styles.ts` | `kiro-crew/ui/src/styles.ts` | 178 | CSS string, host-agnostic CSS variables. Stays `.ts`: converting to `.css` changes bundle loading (deferred). |
 | `chat.ts` | `kiro-crew/ui/src/chat.ts` (neutral part) | 50 | Relay explanation text, `SENTENCES` error map. |
-| `context.ts` | `kiro-crew/ui/src/context.ts` | 24 | `ShelfCtx` interface and React context. |
+| `context.ts` | `kiro-crew/ui/src/context.ts` | 24 | `ShelfCtx` interface and React context. Not moved in 1a: imports host-bound `ShelfApi` from `./api`. |
 | `logic/shelf.ts` | Extracted from `App.tsx`, `SessionCard.tsx`, `Chip.tsx` | ~80 | `caoProblem()`, `statusText()`, `tagVariant()`, tier logic. |
 | `logic/answers.ts` | Extracted from `AnswerBox.tsx`, `AskForm.tsx` | ~70 | Answer state machine, delivery status mapping. |
 | `logic/stops.ts` | Extracted from `StopDialog.tsx` | ~40 | Outcome mapping, working-session detection. |
@@ -383,10 +383,11 @@ Each host keeps ~600-700 lines:
 
 ### 4.4 How the Kiro Crew bundle stays equivalent
 
-The shared package is imported by the Kiro Crew build (`ui/package.json` gains a local
-`"shelf-core-ui": "file:../../shelf-core/ui"` dependency). `npm run build` produces the same
-`bundle/index.mjs`. The 14 e2e journey tests and `bundle-drift` check (`Makefile`) run against
-the rebuilt bundle.
+The shared package is imported by the Kiro Crew build through a Vite `resolve.alias` and
+a TypeScript `paths` entry (a `file:` dependency was rejected because `bundledPackagesPlugin`
+treats `file:` deps as linked packages in the dependency security gate's shipped set).
+`npm run build` produces the same `bundle/index.mjs`. The 14 e2e journey tests and
+`bundle-drift` check (`Makefile`) run against the rebuilt bundle.
 
 **`inputs_hash.py` must be extended in phase 1.** Today's `input_files()`
 (`kiro-crew/ui/scripts/inputs_hash.py:39-46`) globs only `ui/src/**/*` (filtered by
@@ -405,9 +406,12 @@ in `shelf-core/ui/` produces the same hash but a different bundle. Phase 1 must:
 Risk: a change to a shared module can break the Kiro Crew bundle. Mitigation: `make check`
 runs `bundle-drift` (hash + rebuild + git-diff guard) and `check-ui` (typecheck, lint,
 component tests) in CI. It does NOT run browser e2e journeys — those live in
-`examples/ui/apps/cao-shelf/kiro-crew/` and need a running Kiro Crew instance. **Phase 1
-must add a CI job** that runs the Kiro Crew browser e2e suite on PRs touching
-`shelf-core/ui/`, using the existing example rig.
+`examples/ui/apps/cao-shelf/kiro-crew/` and need a running Kiro Crew instance. The
+`kirocrew` binary is not available in CI and the `cao-shelf-apps` job installs no host
+software, so a browser e2e job cannot run today. The existing `cao-shelf-apps` job already
+triggers on changes under `apps/cao-shelf/shelf-core/ui/` through the `apps/cao-shelf/**`
+path filter. A browser smoke check using `e2e/rig/dev_server.py` with the stub SDK is
+possible without a real Kiro Crew but is not added in phase 1a.
 
 ### 4.5 Nav badge on Hermes
 

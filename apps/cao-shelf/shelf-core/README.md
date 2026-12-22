@@ -70,6 +70,7 @@ The package uses only the Python standard library (3.11 or newer). Nothing in it
 | Path | Contents |
 |------|----------|
 | `cao_shelf/` | The package (see the module table above) |
+| [ui/](ui/README.md) | Shared front-end modules (TypeScript, host-neutral). No host SDK imports. |
 | [api-contract.md](api-contract.md), [schemas/](schemas/) | The contract between the backend and every page. The Kiro Crew page generates its TypeScript types from the schemas. |
 | [fixtures/](fixtures/README.md) | Invented CAO data and the expected shelf output, made by `fixtures/_gen/make_fixtures.py` |
 | `scripts/check_fixtures.py` | Checks that the committed fixtures equal the generator output and validate against `schemas/` |

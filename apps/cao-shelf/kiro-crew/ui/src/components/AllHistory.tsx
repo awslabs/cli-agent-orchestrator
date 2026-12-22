@@ -2,8 +2,8 @@ import { Card, CardTitle, ErrorNotice } from '@kirocrew/app-sdk/ui'
 import { useEffect, useState } from 'react'
 import { toShelfError } from '../api'
 import { useShelfCtx } from '../context'
-import { ageSince, fmtAge, helperName } from '../format'
-import type { AllHistory as AllHistoryData } from '../types'
+import { ageSince, fmtAge, helperName } from 'shelf-core-ui/format'
+import type { AllHistory as AllHistoryData } from 'shelf-core-ui/types'
 
 export function AllHistory() {
   const { api, now } = useShelfCtx()

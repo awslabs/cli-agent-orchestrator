@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const schemaDir = resolve(here, '../../../shelf-core/schemas')
-const out = resolve(here, '../src/types.ts')
+const out = resolve(here, '../../../shelf-core/ui/types.ts')
 
 const files = {
   'errors.schema.json': { root: 'ErrorEnvelope', defs: { error: 'ApiError' } },

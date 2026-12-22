@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { generate } from '../scripts/gen-types.mjs'
 
 describe('generated types', () => {
-  it('src/types.ts matches the schemas (run npm run gen:types after a contract change)', () => {
-    expect(readFileSync(resolve(process.cwd(), 'src/types.ts'), 'utf8')).toBe(generate())
+  it('shelf-core/ui/types.ts matches the schemas (run npm run gen:types after a contract change)', () => {
+    expect(readFileSync(resolve(process.cwd(), '../../shelf-core/ui/types.ts'), 'utf8')).toBe(generate())
   })
 })

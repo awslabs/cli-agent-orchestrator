@@ -1,7 +1,7 @@
 import { useAppInfo } from '@kirocrew/app-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type ShelfError, toShelfError, useShelfApi } from '../api'
-import type { ShelfResponse, Unchanged } from '../types'
+import type { ShelfResponse, Unchanged } from 'shelf-core-ui/types'
 
 export const POLL_MS = 5000
 const MIN_POLL_MS = 3000
