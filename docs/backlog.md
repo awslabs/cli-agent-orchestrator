@@ -101,6 +101,162 @@ never fetch, and they run no code from the repository:
 Item details show the check and its last result. They don't say which
 `fail` case applies.
 
+## GitHub checks
+
+Backlog items can check whether a pull request merged into a branch or whether
+CI is green on its current head.
+
+```json
+{"kind":"pr_merged@1","repo":"owner/name","pr":1889,"base":"main"}
+{"kind":"ci_green@1","repo":"owner/name","pr":1889}
+```
+
+The default `base` is `main`. Set it when the repository uses another default
+branch. For a stacked PR that lands through its parent, use an `any` check
+with `git_contains@1` or `person_accepted@1` as another way to finish. A branch
+mismatch appears under `stuck` on the GitHub read route.
+
+Your local feeder reads GitHub and files an `observe_source` request. CAO
+evaluates the filed facts and keeps completed items done even if a later
+reading changes. A wrong observation can permanently finish an item and
+unblock its dependents. Apply the same care when your feeder approves an item
+as when you approve it yourself. Both approvals are recorded as
+`local-operator` with `advisory` trust.
+
+Send compact JSON to `POST /backlog/workplaces/{workplace}/requests` with an
+`Idempotency-Key`. The 32,768-byte request limit includes whitespace.
+The server rejects unknown fields and requires strict JSON types.
+
+| Field | Value |
+|---|---|
+| `source_key` | `github:owner/name`. The repository segment is at most 110 characters and uses lower-case letters, digits, dots, underscores and hyphens with exactly one slash. The owner cannot start with a dot. The name cannot be `.` or `..` |
+| `source_generation` | Epoch milliseconds when the oldest GitHub read in this record began |
+| `source_health` | `healthy` or `degraded`. A full `facts` record requires `healthy` |
+| `facts.prs` | Up to 80 PRs. Each has a unique `pr` number from 1 through 9,999,999, a `state` of `open`, `closed` or `merged`, a `base` containing the first 16 lower-case hex digits of the SHA-256 of its target branch name, and a `head` containing the full 40-character lower-case commit SHA |
+| `facts.issues` | Up to 40 issues. Each has a unique `issue` number from 1 through 9,999,999 and a `state` of `open` or `closed` |
+| `ci` | Optional PR field for the stated head. Omit it when the outcome is unknown |
+| `review_at`, `comment_at` | Optional PR fields for the last outside review or comment, in epoch milliseconds or null. Issues only have `comment_at`. Exclude bots and the workplace's own account |
+
+Omit either list if you read none of its entries. A full record replaces both
+lists. When the contents are unchanged, send `unchanged_since` with the
+generation of the last applied full record in place of `facts`. After a
+rejection, resend the full facts.
+
+Every observation on a `github:` key needs a later generation and may be at
+most 60 seconds ahead when received. If the last stored generation is more
+than 60 seconds ahead of the current clock, a new reading can replace it.
+Facts expire after one hour, measured from the reading time or receipt time,
+whichever came first. Facts observed more than 60 seconds ahead of the current
+clock are unusable. A plain observation without either fact field leaves
+stored facts unconfirmed and returns the source to the ordinary ten-minute
+freshness limit.
+
+| `ci` | Meaning | Check result |
+|---|---|---|
+| `green` | Every required check succeeded, with no failing or running checks | `pass` |
+| `red` | At least one failing check is specific to this PR | `fail` |
+| `red_shared` | Every failing check is also failing outside the PR | `unknown` |
+| `pending` | At least one check is running and none has failed | `unknown` |
+| `incomplete` | A required check did not run and no checks are failing or running | `fail` |
+
+An open PR is undecided for `pr_merged@1`. A closed PR or a PR merged into
+another branch fails it. With a known PR reading, an approved item whose
+GitHub leaf still needs to pass and whose check has no worker artifact reads
+`waiting / github_pending` after other blockers have been evaluated. An
+`all` check can ask for your acceptance after the PR merges. If the feeder
+stops, the next refresh after expiry shows `unknown / source_unavailable`.
+The workplace status counts the source as degraded. Running attempts stay
+attached while source health blocks the item. The next healthy record
+restores evaluation. You can include `person_accepted@1` in an `any` check before approving the
+item, then use `cao backlog accept` to finish by hand.
+
+The operator files facts directly on loopback. Requests carrying `caller_id`
+get 403. Identity-provider installations allow scoped reads and refuse fact
+writes. A local process can omit `caller_id` and act as the operator. The MCP
+tool refuses `observe_source`. Keep GitHub text out of observations and use
+your own item titles.
+
+`GET /backlog/workplaces/{workplace}/github` returns three fields.
+
+- `repos` uses `owner/name` keys. Each entry shows `facts`, `source_generation`,
+  `source_health`, `facts_generation`, `confirmed_generation`, `age_ms` and
+  `usable`. Age is measured from the current confirmed observation, or the
+  original full record when unconfirmed.
+- `wanted` uses `owner/name` keys with sorted `prs` and `issues` lists. It
+  names the PRs checked by approved open items. The issue lists are empty
+  because issue records have no backlog checks in this release.
+- `stuck` lists each affected item and PR once as `{key, repo, pr}`. These
+  entries have a current reading for a PR that closed or merged and a check
+  that still needs to pass.
+
+For a CI item a worker may take, add a report leaf for the worker's own file.
+
+```json
+{"any":[{"kind":"ci_green@1","repo":"owner/name","pr":1889},{"all":[{"kind":"artifact_present@1","path":"reports/pr-1889.md"},{"kind":"ci_green@1","repo":"owner/name","pr":1889}]}]}
+```
+
+The task gets the report check. The backlog item finishes when CI is green,
+even before a report arrives. Use a separate report path for each item. When a
+feeder marks a check as shared, a PR-specific failure in that same check job
+may stay hidden until the shared failure clears.
+
+### File a single reading
+
+Run this example with your existing `gh` login and a local CAO server. Replace
+the repository, PR number and workplace. It reports a clear CI failure as
+`red` and otherwise leaves CI out. A regular feeder can run the same command
+from cron or a CAO schedule.
+
+```bash
+observation=$(python3 - owner/name 1889 <<'PY'
+import hashlib
+import json
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+
+repo, number = sys.argv[1:]
+generation = time.time_ns() // 1_000_000
+pr = json.loads(subprocess.check_output([
+    "gh", "pr", "view", number, "--repo", repo, "--json",
+    "number,state,baseRefName,headRefOid,url,statusCheckRollup",
+]))
+observation = {
+    "kind": "observe_source",
+    "source_key": f"github:{repo}",
+    "source_generation": generation,
+    "source_health": "healthy",
+}
+observed_repo = "/".join(urlsplit(pr["url"]).path.split("/")[1:3])
+if observed_repo.lower() != repo:
+    print(f"GitHub returned a different repository for {repo}", file=sys.stderr)
+    observation["source_health"] = "degraded"
+else:
+    fact = {
+        "pr": pr["number"],
+        "state": pr["state"].lower(),
+        "base": hashlib.sha256(pr["baseRefName"].encode()).hexdigest()[:16],
+        "head": pr["headRefOid"],
+    }
+    if any(
+        check.get("conclusion") == "FAILURE" or check.get("state") == "FAILURE"
+        for check in pr["statusCheckRollup"] or []
+    ):
+        fact["ci"] = "red"
+    observation["facts"] = {"prs": [fact]}
+print(json.dumps(observation, separators=(",", ":")))
+PY
+) &&
+curl --fail-with-body -sS "http://localhost:${CAO_API_PORT:-9889}/backlog/workplaces/demo/requests" \
+  -H "Idempotency-Key: $(python3 -c 'from uuid import uuid4; print(uuid4().hex)')" \
+  -H 'Content-Type: application/json' --data-binary "$observation"
+```
+
+Check the returned request ID at `GET /backlog/workplaces/demo/requests/{request_id}`
+after the next refresh. An applied record can make a matching merge check done
+during that refresh.
+
 ## Projection rules
 
 The first matching rule wins.
@@ -116,6 +272,7 @@ The first matching rule wins.
 | The item is parked | `queued` with `parked` |
 | An active structured hold exists | `waiting` on the hold |
 | An otherwise eligible item awaits approval | `waiting` for approval |
+| An approved item has a GitHub leaf that still needs to pass and its check contains no worker artifact | `waiting` with `github_pending` |
 | All eligibility blockers have cleared | `ready` |
 
 The same batch evaluates all final latches before dependencies and referenced
@@ -206,7 +363,8 @@ and wait for its applied receipt before changing markers. Validate feeder
 inputs, publish or remove contained markers atomically, then report a
 healthy generation. Use a stable relative marker path in the frozen check.
 Unobserved, stale, and degraded sources block readiness. Observations expire
-after ten minutes. Completion remains final if a source subsequently degrades.
+after ten minutes. Confirmed [GitHub facts](#github-checks) expire after one hour.
+Completion remains final if a source subsequently degrades.
 
 ### Request bodies
 
@@ -226,7 +384,7 @@ limits each JSON body to 32 KiB and derives the actor, channel and trust.
 | `park` | `key`, `reason` (up to 160 characters) | |
 | `hold` | `key`, `who`, `on` (`item:KEY` or `none`), `ask` | `return_days` (1 to 365, for `none`) |
 | `release` | `key`, `hold_id` (the hold's request ID) | |
-| `observe_source` | `source_key`, `source_generation`, `source_health` | |
+| `observe_source` | `source_key`, `source_generation`, `source_health` | `facts` or `unchanged_since` for [GitHub checks](#github-checks) |
 
 The `check` field is a versioned check object, as shown in the walkthrough.
 The `weight` CLI command sends `set_weight`, and the `hold --waiting-on`
@@ -509,7 +667,8 @@ while attempts are effective in a local installation. While it is on,
 With attempts effective and the flag off, a request or accept that carries
 `caller_id`, even an empty one, gets 403 `backlog agent requests are off` and
 writes nothing. The server never records an agent's request as yours. With
-attempts off, or read-only, `caller_id` is ignored, as before.
+attempts off or read-only, regular requests ignore `caller_id`. GitHub fact
+requests with `caller_id` get 403 in every mode.
 
 The MCP server registers the backlog tools when the backlog and attempts are
 effective and the flag is `true`. It can't tell whether the installation uses
