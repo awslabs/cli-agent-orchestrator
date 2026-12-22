@@ -1216,6 +1216,21 @@ def test_sample_out_inside_the_database_folder_is_refused(store):
     assert not target.exists()
 
 
+def test_a_sample_that_cannot_be_written_is_an_error_not_a_traceback(store, tmp_path):
+    """The sample's folder is a regular file: making the folder fails (as root too)."""
+    _family_store(store, 1)
+    blocker = tmp_path / "afile"
+    blocker.write_text("not a folder\n", encoding="utf-8")
+    target = blocker / "sample.csv"
+
+    result = _invoke("--check", "families", "--sample-out", str(target))
+
+    assert result.exit_code == 1, result.output
+    assert "Error: cannot write the sample:" in result.output
+    assert not target.exists()
+    assert blocker.read_text(encoding="utf-8") == "not a folder\n"
+
+
 def _labels_file(tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "labels.csv"
     if kind == "not-utf8":
