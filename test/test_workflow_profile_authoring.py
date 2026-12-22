@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from textwrap import dedent
 from unittest.mock import patch
@@ -359,6 +360,26 @@ def test_preview_scopes_private_diagnostics_to_the_command(catalog, caplog, monk
         assert agent_profile.logger.filters == original
     agent_profile.logger.warning("visible after preview")
     assert "visible after preview" in caplog.text
+
+
+def test_preview_preserves_other_threads_diagnostics(catalog, caplog):
+    catalog("worker", "inventory", "role: reviewer")
+
+    def resolve(name, tools):
+        # Both calls finish while the same preview filter is installed.
+        agent_profile.logger.warning("private preview warning")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(agent_profile.logger.warning, "other thread warning").result(timeout=5)
+        return agent_profiles.preview_profile_policy(name, tools)
+
+    with patch(
+        "cli_agent_orchestrator.cli.commands.profile.preview_profile_policy", side_effect=resolve
+    ):
+        result = preview("worker")
+
+    assert result.exit_code == 0
+    assert "private preview warning" not in result.output + caplog.text
+    assert "other thread warning" in caplog.text
 
 
 @pytest.mark.parametrize("setting", [None, "  ", "absolute", "  ~/custom home  "])
