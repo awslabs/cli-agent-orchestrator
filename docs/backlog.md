@@ -60,10 +60,11 @@ cao backlog add kit:example --workplace demo --title "Land the change" \
 
 - `repo` is a git repository below the registered root, as a relative path;
   `.` is the root itself. Paths with `..`, empty or `.` segments are refused,
-  and so is a symlink anywhere on the way to the repository. The repository's
-  own `.git` file or symlink, or its alternates, may still point outside the
-  root, so protect the root: anyone who can write in it can make the leaf
-  pass.
+  and so is a symlink anywhere on the way to the repository. A path may not
+  contain a colon (`:`), because git splits its discovery limit on colons.
+  The repository's own `.git` file or symlink, or its alternates, may still
+  point outside the root, so protect the root: anyone who can write in it can
+  make the leaf pass.
 - `commit` is a full 40-character lowercase SHA-1. A short SHA is refused.
 - `ref` is a branch name, read as exactly `refs/heads/REF`. It defaults to
   `main`. Names that start with `-` or `refs/`, are `HEAD`, contain `..`, `@{`,
@@ -79,10 +80,15 @@ never fetch, and they run no code from the repository:
 - hooks and the file-system monitor are switched off on the command line;
 - every inherited `GIT_*` variable is dropped, and the system git config is
   skipped;
-- git never looks for a repository above the named directory;
+- git never looks for a repository above the named directory. When the path
+  above the repository contains a colon, for example in the root's own path,
+  the leaf reads `unknown` and no git runs;
 - every transport is refused, so a partial clone can't fetch a missing
   object;
-- each command has a five-second limit.
+- each command has a five-second limit, and one refresh spends at most about
+  five seconds reading git in total, across all its leaves. A leaf left when
+  that time runs out reads `unknown` with the others and is read again on the
+  next refresh.
 
 | What git reports | Leaf | Item |
 |---|---|---|
@@ -90,7 +96,7 @@ never fetch, and they run no code from the repository:
 | The branch doesn't contain it yet | `fail` | Unchanged, for example `ready` |
 | The commit isn't in this clone | `fail` | Unchanged. Fetch it yourself; the backlog never fetches. |
 | The SHA names a tag, tree or blob, not a commit (tags aren't peeled) | `unknown` | `unknown` with `source_unavailable` |
-| No such branch, the repository can't be read, git is missing or too slow | `unknown` | `unknown` with `source_unavailable` |
+| No such branch, the repository can't be read, git is missing or too slow, or the refresh ran out of its git time | `unknown` | `unknown` with `source_unavailable` |
 
 Item details show the check and its last result. They don't say which
 `fail` case applies.
