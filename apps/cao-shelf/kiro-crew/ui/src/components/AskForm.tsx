@@ -2,7 +2,7 @@ import { ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
 import { useEffect, useId, useRef, useState } from 'react'
 import { toShelfError } from '../api'
 import { useShelfCtx } from '../context'
-import type { Session } from '../types'
+import type { Session } from 'shelf-core-ui/types'
 import { Button } from './Button'
 
 const DELIVERY: Record<string, string> = {

@@ -1,8 +1,10 @@
 # Proposal: Hermes parity with the Kiro Crew CAO Shelf App
 
-Status: design. Code changed so far: `ChatGateway` ABC extracted from `GatewayClient`
-(change A, §2.4) and `Relays.__init__` takes `ChatGateway` (change D). Every Hermes
-claim cites a file and line, or the command that confirmed it.
+Status: design. Phases 0a and 0b are done; 1a is in review. Code changed so far:
+`ChatGateway` ABC extracted from `GatewayClient` (change A, §2.4), `Relays.__init__`
+takes `ChatGateway` (change D), `START` takes an optional `model` (change E), and the
+host-neutral page modules moved to `shelf-core/ui/` (phase 1a, §4.2). Every Hermes claim
+cites a file and line, or the command that confirmed it.
 
 **Targets.** Hermes Agent v1.0.3 (confirmed: `hermes --version` → `v1.0.3+158.g851cb2d`).
 CAO **2.5.4 and current main.** shelf-core **0.2.0** (`apps/cao-shelf/shelf-core/`).
@@ -17,7 +19,7 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 - `desktop/`, `dashboard/`, `plugin_api.py`, `plugin.js`: the Hermes app, `apps/cao-shelf/hermes/` (`plugin_api.py` is in `dashboard/`, `plugin.js` in `desktop/`).
 - `cao_shelf/`, `relays.py`, `gateway.py`, `http.py`, `auth.py`, `actions.py`: shelf-core, `apps/cao-shelf/shelf-core/cao_shelf/`.
 - `gateway/`, `hermes_cli/`, `tui_gateway/`, `tools/`, `agent/`, `persistence/`, `bots/`: the Hermes Agent source at `851cb2d820`.
-- Kiro Crew UI file names without a folder (`*.tsx`, `api.ts`, `chat.ts`, `format.ts` and the other `*.ts` files in the Kiro Crew column): `apps/cao-shelf/kiro-crew/ui/src/`, components in `components/`.
+- Kiro Crew UI file names without a folder (`*.tsx`, `api.ts`, `chat.ts` and the other `*.ts` files in the Kiro Crew column): `apps/cao-shelf/kiro-crew/ui/src/`, components in `components/`. Host-neutral modules moved in phase 1a (`format.ts`, `styles.ts`, `types.ts`, `Section.tsx`): `apps/cao-shelf/shelf-core/ui/`.
 - Desktop rig files (`seed.py`, `procs.py`, `fake_provider.py`): Hermes Agent `scripts/desktop_rig/`. `runtime-loader.ts`: Hermes Agent `apps/desktop/src/contrib/`.
 - Files that phases 1-5 create (`hermes_gateway_adapter.py`, `test_relay_prompt_template.py`) do not exist yet. `relays.json` is the relay store that shelf-core writes at run time (`data/relays.json` in Kiro Crew; Hermes gets it with the relay work).
 
@@ -99,7 +101,7 @@ sync (`http.py:314-319`).
 | **B. `ops_target` already accepts a plain string.** `Relays.__init__` takes `ops_target: Optional[str]`. The Kiro Crew `app.json` read is in `ops_target_from_manifest()`, called from `http.py` — outside `Relays`. Hermes passes the ops server address directly. `test_cao_shelf_relays.py` already tests this. No shelf-core change needed. | On Hermes the MCP server address comes from the profile's `config.yaml:mcp_servers`, not from an agent manifest. | Existing test covers it; no new test needed. |
 | **C. Text constants stay in shelf-core.** `RISK` / `RISK_DETAIL` are the Kiro Crew text. Hermes gets its own `HERMES_RISK` / `HERMES_RISK_DETAIL` written from Hermes facts (§3.7, phase 5). `HANDSHAKE`, templates, `CHOICE_REPLIES` are shared. | Each host shows its own risk text; protocol texts are shared. | `test_cao_shelf_agent_prompt.py` checks the shared texts word for word. |
 | **D. `Relays.__init__` accepts `ChatGateway`, not `GatewayClient`.** | Hermes passes `HermesGateway`. | Type-compatible; same test objects. |
-| **E. `START` gains optional `model`.** Add `"model": Field("str", nullable=True, max_len=128, pattern=MODEL_ID_PATTERN)` to `actions.py:203-211` and to `schemas/actions.schema.json:158-197`. `CaoWriter.create_session()` (`actions.py:139-162`) passes `model` as a query parameter to `POST /sessions`. CAO validates it with `_validate_model_id()` (`api/main.py:632-650`, regex `MODEL_ID_RE` at `constants.py:1282`) and records it on the terminal (`src/cli_agent_orchestrator/models/terminal.py:139`). | The Start dialog (shared UI, both hosts) exposes the field. The Hermes relay reads the conductor's model from CAO at attach time (§3.10). Kiro Crew's relay model is unchanged (§3.10.7). | New unit test. Kiro Crew Start dialog and e2e gain the field in phase 1. |
+| **E. `START` gains optional `model`.** Add `"model": Field("str", nullable=True, max_len=128, pattern=MODEL_ID_PATTERN)` to `actions.py:203-211` and to `schemas/actions.schema.json:158-197`. `CaoWriter.create_session()` (`actions.py:139-162`) passes `model` as a query parameter to `POST /sessions`. CAO validates it with `_validate_model_id()` (`api/main.py:632-650`, regex `MODEL_ID_RE` at `constants.py:1282`) and records it on the terminal (`src/cli_agent_orchestrator/models/terminal.py:139`). | The Start dialog (shared UI, both hosts) exposes the field. The Hermes relay reads the conductor's model from CAO at attach time (§3.10). Kiro Crew's relay model is unchanged (§3.10.7). | New unit test. Kiro Crew Start dialog and e2e gain the field in phase 1c. |
 | **F. `startup()` and live rollback retry failed cleanup.** `Relays.startup()` currently drops every `attaching` record unconditionally, even when `delete_slot` fails. The live attach rollback in `Relays._attach` does the same: when `delete_slot` fails during `_attach`, it logs a warning and removes the record. In both cases, if the gateway is down, the stored Hermes session becomes untracked. Fix: move the half-made record to a new `cleanup_pending` state instead of removing it. Both `startup()` and the live rollback call `delete_slot`; on success, the record is removed. On failure (`ShelfError`), the record stays in `cleanup_pending` and is retried on the next `check()` pass (alongside the existing slot and CAO checks). The watch thread picks it up and retries the delete until the gateway answers. `list()` hides `cleanup_pending` records (like it hides `attaching`). `_save()` keeps `cleanup_pending` records with the `attaching` and `active` ones, outside the `MAX_INACTIVE_KEPT` history limit, so pruning never drops a pending delete. The live rollback still re-raises the original exception so the caller sees the attach failure. This is a shared shelf-core change — it also changes Kiro Crew's behaviour: a failed chat delete during attach or startup is kept and retried instead of silently forgotten. | On Hermes a half-made relay is a live gateway session that continues to consume resources if not deleted. On Kiro Crew it is a dangling chat. Both should be cleaned up. | Tests that must change: `test_start_up_pass_drops_half_made_relays_and_their_chats` (`test_cao_shelf_relays.py`) — Kiro Crew startup test via `RelayRig`; `test_startup_drops_record_when_delete_fails_today` (`test_cao_shelf_chat_gateway.py`) — characterisation test of today's drop-on-failure behaviour via `FakeChatGateway`. Both must assert the record stays in `cleanup_pending` when `delete_slot` fails and is retried on the next pass. New test: live attach rollback with failed delete → record stays `cleanup_pending` → restart → successful retry → no record. New test: startup with a gateway-down fake, verify record survives in `cleanup_pending`, then gateway-up, verify `check()` removes it. New test: more than `MAX_INACTIVE_KEPT` ended records plus one `cleanup_pending` record → after `_save()` the pending record is still stored. Phase 5 (the phase that changes `Relays`). |
 | **G. No caller holds `_op_lock` during the setup wait.** `_op_lock` is an `RLock` (`relays.py`, `Relays.__init__`), and `_start_and_attach` and `takeover` already hold it when they call `_attach`. A release inside `_attach` alone drops only one level, so the wait would still block. Change G narrows all three entry paths (`create`, `_start_and_attach`, `takeover`): each holds `_op_lock` to validate and to write the `attaching` record, releases it fully before the receipt wait, and takes it again for activation or rollback. A take over keeps `replaces` on the new record and ends the old relay only at activation. The conflict check in `_attach` changes too: today `_active_for` returns only the first `attaching` or `active` record for the session, which is the old relay during a take over, and `_attach` accepts it because it is `replaces`. Change G checks every `attaching` or `active` record for the session and refuses with `relay_exists` if any record other than `replaces` matches. During a take over wait the old relay stays `active`, so End or the watch thread can end it. At activation, `_attach` checks `replaces` again: if it is no longer `active`, the new record is rolled back (session deleted, or `cleanup_pending` per Change F) and the caller gets `conflict_changed`. During the wait the `attaching` record is protected by its state: `_get` and `list` skip it, so `end()` and `takeover()` cannot reach it, and `_active_for` still matches it, so a second attach to the same session is refused. | Without it, a setup wait of up to 120 s (§3.10) blocks `end()`, `takeover()`, `create()` and the watch thread's `flush()`. | Kiro Crew gets the same lock rule. Phase 5 adds `test_cao_shelf_relays.py` cases for a wait entered through each of `create`, Start and attach, and Take over: End of another relay and `flush()` complete during the wait; a second attach during the wait is refused, and two overlapping Take overs of the same relay leave exactly one replacement (the second gets `relay_exists`); End of the old relay during a take over wait → the take over returns `conflict_changed` and leaves no new record. |
 
@@ -359,9 +361,9 @@ A shared package at `apps/cao-shelf/shelf-core/ui/` with no host SDK imports:
 |---|---|---|---|
 | `types.ts` | `kiro-crew/ui/src/types.ts` | 395 | Generated TypeScript interfaces from `schemas/`. |
 | `format.ts` | `kiro-crew/ui/src/format.ts` | 29 | `fmtAge()`, `ageSince()`, `hours()`. |
-| `styles.css` | `kiro-crew/ui/src/styles.ts` | 178 | CSS stylesheet, host-agnostic CSS variables. |
+| `styles.ts` | `kiro-crew/ui/src/styles.ts` | 178 | CSS string, host-agnostic CSS variables. Stays `.ts`: converting to `.css` changes bundle loading (deferred). |
 | `chat.ts` | `kiro-crew/ui/src/chat.ts` (neutral part) | 50 | Relay explanation text, `SENTENCES` error map. |
-| `context.ts` | `kiro-crew/ui/src/context.ts` | 24 | `ShelfCtx` interface and React context. |
+| `context.ts` | `kiro-crew/ui/src/context.ts` | 24 | `ShelfCtx` interface and React context. Not moved in 1a: imports host-bound `ShelfApi` from `./api`. |
 | `logic/shelf.ts` | Extracted from `App.tsx`, `SessionCard.tsx`, `Chip.tsx` | ~80 | `caoProblem()`, `statusText()`, `tagVariant()`, tier logic. |
 | `logic/answers.ts` | Extracted from `AnswerBox.tsx`, `AskForm.tsx` | ~70 | Answer state machine, delivery status mapping. |
 | `logic/stops.ts` | Extracted from `StopDialog.tsx` | ~40 | Outcome mapping, working-session detection. |
@@ -383,31 +385,34 @@ Each host keeps ~600-700 lines:
 
 ### 4.4 How the Kiro Crew bundle stays equivalent
 
-The shared package is imported by the Kiro Crew build (`ui/package.json` gains a local
-`"shelf-core-ui": "file:../../shelf-core/ui"` dependency). `npm run build` produces the same
-`bundle/index.mjs`. The 14 e2e journey tests and `bundle-drift` check (`Makefile`) run against
-the rebuilt bundle.
+The shared package is imported by the Kiro Crew build through a Vite `resolve.alias` and
+a TypeScript `paths` entry (a `file:` dependency was rejected because `bundledPackagesPlugin`
+treats `file:` deps as linked packages in the dependency security gate's shipped set).
+`npm run build` produces the same `bundle/index.mjs`. The 14 e2e journey tests and
+`bundle-drift` check (`Makefile`) run against the rebuilt bundle.
 
-**`inputs_hash.py` must be extended in phase 1.** Today's `input_files()`
-(`kiro-crew/ui/scripts/inputs_hash.py:39-46`) globs only `ui/src/**/*` (filtered by
-`SOURCE_SUFFIXES`) plus four config files (`package.json`, `package-lock.json`,
-`vite.config.ts`, `tsconfig.json`). It does not scan local dependencies: a change to a file
-in `shelf-core/ui/` produces the same hash but a different bundle. Phase 1 must:
+**`inputs_hash.py` extended in phase 1a.** `input_files()`
+(`kiro-crew/ui/scripts/inputs_hash.py:44-57`) now walks `ui/src` and
+`../../shelf-core/ui/` (filtered by `SOURCE_SUFFIXES`, dot-parts skipped).
+The three steps are done:
 
-1. Add `shelf-core/ui/` sources to the hash by walking the local dependency's directory the
-   same way `input_files()` walks `ui/src` (glob, filter by `SOURCE_SUFFIXES`, skip dot-parts).
-2. Add a regression test: edit a `.ts` file under `shelf-core/ui/`, re-run `inputs_hash.py
-   --check`, and assert exit code 1 (hash mismatch). This guards against a future extraction
-   that moves sources out of `ui/src` without updating the hasher.
-3. Verify that the `bundle-drift` Makefile target still passes: `make check` after the
-   hasher change rebuilds the bundle and verifies the recorded hash matches.
+1. **Done (phase 1a).** `shelf-core/ui/` sources are in the hash. Shared paths use
+   `../../shelf-core/ui/<path>` relative to `ui/`, so the hash is stable across locations.
+   (`test_cao_shelf_install_sh.py::test_an_edited_shared_source_makes_the_bundle_stale`.)
+2. **Done (phase 1a).** Regression test: `test_cao_shelf_install_sh.py::test_an_edited_shared_source_makes_the_bundle_stale`
+   edits a `.ts` file under `shelf-core/ui/`, re-runs `inputs_hash.py --check`, and asserts
+   exit code 1 (hash mismatch).
+3. **Done (phase 1a).** `bundle-drift` passes after the hasher change.
 
 Risk: a change to a shared module can break the Kiro Crew bundle. Mitigation: `make check`
 runs `bundle-drift` (hash + rebuild + git-diff guard) and `check-ui` (typecheck, lint,
 component tests) in CI. It does NOT run browser e2e journeys — those live in
-`examples/ui/apps/cao-shelf/kiro-crew/` and need a running Kiro Crew instance. **Phase 1
-must add a CI job** that runs the Kiro Crew browser e2e suite on PRs touching
-`shelf-core/ui/`, using the existing example rig.
+`examples/ui/apps/cao-shelf/kiro-crew/` and need a running Kiro Crew instance. The
+`kirocrew` binary is not available in CI and the `cao-shelf-apps` job installs no host
+software, so a browser e2e job cannot run today. The existing `cao-shelf-apps` job already
+triggers on changes under `apps/cao-shelf/shelf-core/ui/` through the `apps/cao-shelf/**`
+path filter. A browser smoke check using `e2e/rig/dev_server.py` with the stub SDK is
+possible without a real Kiro Crew but is not added in phase 1a.
 
 ### 4.5 Nav badge on Hermes
 
@@ -752,9 +757,11 @@ sub-journeys), J11 network isolation.
 
 | Phase | PR | Contents | Docs updated |
 |---|---|---|---|
-| 0a | shelf-core: gateway interface + design (in review — this PR) | Changes A, D (§2.4). `ChatGateway` ABC extracted from `GatewayClient`; `Relays.__init__` takes `ChatGateway`. `ChatGateway` docstrings state the full error contract. `test_cao_shelf_chat_gateway.py` tests: attach, end (with/without delete, chat gone, delete failure), takeover, orphaned, conductor change, chat gone, create/set_mode/post_message failure rollback, startup cleanup, gateway_unavailable stop, `not_relayed` propagation, persistence. This PROPOSAL.md. | This PR only; no api-contract.md change. |
+| 0a | shelf-core: gateway interface + design (done) | Changes A, D (§2.4). `ChatGateway` ABC extracted from `GatewayClient`; `Relays.__init__` takes `ChatGateway`. `ChatGateway` docstrings state the full error contract. `test_cao_shelf_chat_gateway.py` tests: attach, end (with/without delete, chat gone, delete failure), takeover, orphaned, conductor change, chat gone, create/set_mode/post_message failure rollback, startup cleanup, gateway_unavailable stop, `not_relayed` propagation, persistence. This PROPOSAL.md. | This PR only; no api-contract.md change. |
 | 0b | shelf-core: START model | Change E (§2.4). Add optional `model` to `START`, `CaoWriter.create_session`, and `actions.schema.json`. | api-contract.md, shelf-core README where they describe changed code. |
-| 1 | shelf-core: shared UI + inputs_hash | Create `shelf-core/ui/` with extracted host-neutral modules (§4.2). Kiro Crew Start dialog gains the model selector (shared component). Extend `inputs_hash.py` to include `shelf-core/ui/` sources (§4.4); add regression test for edits in sibling shared source. | Kiro Crew bundle-drift, e2e. |
+| 1a | shelf-core: shared UI package + gates | Create `shelf-core/ui/` with extracted host-neutral modules (§4.2). Extend `inputs_hash.py` to include `shelf-core/ui/` sources (§4.4); add regression test for edits in sibling shared source. Lint, coverage, source-rule and import-guard gates cover the shared folder. | Kiro Crew bundle-drift. |
+| 1b | shelf-core: shared logic + neutral useShelf | Move `logic/*` helpers into `shelf-core/ui/` and create a host-neutral `useShelf` hook that each host adapter wraps. | Kiro Crew bundle-drift. |
+| 1c | Start dialog model selector + test gaps | Kiro Crew Start dialog gains the model selector (shared component). Close the three test gaps left by phase 0b: assert the refusal reason for a bad `model` (not only `invalid_request`); compare CAO's `MODEL_ID_RE` with the anchored `MODEL_ID_PATTERN` directly; add a relay Start and attach test that sends `start.model` and checks the CAO query. | Kiro Crew e2e. |
 | 2 | Hermes backend: non-relay routes + UI without remote control | Add `/history`, history rows routes to `plugin_api.py`. History drawer, All history, Settings, Tier toggles, stale dimming, live region. Import shared modules from `shelf-core/ui/`. | New route tests. Page tests (jsdom). |
 | 3 | Isolated e2e rig + installer without relay | Desktop rig-based isolation (§6.5). `install.sh` without `--accept-relay-risk`: find hermes, link plugin, enable. No relay profile yet. | `shellcheck`. Install test using desktop rig isolation. |
 | 4 | Relay profile lockdown + wait tool + PROOF as required test | Create relay profile with full lockdown (§5.1 steps 4-6). Register `wait` tool (relay profile only). **PROOF** (§3.3): enumerate every tool the model sees and assert exactly five. Confirm: `plugins.disabled` exact-match behaviour, `memory.provider: none` effect on memory tools, bundled in-process plugins, default catalog plugins. | Phase's own docs. |

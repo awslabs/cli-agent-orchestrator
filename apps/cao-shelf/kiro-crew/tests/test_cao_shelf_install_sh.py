@@ -90,6 +90,10 @@ class Rig:
         shutil.copy(HASHER, self.example / "ui" / "scripts" / "inputs_hash.py")
         (self.example / "ui" / "bundle" / "index.mjs").write_text("bundle", encoding="utf-8")
         (self.example / "ui" / "src" / "App.tsx").write_text("src", encoding="utf-8")
+        # the shared UI sources live at ../../shelf-core/ui/ relative to ui/
+        self.shared_ui = tmp / "shelf-core" / "ui"
+        self.shared_ui.mkdir(parents=True, exist_ok=True)
+        (self.shared_ui / "types.ts").write_text("shared", encoding="utf-8")
         self.stamp()
         # the bundle older than every source, as in a fresh clone: times must not matter
         past = 1_700_000_000
@@ -247,6 +251,10 @@ def test_a_fresh_clone_installs_without_node(rig: Rig) -> None:
     shutil.copytree(ROOT / "ui" / "bundle", ui / "bundle", dirs_exist_ok=True)
     for name in ("package.json", "package-lock.json", "vite.config.ts", "tsconfig.json"):
         shutil.copy(ROOT / "ui" / name, ui / name)
+    # the shared sources are also hashed
+    shared_real = ROOT.parent / "shelf-core" / "ui"
+    if shared_real.is_dir():
+        shutil.copytree(shared_real, rig.shared_ui, dirs_exist_ok=True)
     past = 1_700_000_000
     for p in (ui / "bundle").iterdir():
         os.utime(p, (past, past))
@@ -291,6 +299,14 @@ def test_stray_files_under_src_leave_the_hash_alone(rig: Rig, stray: str) -> Non
     check = [sys.executable, str(HASHER), "--check", str(rig.example / "ui")]
     assert subprocess.run(check).returncode == 0
     (src / "App.tsx").write_text("edited", encoding="utf-8")
+    assert subprocess.run(check).returncode == 1
+
+
+def test_an_edited_shared_source_makes_the_bundle_stale(rig: Rig) -> None:
+    """A change under shelf-core/ui/ must change the input hash (regression for phase 1a)."""
+    check = [sys.executable, str(HASHER), "--check", str(rig.example / "ui")]
+    assert subprocess.run(check).returncode == 0
+    (rig.shared_ui / "types.ts").write_text("edited", encoding="utf-8")
     assert subprocess.run(check).returncode == 1
 
 

@@ -1,7 +1,7 @@
 // The page's own CSS reads host tokens only, and its narrow-width layout rules (design sections 2 and
 // 4). jsdom lays nothing out, so the layout is pinned as CSS text here and measured in e2e.
 import { describe, expect, it } from 'vitest'
-import { CSS } from '../src/styles'
+import { CSS } from 'shelf-core-ui/styles'
 
 /** The CSS with the whitespace around punctuation removed and quotes unified, so a rule can be
  *  matched however it is written. */

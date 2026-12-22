@@ -1,6 +1,6 @@
-import { hours } from '../format'
+import { hours } from 'shelf-core-ui/format'
 import { Button } from './Button'
-import type { ShelfResponse } from '../types'
+import type { ShelfResponse } from 'shelf-core-ui/types'
 
 export type TierKey = 'needs_you' | 'live' | 'parked' | 'stale'
 export type TierVisibility = Record<TierKey, boolean>

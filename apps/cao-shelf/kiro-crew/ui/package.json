@@ -7,7 +7,7 @@
   "scripts": {
     "gen:types": "node scripts/gen-types.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "lint": "eslint --config eslint.config.js src",
+    "lint": "cd ../.. && kiro-crew/ui/node_modules/.bin/eslint --config kiro-crew/ui/eslint.config.js kiro-crew/ui/src shelf-core/ui",
     "test": "vitest --config vitest.config.ts",
     "test:coverage": "vitest --config vitest.config.ts --run --coverage",
     "build": "vite build --config vite.config.ts && python3 scripts/inputs_hash.py --write",
