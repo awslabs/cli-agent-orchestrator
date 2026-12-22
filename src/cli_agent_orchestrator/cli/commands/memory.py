@@ -489,6 +489,206 @@ def vault():
     """Inspect and maintain the configured Obsidian vault."""
 
 
+def _parse_vault_map(value: str, project_dir: Path) -> dict:
+    """Parse one ``--map 'Folder:scope'`` value into a mapping dict.
+
+    ``agent`` mappings carry their profile name as a third segment
+    (``Folder:agent:<profile>``) because, unlike a project, there is no
+    identity to derive it from. Project ``scope_id`` is derived with the
+    same resolver recall uses, so the stored mapping matches the identity
+    agents compute later.
+    """
+    folder = ""
+    scope = ""
+    scope_id: Optional[str] = None
+    if ":agent:" in value:
+        folder, _, scope_id = value.rpartition(":agent:")
+        scope = "agent"
+        if not scope_id:
+            raise click.ClickException(
+                f"invalid --map {value!r}: agent mappings need a profile, "
+                "as in 'Agents/reviewer:agent:reviewer'"
+            )
+    else:
+        for candidate in ("global", "project", "agent"):
+            suffix = f":{candidate}"
+            if value.lower().endswith(suffix):
+                folder = value[: -len(suffix)]
+                scope = candidate
+                break
+        if scope == "agent":
+            raise click.ClickException(
+                f"invalid --map {value!r}: agent mappings need a profile, "
+                "as in 'Agents/reviewer:agent:reviewer'"
+            )
+        if not scope:
+            raise click.ClickException(
+                f"invalid --map {value!r}: expected 'Folder:global', "
+                "'Folder:project', or 'Folder:agent:<profile>'"
+            )
+    folder = folder.strip().strip("/")
+    if not folder:
+        raise click.ClickException(f"invalid --map {value!r}: folder must not be empty")
+    mapping: dict = {"folder": folder, "scope": scope, "writable": False}
+    if scope == "project":
+        from cli_agent_orchestrator.services.memory_service import resolve_project_id
+
+        try:
+            mapping["scope_id"] = resolve_project_id(project_dir)
+        except Exception as exc:
+            raise click.ClickException(
+                f"could not derive a project scope_id from {project_dir}: {exc}"
+            ) from exc
+    elif scope == "agent":
+        mapping["scope_id"] = scope_id
+    return mapping
+
+
+@vault.command(name="init")
+@click.argument("root", type=click.Path(path_type=Path))
+@click.option(
+    "--map",
+    "maps",
+    multiple=True,
+    required=True,
+    help=(
+        "Folder-to-scope mapping, repeatable: 'Folder:global', "
+        "'Folder:project', or 'Folder:agent:<profile>'. Folders are "
+        "vault-relative."
+    ),
+)
+@click.option(
+    "--managed",
+    required=True,
+    help="Vault-relative folder CAO may write managed notes into.",
+)
+@click.option(
+    "--id",
+    "vault_id",
+    default="knowledge-vault",
+    show_default=True,
+    help="Identifier for the configured vault.",
+)
+@click.option(
+    "--project-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help=(
+        "Directory whose project identity a 'project' mapping binds to. "
+        "Defaults to the current directory."
+    ),
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Replace an already-configured vault instead of refusing.",
+)
+def vault_init(root, maps, managed, vault_id, project_dir, force):
+    """Configure a vault without hand-writing the memory.vault object.
+
+    ROOT is the existing vault directory. The managed folder is created if
+    needed and must lie inside one of the --map folders; that mapping
+    becomes the single writable one. The built object is written through
+    the whole-object memory.vault setter, so validation and the safe
+    settings rewrite are the same as `cao config set memory.vault`.
+    """
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    root = root.expanduser()
+    if not root.is_dir():
+        raise click.ClickException(
+            f"vault root {root} does not exist or is not a directory; "
+            "create the vault folder first, then re-run init"
+        )
+    root = root.resolve()
+
+    try:
+        existing = settings_service.get_vault_config(canonicalize=False)
+    except Exception as exc:
+        if not force:
+            raise click.ClickException(
+                f"existing vault configuration is unreadable: {exc}; "
+                "fix it, or pass --force to replace it"
+            ) from exc
+    else:
+        if existing.vaults and not force:
+            raise click.ClickException("a vault is already configured; pass --force to replace it")
+
+    project_dir = (project_dir or Path.cwd()).expanduser().resolve()
+    mappings = [_parse_vault_map(value, project_dir) for value in maps]
+
+    managed = managed.strip().strip("/")
+    containing = [
+        mapping
+        for mapping in mappings
+        if managed == mapping["folder"] or managed.startswith(mapping["folder"] + "/")
+    ]
+    if len(containing) != 1:
+        raise click.ClickException(
+            f"--managed {managed!r} must lie inside exactly one --map folder"
+        )
+    containing[0]["writable"] = True
+
+    vault_object = {
+        "enabled": True,
+        "vaults": [
+            {
+                "id": vault_id,
+                "root": str(root),
+                "managed_folder": managed,
+                "mappings": mappings,
+            }
+        ],
+    }
+    # Validate before creating anything, so a rejected init leaves the
+    # vault and settings.json exactly as they were. The setter validates
+    # again on write; this pass only orders the side effects.
+    try:
+        VaultConfig.model_validate(vault_object)
+    except Exception as exc:
+        raise click.ClickException(f"invalid vault configuration: {exc}") from exc
+
+    managed_path = (root / managed).resolve()
+    if not managed_path.is_relative_to(root):
+        raise click.ClickException(f"--managed {managed!r} resolves outside the vault root")
+    if managed_path.exists() and not managed_path.is_dir():
+        raise click.ClickException(f"managed folder {managed_path} exists and is not a directory")
+    try:
+        managed_path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise click.ClickException(
+            f"could not create managed folder {managed_path}: {exc}"
+        ) from exc
+
+    try:
+        settings_service.set_memory_setting("vault", vault_object)
+    except Exception as exc:
+        raise click.ClickException(f"could not save vault configuration: {exc}") from exc
+
+    # Reload through the read path as the finishing check, the same
+    # validation `cao memory vault status` starts from, without needing
+    # the derived-state database a fresh install may not have yet.
+    try:
+        saved = settings_service.get_vault_config(canonicalize=False)
+    except Exception as exc:
+        raise click.ClickException(f"vault configuration saved but does not reload: {exc}") from exc
+    if not saved.vaults:
+        raise click.ClickException("vault configuration saved but no vault reloads")
+
+    click.echo(f"Initialized vault {vault_id!r} at {root}")
+    for mapping in mappings:
+        label = mapping["scope"]
+        if mapping.get("scope_id"):
+            label = f"{label}:{mapping['scope_id']}"
+        writable = ", writable" if mapping["writable"] else ""
+        click.echo(f"mapping: {mapping['folder']} ({label}{writable})")
+    click.echo(f"managed_folder: {managed}")
+    if not saved.enabled:
+        click.echo("warning: CAO_MEMORY_VAULT_ENABLED disables the vault for this process")
+    click.echo("Next: cao memory vault reconcile --apply")
+
+
 @vault.command(name="status")
 @click.option(
     "--format",
@@ -1478,6 +1678,13 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
     for rel, reason in sorted(report.errors.items()):
         click.echo(f"  rejected '{_safe_report_name(rel)}': {reason}")
     if fmt == "okf":
+        # Lossy by design; one line each, only when something was not carried (#1859).
+        created_not_carried = getattr(report, "created_not_carried", 0)
+        if created_not_carried:
+            click.echo(f"  created dates not carried: {created_not_carried}")
+        history_not_imported = getattr(report, "history_not_imported", 0)
+        if history_not_imported:
+            click.echo(f"  history files not imported: {history_not_imported}")
         for rel, warning in sorted(getattr(report, "warnings", {}).items()):
             click.echo(f"  warning '{_safe_report_name(rel)}': {warning}")
 
