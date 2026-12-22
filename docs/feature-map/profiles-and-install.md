@@ -47,8 +47,9 @@ and ranks matches by score (`--limit`, `--json` supported;
 `cli/commands/profile.py:403`); it is how a supervisor finds a suitable
 profile when it does not know the name.
 `cao profile preview --provider mock_cli -- reviewer` reports the worker's
-default tool grants and delegation ceiling as JSON. Use the server's CAO
-installation and home. See the [workflow walkthrough](workflows.md#how-to-drive-it)
+default tool grants and delegation ceiling as JSON. This CLI-only command
+reads the local profile store. Run it with the server's CAO installation
+and home. See the [workflow walkthrough](workflows.md#how-to-drive-it)
 for the output and the checks before requesting approval.
 
 `cao install` takes a built-in name, a local `.md` path, or an HTTPS URL.

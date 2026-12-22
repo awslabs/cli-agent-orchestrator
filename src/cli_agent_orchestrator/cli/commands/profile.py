@@ -191,7 +191,7 @@ def show_cmd(name_or_path: str):
     click.echo(f"  prompt:       {body_len} chars")
 
 
-@profile.command("preview")
+@profile.command("preview", short_help="Preview worker grants and workflow step arguments.")
 @click.option(
     "--provider",
     type=click.Choice(PROVIDERS),
