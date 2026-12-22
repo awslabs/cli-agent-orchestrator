@@ -644,7 +644,8 @@ restart the server:
 
 `GET /backlog/status` then reports `"wake": "dry_run"`. Without the block, or
 with `"mode": "off"`, status has no `wake` key, the wake routes and the
-`cao backlog wakes` command don't exist, and no wake table is created.
+`cao backlog wakes` and `cao backlog needs-you` commands don't exist, items have
+no `late` field, and no wake table is created.
 `"mode": "on"` reports `"wake": "unavailable"` with
 `"wake_reason": "no_delivery_path"`, because this release can't deliver a wake;
 with `backlog.mcp.enabled` off the reason is `mcp_off`. With attempts not
@@ -658,7 +659,7 @@ as off.
 | `backlog.wake.spacing_seconds` | 1800 | integer 60–86400 | now |
 | `backlog.wake.min_interval_seconds` | 300 | integer 60–3600 | now |
 | `backlog.wake.max_items` | 3 | integer 1–10 | now |
-| `backlog.wake.late_ready_hours` | 6 | integer 1–168 | validated only |
+| `backlog.wake.late_ready_hours` | 6 | integer 1–168 | now |
 | `backlog.wake.message` | absent = false | `true`, `false` | validated only |
 | `backlog.wake.needs_you_feed` | absent = false | `true`, `false` | validated only |
 | `backlog.max_heavy` | 2 | integer 0–16 | shared with attempts |
@@ -726,20 +727,79 @@ mode, the conductor gate, the workplace gate (null when open),
 `cao backlog show` adds the item's `wake`: its episode, wake count, last wake
 time and path, and `"simulated": true` in a dry run.
 
+### Late items
+
+A ready item is late when it should have been started by now. The wake pass
+marks it with one of two reasons:
+
+- `woken_not_started`: it has had `max_per_episode` wakes in this ready episode,
+  the last one at least `spacing_seconds` ago, and it still passes gates 1 to 6.
+- `ready_too_long`: it has been ready for `late_ready_hours` or more in the same
+  episode, even if it was never woken.
+
+When both hold, the reason is `woken_not_started`. An item marked
+`ready_too_long` can change to `woken_not_started` later and keeps its first
+time; no other change happens. The mark lasts until the episode ends. As with
+spacing, a ready time or last wake time later than now counts as elapsed.
+
+Late is only a mark. It never changes an item's state, rule, `ready_since` or
+episode. While the item isn't `ready / eligible`, for example during a short
+source outage, the mark is kept but not shown.
+
+`cao backlog show` and the item list (`cao backlog list --json`) add `late` to
+each item: null, or its `reason`, the time it was marked in `since`, and
+`simulated`. In a dry run `simulated` is true, because the mark comes from
+simulated wakes. Dry-run marks have their own columns and never count as real
+ones.
+
+### What needs you
+
+```bash
+cao backlog needs-you --workplace SLUG          # one line per row
+cao backlog needs-you --workplace SLUG --json
+```
+
+This lists what in the workplace waits for a person, from the last refresh. It
+writes nothing. Rows come in this order, then oldest first, then by key:
+
+| Reason | When | Suggested action |
+|---|---|---|
+| `conductor_unbound` | A wake pass found no live conductor, there is still none, and an item is ready | Bind one with `cao conductor backlog set` |
+| `approval_required` | Items wait for approval: one row per group, named after its oldest waiting item, or one per item with no group | `cao backlog approve` |
+| `person_accept` | An item is delivered, or is ready with a check only a person can pass, and your acceptance can change the outcome | `cao backlog accept` |
+| `delivered_check_failing` | An item is delivered, its check fails, and the check has no person leaf | `cao backlog close-attempt` |
+| `user_hold` | An active hold waits on exactly `user` | The hold's ask, then `cao backlog release` |
+| `late` | The item is late | `cao backlog show` |
+
+An item is listed once, under the first reason it meets. Your acceptance can
+change the outcome when every other leaf of the check passes or is unknown, or
+when the acceptance passes the check by itself, as in an `any`. A delivered item
+whose check has a person leaf and also a failing artifact leaf is therefore not
+listed; `cao backlog show` still shows it.
+
+Each row has `kind` (`backlog_item` or `backlog_workplace`), `id`,
+`waiting_since` (ISO 8601, UTC), `workplace`, `reason`, `who` and `action`, and
+an item's row also has `item_id` and `key`. In a dry run a `late` row has
+`"simulated": true`. The rows are only here: the shared
+`GET /needs-you` doesn't list them.
+
 ### Events
 
 A dry-run pass records `wake_sent` (the wake, its path and item count, with
 `simulated: true`) and one `wake_item` per picked item, with its wake count. A
 pass that wakes nothing records `wake_skipped` with the reason, but only when
 the reason changes from the last pass. Recording a skip is best effort: a pass
-that meets a busy database only logs it. These events go to the backlog history
+that meets a busy database only logs it. Marking an item late records `late` on
+the item, with the reason, the episode, `ready_since` and `simulated`, once per
+episode, reason and mode. These events go to the backlog history
 and, with `events.enabled`, to the event journal.
 
 ### Turning wakes off
 
 Remove the `wake` block, or set `"mode": "off"`, and restart the server. The
-wake routes and the command go away, and the tables and their rows stay in
-place for a later release. The wake events stay in the backlog history too, so
-an item's history still lists its earlier `wake_item` events. Wakes never
+wake routes, the two commands and the `late` fields go away, and the tables and
+their rows stay in place for a later release. The wake events stay in the
+backlog history too, so an item's history still lists its earlier `wake_item`
+and `late` events. Wakes never
 change items, attempts, requests or the projection, so there is nothing to roll
 back.
