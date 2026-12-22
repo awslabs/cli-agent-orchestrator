@@ -16,6 +16,7 @@ from test.api.test_backlog import (  # noqa: F401
     show,
     submit,
 )
+from test.api.test_backlog_conductor import cao, conducted, start  # noqa: F401
 
 import pytest
 
@@ -166,3 +167,28 @@ def test_git_facts_never_reach_history_events_or_logs(isolated, tmp_path, git_ho
         assert len(payload.encode()) < 4096
     for canary in (REPO_CANARY, REF_CANARY, head, side):
         assert canary not in caplog.text
+
+
+@pytest.mark.parametrize("shape", ["git", "git_and_person"])
+def test_start_refuses_an_item_with_no_artifact_leaf_as_no_worker_check(
+    cao, tmp_path, git_home, shape
+):
+    from test.api.test_backlog import PERSON
+
+    database, _, _ = cao
+    make_repo(tmp_path, git_home)
+    git_leaf = {
+        "kind": "git_contains@1",
+        "repo": ".",
+        "commit": "0123456789abcdef" * 2 + "01234567",
+    }
+    check = git_leaf if shape == "git" else {"all": [git_leaf, PERSON]}
+    with client() as api:
+        conducted(api, tmp_path, check=check)
+        assert show(api, "one")["state"] == "ready"
+        refused = start(api)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["reason"] == "no_worker_check"
+        assert show(api, "one")["state"] == "ready"
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM backlog_attempts").fetchone()[0] == 0

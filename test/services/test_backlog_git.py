@@ -6,6 +6,7 @@ the network: the only remote is a ``file://`` promisor for the partial-clone cas
 
 import os
 import shutil
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -134,7 +135,9 @@ def test_the_backlog_accepts_the_leaf_and_tasks_keep_the_core_kinds(tmp_path):
         validate_check(leaf(MISSING), tmp_path)
 
 
-@pytest.mark.parametrize("ref", ["main", "feat/1648-git", "release/1.2", "a_b", "x.y"])
+@pytest.mark.parametrize(
+    "ref", ["main", "feat/1648-git", "release/1.2", "a_b", "x.y", "refsx/a", "x/refs/y", "HEADS"]
+)
 def test_branch_names_that_pass(tmp_path, ref):
     from cli_agent_orchestrator.services.backlog import facts
 
@@ -161,6 +164,9 @@ def test_branch_names_that_pass(tmp_path, ref):
         "a~1",
         "a^",
         "a:b",
+        "refs/heads/main",
+        "refs/tags/v1",
+        "HEAD",
         "",
         "x" * 201,
         7,
@@ -250,8 +256,21 @@ def test_a_commit_missing_from_the_repo_is_not_yet(tmp_path, git_home):
     repo = tmp_path / "repo"
     make_repo(repo, git_home)
     assert read(repo, MISSING) == {"commit_present": False}
+
+
+def test_a_tag_tree_or_blob_object_is_unknown_and_tags_are_not_peeled(tmp_path, git_home):
+    repo = tmp_path / "repo"
+    first = make_repo(repo, git_home)
+    git(repo, "tag", "-a", "v1", "-m", "v1", home=git_home)
+    tag = git(repo, "rev-parse", "v1", home=git_home)
+    assert tag != first
+    assert git(repo, "cat-file", "-t", tag, home=git_home) == "tag"
     tree = git(repo, "rev-parse", "HEAD^{tree}", home=git_home)
-    assert read(repo, tree) == {"commit_present": False}
+    (repo / "file.txt").write_text("blob\n")
+    blob = git(repo, "hash-object", "-w", "file.txt", home=git_home)
+    for sha in (tag, tree, blob):
+        assert read(repo, sha) is None
+    assert read(repo, first)["contains"] is True
 
 
 def test_an_unknown_ref_or_an_unreadable_repo_is_unknown(tmp_path, git_home):
@@ -262,6 +281,40 @@ def test_an_unknown_ref_or_an_unreadable_repo_is_unknown(tmp_path, git_home):
     assert read(repo, first, "nope") is None
     assert read(plain, first) is None
     assert read(tmp_path / "absent", first) is None
+
+
+def test_only_the_exact_branch_ref_is_read(tmp_path, git_home):
+    repo = tmp_path / "repo"
+    first = make_repo(repo, git_home)
+    git(repo, "switch", "-q", "-c", "side", home=git_home)
+    side = commit(repo, "side", git_home)
+    git(repo, "switch", "-q", "main", home=git_home)
+    git(repo, "branch", "-q", "-D", "side", home=git_home)
+    git(repo, "update-ref", "refs/tags/refs/heads/rel", side, home=git_home)
+    git(repo, "update-ref", "refs/remotes/refs/heads/rel2", side, home=git_home)
+    for decoy in ("rel", "rel2"):
+        # A revision lookup would resolve the decoy through git's DWIM rules.
+        assert git(repo, "rev-parse", "--verify", f"refs/heads/{decoy}", home=git_home) == side
+        assert read(repo, side, decoy) is None
+    assert read(repo, first) == {"ref_head": first, "contains": True}
+
+
+def test_a_cat_file_failure_other_than_absent_is_unknown(tmp_path, git_home, monkeypatch):
+    repo = tmp_path / "repo"
+    first = make_repo(repo, git_home)
+    real = shutil.which("git")
+    assert real is not None
+    fake = tmp_path / "failing-git"
+    fake.mkdir()
+    script = fake / "git"
+    # Every call goes to the real git, except that ``cat-file -e`` answers a fatal 128.
+    script.write_text(
+        '#!/bin/sh\nfor arg in "$@"; do [ "$arg" = "-e" ] && exit 128; done\n' f'exec {real} "$@"\n'
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    assert read(repo, first) is None
+    assert read(repo, MISSING) is None
 
 
 def test_git_missing_from_path_is_unknown(tmp_path, git_home, monkeypatch):
@@ -328,7 +381,13 @@ def test_every_git_call_has_the_fixed_safe_prefix(tmp_path, git_home, monkeypatc
     monkeypatch.setattr(git_facts.subprocess, "Popen", spy)
     assert read(repo, first)["contains"] is True
     assert len(calls) == 4
-    assert calls[0][0][-1] == "refs/heads/main"
+    assert calls[0][0][8:] == [
+        "show-ref",
+        "--verify",
+        "--hash",
+        "--end-of-options",
+        "refs/heads/main",
+    ]
     for argv, kwargs in calls:
         assert argv[:8] == [
             "git",
@@ -496,6 +555,24 @@ def _workplace(engine):
 
     with connect(engine.database, "read") as connection:
         return backlog_store.workplace(connection, "demo")
+
+
+@pytest.mark.parametrize("column", ["root_device", "root_inode"])
+def test_a_replaced_root_reads_unknown_for_a_git_leaf(store, git_home, column):
+    from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+    database, engine, root = store
+    make_repo(root, git_home)
+    git(root, "switch", "-q", "-c", "side", home=git_home)
+    side = commit(root, "side work", git_home)
+    git(root, "switch", "-q", "main", home=git_home)
+    add_and_approve(engine, leaf(side))
+    assert item(engine) == ("ready", "eligible", "fail")
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        connection.execute(f"UPDATE backlog_workplaces SET {column}={column}+1")
+    git(root, "merge", "-q", "--ff-only", "side", home=git_home)
+    engine.refresh("demo")
+    assert item(engine) == ("unknown", "source_unavailable", "unknown")
 
 
 def test_the_read_walk_refuses_a_symlinked_repo_component(store, tmp_path, git_home):
