@@ -265,15 +265,16 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 ## kimi_cli
 
-- A Kimi Code pane can show the same message twice, in its transcript and in
-  the editable input. [Inbox recovery](../inbox-delivery.md) reads only the
-  bottom framed prompt above the context meter. A visible draft can repaint
-  as PROCESSING before Enter lands. CAO checks again at the deadline and
-  retries only Enter, never the paste. A spinner, a collapsed paste
-  or an unsupported layout (including the legacy emoji prompt) gives no
-  reliable draft. PROCESSING then counts as pickup only after the spinner
-  has appeared since the send. Replay the captures with
-  `uv run pytest test/providers/test_kimi_cli_composer.py`.
+- **Inbox recovery can retry Enter for a matching Kimi Code draft.**
+  CAO never pastes the message a second time.
+- CAO reads only the input box above the context meter. The transcript
+  can contain an earlier copy of the same message.
+- On tmux, a draft redraw can look like `PROCESSING`. Submit confirmation
+  waits 8 seconds (`INBOX_SUBMIT_CONFIRM_TIMEOUT`) for pickup before retrying.
+- If Kimi hides the draft, CAO needs to see the spinner after the send
+  before it treats `PROCESSING` as pickup. See
+  [how to check an unconfirmed delivery](../inbox-delivery.md#unconfirmed-kimi-code-messages).
+- Replay the captures with `uv run pytest test/providers/test_kimi_cli_composer.py`.
 
 ## vibe
 
