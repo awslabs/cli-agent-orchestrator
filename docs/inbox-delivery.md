@@ -52,7 +52,7 @@ Storing a message, opening its wait, typing it and closing the wait are separate
 - A message that failed for good, but was not reported yet, is reported to its sender. If your own `send_message` call already returned that failure, you can get it a second time as a notice when the server stopped in the few milliseconds before the failure was settled.
 - A wait on a worker that no longer exists is closed, with a notice.
 
-A message with an unknown status or an unreadable date, and a wait that cannot be read, are skipped and named in the server log by their ids. The other waits are still put right, and nobody waits for good because of such a message: you hear about it when the worker stops. CAO cannot notice a row whose values can be read but are wrong, such as another sender's id.
+A message with an unknown status or an unreadable date, and a wait that cannot be read, are skipped and named in the server log by their ids. The other waits are still put right, and you still hear when the worker stops. The exception is a message that is still queued and has no readable date. As before, it blocks its receiver: that terminal is never reported as idle, so everyone who waits for it keeps waiting, and later messages to it may not be typed. CAO cannot notice a row whose values can be read but are wrong, such as another sender's id.
 
 Three things cannot be recovered:
 
