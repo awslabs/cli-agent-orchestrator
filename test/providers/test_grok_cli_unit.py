@@ -1,11 +1,13 @@
 """Unit tests for the official xAI Grok Build CLI provider."""
 
 import asyncio
+import json
 import os
 import re
 import shlex
 import signal
 import stat
+import tomllib
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -2711,3 +2713,57 @@ def test_the_profile_load_is_wrapped_in_plugin_delivery(tmp_path, monkeypatch):
 
     assert calls, "grok built its command without passing the profile through plugin delivery"
     assert all(provider_key == ProviderType.GROK_CLI.value for _, provider_key in calls), calls
+
+
+def _fake_grok(tmp_path: Path, body: str) -> str:
+    script = tmp_path / "fake-grok"
+    script.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    script.chmod(0o755)
+    return str(script)
+
+
+def _worker_config(tmp_path: Path, binary: str) -> dict:
+    provider = make_provider()
+    with patch("cli_agent_orchestrator.providers.grok_cli.CAO_HOME_DIR", tmp_path / "cao"):
+        home = provider._prepare_grok_home(None, binary)
+        config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+        provider.cleanup()
+    return config
+
+
+def test_worker_config_disables_only_user_hooks_that_wait_for_folder_trust(tmp_path):
+    def hook(plugin: str, waits: bool = True) -> dict:
+        return {
+            "source": {"type": "plugin", "plugin_name": plugin},
+            "waitsForFolderTrust": waits,
+        }
+
+    report = {
+        "plugins": [
+            {"name": "hooky", "scope": "user"},
+            {"name": "quiet", "scope": "user"},
+            {"name": "from-repo", "scope": "project"},
+        ],
+        "hooks": [
+            hook("hooky"),
+            hook("quiet", waits=False),
+            hook("from-repo"),
+            {"source": {"type": "user"}, "waitsForFolderTrust": True},
+        ],
+    }
+    binary = _fake_grok(tmp_path, f"cat <<'JSON'\n{json.dumps(report)}\nJSON")
+
+    config = _worker_config(tmp_path, binary)
+
+    assert config["compat"]["claude"]["hooks"] is False
+    assert config["compat"]["cursor"]["hooks"] is False
+    assert config["plugins"]["disabled"] == ["hooky"]
+    assert "folder_trust" not in config
+
+
+@pytest.mark.parametrize("body", ["exit 2", "echo not-json", "echo '{}'", "echo '[]'"])
+def test_unreadable_grok_inspect_keeps_the_rest_of_the_worker_config(tmp_path, body):
+    config = _worker_config(tmp_path, _fake_grok(tmp_path, body))
+
+    assert config["compat"]["claude"]["hooks"] is False
+    assert "plugins" not in config
