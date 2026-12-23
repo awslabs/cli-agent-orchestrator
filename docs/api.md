@@ -195,6 +195,14 @@ Attempts also add the [conductor and start](backlog.md#conductor) routes:
 | PUT | `WPATH/conductor` | Bind by `session` or `terminal_id`: 202 pending, 409 with the terminal list |
 | DELETE | `WPATH/conductor` | Clear the binding: 202 pending |
 
+With `backlog.wake.mode` set to `"dry_run"` (see [wakes](backlog.md#wakes)), two read
+routes are added. Neither writes anything, and nothing is delivered.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `WPATH/wakes` | The wake ledger, newest first, with its items, an `after` cursor and `limit` (1–200) |
+| GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass would pick in `would_send` |
+
 With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
 `read_only`), and workplace status adds `live_attempts` and `heavy_live`. An
 out-of-range setting reports `"attempts": "invalid_settings"` and otherwise
@@ -876,8 +884,13 @@ The spec-route scope checks apply when authentication is enabled.
     envelope that does not parse.
 
   The terminal journal write is made up to three times (two retries). No retry
-  starts once one second has passed since the first attempt, so a journal that stays
-  locked is tried at most twice. If every attempt fails, the server logs
+  starts once one second has passed since the first attempt. An attempt on a locked
+  journal waits out the 5 s busy timeout, so such a write is tried once; failures that
+  return quickly get the retries. The limit keeps `cao workflow cancel` on a script run,
+  which waits for this write, from spending three busy waits on it. Script and YAML runs
+  that finish on their own share the limit. They publish the terminal state only after
+  the write returns, so the terminal state is reported after one busy wait instead of three, but the row stays non-terminal even if a
+  later attempt might have succeeded. If every attempt fails, the server logs
   `terminal journal write failed for run '<run_id>'`
   at ERROR, and this route reports the run's in-memory terminal `state` and
   `current_step_id`, so `cao workflow wait` and MCP `workflow_wait` end. The journal

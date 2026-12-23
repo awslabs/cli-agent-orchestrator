@@ -8,6 +8,13 @@ from pathlib import Path
 
 import pytest
 
+# The base's MCP description hashes, by tasks on or off. Re-pin here only: test_backlog_tools.py
+# imports them.
+BASE_DESCRIPTIONS = {
+    False: "a11fcd0469222e87b6d85bd5898c0d51f9db8462c91dff1c66d836b5196fbc26",
+    True: "625541774431cab989edabb9336abf6d62732a61162e4fffeea14bc63278a6c7",
+}
+
 PROBE = """
 import asyncio
 import json
@@ -80,18 +87,16 @@ def disabled_output(tmp_path_factory, request):
 
 def test_disabled_config_output_is_byte_identical_to_base(disabled_output):
     _, output = disabled_output
+    # Re-pinned by PR #1657, which adds `memory.role_family.enabled = false` to `cao config list`.
     assert (
         hashlib.sha256(bytes.fromhex(output["config"])).hexdigest()
-        == "a76004d67d18c8ed9e5b402e7a897f35916e369ad7b368a8fb9182f91969f3c4"
+        == "c44e4828ac7cb83030c0463d5eb5831f5fc33a2bacc3785e56ef35b826fc7007"
     )
 
 
 def test_disabled_mcp_descriptions_are_byte_identical_to_base(disabled_output):
     tasks_enabled, output = disabled_output
-    expected = {
-        False: "a11fcd0469222e87b6d85bd5898c0d51f9db8462c91dff1c66d836b5196fbc26",
-        True: "625541774431cab989edabb9336abf6d62732a61162e4fffeea14bc63278a6c7",
-    }
     assert (
-        hashlib.sha256(bytes.fromhex(output["descriptions"])).hexdigest() == expected[tasks_enabled]
+        hashlib.sha256(bytes.fromhex(output["descriptions"])).hexdigest()
+        == BASE_DESCRIPTIONS[tasks_enabled]
     )

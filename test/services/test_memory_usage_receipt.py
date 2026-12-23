@@ -1,0 +1,1588 @@
+"""Usage receipts: the store, "opened", limits, retention and forgetting (#1329, P14)."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import hashlib
+import json
+import logging
+import shutil
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from test.fixtures.usage_receipt_parity import CONTEXT, build_store, collect, fast_engine
+from test.fixtures.vault_factory import build_vault_fixture
+from types import SimpleNamespace
+from typing import Iterator
+
+import pytest
+from click.testing import CliRunner
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import sessionmaker
+
+import cli_agent_orchestrator
+from cli_agent_orchestrator import constants
+from cli_agent_orchestrator.api import main
+from cli_agent_orchestrator.cli.commands import memory as memory_command
+from cli_agent_orchestrator.clients import database
+from cli_agent_orchestrator.mcp_server import server
+from cli_agent_orchestrator.services import (
+    cleanup_service,
+    memory_gateway,
+    memory_relationship_service,
+    memory_service,
+    settings_service,
+)
+from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+TERMINAL = CONTEXT["terminal_id"]
+OTHER_TERMINAL = "12345678"
+EVENTS = "memory_usage_events"
+NOTES = "memory_usage_notes"
+
+
+def _receipts():
+    """The module under test, imported late so a missing one fails its own test only."""
+    from cli_agent_orchestrator.services import memory_usage_receipt
+
+    return memory_usage_receipt
+
+
+def _switch(value) -> None:
+    path = settings_service.SETTINGS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"memory": {"usage_receipt": {"enabled": value}}}))
+
+
+class Home:
+    """A memory folder and a database under ``tmp_path``, used by every surface."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.base = tmp_path / "memory"
+        self.db = tmp_path / "state.db"
+        # A short wait for CAO's own counters, so a locked-database test measures the receipt.
+        self.engine = fast_engine(self.db, timeout=0.05)
+        database.Base.metadata.create_all(bind=self.engine)
+        factory = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
+        monkeypatch.setenv("CAO_PROJECT_ID", "parity-project")
+        monkeypatch.delenv("CAO_MEMORY_API_URL", raising=False)
+        monkeypatch.setattr(constants, "DATABASE_FILE", self.db)
+        monkeypatch.setattr(database, "SessionLocal", factory)
+        monkeypatch.setattr(memory_relationship_service, "SessionLocal", factory)
+        monkeypatch.setattr(memory_service, "MEMORY_BASE_DIR", self.base)
+        monkeypatch.setattr(cleanup_service, "MEMORY_BASE_DIR", self.base)
+        monkeypatch.setattr(main, "_get_memory_service", MemoryService)
+        monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: dict(CONTEXT))
+        build_store(self.base, self.engine)
+        self.client = TestClient(main.app, base_url="http://localhost")
+
+    def rows(self, table: str) -> list[dict]:
+        with closing_transaction(sqlite3.connect(self.db)) as connection:
+            connection.row_factory = sqlite3.Row
+            known = connection.execute("select 1 from sqlite_master where name = ?", (table,))
+            if known.fetchone() is None:
+                return []
+            order = "id" if table == EVENTS else "event_id, position"
+            return [dict(r) for r in connection.execute(f"select * from {table} order by {order}")]
+
+    def events(self) -> list[dict]:
+        return self.rows(EVENTS)
+
+    def notes(self) -> list[dict]:
+        return self.rows(NOTES)
+
+    def kinds(self) -> list[str]:
+        return [row["kind"] for row in self.events()]
+
+    def open(self, key: str = "cobalt-rule", scope: str | None = None) -> dict:
+        return asyncio.run(
+            server.memory_get(key=key, scope=scope, include_history=False, max_chars=8000)
+        )
+
+    def open_remote(self, key: str = "cobalt-rule", **body):
+        context = {**CONTEXT, **body.pop("context", {})}
+        return self.client.post(
+            "/internal/memory/get", json={"key": key, "terminal_context": context, **body}
+        )
+
+    def sql(self, statement: str, *params) -> None:
+        with closing_transaction(sqlite3.connect(self.db)) as connection:
+            connection.execute(statement, params)
+
+    def digest(self) -> dict[str, str]:
+        return {
+            str(path.relative_to(self.base)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(self.base.rglob("*"))
+            if path.is_file()
+        }
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    built = Home(tmp_path, monkeypatch)
+    _switch(True)
+    try:
+        monkeypatch.setattr(_receipts(), "_lost", 0)
+    except ImportError:
+        pass
+    yield built
+    built.engine.dispose()
+
+
+# -- what one receipt holds ----------------------------------------------------
+
+
+def test_a_successful_open_writes_one_receipt(home):
+    before = datetime.now(timezone.utc).replace(tzinfo=None)
+    reply = home.open("project-fact")
+
+    assert reply["success"] is True
+    [event] = home.events()
+    created = datetime.fromisoformat(event.pop("created_at"))
+    assert before - timedelta(seconds=1) <= created <= before + timedelta(seconds=60)
+    assert event == {
+        "id": 1,
+        "kind": "opened",
+        "terminal_id": TERMINAL,
+        "origin": "local",
+        "channel": None,
+        "mode": None,
+        "detail": None,
+        "query_mark": None,
+        "result_count": 1,
+        "result_bytes": len(
+            json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ),
+        "outcome": "ok",
+    }
+    assert home.notes() == [
+        {
+            "event_id": 1,
+            "position": 1,
+            "key": "project-fact",
+            "scope": "project",
+            "scope_id": "parity-project",
+            "source_kind": "native",
+            "section": None,
+        }
+    ]
+
+
+def test_every_open_is_a_receipt_of_its_own(home):
+    for _ in range(3):
+        home.open()
+
+    assert home.kinds() == ["opened"] * 3
+    assert [note["event_id"] for note in home.notes()] == [1, 2, 3]
+
+
+def test_an_operator_shell_is_recorded_without_a_terminal(home, monkeypatch):
+    monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: None)
+
+    assert home.open()["success"] is True
+
+    assert [(e["terminal_id"], e["origin"]) for e in home.events()] == [(None, "local")]
+
+
+def test_reads_that_open_nothing_write_nothing(home, monkeypatch):
+    from cli_agent_orchestrator.cli.commands.memory import memory as cli
+
+    assert home.open("no-such-note")["error_kind"] == "not_found"
+    assert home.open("shared-name")["error_kind"] == "ambiguous_scope"
+    assert home.open(scope="nowhere")["error_kind"] == "invalid_argument"
+    assert home.open_remote("no-such-note").status_code == 404
+    assert home.open_remote("shared-name").status_code == 409
+    assert home.open_remote(record_access=False).status_code == 200
+    shown = CliRunner().invoke(cli, ["show", "cobalt-rule", "--scope", "global"])
+    assert shown.exit_code == 0, shown.output
+    assert home.client.get("/memory/cobalt-rule", params={"scope": "global"}).status_code == 200
+    with monkeypatch.context() as patch:
+        patch.setattr(settings_service, "is_memory_enabled", lambda: False)
+        assert home.open()["disabled"] is True
+    assert home.events() == []
+
+    # The control: the same setup does record a real open.
+    home.open()
+    assert home.kinds() == ["opened"]
+
+
+def test_no_text_path_session_or_profile_is_stored(home):
+    for key in ("session-fact", "agent-fact", "project-fact", "cobalt-rule"):
+        assert home.open(key)["success"] is True
+        assert home.open_remote(key).status_code == 200
+
+    stored = json.dumps([home.events(), home.notes()])
+    assert stored.count('"opened"') == 8
+    for private in (
+        "parity-session",
+        "parity-agent",
+        "/parity/project",
+        "claude_code",
+        "cobalt valve",
+        "pump",
+        "tonight",
+        "levels",
+        "feedback",
+        str(home.base),
+        ".md",
+    ):
+        assert private not in stored, private
+    # Session and agent notes keep a stable digest, so two of them stay distinct.
+    by_key = {note["key"]: note["scope_id"] for note in home.notes()}
+    assert by_key["session-fact"] and by_key["agent-fact"]
+    assert by_key["session-fact"] != by_key["agent-fact"]
+    assert by_key["cobalt-rule"] is None
+
+
+def test_the_tables_have_only_the_agreed_columns(home):
+    def columns(table):
+        with closing_transaction(sqlite3.connect(home.db)) as connection:
+            return [row[1] for row in connection.execute(f"pragma table_info({table})")]
+
+    assert columns(EVENTS) == [
+        "id",
+        "kind",
+        "terminal_id",
+        "origin",
+        "channel",
+        "mode",
+        "detail",
+        "query_mark",
+        "result_count",
+        "result_bytes",
+        "outcome",
+        "created_at",
+    ]
+    assert columns(NOTES) == [
+        "event_id",
+        "position",
+        "key",
+        "scope",
+        "scope_id",
+        "source_kind",
+        "section",
+    ]
+
+
+def test_the_size_is_the_replys_bytes_not_its_characters(home):
+    path = MemoryService().get_wiki_path("global", None, "cobalt-rule")
+    path.write_text(path.read_text(encoding="utf-8") + "Kühlung: 冷却\n", encoding="utf-8")
+
+    response = home.open_remote()
+
+    assert "冷却" in response.text
+    assert [e["result_bytes"] for e in home.events()] == [len(response.content)]
+
+
+# -- remote owners ---------------------------------------------------------------
+
+
+def test_a_remote_claim_is_stored_as_remote(home):
+    response = home.open_remote("project-fact")
+
+    assert response.status_code == 200
+    [event] = home.events()
+    assert (event["kind"], event["origin"], event["terminal_id"]) == ("opened", "remote", TERMINAL)
+    assert event["result_bytes"] == len(response.content)
+    assert [note["key"] for note in home.notes()] == ["project-fact"]
+
+
+@pytest.mark.parametrize("claim", ["", "ABCDEF12", "abcdef1", "abcdef12\n", "x" * 500, None])
+def test_a_claim_that_is_no_terminal_id_is_dropped(home, claim):
+    assert home.open_remote(context={"terminal_id": claim}).status_code == 200
+
+    assert [(e["terminal_id"], e["origin"]) for e in home.events()] == [(None, "remote")]
+
+
+def test_a_node_with_a_remote_owner_writes_nothing_itself(home, monkeypatch):
+    monkeypatch.setenv("CAO_MEMORY_API_URL", "http://owner.invalid")
+    note = {"key": "cobalt-rule", "scope": "global", "content": "from the owner"}
+    monkeypatch.setattr(memory_gateway, "_post", lambda path, body: {"memory": note})
+
+    assert home.open() == {"success": True, "memory": note}
+    assert home.events() == []
+
+    monkeypatch.delenv("CAO_MEMORY_API_URL")
+    home.open()
+    assert home.kinds() == ["opened"]
+
+
+# -- a receipt never blocks or changes a read --------------------------------------
+
+
+def test_a_locked_database_still_returns_the_note_and_leaves_a_gap(home):
+    expected = home.open()
+    home.sql(f"delete from {NOTES}")
+    home.sql(f"delete from {EVENTS}")
+    blocker = sqlite3.connect(home.db, isolation_level=None)
+    try:
+        blocker.execute("begin immediate")
+        started = time.monotonic()
+        replies = [home.open(), home.open()]
+        elapsed = time.monotonic() - started
+    finally:
+        blocker.rollback()
+        blocker.close()
+
+    assert replies == [expected, expected]
+    assert elapsed < 2.0  # two 250 ms waits plus the reads, far from SQLite's 5 s default
+    assert home.events() == []
+
+    assert home.open() == expected
+    gap, opened = home.events()
+    assert (gap["kind"], gap["result_count"], gap["outcome"]) == ("gap", 2, "write_failed")
+    assert gap["terminal_id"] is None
+    assert opened["kind"] == "opened"
+
+    home.open()
+    assert home.kinds() == ["gap", "opened", "opened"]  # a gap is reported once
+
+
+def test_the_receipt_is_written_off_the_event_loop(home, monkeypatch):
+    threads = []
+    original = _receipts().record
+
+    def record(*args, **kwargs):
+        threads.append(threading.current_thread())
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(_receipts(), "record", record)
+    home.open()  # ``asyncio.run`` keeps the loop in this thread
+
+    assert len(threads) == 1 and threads[0] is not threading.current_thread()
+    assert home.kinds() == ["opened"]
+
+
+def test_the_lock_wait_is_a_quarter_of_a_second(home):
+    receipts = _receipts()
+    blocker = sqlite3.connect(home.db, isolation_level=None)
+    try:
+        blocker.execute("begin immediate")
+        started = time.monotonic()
+        receipts.record("opened", terminal_id=TERMINAL, origin="local", notes=[])
+        elapsed = time.monotonic() - started
+    finally:
+        blocker.rollback()
+        blocker.close()
+
+    assert receipts.BUSY_TIMEOUT_MS == 250
+    assert 0.2 <= elapsed < 1.0
+
+
+def test_the_whole_write_shares_one_lock_wait(home, monkeypatch):
+    """A reader can hold up the commit too; that wait must not start the time again."""
+    receipts = _receipts()
+    monkeypatch.setattr(receipts, "BUSY_TIMEOUT_MS", 1000)  # wide margins on a loaded machine
+    writer = sqlite3.connect(home.db, isolation_level=None, check_same_thread=False)
+    reader = sqlite3.connect(home.db, isolation_level=None)
+    writer.execute("begin immediate")
+    reader.execute("begin")
+    reader.execute(f"select count(*) from {EVENTS}").fetchone()
+    release = threading.Timer(0.6, writer.rollback)
+    release.start()
+    try:
+        started = time.monotonic()
+        receipts.record("opened", terminal_id=TERMINAL, origin="local", notes=[])
+        elapsed = time.monotonic() - started
+    finally:
+        release.join()
+        reader.rollback()
+        reader.close()
+        writer.close()
+
+    assert elapsed < 1.4  # a second full wait would make it 1.6
+    assert home.events() == []
+
+
+@pytest.mark.parametrize("broken", ["identity", "record", "no_tables", "no_database"])
+def test_any_receipt_failure_leaves_the_reply_unchanged(home, monkeypatch, broken, tmp_path):
+    expected = home.open()
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("broken receipt")
+
+    if broken == "identity":
+        monkeypatch.setattr(MemoryService, "_identity", fail)
+        monkeypatch.setattr(MemoryService, "_increment_access_count", lambda *a: None)
+    elif broken == "record":
+        monkeypatch.setattr(_receipts(), "record", fail)
+    elif broken == "no_tables":
+        home.sql(f"drop table {NOTES}")
+        home.sql(f"drop table {EVENTS}")
+    else:
+        monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "absent.db")
+
+    assert home.open() == expected
+    assert home.open_remote().status_code == 200
+    assert _receipts()._lost == 2
+    assert not (tmp_path / "absent.db").exists()
+
+
+def test_a_failed_receipt_logs_no_receipt_data(home, caplog):
+    home.sql(f"drop table {NOTES}")
+    caplog.set_level(logging.DEBUG)
+
+    assert home.open("project-fact")["success"] is True
+
+    lines = [r.getMessage() for r in caplog.records if "usage receipt" in r.getMessage()]
+    assert lines == ["Memory usage receipt not recorded: OperationalError"]
+    assert all(r.exc_info is None for r in caplog.records if "usage receipt" in r.getMessage())
+
+
+def test_a_loss_during_the_gap_write_is_kept(home):
+    receipts = _receipts()
+    home.sql(f"alter table {NOTES} rename to hidden")
+    home.open()
+    home.open()
+    assert home.events() == []  # the event and its note rows are one transaction
+    home.sql(f"alter table hidden rename to {NOTES}")
+    home.open()
+
+    assert [(e["kind"], e["result_count"]) for e in home.events()] == [("gap", 2), ("opened", 1)]
+    assert receipts._lost == 0
+
+
+# -- limits ------------------------------------------------------------------------
+
+
+def test_an_event_keeps_fifty_notes_and_the_true_count(home):
+    notes = [(f"note-{n}", "global", None, "native") for n in range(60)]
+
+    _receipts().record("opened", terminal_id=TERMINAL, origin="local", notes=notes)
+
+    assert [event["result_count"] for event in home.events()] == [60]
+    assert [(n["position"], n["key"]) for n in home.notes()] == [
+        (n + 1, f"note-{n}") for n in range(50)
+    ]
+
+
+def test_long_identity_values_are_cut(home):
+    notes = [("k" * 200, "project", "p" * 200, "native")]
+
+    _receipts().record("opened", terminal_id=TERMINAL, origin="local", notes=notes)
+    [note] = home.notes()
+    assert (len(note["key"]), len(note["scope_id"])) == (128, 128)
+
+    _receipts().blank_note("k" * 200, "project", "p" * 200, "native")
+    assert [(n["key"], n["scope_id"]) for n in home.notes()] == [("", None)]
+
+
+def test_a_terminal_over_its_limit_gets_one_gap_row(home, monkeypatch):
+    assert _receipts().EVENTS_PER_TERMINAL == 2000
+    monkeypatch.setattr(_receipts(), "EVENTS_PER_TERMINAL", 3)
+
+    for _ in range(6):
+        assert home.open()["success"] is True
+
+    assert home.kinds() == ["opened"] * 3 + ["gap"]
+    gap = home.events()[-1]
+    assert (gap["terminal_id"], gap["result_count"], gap["outcome"]) == (TERMINAL, 3, "over_limit")
+    assert len(home.notes()) == 3
+
+
+def test_remote_claims_cannot_use_up_a_local_terminals_limit(home, monkeypatch):
+    monkeypatch.setattr(_receipts(), "EVENTS_PER_TERMINAL", 1)
+
+    home.open_remote()
+    home.open_remote()
+    home.open()
+    home.open_remote(context={"terminal_id": OTHER_TERMINAL})
+
+    assert [(e["kind"], e["origin"], e["terminal_id"]) for e in home.events()] == [
+        ("opened", "remote", TERMINAL),
+        ("gap", "remote", TERMINAL),
+        ("opened", "local", TERMINAL),
+        ("opened", "remote", OTHER_TERMINAL),
+    ]
+
+
+def test_lost_receipts_do_not_use_up_an_operator_shells_limit(home, monkeypatch):
+    """Both kinds of gap row can lack a terminal; they must not be mixed up."""
+    monkeypatch.setattr(_receipts(), "EVENTS_PER_TERMINAL", 1)
+    monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: None)
+    monkeypatch.setattr(_receipts(), "_lost", 7)
+
+    for _ in range(3):
+        home.open()
+
+    assert [(e["kind"], e["outcome"], e["result_count"]) for e in home.events()] == [
+        ("gap", "write_failed", 7),
+        ("opened", "ok", 1),
+        ("gap", "over_limit", 2),
+    ]
+
+
+# -- retention -----------------------------------------------------------------------
+
+
+def _age(home: Home, event_id: int, **age) -> None:
+    created = (datetime.now(timezone.utc) - timedelta(**age)).strftime("%Y-%m-%d %H:%M:%S.%f")
+    home.sql(f"update {EVENTS} set created_at = ? where id = ?", created, event_id)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_sweep_removes_receipts_after_ninety_days(home, enabled):
+    for _ in range(3):
+        home.open()
+    _age(home, 1, days=90, minutes=5)
+    _age(home, 2, days=89, hours=23)
+    _switch(enabled)
+
+    assert _receipts().sweep() == 1
+
+    assert [event["id"] for event in home.events()] == [2, 3]
+    assert [note["event_id"] for note in home.notes()] == [2, 3]
+
+
+@contextmanager
+def _reader_after_a_slow_start(home: Home, monkeypatch) -> Iterator[None]:
+    """The first lock wait is used up, and a reader holds up the commit for half a second."""
+    monkeypatch.setattr(_receipts(), "BUSY_TIMEOUT_MS", 30_000)  # far more than the reader needs
+    clock = iter(range(0, 1_000_000, 60))  # each look at the clock is a minute later
+    monkeypatch.setattr(_receipts(), "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    reader = sqlite3.connect(home.db, isolation_level=None, check_same_thread=False)
+    reader.execute("begin")
+    reader.execute(f"select count(*) from {EVENTS}").fetchone()
+    release = threading.Timer(0.5, reader.rollback)
+    release.start()
+    try:
+        yield
+    finally:
+        release.join()
+        reader.close()
+
+
+def test_a_slow_sweep_can_still_wait_for_a_reader(home, monkeypatch):
+    """Deleting many rows can use up the lock wait, so its commit has a wait of its own."""
+    home.open()
+    _age(home, 1, days=91)
+    monkeypatch.setattr(_receipts(), "LOCK_ATTEMPTS", 1)
+
+    with _reader_after_a_slow_start(home, monkeypatch):
+        assert _receipts().sweep() == 1
+
+    assert home.events() == []
+
+
+def test_blanking_has_no_second_wait_for_its_commit(home, monkeypatch):
+    """An agent can be waiting for it, and it is told how long that takes at most."""
+    home.open()
+
+    with _reader_after_a_slow_start(home, monkeypatch):
+        with pytest.raises(sqlite3.OperationalError):
+            _receipts().blank_note("cobalt-rule", "global", None, "native", attempts=1)
+
+    assert [n["key"] for n in home.notes()] == ["cobalt-rule"]
+
+
+def test_the_sweep_drops_whole_oldest_events_over_the_row_cap(home, monkeypatch):
+    receipts = _receipts()
+    assert receipts.MAX_NOTE_ROWS == 300_000
+    monkeypatch.setattr(receipts, "MAX_NOTE_ROWS", 5)
+    for number in range(4):  # two notes each: eight rows
+        notes = [(f"n{number}-{i}", "global", None, "native") for i in range(2)]
+        receipts.record("opened", terminal_id=TERMINAL, origin="local", notes=notes)
+
+    assert receipts.sweep() == 2
+    assert [event["id"] for event in home.events()] == [3, 4]
+    assert [note["event_id"] for note in home.notes()] == [3, 3, 4, 4]
+
+    assert receipts.sweep() == 0  # at or under the cap nothing goes
+    receipts.record("opened", terminal_id=TERMINAL, origin="local", notes=[])
+    assert home.events()[-1]["id"] == 5  # ids are never used again
+
+
+def test_remote_receipts_never_push_out_local_ones(home, monkeypatch):
+    """A remote terminal ID is only a claim, so one node can make up any number of them."""
+    receipts = _receipts()
+    assert receipts.MAX_REMOTE_NOTE_ROWS == 50_000
+    monkeypatch.setattr(receipts, "MAX_NOTE_ROWS", 3)
+    monkeypatch.setattr(receipts, "MAX_REMOTE_NOTE_ROWS", 2)
+
+    def add(origin, count=1):
+        for _ in range(count):
+            notes = [("cobalt-rule", "global", None, "native")]
+            receipts.record("opened", terminal_id=TERMINAL, origin=origin, notes=notes)
+
+    def held():
+        assert [note["event_id"] for note in home.notes()] == [e["id"] for e in home.events()]
+        return [(event["id"], event["origin"]) for event in home.events()]
+
+    add("local", 2)
+    add("remote", 4)
+    add("local")
+    assert receipts.sweep() == 2
+    assert held() == [(1, "local"), (2, "local"), (5, "remote"), (6, "remote"), (7, "local")]
+
+    add("local")
+    assert receipts.sweep() == 1
+    assert held() == [(2, "local"), (5, "remote"), (6, "remote"), (7, "local"), (8, "local")]
+
+
+def test_old_remote_receipts_age_out_too(home):
+    home.open_remote()
+    home.open_remote()
+    _age(home, 1, days=91)
+
+    assert _receipts().sweep() == 1
+    assert [event["id"] for event in home.events()] == [2]
+
+
+def _run_daily_loop_once(monkeypatch) -> None:
+    async def stop(_seconds):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(main.asyncio, "sleep", stop)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main.sweep_events_daily())
+
+
+def test_the_daily_loop_sweeps_with_the_switch_off(home, monkeypatch):
+    home.open()
+    _age(home, 1, days=91)
+    _switch(False)
+
+    _run_daily_loop_once(monkeypatch)
+
+    assert home.events() == []
+
+
+def test_the_daily_sweep_runs_off_the_event_loop(home, monkeypatch):
+    threads = []
+    monkeypatch.setattr(_receipts(), "sweep", lambda: threads.append(threading.current_thread()))
+
+    _run_daily_loop_once(monkeypatch)
+
+    assert len(threads) == 1 and threads[0] is not threading.current_thread()
+
+
+def test_the_two_daily_sweeps_fail_apart(home, monkeypatch, caplog):
+    from cli_agent_orchestrator.services import event_store
+
+    home.open()
+    _age(home, 1, days=91)
+    journal = []
+
+    def fail(**_kwargs):
+        raise RuntimeError("journal")
+
+    monkeypatch.setattr(event_store, "sweep", fail)
+    with monkeypatch.context() as patch:
+        _run_daily_loop_once(patch)
+    assert home.events() == []
+
+    monkeypatch.setattr(event_store, "sweep", lambda **kwargs: journal.append(kwargs))
+    monkeypatch.setattr(_receipts(), "sweep", fail)
+    with monkeypatch.context() as patch:
+        _run_daily_loop_once(patch)
+    assert len(journal) == 1
+    assert "Memory usage receipt sweep failed: RuntimeError" in caplog.messages
+
+
+# -- forgetting -----------------------------------------------------------------------
+
+
+def _forget(key: str, scope: str, **kwargs):
+    return asyncio.run(MemoryService().forget(key, scope=scope, **kwargs))
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_forgetting_a_note_blanks_its_name_and_keeps_the_counts(home, enabled):
+    home.open("shared-name", "project")
+    home.open_remote("shared-name", scope="project")
+    home.open("shared-name", "global")
+    before = home.events()
+    _switch(enabled)
+
+    assert _forget("shared-name", "project", scope_id="parity-project").action == "deleted"
+
+    assert home.events() == before
+    assert [(n["key"], n["scope"], n["scope_id"], n["source_kind"]) for n in home.notes()] == [
+        ("", "project", None, "native"),
+        ("", "project", None, "native"),
+        ("shared-name", "global", None, "native"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "key,scope", [("session-fact", "session"), ("agent-fact", "agent"), ("cobalt-rule", "global")]
+)
+def test_forgetting_works_for_every_kind_of_scope(home, key, scope):
+    home.open(key)
+    asyncio.run(server.memory_forget(key=key, scope=scope))
+
+    assert [(n["key"], n["scope_id"]) for n in home.notes()] == [("", None)]
+
+
+@pytest.mark.parametrize("scope,made_up", [("federated", "federated"), ("global", "anything")])
+def test_a_scope_id_the_scope_does_not_have_is_ignored(home, scope, made_up):
+    """The REST delete demands a scope id for a federated note, which has none."""
+    asyncio.run(
+        MemoryService().store(
+            content="A shared rule.",
+            scope=scope,
+            memory_type="reference",
+            key="shared-rule",
+            terminal_context=dict(CONTEXT),
+        )
+    )
+    home.open("shared-rule", scope)
+    assert [(n["key"], n["scope_id"]) for n in home.notes()] == [("shared-rule", None)]
+
+    response = home.client.delete(
+        "/memory/shared-rule", params={"scope": scope, "scope_id": made_up}
+    )
+
+    assert (response.status_code, response.json()["action"]) == (200, "deleted")
+    assert [n["key"] for n in home.notes()] == [""]
+
+
+def test_another_sessions_note_with_the_same_key_keeps_its_receipts(home):
+    home.open("session-fact")
+    assert _forget("session-fact", "session", scope_id="another-session").action == "absent"
+
+    assert [n["key"] for n in home.notes()] == ["session-fact"]
+
+
+def test_the_same_key_in_another_shared_scope_keeps_its_receipts(home):
+    """Global and federated notes both have no scope id, so only the scope tells them apart."""
+    notes = [("cobalt-rule", "federated", None, "native")]
+    _receipts().record("opened", terminal_id=TERMINAL, origin="local", notes=notes)
+    home.open("cobalt-rule", "global")
+
+    _forget("cobalt-rule", "global")
+
+    assert [(n["key"], n["scope"]) for n in home.notes()] == [
+        ("cobalt-rule", "federated"),
+        ("", "global"),
+    ]
+
+
+def test_only_a_busy_database_is_asked_again(home, monkeypatch, caplog):
+    receipts = _receipts()
+    home.sql(f"alter table {NOTES} rename column scope_id to renamed")
+    original, attempts = receipts._transaction, []
+
+    def counted(database_file, *args, **kwargs):
+        attempts.append(database_file)
+        return original(database_file, *args, **kwargs)
+
+    monkeypatch.setattr(receipts, "_transaction", counted)
+
+    assert _forget("cobalt-rule", "global").action == "deleted"
+    assert len(attempts) == 1
+    assert len([m for m in caplog.messages if "usage receipt" in m]) == 1
+
+
+def test_a_note_whose_file_is_already_gone_can_still_be_forgotten(home):
+    home.open()
+    MemoryService().get_wiki_path("global", None, "cobalt-rule").unlink()
+    assert [n["key"] for n in home.notes()] == ["cobalt-rule"]
+
+    assert _forget("cobalt-rule", "global").action == "absent"
+    assert [n["key"] for n in home.notes()] == [""]
+
+
+def test_a_recreated_key_starts_without_history(home):
+    home.open()
+    _forget("cobalt-rule", "global")
+    asyncio.run(
+        MemoryService().store(
+            content="A new cobalt rule.",
+            scope="global",
+            memory_type="reference",
+            key="cobalt-rule",
+            terminal_context=dict(CONTEXT),
+        )
+    )
+    home.open()
+
+    assert [n["key"] for n in home.notes()] == ["", "cobalt-rule"]
+
+
+def test_expiry_blanks_the_name_too(home):
+    home.open("session-fact")
+    home.open("agent-fact")
+
+    asyncio.run(cleanup_service.cleanup_expired_memories())  # the session note is months old
+
+    assert not MemoryService().get_wiki_path("session", "parity-session", "session-fact").exists()
+    assert [n["key"] for n in home.notes()] == ["", "agent-fact"]
+
+
+def test_a_replaced_entry_keeps_the_notes_receipts(home):
+    home.open()
+    asyncio.run(
+        MemoryService().store(
+            content="Use the amber valve first.",
+            scope="global",
+            memory_type="feedback",
+            key="cobalt-rule",
+            terminal_context=dict(CONTEXT),
+        )
+    )
+
+    assert [n["key"] for n in home.notes()] == ["cobalt-rule"]
+
+
+def test_forgetting_outlasts_a_short_lock(home):
+    home.open()
+    blocker = sqlite3.connect(home.db, isolation_level=None, check_same_thread=False)
+    blocker.execute("begin immediate")
+    release = threading.Timer(0.8, blocker.rollback)
+    release.start()
+    try:
+        assert _forget("cobalt-rule", "global").action == "deleted"
+    finally:
+        release.join()
+        blocker.close()
+
+    assert [n["key"] for n in home.notes()] == [""]
+
+
+def test_a_failed_blank_never_fails_the_forget_and_says_so(home, monkeypatch, caplog):
+    monkeypatch.setattr(_receipts(), "LOCK_ATTEMPTS", 2)
+    home.open()
+    blocker = sqlite3.connect(home.db, isolation_level=None)
+    try:
+        blocker.execute("begin immediate")
+        assert _forget("cobalt-rule", "global").action == "deleted"
+    finally:
+        blocker.rollback()
+        blocker.close()
+
+    [line] = [m for m in caplog.messages if "usage receipt" in m]
+    assert line == (
+        "A forgotten note's name may still be in the memory usage receipts: OperationalError"
+    )
+
+
+def test_forgetting_needs_no_receipt_tables_and_creates_no_database(
+    home, monkeypatch, tmp_path, caplog
+):
+    home.sql(f"drop table {NOTES}")
+    home.sql(f"drop table {EVENTS}")
+    assert _forget("cobalt-rule", "global").action == "deleted"
+    assert _receipts().sweep() == 0
+    assert not [m for m in caplog.messages if "usage receipt" in m]
+
+    absent = tmp_path / "absent.db"
+    monkeypatch.setattr(constants, "DATABASE_FILE", absent)
+    assert _forget("agent-fact", "agent", scope_id="parity-agent").action == "deleted"
+    assert _receipts().sweep() == 0
+    assert not absent.exists()
+
+
+def test_a_service_with_its_own_database_blanks_that_one(home, tmp_path):
+    """An evaluation store must never touch the receipts of the installed CAO."""
+    engine = fast_engine(tmp_path / "copy.db")
+    database.Base.metadata.create_all(bind=engine)
+    home.open()
+    service = MemoryService(base_dir=tmp_path / "copy", db_engine=engine)
+
+    asyncio.run(service.forget("cobalt-rule", scope="global"))
+    engine.dispose()
+
+    assert [n["key"] for n in home.notes()] == ["cobalt-rule"]
+
+
+@pytest.fixture
+def vault_home(home, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.vault import reader
+    from cli_agent_orchestrator.services.vault import reconcile as reconcile_module
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    monkeypatch.setattr(reconcile_module, "SessionLocal", database.SessionLocal)
+    monkeypatch.setattr(reader, "SessionLocal", database.SessionLocal)
+    monkeypatch.setattr(reconcile_module, "_replace_vault_edges", lambda _notes, **_kwargs: None)
+    monkeypatch.setattr(reconcile_module, "_clear_stale_vault_edges", lambda *_args: None)
+    monkeypatch.setattr(reconcile_module, "_emit_audit_events", lambda *_args: None)
+    # The calling terminal has no row here, so state the policy an ordinary agent gets.
+    for module in (reader, memory_service):
+        monkeypatch.setattr(
+            module,
+            "_resolve_injection_policy",
+            lambda require_injectable, **_kwargs: reader.VaultInjectionPolicy(
+                require_injectable, "test", False
+            ),
+        )
+    fixture = build_vault_fixture(tmp_path)
+    config = VaultConfig(enabled=True, vaults=[fixture.vault])
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: config)
+    asyncio.run(
+        MemoryService().store(
+            content="A vault body.", scope="global", memory_type="reference", key="vault-topic"
+        )
+    )
+    home.vault = fixture.vault
+    home.vault_file = fixture.root / "CAO" / "vault-topic.md"
+    return home
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_forgetting_a_vault_note_blanks_its_name_and_keeps_its_file(vault_home, enabled):
+    vault_home.open("vault-topic")
+    assert [(n["key"], n["source_kind"]) for n in vault_home.notes()] == [("vault-topic", "vault")]
+    body = vault_home.vault_file.read_bytes()
+    _switch(enabled)
+
+    assert _forget("vault-topic", "global").action == "deindexed"
+
+    assert [(n["key"], n["scope_id"]) for n in vault_home.notes()] == [("", None)]
+    assert len(vault_home.events()) == 1
+    assert vault_home.vault_file.read_bytes() == body
+
+
+def test_a_vault_note_already_gone_can_still_be_forgotten(vault_home):
+    vault_home.open("vault-topic")
+    vault_home.sql("delete from vault_note")
+
+    assert _forget("vault-topic", "global").action == "absent"
+
+    assert [n["key"] for n in vault_home.notes()] == [""]
+
+
+def test_a_vault_forget_that_rolls_back_keeps_the_name(vault_home, monkeypatch):
+    vault_home.open("vault-topic")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("purge failed")
+
+    monkeypatch.setattr(
+        memory_relationship_service.MemoryRelationshipService, "purge_for_key", fail
+    )
+    with pytest.raises(RuntimeError, match="purge failed"):
+        _forget("vault-topic", "global")
+
+    assert [n["key"] for n in vault_home.notes()] == ["vault-topic"]
+
+
+def test_a_native_only_forget_keeps_the_vault_notes_receipts(vault_home):
+    vault_home.open("vault-topic")
+
+    _forget("vault-topic", "global", target="native")
+
+    assert [n["key"] for n in vault_home.notes()] == ["vault-topic"]
+
+
+@pytest.fixture
+def scoped_vault_home(vault_home, monkeypatch):
+    """The vault also holds this project's and this agent's notes, which have scope ids."""
+    from cli_agent_orchestrator.services.vault import reconcile as reconcile_module
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    ours = {"fixture-project": "parity-project", "fixture-agent": "parity-agent"}
+    mappings = [
+        mapping.model_copy(update={"scope_id": ours.get(mapping.scope_id, mapping.scope_id)})
+        for mapping in vault_home.vault.mappings
+    ]
+    vault = vault_home.vault.model_copy(update={"mappings": mappings})
+    config = VaultConfig(enabled=True, vaults=[vault])
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: config)
+    # The same files under other scopes are other notes, so project them afresh.
+    vault_home.sql("delete from vault_note")
+    vault_home.sql("delete from memory_metadata where source_kind = 'vault'")
+    reconcile_module.reconcile(vault, apply=True)
+    return vault_home
+
+
+@pytest.mark.parametrize("gone", [False, True])
+@pytest.mark.parametrize(
+    "key,scope,scope_id",
+    [("design", "project", "parity-project"), ("team-handbook-3168c864", "agent", "parity-agent")],
+)
+def test_a_vault_note_with_a_scope_id_is_blanked_too(scoped_vault_home, key, scope, scope_id, gone):
+    home = scoped_vault_home
+    assert home.open(key, scope)["success"] is True
+    [note] = home.notes()
+    assert (note["key"], note["source_kind"]) == (key, "vault") and note["scope_id"]
+    other = [(key, scope, "another", "vault")]
+    _receipts().record("opened", terminal_id=TERMINAL, origin="local", notes=other)
+    if gone:
+        home.sql("delete from vault_note")
+
+    action = _forget(key, scope, scope_id=scope_id).action
+
+    assert action == ("absent" if gone else "deindexed")
+    assert [n["key"] for n in home.notes()] == ["", key]
+
+
+@pytest.mark.parametrize("after", ["reconcile", "repair", "nothing"])
+@pytest.mark.parametrize("move", ["new_id", "new_folder"])
+def test_the_rows_of_a_vault_no_longer_used_do_not_keep_a_name(
+    vault_home, tmp_path, monkeypatch, move, after
+):
+    """They stay ``indexed`` for good, because a reconcile only touches its own vault's rows."""
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+    from cli_agent_orchestrator.services.vault import reconcile as reconcile_module
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    vault_home.open("vault-topic")
+    changed = {"id": "renamed"}
+    if move == "new_folder":
+        copy = tmp_path / "other-vault"
+        shutil.copytree(vault_home.vault.root, copy)
+        changed["root"] = str(copy)
+    vault = vault_home.vault.model_copy(update=changed)
+    config = VaultConfig(enabled=True, vaults=[vault])
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: config)
+    if after != "nothing":
+        reconcile_module.reconcile(vault, apply=True)
+        assert vault_home.open("vault-topic")["success"] is True
+    if after == "repair":  # what ``cao memory repair --apply`` runs
+        MemoryReconciliationService(
+            base_dir=vault_home.base, db_engine=vault_home.engine
+        ).reconcile(apply=True)
+    # An ordinary open keeps its receipt.
+    opened = 1 if after == "nothing" else 2
+    assert [n["key"] for n in vault_home.notes()] == ["vault-topic"] * opened
+
+    action = _forget("vault-topic", "global").action
+
+    assert action == ("absent" if after == "nothing" else "deindexed")
+    assert [n["key"] for n in vault_home.notes()] == [""] * opened
+
+
+def test_a_note_of_a_vault_that_is_switched_off_counts_as_gone(vault_home, monkeypatch):
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    vault_home.open("vault-topic")
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: VaultConfig(enabled=False))
+
+    MemoryService()._blank_usage_receipts("vault-topic", "global", None, "vault")
+
+    assert [n["key"] for n in vault_home.notes()] == [""]
+
+
+@pytest.mark.parametrize(
+    "scope,scope_id", [("agent", "parity-project"), ("project", "another-project")]
+)
+def test_the_same_key_elsewhere_in_the_vault_does_not_keep_a_name(
+    scoped_vault_home, scope, scope_id
+):
+    home = scoped_vault_home
+    home.open("design", "project")
+    for table, uid in (("vault_note", "note_uid"), ("memory_metadata", "id")):
+        copied = {uid: "'elsewhere'", "scope": f"'{scope}'", "scope_id": f"'{scope_id}'"}
+        copied["vault_relpath"] = "'Elsewhere/Design.md'"
+        with closing_transaction(sqlite3.connect(home.db)) as connection:
+            columns = [row[1] for row in connection.execute(f"pragma table_info({table})")]
+        key = "cao_key" if table == "vault_note" else "key"
+        home.sql(
+            f"insert into {table} ({', '.join(columns)}) "
+            f"select {', '.join(copied.get(name, name) for name in columns)} "
+            f"from {table} where {key} = 'design'"
+        )
+
+    assert _forget("design", "project", scope_id="parity-project").action == "deindexed"
+
+    assert [n["key"] for n in home.notes()] == [""]
+
+
+# -- forgetting: only once the note is gone, and never on the event loop -------------------
+
+
+def test_the_name_goes_after_the_file(home, monkeypatch):
+    path = MemoryService().get_wiki_path("global", None, "cobalt-rule")
+    there = []
+    monkeypatch.setattr(_receipts(), "blank_note", lambda *a, **k: there.append(path.exists()))
+
+    _forget("cobalt-rule", "global")
+
+    assert there == [False]
+
+
+def test_a_forget_that_fails_blanks_only_when_the_file_is_gone(home, monkeypatch):
+    home.open()
+    home.open("project-fact")
+
+    def fail(*args, **kwargs):
+        raise PermissionError("refused")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail)
+        with pytest.raises(PermissionError):
+            _forget("cobalt-rule", "global")
+    assert [n["key"] for n in home.notes()] == ["cobalt-rule", "project-fact"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(MemoryService, "_update_index", fail)
+        with pytest.raises(PermissionError):
+            _forget("cobalt-rule", "global")
+    assert [n["key"] for n in home.notes()] == ["", "project-fact"]
+
+
+async def _longest_gap(work):
+    """The result of ``work`` and the longest time the event loop stood still for it."""
+    longest, last = 0.0, time.monotonic()
+
+    async def tick():
+        nonlocal longest, last
+        while True:
+            await asyncio.sleep(0.01)
+            now = time.monotonic()
+            longest, last = max(longest, now - last), now
+
+    ticker = asyncio.create_task(tick())
+    await asyncio.sleep(0.05)
+    result = await work
+    await asyncio.sleep(0.05)
+    ticker.cancel()
+    return result, longest
+
+
+UNLUCKY = pytest.mark.parametrize(
+    "key,scope,scope_id", [("agent-fact", "agent", "parity-agent"), ("vault-topic", "global", None)]
+)
+
+
+@UNLUCKY
+def test_a_long_lock_delays_the_forget_but_not_the_event_loop(vault_home, key, scope, scope_id):
+    vault_home.open(key, scope)
+    vault_home.sql("delete from vault_note")  # so that nothing but the receipts needs the lock
+    blocker = sqlite3.connect(vault_home.db, isolation_level=None, check_same_thread=False)
+    blocker.execute("begin immediate")
+    release = threading.Timer(2.0, blocker.rollback)
+    release.start()
+    try:
+        _result, gap = asyncio.run(
+            _longest_gap(MemoryService().forget(key, scope=scope, scope_id=scope_id))
+        )
+        # The name is gone by the time the forget returns.
+        assert [n["key"] for n in vault_home.notes()] == [""]
+    finally:
+        release.join()
+        blocker.close()
+
+    assert gap < 1.0
+
+
+@UNLUCKY
+def test_a_forget_without_receipts_never_waits_for_the_lock(
+    vault_home, caplog, key, scope, scope_id
+):
+    vault_home.sql("delete from vault_note")
+    assert vault_home.notes() == []
+    blocker = sqlite3.connect(vault_home.db, isolation_level=None)
+    try:
+        blocker.execute("begin immediate")
+        started = time.monotonic()
+        _forget(key, scope, scope_id=scope_id)
+        elapsed = time.monotonic() - started
+    finally:
+        blocker.rollback()
+        blocker.close()
+
+    assert elapsed < 2.0  # asking for the write lock would take about 5 s
+    assert not [m for m in caplog.messages if "usage receipt" in m]
+
+
+def test_a_vault_forget_blanks_off_the_loop_and_after_the_vault_lock(vault_home, monkeypatch):
+    from cli_agent_orchestrator.services.vault.vault_lock import holds_projection_lock
+
+    calls = []
+
+    def blank(key, scope, scope_id, source_kind, **_kwargs):
+        on_loop = threading.current_thread() is threading.main_thread()
+        calls.append((source_kind, on_loop, holds_projection_lock(vault_home.vault)))
+
+    monkeypatch.setattr(_receipts(), "blank_note", blank)
+    assert _forget("vault-topic", "global").action == "deindexed"
+
+    assert sorted(calls) == [("native", False, False), ("vault", False, False)]
+
+
+def test_a_vault_forget_blanks_the_native_copy_too(vault_home):
+    """A native note with the same key goes with the vault note, so its name goes too."""
+    path = MemoryService().get_wiki_path("global", None, "vault-topic")
+    path.write_text("# vault-topic\n", encoding="utf-8")
+    notes = [("vault-topic", "global", None, "native"), ("vault-topic", "global", None, "vault")]
+    _receipts().record("opened", terminal_id=TERMINAL, origin="local", notes=notes)
+
+    assert _forget("vault-topic", "global").action == "deleted_and_deindexed"
+
+    assert not path.exists()
+    assert [n["key"] for n in vault_home.notes()] == ["", ""]
+
+
+# -- forgetting: a note opened while it is forgotten -----------------------------------------
+
+
+def _during_the_open(monkeypatch, action) -> None:
+    """Run ``action`` after the note was read and before its receipt is written."""
+
+    def count(self, memories):
+        thread = threading.Thread(target=action)
+        thread.start()
+        thread.join()
+
+    monkeypatch.setattr(MemoryService, "_increment_access_count", count)
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("key,scope", [("session-fact", "session"), ("vault-topic", "global")])
+def test_a_note_forgotten_during_its_open_leaves_no_name(
+    vault_home, monkeypatch, key, scope, remote
+):
+    def read():
+        if remote:
+            response = vault_home.open_remote(key, scope=scope)
+            return response.status_code, response.json()
+        return vault_home.open(key, scope)
+
+    monkeypatch.setattr(MemoryService, "_increment_access_count", lambda *a: None)
+    expected = read()
+    scope_id = "parity-session" if scope == "session" else None
+    actions = []
+    _during_the_open(
+        monkeypatch, lambda: actions.append(_forget(key, scope, scope_id=scope_id).action)
+    )
+
+    assert read() == expected
+    assert actions in (["deleted"], ["deindexed"])
+    assert vault_home.kinds() == ["opened", "opened"]
+    assert [(n["key"], n["scope_id"]) for n in vault_home.notes()] == [("", None)] * 2
+
+
+def _after_the_receipt(monkeypatch, action) -> None:
+    original = _receipts().record
+
+    def record(*args, **kwargs):
+        original(*args, **kwargs)
+        action()
+
+    monkeypatch.setattr(_receipts(), "record", record)
+
+
+def test_blanking_after_an_open_waits_for_one_lock_only(home, monkeypatch, caplog):
+    expected = home.open()
+    blocker = sqlite3.connect(home.db, isolation_level=None, check_same_thread=False)
+
+    def forget_and_lock():
+        MemoryService().get_wiki_path("global", None, "cobalt-rule").unlink()
+        blocker.execute("begin immediate")
+
+    _after_the_receipt(monkeypatch, forget_and_lock)
+    try:
+        started = time.monotonic()
+        assert home.open() == expected
+        elapsed = time.monotonic() - started
+    finally:
+        blocker.rollback()
+        blocker.close()
+
+    assert elapsed < 2.0  # a forget would ask for about 5 s
+    assert [m for m in caplog.messages if "usage receipt" in m] == [
+        "A forgotten note's name may still be in the memory usage receipts: OperationalError"
+    ]
+
+
+def test_a_check_that_fails_leaves_the_reply_and_the_receipt(home, monkeypatch, caplog):
+    expected = home.open()
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("no path")
+
+    _after_the_receipt(
+        monkeypatch, lambda: monkeypatch.setattr(MemoryService, "get_wiki_path", fail)
+    )
+
+    assert home.open() == expected
+    assert [n["key"] for n in home.notes()] == ["cobalt-rule"] * 2
+    assert _receipts()._lost == 0
+    assert [m for m in caplog.messages if "usage receipt" in m] == [
+        "A forgotten note's name may still be in the memory usage receipts: RuntimeError"
+    ]
+
+
+# -- forgetting: the healer deletes note files itself ------------------------------------------
+
+
+def _heal(issue_type: str, key: str, related_key: str | None = None):
+    from cli_agent_orchestrator.services import wiki_healer
+    from cli_agent_orchestrator.services.wiki_lint import _make_issue
+
+    issue = _make_issue(
+        issue_type=issue_type, key=key, related_key=related_key, scope_id="parity-project"
+    )
+    report = asyncio.run(
+        wiki_healer.heal(
+            [issue], scope="project", scope_id="parity-project", apply=True, svc=MemoryService()
+        )
+    )
+    [action] = report.actions
+    return action
+
+
+@pytest.fixture
+def heal_home(home, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import audit_log
+
+    monkeypatch.setattr(audit_log, "MEMORY_BASE_DIR", tmp_path / "audit")
+    home.open("project-fact")
+    home.open("shared-name", "project")
+    home.open("shared-name", "global")
+    return home
+
+
+def _orphan(key: str) -> Path:
+    service = MemoryService()
+    service._update_index("project", "parity-project", key, "", "", "", "", "remove")
+    service._delete_metadata(key, "project", "parity-project")
+    return service.get_wiki_path("project", "parity-project", key)
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_healing_an_orphan_blanks_its_name(heal_home, gone):
+    path = _orphan("project-fact")
+    if gone:
+        path.unlink()
+
+    assert _heal("orphan_page", "project-fact").status == "applied"
+
+    assert not path.exists()
+    assert [n["key"] for n in heal_home.notes()] == ["", "shared-name", "shared-name"]
+
+
+def test_healing_a_contradiction_blanks_only_the_loser(heal_home):
+    heal_home.sql("update memory_metadata set updated_at = '2026-01-01' where key = 'shared-name'")
+
+    action = _heal("contradiction", "shared-name", "project-fact")
+
+    assert (action.status, action.key, action.related_key) == (
+        "applied",
+        "project-fact",
+        "shared-name",
+    )
+    assert [(n["key"], n["scope"]) for n in heal_home.notes()] == [
+        ("project-fact", "project"),
+        ("", "project"),
+        ("shared-name", "global"),
+    ]
+
+
+@pytest.mark.parametrize("broken", ["commit", "index", "unlink"])
+def test_a_heal_that_fails_blanks_only_when_the_file_is_gone(heal_home, monkeypatch, broken):
+    path = _orphan("project-fact")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("refused")
+
+    if broken == "commit":
+        original = MemoryService._get_db_session
+
+        def session(self):
+            opened = original(self)
+            monkeypatch.setattr(opened, "commit", fail)
+            return opened
+
+        monkeypatch.setattr(MemoryService, "_get_db_session", session)
+    elif broken == "index":
+        monkeypatch.setattr(MemoryService, "_update_index", fail)
+    else:
+        monkeypatch.setattr(Path, "unlink", fail)
+
+    assert _heal("orphan_page", "project-fact").status == "error"
+
+    kept = broken == "unlink"
+    assert path.exists() is kept
+    assert heal_home.notes()[0]["key"] == ("project-fact" if kept else "")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize(
+    "scope,scope_id", [("global", None), ("project", "parity-project"), ("agent", "transformer")]
+)
+def test_quarantining_a_fixture_note_blanks_its_name(
+    home, tmp_path, monkeypatch, enabled, scope, scope_id
+):
+    monkeypatch.setattr(memory_command, "MEMORY_BASE_DIR", home.base)
+    topic = MemoryService(base_dir=home.base).get_wiki_path(scope, scope_id, "topic-x")
+    topic.parent.mkdir(parents=True, exist_ok=True)
+    topic.write_text("# topic-x\n\n## 2026-01-02T00:00:00Z\nalpha\n\nbeta\n", encoding="utf-8")
+    for note in [("topic-x", scope, scope_id, "native"), ("topic-x", scope, scope_id, "vault")]:
+        _receipts().record("opened", terminal_id=TERMINAL, origin="local", notes=[note])
+    home.open()
+    before = home.events()
+    _switch(enabled)
+    doctor = ["doctor", "--fixtures"]
+
+    assert CliRunner().invoke(memory_command.memory, doctor).exit_code == 0
+    assert [n["key"] for n in home.notes()] == ["topic-x", "topic-x", "cobalt-rule"]
+
+    apply = [*doctor, "--apply", "--backup", str(tmp_path / "backup")]
+    result = CliRunner().invoke(memory_command.memory, apply)
+    assert result.exit_code == 0 and "moved=1" in result.output
+
+    names = [(n["key"], n["scope_id"]) for n in home.notes()]
+    assert names[0] == ("", None)
+    assert [key for key, _scope_id in names[1:]] == ["topic-x", "cobalt-rule"]
+    assert home.events() == before
+
+
+def test_a_quarantine_that_fails_later_has_blanked_the_name(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(memory_command, "MEMORY_BASE_DIR", home.base)
+    topic = MemoryService(base_dir=home.base).get_wiki_path("global", None, "topic-x")
+    topic.write_text("# topic-x\n\n## 2026-01-02T00:00:00Z\nalpha\n\nbeta\n", encoding="utf-8")
+    note = ("topic-x", "global", None, "native")
+    _receipts().record("opened", terminal_id=TERMINAL, origin="local", notes=[note])
+
+    def fail(*args, **kwargs):
+        raise OSError("no space")
+
+    monkeypatch.setattr(MemoryService, "_update_index", fail)
+    apply = ["doctor", "--fixtures", "--apply", "--backup", str(tmp_path / "backup")]
+    result = CliRunner().invoke(memory_command.memory, apply)
+
+    assert isinstance(result.exception, OSError) and not topic.exists()
+    assert [n["key"] for n in home.notes()] == [""]
+
+
+# -- the notes themselves ----------------------------------------------------------------
+
+
+def test_the_memory_folder_is_byte_identical_after_open_gap_and_sweep(home, monkeypatch):
+    before = home.digest()
+    assert len(before) >= 7
+
+    home.open()
+    home.open_remote("project-fact")
+    home.sql(f"alter table {NOTES} rename to hidden")
+    home.open("agent-fact")
+    home.sql(f"alter table hidden rename to {NOTES}")
+    home.open("session-fact")
+    assert home.kinds() == ["opened", "opened", "gap", "opened"]
+    _age(home, 1, days=91)
+    assert _receipts().sweep() == 1
+    monkeypatch.setattr(_receipts(), "MAX_REMOTE_NOTE_ROWS", 0)
+    assert _receipts().sweep() == 1
+    assert home.kinds() == ["gap", "opened"]
+
+    assert home.digest() == before
+
+
+def test_a_receipt_adds_no_access_count_and_no_journal_event(home):
+    def counts():
+        with closing_transaction(sqlite3.connect(home.db)) as connection:
+            journal = connection.execute(
+                "select count(*) from sqlite_master where name = 'cao_events'"
+            ).fetchone()[0]
+            return (
+                connection.execute(
+                    "select access_count from memory_metadata where key = 'cobalt-rule'"
+                ).fetchone()[0],
+                journal,
+            )
+
+    _switch(False)
+    home.open()
+    off = counts()
+    home.sql("update memory_metadata set access_count = 0, last_accessed_at = null")
+    _switch(True)
+    home.open()
+
+    assert counts() == off == (1, 0)
+    assert home.kinds() == ["opened"]
+
+
+#: Every place that may use the receipt module. Recall, injection, ranking, expiry and the
+#: dream are absent on purpose: what an agent opened must not change what it is given.
+IMPORTERS = {
+    ("services/memory_gateway.py", "record_opened"),
+    ("services/memory_service.py", "_blank_usage_receipts"),
+    ("services/memory_doctor.py", "_opened_notes"),
+    ("api/main.py", "sweep_events_daily"),
+}
+
+
+def test_only_the_listed_functions_import_the_receipt_module():
+    root = Path(cli_agent_orchestrator.__file__).parent
+    found = set()
+
+    def walk(node, module, function):
+        for child in ast.iter_child_nodes(node):
+            inside = function
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                inside = child.name
+            names = []
+            if isinstance(child, ast.Import):
+                names = [alias.name for alias in child.names]
+            elif isinstance(child, ast.ImportFrom):
+                names = [f"{child.module}.{alias.name}" for alias in child.names]
+                names.append(str(child.module))
+            if any("memory_usage_receipt" in name.split(".") for name in names):
+                found.add((module, inside))
+            walk(child, module, inside)
+
+    for path in root.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        if "memory_usage_receipt" in source:
+            walk(ast.parse(source), path.relative_to(root).as_posix(), "<module>")
+
+    assert found == IMPORTERS
+
+
+def test_the_receipt_module_names_only_its_own_tables():
+    source = Path(_receipts().__file__).read_text(encoding="utf-8")
+    tables = {table.name for table in database.Base.metadata.sorted_tables}
+
+    assert {name for name in tables if name in source} == {EVENTS, NOTES}
+    for forbidden in ("MemoryService", "MEMORY_BASE_DIR", "unlink", "open("):
+        assert forbidden not in source
+
+
+# -- the switch is off by default ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", [None, False, "true", 1, "on"])
+def test_switched_off_output_and_connections_match_the_commit_before_receipts(
+    tmp_path, monkeypatch, value
+):
+    """Byte for byte, against output captured on 71cbf2f4 before this feature existed."""
+    if value is not None:
+        _switch(value)
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "state.db")
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a receipt was attempted with the switch off")
+
+    receipts = _receipts()
+    monkeypatch.setattr(receipts, "record", refuse)
+    monkeypatch.setattr(receipts, "count_lost", refuse)
+    monkeypatch.setattr(memory_gateway, "record_opened", refuse)
+    expected = json.loads(
+        (Path(__file__).parents[1] / "fixtures" / "usage_receipt_parity_base.json").read_text()
+    )
+
+    assert collect(tmp_path) == expected
+
+    with closing_transaction(sqlite3.connect(tmp_path / "state.db")) as connection:
+        for table in (EVENTS, NOTES):
+            assert connection.execute(f"select count(*) from {table}").fetchone() == (0,)
+
+
+def test_switched_on_the_output_is_the_same_and_only_opens_connect_once_more(tmp_path, monkeypatch):
+    _switch(True)
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "state.db")
+    expected = json.loads(
+        (Path(__file__).parents[1] / "fixtures" / "usage_receipt_parity_base.json").read_text()
+    )
+
+    found = collect(tmp_path)
+
+    assert {k: v["output"] for k, v in found.items()} == {
+        k: v["output"] for k, v in expected.items()
+    }
+    assert {k for k in found if found[k]["connections"] != expected[k]["connections"]} == {
+        "get",
+        "get_history",
+        "get_clipped",
+        "route_get",
+    }
+    with closing_transaction(sqlite3.connect(tmp_path / "state.db")) as connection:
+        assert connection.execute(f"select count(*) from {EVENTS}").fetchone() == (4,)

@@ -993,6 +993,105 @@ class TestCleanupSessionIntegration:
         assert Path(feedback_mem.file_path).exists()
 
 
+def _store_aged(
+    svc: MemoryService, monkeypatch, *, scope: str, memory_type: str, age_days: int
+) -> Memory:
+    """Store a note, date it ``age_days`` ago and point the expiry sweep at its store."""
+    import cli_agent_orchestrator.services.cleanup_service as cs
+    import cli_agent_orchestrator.services.memory_service as ms
+
+    mem = _run(
+        svc.store(
+            content=f"{scope} {memory_type} note",
+            scope=scope,
+            memory_type=memory_type,
+            key="aged-note",
+            terminal_context=_make_terminal_context(),
+        )
+    )
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=age_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _backdate_memory(Path(mem.file_path), svc, scope, mem.scope_id, old_ts)
+    monkeypatch.setattr(cs, "MEMORY_BASE_DIR", svc.base_dir)
+    monkeypatch.setattr(ms, "MEMORY_BASE_DIR", svc.base_dir)
+    return mem
+
+
+def _metadata_rows(key: str) -> list[dict]:
+    """Return every column of each metadata row stored for ``key``."""
+    from cli_agent_orchestrator.clients import database
+
+    columns = database.MemoryMetadataModel.__table__.columns
+    with database.SessionLocal() as db:
+        rows = db.query(database.MemoryMetadataModel).filter_by(key=key).all()
+        return [{column.name: getattr(row, column.name) for column in columns} for row in rows]
+
+
+@pytest.mark.integration
+class TestCleanupRetentionByScope:
+    """Which notes the expiry sweep deletes by age."""
+
+    def test_old_project_note_is_left_untouched(self, tmp_path: Path, monkeypatch):
+        """Project notes never expire by age: file, index line and row stay as they were."""
+        import cli_agent_orchestrator.services.cleanup_service as cs
+
+        svc = MemoryService(base_dir=tmp_path)
+        mem = _store_aged(svc, monkeypatch, scope="project", memory_type="project", age_days=400)
+        index_path = svc.get_index_path("project", mem.scope_id)
+
+        def snapshot() -> tuple[bytes, list[str], list[dict]]:
+            index_lines = index_path.read_text(encoding="utf-8").splitlines()
+            return (
+                Path(mem.file_path).read_bytes(),
+                [line for line in index_lines if "[aged-note]" in line],
+                _metadata_rows("aged-note"),
+            )
+
+        before = snapshot()
+        assert len(before[1]) == 1 and len(before[2]) == 1
+
+        _run(cs.cleanup_expired_memories())
+
+        assert Path(mem.file_path).exists()
+        assert snapshot() == before
+
+    @pytest.mark.parametrize(("age_days", "kept"), [(13, True), (15, False)])
+    def test_session_note_expires_after_14_days(
+        self, tmp_path: Path, monkeypatch, age_days: int, kept: bool
+    ):
+        import cli_agent_orchestrator.services.cleanup_service as cs
+
+        svc = MemoryService(base_dir=tmp_path)
+        mem = _store_aged(
+            svc, monkeypatch, scope="session", memory_type="project", age_days=age_days
+        )
+
+        _run(cs.cleanup_expired_memories())
+
+        assert Path(mem.file_path).exists() is kept
+        assert bool(_metadata_rows("aged-note")) is kept
+
+    @pytest.mark.parametrize(
+        ("scope", "memory_type"),
+        [
+            ("global", "project"),
+            ("agent", "project"),
+            ("session", "user"),
+            ("session", "feedback"),
+        ],
+    )
+    def test_permanent_scopes_and_types_survive(
+        self, tmp_path: Path, monkeypatch, scope: str, memory_type: str
+    ):
+        import cli_agent_orchestrator.services.cleanup_service as cs
+
+        svc = MemoryService(base_dir=tmp_path)
+        mem = _store_aged(svc, monkeypatch, scope=scope, memory_type=memory_type, age_days=400)
+
+        _run(cs.cleanup_expired_memories())
+
+        assert Path(mem.file_path).exists()
+
+
 # ---------------------------------------------------------------------------
 # P3-B — production path: _get_terminal_context() must resolve cwd
 # from tmux without test-side monkeypatching.

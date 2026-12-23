@@ -315,15 +315,31 @@ curl -fsS "http://${CAO_API_HOST:-127.0.0.1}:${CAO_API_PORT:-9889}/health"
 restart, the shared check also prints `server answers`. That proves a healthy CAO
 server answers on the port and that its one listener is an executable `cao-server`
 entry point. It does not prove that the listener belongs to the install you just
-rebuilt. Locally resolve the `cao-server` path in the listener's command line
-(`ps -o args= -p "$PID"`; behind a `python` wrapper, the argument after the
-interpreter) and `"$(dirname "$CAO_PY")/cao-server"`, each with
-`python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' <path>`. They
-match when both name the same file. `$CAO_PY` is the Python that
-[Find the server's Python](snippets.md#find-the-servers-python) verified in step 1,
-and `$PID` is the listener's PID, which that section and the restart check set. If
-either is empty (a fresh shell, or you started at this step), rerun that section
-first. If the paths differ, or if step 5 changed the install, rerun that section.
+rebuilt, so check that next.
+
+1. Make sure that `$CAO_PY` and `$PID` are set and current.
+   [Find the server's Python](snippets.md#find-the-servers-python) sets `$CAO_PY`,
+   the server's verified Python, and `$PID`, the listener's PID. The restart check
+   also sets `$PID`. If either is empty (a fresh shell, or you started at this
+   step), or if step 5 changed the install, rerun that section first.
+2. Read the listener's command line. Keep the line local.
+
+   ```bash
+   ps -o args= -p "$PID"
+   ```
+
+3. Take the `cao-server` path from that line (behind a `python` wrapper, the
+   argument after the interpreter) and print it with this install's copy, both resolved.
+
+   ```bash
+   LISTENER_SERVER='<cao-server path from the command line>'
+   python3 -c 'import os,sys; print(*map(os.path.realpath, sys.argv[1:]), sep="\n")' \
+     "$LISTENER_SERVER" "$(dirname "$CAO_PY")/cao-server"
+   ```
+
+4. The two printed paths must be the same. If they differ, rerun
+   [Find the server's Python](snippets.md#find-the-servers-python) and repeat
+   steps 2 and 3. If they still differ, stop and report it.
 
 ## 7. Smoke test and repeat after upgrades
 

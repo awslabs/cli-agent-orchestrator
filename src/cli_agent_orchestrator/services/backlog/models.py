@@ -104,6 +104,15 @@ StatusReason = Literal[
     "task_done",
 ]
 Observed = Literal["live", "ended", "missing"]
+# Slice 3 (3a-1): why a wake pass wrote no wake. 3b adds the message path's reasons.
+SkipReason = Literal[
+    "pass_error",
+    "db_busy",
+    "projection_moved",
+    "conductor_unbound",
+    "conductor_spacing",
+    "no_wake_ready",
+]
 # Every slice 2 kind name. `start` rows always carry their outcome, so none is ever pending.
 SLICE2_KINDS = ("observe_attempt", "close_attempt", "start", "bind_conductor", "clear_conductor")
 APPLIED_SLICE2_KINDS = frozenset(

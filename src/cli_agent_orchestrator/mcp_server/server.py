@@ -2141,6 +2141,9 @@ async def create_ephemeral_agent(
     description: Annotated[
         Any, WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})
     ] = None,
+    memory_family: Annotated[
+        Any, WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})
+    ] = None,
 ) -> Dict[str, Any]:
     """Create and store a bounded agent profile for its creator to launch once.
 
@@ -2151,6 +2154,10 @@ async def create_ephemeral_agent(
     the operator's decider choose the CLI at launch, within the operator's declared
     provider sets; it falls back to your own provider. The feature defaults
     off; see docs/ephemeral-agents.md for the full honesty statement.
+    ``memory_family`` is an optional short role name (builder, fixer, reviewer,
+    publisher, researcher, probe, installer); any valid purpose-like name works.
+    When omitted, the family is ``purpose``. Family scoping requires the
+    operator setting ``memory.role_family.enabled`` (off by default).
     """
     return await _create_ephemeral_from_arguments(
         {
@@ -2161,6 +2168,7 @@ async def create_ephemeral_agent(
             "tools": tools,
             "model_tier": model_tier,
             "effort": effort,
+            **({"memory_family": memory_family} if memory_family is not None else {}),
         }
     )
 
@@ -2273,7 +2281,13 @@ _register_ephemeral_tool(mcp, _ephemeral_enabled_at_startup())
 
 @mcp.tool()
 async def memory_store(
-    content: str = Field(description="Memory content to store (markdown supported)"),
+    content: str = Field(
+        description=(
+            'Memory content to store (markdown supported). For a lesson (memory_type="feedback"), '
+            "start with what to do, in one sentence of at most 160 characters; "
+            "put the background after it."
+        )
+    ),
     scope: str = Field(
         default="project",
         description=(
@@ -2553,6 +2567,8 @@ async def memory_get(
     """
     from cli_agent_orchestrator.services.memory_gateway import (
         get_memory,
+        opened_note_sink,
+        record_opened,
         remote_memory_url,
     )
     from cli_agent_orchestrator.services.memory_service import MemoryService
@@ -2568,24 +2584,24 @@ async def memory_get(
         }
     try:
         terminal_context = _get_terminal_context_from_env()
-        memory = (
-            await get_memory(
-                key=key,
-                scope=scope,
-                include_history=include_history,
-                max_chars=max_chars,
-                terminal_context=terminal_context,
-            )
-            if remote_memory_url()
-            else await MemoryService().get_memory(
-                key=key,
-                scope=scope,
-                include_history=include_history,
-                max_chars=max_chars,
-                terminal_context=terminal_context,
-            )
-        )
-        return {"success": True, "memory": memory}
+        kwargs: Dict[str, Any] = {
+            "key": key,
+            "scope": scope,
+            "include_history": include_history,
+            "max_chars": max_chars,
+            "terminal_context": terminal_context,
+        }
+        if remote_memory_url():
+            # The node that owns the notes writes the receipt.
+            return {"success": True, "memory": await get_memory(**kwargs)}
+        service = MemoryService()
+        opened = opened_note_sink()
+        if opened is not None:
+            kwargs["opened"] = opened
+        reply = {"success": True, "memory": await service.get_memory(**kwargs)}
+        if opened is not None:
+            await record_opened(service, opened, reply, terminal_context, origin="local")
+        return reply
     except MemoryAmbiguousScopeError as error:
         return {
             "success": False,
@@ -3066,6 +3082,8 @@ async def store_lesson(
     content: str = Field(
         description=(
             "The lesson: 1-2 sentence conclusion ending with 'Applies when: <trigger>'. "
+            "Start with what to do, in one sentence of at most 160 characters; "
+            "put the background after it. "
             "Conclusions only — never transcripts, logs, or secrets."
         )
     ),

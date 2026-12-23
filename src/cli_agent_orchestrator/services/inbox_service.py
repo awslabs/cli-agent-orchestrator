@@ -931,6 +931,7 @@ class InboxService:
         agent to start, so a short turn can be over before the wait begins.
         """
         deadline = time.monotonic() + INBOX_SUBMIT_CONFIRM_TIMEOUT
+        pending_generation = None
         while True:
             observation = status_monitor.status_observation(terminal_id)
             if native:
@@ -947,7 +948,19 @@ class InboxService:
                 and observation.output_generation is not None
                 and observation.output_generation > boundary
             ):
-                return True
+                if observation.status != TerminalStatus.PROCESSING:
+                    return True
+                # A draft repaint can earn PROCESSING without a submit.
+                # Read a visible draft at most once per stamp. Recovery rechecks
+                # the live composer after the usual timeout before it sends Enter.
+                if observation.output_generation != pending_generation:
+                    pending = terminal_service.inbox_draft_pending(terminal_id)
+                    if pending is False:
+                        return True
+                    # Read an unreadable box again on the next poll. A running
+                    # spinner can keep the same stamp for seconds.
+                    if pending:
+                        pending_generation = observation.output_generation
             if time.monotonic() >= deadline:
                 return False
             time.sleep(_SUBMIT_CONFIRM_POLL_INTERVAL)
@@ -972,7 +985,9 @@ class InboxService:
         is bare Enter when the text is still visible in the receiver's composer
         (only the Enter was swallowed), a full re-send when the provider read
         its composer and the text is NOT there and the provider is
-        probe-capable, and nothing at all otherwise.
+        probe-capable, and nothing at all otherwise. Providers that opt into
+        whole-draft matching (Kimi Code) allow only a bare Enter and only
+        while the entire message is still in the box.
 
         Both gates are on on purpose. ``full_resend_requires_probe``: without a
         direct status probe there is no way to tell "paste dropped" from "the

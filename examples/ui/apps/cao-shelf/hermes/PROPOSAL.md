@@ -1,10 +1,12 @@
 # Proposal: Hermes parity with the Kiro Crew CAO Shelf App
 
-Status: design. Phases 0a and 0b are done; 1a is in review. Code changed so far:
+Status: design. Phases 0a, 0b and 1a are done; 1b is in review. Code changed so far:
 `ChatGateway` ABC extracted from `GatewayClient` (change A, §2.4), `Relays.__init__`
-takes `ChatGateway` (change D), `START` takes an optional `model` (change E), and the
-host-neutral page modules moved to `shelf-core/ui/` (phase 1a, §4.2). Every Hermes claim
-cites a file and line, or the command that confirmed it.
+takes `ChatGateway` (change D), `START` takes an optional `model` (change E), the
+host-neutral page modules moved to `shelf-core/ui/` (phase 1a, §4.2), and the shared
+logic helpers, error maps, context and host-neutral `useShelfCore` hook moved to
+`shelf-core/ui/` (phase 1b, §4.2). Every Hermes claim cites a file and line, or the
+command that confirmed it.
 
 **Targets.** Hermes Agent v1.0.3 (confirmed: `hermes --version` → `v1.0.3+158.g851cb2d`).
 CAO **2.5.4 and current main.** shelf-core **0.2.0** (`apps/cao-shelf/shelf-core/`).
@@ -357,20 +359,30 @@ This design does not change Kiro Crew's relay model. `GatewayClient.create_slot`
 
 A shared package at `apps/cao-shelf/shelf-core/ui/` with no host SDK imports:
 
-| Shared module | Source | Lines | Purpose |
-|---|---|---|---|
-| `types.ts` | `kiro-crew/ui/src/types.ts` | 395 | Generated TypeScript interfaces from `schemas/`. |
-| `format.ts` | `kiro-crew/ui/src/format.ts` | 29 | `fmtAge()`, `ageSince()`, `hours()`. |
-| `styles.ts` | `kiro-crew/ui/src/styles.ts` | 178 | CSS string, host-agnostic CSS variables. Stays `.ts`: converting to `.css` changes bundle loading (deferred). |
-| `chat.ts` | `kiro-crew/ui/src/chat.ts` (neutral part) | 50 | Relay explanation text, `SENTENCES` error map. |
-| `context.ts` | `kiro-crew/ui/src/context.ts` | 24 | `ShelfCtx` interface and React context. Not moved in 1a: imports host-bound `ShelfApi` from `./api`. |
-| `logic/shelf.ts` | Extracted from `App.tsx`, `SessionCard.tsx`, `Chip.tsx` | ~80 | `caoProblem()`, `statusText()`, `tagVariant()`, tier logic. |
-| `logic/answers.ts` | Extracted from `AnswerBox.tsx`, `AskForm.tsx` | ~70 | Answer state machine, delivery status mapping. |
-| `logic/stops.ts` | Extracted from `StopDialog.tsx` | ~40 | Outcome mapping, working-session detection. |
-| `logic/relays.ts` | Extracted from `RelayControls.tsx`, `RelayDialog.tsx` | ~50 | Relay state helpers, error text. |
-| `hooks/useShelf.ts` | `kiro-crew/ui/src/hooks/useShelf.ts` (neutral part) | ~75 | Poll loop, backoff, visibility; takes `apiFn` adapter. |
-| `Section.tsx` | `kiro-crew/ui/src/components/Section.tsx` | 13 | Fully portable, no host dependency. |
-| **TOTAL** | | **~1,004** | |
+| Shared module | Source | Lines | Purpose | Done |
+|---|---|---|---|---|
+| `types.ts` | `kiro-crew/ui/src/types.ts` | 396 | Generated TypeScript interfaces from `schemas/`. | 1a |
+| `format.ts` | `kiro-crew/ui/src/format.ts` | 28 | `fmtAge()`, `ageSince()`, `hours()`. | 1a |
+| `styles.ts` | `kiro-crew/ui/src/styles.ts` | 178 | CSS string, host-agnostic CSS variables. Stays `.ts`: converting to `.css` changes bundle loading (deferred). | 1a |
+| `api.ts` | `kiro-crew/ui/src/api.ts` (neutral part) | 57 | `ShelfError` and `ShelfApi` interface. Each host supplies a concrete adapter. | 1b |
+| `chat.ts` | `kiro-crew/ui/src/chat.ts` (neutral part) | 26 | `NEUTRAL_SENTENCES` (9 codes) and `relayErrorText(e, sentences)`. Each host spreads these into its own full map and adds host-specific entries (`gateway_unavailable`, `gateway_refused`, `relay_cao_mismatch`). | 1b |
+| `context.ts` | `kiro-crew/ui/src/context.ts` | 24 | `ShelfCtx` interface and React context. | 1b |
+| `logic/shelf.ts` | Extracted from `App.tsx`, `SessionCard.tsx`, `Chip.tsx`, `TierToggles.tsx`, `StartDialog.tsx` | 115 | `caoProblem()`, `statusText()`, `tagVariant()`, `tagText()`, tier logic, `groupByTier()`, `loadTiers()`, `NAME_RE`, `newStartKey()`. | 1b |
+| `logic/answers.ts` | Extracted from `AskForm.tsx` | 11 | `DELIVERY` map, `deliveryText()`. | 1b |
+| `logic/stops.ts` | Extracted from `StopDialog.tsx` | 12 | `OUTCOME` map, `StopTarget` type. | 1b |
+| `logic/relays.ts` | Extracted from `RelayControls.tsx` | 3 | Host-neutral relay text: `NO_CONDUCTOR`, `PENDING_SHORT`. Texts that name a host product (`NOT_TOLD`, `PENDING_NOTICE`, `RELAY_EXPLAIN*`) stay in the host. `no-host-words.test.ts` enforces this. | 1b |
+| `hooks/useShelf.ts` | `kiro-crew/ui/src/hooks/useShelf.ts` (neutral part) | 111 | Poll loop, backoff, visibility; takes `apiFn` adapter. | 1b |
+| `Section.tsx` | `kiro-crew/ui/src/components/Section.tsx` | 13 | Fully portable, no host dependency. | 1a |
+| **TOTAL** | | **974** | | |
+
+**What phase 1b did not move.** `AnswerBox.tsx`, `RelayDialog.tsx`, `HistoryDrawer.tsx`,
+`Settings.tsx` and `AllHistory.tsx` keep their state in the component body (React state and
+handlers around host kit components). They have no pure helper at the top level, so nothing
+moved from them. The answer state machine is one example: it is React state in `AnswerBox`, not
+a separate function. To move it, the component must be rewritten, and that is not a move. A
+second host builds these views with its own kit and uses the shared `logic/*`, `chat.ts` and
+`useShelfCore()`. Text that names Kiro Crew (`RELAY_EXPLAIN*`, `RELAY_RISK*`, `NOT_TOLD`,
+`PENDING_NOTICE` and three error sentences) stays in Kiro Crew.
 
 ### 4.3 What stays host-specific
 
@@ -388,7 +400,9 @@ Each host keeps ~600-700 lines:
 The shared package is imported by the Kiro Crew build through a Vite `resolve.alias` and
 a TypeScript `paths` entry (a `file:` dependency was rejected because `bundledPackagesPlugin`
 treats `file:` deps as linked packages in the dependency security gate's shipped set).
-`npm run build` produces the same `bundle/index.mjs`. The 14 e2e journey tests and
+In phase 1a, `npm run build` produced a byte-identical `bundle/index.mjs`. Phase 1b changes the
+bundle, because code moves between modules, but not its behaviour: no existing page test
+changed, and the bundle holds the same text literals. The 14 e2e journey tests and the
 `bundle-drift` check (`Makefile`) run against the rebuilt bundle.
 
 **`inputs_hash.py` extended in phase 1a.** `input_files()`
@@ -439,17 +453,18 @@ four specifiers loads correctly.
 
 | Part | Shared (shelf-core/ui/) | Per-host |
 |------|-------------------------|----------|
-| Lines | ~1,004 | ~600-700 each |
+| Lines | 974 (measured after phase 1b) | ~600-700 each |
 | Content | Types, format, CSS, relay/answer/stop/shelf logic, poll hook, context, Section | API adapter, SDK components, navigation, top-level App |
 
 Design rule: reuse shelf-core for every rule, state machine, validation, error and text. It shares most of the
-host-neutral UI code (~1,004 of 1,960 neutral lines) without touching the Kiro Crew
-host-bound components. The Kiro Crew bundle rebuilds from the same code path.
+host-neutral UI code (974 of the ~1,960 neutral lines) without touching the Kiro Crew
+host-bound components. Text that names a host stays in that host (§4.2). The Kiro Crew
+bundle rebuilds from the same code path.
 
 **Fallback.** If the shared package introduces a regression that the e2e tests catch, back out
 the extraction and keep two copies, with the shelf-core Python backend still shared. The cost
-is ~1,004 lines of JS duplication: the shared modules from §4.2, one copy in each host. The
-other ~956 of the 1,960 neutral lines stay in the Kiro Crew components either way (§4.1).
+is 974 lines of JS duplication: the shared modules from §4.2, one copy in each host. The
+other ~986 of the ~1,960 neutral lines stay in the Kiro Crew components either way (§4.1).
 
 ---
 
@@ -759,8 +774,8 @@ sub-journeys), J11 network isolation.
 |---|---|---|---|
 | 0a | shelf-core: gateway interface + design (done) | Changes A, D (§2.4). `ChatGateway` ABC extracted from `GatewayClient`; `Relays.__init__` takes `ChatGateway`. `ChatGateway` docstrings state the full error contract. `test_cao_shelf_chat_gateway.py` tests: attach, end (with/without delete, chat gone, delete failure), takeover, orphaned, conductor change, chat gone, create/set_mode/post_message failure rollback, startup cleanup, gateway_unavailable stop, `not_relayed` propagation, persistence. This PROPOSAL.md. | This PR only; no api-contract.md change. |
 | 0b | shelf-core: START model | Change E (§2.4). Add optional `model` to `START`, `CaoWriter.create_session`, and `actions.schema.json`. | api-contract.md, shelf-core README where they describe changed code. |
-| 1a | shelf-core: shared UI package + gates | Create `shelf-core/ui/` with extracted host-neutral modules (§4.2). Extend `inputs_hash.py` to include `shelf-core/ui/` sources (§4.4); add regression test for edits in sibling shared source. Lint, coverage, source-rule and import-guard gates cover the shared folder. | Kiro Crew bundle-drift. |
-| 1b | shelf-core: shared logic + neutral useShelf | Move `logic/*` helpers into `shelf-core/ui/` and create a host-neutral `useShelf` hook that each host adapter wraps. | Kiro Crew bundle-drift. |
+| 1a | shelf-core: shared UI package + gates (done) | Create `shelf-core/ui/` with extracted host-neutral modules (§4.2). Extend `inputs_hash.py` to include `shelf-core/ui/` sources (§4.4); add regression test for edits in sibling shared source. Lint, coverage, source-rule and import-guard gates cover the shared folder. | Kiro Crew bundle-drift. |
+| 1b | shelf-core: shared logic + neutral useShelf (in review) | Move `logic/*` helpers, `api.ts`, `chat.ts`, `context.ts` and `hooks/useShelf.ts` into `shelf-core/ui/`. Kiro Crew components import from `shelf-core-ui`; deleted moved code. Unit tests in `test/shared/` cover every text mapping and error code. | Kiro Crew bundle-drift. |
 | 1c | Start dialog model selector + test gaps | Kiro Crew Start dialog gains the model selector (shared component). Close the three test gaps left by phase 0b: assert the refusal reason for a bad `model` (not only `invalid_request`); compare CAO's `MODEL_ID_RE` with the anchored `MODEL_ID_PATTERN` directly; add a relay Start and attach test that sends `start.model` and checks the CAO query. | Kiro Crew e2e. |
 | 2 | Hermes backend: non-relay routes + UI without remote control | Add `/history`, history rows routes to `plugin_api.py`. History drawer, All history, Settings, Tier toggles, stale dimming, live region. Import shared modules from `shelf-core/ui/`. | New route tests. Page tests (jsdom). |
 | 3 | Isolated e2e rig + installer without relay | Desktop rig-based isolation (§6.5). `install.sh` without `--accept-relay-risk`: find hermes, link plugin, enable. No relay profile yet. | `shellcheck`. Install test using desktop rig isolation. |
