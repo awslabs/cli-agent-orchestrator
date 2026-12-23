@@ -491,6 +491,8 @@ def doctor_cmd(
         shutil.move(str(finding.path), str(destination))
         if identity is not None:
             scope, scope_id, key = identity
+            # First, so a failure below can't leave the name in the usage receipts.
+            service._blank_usage_receipts(key, scope, scope_id, "native")
             index_path = service.get_index_path(scope, scope_id)
             if index_path.exists():
                 timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

@@ -31,6 +31,10 @@ Elastic and remote-owner results instead report `memory_receipt_unavailable`.
 If an index update or receipt insert fails after a durable note write, a failure
 marker, when it can be persisted, causes later local receipt reads to report
 unavailable rather than no writes.
+Opt-in `memory.usage_receipt.enabled` records which notes agents open with
+`memory_get` (`src/cli_agent_orchestrator/services/memory_usage_receipt.py`).
+`cao memory doctor --check usage` shows the count, and forgetting a note removes
+its name from the receipts. See [usage receipts](../memory.md#usage-receipts).
 Script workflows resolve root-project and global memory at admission; their run row stores a digest,
 and the first agent terminal persists the bounded, redacted manifest block before injection
 (`src/cli_agent_orchestrator/services/frozen_run_memory.py`).
