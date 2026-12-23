@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -372,6 +373,53 @@ def test_the_receipt_is_written_off_the_event_loop(home, monkeypatch):
     assert home.kinds() == ["opened"]
 
 
+@pytest.mark.parametrize("read", ["recall", "open"])
+def test_a_reply_does_not_wait_for_a_busy_thread_pool(home, monkeypatch, read):
+    """No receipt is better than a late reply."""
+    expected = getattr(home, read)()
+    release, written = threading.Event(), []
+    pool = ThreadPoolExecutor(1)
+    original = memory_gateway._write_receipt
+
+    async def write_with_a_busy_pool(*args, **kwargs):
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(pool)
+        busy = loop.run_in_executor(None, release.wait, 30)
+        started = time.monotonic()
+        await original(*args, **kwargs)
+        written.append(time.monotonic() - started)
+        release.set()
+        await busy
+
+    monkeypatch.setattr(memory_gateway, "_write_receipt", write_with_a_busy_pool)
+    # The end of ``asyncio.run`` lets the pool finish, so a late receipt would be there.
+    assert getattr(home, read)() == expected
+
+    assert 0.2 <= written[0] < 5
+    assert len(home.events()) == 1
+    assert _receipts()._lost == 1
+
+
+def test_a_write_that_has_started_is_waited_for(home, monkeypatch):
+    """Otherwise the check for forgotten notes would run on after the reply."""
+    _after_the_receipt(monkeypatch, lambda: time.sleep(0.6))
+    checked = []
+    monkeypatch.setattr(
+        MemoryService, "_blank_usage_receipts", lambda self, *notes, **_kw: checked.append(notes)
+    )
+    original = memory_gateway._write_receipt
+
+    async def write(*args, **kwargs):
+        await original(*args, **kwargs)
+        checked.append("reply")
+
+    monkeypatch.setattr(memory_gateway, "_write_receipt", write)
+    home.open()
+
+    assert checked == [(("cobalt-rule", "global", None, "native"),), "reply"]
+    assert _receipts()._lost == 0
+
+
 def test_the_lock_wait_is_a_quarter_of_a_second(home):
     receipts = _receipts()
     blocker = sqlite3.connect(home.db, isolation_level=None)
@@ -482,7 +530,7 @@ def test_long_identity_values_are_cut(home):
     [note] = home.notes()
     assert (len(note["key"]), len(note["scope_id"])) == (128, 128)
 
-    _receipts().blank_note("k" * 200, "project", "p" * 200, "native")
+    _receipts().blank_notes(notes)
     assert [(n["key"], n["scope_id"]) for n in home.notes()] == [("", None)]
 
 
@@ -497,6 +545,20 @@ def test_a_terminal_over_its_limit_gets_one_gap_row(home, monkeypatch):
     gap = home.events()[-1]
     assert (gap["terminal_id"], gap["result_count"], gap["outcome"]) == (TERMINAL, 3, "over_limit")
     assert len(home.notes()) == 3
+
+
+def test_recalls_and_opens_have_a_limit_each(home, monkeypatch):
+    """A terminal that recalls a lot must not make the notes it opens look unused."""
+    monkeypatch.setattr(_receipts(), "EVENTS_PER_TERMINAL", 2)
+
+    for _ in range(4):
+        home.recall()
+    for _ in range(3):
+        home.open()
+
+    assert home.kinds() == ["recall_served"] * 2 + ["gap"] + ["opened"] * 2
+    gap = home.events()[2]
+    assert (gap["terminal_id"], gap["result_count"], gap["outcome"]) == (TERMINAL, 3, "over_limit")
 
 
 def test_remote_claims_cannot_use_up_a_local_terminals_limit(home, monkeypatch):
@@ -589,7 +651,7 @@ def test_blanking_has_no_second_wait_for_its_commit(home, monkeypatch):
 
     with _reader_after_a_slow_start(home, monkeypatch):
         with pytest.raises(sqlite3.OperationalError):
-            _receipts().blank_note("cobalt-rule", "global", None, "native", attempts=1)
+            _receipts().blank_notes([("cobalt-rule", "global", None, "native")], attempts=1)
 
     assert [n["key"] for n in home.notes()] == ["cobalt-rule"]
 
@@ -1068,7 +1130,7 @@ def test_a_note_of_a_vault_that_is_switched_off_counts_as_gone(vault_home, monke
     vault_home.open("vault-topic")
     monkeypatch.setattr(settings_service, "get_vault_config", lambda: VaultConfig(enabled=False))
 
-    MemoryService()._blank_usage_receipts("vault-topic", "global", None, "vault")
+    MemoryService()._blank_usage_receipts(("vault-topic", "global", None, "vault"))
 
     assert [n["key"] for n in vault_home.notes()] == [""]
 
@@ -1104,7 +1166,7 @@ def test_the_same_key_elsewhere_in_the_vault_does_not_keep_a_name(
 def test_the_name_goes_after_the_file(home, monkeypatch):
     path = MemoryService().get_wiki_path("global", None, "cobalt-rule")
     there = []
-    monkeypatch.setattr(_receipts(), "blank_note", lambda *a, **k: there.append(path.exists()))
+    monkeypatch.setattr(_receipts(), "blank_notes", lambda *a, **k: there.append(path.exists()))
 
     _forget("cobalt-rule", "global")
 
@@ -1201,11 +1263,12 @@ def test_a_vault_forget_blanks_off_the_loop_and_after_the_vault_lock(vault_home,
 
     calls = []
 
-    def blank(key, scope, scope_id, source_kind, **_kwargs):
+    def blank(notes, **_kwargs):
         on_loop = threading.current_thread() is threading.main_thread()
+        [(_key, _scope, _scope_id, source_kind)] = notes
         calls.append((source_kind, on_loop, holds_projection_lock(vault_home.vault)))
 
-    monkeypatch.setattr(_receipts(), "blank_note", blank)
+    monkeypatch.setattr(_receipts(), "blank_notes", blank)
     assert _forget("vault-topic", "global").action == "deindexed"
 
     assert sorted(calls) == [("native", False, False), ("vault", False, False)]
@@ -1310,7 +1373,7 @@ def test_a_check_that_fails_leaves_the_reply_and_the_receipt(home, monkeypatch, 
     assert [n["key"] for n in home.notes()] == ["cobalt-rule"] * 2
     assert _receipts()._lost == 0
     assert [m for m in caplog.messages if "usage receipt" in m] == [
-        "A forgotten note's name may still be in the memory usage receipts: RuntimeError"
+        "Could not check whether every note in the memory usage receipts still exists: RuntimeError"
     ]
 
 
@@ -1715,15 +1778,21 @@ def test_a_broken_receipt_leaves_the_recall_unchanged(home, monkeypatch, broken)
     assert _receipts()._lost == 1
 
 
-def test_a_note_forgotten_during_a_recall_leaves_no_name(home, monkeypatch):
+def _forget_during_the_recall(monkeypatch, action) -> None:
+    """Run ``action`` after the notes were read and before the receipt is written."""
     original = MemoryService.recall
 
     async def recall(self, **kwargs):
         found = await original(self, **kwargs)
-        MemoryService().get_wiki_path("global", None, "cobalt-rule").unlink()
+        action()
         return found
 
     monkeypatch.setattr(MemoryService, "recall", recall)
+
+
+def test_a_note_forgotten_during_a_recall_leaves_no_name(home, monkeypatch):
+    path = MemoryService().get_wiki_path("global", None, "cobalt-rule")
+    _forget_during_the_recall(monkeypatch, path.unlink)
     reply = home.recall()
 
     returned = _returned(reply)
@@ -1732,14 +1801,106 @@ def test_a_note_forgotten_during_a_recall_leaves_no_name(home, monkeypatch):
     assert [event["result_count"] for event in home.events()] == [6]
 
 
-def test_blanking_after_a_recall_stops_at_the_first_lock(home, monkeypatch, caplog):
+def _unlink_parity_notes() -> None:
+    for key, scope, scope_id, *_rest in PARITY_NOTES:
+        MemoryService().get_wiki_path(scope, scope_id, key).unlink()
+
+
+def test_a_name_that_cannot_be_checked_does_not_keep_forgotten_names(home, monkeypatch, caplog):
+    """CAO never makes a file name with a space, but a person can."""
+    service = MemoryService()
+    plain = service.get_wiki_path("global", None, "cobalt-rule")
+    plain.with_name("with space.md").write_text(
+        plain.read_text().replace("cobalt-rule", "with space")
+    )
+    service._update_index(
+        "global",
+        None,
+        "with space",
+        "feedback",
+        "parity",
+        "cobalt",
+        "2026-03-01T00:00:00Z",
+        "update",
+    )
+    _forget_during_the_recall(monkeypatch, _unlink_parity_notes)
+
+    returned = _returned(home.recall())
+
+    assert len(returned) == 7
+    assert returned.index(("with space", "global")) < 6  # some notes come after it
+    assert _named(home) == [("with space" if k == "with space" else "", s) for k, s in returned]
+    assert [m for m in caplog.messages if "usage receipt" in m] == [
+        "Could not check whether every note in the memory usage receipts still exists: ValueError"
+    ]
+
+
+def test_a_vault_check_that_fails_leaves_out_only_the_other_vault_notes(
+    vault_home, monkeypatch, caplog
+):
+    """Each check of a vault note can wait about five seconds for the same lock."""
+    original, asked = MemoryService._usage_note_exists, []
+
+    def exists(self, key, scope, scope_id, source_kind):
+        asked.append(key)
+        if source_kind == "vault":
+            raise sqlite3.OperationalError("database is locked")
+        return original(self, key, scope, scope_id, source_kind)
+
+    monkeypatch.setattr(MemoryService, "_usage_note_exists", exists)
+    _unlink_parity_notes()
+    notes = [
+        ("vault-topic", "global", None, "vault"),
+        ("cobalt-rule", "global", None, "native"),
+        ("vault-other", "global", None, "vault"),
+        ("project-fact", "project", "parity-project", "native"),
+    ]
+    _receipts().record("recall_served", terminal_id=TERMINAL, origin="local", notes=notes)
+
+    MemoryService()._blank_usage_receipts(*notes, attempts=1)
+
+    assert asked == ["vault-topic", "cobalt-rule", "project-fact"]
+    assert [n["key"] for n in vault_home.notes()] == ["vault-topic", "", "vault-other", ""]
+    assert len([m for m in caplog.messages if "usage receipt" in m]) == 1
+
+
+def test_fifty_notes_forgotten_during_a_recall_go_in_one_write(home, monkeypatch):
+    receipts = _receipts()
+    service = MemoryService()
+    path = service.get_wiki_path("global", None, "cobalt-rule")
+    keys = [f"cobalt-{n:02}" for n in range(50)]
+    found = asyncio.run(service.recall(query=None, scope="global", terminal_context=dict(CONTEXT)))
+    [note] = [memory for memory in found if memory.key == "cobalt-rule"]
+    for key in keys:
+        path.with_name(f"{key}.md").write_text("# a note\n")
+    many = [note.model_copy(update={"key": key}) for key in keys]
+
+    async def recall(self, **_kwargs):
+        for key in keys[:49]:
+            path.with_name(f"{key}.md").unlink()
+        return many
+
+    transaction, writes = receipts._transaction, []
+
+    def counted(*args, write=True, **kwargs):
+        writes.append(write)
+        return transaction(*args, write=write, **kwargs)
+
+    monkeypatch.setattr(MemoryService, "recall", recall)
+    monkeypatch.setattr(receipts, "_transaction", counted)
+    home.recall(limit=50)
+
+    assert [n["key"] for n in home.notes()] == [""] * 49 + ["cobalt-49"]
+    assert writes == [True, False, True]  # the receipt, one look, one write for all names
+
+
+def test_blanking_after_a_recall_asks_for_the_lock_once(home, monkeypatch, caplog):
     """Each forgotten note could ask for the lock, so a busy database is asked only once."""
     expected = home.recall()
     blocker = sqlite3.connect(home.db, isolation_level=None, check_same_thread=False)
 
     def forget_all_and_lock():
-        for key, scope, scope_id, *_rest in PARITY_NOTES:
-            MemoryService().get_wiki_path(scope, scope_id, key).unlink()
+        _unlink_parity_notes()
         blocker.execute("begin immediate")
 
     _after_the_receipt(monkeypatch, forget_all_and_lock)
