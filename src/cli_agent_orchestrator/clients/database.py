@@ -149,6 +149,7 @@ class EphemeralAgentModel(Base):
     spec_sha256 = Column(String, nullable=False)
     profile_sha256 = Column(String, nullable=False)
     audit_path = Column(String, nullable=False)
+    memory_family = Column(String, nullable=True)
 
 
 def get_ephemeral_agent(name: str) -> Optional[Dict[str, Any]]:
@@ -1824,6 +1825,7 @@ def init_db() -> None:
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
     _migrate_tasks()
+    _migrate_ephemeral_memory_family()
     from cli_agent_orchestrator.services.memory_entities import configuration, ensure_tables
 
     enabled, _ = configuration()
@@ -1909,6 +1911,22 @@ def _migrate_tasks() -> None:
                 facts TEXT NOT NULL, created_at TEXT NOT NULL
             );
             """)
+
+
+def _migrate_ephemeral_memory_family() -> None:
+    """Add a nullable family to existing registry rows without guessing old identities."""
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(ephemeral_agents)")}
+            if columns and "memory_family" not in columns:
+                conn.execute("ALTER TABLE ephemeral_agents ADD COLUMN memory_family VARCHAR")
+                logger.info("Migration: added memory_family column to ephemeral_agents")
+    except Exception as exc:
+        logger.warning("Migration check for ephemeral memory family failed: %s", exc)
 
 
 def _migrate_event_store() -> None:
