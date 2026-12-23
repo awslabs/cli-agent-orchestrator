@@ -1,6 +1,6 @@
 """A new worker's first task must never be pasted again on top of itself.
 
-Claude Code, Kiro and Codex collapse a long paste into a token such as
+Claude Code, Kiro, Codex and Kimi Code collapse a long paste into a token such as
 ``[Pasted text #4 +299 lines]``. When the first Enter is swallowed, the box
 holds that token, the message text is not on screen, and the first-task
 confirm loop used to read that as "paste dropped" and paste the whole task
@@ -21,6 +21,7 @@ from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import ComposerPasteToken
 from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
 from cli_agent_orchestrator.providers.codex import CodexProvider, _composer_between_rules
+from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
 from cli_agent_orchestrator.providers.kiro_cli import KiroCliProvider
 from cli_agent_orchestrator.services import terminal_service as ts
 
@@ -91,6 +92,9 @@ def run_first_task(
             side_effect=capture,
         ),
         patch.object(ts, "_wait_for_post_dispatch_start", side_effect=never_started),
+        # Kimi is asked directly for proof of a start instead: there is none.
+        patch.object(ts, "_worker_is_started_direct", return_value=False),
+        patch.object(ts, "_DEFERRED_SUBMIT_CONFIRM_TIMEOUT", 0.0),
         patch.object(ts, "_observe_post_dispatch_start", side_effect=observe),
         patch.object(ts.status_monitor, "output_generation", return_value=0),
         patch.object(ts, "_dialog_blocks_orchestrated_input", return_value=dialog),
@@ -349,6 +353,40 @@ def test_a_token_is_not_counted_as_started_on_earlier_evidence():
     assert sent == ["Enter"]
 
 
+# Kimi's captured token stands for 29 lines, so its task is the first 29.
+KIMI_TOKEN = "kimi_code_composer_collapsed.txt"
+KIMI_TASK = "\n".join(TASK.split("\n")[:29])
+
+
+def kimi():
+    return KimiCliProvider("t1", "s", "w", "developer")
+
+
+@pytest.mark.parametrize(
+    "message, expected",
+    [(KIMI_TASK, ["Enter"]), (KIMI_TASK + "\none line more", [])],
+    ids=["covered", "larger-than-the-token"],
+)
+def test_a_kimi_token_is_never_pasted_over(message, expected):
+    started, sent = run_first_task(kimi(), KIMI_TOKEN, message)
+    assert sent == expected
+    assert started is False
+
+
+def test_a_kimi_task_that_leaves_the_box_after_the_enter_counts_as_started():
+    empty = "kimi_code_composer_transcript_only.txt"
+    started, sent = run_first_task(kimi(), KIMI_TOKEN, KIMI_TASK, after_enter=empty)
+    assert (started, sent) == (True, ["Enter"])
+
+
+def test_a_kimi_token_with_typed_text_gets_nothing(tmp_path):
+    pane = screen(KIMI_TOKEN).replace("[paste #1 +29 lines]   ", "[paste #1 +29 lines] hi")
+    assert "lines] hi" in pane
+    (tmp_path / "box.txt").write_text(pane, encoding="utf-8")
+    _, sent = run_first_task(kimi(), str(tmp_path / "box.txt"), KIMI_TASK)
+    assert sent == []
+
+
 # ------------------------------------------------------------------ other paths
 
 
@@ -357,6 +395,7 @@ def recover(provider, pane, message, *, inbox, dialog=False):
     sent: list = []
     with (
         patch.object(ts.provider_manager, "get_provider", return_value=provider),
+        patch.object(ts, "_worker_is_started_direct", return_value=False),
         patch.object(
             ts,
             "_capture_current_composer_region",
@@ -401,6 +440,13 @@ def test_inbox_and_step_recovery_send_nothing_for_a_token(inbox):
             full_resend_requires_probe=True,
             full_resend_requires_composer_evidence=inbox,
         )
+    assert sent == []
+
+
+@pytest.mark.parametrize("inbox", [True, False])
+def test_inbox_and_step_recovery_send_nothing_for_a_kimi_token(inbox):
+    # Kimi has a direct probe, so the step path could paste the prompt again.
+    _, sent = recover(kimi(), screen(KIMI_TOKEN), KIMI_TASK, inbox=inbox)
     assert sent == []
 
 
@@ -473,7 +519,7 @@ async def test_task_not_started_says_when_its_box_still_held_something(
 
 
 def test_a_step_recovery_with_a_probe_pastes_nothing_onto_other_text():
-    # No provider has both a reader and a probe today; one that did must not paste over text.
+    # A provider with both a reader and a probe (Kimi has both) must not paste over text.
     provider = reader(CodexProvider)
     provider.supports_direct_status_probe = True
     box = screen("codex_composer_draft.txt")

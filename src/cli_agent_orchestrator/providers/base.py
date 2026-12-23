@@ -95,7 +95,7 @@ class ComposerPasteToken(str):
     """A composer holding exactly one collapsed paste, such as ``[Pasted text #4 +299 lines]``.
 
     The pasted text is not on screen, only its size as the token reports it:
-    ``newlines`` (Claude Code), ``lines`` (Kiro) or ``chars`` (Codex).
+    ``newlines`` (Claude Code), ``lines`` (Kiro, Kimi) or ``chars`` (Codex, Kimi).
     """
 
     size: int
