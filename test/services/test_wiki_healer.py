@@ -24,6 +24,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
@@ -932,20 +933,46 @@ def _finish(threads):
     assert not threads[0].is_alive(), "the save is still waiting for the note"
 
 
-def _older_and_newer(svc):
+def _older_and_newer(svc, older="older", newer="newer"):
     """Two notes where ``older`` is the one a contradiction heal deletes."""
-    _store(svc, "older")
-    _store(svc, "newer")
+    _store(svc, older)
+    _store(svc, newer)
     with svc._get_db_session() as db:
-        for key, year in (("older", 2020), ("newer", 2021)):
+        for key, year in ((older, 2020), (newer, 2021)):
             row = db.query(MemoryMetadataModel).filter_by(key=key).one()
             row.updated_at = datetime(year, 1, 1, tzinfo=timezone.utc)
         db.commit()
-    return _make_issue(issue_type="contradiction", key="older", related_key="newer")
+    return _make_issue(issue_type="contradiction", key=older, related_key=newer)
 
 
 def _stale(key, path="src/gone.py"):
     return _make_issue(issue_type="stale_claim", key=key, description=f"file not found: {path}")
+
+
+def _free_at_each_strip(monkeypatch, *notes):
+    """Each time heal rewrites a stale claim: which of these notes' locks are free."""
+    free: list = []
+    real = wiki_healer._strip_stale_paragraph
+
+    def strip(*args):
+        free.append([_lock_is_free(_note_lock_path(note)) for note in notes])
+        return real(*args)
+
+    monkeypatch.setattr(wiki_healer, "_strip_stale_paragraph", strip)
+    return free
+
+
+def _note_and_issue(svc, kind, key):
+    """A note called ``key`` that heal would change for ``kind``, and the issue for it."""
+    if kind == "orphan_page":
+        _make_orphan(svc, key)
+        issue = _make_issue(issue_type=kind, key=key)
+    elif kind == "contradiction":
+        issue = _older_and_newer(svc, key, f"{key}-newer")
+    else:
+        _store(svc, key, "See src/gone.py.")
+        issue = _stale(key)
+    return svc.get_wiki_path("global", None, key), issue
 
 
 def _apply(svc, *issues):
@@ -955,24 +982,54 @@ def _apply(svc, *issues):
 class TestNoteLock:
     @pytest.mark.parametrize("kind", ["orphan_page", "contradiction", "stale_claim"])
     def test_busy_note_is_skipped_and_reported(self, kind, svc, audit_base):
-        if kind == "orphan_page":
-            key, issue = "busy", _make_issue(issue_type=kind, key="busy")
-            _make_orphan(svc, key)
-        elif kind == "contradiction":
-            key, issue = "older", _older_and_newer(svc)
-        else:
-            key, issue = "busy", _stale("busy")
-            _store(svc, key, "See src/gone.py.")
-        note = svc.get_wiki_path("global", None, key)
+        key = "busy"
+        note, issue = _note_and_issue(svc, kind, key)
         before = note.read_bytes(), _row(svc, key) is None
 
         with _held_by_another_process(note):
             [action] = _apply(svc, issue)
 
         assert action.status == "skipped"
-        assert action.description == "note is being written; not healed"
+        assert action.description == f"{key} is being written; not healed"
         assert (note.read_bytes(), _row(svc, key) is None) == before
         assert f"[{wiki_healer._ACTION_TYPE[kind]}]" not in _read_audit(audit_base)
+
+    @pytest.mark.parametrize("keys", [("alpha", "bravo", "charlie"), ("bravo",)])
+    @pytest.mark.parametrize("kind", ["orphan_page", "contradiction", "stale_claim"])
+    def test_note_whose_lock_cannot_be_opened_is_skipped_alone(self, kind, keys, svc, audit_base):
+        made = {key: _note_and_issue(svc, kind, key) for key in keys}
+        before = {key: note.read_bytes() for key, (note, _issue) in made.items()}
+        lock = _note_lock_path(made["bravo"][0])
+        lock.unlink(missing_ok=True)
+        lock.mkdir()  # not even root can open this for writing
+
+        actions = _apply(svc, *(issue for _note, issue in made.values()))
+
+        assert [a.status for a in actions] == [
+            "skipped" if key == "bravo" else "applied" for key in keys
+        ]
+        assert actions[keys.index("bravo")].description == (
+            "bravo could not be locked (lock open failed: IsADirectoryError); not healed"
+        )
+        for key, (note, _issue) in made.items():
+            assert (note.exists() and note.read_bytes() == before[key]) is (key == "bravo")
+        assert (_row(svc, "bravo") is None) is (kind == "orphan_page")
+
+    def test_lock_folder_that_cannot_be_made_is_a_reason_too(self, tmp_path):
+        (tmp_path / "file").write_text("")
+
+        why = wiki_healer._lock_note(tmp_path / "file" / "bravo.md", SimpleNamespace(info={}))
+
+        assert why == "bravo could not be locked (lock open failed: FileExistsError); not healed"
+
+    def test_each_stale_claim_frees_its_note_before_the_next(self, svc, audit_base, monkeypatch):
+        notes = [_note_and_issue(svc, "stale_claim", key)[0] for key in ("one", "two")]
+        free = _free_at_each_strip(monkeypatch, *notes)
+
+        actions = _apply(svc, _stale("one"), _stale("two"))
+
+        assert [a.status for a in actions] == ["applied", "applied"]
+        assert free == [[False, True], [True, False]]
 
     def test_save_during_stale_claim_rewrite_is_kept(self, svc, audit_base, monkeypatch):
         _store(svc, "claim", "See src/gone.py.")
@@ -1006,7 +1063,7 @@ class TestNoteLock:
         _finish(savers)
 
         assert action.status == "skipped"
-        assert action.description == "notes changed while heal was reading them; not healed"
+        assert action.description == "older changed while heal was reading it; not healed"
         assert "NEW TEXT" in svc.get_wiki_path("global", None, "older").read_text()
         assert _row(svc, "older") is not None
 
@@ -1028,6 +1085,7 @@ class TestNoteLock:
         [action] = _apply(svc, issue)
 
         assert action.status == "skipped"
+        assert action.description.startswith(f"{gone} ")
         assert svc.get_wiki_path("global", None, "older").exists()
 
     def test_loser_whose_key_names_no_file_still_loses_its_row(self, svc, audit_base):
@@ -1045,18 +1103,22 @@ class TestNoteLock:
         assert _row(svc, "___") is None
         assert _row(svc, "newer") is not None
 
-    def test_two_claims_on_one_note_are_both_healed(self, svc, audit_base):
+    def test_two_claims_on_one_note_are_both_healed(self, svc, audit_base, monkeypatch):
         _store(svc, "claims", "See src/one.py.\n\nSee src/two.py.")
+        free = _free_at_each_strip(monkeypatch, svc.get_wiki_path("global", None, "claims"))
 
         actions = _apply(svc, _stale("claims", "src/one.py"), _stale("claims", "src/two.py"))
 
         assert [a.status for a in actions] == ["applied", "applied"]
+        assert free == [[False], [False]]  # locked again for the second claim
 
     @pytest.mark.parametrize("commit_fails", [False, True])
+    @pytest.mark.parametrize("kind", ["orphan_page", "contradiction"])
     def test_note_lock_is_held_until_the_commit_then_freed(
-        self, commit_fails, svc, audit_base, monkeypatch
+        self, kind, commit_fails, svc, audit_base, monkeypatch
     ):
-        lock = _note_lock_path(_make_orphan(svc, "held"))
+        note, issue = _note_and_issue(svc, kind, "held")
+        lock = _note_lock_path(note)
         free_at_commit: list = []
         real_get = svc._get_db_session
 
@@ -1075,7 +1137,7 @@ class TestNoteLock:
 
         monkeypatch.setattr(svc, "_get_db_session", patched)
 
-        _apply(svc, _make_issue(issue_type="orphan_page", key="held"))
+        _apply(svc, issue)
 
-        assert free_at_commit[0] is False
+        assert free_at_commit.count(False) == 1  # each issue type commits; one of them is ours
         assert _lock_is_free(lock)

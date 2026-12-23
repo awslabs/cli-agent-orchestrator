@@ -22,7 +22,8 @@ Design invariants (see issue #297):
    by ``(key, scope, scope_id)`` and trust the DB, never the LintIssue payload.
 3. Atomic per-issue-type batch — each group's DB writes run in one transaction.
 4. Concurrency guard — a dedicated ``.heal.lock`` (fcntl.flock, LOCK_NB), plus
-   each note's own lock around its check and change (LOCK_NB: busy is skipped).
+   each note's own lock around its check and change (LOCK_NB: a note that is
+   busy, or whose lock cannot be opened, is skipped by name).
 5. Bounded blast radius — ``MAX_HEAL_ACTIONS`` run-level cap + per-type caps.
 6. Recovery field — ``stale_claim`` stashes the pre-strip paragraph (size-capped).
 7. Full audit trail — every applied mutation emits an AWAITED audit event.
@@ -148,8 +149,8 @@ def _heal_lock_path(svc: MemoryService, scope: str, scope_id: Optional[str]) -> 
 
 def _acquire_lock(lock_path: Path) -> int:
     """Acquire the non-blocking heal lock; raise HealConflictError on contention."""
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
     except OSError as e:
         raise HealError(f"lock open failed: {type(e).__name__}") from e
@@ -179,12 +180,11 @@ def _release_lock(lock_fd: int) -> None:
         pass
 
 
-def _lock_note(wiki_path: Path, db: Any) -> bool:
-    """Take the lock ``store`` holds while it writes this note; False if busy.
+def _lock_note(wiki_path: Path, db: Any) -> Optional[str]:
+    """Take the lock ``store`` holds while it writes this note; else say why not.
 
     Never waits: a saver may itself be waiting for this batch's DB transaction.
-    The lock is kept in ``db.info`` until the batch commits, so a save cannot
-    land between a file change and its row change.
+    The lock stays in ``db.info`` until ``_unlock_notes``.
     """
     held = db.info.setdefault("note_locks", {})
     lock_path = wiki_path.parent / f".{wiki_path.stem}.lock"
@@ -192,12 +192,15 @@ def _lock_note(wiki_path: Path, db: Any) -> bool:
         try:
             held[lock_path] = _acquire_lock(lock_path)
         except HealConflictError:
-            return False
-    return True
+            return f"{wiki_path.stem} is being written; not healed"
+        except HealError as e:
+            return f"{wiki_path.stem} could not be locked ({e}); not healed"
+    return None
 
 
-def _busy(action_type: str, key: str, related_key: Optional[str] = None) -> HealAction:
-    return HealAction(action_type, key, related_key, "note is being written; not healed", "skipped")
+def _unlock_notes(db: Any) -> None:
+    for note_fd in db.info.pop("note_locks", {}).values():
+        _release_lock(note_fd)
 
 
 # -----------------------------------------------------------------------------
@@ -376,8 +379,8 @@ async def _heal_orphan(
             "orphan_pruned", key, status="skipped", description="path traversal guard rejected key"
         )
 
-    if not _lock_note(wiki_path, db):
-        return _busy("orphan_pruned", key)
+    if why := _lock_note(wiki_path, db):
+        return HealAction("orphan_pruned", key, status="skipped", description=why)
 
     # Defensive orphan re-check (cross-project safety). The LintIssue carries no
     # scope_id, and run_lint(scope="project") returns orphans across ALL project
@@ -541,16 +544,20 @@ async def _heal_contradiction(
         except ValueError:
             loser_key_s, loser_path = loser_key, None
         if loser_path is not None:
-            if not _lock_note(loser_path, db):
-                return _busy("contradiction_resolved", winner_key, loser_key)
-            loser_now = getattr(_read(loser_key), "updated_at", None)
-            if loser_now != seen[loser_key] or _read(winner_key) is None:
+            why = _lock_note(loser_path, db)
+            if not why:
+                loser_now = getattr(_read(loser_key), "updated_at", None)
+                if loser_now != seen[loser_key]:
+                    why = f"{loser_key} changed while heal was reading it; not healed"
+                elif _read(winner_key) is None:
+                    why = f"{winner_key} was deleted while heal was reading it; not healed"
+            if why:
                 return HealAction(
                     "contradiction_resolved",
                     winner_key,
                     related_key=loser_key,
                     status="skipped",
-                    description="notes changed while heal was reading them; not healed",
+                    description=why,
                 )
         if loser_path is not None and loser_path.exists():
             loser_path.unlink()
@@ -620,8 +627,8 @@ async def _heal_stale_claim(
             description="key failed sanitisation / traversal guard",
         )
 
-    if not _lock_note(wiki_path, db):
-        return _busy("stale_claim_pruned", key)
+    if why := _lock_note(wiki_path, db):
+        return HealAction("stale_claim_pruned", key, status="skipped", description=why)
 
     if not wiki_path.exists():
         return HealAction(
@@ -967,6 +974,11 @@ async def heal(
                         continue
                     action = await healer(svc, issue, scope, scope_id, db)
                     actions.append(action)
+                    # A stale claim leaves nothing for the commit below, so its note
+                    # is free again. The other two delete rows there: a save in
+                    # between could lose its row.
+                    if t == "stale_claim":
+                        _unlock_notes(db)
                     # Only actionable work consumes the blast-radius budget; a
                     # skipped no-op (unparseable description, missing row, …)
                     # mutated nothing and must not crowd out a real fix.
@@ -1024,8 +1036,7 @@ async def heal(
                     )
                 continue
             finally:
-                for note_fd in db.info.pop("note_locks", {}).values():
-                    _release_lock(note_fd)
+                _unlock_notes(db)
                 try:
                     db.close()
                 except Exception:

@@ -1,1 +1,1 @@
-- `cao memory heal --apply` now takes each note's lock before changing it, so a save made while heal is running is no longer overwritten or deleted. A note that is being written is skipped and reported.
+- `cao memory heal --apply` now takes each note's lock before changing it, so a save made while heal is changing the note is no longer overwritten or deleted. A note that is being written, or whose lock can't be opened, is skipped and named.
