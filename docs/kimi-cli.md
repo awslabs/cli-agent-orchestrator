@@ -219,11 +219,20 @@ new runtime-state directory cannot leak it into every worker):
 | Kind | Entries |
 |---|---|
 | Files | `config.toml`, `tui.toml`, `AGENTS.md`, `mcp.json` |
-| Directories | `skills/`, `plugins/`, `credentials/` |
+| Directories | `skills/`, `plugins/` |
 | Snapshot | `workspace-trust/` (see below — security input, not ordinary state) |
 
-`config.toml` and `mcp.json` are written `0600`; `credentials/` is copied `0600`
-per file; the home itself is `0700`.
+`config.toml` and `mcp.json` are written `0600`; the home itself is `0700`.
+
+**Shared: the login.** `credentials/` and `oauth/` are links to the source home, so
+your own Kimi and every worker use one login. Each token refresh invalidates the
+previous refresh token, so separate copies log each other out. `oauth/` holds the
+lock that makes Kimi processes refresh one at a time. `/login` and `/logout` in a
+worker therefore apply to your own Kimi too, and so do OAuth logins to MCP servers.
+If either directory is missing from an existing source home, CAO creates it empty, so
+a first login made in a worker is kept. If CAO cannot create or link one of them (for
+example, the source home is read-only), it links neither: the worker starts logged out
+and the server log says `Kimi worker starts without your login`.
 
 **Not copied.** Session, log, update, cache and telemetry state stay behind, so N
 workers cannot corrupt each other's sessions or share a conversation index.
@@ -254,11 +263,11 @@ worker falls through to the normal trust policy below.
 
 **`bin/` is referenced, not copied** — it holds Kimi's self-managed ~175 MB
 binary, which every CAO-managed worker runs with auto-update disabled. Known,
-accepted risk: it is the one entry that can still reach back into the real home,
-and if the source `bin/` is itself a symlink the runtime home gets a
+accepted risk: together with the shared login it can still reach back into the real
+home, and if the source `bin/` is itself a symlink the runtime home gets a
 link-to-a-link.
 
-**Symlinked preserve-entries.** If `skills/`, `plugins/` or `credentials/` is a
+**Symlinked preserve-entries.** If `skills/` or `plugins/` is a
 top-level symlink, the target's *contents* are copied and the link is never
 reproduced, so nothing can be written back through it. A link whose target is
 not a directory, or which points at the source home or any of its ancestors, is
