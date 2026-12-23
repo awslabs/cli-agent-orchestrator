@@ -584,3 +584,38 @@ def test_changed_or_closed_pr_skips_writes(module, fake, monkeypatch, changed):
     )
     assert module.main(["apply", "--repo", REPO]) == 0
     assert not any("POST" in cmd or "DELETE" in cmd for cmd, _ in calls)
+
+
+@pytest.mark.parametrize("changed_files", [-1, "1"])
+def test_invalid_changed_file_count_is_an_error_before_compare(module, fake, changed_files):
+    replies, calls = fake
+    replies[("GET", comparison())] = {"files": files()}
+    entry = module.classify_one(REPO, pr(changed_files=changed_files), Path("test.py"))
+    assert (entry["state"], entry["reason"], entry["label"]) == ("error", "api", None)
+    assert not any("/compare/" in str(cmd) for cmd, _ in calls)
+    assert not any(cmd[0] == "python3" for cmd, _ in calls)
+
+
+@pytest.mark.parametrize(
+    "number,head",
+    [
+        ("12", SHA),  # not an int, though its digits pass the number pattern
+        (0, SHA),  # an int, but not a pull request number
+        (12, None),  # no head SHA string
+        (12, "A" * 40),  # a string, but not a lowercase 40-hex SHA
+    ],
+)
+def test_invalid_pull_request_identity_fails_the_run(
+    module, fake, tmp_path, monkeypatch, capsys, number, head
+):
+    replies, calls = fake
+    replies[("GET", f"repos/{REPO}/pulls?state=open&per_page=100&page=1")] = [
+        pr(number=number, head=head)
+    ]
+    replies[("GET", f"repos/{REPO}/compare/{'b' * 40}...{head}")] = {"files": files()}
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    assert module.main(["classify", "--repo", REPO, "--pr", "", "--script", "test.py"]) == 1
+    assert "Invalid pull request identity" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+    assert not any("/compare/" in str(cmd) for cmd, _ in calls)
