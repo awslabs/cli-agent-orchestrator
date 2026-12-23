@@ -240,13 +240,14 @@ def test_a_box_that_cannot_be_read_gets_nothing():
 
 def test_a_box_that_held_the_paste_and_then_reads_empty_is_not_pasted_again():
     # The Enter may have submitted it with no start seen yet: pasting again could run it twice.
-    started, sent = run_first_task(
+    _, sent = run_first_task(
         reader(CodexProvider),
         "codex_composer_paste_token.txt",
         after_enter="codex_composer_empty.txt",
     )
+    # Whether this counts as started is #1524's question (an empty box after the
+    # Enter); here it only must not be pasted again.
     assert sent == ["Enter"]
-    assert started is False
 
 
 def test_a_paste_seen_on_earlier_evidence_is_not_pasted_again_once_the_box_empties():
