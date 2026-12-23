@@ -658,6 +658,9 @@ class TestAnEndedWorker:
         assert [e.state for e in _raw_waits()] == [closed, closed]
 
 
+_FAILED = json.dumps({"state": "failed"})
+
+
 class TestTheFirstTask:
     @pytest.fixture
     def task(self, busy):  # noqa: F811
@@ -691,6 +694,42 @@ class TestTheFirstTask:
         create_inbox_message(W, S, "its start failed", is_system_notice=True)
         _restart(busy)
         assert len(_inbox(S)) == 1
+        assert _all_waits_closed()
+
+    @pytest.mark.parametrize(
+        "text",
+        [f"Worker {W} is waiting on an interactive prompt; the task was not delivered.", "429"],
+        ids=["a prompt", "the provider's own words"],
+    )
+    def test_failed_and_reported_just_before_the_stop(self, busy, task, text):  # noqa: F811
+        task("failed")
+        with _stops_after("create_inbox_message"):
+            terminal_service._notify_caller_of_deferred_failure(W, text, None, False)
+        _restart(busy)
+        assert _notices(S) == [text]
+        assert _all_waits_closed()
+
+    @pytest.mark.parametrize("other", ["a failed follow-up", "a stop after a follow-up"])
+    def test_failed_after_a_notice_about_something_else(self, busy, task, other):  # noqa: F811
+        """That notice names another message, so S still has to hear about its task."""
+        if other == "a failed follow-up":
+            task("pending")
+            _send(S, W, "follow-up")
+            _fail_next(busy, W)
+        else:
+            _armed(S, W)
+            assert _stop(busy, W) == 1
+            task("pending")
+        assert len(_notices(S)) == 1
+        with database.SessionLocal() as db:
+            db.execute(sql("UPDATE terminals SET initial_delivery = :s"), {"s": _FAILED})
+            db.commit()
+
+        for _ in range(2):
+            _restart(busy)
+
+        _, *later = _notices(S)
+        assert len(later) == 1 and "before the task for worker" in later[0]
         assert _all_waits_closed()
 
     @pytest.mark.parametrize(

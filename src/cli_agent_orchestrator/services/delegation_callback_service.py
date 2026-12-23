@@ -1009,7 +1009,8 @@ def _end_lost_waits(registry: PluginRegistry | None) -> None:
             if edge.caller_id in gone:
                 close_delegation_edge(edge.id, ended)
             elif _first_task_state(edge) == "failed":
-                if has_system_notice(edge.worker_id, edge.caller_id):
+                # Only the notice about a first task has no "[CAO ...]" in front.
+                if has_system_notice(edge.worker_id, edge.caller_id, "[CAO ", other_than=True):
                     close_delegation_edge(edge.id, ended)
                 else:
                     handle_task_never_delivered(edge.worker_id)

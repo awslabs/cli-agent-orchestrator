@@ -5945,14 +5945,19 @@ def list_failed_wait_messages() -> List[InboxMessage]:
         return _read_each(query, InboxModel, _inbox_message_from_row)
 
 
-def has_system_notice(sender_id: str, receiver_id: str, starts_with: str = "") -> bool:
-    """True if CAO wrote ``receiver_id`` a notice about ``sender_id`` that starts this way."""
+def has_system_notice(
+    sender_id: str, receiver_id: str, starts_with: str, *, other_than: bool = False
+) -> bool:
+    """True if CAO wrote ``receiver_id`` a notice about ``sender_id`` that starts this way.
+
+    With ``other_than``: one that starts in any other way.
+    """
     with SessionLocal() as db:
         notices = db.query(InboxModel.id).filter_by(
             sender_id=sender_id, receiver_id=receiver_id, is_system_notice=1
         )
         start = InboxModel.message.startswith(starts_with, autoescape=True)
-        return notices.filter(start).first() is not None
+        return notices.filter(~start if other_than else start).first() is not None
 
 
 def list_open_edges_into(
