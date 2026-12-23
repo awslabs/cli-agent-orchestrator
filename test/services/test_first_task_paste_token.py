@@ -130,8 +130,10 @@ def test_a_token_with_typed_text_below_it_is_not_one_paste(cls, fixture, token):
 
 
 def test_codex_0177_token_reads_as_a_token_on_a_full_pane_too():
-    # A full pane puts the box in the rows the older footer scan reads.
+    # A full pane puts the box in the rows the older footer scan reads, and a
+    # real status row shows a path, which that scan takes for its footer.
     pane = screen("codex_composer_paste_token.txt").rstrip()
+    pane = pane.replace("<test-folder>", "~/garden-plan ")
     assert isinstance(reader(CodexProvider).extract_current_composer(pane), ComposerPasteToken)
 
 
