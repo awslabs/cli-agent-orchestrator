@@ -92,14 +92,6 @@ A full re-send is never attempted when the composer cannot be read: it would pas
 
 A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent.
 
-Kimi Code can report PROCESSING as soon as it redraws a pasted draft. If a draft is still visible in the box, the inbox waits for the usual timeout and checks again before retrying Enter. It never pastes a second copy. An empty box can mean the first message already reached Kimi, even if the status monitor missed the turn.
-
-For Kimi, a bare Enter requires the same words in the same order, including punctuation and case. If the terminal wraps a word, URL or file path in the middle, the reader sees a line break and the draft no longer matches. CAO logs the drop and sends nothing.
-
-A partial or unrelated draft, a collapsed paste, a busy screen or an unrecognized layout also stops recovery. The legacy Kimi prompt has no reader.
-
-Sometimes CAO cannot read the box, for example because Kimi shows a long paste as `[paste #1 +29 lines]` instead of its text. PROCESSING then confirms the delivery only after Kimi's spinner has appeared since the send. If it does not appear before the timeout, CAO logs the drop and sends nothing.
-
 The providers with no composer reader are copilot_cli, cursor_cli, grok_cli, hermes, mcode, mock_cli, omp, opencode_cli and vibe. `TestInboxRecoveryCoverageByProvider` in `test/services/test_inbox_service.py` pins that list (`NO_RECOVERY`), and issue #1494 tracks adding composer readers.
 
 The `WAITING_USER_ANSWER` guard protects dialogs from both recovery paths (issue #896). A full re-send uses the guard in `dispatch_input`. The bare-Enter path checks the same guard before sending Enter, and on herdr the pane check under Standard Delivery too. It skips the key when the receiver is waiting on a prompt and the provider sets `blocks_orchestrated_input_while_waiting_user_answer`. No composer is read on the recorded dialog captures for Antigravity CLI, Claude Code, Codex, and Qwen Code. The guard also covers a dialog that leaves the composer visible.
@@ -113,6 +105,35 @@ The confirmation does not run in three cases:
 - **The herdr TUI backend.** Its inbox service delivers on herdr events from its asyncio event loop, and the blocking wait would stall event handling for the whole session. The skip is per backend, so it applies to every delivery there, including the immediate attempt and the sweeps. The Herdr app backend delivers on a worker thread and does run the confirmation.
 
 In these cases a swallowed Enter is not detected, and the terminal's delivery lock is released as soon as the send returns.
+
+### Unconfirmed Kimi Code messages
+
+On tmux, Kimi Code can report `PROCESSING` when it redraws a draft, even
+if Enter never reached it. During submit confirmation, CAO waits 8 seconds
+(`INBOX_SUBMIT_CONFIRM_TIMEOUT`) for pickup. If the draft is still there,
+CAO can retry Enter only when the words, case and punctuation match the
+whole message. Inbox recovery never pastes a second copy.
+
+A long word or path can wrap across rows. Inside a word, a wrap can look
+exactly like a newline the user typed. Joining those rows could submit
+a different draft, so CAO leaves it alone.
+
+A collapsed paste such as `[paste #1 +29 lines]` hides the text. When CAO
+cannot read the box, `PROCESSING` counts as pickup only if CAO has seen the
+spinner since the send. An empty box alone cannot distinguish a lost paste
+from a message Kimi has already accepted.
+
+If you see `composer cannot be read or the draft cannot be verified` in the
+log, CAO skipped the retry. The inbox still records the message as
+`DELIVERED`. Before sending anything else to that terminal:
+
+1. Check the live input box and the latest turn for the intended message.
+   If Kimi already started or answered it, do not resend it.
+2. If the prompt is idle and the entire draft matches the intended message,
+   press Enter once. Check that Kimi starts the turn.
+3. If the box is empty, resend once only after confirming Kimi missed the
+   message. If the text is hidden or the outcome is unclear, check with
+   the receiver before you retry.
 
 ## Eager Delivery
 
