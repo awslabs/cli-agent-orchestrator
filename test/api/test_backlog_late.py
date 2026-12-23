@@ -69,6 +69,7 @@ from test.api.test_backlog_wakes import (  # noqa: F401
 )
 from uuid import uuid4
 
+import click
 import pytest
 from click.testing import CliRunner
 from pydantic import ValidationError
@@ -266,6 +267,8 @@ def test_the_needs_you_leaf_is_found_only_while_wakes_are_active(isolated, wake,
 def test_a_hidden_needs_you_leaf_is_never_suggested(isolated):
     """Click suggests from every registered command, and off must read as if this one didn't exist."""
     _, settings = isolated
+    # Click suggests commands from 8.4 on. Older versions we allow only say there's no such command.
+    suggests = hasattr(click.exceptions, "NoSuchCommand")
 
     def typed(name):
         return CliRunner().invoke(cli, ["backlog", name]).output
@@ -273,13 +276,14 @@ def test_a_hidden_needs_you_leaf_is_never_suggested(isolated):
     configure(settings, None)
     for name in ("needs-you", "need-you"):
         assert typed(name).endswith(f"No such command '{name}'.\n")
-    assert "'approve'" in typed("aprove")
+    assert ("'approve'" in typed("aprove")) is suggests
     # After `--` Click parses an option-like name again and empties the arguments.
     mistyped = CliRunner().invoke(cli, ["backlog", "--", "--hlep"])
     assert mistyped.exit_code == 2
-    assert mistyped.output.endswith("No such option '--hlep'. Did you mean '--help'?\n")
+    old, new = ": --hlep Did you mean --help?", " '--hlep'. Did you mean '--help'?"
+    assert mistyped.output.endswith(f"No such option{new if suggests else old}\n")
     configure(settings, DRY)
-    assert "Did you mean 'needs-you'?" in typed("need-you")
+    assert ("Did you mean 'needs-you'?" in typed("need-you")) is suggests
 
 
 def test_the_shared_needs_you_list_has_no_backlog_row(own_needs_you, tmp_path, clock):
