@@ -110,4 +110,19 @@ describe('useShelf', () => {
     await tick(30000)
     expect(b.calls).toHaveLength(1)
   })
+
+  it('a thrown SDK error reaches state.error converted by toShelfError with the right status and code', async () => {
+    mockBackend({
+      'GET /shelf': () => ({
+        status: 503,
+        body: { error: { code: 'cao_error', message: 'CAO is down', retryable: true } },
+      }),
+    })
+    render(<Probe onState={(s) => (last = s)} />)
+    await tick(10)
+    expect(last.error).not.toBeNull()
+    expect(last.error!.status).toBe(503)
+    expect(last.error!.code).toBe('cao_error')
+    expect(last.error!.message).toBe('CAO is down')
+  })
 })

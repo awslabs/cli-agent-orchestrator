@@ -154,4 +154,29 @@ describe('useShelfCore', () => {
     await tick(30000)
     expect(apiFn).toHaveBeenCalledOnce()
   })
+
+  it('enabled:false makes no request even after 20 s', async () => {
+    const apiFn = vi.fn(async () => busy())
+    render(<Probe opts={{ apiFn, toError, enabled: false }} />)
+    await tick(20000)
+    expect(apiFn).toHaveBeenCalledTimes(0)
+    expect(last.data).toBeNull()
+    expect(last.loading).toBe(true)
+  })
+
+  it('switching enabled from true to false stops the poll and aborts in-flight', async () => {
+    const signals: AbortSignal[] = []
+    const apiFn = vi.fn(async (_since: number | null, signal?: AbortSignal) => {
+      if (signal) signals.push(signal)
+      return busy()
+    })
+    const { rerender } = render(<Probe opts={{ apiFn, toError, enabled: true }} />)
+    await tick(10)
+    const countBefore = apiFn.mock.calls.length
+    expect(countBefore).toBeGreaterThanOrEqual(1)
+    rerender(<Probe opts={{ apiFn, toError, enabled: false }} />)
+    await tick(20000)
+    expect(apiFn.mock.calls.length).toBe(countBefore)
+    expect(signals.some((s) => s.aborted)).toBe(true)
+  })
 })
