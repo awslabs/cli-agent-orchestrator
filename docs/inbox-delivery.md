@@ -23,6 +23,28 @@ A few other callers start a delivery attempt too, such as the delegation callbac
 - **Within one server**: `deliver_pending()` takes a per-terminal lock and runs the whole sequence (`_deliver_pending_locked()`) under it. Deliveries to one terminal run one after another; deliveries to different terminals do not wait for each other.
 - **Across servers**: `cao-server` takes an exclusive `flock` on `$CAO_HOME_DIR/server.lock` at startup and refuses to start when another server holds it. Two servers on one data directory would each sweep the same pending messages, which the in-process lock cannot see.
 
+## Reading and Marking Messages
+
+An agent that is busy can read its waiting messages before they are typed, with the `read_inbox` MCP tool. The tool also marks the messages the agent has dealt with. A marked message is never typed (issue #1904).
+
+- **Reading marks nothing.** `read_inbox` returns pending messages in pages, in id order. `more` says that there can be another page (the next one can be empty), and `after_id` asks for it. A page holds at most 100 messages, and its JSON is at most 20,000 characters long; a longer message comes whole, on its own.
+- **Marking is a second call.** `read_inbox(mark_read=[...])` sends the ids, at most 100, to `POST /terminals/{id}/inbox/messages/read`. Each message in the list that is PENDING for this terminal becomes DELIVERED. Ids that belong to another terminal, or that are no longer PENDING, are ignored, so repeating a call is harmless. A message that is not marked is typed later, as before.
+- **Waits settle as if the message had been typed.** A marked reply ends the wait of the agent that reads it. A marked question starts the sender's wait, so the sender still hears about it if the agent stops without answering. An answer sent before the question is marked counts.
+- **Nothing is marked unless the terminal is PROCESSING.** A pending message holds back an idle terminal's own "went idle" notice. If it were marked there, the next check would send the terminal's previous answer to its caller. The `read_inbox` result, and the route's response, then have `working: false`, and the messages are typed as usual.
+
+Marking takes no delivery lock. A delivery and a mark both change a row only while it is PENDING, so exactly one of them gets each message. CAO sends one `post_send_message` event for each marked message, with its stored text, as it does for a typed one. The [event store](event-store.md) records `message.read` instead of `message.delivered`.
+
+The route is for messages the agent has really read. A script that marks messages its agent never saw loses them.
+
+### Follow-ups and Waits
+
+A follow-up that you send a worker while an earlier message from it still waits for you has a wait of its own, so you hear about it if the worker stops without answering. If typing the follow-up fails for good, you get a `[CAO delivery failed]` notice, even when the worker has written again in the meantime.
+
+A follow-up's wait starts after CAO has typed it and checked that the worker picked it up, which can take several seconds, or when the worker marks it. If `cao-server` restarts within those seconds, the wait never starts:
+
+- If another wait of yours on the same worker has started, its notice covers both messages, and both waits close.
+- Otherwise you are not told if the worker stops without answering. Your own caller may not hear that you stopped either, because CAO sees you as still waiting. This lasts until the worker writes to you again or ends, or until you get a notice about a later follow-up. Follow-ups that you send later are tracked as usual.
+
 ## Standard Delivery
 
 By default, messages are only delivered when the terminal status is **IDLE** or **COMPLETED**. This ensures the provider's TUI is ready to accept input and the message won't be lost or corrupt the terminal state.

@@ -176,6 +176,7 @@ def get_ephemeral_settings() -> Dict[str, Any]:
     result["_decisions"] = settings.get("decisions")
     # child_may_delegate() reads its own key from the same block.
     result["_unknown_keys"] = sorted(set(block) - set(EPHEMERAL_DEFAULTS) - {"child_may_delegate"})
+    result["_role_family_enabled"] = is_memory_role_family_enabled(settings.get("memory", {}))
     return result
 
 
@@ -1028,6 +1029,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "entities": {"enabled": False, "aliases": {}},
         "injection": dict(MEMORY_INJECTION_DEFAULTS),
         "ranking": {"default_sort": "recency"},
+        "role_family": {"enabled": False},
         "dream": {"retention_days": 7},
     }
     saved = settings.get("memory", {})
@@ -1141,6 +1143,13 @@ def get_memory_settings() -> Dict[str, Any]:
 
     result["lint_enabled"] = is_memory_lint_enabled(settings=settings)
     return result
+
+
+def is_memory_role_family_enabled(memory_settings: Optional[Dict[str, Any]] = None) -> bool:
+    """Enable local role-family identity only for a literal boolean true."""
+    memory = memory_settings if memory_settings is not None else get_memory_settings()
+    family = memory.get("role_family") if isinstance(memory, dict) else None
+    return isinstance(family, dict) and family.get("enabled") is True
 
 
 def is_memory_store_scope_feedback_enabled() -> bool:
@@ -1745,6 +1754,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``explain_enabled`` (bool) — on-demand CLI relevance diagnostic.
         ``lifecycle.enabled`` (bool) — opt-in supersedes lifecycle.
         ``briefing.enabled`` (bool) — opt-in worker briefing packs.
+        ``role_family.enabled`` (bool) — opt-in local role-family memory identity.
         ``store_scope_feedback.enabled`` (bool) — opt-in store reply guidance.
         ``usage_receipt.enabled`` (bool) — opt-in receipts of the notes agents open.
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
@@ -1803,6 +1813,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
     elif key in {
         "lifecycle.enabled",
         "briefing.enabled",
+        "role_family.enabled",
         "receipt.enabled",
         "store_scope_feedback.enabled",
         "usage_receipt.enabled",
@@ -1949,6 +1960,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(briefing, dict):
                 briefing = {}
             memory["briefing"] = {**briefing, "enabled": coerced}
+        elif key == "role_family.enabled":
+            family = memory.get("role_family", {})
+            if not isinstance(family, dict):
+                family = {}
+            memory["role_family"] = {**family, "enabled": coerced}
         elif key == "receipt.enabled":
             receipt = memory.get("receipt", {})
             if not isinstance(receipt, dict):

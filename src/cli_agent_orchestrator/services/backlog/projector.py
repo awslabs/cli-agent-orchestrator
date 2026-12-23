@@ -52,6 +52,7 @@ def prepare_facts(
     """
     snapshot = plan.snapshot
     observations = {}
+    pull_requests = facts.github_prs(snapshot.sources, now)
     git_unknown: dict[str, set[str] | None] = {}
     for item in snapshot.items.values():
         projection = snapshot.projections.get(item.item_id)
@@ -68,7 +69,7 @@ def prepare_facts(
             available = _available(snapshot, item, now)
             with git_facts.collect_unknown_reasons() as reasons:
                 observations[item.item_id] = facts.read_check(
-                    item.check, snapshot.workplace, available, budget
+                    item.check, snapshot.workplace, available, budget, pull_requests=pull_requests
                 )
             if available:
                 git_unknown[item.key] = reasons
@@ -150,12 +151,28 @@ def _save_intent(
                 ),
             )
     for key, source in snapshot.sources.items():
-        if source != original.sources.get(key):
+        previous = original.sources.get(key)
+        if source != previous:
             connection.execute(
                 """INSERT INTO backlog_sources VALUES (?,?,?,?,?)
                    ON CONFLICT (workplace,source_key) DO UPDATE SET generation=excluded.generation,
                      health=excluded.health, observed_at=excluded.observed_at""",
                 (workplace, key, source.generation, source.health, source.observed_at),
+            )
+        github = source.github
+        if github is not None and (previous is None or github != previous.github):
+            connection.execute(
+                """INSERT INTO backlog_github_facts VALUES (?,?,?,?,?)
+                   ON CONFLICT (workplace,source_key) DO UPDATE SET
+                     facts_generation=excluded.facts_generation,
+                     confirmed_generation=excluded.confirmed_generation, facts=excluded.facts""",
+                (
+                    workplace,
+                    key,
+                    github.facts_generation,
+                    github.confirmed_generation,
+                    github.facts.model_dump_json(exclude_none=True),
+                ),
             )
     for outcome in plan.outcomes:
         _save_outcome(connection, workplace, outcome, now, mirror=mirror)
@@ -681,6 +698,13 @@ def project(
                 current,
                 item_id in conflicts,
             )
+            if (
+                rule == "eligible"
+                and item.check is not None
+                and facts.has_pending_github(item.check, observations[item_id])
+                and tasks.derived_check(item.check) is None
+            ):
+                state, rule = "waiting", "github_pending"
             if rule == "attempt_conflict" and (prior is None or prior.rule != rule):
                 live_id, closed_id, assignment_id = conflicts[item_id]
                 history.record(
