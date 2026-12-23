@@ -334,11 +334,11 @@ class Actions:
             term = self._writer().get_terminal(terminal_id)
         except ShelfError:
             return None
+        if term.get("model") != model:
+            return False
         got = term.get("model_honored")
         if not isinstance(got, bool):
             return None
-        if term.get("model") != model:
-            return False
         return got
 
     def conductor_of_session(self, name: str) -> Optional[str]:
