@@ -144,13 +144,10 @@ const Button = forwardRef(function Button2({ type = "button", className, quiet, 
   const cls = ["cs-btn", quiet ? "cs-quiet" : "", className ?? ""].filter(Boolean).join(" ");
   return /* @__PURE__ */ jsx(Btn, { ref, type, danger, className: cls, ...danger ? caution : {}, ...rest });
 });
-const SENTENCES = {
+const NEUTRAL_SENTENCES = {
   no_conductor: "This session has no conductor, so there is nothing to remote control.",
   relay_exists: "This session already has an active relay.",
   risk_not_acknowledged: "Remote control was not set up: accept the stated risk first.",
-  relay_cao_mismatch: "The remote-control agent was installed for another CAO address. Run install.sh again with --cao-url set to this page's CAO address.",
-  gateway_unavailable: "CAO Shelf could not reach Kiro Crew to set up the relay chat. Try again in a moment.",
-  gateway_refused: "Kiro Crew refused to create the relay chat.",
   not_found: "That session or relay is gone. Wait for the next refresh.",
   conflict_changed: "That relay is no longer active. Press Remote control to start a new one.",
   cao_unreachable: "CAO is not reachable, so the session could not be checked.",
@@ -158,17 +155,18 @@ const SENTENCES = {
   invalid_request: "The request was refused as invalid.",
   backend_unreachable: "Cannot reach the CAO Shelf backend."
 };
-function relayErrorText(e) {
+function relayErrorText$1(e, sentences) {
   const gw = e.detail?.gateway_code;
   const code = typeof gw === "string" && /^[a-z0-9_]{1,64}$/.test(gw) ? `${e.code} (${gw})` : e.code;
-  const sentence = SENTENCES[e.code];
+  const sentence = sentences[e.code];
   if (sentence) return `${code}: ${sentence}`;
   return `${code}: ${e.message || "The relay was not created."}`;
 }
-const NO_CONDUCTOR = "This session has no conductor, so there is nothing to remote control.";
-const NOT_TOLD = "Kiro Crew did not answer, so the chat has not been told the relay ended yet: it keeps relaying until it is. CAO Shelf tells it as soon as Kiro Crew answers.";
-const PENDING_SHORT = "A tool request is waiting in the relay chat. Deny it unless you expect it.";
-const PENDING_NOTICE = `A tool request is waiting in the relay chat. The relay's four CAO tools and its wait tool, which only pauses the chat, never ask on the kas backend, nor on claude with the allow rule from the CAO Shelf documentation section "Remote control", so deny this request unless you are on claude, have not added that rule yet, and the chat shows one of those five tools. The name a request shows can be chosen by the model.`;
+function useOpenChat() {
+  const hook = sdk.useChatLauncher;
+  const launcher = hook ? hook() : null;
+  return launcher ? (slotKey) => launcher.openChat({ slotKey }) : null;
+}
 const RELAY_EXPLAIN = "Remote control ties a Kiro Crew chat to one CAO session, so you can talk to that session from the chat.";
 const RELAY_EXPLAIN_SUMMARY = "What is remote control?";
 const RELAY_EXPLAIN_DETAIL = [
@@ -178,17 +176,25 @@ const RELAY_EXPLAIN_DETAIL = [
   "End relay stops the chat, never the CAO session: the session keeps working.",
   "To start, press Remote control on a session's card, or tick and remote control it when you start a session."
 ];
-function useOpenChat() {
-  const hook = sdk.useChatLauncher;
-  const launcher = hook ? hook() : null;
-  return launcher ? (slotKey) => launcher.openChat({ slotKey }) : null;
-}
 const RELAY_RISK = "A Kiro Crew chat sends your messages to the CAO session and shows its replies. Text from the session reaches the chat's model, so an instruction hidden in it could make the model call a tool the chat has, and an allowed tool runs without asking you. On the claude backend the chat also has your own Claude Code tools and plugins, and on any backend a host plugin can add servers to every agent, for example a credentials server.";
 const RELAY_RISK_DETAIL = [
   "On the kas backend the chat is offered only its four CAO tools (send_session_message, get_terminal_status, read_session_output and get_session_info) and Kiro Crew's wait tool, which only pauses the chat. They run without asking you, and a CAO tool runs for any terminal the model names. No Kiro built-in tool (shell, files, web or sub-agents), no Claude Code setting or plugin and no server from your mcp.json reaches it, except servers that Kiro Crew or a host plugin adds to every agent.",
   "On the claude backend the chat runs with your own Claude Code settings. Besides its four CAO tools and Kiro Crew's wait tool (which only pauses the chat), it can reach your Claude Code plugins, your user-level MCP servers and Claude Code's other built-in tools (for example Read, WebFetch, sub-agents, scheduled tasks and worktrees). Kiro Crew refuses the shell and Claude Code's file-edit tools here; if you enable the Claude Code sandbox, also set sandbox.autoAllowBashIfSandboxed to false, or sandboxed shell commands run without that refusal. A call runs without asking you when your Claude Code settings allow that tool or use auto mode. Sub-agents start without asking and can go on after End relay or Take over. Read plus WebFetch, or any plugin that posts or sends, is enough to send out any file you can read.",
   "On both backends a host plugin can add an MCP server to every agent, this one included: on some installs a credentials server whose tool hands out cloud credentials. Such a tool asks you first unless an allow rule, auto mode or a YOLO grant covers it. In a relay chat, refuse any request for a tool other than the four CAO tools and wait."
 ];
+const SENTENCES = {
+  ...NEUTRAL_SENTENCES,
+  relay_cao_mismatch: "The remote-control agent was installed for another CAO address. Run install.sh again with --cao-url set to this page's CAO address.",
+  gateway_unavailable: "CAO Shelf could not reach Kiro Crew to set up the relay chat. Try again in a moment.",
+  gateway_refused: "Kiro Crew refused to create the relay chat."
+};
+function relayErrorText(e) {
+  return relayErrorText$1(e, SENTENCES);
+}
+const NO_CONDUCTOR = "This session has no conductor, so there is nothing to remote control.";
+const PENDING_SHORT = "A tool request is waiting in the relay chat. Deny it unless you expect it.";
+const NOT_TOLD = "Kiro Crew did not answer, so the chat has not been told the relay ended yet: it keeps relaying until it is. CAO Shelf tells it as soon as Kiro Crew answers.";
+const PENDING_NOTICE = `A tool request is waiting in the relay chat. The relay's four CAO tools and its wait tool, which only pauses the chat, never ask on the kas backend, nor on claude with the allow rule from the CAO Shelf documentation section "Remote control", so deny this request unless you are on claude, have not added that rule yet, and the chat shows one of those five tools. The name a request shows can be chosen by the model.`;
 function RemoteControlIntro() {
   return /* @__PURE__ */ jsxs("div", { className: "cs-rc-intro", role: "note", "aria-label": "About remote control", children: [
     /* @__PURE__ */ jsx("p", { children: RELAY_EXPLAIN }),
@@ -250,13 +256,16 @@ function RelayControls({ s }) {
       /* @__PURE__ */ jsx("span", { children: "Remote control stopped: this session's conductor changed." }),
       /* @__PURE__ */ jsx("div", { className: "cs-row", children: /* @__PURE__ */ jsx(Button, { onClick: () => end(relay.relay_id), busy, children: "Dismiss" }) })
     ] }) : null,
-    active && active.permission_pending ? /* @__PURE__ */ jsxs("div", { className: "cs-notice", "data-tone": "warn", children: [
-      /* @__PURE__ */ jsx("span", { children: PENDING_SHORT }),
-      /* @__PURE__ */ jsxs("details", { className: "cs-disc cs-disc--bare", children: [
-        /* @__PURE__ */ jsx("summary", { children: "Why" }),
-        /* @__PURE__ */ jsx("p", { children: PENDING_NOTICE })
+    active && active.permission_pending ? (
+      // a caution to act on, not an error: amber, with the reason behind a disclosure
+      /* @__PURE__ */ jsxs("div", { className: "cs-notice", "data-tone": "warn", children: [
+        /* @__PURE__ */ jsx("span", { children: PENDING_SHORT }),
+        /* @__PURE__ */ jsxs("details", { className: "cs-disc cs-disc--bare", children: [
+          /* @__PURE__ */ jsx("summary", { children: "Why" }),
+          /* @__PURE__ */ jsx("p", { children: PENDING_NOTICE })
+        ] })
       ] })
-    ] }) : null,
+    ) : null,
     /* @__PURE__ */ jsx(ErrorNotice, { message: error }),
     relay?.ended_notice_pending ? /* @__PURE__ */ jsx("p", { className: "cs-note", role: "status", children: NOT_TOLD }) : null,
     fallback ? /* @__PURE__ */ jsxs("p", { className: "cs-note", role: "status", children: [
@@ -1296,8 +1305,7 @@ function useShelf() {
     (since, signal) => api.shelf(since, signal),
     [api]
   );
-  const toError = useMemo(() => toShelfError, []);
-  return useShelfCore({ apiFn, toError, enabled });
+  return useShelfCore({ apiFn, toError: toShelfError, enabled });
 }
 const CSS = `
 .cs-root{font-size:14px;line-height:1.4;position:relative}
@@ -1598,14 +1606,17 @@ function App() {
     /* @__PURE__ */ jsx("style", { "data-cao-shelf": "", children: CSS }),
     header,
     /* @__PURE__ */ jsxs("div", { className: "cs-root cs-page px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0", "data-active": active === false ? "false" : "true", children: [
-      problemBanner && problem && data ? /* @__PURE__ */ jsx(
-        ErrorNotice,
-        {
-          id: backendBanner ? void 0 : REASON_ID,
-          className: "cs-gap",
-          title: problem.text,
-          message: `Showing the last snapshot, ${fmtAge(ageSince(data.last_good_at ?? data.generated_at, now))} old. Actions are off until CAO answers.`
-        }
+      problemBanner && problem && data ? (
+        // a problem banner implies a stale snapshot: without one the page shows the empty state instead
+        /* @__PURE__ */ jsx(
+          ErrorNotice,
+          {
+            id: backendBanner ? void 0 : REASON_ID,
+            className: "cs-gap",
+            title: problem.text,
+            message: `Showing the last snapshot, ${fmtAge(ageSince(data.last_good_at ?? data.generated_at, now))} old. Actions are off until CAO answers.`
+          }
+        )
       ) : null,
       backendBanner && data ? /* @__PURE__ */ jsx(
         ErrorNotice,
