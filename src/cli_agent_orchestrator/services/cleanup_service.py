@@ -1,5 +1,6 @@
 """Cleanup service for old terminals, messages, and logs."""
 
+import fcntl
 import logging
 import os
 import shutil
@@ -8,7 +9,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Dict, NoReturn, Optional
+from typing import TYPE_CHECKING, Any, Dict, Literal, NoReturn, Optional
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -32,6 +33,7 @@ from cli_agent_orchestrator.services.memory_format import parse_index_entry
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 
 if TYPE_CHECKING:
+    from cli_agent_orchestrator.services.memory_service import MemoryService
     from cli_agent_orchestrator.services.settings_service import IdleTimeoutSettings
 
 logger = logging.getLogger(__name__)
@@ -587,21 +589,17 @@ async def cleanup_expired_memories() -> None:
             if not expired_entries:
                 continue
 
-            # Extract scope_id from path: .../memory/{scope_id}/wiki/index.md
-            # "global"/"federated" dirs → scope_id=None (flat, machine-wide),
-            # project hash dirs → scope_id=hash
             project_dir_name = index_path.parent.parent.name
-            scope_id = None if project_dir_name in ("global", "federated") else project_dir_name
 
             for entry in expired_entries:
                 try:
-                    # Prefer the entry's own scope_id (parsed from the
-                    # nested wiki path) so per-session and per-agent
-                    # files resolve correctly. Fall back to the
-                    # container's scope_id otherwise.
-                    effective_scope_id = entry.get("scope_id") or scope_id
+                    # Even "global" is a valid project ID. Passing None to
+                    # forget() would resolve the server's current project.
+                    effective_scope_id = (
+                        project_dir_name if entry["scope"] == "project" else entry["scope_id"]
+                    )
                     binding_key = (entry["scope"], effective_scope_id)
-                    target = "native"
+                    target: Literal["native", "binding"] = "native"
                     if vault_config is not None:
                         resolved_binding = resolved_bindings.get(binding_key)
                         if resolved_binding is None:
@@ -623,18 +621,17 @@ async def cleanup_expired_memories() -> None:
                                 refused_bindings.add(binding_key)
                         else:
                             target = "binding"
-                    # ``forget()`` is declared async but its body is
-                    # sync FS work (unlink + flock + index rewrite).
-                    # Offload to a thread so the event loop stays
-                    # responsive when many entries expire.
-                    await asyncio.to_thread(
+                    deleted = await asyncio.to_thread(
                         _forget_sync,
                         memory_service,
                         entry["key"],
                         entry["scope"],
                         effective_scope_id,
                         target,
+                        expected_line=entry["index_line"],
                     )
+                    if not deleted:
+                        continue
                     expired_count += 1
                     logger.info(
                         f"Expired memory: key={entry['key']} scope={entry['scope']} "
@@ -653,17 +650,43 @@ async def cleanup_expired_memories() -> None:
 
 
 def _forget_sync(
-    memory_service, key: str, scope: str, scope_id: str | None, target: str = "binding"
-) -> None:
-    """Run MemoryService.forget() synchronously in a worker thread.
+    memory_service: "MemoryService",
+    key: str,
+    scope: str,
+    scope_id: str | None,
+    target: Literal["binding", "native"],
+    *,
+    expected_line: str,
+) -> bool:
+    """Expire an unchanged native topic in a worker thread."""
+    import asyncio
 
-    forget() is declared async but its body is sync; we invoke it
-    via asyncio.run inside the worker thread so the outer event
-    loop is not blocked by the unlink + flock + index rewrite.
-    """
-    import asyncio as _asyncio
+    # Lock the exact file forget() will target, in the same order as store()
+    # (topic, then index). A busy topic can wait until the next cleanup.
+    if key != memory_service._sanitize_key(key):
+        return False
+    wiki_path = memory_service.get_wiki_path(scope, scope_id, key)
+    lock_path = wiki_path.with_name(f".{wiki_path.stem}.lock")
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
 
-    _asyncio.run(memory_service.forget(key=key, scope=scope, scope_id=scope_id, target=target))
+        # The index is atomically replaced. Require the same path, type and
+        # timestamp that passed the retention policy, even for shared keys.
+        index = memory_service.get_index_path(scope, scope_id)
+        relative = wiki_path.relative_to(index.parent).as_posix()
+        prefix = f"- [{key}]({relative}) "
+        with index.open(encoding="utf-8") as stream:
+            matches = [line.rstrip("\n") for line in stream if line.startswith(prefix)]
+        if matches != [expected_line]:
+            return False
+
+        result = asyncio.run(
+            memory_service.forget(key=key, scope=scope, scope_id=scope_id, target=target)
+        )
+        return result.action == "deleted"
 
 
 def _find_expired_entries(index_path: Path, now: datetime) -> list[dict]:
@@ -729,6 +752,7 @@ def _find_expired_entries(index_path: Path, now: datetime) -> list[dict]:
                     "scope": current_scope,
                     "scope_id": entry_scope_id,
                     "memory_type": memory_type,
+                    "index_line": line,
                 }
             )
 

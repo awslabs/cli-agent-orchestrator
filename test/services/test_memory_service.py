@@ -5,6 +5,7 @@ Integration tests are marked with @pytest.mark.integration.
 """
 
 import asyncio
+import fcntl
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -407,6 +408,101 @@ class TestGetContextRespectsBudget:
             # Content between tags should be under budget
             inner = context.split(">", 1)[1].split("</cao-memory>")[0]
             assert len(inner) <= 600  # some overhead for tags/headers is OK
+
+
+class TestCleanupConcurrency:
+    @pytest.fixture
+    def store(self, tmp_path, monkeypatch):
+        import cli_agent_orchestrator.services.cleanup_service as cs
+
+        monkeypatch.setattr(cs, "MEMORY_BASE_DIR", tmp_path)
+        monkeypatch.setenv("CAO_MEMORY_COMPILE_MODE", "append")
+        svc = MemoryService(base_dir=tmp_path)
+
+        def save(scope="session", text="old instructions", *, expired=False):
+            note = _run(
+                svc.store(
+                    content=text,
+                    scope=scope,
+                    memory_type="reference",
+                    key="handover",
+                    terminal_context=_make_terminal_context(),
+                )
+            )
+            path = Path(note.file_path)
+            if expired:
+                _backdate_memory(path, svc, scope, note.scope_id, "2000-01-01T00:00:00Z")
+            return path
+
+        return save
+
+    @pytest.mark.parametrize("scope", ["session", "project"])
+    def test_cleanup_preserves_save_after_scan(self, store, monkeypatch, scope):
+        """An acknowledged save invalidates the earlier expiry decision."""
+        import cli_agent_orchestrator.services.cleanup_service as cs
+
+        path = store(scope, expired=True)
+        scan = cs._find_expired_entries
+        saved = []
+
+        def scan_then_save(index, now):
+            candidates = scan(index, now)
+            if candidates and not saved:
+                saved.append((index, store(scope, "new instructions")))
+            return candidates
+
+        monkeypatch.setattr(cs, "_find_expired_entries", scan_then_save)
+        _run(cs.cleanup_expired_memories())
+
+        ((index, updated),) = saved
+        assert updated == path
+        assert path.exists()
+        assert "new instructions" in path.read_text(encoding="utf-8")
+        assert "[handover](" in index.read_text(encoding="utf-8")
+        assert not scan(index, datetime.now(timezone.utc))
+
+    def test_cleanup_defers_busy_topic(self, store):
+        """Skip a writer's locked topic and expire it on the next pass if still old."""
+        import cli_agent_orchestrator.services.cleanup_service as cs
+
+        path = store(expired=True)
+        with path.with_name(".handover.lock").open("r") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _run(cs.cleanup_expired_memories())
+            assert path.exists()
+
+        _run(cs.cleanup_expired_memories())
+        assert not path.exists()
+
+    def test_cleanup_forgets_only_the_locked_project(self, store, monkeypatch):
+        """A project named global must not resolve to the server's current project."""
+        import cli_agent_orchestrator.services.cleanup_service as cs
+
+        monkeypatch.setenv("CAO_PROJECT_ID", "global")
+        expired = store("project", expired=True)
+        monkeypatch.setenv("CAO_PROJECT_ID", "other")
+        fresh = store("project", "new instructions")
+
+        _run(cs.cleanup_expired_memories())
+
+        assert fresh.exists()
+        assert not expired.exists()
+
+    def test_cleanup_still_purges_missing_note_metadata(self, store, caplog):
+        """An absent file still needs metadata cleanup but is not a deletion."""
+        import cli_agent_orchestrator.services.cleanup_service as cs
+        from cli_agent_orchestrator.clients.database import MemoryMetadataModel, SessionLocal
+
+        path = store(expired=True)
+        with SessionLocal() as db:
+            assert db.query(MemoryMetadataModel).filter_by(key="handover").count() == 1
+        path.unlink()
+        with caplog.at_level("INFO", logger=cs.__name__):
+            _run(cs.cleanup_expired_memories())
+
+        with SessionLocal() as db:
+            assert db.query(MemoryMetadataModel).filter_by(key="handover").count() == 0
+        assert "Expired memory:" not in caplog.text
 
 
 class TestCleanupSession14Days:
