@@ -500,7 +500,14 @@ class Relays:
         with self._op_lock:
             prior = self._by_start_key(key)
             if prior is not None:
-                return self.summary(prior)  # a retry of a start that already has its relay
+                # a retry of a start that already has its relay. The first answer may be lost, so
+                # model_honored is read from CAO's terminal again: nothing is stored or started.
+                out = self.summary(prior)
+                if (start.get("model") or None) is not None and prior.get("conductor_id"):
+                    out["model_honored"] = self._actions.model_honored_of(
+                        str(prior["conductor_id"])
+                    )
+                return out
             # a relay that would be refused must not leave a started session behind
             self._check_cao_target()
             # the Start path, its validation and its idempotency memo, with the handshake first

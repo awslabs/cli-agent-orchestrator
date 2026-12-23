@@ -100,7 +100,7 @@
         },
         "model_honored": {
           "type": ["boolean", "null"],
-          "description": "Start path only: whether the provider applied the requested model. Present only when the relay was started with a model."
+          "description": "Start path only: whether the provider applied the requested model, as CAO says. Present only when the relay was started with a model. A retry with the same idempotency_key reads it from CAO again, so a lost first answer is not lost here. null when CAO does not say."
         }
       }
     },

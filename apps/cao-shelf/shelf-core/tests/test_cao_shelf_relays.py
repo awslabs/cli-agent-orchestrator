@@ -20,6 +20,7 @@ from cao_shelf_support import (
     SENTINEL,
     RelayRig,
     contract_texts,
+    validate,
 )
 
 ACK = {"acknowledge_risk": True}
@@ -446,6 +447,46 @@ def test_relay_start_and_attach_with_model_sends_model_to_cao(rig: RelayRig) -> 
     assert len(posts) == 1
     _, _, query = posts[0]
     assert query["model"] == "claude-sonnet-4-6"
+
+
+@pytest.mark.parametrize(
+    ("cao_says", "shelf_says"), [(False, False), (True, True), ("absent", None)]
+)
+def test_relay_start_retry_reads_model_honored_from_cao_again(
+    rig: RelayRig, cao_says, shelf_says
+) -> None:
+    """A lost first answer is rebuilt on a same-key retry: CAO says again whether it applied the
+    model, and no second session starts."""
+    rig.cao.model_honored = cao_says
+    req = {
+        "acknowledge_risk": True,
+        "start": dict(start_body("lostanswer"), model="pinned-elsewhere"),
+    }
+    first = rig.relays.create(req)
+    assert first["model_honored"] is shelf_says
+    posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
+    again = rig.relays.create(req)
+    assert again["model_honored"] is shelf_says
+    assert again["relay_id"] == first["relay_id"]
+    assert [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"] == posts
+    validate("relays.schema.json", again, "RelaySummary")
+
+
+def test_relay_start_retry_gives_null_when_cao_cannot_say(rig: RelayRig) -> None:
+    """The read on a retry only rebuilds an answer: when CAO is down, the retry still answers."""
+    rig.cao.model_honored = False
+    req = {"acknowledge_risk": True, "start": dict(start_body("caodown"), model="pinned-elsewhere")}
+    first = rig.relays.create(req)
+    rig.cao.mode = "down"
+    again = rig.relays.create(req)
+    assert again["relay_id"] == first["relay_id"]
+    assert again["model_honored"] is None
+
+
+def test_relay_start_retry_without_model_omits_model_honored(rig: RelayRig) -> None:
+    req = {"acknowledge_risk": True, "start": start_body("retrynomodel")}
+    rig.relays.create(req)
+    assert "model_honored" not in rig.relays.create(req)
 
 
 def test_relay_start_without_model_omits_model_honored(rig: RelayRig) -> None:
