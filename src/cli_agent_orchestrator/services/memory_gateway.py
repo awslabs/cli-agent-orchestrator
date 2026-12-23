@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import os
 from typing import Any, Literal, Optional
 
 import requests
 
 from cli_agent_orchestrator.constants import MCP_REQUEST_TIMEOUT
-from cli_agent_orchestrator.models.memory import SupersededMemory
+from cli_agent_orchestrator.models.memory import Memory, SupersededMemory
 from cli_agent_orchestrator.security.auth import get_local_bearer
 from cli_agent_orchestrator.services.elastic_worker_gateway import (
     elastic_worker_gateway_headers,
@@ -21,6 +23,8 @@ from cli_agent_orchestrator.services.memory_service import (
     MemoryPartialWriteError,
     MemoryService,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def remote_memory_url() -> Optional[str]:
@@ -238,6 +242,52 @@ async def get_memory(
     )
     result: dict[str, Any] = payload["memory"]
     return result
+
+
+def opened_note_sink() -> Optional[list[Memory]]:
+    """An empty list for ``MemoryService.get_memory(opened=...)``, or ``None`` when off."""
+    from cli_agent_orchestrator.services.settings_service import is_memory_usage_receipt_enabled
+
+    return [] if is_memory_usage_receipt_enabled() else None
+
+
+async def record_opened(
+    service: MemoryService,
+    opened: list[Memory],
+    reply: dict[str, Any],
+    terminal_context: Optional[dict[str, Any]],
+    *,
+    origin: Literal["local", "remote"],
+) -> None:
+    """Record that an agent opened a note. Never raises and never changes ``reply``.
+
+    A forget that ran since the note was read found no receipt to blank, so the receipt
+    is checked again once it is written. That asks for the write lock only once, because
+    the caller is waiting for the note.
+    """
+    try:
+        from cli_agent_orchestrator.services import memory_usage_receipt
+    except Exception as exc:  # noqa: BLE001 — a receipt must not fail the read
+        logger.warning("Memory usage receipts unavailable: %s", type(exc).__name__)
+        return
+    try:
+        size = len(json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        notes = [service._identity(memory) for memory in opened]
+
+        def write() -> None:
+            memory_usage_receipt.record(
+                "opened",
+                terminal_id=(terminal_context or {}).get("terminal_id"),
+                origin=origin,
+                notes=notes,
+                result_bytes=size,
+            )
+            for note in notes:
+                service._blank_usage_receipts(*note, attempts=1)
+
+        await asyncio.to_thread(write)
+    except Exception as exc:  # noqa: BLE001 — a receipt must not fail the read
+        memory_usage_receipt.count_lost(exc)
 
 
 async def related_memory(

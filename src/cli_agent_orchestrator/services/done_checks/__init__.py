@@ -12,12 +12,17 @@ MAX_LEAVES = 16
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 CORE_KINDS = frozenset({"artifact_present@1", "person_accepted@1"})
 GIT_CONTAINS = "git_contains@1"
-# Backlog items also accept the local git leaf. Task records keep CORE_KINDS.
-BACKLOG_KINDS = CORE_KINDS | {GIT_CONTAINS}
+PR_MERGED = "pr_merged@1"
+CI_GREEN = "ci_green@1"
+GITHUB_KINDS = frozenset({PR_MERGED, CI_GREEN})
+# Backlog items also accept the git and GitHub leaves. Task records keep CORE_KINDS.
+BACKLOG_KINDS = CORE_KINDS | {GIT_CONTAINS} | GITHUB_KINDS
+MAX_GITHUB_NUMBER = 9_999_999
 MAX_REPO_PATH = 1024
 MAX_BRANCH_NAME = 200
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _BRANCH = re.compile(r"[A-Za-z0-9._/-]+")
+_GITHUB_REPO = re.compile(r"[a-z0-9_-][a-z0-9._-]*/[a-z0-9._-]+")
 PERSON_ACCEPTANCE_CHANNEL = "cli"
 APPROVAL_POLICY = "owner_or_cli"
 
@@ -70,6 +75,15 @@ def valid_repo_path(repo: object) -> bool:
     return repo == "." or all(part not in ("", ".", "..") for part in repo.split("/"))
 
 
+def valid_github_repo(repo: object) -> bool:
+    return (
+        isinstance(repo, str)
+        and len(repo) <= 110
+        and _GITHUB_REPO.fullmatch(repo) is not None
+        and repo.split("/")[1] not in {".", ".."}
+    )
+
+
 def _validate_git(node: dict, working_directory: Path) -> None:
     if set(node) - {"kind", "repo", "commit", "ref"}:
         raise ValueError("unknown git fields")
@@ -81,6 +95,21 @@ def _validate_git(node: dict, working_directory: Path) -> None:
         raise ValueError("git commit must be a full sha")
     if "ref" in node and not valid_branch(node["ref"]):
         raise ValueError("invalid git branch name")
+
+
+def _validate_github(node: dict) -> None:
+    allowed = {"kind", "repo", "pr"}
+    if node["kind"] == PR_MERGED:
+        allowed.add("base")
+    if set(node) - allowed or ("base" in node and not valid_branch(node["base"])):
+        raise ValueError("invalid GitHub check fields")
+    number = node.get("pr")
+    if (
+        not valid_github_repo(node.get("repo"))
+        or type(number) is not int
+        or not (1 <= number <= MAX_GITHUB_NUMBER)
+    ):
+        raise ValueError("invalid GitHub repository or pull request number")
 
 
 def validate_check(
@@ -126,6 +155,8 @@ def validate_check(
                 raise ValueError("invalid min_bytes")
         elif kind == GIT_CONTAINS:
             _validate_git(node, Path(working_directory))
+        elif kind in GITHUB_KINDS:
+            _validate_github(node)
         else:
             if set(node) != {"kind", "who", "ask"} or not all(
                 isinstance(node[field], str) and 0 < len(node[field]) <= 200
@@ -292,6 +323,21 @@ def evaluate_facts(spec: dict, facts) -> str:
         if facts.get("contains") is True:
             return "pass"
         if facts.get("contains") is False or facts.get("commit_present") is False:
+            return "fail"
+        return "unknown"
+    if spec["kind"] == PR_MERGED:
+        state = facts.get("state")
+        if state == "closed":
+            return "fail"
+        if state == "merged":
+            base = hashlib.sha256(spec.get("base", "main").encode()).hexdigest()[:16]
+            return "pass" if facts.get("base") == base else "fail"
+        return "unknown"
+    if spec["kind"] == CI_GREEN:
+        ci = facts.get("ci")
+        if ci == "green":
+            return "pass"
+        if ci in ("red", "incomplete"):
             return "fail"
         return "unknown"
     if not facts.get("exists"):

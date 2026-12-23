@@ -23,7 +23,6 @@ from .models import (
     ClearConductor,
     LateReason,
     SkipReason,
-    Source,
 )
 
 logger = logging.getLogger(__name__)
@@ -234,14 +233,7 @@ def evaluate(
            WHERE workplace=? AND closed_at IS NULL AND weight='heavy'""",
         (slug,),
     ).fetchone()
-    sources = {
-        row["source_key"]: Source(row["generation"], row["health"], row["observed_at"])
-        for row in connection.execute(
-            "SELECT source_key, generation, health, observed_at FROM backlog_sources "
-            "WHERE workplace=?",
-            (slug,),
-        )
-    }
+    sources = store.load_sources(connection, slug)
     selection: list[Candidate] = []
     heavy_taken = 0
     for candidate in found:

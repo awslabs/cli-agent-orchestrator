@@ -224,7 +224,7 @@ class TestWhoReadsTheReleaseKey:
 
     READERS: Set[Tuple[str, str]] = {
         ("release.yml", "release"),
-        ("publish-to-pypi.yml", "regenerate-agent-plugin"),
+        ("repin-agent-plugin.yml", "regenerate-agent-plugin"),
         ("release-key-proof.yml", "proof"),
         # Reads only whether the secret is set, outside the environment.
         ("release-key-proof.yml", "source"),
