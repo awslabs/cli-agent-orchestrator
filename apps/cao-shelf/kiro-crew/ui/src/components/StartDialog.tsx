@@ -16,8 +16,9 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
   const id = useId()
   const [profiles, setProfiles] = useState<Profiles['profiles'] | null>(null)
   const [error, setError] = useState<string | null>(null)
-  // set when the session started but CAO did not apply the chosen model: the dialog stays open to say so
-  const [notApplied, setNotApplied] = useState<string | null>(null)
+  // set when the session started but CAO did not apply the chosen model: the dialog stays open to say so.
+  // slotKey and chatTitle are set when the Start also made a remote control chat.
+  const [notApplied, setNotApplied] = useState<{ text: string; slotKey?: string; chatTitle?: string } | null>(null)
   const [profile, setProfile] = useState('')
   const [provider, setProvider] = useState('')
   const [cwd, setCwd] = useState('')
@@ -73,17 +74,21 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
       try {
         const r = await api.relayCreate({ start: fields, acknowledge_risk: true })
         const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null
-        if (openChat) {
-          openChat(r.slot_key)
-          announce(warning ?? `Session ${r.session} started; its remote control chat is open`)
-        } else {
-          announce(warning ?? `Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`)
-        }
         refresh()
         if (warning) {
-          setNotApplied(warning)
+          // the chat does not open by itself here: opening it leaves the page before the owner reads this
+          announce(warning)
+          setNotApplied({ text: warning, slotKey: r.slot_key, chatTitle: r.title })
           setBusy(false)
-        } else onClose()
+          return
+        }
+        if (openChat) {
+          openChat(r.slot_key)
+          announce(`Session ${r.session} started; its remote control chat is open`)
+        } else {
+          announce(`Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`)
+        }
+        onClose()
       } catch (err) {
         setError(relayErrorText(toShelfError(err)))
         setBusy(false)
@@ -96,7 +101,7 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
       announce(warning ?? `Session ${r.session} started`)
       refresh()
       if (warning) {
-        setNotApplied(warning)
+        setNotApplied({ text: warning })
         setBusy(false)
       } else onClose()
     } catch (err) {
@@ -106,12 +111,24 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
   }
 
   const formId = `${id}-f`
+  const chatKey = notApplied?.slotKey
   const footer = notApplied ? (
-    // the session has started: only Close is left, so nothing can start it a second time
+    // the session has started: nothing here can start it a second time
     <div className="cs-actions">
-      <Button onClick={onClose} primary>
+      <Button onClick={onClose} primary={!(openChat && chatKey)}>
         Close
       </Button>
+      {openChat && chatKey ? (
+        <Button
+          primary
+          onClick={() => {
+            openChat(chatKey)
+            onClose()
+          }}
+        >
+          Open chat
+        </Button>
+      ) : null}
     </div>
   ) : (
     <div className="cs-actions">
@@ -127,8 +144,11 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
       <Modal open onClose={onClose} title="Start a session" maxWidth={520} footer={footer}>
         {/* a caution, not an error: the session started; CAO did not apply the model */}
         <div className="cs-notice" data-tone="warn" role="status">
-          {notApplied}
+          {notApplied.text}
         </div>
+        {notApplied.chatTitle && !openChat ? (
+          <p className="cs-small">Open the chat "{notApplied.chatTitle}" from the Kiro Crew sidebar.</p>
+        ) : null}
       </Modal>
     )
   }

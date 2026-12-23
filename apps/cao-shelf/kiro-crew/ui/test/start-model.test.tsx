@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import App from '../src/App'
 import { mockBackend, quiet } from './helpers'
-import { resetStub } from './sdk-stub'
+import { resetStub, stubState, withoutChatLauncher } from './sdk-stub'
 
 beforeEach(() => resetStub())
 
@@ -164,7 +164,7 @@ describe('Start dialog: CAO did not apply the chosen model', () => {
     return b
   }
 
-  it.each([false, true])('says so and offers only Close (remote control: %s)', async (remote) => {
+  it.each([false, true])('says so, keeps the notice on the page and offers no Start (remote control: %s)', async (remote) => {
     const user = userEvent.setup()
     const b = await startWith(user, remote, false)
     const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
@@ -179,6 +179,38 @@ describe('Start dialog: CAO did not apply the chosen model', () => {
     await user.click(closes[closes.length - 1])
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Start a session' })).toBeNull())
     expect(b.writes()).toHaveLength(1)
+    // the notice stays on the page: nothing navigated to the chat by itself or on Close
+    expect(stubState.opened).toEqual([])
+  })
+
+  it('opens the remote control chat only when the owner asks, after reading the notice', async () => {
+    const user = userEvent.setup()
+    await startWith(user, true, false)
+    const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
+    await within(dlg).findByRole('status')
+    expect(stubState.opened).toEqual([])
+    await user.click(within(dlg).getByRole('button', { name: 'Open chat' }))
+    expect(stubState.opened).toEqual([{ slotKey: 'cao-shelf-rc-aaaaaaaaaa' }])
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Start a session' })).toBeNull())
+  })
+
+  it('without a chat launcher it names the chat to open from the sidebar, and offers only Close', async () => {
+    withoutChatLauncher()
+    const user = userEvent.setup()
+    await startWith(user, true, false)
+    const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
+    await within(dlg).findByRole('status')
+    expect(within(dlg).getByText('Open the chat "Remote control: x" from the Kiro Crew sidebar.')).toBeTruthy()
+    expect(within(dlg).queryByRole('button', { name: 'Open chat' })).toBeNull()
+  })
+
+  it('a plain Start offers no Open chat', async () => {
+    const user = userEvent.setup()
+    await startWith(user, false, false)
+    const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
+    await within(dlg).findByRole('status')
+    expect(within(dlg).queryByRole('button', { name: 'Open chat' })).toBeNull()
+    expect(within(dlg).queryByText(/from the Kiro Crew sidebar/)).toBeNull()
   })
 
   it.each([

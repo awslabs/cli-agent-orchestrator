@@ -1006,17 +1006,20 @@ function StartDialog({ onClose }) {
       try {
         const r = await api.relayCreate({ start: fields, acknowledge_risk: true });
         const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null;
-        if (openChat) {
-          openChat(r.slot_key);
-          announce(warning ?? `Session ${r.session} started; its remote control chat is open`);
-        } else {
-          announce(warning ?? `Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`);
-        }
         refresh();
         if (warning) {
-          setNotApplied(warning);
+          announce(warning);
+          setNotApplied({ text: warning, slotKey: r.slot_key, chatTitle: r.title });
           setBusy(false);
-        } else onClose();
+          return;
+        }
+        if (openChat) {
+          openChat(r.slot_key);
+          announce(`Session ${r.session} started; its remote control chat is open`);
+        } else {
+          announce(`Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`);
+        }
+        onClose();
       } catch (err) {
         setError(relayErrorText(toShelfError(err)));
         setBusy(false);
@@ -1029,7 +1032,7 @@ function StartDialog({ onClose }) {
       announce(warning ?? `Session ${r.session} started`);
       refresh();
       if (warning) {
-        setNotApplied(warning);
+        setNotApplied({ text: warning });
         setBusy(false);
       } else onClose();
     } catch (err) {
@@ -1038,15 +1041,36 @@ function StartDialog({ onClose }) {
     }
   };
   const formId = `${id}-f`;
+  const chatKey = notApplied?.slotKey;
   const footer = notApplied ? (
-    // the session has started: only Close is left, so nothing can start it a second time
-    /* @__PURE__ */ jsx("div", { className: "cs-actions", children: /* @__PURE__ */ jsx(Button, { onClick: onClose, primary: true, children: "Close" }) })
+    // the session has started: nothing here can start it a second time
+    /* @__PURE__ */ jsxs("div", { className: "cs-actions", children: [
+      /* @__PURE__ */ jsx(Button, { onClick: onClose, primary: !(openChat && chatKey), children: "Close" }),
+      openChat && chatKey ? /* @__PURE__ */ jsx(
+        Button,
+        {
+          primary: true,
+          onClick: () => {
+            openChat(chatKey);
+            onClose();
+          },
+          children: "Open chat"
+        }
+      ) : null
+    ] })
   ) : /* @__PURE__ */ jsxs("div", { className: "cs-actions", children: [
     /* @__PURE__ */ jsx(Button, { onClick: onClose, children: "Cancel" }),
     /* @__PURE__ */ jsx(Button, { type: "submit", form: formId, primary: true, disabled: !complete, busy, children: busy ? "Starting..." : "Start" })
   ] });
   if (notApplied) {
-    return /* @__PURE__ */ jsx(Modal, { open: true, onClose, title: "Start a session", maxWidth: 520, footer, children: /* @__PURE__ */ jsx("div", { className: "cs-notice", "data-tone": "warn", role: "status", children: notApplied }) });
+    return /* @__PURE__ */ jsxs(Modal, { open: true, onClose, title: "Start a session", maxWidth: 520, footer, children: [
+      /* @__PURE__ */ jsx("div", { className: "cs-notice", "data-tone": "warn", role: "status", children: notApplied.text }),
+      notApplied.chatTitle && !openChat ? /* @__PURE__ */ jsxs("p", { className: "cs-small", children: [
+        'Open the chat "',
+        notApplied.chatTitle,
+        '" from the Kiro Crew sidebar.'
+      ] }) : null
+    ] });
   }
   return /* @__PURE__ */ jsxs(Modal, { open: true, onClose, title: "Start a session", maxWidth: 520, guardAccidentalDismiss: dirty, dismissDisabled: busy, footer, children: [
     /* @__PURE__ */ jsx("small", { className: "cs-small", children: "Nothing is sent until you press Start." }),
