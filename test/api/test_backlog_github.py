@@ -738,3 +738,157 @@ def test_wakes_keep_github_pending_out_and_use_fresh_github_sources(cao, tmp_pat
         assert [item["key"] for wake in response.json()["wakes"] for item in wake["items"]] == [
             "ready"
         ]
+
+
+def test_same_number_in_another_repository_does_not_complete(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        approved_check(api, "other", pr_check() | {"repo": "owner/other"})
+        file(api, clock[0], facts={"prs": [pr(state="merged")]})
+        refresh(api)
+        assert outcome(api)[0] == "done"
+        assert outcome(api, "other") == ("unknown", "source_unavailable", "unknown")
+
+
+def test_late_and_degraded_renewals(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    start = clock[0]
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        file(api, start, facts={"prs": [pr()]})
+        refresh(api)
+        clock[0] = start + 3_600_001
+        file(api, start + 1, unchanged_since=start)  # read an hour ago, filed now
+        refresh(api)
+        assert outcome(api)[1] == "source_unavailable"
+        file(api, clock[0], unchanged_since=start)
+        refresh(api)
+        assert outcome(api)[1] == "github_pending"
+        clock[0] += 1
+        file(api, clock[0], unchanged_since=start, health="degraded")
+        refresh(api)
+        assert outcome(api)[1] == "source_unavailable"
+
+
+def test_sixty_second_edges(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    now = clock[0]
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", pr_check())
+        early = file(api, now + 60_001, facts={})
+        clock[0] = now + 1  # the bound uses the time received, not the time applied
+        refresh(api)
+        assert status(api, early)["reason"] == "stale_generation"
+        file(api, now + 60_001, facts={"prs": [pr()]})  # 60,000 ms ahead of now + 1
+        refresh(api)
+        blocked = file(api, now + 1, facts={})
+        refresh(api)
+        assert status(api, blocked)["reason"] == "stale_generation"
+        clock[0] = now - 59_999  # facts received 60,000 ms ahead of the clock stay usable
+        refresh(api)
+        assert outcome(api)[1] == "github_pending"
+        clock[0] = now + 1 + 3_600_000  # an hour from receipt, not from the generation
+        refresh(api)
+        assert outcome(api)[1] == "source_unavailable"
+
+
+def test_blockers_precede_github_pending_for_approved_items(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        for key in ("dep", "parked", "held", "first"):
+            approved_check(api, key, pr_check())
+        submit(api, "depend", key="dep", dependency_key="first")
+        submit(api, "park", key="parked", reason="later")
+        submit(api, "hold", key="held", who="user", on="none", ask="q")
+        file(api, clock[0], facts={"prs": [pr()]})
+        refresh(api)
+        assert [outcome(api, k)[1] for k in ("dep", "parked", "held", "first")] == [
+            "dependency_pending",
+            "parked",
+            "active_hold",
+            "github_pending",
+        ]
+
+
+def test_ci_on_a_merged_pr_and_replacement_by_an_empty_record(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "green", pr_check(1, kind="ci_green@1"))
+        approved_check(api, "unread", pr_check(2, kind="ci_green@1"))
+        file(
+            api, clock[0], facts={"prs": [pr(1, state="merged", ci="green"), pr(2, state="merged")]}
+        )
+        refresh(api)
+        assert outcome(api, "green")[0] == "done"
+        assert read_github(api)["stuck"] == [{"key": "unread", "repo": REPO, "pr": 2}]
+        clock[0] += 1
+        file(api, clock[0], facts={})
+        refresh(api)
+        assert read_github(api)["repos"][REPO]["facts"] == {"prs": [], "issues": []}
+
+
+def test_route_scope_and_unconfirmed_age(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        register(api, tmp_path, "other")
+        approved_check(api, "one", pr_check())
+        start = clock[0]
+        file(api, start, facts={"prs": [pr()]})
+        refresh(api)
+        clock[0] += 10
+        wrong = file(api, clock[0], unchanged_since=start - 1)
+        refresh(api)
+        assert status(api, wrong)["reason"] == "stale_generation"
+        assert read_github(api)["repos"][REPO]["source_generation"] == start
+        file(api, clock[0])
+        refresh(api)
+        record = read_github(api)["repos"][REPO]
+        assert (record["usable"], record["age_ms"]) == (False, 10)
+        assert api.get("/backlog/workplaces/other/github").json() == {
+            "repos": {},
+            "wanted": {},
+            "stuck": [],
+        }
+
+
+def test_status_counts_reported_and_missing_sources(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "one", source_key="never-reported")
+        file(api, clock[0], facts={})
+        refresh(api)
+        health = api.get("/backlog/status?workplace=demo").json()["source_health"]
+        assert health == {"healthy": 1, "degraded": 1}
+
+
+def test_caller_guard_edges_and_refused_values(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        for data, code in (([1], 422), (body(clock[0]), 202)):
+            response = api.post(
+                f"{WORKPLACE}/requests",
+                params={"caller_id": "x"},
+                json=data,
+                headers={"Idempotency-Key": "k"},
+            )
+            assert response.status_code == code, response.text
+        bad = {"kind": "add", "key": "bad", "title": "Bad", "check": pr_check(repo="owner/..")}
+        assert post(api, bad).status_code == 422
+        assert post(api, body(clock[0], facts={"prs": [pr(ci=None)]})).status_code == 422

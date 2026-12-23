@@ -366,6 +366,7 @@ def _not_own_item(snapshot: Snapshot, request: Pending, item: Item) -> bool:
 
 
 def _observe_source(snapshot: Snapshot, request: Pending, intent: ObserveSource) -> Applied:
+    # A github: generation is a reading time. A future stored reading must not block later ones.
     key, generation, received = intent.source_key, intent.source_generation, request.received_at
     old = snapshot.sources.get(key)
     ceiling = received + GITHUB_CLOCK_SKEW_MS

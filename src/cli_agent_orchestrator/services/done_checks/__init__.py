@@ -15,6 +15,7 @@ GIT_CONTAINS = "git_contains@1"
 PR_MERGED = "pr_merged@1"
 CI_GREEN = "ci_green@1"
 GITHUB_KINDS = frozenset({PR_MERGED, CI_GREEN})
+# Backlog items also accept the git and GitHub leaves. Task records keep CORE_KINDS.
 BACKLOG_KINDS = CORE_KINDS | {GIT_CONTAINS} | GITHUB_KINDS
 MAX_GITHUB_NUMBER = 9_999_999
 MAX_REPO_PATH = 1024

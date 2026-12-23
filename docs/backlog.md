@@ -198,8 +198,8 @@ GitHub leaf still needs to pass and whose check has no worker artifact reads
 stops, the next refresh after expiry shows `unknown / source_unavailable`.
 The workplace status counts the source as degraded. Running attempts stay
 attached while source health blocks the item. The next healthy record
-restores evaluation. You can include `person_accepted@1` in an `any` check before approving the
-item, then use `cao backlog accept` to finish by hand.
+restores evaluation. You can include `person_accepted@1` in an `any` check
+before approving the item, then use `cao backlog accept` to finish by hand.
 
 The operator files facts directly on loopback. Requests carrying `caller_id`
 get 403. Identity-provider installations allow scoped reads and refuse fact
@@ -229,14 +229,18 @@ For a CI item a worker may take, add a report leaf for the worker's own file.
 The task gets the report check. The backlog item finishes when CI is green,
 even before a report arrives. Use a separate report path for each item. When a
 feeder marks a check as shared, a PR-specific failure in that same check job
-may stay hidden until the shared failure clears.
+may stay hidden until the shared failure clears. With a current reading for
+the PR, the worker item stays `ready` while checks run, when CI fails, or when
+the PR closes before CI is green. File this kind of item for a failure of the
+PR’s own checks.
 
 ### File a single reading
 
 Run this example with your existing `gh` login and a local CAO server. Replace
 the repository, PR number and workplace. It reports a clear CI failure as
-`red` and otherwise leaves CI out. A regular feeder can run the same command
-from cron or a CAO schedule.
+`red` and otherwise leaves CI out. Each record replaces the repository’s
+previous one. To track several PRs, put them all in one `facts.prs` list and
+run one job for the repository.
 
 ```bash
 observation=$(python3 - owner/name 1889 <<'PY'
@@ -248,6 +252,7 @@ import time
 from urllib.parse import urlsplit
 
 repo, number = sys.argv[1:]
+repo = repo.lower()
 generation = time.time_ns() // 1_000_000
 pr = json.loads(subprocess.check_output([
     "gh", "pr", "view", number, "--repo", repo, "--json",
