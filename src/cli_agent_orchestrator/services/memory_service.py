@@ -835,26 +835,21 @@ class MemoryService:
         self, key: str, scope: str, scope_id: Optional[str], *, source_kind: str = "native"
     ) -> bool:
         """Delete the metadata row for (key, scope, scope_id). Returns True if removed."""
-        with self._get_db_session() as db:
-            deleted: int = self._metadata_query(db, key, scope, scope_id, source_kind).delete()
-            db.commit()
-            return deleted > 0
-
-    @staticmethod
-    def _metadata_query(
-        db: Any, key: str, scope: str, scope_id: Optional[str], source_kind: str = "native"
-    ) -> Any:
-        """The metadata row of (key, scope, scope_id) for ``source_kind``."""
         from cli_agent_orchestrator.clients.database import MemoryMetadataModel
 
-        q = db.query(MemoryMetadataModel).filter(
-            MemoryMetadataModel.key == key,
-            MemoryMetadataModel.scope == scope,
-            MemoryMetadataModel.source_kind == source_kind,
-        )
-        if scope_id is not None:
-            return q.filter(MemoryMetadataModel.scope_id == scope_id)
-        return q.filter(MemoryMetadataModel.scope_id.is_(None))
+        with self._get_db_session() as db:
+            q = db.query(MemoryMetadataModel).filter(
+                MemoryMetadataModel.key == key,
+                MemoryMetadataModel.scope == scope,
+                MemoryMetadataModel.source_kind == source_kind,
+            )
+            if scope_id is not None:
+                q = q.filter(MemoryMetadataModel.scope_id == scope_id)
+            else:
+                q = q.filter(MemoryMetadataModel.scope_id.is_(None))
+            deleted: int = q.delete()
+            db.commit()
+            return deleted > 0
 
     # -------------------------------------------------------------------------
     # Scope resolution
@@ -6608,6 +6603,7 @@ class MemoryService:
 
         True when a check fails, so that forget takes the lock and cleans up as usual.
         """
+        from cli_agent_orchestrator.clients.database import MemoryMetadataModel
         from cli_agent_orchestrator.clients.database import engine as default_engine
         from cli_agent_orchestrator.services.memory_entities import topic_has_mentions
         from cli_agent_orchestrator.services.memory_relationship_service import (
@@ -6621,7 +6617,14 @@ class MemoryService:
                 if any(_index_line_names(line, scope, scope_id, key) for line in lines):
                     return True
             with self._get_db_session() as db:
-                if self._metadata_query(db, key, scope, scope_id).first() is not None:
+                # The native row that _delete_metadata removes.
+                row = db.query(MemoryMetadataModel.id).filter(
+                    MemoryMetadataModel.key == key,
+                    MemoryMetadataModel.scope == scope,
+                    MemoryMetadataModel.source_kind == "native",
+                    MemoryMetadataModel.scope_id == scope_id,  # None becomes IS NULL
+                )
+                if row.first() is not None:
                     return True
             if MemoryRelationshipService().has_rows_for_key(scope, scope_id, key):
                 return True
