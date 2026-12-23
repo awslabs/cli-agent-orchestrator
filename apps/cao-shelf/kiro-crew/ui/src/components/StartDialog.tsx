@@ -57,13 +57,14 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
     if (!ready) return
     setBusy(true)
     setError(null)
+    const chosenModel = startModel(model)
     const fields = {
       idempotency_key: key,
       agent_profile: profile,
       working_directory: cwd.trim(),
       ...(provider.trim() ? { provider: provider.trim() } : {}),
       ...(name ? { name } : {}),
-      ...(startModel(model) !== undefined ? { model: startModel(model) } : {}),
+      ...(chosenModel !== undefined ? { model: chosenModel } : {}),
     }
     if (remote) {
       // the handshake is the session's first message; the owner's first message goes through the chat

@@ -93,7 +93,7 @@ describe('Start dialog model field', () => {
     const dlg = await openStartDialog(user, { 'POST /sessions': sessionOk })
     await user.type(within(dlg).getByLabelText('Working directory (required)'), '/work')
     await user.type(within(dlg).getByLabelText('Model (optional)'), 'bad model!')
-    expect(within(dlg).getByRole('alert')).toHaveTextContent('Letters, digits, dot, colon, slash and dash only')
+    expect(within(dlg).getByRole('alert')).toHaveTextContent('Letters, digits, dot, underscore, colon, slash and dash only')
     expect(within(dlg).getByRole('button', { name: 'Start' })).toBeDisabled()
   })
 
@@ -102,7 +102,7 @@ describe('Start dialog model field', () => {
     const dlg = await openStartDialog(user, { 'POST /sessions': sessionOk })
     await user.type(within(dlg).getByLabelText('Working directory (required)'), '/work')
     await user.type(within(dlg).getByLabelText('Model (optional)'), 'a'.repeat(129))
-    expect(within(dlg).getByRole('alert')).toHaveTextContent('Letters, digits, dot, colon, slash and dash only')
+    expect(within(dlg).getByRole('alert')).toHaveTextContent('Letters, digits, dot, underscore, colon, slash and dash only')
     expect(within(dlg).getByRole('button', { name: 'Start' })).toBeDisabled()
   })
 

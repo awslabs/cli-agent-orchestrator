@@ -90,14 +90,17 @@ export const MAX_CHIPS = 5
 
 export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,58}$/
 
+/** The model ID rule of the Start request: the same as `StartRequest.model` in actions.schema.json
+ *  (and CAO's MODEL_ID_RE). Anchored, so `MODEL_RE.test(v)` checks the whole value. */
 export const MODEL_MAX = 128
-export const MODEL_RE = /[A-Za-z0-9._:/-]+/
+export const MODEL_RE = /^[A-Za-z0-9._:/-]+$/
 
+/** Why the typed model is refused, or null when it is empty (no model) or valid. */
 export function modelProblem(value: string): string | null {
   const v = value.trim()
   if (v === '') return null
-  if (v.length > MODEL_MAX || !new RegExp(`^${MODEL_RE.source}$`).test(v))
-    return 'Letters, digits, dot, colon, slash and dash only, up to 128 characters.'
+  if (v.length > MODEL_MAX || !MODEL_RE.test(v))
+    return 'Letters, digits, dot, underscore, colon, slash and dash only, up to 128 characters.'
   return null
 }
 

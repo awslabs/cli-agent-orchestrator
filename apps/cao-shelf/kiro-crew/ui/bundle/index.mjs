@@ -458,12 +458,12 @@ const TIER_WORD = { needs_you: "needs you", live: "live", parked: "parked", stal
 const MAX_CHIPS = 5;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,58}$/;
 const MODEL_MAX = 128;
-const MODEL_RE = /[A-Za-z0-9._:/-]+/;
+const MODEL_RE = /^[A-Za-z0-9._:/-]+$/;
 function modelProblem(value) {
   const v = value.trim();
   if (v === "") return null;
-  if (v.length > MODEL_MAX || !new RegExp(`^${MODEL_RE.source}$`).test(v))
-    return "Letters, digits, dot, colon, slash and dash only, up to 128 characters.";
+  if (v.length > MODEL_MAX || !MODEL_RE.test(v))
+    return "Letters, digits, dot, underscore, colon, slash and dash only, up to 128 characters.";
   return null;
 }
 function startModel(value) {
@@ -989,13 +989,14 @@ function StartDialog({ onClose }) {
     if (!ready) return;
     setBusy(true);
     setError(null);
+    const chosenModel = startModel(model);
     const fields = {
       idempotency_key: key,
       agent_profile: profile,
       working_directory: cwd.trim(),
       ...provider.trim() ? { provider: provider.trim() } : {},
       ...name ? { name } : {},
-      ...startModel(model) !== void 0 ? { model: startModel(model) } : {}
+      ...chosenModel !== void 0 ? { model: chosenModel } : {}
     };
     if (remote) {
       try {

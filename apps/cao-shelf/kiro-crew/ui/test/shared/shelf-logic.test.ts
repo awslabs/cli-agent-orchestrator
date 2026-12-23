@@ -284,6 +284,17 @@ describe('startModel', () => {
   })
 })
 
+describe('MODEL_RE checks the whole value', () => {
+  it.each(['claude-sonnet-4-6', 'vendor/model:1.0', 'a_b', 'us.anthropic.claude-opus-4-5'])('accepts %j', (v) => {
+    expect(MODEL_RE.test(v)).toBe(true)
+    expect(modelProblem(v)).toBeNull()
+  })
+  it.each(['has space', 'tab\tin', 'semi;colon', 'quote"', 'ok-then space'])('refuses %j', (v) => {
+    expect(MODEL_RE.test(v)).toBe(false)
+    expect(modelProblem(v)).not.toBeNull()
+  })
+})
+
 describe('MODEL_RE and MODEL_MAX agree with the schema', () => {
   const schema = JSON.parse(
     readFileSync(resolve(process.cwd(), '../../shelf-core/schemas/actions.schema.json'), 'utf8'),
@@ -293,7 +304,7 @@ describe('MODEL_RE and MODEL_MAX agree with the schema', () => {
     it(`${defName}.model pattern matches MODEL_RE`, () => {
       const prop = schema.$defs[defName].properties.model
       expect(prop).toBeDefined()
-      expect(prop.pattern).toBe(`^${MODEL_RE.source}$`)
+      expect(prop.pattern).toBe(MODEL_RE.source)
     })
 
     it(`${defName}.model maxLength matches MODEL_MAX`, () => {
