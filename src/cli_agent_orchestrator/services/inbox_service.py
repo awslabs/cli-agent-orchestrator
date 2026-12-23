@@ -20,6 +20,7 @@ from cli_agent_orchestrator.clients.database import (
     fail_orphaned_pending_messages,
     get_pending_messages,
     get_terminal_metadata,
+    list_open_message_edges,
     list_pending_receiver_ids_by_provider,
     list_pending_receiver_ids_older_than,
     mark_message_edges_delivered,
@@ -395,6 +396,20 @@ class InboxService:
             if not eager_eligible:
                 return DELIVERY_DEFERRED
             eager = True
+
+        if not eager and list_open_message_edges([messages[0].id]):
+            # A new question. Whoever waits for the turn before it gets that answer now,
+            # while it is still on the screen (#1936). That module imports this one.
+            from cli_agent_orchestrator.services import delegation_callback_service
+
+            try:
+                delegation_callback_service.evaluate_completion(
+                    terminal_id, registry, delivery_lock_held=True
+                )
+            except Exception as exc:  # noqa: BLE001 - the callers are told after the next turn
+                logger.warning(
+                    "Could not forward the last answer of %s: %s", terminal_id, type(exc).__name__
+                )
 
         # Mark DELIVERED before sending (#164). send_input() types into the tmux
         # pane; that output flows back through the FIFO/StatusMonitor pipeline and

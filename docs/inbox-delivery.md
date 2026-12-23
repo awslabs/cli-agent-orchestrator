@@ -23,6 +23,12 @@ A few other callers start a delivery attempt too, such as the delegation callbac
 - **Within one server**: `deliver_pending()` takes a per-terminal lock and runs the whole sequence (`_deliver_pending_locked()`) under it. Deliveries to one terminal run one after another; deliveries to different terminals do not wait for each other.
 - **Across servers**: `cao-server` takes an exclusive `flock` on `$CAO_HOME_DIR/server.lock` at startup and refuses to start when another server holds it. Two servers on one data directory would each sweep the same pending messages, which the in-process lock cannot see.
 
+### Several Agents Waiting for One Terminal
+
+Questions to a busy terminal are typed one at a time. If the terminal answers in plain text, CAO reads the answer from the screen and forwards it, so it has to read it before the next question is typed. A message that opened a wait of its own is such a question. Before `deliver_pending()` types it, it runs the completion check of the delegation callback service, under the same lock: whoever waits for the turn before gets that answer first (issue #1936). A message that opens no wait is typed without this check.
+
+Sometimes CAO can't tell which question an answer belongs to: the terminal was waiting for another agent itself, it showed no work before the next question was typed, or a wait was opened only after the terminal had also been sent something else. CAO doesn't hold the next question back for that. The `[CAO auto-forward]` notice then says that the text may belong to another question.
+
 ## Reading and Marking Messages
 
 An agent that is busy can read its waiting messages before they are typed, with the `read_inbox` MCP tool. The tool also marks the messages the agent has dealt with. A marked message is never typed (issue #1904).
@@ -30,7 +36,7 @@ An agent that is busy can read its waiting messages before they are typed, with 
 - **Reading marks nothing.** `read_inbox` returns pending messages in pages, in id order. `more` says that there can be another page (the next one can be empty), and `after_id` asks for it. A page holds at most 100 messages, and its JSON is at most 20,000 characters long; a longer message comes whole, on its own.
 - **Marking is a second call.** `read_inbox(mark_read=[...])` sends the ids, at most 100, to `POST /terminals/{id}/inbox/messages/read`. Each message in the list that is PENDING for this terminal becomes DELIVERED. Ids that belong to another terminal, or that are no longer PENDING, are ignored, so repeating a call is harmless. A message that is not marked is typed later, as before.
 - **Waits settle as if the message had been typed.** A marked reply ends the wait of the agent that reads it. A marked question starts the sender's wait, so the sender still hears about it if the agent stops without answering. An answer sent before the question is marked counts. A `[CAO delivery failed]` notice about another message does not count as the worker's reply: your wait goes on until the worker's own message is delivered.
-- **Nothing is marked unless the terminal is PROCESSING.** A pending message holds back an idle terminal's own "went idle" notice. If it were marked there, the next check would send the terminal's previous answer to its caller. The `read_inbox` result, and the route's response, then have `working: false`, and the messages are typed as usual.
+- **Nothing is marked unless the terminal is PROCESSING.** A pending message that opened no wait holds back an idle terminal's own "went idle" notice. If it were marked there, the next check would send the terminal's previous answer to its caller. The `read_inbox` result, and the route's response, then have `working: false`, and the messages are typed as usual.
 
 Marking takes no delivery lock. A delivery and a mark both change a row only while it is PENDING, so exactly one of them gets each message. CAO sends one `post_send_message` event for each marked message, with its stored text, as it does for a typed one. The [event store](event-store.md) records `message.read` instead of `message.delivered`.
 

@@ -12,7 +12,7 @@ import functools
 import logging
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import (
     Callable,
@@ -44,6 +44,7 @@ from cli_agent_orchestrator.clients.database import (
     create_inbox_message,
     find_open_edge,
     get_inbox_message,
+    get_inbox_messages,
     get_pending_messages,
     get_terminal_metadata,
     has_system_notice,
@@ -62,6 +63,7 @@ from cli_agent_orchestrator.clients.database import (
     mark_message_edges_delivered,
     mark_reply_in_flight,
     newest_replies,
+    was_asked_something_else,
 )
 from cli_agent_orchestrator.constants import DELEGATION_PICKUP_TIMEOUT_SECONDS
 from cli_agent_orchestrator.models.delegation import (
@@ -96,12 +98,23 @@ _DONE_STATE_VALUES = frozenset(s.value for s in _DONE_STATES)
 
 
 def build_auto_forward_message(
-    worker_id: str, profile: Optional[str], reason: EdgeReason, last_response: Optional[str]
+    worker_id: str,
+    profile: Optional[str],
+    reason: EdgeReason,
+    last_response: Optional[str],
+    *,
+    unsure: bool = False,
 ) -> str:
+    """The notice with a worker's last answer; ``unsure`` if it may be the answer to someone else."""
+    mixed = (
+        "It was sent something else as well, and CAO cannot tell which one the text below "
+        "answers: it may belong to another question than yours.\n"
+    )
     return (
         f"[CAO auto-forward] Worker {worker_id} (profile {profile or 'unknown'}) "
         "went idle without calling send_message.\n"
         f"Reason: {_REASON_TEXT[reason]}\n"
+        f"{mixed if unsure else ''}"
         "Below is its last response, read from the terminal. It may be partial "
         "or not the final result.\n"
         f'The worker is still running. To continue: send_message(receiver_id="{worker_id}", ...)\n'
@@ -549,13 +562,24 @@ def _warn_if_waiting_on_undelivered(terminal_id: str, outbound: List[DelegationE
         )
 
 
-def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None) -> int:
+def _keep_waiting_for_queued(caller_id: str, worker_id: str) -> None:
+    """Give a queued message that shared the wait about to end a wait of its own."""
+    queued = get_inbox_messages(worker_id, 1000, MessageStatus.PENDING, sender_id=caller_id)
+    ids = [message.id for message in queued if not message.is_system_notice]
+    if ids and not list_open_message_edges(ids):
+        create_delegation_edge(caller_id, worker_id, EdgeSource.SEND_MESSAGE, message_id=ids[0])
+
+
+def evaluate_completion(
+    terminal_id: str, registry: PluginRegistry | None = None, *, delivery_lock_held: bool = False
+) -> int:
     """Auto-forward ``terminal_id`` to its waiting callers if it is done.
 
     Forwards only when every condition holds: an armed open edge points into
     the terminal, the terminal has no open edge of its own toward another
-    terminal (nested delegation), no delivery to it is in flight, it has no
-    PENDING inbox message, its status is IDLE or COMPLETED, and it has shown
+    terminal (nested delegation), no delivery to it is in flight, its next
+    PENDING inbox message, if any, opened a wait of its own (a new question, so
+    the turn before it is over), its status is IDLE or COMPLETED, and it has shown
     work on the last input it was sent. The last two conditions together
     mean the turn of that input has finished; the status alone stays latched
     at the previous turn's IDLE or COMPLETED until the new turn shows, and the
@@ -568,7 +592,9 @@ def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None
     checked and the edges claimed: a delivery marks its message DELIVERED
     before it types it, and the lock is what keeps that window out of the
     check. Each edge is claimed before it is forwarded, so concurrent
-    evaluators never forward the same edge twice.
+    evaluators never forward the same edge twice. A delivery that is about to
+    type a new question calls this itself, with ``delivery_lock_held``: the
+    answer on the screen is the one before that question (#1936).
 
     Returns the number of callers told.
 
@@ -581,14 +607,16 @@ def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None
     inbound = list_open_edges_into(terminal_id, armed_only=True, exclude_reply_in_flight=True)
     if not inbound:
         return 0
-    with inbox_service.hold_delivery_if_idle(terminal_id) as held:
+    lock = inbox_service.hold_delivery_if_idle(terminal_id)
+    with nullcontext(True) if delivery_lock_held else lock as held:
         if not held:
             return 0  # a delivery is in flight; a later event or sweep re-checks
         outbound = list_open_edges_out_of(terminal_id)
         if outbound:
             _warn_if_waiting_on_undelivered(terminal_id, outbound)
             return 0
-        if get_pending_messages(terminal_id, limit=1):
+        pending = get_pending_messages(terminal_id, limit=1)
+        if pending and not list_open_message_edges([pending[0].id]):
             return 0
         if status_monitor.get_status(terminal_id) not in _DONE_STATES:
             return 0
@@ -611,7 +639,9 @@ def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None
 
         def text(edge: DelegationEdge) -> str:
             if waited is None:
-                return build_auto_forward_message(terminal_id, profile, edge.reason, last)
+                return build_auto_forward_message(
+                    terminal_id, profile, edge.reason, last, unsure=unsure
+                )
             return build_pickup_timeout_message(terminal_id, profile, waited, last)
 
         # A restart right after a message was typed leaves its edge unarmed for
@@ -625,11 +655,14 @@ def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None
             and edge.delivered_at is None
             and _opening_status(edge) == MessageStatus.DELIVERED
         ]
+        unsure = len(inbound) > 1 or was_asked_something_else(inbound[0])
+        for caller_id in callers if pending else ():
+            _keep_waiting_for_queued(caller_id, terminal_id)
         forwarded = _close_and_notify_once(
             [*inbound, *never_armed], EdgeState.AUTO_FORWARDED, terminal_id, text
         )
-    # Started after the worker's lock is released, and not waited for: the
-    # delivery takes the caller's lock and can wait out a submit confirmation.
+    # Not waited for: the delivery takes the caller's lock and can wait out a
+    # submit confirmation.
     for edge in forwarded:
         _deliver(edge.caller_id, terminal_id, registry)
     refresh_waiting_labels(edge.caller_id for edge in forwarded)
