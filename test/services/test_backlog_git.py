@@ -223,6 +223,15 @@ def test_a_repo_symlinked_out_of_the_root_is_refused_at_add(store, tmp_path, git
     assert engine.list_items("demo")["items"] == []
 
 
+def test_a_repo_symlinked_inside_the_root_is_accepted_at_add_and_reads_unknown(store, git_home):
+    _, engine, root = store
+    first = make_repo(root / "real", git_home)
+    (root / "link").symlink_to(root / "real", target_is_directory=True)
+    accepted = add_and_approve(engine, leaf(first, repo="link"))
+    assert accepted["status"] == "applied"
+    assert item(engine) == ("unknown", "source_unavailable", "unknown")
+
+
 def test_the_wire_model_carries_the_leaf_and_refuses_unknown_fields():
     from pydantic import ValidationError
 
@@ -332,8 +341,9 @@ def test_a_git_timeout_is_unknown_and_bounded(tmp_path, git_home, monkeypatch):
     fake = tmp_path / "slow-git"
     fake.mkdir()
     script = fake / "git"
-    # An absolute sleep: PATH below holds only the fake git. Without a timeout every call would
-    # answer rc 0 after five seconds, and the read would not be None.
+    # An absolute sleep: PATH below holds only the fake git. The read is None with or without a
+    # timeout, since the fake never answers "commit": only the elapsed-time bound shows that the
+    # timeout fired.
     sleep = shutil.which("sleep")
     assert sleep is not None
     script.write_text(f"#!/bin/sh\n{sleep} 5\necho {MISSING}\n")
@@ -729,11 +739,13 @@ def test_the_refresh_budget_equals_the_lock_wait():
 def test_each_git_call_is_bounded_by_the_time_left(tmp_path, monkeypatch):
     from cli_agent_orchestrator.services.done_checks import git as git_facts
 
-    clock, calls = _fake_git(monkeypatch, MISSING)
-    assert git_facts.read_contains(str(tmp_path), MISSING, "main", deadline=clock.now + 2.5) is None
+    _clock, calls = _fake_git(monkeypatch, MISSING)
+    spent = git_facts.GitBudget(2.5)
+    assert git_facts.read_contains(str(tmp_path), MISSING, "main", budget=spent) is None
     assert _timeouts(calls) == [2.5, 1.5, 0.5]
     calls.clear()
-    found = git_facts.read_contains(str(tmp_path), MISSING, "main", deadline=clock.now + 100)
+    ample = git_facts.GitBudget(100)
+    found = git_facts.read_contains(str(tmp_path), MISSING, "main", budget=ample)
     assert found == {"ref_head": MISSING, "contains": True}
     assert _timeouts(calls) == [git_facts.GIT_TIMEOUT_SECONDS] * 4
 
@@ -744,13 +756,29 @@ def test_a_spent_budget_runs_no_more_git_and_reads_unknown(tmp_path, monkeypatch
 
     # ``fit`` reads fit in the budget; the next one finds no time left. Each stop point would
     # otherwise give a different answer: no head, commit_present False, no type, contains False.
-    clock, calls = _fake_git(monkeypatch, MISSING)
-    deadline = clock.now + fit
-    assert git_facts.read_contains(str(tmp_path), MISSING, "main", deadline=deadline) is None
+    _clock, calls = _fake_git(monkeypatch, MISSING)
+    budget = git_facts.GitBudget(fit)
+    assert git_facts.read_contains(str(tmp_path), MISSING, "main", budget=budget) is None
     assert len(calls) == fit
 
 
-def test_no_deadline_reads_as_before(tmp_path, monkeypatch):
+def test_a_git_call_that_times_out_is_taken_from_the_budget(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+    from cli_agent_orchestrator.utils.git import GitFailure
+
+    clock, calls = _fake_git(monkeypatch, MISSING)
+
+    def hang(args, **kwargs):
+        clock.now += kwargs["timeout"]
+        return GitFailure("timeout", TimeoutError())
+
+    monkeypatch.setattr(git_facts, "run_git", hang)
+    budget = git_facts.GitBudget(8)
+    assert git_facts.read_contains(str(tmp_path), MISSING, "main", budget=budget) is None
+    assert budget.remaining == 3
+
+
+def test_no_budget_reads_as_before(tmp_path, monkeypatch):
     from cli_agent_orchestrator.services.done_checks import git as git_facts
 
     _clock, calls = _fake_git(monkeypatch, MISSING, step=100.0)
@@ -761,17 +789,18 @@ def test_no_deadline_reads_as_before(tmp_path, monkeypatch):
     assert _timeouts(calls) == [git_facts.GIT_TIMEOUT_SECONDS] * 4
 
 
-def test_leaves_past_the_deadline_read_unknown_and_the_item_is_unknown(store, monkeypatch):
+def test_leaves_past_the_budget_read_unknown_and_the_item_is_unknown(store, monkeypatch):
     from cli_agent_orchestrator.services.backlog import facts
     from cli_agent_orchestrator.services.done_checks import evaluate_facts
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
 
     _, engine, root = store
     for name in ("r1", "r2", "r3"):
         (root / name).mkdir()
     spec = {"all": [leaf(MISSING, repo=name) for name in ("r1", "r2", "r3")]}
     workplace = _workplace(engine)
-    clock, calls = _fake_git(monkeypatch, MISSING)
-    observed = facts.read_check(spec, workplace, True, deadline=clock.now + 5)
+    _clock, calls = _fake_git(monkeypatch, MISSING)
+    observed = facts.read_check(spec, workplace, True, budget=git_facts.GitBudget(5))
     assert observed == [{"ref_head": MISSING, "contains": True}, None, None]
     # The first leaf takes four reads, the second gets one read with the second left, the third none.
     assert _timeouts(calls) == [5, 4, 3, 2, 1]
@@ -808,3 +837,361 @@ def test_one_refresh_stops_spending_git_time_after_the_budget(store, git_home, m
         ("unknown", "source_unavailable"),
         ("unknown", "source_unavailable"),
     ]
+
+
+def test_time_outside_git_calls_is_not_taken_from_the_budget(store, git_home, monkeypatch):
+    from cli_agent_orchestrator.services.backlog import facts
+
+    _, engine, root = store
+    make_repo(root, git_home)
+    artifact = {"kind": "artifact_present@1", "path": "out"}
+    add_and_approve(engine, {"all": [artifact, leaf(MISSING), artifact, leaf(MISSING)]})
+    clock, calls = _fake_git(monkeypatch, MISSING)
+
+    def slow_artifact(spec, workplace):
+        clock.now += 10
+        return {"exists": True, "size": 1, "sha256": "a" * 64}
+
+    monkeypatch.setattr(facts, "read_artifact", slow_artifact)
+    engine.refresh("demo")
+    # The first leaf takes four of the five seconds. The second gets the one left, however long
+    # the artifacts around it took.
+    assert _timeouts(calls) == [5, 4, 3, 2, 1]
+
+
+@pytest.mark.parametrize("failure", ["conflict", "locked"])
+def test_a_retried_refresh_shares_one_budget(store, git_home, monkeypatch, failure):
+    from cli_agent_orchestrator.services.backlog import refresh
+
+    _, engine, root = store
+    make_repo(root, git_home)
+    add_and_approve(engine, leaf(MISSING))
+    _clock, calls = _fake_git(monkeypatch, MISSING)
+    attempts = []
+
+    def fail_the_first_write(slug):
+        attempts.append(slug)
+        if len(attempts) == 1:
+            if failure == "conflict":
+                raise refresh.RefreshConflict
+            raise sqlite3.OperationalError("database is locked")
+
+    engine.pause_before_write = fail_the_first_write
+    engine.refresh("demo")
+    assert len(attempts) == 2
+    assert _timeouts(calls) == [5, 4, 3, 2, 1]
+    calls.clear()
+    # The next refresh starts with a full budget again.
+    engine.pause_before_write = None
+    engine.refresh("demo")
+    assert _timeouts(calls)[0] == 5
+
+
+def test_both_rounds_of_the_start_pre_pass_share_one_budget(store, git_home, monkeypatch):
+    from cli_agent_orchestrator.services.backlog import refresh
+
+    _, engine, root = store
+    make_repo(root, git_home)
+    # The absent artifact keeps the item open, so the second round reads the git leaf again.
+    add_and_approve(engine, {"all": [leaf(MISSING), {"kind": "artifact_present@1", "path": "out"}]})
+    _clock, calls = _fake_git(monkeypatch, MISSING)
+
+    def conflict(*args):
+        raise refresh.RefreshConflict
+
+    monkeypatch.setattr(engine, "_reserve", conflict)
+    status, body = engine._reserve_with_prepass("demo", "request", None, None, 1)
+    assert (status, body["reason"]) == (409, "busy")
+    assert _timeouts(calls) == [5, 4, 3, 2, 1]
+
+
+# --- why a git leaf is unknown ---------------------------------------------------------------
+
+
+def _noted(call) -> tuple:
+    """Run ``call`` and return its result and the reason codes it noted."""
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    with git_facts.collect_unknown_reasons() as reasons:
+        result = call()
+    return result, sorted(reasons)
+
+
+def _script_git(tmp_path, monkeypatch, body: str) -> None:
+    fake = tmp_path / "script-git"
+    fake.mkdir()
+    script = fake / "git"
+    script.write_text(f"#!/bin/sh\n{body}\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake))
+
+
+def test_a_decided_read_notes_nothing(tmp_path, git_home):
+    repo = tmp_path / "repo"
+    first = make_repo(repo, git_home)
+    found, reasons = _noted(lambda: read(repo, first))
+    assert (found["contains"], reasons) == (True, [])
+    assert _noted(lambda: read(repo, MISSING)) == ({"commit_present": False}, [])
+
+
+def test_an_unknown_read_notes_a_fixed_reason(tmp_path, git_home):
+    repo = tmp_path / "private-repo"
+    first = make_repo(repo, git_home)
+    tree = git(repo, "rev-parse", "HEAD^{tree}", home=git_home)
+    separated = tmp_path / f"private{os.pathsep}dir" / "repo"
+    assert _noted(lambda: read(repo, first, "private-branch")) == (None, ["show_ref_exit_128"])
+    assert _noted(lambda: read(repo, tree)) == (None, ["not_a_commit"])
+    assert _noted(lambda: read(separated, first)) == (None, ["path_separator"])
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ('echo "private words" >&2; exit 129', "show_ref_exit_129"),
+        ("echo private-words", "bad_output"),
+        (f'case "$*" in *show-ref*) echo {MISSING};; *) exit 128;; esac', "cat_file_exit_128"),
+        (
+            f'case "$*" in *show-ref*) echo {MISSING};; *merge-base*) exit 128;; '
+            '*" -t "*) echo commit;; esac',
+            "merge_base_exit_128",
+        ),
+    ],
+)
+def test_a_failing_git_notes_which_read_failed(tmp_path, monkeypatch, body, reason):
+    _script_git(tmp_path, monkeypatch, body)
+    assert _noted(lambda: read(tmp_path, MISSING)) == (None, [reason])
+
+
+def test_git_missing_or_too_slow_notes_its_reason(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    empty = tmp_path / "no-git"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    assert _noted(lambda: read(tmp_path, MISSING)) == (None, ["unavailable"])
+    sleep = shutil.which("sleep", path=os.defpath)
+    assert sleep is not None
+    _script_git(tmp_path, monkeypatch, f"{sleep} 5")
+    monkeypatch.setattr(git_facts, "GIT_TIMEOUT_SECONDS", 0.2)
+    assert _noted(lambda: read(tmp_path, MISSING)) == (None, ["timeout"])
+
+
+def test_a_spent_budget_notes_its_reason(tmp_path):
+    from cli_agent_orchestrator.services.done_checks import git as git_facts
+
+    spent = git_facts.GitBudget(0)
+    found = _noted(lambda: git_facts.read_contains(str(tmp_path), MISSING, "main", budget=spent))
+    assert found == (None, ["budget_spent"])
+
+
+def test_a_repo_the_walk_refuses_notes_its_reason(store, tmp_path, git_home):
+    from dataclasses import replace
+
+    from cli_agent_orchestrator.services.backlog import facts
+
+    _, engine, root = store
+    outside = make_repo(tmp_path / "outside", git_home)
+    (root / "private-link").symlink_to(tmp_path / "outside", target_is_directory=True)
+    workplace = _workplace(engine)
+    linked = leaf(outside, repo="private-link")
+    assert _noted(lambda: facts.read_check(linked, workplace, True)) == (None, ["repo_unreachable"])
+    replaced = replace(workplace, root_inode=workplace.root_inode + 1)
+    assert _noted(lambda: facts.read_check(leaf(outside), replaced, True)) == (
+        None,
+        ["root_replaced"],
+    )
+    gone = replace(workplace, root=str(tmp_path / "private-gone"))
+    assert _noted(lambda: facts.read_check(leaf(outside), gone, True)) == (None, ["read_failed"])
+
+
+# --- the line names the item and is logged only when its reasons change -----------------------
+
+PREFIX = "Backlog git check unknown: "
+
+
+def _lines(caplog) -> list[str]:
+    """Every such warning so far: a fixture's refresh logs in the setup phase."""
+    return [
+        record.getMessage().removeprefix(PREFIX)
+        for record in [*caplog.get_records("setup"), *caplog.records]
+        if record.levelname == "WARNING" and record.getMessage().startswith(PREFIX)
+    ]
+
+
+def _line(reason: str, key: str = "one", workplace: str = "demo") -> str:
+    return f"workplace={workplace} item={key} reason={reason}"
+
+
+def _without_git(tmp_path, monkeypatch) -> None:
+    empty = tmp_path / "no-git"
+    empty.mkdir(exist_ok=True)
+    monkeypatch.setenv("PATH", str(empty))
+
+
+@pytest.fixture
+def absent_branch(store, git_home, caplog):
+    """An approved item whose branch does not exist, after its first refresh."""
+    _, engine, root = store
+    make_repo(root, git_home)
+    add_and_approve(engine, leaf(MISSING, ref="side"))
+    return engine, root
+
+
+def test_the_same_unknown_result_is_logged_once(absent_branch, caplog):
+    engine, _root = absent_branch
+    engine.refresh("demo")
+    engine.refresh("demo")
+    assert _lines(caplog) == [_line("show_ref_exit_128")]
+
+
+def test_a_changed_reason_is_logged_again(absent_branch, tmp_path, caplog, monkeypatch):
+    engine, _root = absent_branch
+    _without_git(tmp_path, monkeypatch)
+    engine.refresh("demo")
+    engine.refresh("demo")
+    assert _lines(caplog) == [_line("show_ref_exit_128"), _line("unavailable")]
+
+
+def test_the_same_failure_after_a_normal_read_is_logged_again(absent_branch, git_home, caplog):
+    engine, root = absent_branch
+    git(root, "branch", "-q", "side", home=git_home)
+    engine.refresh("demo")
+    assert item(engine) == ("ready", "eligible", "fail")
+    git(root, "branch", "-q", "-D", "side", home=git_home)
+    engine.refresh("demo")
+    assert _lines(caplog) == [_line("show_ref_exit_128")] * 2
+
+
+def test_each_item_is_named_with_all_its_reasons(store, git_home, caplog):
+    _, engine, root = store
+    make_repo(root, git_home)
+    tree = git(root, "rev-parse", "HEAD^{tree}", home=git_home)
+    both = {"all": [leaf(MISSING, ref="side"), leaf(tree)]}
+    add_and_approve(engine, leaf(MISSING, ref="side"))
+    add_and_approve(engine, both, key="kit:two/x")
+    engine.refresh("demo")
+    assert _lines(caplog) == [
+        _line("show_ref_exit_128"),
+        _line("not_a_commit,show_ref_exit_128", key="kit:two/x"),
+    ]
+
+
+def test_the_line_names_the_key_and_no_path_ref_or_sha(store, git_home, caplog):
+    _, engine, root = store
+    sha = make_repo(root / "private-repo", git_home)
+    add_and_approve(engine, leaf(sha, repo="private-repo", ref="private-branch"))
+    assert _lines(caplog) == [_line("show_ref_exit_128")]
+    for private in ("private", sha, str(root)):
+        assert private not in caplog.text
+
+
+def test_the_same_key_in_two_workplaces_is_logged_for_each(
+    absent_branch, tmp_path, git_home, caplog
+):
+    from cli_agent_orchestrator.services.backlog.models import LOCAL_OPERATOR, parse_intent
+
+    engine, _root = absent_branch
+    other = tmp_path / "other-work"
+    make_repo(other, git_home)
+    engine.register("other", str(other))
+    for request, body in (
+        ("add", {"key": "one", "title": "One", "check": leaf(MISSING, ref="side")}),
+        ("approve", {"key": "one"}),
+    ):
+        engine.enqueue("other", request, parse_intent({"kind": request, **body}), LOCAL_OPERATOR)
+    engine.refresh("other")
+    engine.refresh("demo")
+    assert _lines(caplog) == [
+        _line("show_ref_exit_128"),
+        _line("show_ref_exit_128", workplace="other"),
+    ]
+
+
+def test_a_retried_refresh_logs_the_result_once(absent_branch, tmp_path, caplog, monkeypatch):
+    from cli_agent_orchestrator.services.backlog import refresh
+
+    engine, _root = absent_branch
+    _without_git(tmp_path, monkeypatch)
+    attempts = []
+
+    def conflict_once(slug):
+        attempts.append(slug)
+        if len(attempts) == 1:
+            raise refresh.RefreshConflict
+
+    engine.pause_before_write = conflict_once
+    engine.refresh("demo")
+    assert len(attempts) == 2
+    assert _lines(caplog) == [_line("show_ref_exit_128"), _line("unavailable")]
+
+
+def test_a_result_that_was_never_committed_is_not_logged(
+    absent_branch, tmp_path, caplog, monkeypatch
+):
+    from cli_agent_orchestrator.services.backlog import refresh
+
+    engine, _root = absent_branch
+    _without_git(tmp_path, monkeypatch)
+
+    def conflict(slug):
+        raise refresh.RefreshConflict
+
+    engine.pause_before_write = conflict
+    with pytest.raises(refresh.RefreshConflict):
+        engine.refresh("demo")
+    assert _lines(caplog) == [_line("show_ref_exit_128")]
+
+
+def test_both_start_pre_pass_rounds_log_the_result_once(
+    absent_branch, tmp_path, caplog, monkeypatch
+):
+    from cli_agent_orchestrator.services.backlog import refresh
+
+    engine, _root = absent_branch
+    _without_git(tmp_path, monkeypatch)
+
+    def conflict(*args):
+        raise refresh.RefreshConflict
+
+    monkeypatch.setattr(engine, "_reserve", conflict)
+    engine._reserve_with_prepass("demo", "request", None, None, 1)
+    assert _lines(caplog) == [_line("show_ref_exit_128"), _line("unavailable")]
+
+
+def test_an_unread_leaf_is_not_a_recovery(store, git_home, caplog):
+    _, engine, root = store
+    make_repo(root, git_home)
+
+    def observe(generation, health):
+        enqueue(
+            engine,
+            "observe_source",
+            f"observe-{generation}",
+            source_key="feed",
+            source_generation=generation,
+            source_health=health,
+        )
+        engine.refresh("demo")
+
+    observe(1, "healthy")
+    enqueue(
+        engine,
+        "add",
+        key="one",
+        title="One",
+        check=leaf(MISSING, ref="side"),
+        source_key="feed",
+    )
+    enqueue(engine, "approve", key="one")
+    engine.refresh("demo")
+    observe(2, "degraded")
+    observe(3, "healthy")
+    assert _lines(caplog) == [_line("show_ref_exit_128")]
+
+
+def test_a_cancelled_item_is_forgotten(absent_branch):
+    engine, _root = absent_branch
+    assert len(engine._git_unknown["demo"]) == 1
+    enqueue(engine, "cancel", key="one")
+    engine.refresh("demo")
+    assert engine._git_unknown["demo"] == {}

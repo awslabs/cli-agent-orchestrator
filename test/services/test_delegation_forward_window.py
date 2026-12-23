@@ -13,6 +13,7 @@ latched IDLE and "PREVIOUS ANSWER" is on its screen. The pane itself is mocked.
 import asyncio
 import json
 import re
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -289,9 +290,13 @@ class TestDeliveryNeverPickedUp:
         assert list_open_edges_into(W1) == []
 
     def test_timeout_counts_from_the_last_input(self, unconfirmed, monkeypatch):
-        _after_last_input(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
-        unconfirmed.monitor.notify_input_sent(W1)  # e.g. a resubmission just now
-        _after_last_input(monkeypatch, 1)
+        # Stamp the second input long after the first: counted from the first, the wait is over.
+        later = unconfirmed.monitor.last_input_at(W1) + 2 * DELEGATION_PICKUP_TIMEOUT_SECONDS
+        with monkeypatch.context() as patch:
+            patch.setattr(monitor_module, "time", SimpleNamespace(monotonic=lambda: later))
+            unconfirmed.monitor.notify_input_sent(W1)  # e.g. a resubmission
+        # Not _after_last_input: the monitor's own answer is what this test checks.
+        monkeypatch.setattr(svc, "_monotonic", lambda: later + 1)
 
         assert svc.evaluate_completion(W1) == 0
 
