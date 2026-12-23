@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from itertools import islice
@@ -19,6 +20,7 @@ from typing import (
     Any,
     Callable,
     Iterable,
+    Iterator,
     Literal,
     Optional,
     Sequence,
@@ -74,6 +76,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 MEMORY_GET_LINK_CANDIDATE_LIMIT = 64
+MEMORY_FORGET_LOCK_TIMEOUT_SECONDS = 2.0
+_TOPIC_LOCK_POLL_INTERVAL_SECONDS = 0.05
 
 VALID_SEARCH_MODES = ("metadata", "bm25", "hybrid")
 
@@ -300,6 +304,34 @@ async def _offload_vault_projection(
         # Content-free by design: never log the memory key, body, or arguments.
         logger.warning("vault_projection_offload_cancelled vault=%s", vault.id)
         raise
+
+
+class MemoryNoteBusyError(RuntimeError):
+    pass
+
+
+@contextmanager
+def _topic_lock(wiki_path: Path) -> Iterator[None]:
+    wiki_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_fd = open(wiki_path.parent / f".{wiki_path.stem}.lock", "w")
+    try:
+        deadline = time.monotonic() + MEMORY_FORGET_LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise MemoryNoteBusyError(
+                        f"Memory note {wiki_path.stem!r} is busy; try again shortly."
+                    ) from None
+                time.sleep(_TOPIC_LOCK_POLL_INTERVAL_SECONDS)
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            lock_fd.close()
 
 
 class MemoryDisabledError(RuntimeError):
@@ -6442,12 +6474,25 @@ class MemoryService:
                     vault,
                 )
 
-        return self._forget_native_memory(key, scope, scope_id)
+        return await asyncio.to_thread(self._forget_native_memory, key, scope, scope_id)
 
-    def _forget_native_memory(self, key: str, scope: str, scope_id: Optional[str]) -> ForgetResult:
+    def _forget_native_memory(
+        self, key: str, scope: str, scope_id: Optional[str], *, _lock_held: bool = False
+    ) -> ForgetResult:
         """Remove only CAO-owned native state, without binding resolution."""
         wiki_path = self.get_wiki_path(scope, scope_id, key)
+        if _lock_held or not wiki_path.parent.exists():
+            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
+        with _topic_lock(wiki_path):
+            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
+
+    def _forget_native_memory_locked(
+        self, wiki_path: Path, key: str, scope: str, scope_id: Optional[str]
+    ) -> ForgetResult:
         if not wiki_path.exists():
+            if self.get_index_path(scope, scope_id).exists():
+                now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self._update_index(scope, scope_id, key, "", "", "", now_ts, "remove")
             # Drop any stale SQLite row so metadata stays consistent
             # with the wiki even when the file vanished out-of-band.
             try:
@@ -6523,9 +6568,14 @@ class MemoryService:
         native: Optional[ForgetResult] = None
         operation_error: Optional[Exception] = None
         operation_traceback: Any = None
-        with vault_projection_lock(
-            vault,
-            timeout=VAULT_PROJECTION_LOCK_INTERACTIVE_TIMEOUT_S,
+        with (
+            vault_projection_lock(
+                vault,
+                timeout=VAULT_PROJECTION_LOCK_INTERACTIVE_TIMEOUT_S,
+            ),
+            _topic_lock(
+                self.get_wiki_path(binding.scope, scope_id, key),
+            ),
         ):
             try:
                 with self._get_db_session() as db:
@@ -6592,7 +6642,9 @@ class MemoryService:
                 # Native peers are CAO-owned and must be removed to avoid leaving an
                 # invisible same-key copy after a vault-bound forget.
                 try:
-                    native = self._forget_native_memory(key, binding.scope, scope_id)
+                    native = self._forget_native_memory(
+                        key, binding.scope, scope_id, _lock_held=True
+                    )
                 except Exception as exc:
                     operation_error = exc
                     operation_traceback = exc.__traceback__

@@ -730,3 +730,32 @@ class TestHeaderCommentOnlySpoofEscaped:
         memory = svc._parse_wiki_file(wiki_path, text, entry)
         assert memory is not None
         assert memory.id != "deadbeef"
+
+
+class TestBusyNoteDuringImport:
+    def test_busy_replacement_is_rejected_and_import_continues(
+        self, svc, backend, bundle, monkeypatch
+    ):
+        from cli_agent_orchestrator.services.memory_service import MemoryNoteBusyError
+
+        _write_topic(bundle, "a", "A body")
+        _write_topic(bundle, "busy-note", "B body")
+        _write_topic(bundle, "c", "C body")
+        _run(svc.store("old b", scope="global", key="busy-note"))
+        real_forget = svc.forget
+
+        async def fake_forget(key, *args, **kwargs):
+            if key == "busy-note":
+                raise MemoryNoteBusyError("Memory note 'busy-note' is busy; try again shortly.")
+            return await real_forget(key, *args, **kwargs)
+
+        monkeypatch.setattr(svc, "forget", fake_forget)
+
+        report = backend.import_bundle(bundle, "global", "replace", False)
+
+        assert report.imported == 2
+        assert report.rejected == 1
+        assert "busy-note.md" in report.errors
+        assert "busy" in report.errors["busy-note.md"]
+        assert "A body" in _stored_text(svc, "a")
+        assert "C body" in _stored_text(svc, "c")
