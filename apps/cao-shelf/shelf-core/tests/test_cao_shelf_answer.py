@@ -880,8 +880,6 @@ def test_start_schema_and_python_spec_agree_on_model() -> None:
         assert prop["pattern"] == f"^{MODEL_ID_PATTERN}$"
 
 
-
-
 def test_profiles_are_cached_for_a_minute(rig: ActionsRig) -> None:
     rig.actions.profiles()
     rig.now += 59

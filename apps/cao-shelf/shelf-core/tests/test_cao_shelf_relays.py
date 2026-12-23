@@ -435,7 +435,10 @@ def test_relay_start_model_bad_characters_is_refused(rig: RelayRig) -> None:
 
 def test_relay_start_and_attach_with_model_sends_model_to_cao(rig: RelayRig) -> None:
     out = rig.relays.create(
-        {"acknowledge_risk": True, "start": dict(start_body("withmodel"), model="claude-sonnet-4-6")}
+        {
+            "acknowledge_risk": True,
+            "start": dict(start_body("withmodel"), model="claude-sonnet-4-6"),
+        }
     )
     assert out["session"] == "withmodel"
     posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
