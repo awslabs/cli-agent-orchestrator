@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
     Any,
+    Collection,
     Dict,
     List,
     NamedTuple,
@@ -72,7 +73,10 @@ from cli_agent_orchestrator.models.delegation import (
 from cli_agent_orchestrator.models.flow import Flow
 from cli_agent_orchestrator.models.inbox import InboxMessage, MessageStatus
 from cli_agent_orchestrator.models.kiro_engine import canonical_kiro_engine
-from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+from cli_agent_orchestrator.utils.sqlite_connection import (
+    RollbackOnFailedCommitConnection,
+    closing_transaction,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -349,6 +353,51 @@ class MemoryWriteEventModel(Base):
     created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
 
 
+class MemoryUsageEventModel(Base):
+    """One content-free receipt that an agent used memory, or a count of lost receipts.
+
+    Written and pruned only by ``services/memory_usage_receipt.py``, over its own
+    short-wait connection; declared here so ``create_all`` makes the table.
+    """
+
+    __tablename__ = "memory_usage_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    kind = Column(String, nullable=False)
+    terminal_id = Column(String, nullable=True)
+    origin = Column(String, nullable=False)
+    channel = Column(String, nullable=True)
+    mode = Column(String, nullable=True)
+    detail = Column(String, nullable=True)
+    query_mark = Column(String, nullable=True)
+    result_count = Column(Integer, nullable=False)
+    result_bytes = Column(Integer, nullable=True)
+    outcome = Column(String, nullable=False)
+    created_at = Column(UTCDateTime, nullable=False)
+
+    __table_args__ = (
+        Index("ix_memory_usage_events_terminal", "terminal_id", "origin", "kind"),
+        Index("ix_memory_usage_events_created_at", "created_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+
+class MemoryUsageNoteModel(Base):
+    """A note named by one ``memory_usage_events`` row. ``key`` is blank once forgotten."""
+
+    __tablename__ = "memory_usage_notes"
+
+    event_id = Column(Integer, primary_key=True)
+    position = Column(Integer, primary_key=True)
+    key = Column(String, nullable=False)
+    scope = Column(String, nullable=False)
+    scope_id = Column(String, nullable=True)
+    source_kind = Column(String, nullable=False)
+    section = Column(String, nullable=True)
+
+    __table_args__ = (Index("ix_memory_usage_notes_key", "key", "scope"),)
+
+
 class KeptTerminalModel(Base):
     """A finished child terminal CAO is keeping instead of tearing down (#1225).
 
@@ -534,6 +583,8 @@ LAUNCH_TARGET_KINDS = ("installed", "ephemeral", "workflow")
 # rollback of ANOTHER terminal's failed create: the create that made the session
 # failed and, seeing no other row in it, killed the session. A row that joined
 # it anyway (written without this process's lifecycle lock) died with it.
+# ``idle_timeout`` (#89) is a child agent closed by the idle-timeout sweep after
+# ``terminal.idle_timeout.idle_minutes`` without work.
 LAUNCH_END_REASONS = (
     "launch_failed",
     "deleted",
@@ -543,6 +594,7 @@ LAUNCH_END_REASONS = (
     "kept_expired",
     "kept_evicted",
     "creator_rollback",
+    "idle_timeout",
 )
 
 
@@ -997,9 +1049,28 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
     Herdr terminal's rows: ``status_monitor`` never sees them. Read only. Raises on a database
     fault: the caller decides what an unreadable store means.
     """
+    return get_quiet_since(terminal_ids, (status,))
+
+
+def get_quiet_since(
+    terminal_ids: List[str], quiet_statuses: Collection[str]
+) -> Dict[str, Optional[datetime]]:
+    """Roughly when each terminal's current run of QUIET status rows began (#89).
+
+    The same reading as :func:`get_waiting_since`, for a SET of statuses: the first row
+    after the newest row whose status is not in ``quiet_statuses``, taken only when the
+    newest row is itself quiet. A run of ``completed`` then ``idle`` rows is one quiet
+    stretch. A terminal whose newest row is not quiet, or that has no row in its
+    current launch (:func:`_launch_window_lower`), gets ``None``: nothing says how long
+    it has been quiet. The time is approximate for the reasons given there.
+
+    Read only. Raises on a database fault: the caller decides what an unreadable store
+    means.
+    """
+    quiet = list(quiet_statuses)
     since: Dict[str, Optional[datetime]] = {}
-    if not terminal_ids:
-        return since
+    if not terminal_ids or not quiet:
+        return {terminal_id: None for terminal_id in terminal_ids}
     with SessionLocal() as db:
         for terminal_id in terminal_ids:
             lower = _launch_window_lower(db, terminal_id)
@@ -1008,14 +1079,14 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
                 in_window.append(LaunchStatusEventModel.created_at > lower)
             last_other = (
                 db.query(func.max(LaunchStatusEventModel.id))
-                .filter(*in_window, LaunchStatusEventModel.status != status)
+                .filter(*in_window, LaunchStatusEventModel.status.notin_(quiet))
                 .scalar()
             )
             first = (
                 db.query(LaunchStatusEventModel.created_at)
                 .filter(
                     *in_window,
-                    LaunchStatusEventModel.status == status,
+                    LaunchStatusEventModel.status.in_(quiet),
                     LaunchStatusEventModel.id > (last_other or 0),
                 )
                 .order_by(LaunchStatusEventModel.id.asc())
@@ -1692,7 +1763,10 @@ def _ensure_db_dir() -> None:
 
 # Module-level singletons
 _ensure_db_dir()
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False, "factory": RollbackOnFailedCommitConnection},
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

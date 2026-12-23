@@ -85,6 +85,10 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
       "idle_window_minutes": 60,
       "max_per_session": 5,
       "on_cap": "teardown_oldest"
+    },
+    "idle_timeout": {
+      "enabled": false,
+      "idle_minutes": 60
     }
   },
   "apps": {
@@ -112,6 +116,15 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
   "tasks": {
     "enabled": false
   },
+  "backlog": {
+    "enabled": false,
+    "max_heavy": 2,
+    "attempts": {
+      "enabled": false,
+      "external_ttl_seconds": 900,
+      "reservation_seconds": 900
+    }
+  },
   "ephemeral": {
     "enabled": false,
     "allow_runtime_in_workflows": false,
@@ -137,11 +150,12 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
 ```
 
 Every top-level key is optional — omit any section/key you don't want to override; `ConfigService` fills in built-in defaults.
-The `events`, `ephemeral`, `decisions`, `model_tiers`, `kiro` and `tasks` blocks are read outside `ConfigService`. See
+The `events`, `ephemeral`, `decisions`, `model_tiers`, `kiro` and `tasks` blocks are read outside `ConfigService`, and so is the `backlog` block. See
 [Ephemeral agents (`ephemeral`)](#ephemeral-agents-ephemeral) below for every `ephemeral` key,
 [Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`,
-[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`, and
-[Tasks (`tasks`)](#tasks-tasks) for `tasks`.
+[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`,
+[Tasks (`tasks`)](#tasks-tasks) for `tasks`, and
+[Backlog (`backlog`)](#backlog-backlog) for `backlog`.
 
 ## `cao config` CLI
 
@@ -251,6 +265,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `role_family.enabled` | `false` | Opt into local [role-family agent scopes](memory.md#memory-scopes) for ephemeral helpers. |
 | `briefing.enabled` | `false` | Opt into [worker briefing packs](memory.md#briefing-a-worker) for local assign and handoff. Nested under `memory.briefing`; no environment override. |
 | `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
+| `usage_receipt.enabled` | `false` | Opt into [usage receipts](memory.md#usage-receipts): which notes agents open with `memory_get`. Only a literal `true` turns it on. Nested under `memory.usage_receipt`; no environment override. |
 | `store_scope_feedback.enabled` | `false` | Opt into a one-line scope reach description on successful MCP stores and an advisory two-call move (store in project, then forget global only after success) for newly created repository-specific global notes. Set with `cao config set memory.store_scope_feedback.enabled true`. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
@@ -315,8 +330,9 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 #### Obsidian vault
 
 `memory.vault` is an optional configuration for one managed Obsidian vault,
-set as one whole object with `cao config set memory.vault '<json object>'` or
-directly in `settings.json` (subkeys are not settable). It defines the vault
+built by `cao memory vault init`, set as one whole object with
+`cao config set memory.vault '<json object>'`, or edited directly in
+`settings.json` (subkeys are not settable). It defines the vault
 root, mappings from vault-relative folders to memory scopes, and the
 CAO-owned managed folder. The environment variable
 `CAO_MEMORY_VAULT_ENABLED` can only disable that configuration; it cannot
@@ -360,6 +376,13 @@ CAO's default backend is [tmux](tmux.md). [herdr](https://herdr.dev/) is an expe
   [Keep finished agents](terminal-lifecycle.md#keep-finished-agents-for-workshops-and-debugging).
   A bad value is refused by `cao config set`, and logged and treated as off when it
   is already in the file. It has no environment variable.
+- `idle_timeout`: close child agents that have been idle for `idle_minutes` (1 to
+  10080, default 60). Off by default; turn it on with
+  `cao config set terminal.idle_timeout.enabled true`. Root terminals, busy agents,
+  agents waiting for another agent's reply, agents with pending inbox messages and kept
+  agents are never closed. See
+  [Close idle agents](terminal-lifecycle.md#close-idle-agents). Bad values are refused
+  and treated as off the same way as `keep_finished`. It has no environment variable.
 
 Select a backend for a single run without touching `settings.json`:
 
@@ -614,8 +637,16 @@ or non-integer value turns attempts off, and status reports
 integer from 60 to 3600) is how long a started attempt waits for its task to be
 assigned. `backlog.max_heavy` (default 2, an integer from 0 to 16) caps live
 heavy attempts per workplace. Out-of-range values for either behave the same
-way. None of these settings appears in the config output. Restart the
-server after a change.
+way. `backlog.mcp.enabled` (default off; only the exact value `true`) lets
+agents file backlog requests with `caller_id` and registers the four backlog MCP
+tools, and it takes effect only while attempts are effective in a local
+installation ([agents and MCP](backlog.md#agents-and-mcp)). The
+`backlog.wake` block (default off) turns on the [wake dry run](backlog.md#wakes);
+it needs effective attempts. With a mode of `dry_run` or `on`, a bad value in it,
+an unknown mode, or a `wake` value that isn't an object reports
+`"wake": "invalid_settings"` and behaves as off. None of these
+settings appears in the config output. Restart the server, and the MCP server,
+after a change.
 
 ## Environment variable reference
 
@@ -702,7 +733,7 @@ A number of other `CAO_*` variables (runtime/process-identity vars like `CAO_TER
 | `CAO_HOME_DIR` | `~/.aws/cli-agent-orchestrator` | str (path) | Base directory for all CAO state. See [Data directory](#data-directory-cao_home_dir) above. |
 | `CAO_INSTANCE_LABEL` | *(none)* | str | A short name for this server, such as `Cluster Mode`. `GET /health` reports it as `instance_label`, and the web UI shows it beside the title and in the browser tab, so two open UIs (a local server and a cluster supervisor) can be told apart. Display only. `/health` is open in every auth mode, so anyone who can reach the server can read it: do not put anything private in it. |
 
-Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CAO_PYTE_MIDBURST_PROBE_S` (default `1.0`, the minimum interval between mid-burst PROCESSING probes; see [Event-Driven Architecture](event-driven-architecture.md#status-monitor-servicesstatus_monitorpy--publisher--consumer)), both read in `constants.py`. The pipe-pane liveness watchdog (issue #388, `services/fifo_reader.py`) adds six more of these ad-hoc vars, read directly via `_env_int`/`_env_float` in `constants.py` rather than through `ConfigService` — they have no `settings.json` mapping like the rows in the table above:
+Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CAO_PYTE_MIDBURST_PROBE_S` (default `1.0`, the minimum interval between mid-burst PROCESSING probes; see [Event-Driven Architecture](event-driven-architecture.md#status-monitor-servicesstatus_monitorpy--publisher--consumer)), both read in `constants.py`. The pipe-pane liveness watchdog (issue #388, `services/fifo_reader.py`) adds seven more of these ad-hoc vars, read directly via `_env_int`/`_env_float` in `constants.py` rather than through `ConfigService` — they have no `settings.json` mapping like the rows in the table above (`CAO_PIPE_LIVENESS_CHECK_INTERVAL_S` reads through `_env_positive_float` and `CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED` through `_env_positive_int`, and both replace a non-positive value with the default; the rest read via `_env_int`/`_env_float`):
 
 | Env var | Default | Type | Purpose |
 |---|---|---|---|
@@ -712,6 +743,7 @@ Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CA
 | `CAO_PIPE_LIVENESS_MAX_REARM_FAILURES` | `5` | int | Consecutive failed re-arm attempts before the watchdog gives up on a terminal. |
 | `CAO_PIPE_LIVENESS_COLD_START_GRACE_S` | `3.0` | float | Grace period after a terminal is registered before a FIFO that has never delivered a single byte is treated as a cold-start stall (harness-control#93) instead of "still booting". |
 | `CAO_PIPE_LIVENESS_MAX_COLD_START_ATTEMPTS` | `5` | int | Consecutive cold-start re-arm attempts (rearm() succeeded but the pipe still never delivered) before the watchdog gives up on a terminal — a separate failure class and counter from `CAO_PIPE_LIVENESS_MAX_REARM_FAILURES`, which only counts rearm() raising. |
+| `CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED` | `32` | int | Minimum folded (whitespace-stripped) length below which the whitespace-folded fallback match may not decide that the FIFO side reached the pane; an exact row match of the whole pane or of two or more non-blank rows is trusted without it. A non-positive value falls back to the default (read via `_env_positive_int`, so `0` cannot disable the floor). Guards against a short pane tail (a lone prompt row) coinciding with stale FIFO content and hiding a stall. |
 
 The `cao fleet` / `cao worker` commands ([control planes](control-planes.md#remote-fleets)) add two more, read directly in `utils/fleet.py`. They are the only configuration those commands take, and neither has a default: without both, every leaf exits with `No fleet configured.` rather than falling back to the local server.
 

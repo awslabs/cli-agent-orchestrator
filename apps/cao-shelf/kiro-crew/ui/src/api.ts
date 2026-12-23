@@ -27,7 +27,7 @@ import type {
   StopPlan,
   StopPlanRequest,
   Unchanged,
-} from './types'
+} from 'shelf-core-ui/types'
 
 export const BASE = '/apps/cao-shelf/api'
 

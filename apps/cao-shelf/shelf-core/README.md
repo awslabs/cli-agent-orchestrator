@@ -6,7 +6,8 @@ to ask a conductor, answer a waiting terminal, start a session and stop a sessio
 
 This folder holds the shared Python package `cao_shelf`. Every host of the CAO Shelf imports
 it. A host adds only its own page and the HTTP routes it serves. It does not copy this
-package into the repository.
+package into the repository. The `ui/` folder holds host-neutral TypeScript modules for the
+page. Each host imports them through a build alias (see `ui/README.md`).
 
 ## How hosts use it
 
@@ -70,6 +71,7 @@ The package uses only the Python standard library (3.11 or newer). Nothing in it
 | Path | Contents |
 |------|----------|
 | `cao_shelf/` | The package (see the module table above) |
+| [ui/](ui/README.md) | Shared front-end modules (TypeScript, host-neutral). No host SDK imports. |
 | [api-contract.md](api-contract.md), [schemas/](schemas/) | The contract between the backend and every page. The Kiro Crew page generates its TypeScript types from the schemas. |
 | [fixtures/](fixtures/README.md) | Invented CAO data and the expected shelf output, made by `fixtures/_gen/make_fixtures.py` |
 | `scripts/check_fixtures.py` | Checks that the committed fixtures equal the generator output and validate against `schemas/` |

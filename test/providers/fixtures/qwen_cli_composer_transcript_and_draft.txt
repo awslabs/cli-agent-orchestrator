@@ -1,0 +1,9 @@
+  > CAO record this retained draft only once
+  △ Update check skipped (registry error) — run /update to retry.
+  ✕ [API Error: Connection error. (cause: fetch failed)] (Press Ctrl+Y to retry)
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> CAO record this retained draft only once
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ➜ qwen-fixture-ws · fixture-local-model                                                             ⚠ Safe Mode
+  ⏸ Ask permissions (shift + tab to cycle)

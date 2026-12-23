@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import App from '../src/App'
 import { RELAY_RISK, RELAY_RISK_DETAIL } from '../src/chat'
-import type { RelaySummary, ShelfRelay, ShelfResponse } from '../src/types'
+import type { RelaySummary, ShelfRelay, ShelfResponse } from 'shelf-core-ui/types'
 import { err, mockBackend, quiet } from './helpers'
 import { resetStub, stubState, withoutChatLauncher } from './sdk-stub'
 

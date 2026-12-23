@@ -229,6 +229,13 @@ def get_backlog_mode() -> str:
     return configured_mode(_load())
 
 
+def is_backlog_mcp_enabled() -> bool:
+    """Whether the backlog MCP tools register: one settings read, as for the task tools."""
+    from cli_agent_orchestrator.utils.backlog_mode import mcp_enabled
+
+    return mcp_enabled(_load(), True)
+
+
 def get_backlog_activation(local_installation: bool) -> tuple[str, str, int | None]:
     """Read the backlog mode, attempts mode and external TTL from one startup settings read."""
     mode, attempts, numbers = get_backlog_activation_settings(local_installation)
@@ -237,26 +244,37 @@ def get_backlog_activation(local_installation: bool) -> tuple[str, str, int | No
 
 def get_backlog_activation_settings(
     local_installation: bool,
-) -> tuple[str, str, dict[str, int | None]]:
-    """The backlog mode, attempts mode and every attempts number, from one settings read."""
+) -> tuple[str, str, dict[str, Any]]:
+    """The backlog mode, attempts mode and every attempts and wake number, from one settings read.
+
+    ``mcp_enabled`` is 1 only when 2c's agent principals are on: attempts effective in a local
+    installation and ``backlog.mcp.enabled`` exactly true. ``wake_mode`` and ``wake_reason`` are
+    slice 3's activation; the ``wake_*`` numbers are present only when every wake key is valid.
+    """
     from cli_agent_orchestrator.utils.backlog_mode import (
         attempts_mode,
         configured_mode,
         external_ttl_seconds,
         max_heavy,
+        mcp_enabled,
         reservation_seconds,
+        wake_numbers,
+        wake_reason,
+        wakes_mode,
     )
 
     settings = _load()
-    return (
-        configured_mode(settings),
-        attempts_mode(settings, local_installation),
-        {
-            "external_ttl_seconds": external_ttl_seconds(settings),
-            "reservation_seconds": reservation_seconds(settings),
-            "max_heavy": max_heavy(settings),
-        },
-    )
+    attempts = attempts_mode(settings, local_installation)
+    numbers: dict[str, Any] = {
+        "external_ttl_seconds": external_ttl_seconds(settings),
+        "reservation_seconds": reservation_seconds(settings),
+        "max_heavy": max_heavy(settings),
+        "mcp_enabled": int(mcp_enabled(settings, local_installation)),
+    }
+    numbers["wake_mode"] = wakes_mode(settings, attempts, numbers)
+    numbers["wake_reason"] = wake_reason(settings, attempts, numbers)
+    numbers |= {f"wake_{key}": value for key, value in (wake_numbers(settings) or {}).items()}
+    return configured_mode(settings), attempts, numbers
 
 
 def settings_readable() -> bool:
@@ -860,6 +878,81 @@ def get_keep_finished_settings() -> KeepFinishedSettings:
     return parse_keep_finished_block(block)
 
 
+# Close idle child agents (#89). Machine-wide and off by default: an assigned worker is
+# addressable and long-lived, so being idle between messages is its normal state, and a
+# minutes-scale window that deletes it could lose work its supervisor still means to ask
+# for. ``idle_minutes`` defaults to the keep-finished window, and has the same bounds.
+IDLE_TIMEOUT_SETTING = "terminal.idle_timeout"
+IDLE_TIMEOUT_DEFAULTS: Dict[str, Any] = {
+    "enabled": False,
+    "idle_minutes": 60,
+}
+IDLE_TIMEOUT_MINUTES_RANGE = KEEP_FINISHED_WINDOW_RANGE
+
+
+class IdleTimeoutSettingsError(ValueError):
+    """``terminal.idle_timeout`` in settings.json holds a value CAO refuses.
+
+    Same contract as :class:`KeepFinishedSettingsError`: raised at load time with a
+    message naming the dotted key, so ``cao config set`` refuses it and writes nothing.
+    """
+
+
+class IdleTimeoutSettings(NamedTuple):
+    """The validated ``terminal.idle_timeout`` block (#89)."""
+
+    enabled: bool
+    idle_minutes: int
+
+
+def parse_idle_timeout_block(block: Any) -> IdleTimeoutSettings:
+    """Validate a ``terminal.idle_timeout`` object; absent keys take their defaults.
+
+    Raises:
+        IdleTimeoutSettingsError: the block is not an object, names an unknown key,
+            or holds a value of the wrong type or outside its range.
+    """
+    if block is None:
+        block = {}
+    if not isinstance(block, dict):
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING} must be an object with the keys "
+            f"{', '.join(IDLE_TIMEOUT_DEFAULTS)} (got {type(block).__name__})"
+        )
+    unknown = sorted(set(block) - set(IDLE_TIMEOUT_DEFAULTS))
+    if unknown:
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING} has unknown key(s) {', '.join(unknown)}; "
+            f"the known keys are {', '.join(IDLE_TIMEOUT_DEFAULTS)}"
+        )
+    merged = {**IDLE_TIMEOUT_DEFAULTS, **block}
+    enabled = merged["enabled"]
+    if not isinstance(enabled, bool):
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING}.enabled must be true or false (got {enabled!r})"
+        )
+    minutes = merged["idle_minutes"]
+    low, high = IDLE_TIMEOUT_MINUTES_RANGE
+    # bool is an int subclass and 1.5 is not a whole number of minutes: both refused.
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not low <= minutes <= high:
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING}.idle_minutes must be a whole number from {low} to {high} "
+            f"(got {minutes!r})"
+        )
+    return IdleTimeoutSettings(enabled=enabled, idle_minutes=minutes)
+
+
+def get_idle_timeout_settings() -> IdleTimeoutSettings:
+    """Read ``terminal.idle_timeout`` from settings.json (no environment override).
+
+    Absent means the defaults, so off. A present but invalid block RAISES
+    :class:`IdleTimeoutSettingsError`; the sweep catches it and behaves as off.
+    """
+    terminal = _load().get("terminal", {})
+    block = terminal.get("idle_timeout") if isinstance(terminal, dict) else None
+    return parse_idle_timeout_block(block)
+
+
 def get_max_terminals() -> Optional[int]:
     """Max terminals this node will track, or None for unlimited.
 
@@ -924,6 +1017,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "lint_enabled": True,
         "learning_enabled": False,
         "store_scope_feedback": {"enabled": False},
+        "usage_receipt": {"enabled": False},
         "instruction_promotion_enabled": False,
         "explain_enabled": True,
         "non_accessing_inspection": True,
@@ -1120,6 +1214,15 @@ def is_memory_receipt_enabled() -> bool:
     try:
         receipt = get_memory_settings().get("receipt", {})
         return isinstance(receipt, dict) and receipt.get("enabled") is True
+    except Exception:
+        return False
+
+
+def is_memory_usage_receipt_enabled() -> bool:
+    """Only a literal ``true`` records which notes agents open (no environment override)."""
+    try:
+        usage_receipt = get_memory_settings().get("usage_receipt", {})
+        return isinstance(usage_receipt, dict) and usage_receipt.get("enabled") is True
     except Exception:
         return False
 
@@ -1653,6 +1756,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``briefing.enabled`` (bool) — opt-in worker briefing packs.
         ``role_family.enabled`` (bool) — opt-in local role-family memory identity.
         ``store_scope_feedback.enabled`` (bool) — opt-in store reply guidance.
+        ``usage_receipt.enabled`` (bool) — opt-in receipts of the notes agents open.
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
         ``injection.write_project_files`` (bool) — opt-in provider project-file writes.
@@ -1712,6 +1816,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         "role_family.enabled",
         "receipt.enabled",
         "store_scope_feedback.enabled",
+        "usage_receipt.enabled",
     }:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool")
@@ -1870,6 +1975,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(feedback, dict):
                 feedback = {}
             memory["store_scope_feedback"] = {**feedback, "enabled": coerced}
+        elif key == "usage_receipt.enabled":
+            usage_receipt = memory.get("usage_receipt", {})
+            if not isinstance(usage_receipt, dict):
+                usage_receipt = {}
+            memory["usage_receipt"] = {**usage_receipt, "enabled": coerced}
         elif key == "parser.lenient":
             parser = memory.get("parser", {})
             if not isinstance(parser, dict):

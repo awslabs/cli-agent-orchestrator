@@ -9,12 +9,15 @@ from dataclasses import dataclass
 from typing import Any, Iterator, cast
 
 from cli_agent_orchestrator.services.done_checks import (
+    BACKLOG_KINDS,
+    GIT_CONTAINS,
     MAX_ARTIFACT_BYTES,
     PERSON_ACCEPTANCE_CHANNEL,
     canonical_hash,
     evaluate_facts,
-    validate_check,
 )
+from cli_agent_orchestrator.services.done_checks import git as git_facts
+from cli_agent_orchestrator.services.done_checks import validate_check
 
 from .models import LOCAL_OPERATOR, Result, Workplace
 
@@ -30,7 +33,7 @@ def validated_hash(check: dict | None, root: str) -> str | None:
     if check is None:
         return None
     try:
-        return validate_check(check, root)
+        return validate_check(check, root, BACKLOG_KINDS)
     except (OSError, ValueError):
         return None
 
@@ -85,6 +88,40 @@ def read_artifact(spec: dict, workplace: Workplace) -> dict | None:
             return {"exists": True, "size": size, "sha256": digest.hexdigest()}
 
 
+def read_git(
+    spec: dict, workplace: Workplace, budget: git_facts.GitBudget | None = None
+) -> dict | None:
+    """Read a git leaf from a repository reached from the pinned root with no symlink."""
+    directory_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    with ExitStack() as stack:
+        directory = os.open(workplace.root, directory_flags)
+        stack.callback(os.close, directory)
+        root = os.fstat(directory)
+        if (root.st_dev, root.st_ino) != (workplace.root_device, workplace.root_inode):
+            git_facts.note_unknown("root_replaced")
+            return None
+        repo = spec["repo"]
+        segments = [] if repo == "." else repo.split("/")
+        if any(segment in ("", ".", "..") for segment in segments):
+            return None
+        try:
+            for segment in segments:
+                directory = os.open(segment, directory_flags, dir_fd=directory)
+                stack.callback(os.close, directory)
+        except OSError:
+            # A symlink on the way, or a directory that is missing or can't be opened.
+            git_facts.note_unknown("repo_unreachable")
+            return None
+        walked = os.fstat(directory)
+        path = os.path.join(workplace.root, *segments)
+        # git takes a path: it must still name the directory the walk reached.
+        named = os.stat(path, follow_symlinks=False)
+        if (named.st_dev, named.st_ino) != (walked.st_dev, walked.st_ino):
+            git_facts.note_unknown("repo_moved")
+            return None
+        return git_facts.read_contains(path, spec["commit"], spec.get("ref", "main"), budget=budget)
+
+
 def _children(spec: dict) -> list[dict] | None:
     return spec.get("all", spec.get("any"))
 
@@ -105,16 +142,26 @@ def addressed_to_local_operator(check: dict | None) -> bool:
     )
 
 
-def read_check(spec: dict, workplace: Workplace, source_available: bool) -> Any:
+def read_check(
+    spec: dict,
+    workplace: Workplace,
+    source_available: bool,
+    budget: git_facts.GitBudget | None = None,
+) -> Any:
+    """Read a check's facts. ``budget`` bounds the git reads only."""
     children = _children(spec)
     if children is not None:
-        return [read_check(child, workplace, source_available) for child in children]
+        return [read_check(child, workplace, source_available, budget) for child in children]
     if spec["kind"] == "person_accepted@1" or not source_available:
         return None
     try:
+        if spec["kind"] == GIT_CONTAINS:
+            return read_git(spec, workplace, budget)
         return read_artifact(spec, workplace)
     except Exception:
         # Fact adapters may fail independently of each other; their inputs are private.
+        if spec["kind"] == GIT_CONTAINS:
+            git_facts.note_unknown("read_failed")
         return None
 
 

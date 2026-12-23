@@ -5255,10 +5255,18 @@ def attach_output_pipeline(
         get_backend().stop_pipe_pane(s, w)
         get_backend().pipe_pane(s, w, p)
 
+    def _fifo_buffer_tail(t: str = terminal_id) -> str:
+        return status_monitor.get_buffer(t)
+
+    def _fifo_screen_display(t: str = terminal_id) -> Optional[str]:
+        return status_monitor.get_screen_display(t)
+
     created = fifo_manager.create_reader(
         terminal_id,
         pane_probe=_probe_pane,
         rearm=_rearm_pipe,
+        fifo_buffer_probe=_fifo_buffer_tail,
+        fifo_screen_probe=_fifo_screen_display,
         cold_start_check=not replace_existing,
     )
     if created is False:
@@ -5908,7 +5916,9 @@ def _normalized_box_text(text: str) -> str:
     return "".join(character.casefold() for character in text if character.isalnum())
 
 
-def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
+def _message_in_composer(
+    terminal_id: str, message: str, *, require_whole_draft: bool = False
+) -> Optional[bool]:
     """Whether the current editable composer contains the message text, if knowable.
 
     Three answers, and the difference between the last two is load-bearing:
@@ -5926,6 +5936,10 @@ def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
       treating it like ``False`` (its worker is fresh, see
       ``redeliver_dropped_message_with_boundary``).
 
+    With ``require_whole_draft``, only a matching draft allows recovery.
+    Even a known empty box is inconclusive: a fast reply can clear it before
+    any execution evidence reaches the monitor.
+
     The pane can retain historical deliveries, so cursor-adjacent or transcript
     text is never an input boundary; only the provider's own composer is.
     """
@@ -5938,11 +5952,38 @@ def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
     if composer is None:
         return None
     certain = getattr(composer, "certain_prefix", composer)
+    if require_whole_draft:
+        # False would authorize a second paste after a fast submission.
+        if certain == composer and composer.split() == message.split():
+            return True
+        return None
     if probe in _normalized_box_text(certain):
         return True
     if certain != composer and probe in _normalized_box_text(composer):
         return None
     return False
+
+
+def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
+    """A Kimi paste repaint alone can earn a fresh PROCESSING stamp.
+
+    ``None`` means the box cannot be read and no activity followed the send.
+    """
+    try:
+        provider = provider_manager.get_provider(terminal_id)
+    except ValueError:
+        return False
+    if getattr(provider, "requires_whole_draft_for_inbox", False) is not True:
+        return False
+    composer = _capture_current_composer_region(terminal_id)
+    if composer is None:
+        # A collapsed paste or an unknown frame can still hold the draft, and
+        # a running turn hides the box too. Only activity tells them apart.
+        started = _worker_is_started_direct(terminal_id, provider, accept_retained_completed=False)
+        return False if started else None
+    # Any readable draft can cause the repaint. Only the recovery path
+    # decides if it matches the message closely enough to retry Enter.
+    return bool(composer)
 
 
 def _message_visible_in_box(terminal_id: str, message: str) -> bool:
@@ -6041,9 +6082,8 @@ def redeliver_dropped_message_with_boundary(
     out: it says whether the agent is working, not whether the composer is
     empty. With this gate on, the full re-send runs only when
     ``_message_in_composer`` returned ``False`` -- the provider read its own
-    composer and the message is not in it. When the composer cannot be read
-    (``None``: no ``extract_current_composer``) nothing is sent and the drop is
-    logged, exactly as for providers without a probe.
+    composer and the message is not in it. A provider that requires a
+    whole-draft match never permits a full inbox re-send.
 
     ``screen_may_show_previous_turn`` tells the direct probe that a COMPLETED on
     screen may be the receiver's EARLIER turn; see
@@ -6076,8 +6116,9 @@ def redeliver_dropped_message_with_boundary(
     prove this attempt was accepted.
 
     ``boundary_samples``, when given, is handed to the full re-send's
-    ``dispatch_input`` and receives both of its samples. It is left untouched
-    when nothing is sent and by the bare Enter, which takes one sample.
+    ``dispatch_input`` and receives both of its samples. The bare Enter takes one
+    sample, so it only sets ``bare_enter_sent`` there. It is left untouched when
+    nothing is sent.
     """
     if provider is None:
         try:
@@ -6094,7 +6135,13 @@ def redeliver_dropped_message_with_boundary(
             accept_retained_completed=not screen_may_show_previous_turn,
         ):
             return True, None
-    in_composer = _message_in_composer(terminal_id, message)
+    if (
+        full_resend_requires_composer_evidence
+        and getattr(provider, "requires_whole_draft_for_inbox", False) is True
+    ):
+        in_composer = _message_in_composer(terminal_id, message, require_whole_draft=True)
+    else:
+        in_composer = _message_in_composer(terminal_id, message)
     if in_composer is True:
         # The bare Enter is machine-originated input too, and it is the ONE
         # recovery that does not go through ``dispatch_input`` -- so #896's
@@ -6136,14 +6183,14 @@ def redeliver_dropped_message_with_boundary(
         )
         boundary = status_monitor.output_generation(terminal_id)
         send_special_key(terminal_id, "Enter")
+        if boundary_samples is not None:
+            boundary_samples.bare_enter_sent = True
         return False, boundary
     if full_resend_requires_composer_evidence and in_composer is None:
-        # The composer cannot be read, so a full re-send might land on top of
-        # the first paste and submit the instruction twice. Send nothing; the
-        # caller's own deadline classifies the outcome.
+        # A re-send could duplicate the first paste or submit someone else's draft.
         logger.warning(
-            "Delivery to %s not accepted and its composer cannot be read; "
-            "skipping full re-send to avoid a duplicate task (attempt %d)",
+            "Delivery to %s unconfirmed: composer cannot be read or the draft cannot be verified. "
+            "Skipping full re-send (attempt %d)",
             terminal_id,
             attempt,
         )
@@ -6332,6 +6379,12 @@ async def _confirm_worker_started_or_resubmit(
     samples too and has the same in-between window: its wait gets the same
     check, with the samples of that re-send. A bare Enter takes one sample and
     a skipped redelivery takes none, so neither has a window to judge.
+
+    A bare Enter is sent only when the composer showed the task. If the wait
+    after it sees nothing but the composer now reads empty, the task left the
+    input box: the turn was too fast to show a PROCESSING frame, and it counts
+    as started instead of being typed again (#1524). An unreadable composer is
+    not that evidence, and neither is an empty one while the status is ERROR.
     """
     if provider is None:
         try:
@@ -6429,6 +6482,17 @@ async def _confirm_worker_started_or_resubmit(
             redelivery_earlier = redelivery_samples.earlier_if_resampled()
         if await started_after(dispatch_generation, redelivery_earlier):
             return True
+        if redelivery_samples.bare_enter_sent:
+            composer = await asyncio.to_thread(_capture_current_composer_region, terminal_id)
+            # A provider that failed on the task also goes back to an empty prompt.
+            # Leave that to the next attempt, whose re-send is refused on ERROR.
+            if composer == "" and status_monitor.get_status(terminal_id) != TerminalStatus.ERROR:
+                logger.info(
+                    "First task to %s: the composer showed the task before the bare Enter "
+                    "and is empty after it; counting it as started rather than typing it again",
+                    terminal_id,
+                )
+                return True
 
     return False
 
@@ -7422,17 +7486,21 @@ class DispatchBoundarySamples:
       point before the pane write. ``None`` when the backend never called the
       hook or the sample failed, in which case the earlier one was returned.
 
+    ``bare_enter_sent`` is set by a redelivery that only pressed Enter on the
+    text already in the composer, which takes neither sample.
+
     A status stamped above the first and not above the second was earned from
     output that landed between them: old output, not evidence of this send. The
     first-task confirmation uses that to tell this case from "no output at all"
     (see ``_confirm_worker_started_or_resubmit``).
     """
 
-    __slots__ = ("before_preparation", "before_write")
+    __slots__ = ("before_preparation", "before_write", "bare_enter_sent")
 
     def __init__(self) -> None:
         self.before_preparation: Optional[int] = None
         self.before_write: Optional[int] = None
+        self.bare_enter_sent = False
 
     def earlier_if_resampled(self) -> Optional[int]:
         """The earlier sample, but only when a later one was taken at the pane write."""

@@ -14,10 +14,10 @@ or later; on Node 20 it refuses and asks for a newer Node.
 |---|---|
 | Install exact dependencies (needs the npm registry once; `node_modules` is git-ignored) | `npm ci` |
 | Type check | `npm run typecheck` |
-| Lint (`eslint.config.js`: no `dangerouslySetInnerHTML`, no inline `style` or `target` on DOM elements) | `npm run lint` |
+| Lint (`eslint.config.js`: no `dangerouslySetInnerHTML`, no inline `style` or `target` on DOM elements; lints `src/` and `shelf-core/ui/` with the same rules) | `npm run lint` |
 | Component tests | `npm test -- --run` (one file: `npm test -- --run useShelf`, `dialogs`, `a11y`) |
 | Component tests with the coverage floors in `vitest.config.ts` | `npm run test:coverage` |
-| Regenerate `src/types.ts` from `../../shelf-core/schemas/*.json` (every response body has a schema; no hand-typed shapes in `src/api.ts`) | `npm run gen:types` (`test/types.test.ts` fails on drift) |
+| Regenerate `../../shelf-core/ui/types.ts` from `../../shelf-core/schemas/*.json` (every response body has a schema; no hand-typed shapes in `src/api.ts`) | `npm run gen:types` (`test/types.test.ts` fails on drift) |
 | Build the committed bundle `bundle/index.mjs` | `npm run build` |
 | Bundle guards (no HTML sinks, no direct fetch, no status "running", under 120 KB) | `npm run check:bundle` |
 | All the page's checks (rebuilds `bundle/` but does not compare it with the committed one) | `npm run check` |
@@ -70,9 +70,15 @@ the dashboard chrome and the exact host look are only on the real host.
 
 * Every CAO string is a React text node. No `dangerouslySetInnerHTML`, no markdown, no
   `href` or `src` from data (the source rules test greps for them).
-* Colours come from host tokens only: `src/styles.ts` reads an allowlisted set of
-  `var(--x)` with no fallback value, defines no variables, has no dark-mode branch and no
-  colour literal. `test/styles.test.ts` and `test/kit-imports.test.ts` enforce it. Dark
+* Host-neutral modules (`types.ts`, `format.ts`, `styles.ts`, `Section.tsx`) live in
+  [`../../shelf-core/ui/`](../../shelf-core/ui/README.md) and are imported through the
+  `shelf-core-ui` alias (`vite.config.ts`, `vitest.config.ts`, `tsconfig.json`).
+  `scripts/inputs_hash.py` includes them in the bundle input hash. The shared files have no
+  `node_modules` above them, so `tsconfig.json` sets `typeRoots` to this folder's
+  `node_modules`: without it, `tsc` cannot find `react` or `react/jsx-runtime` for them.
+* Colours come from host tokens only: `shelf-core/ui/styles.ts` reads an allowlisted set
+  of `var(--x)` with no fallback value, defines no variables, has no dark-mode branch and
+  no colour literal. `test/styles.test.ts` and `test/kit-imports.test.ts` enforce it. Dark
   mode is whatever the host paints. No inline `style` props (the `no-restricted-syntax` rule
   in `eslint.config.js`).
 * Session-level wording follows PROPOSAL 4.3: idle age, never "running"; "last message N

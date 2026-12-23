@@ -326,32 +326,49 @@ class ProfileParamDecl(BaseModel):
         return data
 
 
-def _first_non_finite_number(value: Any, path: str, seen: set[int]) -> Optional[str]:
-    """Return the key path of the first non-finite float in ``value``, or ``None``.
+def _non_finite_segments(value: Any, seen: set[int]) -> Optional[List[str]]:
+    """Return the path segments to the first non-finite float in ``value``, deepest first.
 
-    Walks nested dicts, lists, and tuples. A container already visited is skipped, which
-    bounds the walk on a YAML document whose anchors alias one structure many times
-    or make it contain itself.
+    The path is built on the way back out of the recursion, only once there is a hit. Each
+    live frame holds a reference to its own key or index and no path string, so memory
+    during the walk is O(depth), where a path built for every child on the way in held
+    one growing string per active frame, O(depth squared) in the key bytes. Returns
+    ``None`` when there is no hit and ``[]`` when ``value`` itself is the hit.
     """
     if isinstance(value, float):
-        return None if math.isfinite(value) else path
+        return None if math.isfinite(value) else []
     if isinstance(value, dict):
         if id(value) in seen:
             return None
         seen.add(id(value))
         for key, item in value.items():
-            found = _first_non_finite_number(item, f"{path}.{key}", seen)
+            found = _non_finite_segments(item, seen)
             if found is not None:
+                found.append(f".{key}")
                 return found
     elif isinstance(value, (list, tuple)):
         if id(value) in seen:
             return None
         seen.add(id(value))
         for index, item in enumerate(value):
-            found = _first_non_finite_number(item, f"{path}[{index}]", seen)
+            found = _non_finite_segments(item, seen)
             if found is not None:
+                found.append(f"[{index}]")
                 return found
     return None
+
+
+def _first_non_finite_number(value: Any, path: str, seen: set[int]) -> Optional[str]:
+    """Return the key path of the first non-finite float in ``value``, or ``None``.
+
+    Walks nested dicts, lists, and tuples. A container already visited is skipped, which
+    bounds the walk on a YAML document whose anchors alias one structure many times
+    or make it contain itself. ``path`` names ``value`` and prefixes the result.
+    """
+    segments = _non_finite_segments(value, seen)
+    if segments is None:
+        return None
+    return path + "".join(reversed(segments))
 
 
 class AgentProfile(BaseModel):

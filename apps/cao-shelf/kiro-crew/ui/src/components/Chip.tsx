@@ -1,7 +1,7 @@
 import { Badge } from '@kirocrew/app-sdk/ui'
 import { useShelfCtx } from '../context'
-import { ageWords } from '../format'
-import type { Terminal } from '../types'
+import { ageWords } from 'shelf-core-ui/format'
+import type { Terminal } from 'shelf-core-ui/types'
 
 /** Ages are computed from `last_active` against `now` (the page's ticking clock), not read from the
  *  shelf, so they keep moving between polls while the backend answers "unchanged". */

@@ -47,6 +47,7 @@ from urllib.parse import urlsplit
 
 from cli_agent_orchestrator.agent_plugins.containment import resolve_within_root
 from cli_agent_orchestrator.agent_plugins.models import Finding, MappedServer, Severity
+from cli_agent_orchestrator.agent_plugins.untrusted_text import escape_and_cap
 from cli_agent_orchestrator.agent_plugins.validation import (
     DEFAULT_SPEC_VERSION,
     MCP_SCHEMA_FILENAME,
@@ -56,6 +57,7 @@ from cli_agent_orchestrator.agent_plugins.validation import (
     rules_for_schema_id,
     unsupported_version_hint,
 )
+from cli_agent_orchestrator.models.agent_profile import _first_non_finite_number
 
 logger = logging.getLogger(__name__)
 
@@ -260,16 +262,24 @@ class MappedMcpResult:
     valid: bool = True
     """Whether the DOCUMENT is usable -- not whether every entry mapped.
 
-    False only for an envelope-level defect: not an object, a missing or
-    mismatched ``$schema``, an unknown top-level key, or ``mcpServers`` that is
-    not an object. In each case there is no well-formed entry left to preserve.
+    False only for a document-level defect: not an object, a missing or
+    mismatched ``$schema``, an unknown top-level key, ``mcpServers`` that is
+    not an object, or a non-finite number anywhere in the file. The first four
+    leave no well-formed entry to preserve. For the last, ``NaN``, ``Infinity``
+    and ``-Infinity`` are not JSON and an overflowing literal such as ``1e400``
+    reads as infinity, so the whole file is refused as ``mcp.invalid_json`` even
+    when only one entry holds one and its siblings are clean (#1842).
 
     A per-entry failure NEVER sets this False, even when it happens to every
     entry (review 4 item 3 on #584). That is the distinction the reviewer asked
     for, and it is load-bearing downstream: ``cao plugin validate`` exits
     non-zero only for an unloadable package, so a document whose entries were
     individually skipped still exits 0, and ``mcp_delivery`` reports
-    ``unusable_config`` only for the envelope case.
+    ``unusable_config`` only for a document-level defect.
+
+    A non-finite number is not a per-entry failure in this sense, even when it
+    sits inside one entry: it is found where the file is read, before any entry
+    is checked, so it refuses the file whole.
 
     A plugin's **skills are unaffected** either way (§7.2.2.2, §10.1).
     """
@@ -1009,7 +1019,11 @@ def load_and_map(
 
     try:
         cfg = json.loads(contained.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        # json.loads reads NaN, Infinity and -Infinity (not JSON) and 1e400 as non-finite (#1842).
+        bad_path = _first_non_finite_number(cfg, MCP_FILENAME, set())
+        if bad_path is not None:
+            return _non_finite_result(bad_path)
+    except (OSError, ValueError, RecursionError) as exc:
         return MappedMcpResult(
             findings=(
                 Finding(
@@ -1028,6 +1042,26 @@ def load_and_map(
         )
 
     return map_mcp_config(root, data_dir, cfg, provider=provider, plugin_schema_id=plugin_schema_id)
+
+
+def _non_finite_result(bad_path: str) -> MappedMcpResult:
+    """Refuse the whole ``mcp.json``: it holds a number no provider can be given (#1842)."""
+    return MappedMcpResult(
+        findings=(
+            Finding(
+                severity=Severity.SKIPPED,
+                code="mcp.invalid_json",
+                spec_ref="§7.2.2",
+                message=(
+                    f"mcp.json holds a non-finite number at {escape_and_cap(bad_path)}; "
+                    f"the plugin's MCP configuration is skipped. Its skills are unaffected."
+                ),
+                path=MCP_FILENAME,
+            ),
+        ),
+        present=True,
+        valid=False,
+    )
 
 
 def is_pre_expanded(entry: Mapping[str, Any]) -> bool:

@@ -5,8 +5,10 @@ import json
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal, cast
 from uuid import uuid4
+
+from cli_agent_orchestrator.services.done_checks import git as git_facts
 
 from . import conductor, facts, history, requests, store, tasks
 from .models import (
@@ -20,12 +22,16 @@ from .models import (
     Hold,
     Item,
     ObserveSource,
+    Principal,
     Projection,
     Result,
     Rule,
     Snapshot,
     State,
 )
+
+# Principal.trust's values.
+Trust = Literal["advisory", "authenticated", "system"]
 
 
 def _available(snapshot: Snapshot, item: Item, now: int) -> bool:
@@ -35,9 +41,18 @@ def _available(snapshot: Snapshot, item: Item, now: int) -> bool:
     return source is not None and source.available(now)
 
 
-def prepare_facts(plan: requests.Plan, now: int) -> dict[str, Any]:
+def prepare_facts(
+    plan: requests.Plan, now: int, budget: git_facts.GitBudget
+) -> tuple[dict[str, Any], dict[str, set[str] | None]]:
+    """Read the facts of every open approved check. A git leaf read after ``budget`` is spent is
+    unknown.
+
+    The second mapping has every open approved item by key: the reason codes of its unknown git
+    reads, empty when none was unknown, or None when its check wasn't read.
+    """
     snapshot = plan.snapshot
     observations = {}
+    git_unknown: dict[str, set[str] | None] = {}
     for item in snapshot.items.values():
         projection = snapshot.projections.get(item.item_id)
         if (
@@ -46,13 +61,18 @@ def prepare_facts(plan: requests.Plan, now: int) -> dict[str, Any]:
             or (projection is not None and projection.state in ITEM_FINAL)
         ):
             continue
+        git_unknown[item.key] = None
         if item.check is not None and facts.frozen_check_is_valid(
             item.check, item.check_hash, snapshot.workplace.root
         ):
-            observations[item.item_id] = facts.read_check(
-                item.check, snapshot.workplace, _available(snapshot, item, now)
-            )
-    return observations
+            available = _available(snapshot, item, now)
+            with git_facts.collect_unknown_reasons() as reasons:
+                observations[item.item_id] = facts.read_check(
+                    item.check, snapshot.workplace, available, budget
+                )
+            if available:
+                git_unknown[item.key] = reasons
+    return observations, git_unknown
 
 
 def _save_item(connection: sqlite3.Connection, workplace: str, item: Item) -> None:
@@ -182,6 +202,23 @@ def _save_outcome(
         return
     if isinstance(intent, Add):
         record("item_created", item_version=1)
+        for item in outcome.approved:
+            # Inherited: the group receipt's stored actor and trust approved it. Group approvals
+            # are the local operator's alone, so the trust is the operator approval's `advisory`.
+            trust = cast(Trust, item.approval_trust)
+            history.record(
+                connection,
+                workplace,
+                now,
+                "approved",
+                item_id=item.item_id,
+                actor=Principal(str(item.approved_by), trust, "http"),
+                mirror=mirror,
+                request_id=request.request_id,
+                check_hash=item.check_hash,
+                via="inherited",
+                trust=trust,
+            )
     elif isinstance(intent, Approve):
         if intent.group is not None:
             connection.execute(
