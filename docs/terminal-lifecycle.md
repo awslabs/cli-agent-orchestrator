@@ -146,8 +146,9 @@ Once a minute, CAO closes a terminal only when all of these hold:
   other terminal with no creator, is never closed;
 - its status is `idle` or `completed`, checked again just before the close. A busy
   agent, one waiting on your answer, one in `error`, and one whose status CAO cannot
-  read are left alone. On the **tmux** backend that includes every child from before a
-  server restart whose status still reads `unknown`: it stays open until you delete it;
+  read are left alone. After a server restart on the **tmux** backend, CAO re-attaches
+  the terminals that survived and reads their status again, so they can be closed too.
+  One whose status stays `unknown` is left open until you delete it;
 - it has **no pending inbox messages**: someone still means to reach it;
 - it is **not waiting for a reply** from another agent. A supervisor that assigned work
   is idle until its workers answer, so it stays open until they do;
@@ -171,7 +172,7 @@ once, under the first reason it stays open, or under what happened to it:
 | Key | Meaning |
 |---|---|
 | `closed` | closed by this pass |
-| `deferred` | chosen to close, but the delete could not finish; tried again next pass |
+| `deferred` | chosen to close, but the delete could not finish, so its record stays. Later passes can count it as `unknown` and not try again; delete it with `cao agent cancel --delete <id>` |
 | `errors` | reading or closing the terminal failed; the pass went on with the rest |
 | `not_eligible` | not a child (no creator), or a launch that never finished starting |
 | `kept` | kept by `terminal.keep_finished` |
