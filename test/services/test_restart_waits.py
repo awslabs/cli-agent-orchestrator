@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sqlite3
 import sys
 from contextlib import contextmanager
 from test.services.test_delegation_callback_service import live  # noqa: F401
@@ -32,6 +33,7 @@ from unittest.mock import MagicMock
 import pytest
 from sqlalchemy import event
 from sqlalchemy import text as sql
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from cli_agent_orchestrator.clients import database
@@ -994,3 +996,170 @@ class TestTheStartupStep:
         _status(busy, TerminalStatus.PROCESSING)
         svc.recover_waits_after_restart(registry)
         assert busy.delivered == [(S, W, registry)]
+
+
+@contextmanager
+def _right_before(at, run, times=1):
+    """Another process runs ``run`` right before the first ``times`` reads that ``at`` picks.
+
+    A lock it takes makes that read fail at once, and is gone afterwards.
+    """
+    engine = database.SessionLocal.kw["bind"]
+    other = sqlite3.connect(engine.url.database, isolation_level=None)
+    hits = []
+
+    def before(_connection, cursor, statement, parameters, *_rest):
+        if statement.startswith("SELECT") and len(hits) < times and at(statement, parameters):
+            hits.append(statement)
+            cursor.execute("PRAGMA busy_timeout = 0")
+            other.execute(run)
+
+    def unlock(_context):
+        if other.in_transaction:
+            other.execute("ROLLBACK")
+
+    event.listen(engine, "before_cursor_execute", before)
+    event.listen(engine, "handle_error", unlock)
+    try:
+        yield hits
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+        event.remove(engine, "handle_error", unlock)
+        other.close()
+
+
+LOCK = "BEGIN EXCLUSIVE"
+
+
+def _waits_on_a_worker(statement, _parameters):
+    return "delegation_edges.worker_id = ? AND delegation_edges.state = ?" in statement
+
+
+def _tasks_not_started(statement, _parameters):
+    return "delegation_edges.source = ? AND delegation_edges.state = ?" in statement
+
+
+def _every_wait(statement, _parameters):
+    return statement.endswith(
+        "WHERE delegation_edges.closed_at IS NULL ORDER BY delegation_edges.id"
+    )
+
+
+def _second_wait(statement, parameters):
+    return "delegation_edges.id = ?" in statement and parameters[-1] == 2
+
+
+def _damage_the_first_wait():
+    with database.SessionLocal() as db:
+        db.execute(sql("UPDATE delegation_edges SET created_at = 'half' WHERE id = 1"))
+        db.commit()
+
+
+class TestADatabaseError:
+    """It says nothing about the row, so it is no reason to leave a wait out."""
+
+    @pytest.fixture(
+        params=[
+            (lambda: database.list_open_edges_into(W), _waits_on_a_worker),
+            (lambda: database.list_unarmed_assign_edges(W), _tasks_not_started),
+            (lambda: database.list_open_edges(), _every_wait),
+        ],
+        ids=["into a worker", "not started", "all"],
+    )
+    def reader(self, request, busy):  # noqa: F811
+        for caller in (C, S, C):
+            svc.create_delegation_edge(caller, W, EdgeSource.ASSIGN)
+        return request.param
+
+    def test_it_is_not_taken_for_a_damaged_wait(self, reader, caplog):
+        read, _ = reader
+        _damage_the_first_wait()
+        with _right_before(_second_wait, LOCK) as hits, pytest.raises(OperationalError):
+            read()
+        assert len(hits) == 1
+        assert "row 2" not in caplog.text
+        assert [e.id for e in read()] == [2, 3]
+
+    def test_it_does_not_start_a_search_for_damage(self, reader):
+        read, listing = reader
+        reads = []
+        engine = database.SessionLocal.kw["bind"]
+        listener = lambda *args: reads.append(args[2])  # noqa: E731
+        with _right_before(listing, LOCK), pytest.raises(OperationalError):
+            event.listen(engine, "before_cursor_execute", listener)
+            try:
+                read()
+            finally:
+                event.remove(engine, "before_cursor_execute", listener)
+        assert len(reads) == 1
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            "DELETE FROM delegation_edges WHERE id = 2",
+            "UPDATE delegation_edges SET state = 'replied', closed_at = created_at WHERE id = 2",
+        ],
+        ids=["deleted", "closed"],
+    )
+    def test_a_wait_that_ends_during_the_search_is_not_damaged(self, reader, change, caplog):
+        read, _ = reader
+        _damage_the_first_wait()
+        with _right_before(_second_wait, change) as hits:
+            assert [e.id for e in read()] == [3]
+        assert len(hits) == 1
+        assert "row 1" in caplog.text
+        assert "row 2" not in caplog.text
+
+    @pytest.mark.parametrize("damaged", [True, False])
+    def test_a_short_one_does_not_cost_the_caller_of_an_ended_worker_its_notice(
+        self, busy, damaged  # noqa: F811
+    ):
+        _armed(C, W)
+        _armed(S, W)
+        if damaged:
+            _damage_the_first_wait()
+        with _right_before(_second_wait if damaged else _waits_on_a_worker, LOCK) as hits:
+            svc.handle_worker_ended(W, "was deleted")
+        assert len(hits) == 1
+        assert [n.split("]")[0] for n in _notices(S)] == ["[CAO worker ended"]
+
+    def test_a_long_one_closes_no_wait_of_an_ended_worker(self, busy):  # noqa: F811
+        _armed(S, W)
+        with _right_before(_waits_on_a_worker, LOCK, times=9), pytest.raises(OperationalError):
+            svc.handle_worker_ended(W, "was deleted")
+        assert _edge_states() == ["open"]
+        svc.handle_worker_ended(W, "was deleted")
+        assert len(_notices(S)) == 1
+        assert _all_waits_closed()
+
+    def test_the_caller_still_gets_a_lost_reply(self, busy):  # noqa: F811
+        """Its mark is cleared by then, so nothing would tell the caller later."""
+        _armed(S, W)
+        _send(W, S, "the final answer")
+        database.delete_terminal(W, end_reason="deleted")
+        with _right_before(_waits_on_a_worker, LOCK, times=9) as hits:
+            _fail_next(busy, S)
+        assert hits
+        (notice,) = _notices(S)
+        assert "the final answer" in notice
+        assert _all_waits_closed()
+
+    def test_a_short_one_does_not_hide_a_reply(self, busy):  # noqa: F811
+        _armed(S, W)
+        with _right_before(_waits_on_a_worker, LOCK) as hits:
+            _send(W, S, "answer")
+        assert len(hits) == 1
+        _run_dry(busy)
+        assert [m.message for m in _inbox(S)] == ["answer"]
+        assert _all_waits_closed()
+
+    def test_a_short_one_does_not_cost_the_waits_their_repair(self, busy):  # noqa: F811
+        """The repair runs once per start, and an unlinked reply ends as "went idle"."""
+        _armed(S, W)
+        create_inbox_message(W, S, "answer")
+        with _right_before(_every_wait, LOCK) as hits:
+            _restart(busy)
+        assert len(hits) == 1
+        _run_dry(busy)
+        assert [m.message for m in _inbox(S)] == ["answer"]
+        assert _all_waits_closed()

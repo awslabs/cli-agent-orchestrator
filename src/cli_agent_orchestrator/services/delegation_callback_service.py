@@ -14,7 +14,20 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Callable, Collection, Dict, Iterable, Iterator, List, Mapping, Optional, Set
+from typing import (
+    Callable,
+    Collection,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    TypeVar,
+)
+
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from cli_agent_orchestrator.backends.base import TerminalBackend
 from cli_agent_orchestrator.backends.registry import peek_backend
@@ -68,6 +81,8 @@ from cli_agent_orchestrator.services.terminal_service import OutputMode
 from cli_agent_orchestrator.utils.event import terminal_id_from_topic
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 _REASON_TEXT = {
     EdgeReason.NO_CALLBACK: "did not call send_message",
@@ -370,6 +385,18 @@ def _repair_waiting_labels() -> None:
     _publisher.repair()
 
 
+def _try_twice(step: Callable[[], _T]) -> _T:
+    """Run ``step`` again if the database fails, for example because it is locked.
+
+    Only for a step that is safe to repeat and has no later try: without it, a caller
+    would miss its notice or get a false one.
+    """
+    try:
+        return step()
+    except OperationalError:
+        return step()
+
+
 def on_send_message(sender_id: str, receiver_id: str, message_id: int, expect_reply: bool) -> None:
     """Apply the edge rules for one send_message. Best-effort.
 
@@ -383,7 +410,8 @@ def on_send_message(sender_id: str, receiver_id: str, message_id: int, expect_re
     whose edge opened or closed has its ``cao.waiting`` label refreshed; marking
     a reply changes no count, so only a reply already delivered refreshes it.
     """
-    owed = [e for e in list_open_edges_into(sender_id) if e.caller_id == receiver_id]
+    inbound = _try_twice(lambda: list_open_edges_into(sender_id))
+    owed = [e for e in inbound if e.caller_id == receiver_id]
     if owed:
         # The reply ends the wait once it is delivered, not when it is stored
         # (reply-delivery-failure D1): inbox_service closes these as replied.
@@ -623,7 +651,8 @@ def handle_worker_ended(
     ``build_worker_ended_message``). An inbound edge with a reply in flight is
     left open with no notice: the reply's delivery outcome settles it (D8).
     """
-    inbound = list_open_edges_into(terminal_id, exclude_reply_in_flight=True)
+    # Deletion goes on after an error here, and closes the waits without a notice.
+    inbound = _try_twice(lambda: list_open_edges_into(terminal_id, exclude_reply_in_flight=True))
     notified: List[DelegationEdge] = []
     if inbound:
         profile = (get_terminal_metadata(terminal_id) or {}).get("agent_profile")
@@ -781,11 +810,14 @@ def _tell_caller_if_replier_ended(
         refresh_waiting_labels([edge.caller_id])
         return
     text = build_reply_lost_message(edge.worker_id, reason, reply, uncertain=uncertain)
-    others = [
-        e.id
-        for e in list_open_edges_into(edge.worker_id, exclude_reply_in_flight=True)
-        if e.caller_id == edge.caller_id
-    ]
+    others: List[int] = []
+    try:
+        inbound = list_open_edges_into(edge.worker_id, exclude_reply_in_flight=True)
+        others = [e.id for e in inbound if e.caller_id == edge.caller_id]
+    except SQLAlchemyError as exc:
+        # The reply still goes out: its mark is gone. The next restart ends the other waits.
+        name = type(exc).__name__
+        logger.warning("delegation: other waits on %s stay open: %s", edge.worker_id, name)
     if _close_and_notify(edge, EdgeState.WORKER_ENDED, edge.worker_id, text, others):
         _deliver(edge.caller_id, edge.worker_id, registry)
         refresh_waiting_labels([edge.caller_id])
@@ -885,7 +917,7 @@ def recover_waits_after_restart(registry: PluginRegistry | None = None) -> None:
     """
     for step in (_resume_waits, _open_missing_waits, _report_failures, _end_lost_waits):
         with _keep_going(step.__name__):
-            step(registry)
+            _try_twice(lambda: step(registry))
 
 
 @contextmanager

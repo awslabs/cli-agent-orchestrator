@@ -5824,15 +5824,22 @@ def close_delegation_edge_with_message(
 
 
 def _read_each(query: Any, model: Any, read: Any) -> List[Any]:
-    """``read`` the rows of ``query`` by age; one that fails is logged by its id and skipped."""
+    """``read`` the rows of ``query`` by age; a damaged one is logged by its id and skipped.
+
+    Damaged means that a value cannot be read, now or by ``read``. A database error, such as a
+    lock, says nothing about the row: it goes to the caller, who would else miss a good row.
+    """
+    damage = (ValueError, TypeError)
     try:
         return [read(row) for row in query.order_by(model.id)]
-    except Exception:  # noqa: BLE001 - find the damaged row and keep the others
+    except damage:  # find the damaged row and keep the others
         found = []
         for (row_id,) in query.with_entities(model.id).order_by(model.id).all():
             try:
-                found.append(read(query.filter(model.id == row_id).one()))
-            except Exception as exc:  # noqa: BLE001 - its text could hold a message's text
+                row = query.filter(model.id == row_id).one_or_none()
+                if row is not None:  # else it was deleted or settled in between
+                    found.append(read(row))
+            except damage as exc:  # its text could hold a message's text
                 name = f"{model.__tablename__} row {row_id}: {type(exc).__name__}"
                 logger.warning("Skipped damaged %s", name)
         return found
