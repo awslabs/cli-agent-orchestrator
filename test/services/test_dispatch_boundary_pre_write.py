@@ -397,9 +397,7 @@ class TestFastTurnAfterStaleOutput:
                 earlier_dispatch_generation=samples.earlier_if_resampled(),
             )
 
-        # An unreadable box is never pasted into again.
-        writes = first_writes if composer is False else 1
-        assert (len(backend.written), started) == (writes, first_started)
+        assert (len(backend.written), started) == (first_writes, first_started)
         assert set(backend.written) == {TASK}
 
     def test_inbox_path(
@@ -439,8 +437,9 @@ class TestStatusStampedAtTheEarlierSampleIsNotWindowEvidence:
     "earned in the window" and must not switch the composer fallback on.
     """
 
-    # Only an empty box is pasted into again: an unreadable one gets nothing.
-    @pytest.mark.parametrize("composer", [False], ids=["composer-empty"])
+    @pytest.mark.parametrize(
+        "composer", [False, None], ids=["composer-empty", "composer-unreadable"]
+    )
     @pytest.mark.asyncio
     async def test_dropped_paste_is_sent_again_not_counted_as_started(
         self, isolated_memory_db, composer
@@ -531,8 +530,9 @@ class TestFullResendAfterStaleOutput:
     task again.
     """
 
-    # Only an empty box is pasted into again: an unreadable one gets nothing.
-    @pytest.mark.parametrize("composer", [False], ids=["composer-empty"])
+    @pytest.mark.parametrize(
+        "composer", [False, None], ids=["composer-empty", "composer-unreadable"]
+    )
     @pytest.mark.parametrize("turn", [[C], [I, C]], ids=["turn-completed", "turn-idle-completed"])
     @pytest.mark.asyncio
     async def test_fast_turn_after_the_resend_is_not_typed_again(

@@ -67,7 +67,9 @@ If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery r
 | read its composer holding anything else, such as a collapsed paste (`[Pasted text #4 +299 lines]`) or other text | nothing is sent; the drop is logged |
 | not read its composer (all other providers) | nothing is sent; the drop is logged |
 
-A full re-send is never attempted unless the composer reads as exactly empty: otherwise it could paste a second copy on top of the first and submit both. A new worker's first task follows the same rule. There, a box holding one collapsed paste at least as large as the task gets one bare Enter on the first attempt. If the task still does not start, it is reported as `task_not_started`, and the report says the box held something.
+A full re-send is never attempted unless the composer reads as exactly empty: otherwise it could paste a second copy on top of the first and submit both.
+
+A new worker's first task (`assign`, `handoff`) is never pasted again onto a box that reads as holding something, or that was seen holding something on an earlier attempt. A box holding one collapsed paste at least as large as the task gets one bare Enter on the first attempt. If the task still does not start, it is reported as `task_not_started`, and the report says the box held something. Known limit: a box that cannot be read keeps the first task's full re-send, because stopping it would lose recoveries that work today. It may paste a second copy when only the Enter was lost.
 
 A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent. No provider has both a composer reader and a direct status probe today, so the full re-send row is not reached by any shipped provider.
 

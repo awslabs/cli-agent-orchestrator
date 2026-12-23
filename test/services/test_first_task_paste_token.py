@@ -244,8 +244,10 @@ def test_a_token_smaller_than_the_task_gets_nothing():
     assert sent == []
 
 
-def test_other_text_in_the_box_is_never_pasted_over():
-    _, sent = run_first_task(reader(CodexProvider), "codex_composer_draft.txt")
+@pytest.mark.parametrize("message", [TASK, "go"])
+def test_other_text_in_the_box_is_never_pasted_over(message):
+    # A task too short to probe for still has its box read.
+    _, sent = run_first_task(reader(CodexProvider), "codex_composer_draft.txt", message)
     assert sent == []
 
 
@@ -256,9 +258,11 @@ def test_an_empty_box_still_gets_the_dropped_paste_again(message):
     assert sent == [("paste", True)] * ts._DEFERRED_SUBMIT_MAX_RESUBMITS
 
 
-def test_a_box_that_cannot_be_read_gets_nothing():
+def test_a_box_that_cannot_be_read_keeps_todays_re_send():
+    # A known limit: the box may hold the first paste, but stopping here would
+    # lose recoveries that work today.
     _, sent = run_first_task(reader(CodexProvider), "codex_composer_unreadable.txt")
-    assert sent == []
+    assert sent == [("paste", True)] * ts._DEFERRED_SUBMIT_MAX_RESUBMITS
 
 
 def test_a_box_that_held_the_paste_and_then_reads_empty_is_not_pasted_again():

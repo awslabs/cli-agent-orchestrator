@@ -6112,10 +6112,10 @@ def redeliver_dropped_message_with_boundary(
     ``dispatch_input`` and receives both of its samples. It is left untouched
     when nothing is sent and by the bare Enter, which takes one sample.
 
-    A full re-send needs a box read as exactly empty. One that holds anything
-    (a collapsed paste, ``ComposerPasteToken``, content unknown; other text; an
-    ambiguous tail) or cannot be read gets nothing, and so does a delivery whose
-    ``watch`` saw the box hold something before. ``enter_on_paste_token`` (new
+    A full re-send never lands on a box read as holding anything (a collapsed
+    paste, ``ComposerPasteToken``, content unknown; other text; an ambiguous
+    tail), nor on one a delivery's ``watch`` saw holding something before. A box
+    that cannot be read keeps the paths above. ``enter_on_paste_token`` (new
     worker only) allows one bare Enter, on attempt 1, for a box holding just one
     paste token at least as large as *message*: CAO's own paste into a box it
     started empty.
@@ -6216,10 +6216,10 @@ def redeliver_dropped_message_with_boundary(
             attempt,
         )
         return False, None
-    # Without a box read as text, ``False`` can only come from a test double of
-    # the check; the real one returns it only after reading the box.
-    empty = composer == "" if composer is not None else in_composer is False
-    if not empty or (watch is not None and watch.seen):
+    # A box that cannot be read keeps today's re-send (a known limit: it may hold
+    # the first paste). One seen holding something, now or before, gets nothing.
+    held = bool((composer or "").strip())
+    if held or (watch is not None and watch.seen):
         if watch is None or not watch.logged:
             logger.warning(
                 "Delivery to %s not accepted and its composer %s; not pasting the "
@@ -6228,11 +6228,7 @@ def redeliver_dropped_message_with_boundary(
                 (
                     "holds a collapsed paste"
                     if token is not None
-                    else (
-                        "holds other text"
-                        if composer
-                        else "held it before" if empty else "cannot be read"
-                    )
+                    else "holds other text" if held else "held it before"
                 ),
                 attempt,
             )
