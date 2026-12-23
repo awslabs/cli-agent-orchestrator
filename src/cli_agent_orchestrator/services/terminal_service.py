@@ -5946,6 +5946,8 @@ def _message_in_composer(
     normalized_message = _normalized_box_text(message)
     probe = normalized_message[-_CURRENT_COMPOSER_PROBE_MAX_CHARS:]
     if len(probe) < 8:
+        if seen is not None:
+            seen.append(_capture_current_composer_region(terminal_id))
         return None
 
     composer = _capture_current_composer_region(terminal_id)
@@ -6001,6 +6003,19 @@ def redeliver_dropped_message(
     return started
 
 
+@dataclass
+class _PasteWatch:
+    """What one delivery's recovery has seen across its attempts.
+
+    ``seen``: the box once held this paste or anything else, so it is never
+    pasted again (an empty box later may mean it was submitted). ``logged``:
+    a refused re-send is logged once per delivery.
+    """
+
+    seen: bool = False
+    logged: bool = False
+
+
 def redeliver_dropped_message_with_boundary(
     terminal_id: str,
     message: str,
@@ -6015,6 +6030,7 @@ def redeliver_dropped_message_with_boundary(
     orchestration_type: Optional[OrchestrationType] = None,
     boundary_samples: "DispatchBoundarySamples | None" = None,
     enter_on_paste_token: bool = False,
+    watch: Optional[_PasteWatch] = None,
 ) -> tuple[bool, Optional[int]]:
     """Re-deliver a message the TUI never accepted and report the new dispatch boundary.
 
@@ -6096,12 +6112,13 @@ def redeliver_dropped_message_with_boundary(
     ``dispatch_input`` and receives both of its samples. It is left untouched
     when nothing is sent and by the bare Enter, which takes one sample.
 
-    A full re-send never lands on a box that reads as holding anything: a
-    collapsed paste (``ComposerPasteToken``, content unknown), other text, or an
-    ambiguous tail. Only an exactly empty or unreadable box keeps the paths
-    above. ``enter_on_paste_token`` (new worker only) allows one bare Enter, on
-    attempt 1, for a box holding just one paste token at least as large as
-    *message*: CAO's own paste into a box it started empty.
+    A full re-send needs a box read as exactly empty. One that holds anything
+    (a collapsed paste, ``ComposerPasteToken``, content unknown; other text; an
+    ambiguous tail) or cannot be read gets nothing, and so does a delivery whose
+    ``watch`` saw the box hold something before. ``enter_on_paste_token`` (new
+    worker only) allows one bare Enter, on attempt 1, for a box holding just one
+    paste token at least as large as *message*: CAO's own paste into a box it
+    started empty.
     """
     if provider is None:
         try:
@@ -6120,8 +6137,10 @@ def redeliver_dropped_message_with_boundary(
             return True, None
     seen: list[Optional[str]] = []
     in_composer = _message_in_composer(terminal_id, message, seen)
-    composer = seen[0] if seen else None
+    composer = seen[0] if seen and isinstance(seen[0], str) else None
     token = composer if isinstance(composer, ComposerPasteToken) else None
+    if watch is not None and (composer or "").strip():
+        watch.seen = True
     submit_token = (
         token is not None and enter_on_paste_token and attempt == 1 and token.covers(message)
     )
@@ -6167,15 +6186,6 @@ def redeliver_dropped_message_with_boundary(
         boundary = status_monitor.output_generation(terminal_id)
         send_special_key(terminal_id, "Enter")
         return False, boundary
-    if isinstance(composer, str) and composer.strip():
-        logger.warning(
-            "Delivery to %s not accepted and its composer holds %s; not pasting the "
-            "message again (attempt %d)",
-            terminal_id,
-            "a collapsed paste" if token is not None else "other text",
-            attempt,
-        )
-        return False, None
     if full_resend_requires_composer_evidence and in_composer is None:
         # The composer cannot be read, so a full re-send might land on top of
         # the first paste and submit the instruction twice. Send nothing; the
@@ -6205,6 +6215,29 @@ def redeliver_dropped_message_with_boundary(
             terminal_id,
             attempt,
         )
+        return False, None
+    # Without a box read as text, ``False`` can only come from a test double of
+    # the check; the real one returns it only after reading the box.
+    empty = composer == "" if composer is not None else in_composer is False
+    if not empty or (watch is not None and watch.seen):
+        if watch is None or not watch.logged:
+            logger.warning(
+                "Delivery to %s not accepted and its composer %s; not pasting the "
+                "message again (attempt %d)",
+                terminal_id,
+                (
+                    "holds a collapsed paste"
+                    if token is not None
+                    else (
+                        "holds other text"
+                        if composer
+                        else "held it before" if empty else "cannot be read"
+                    )
+                ),
+                attempt,
+            )
+        if watch is not None:
+            watch.logged = True
         return False, None
     logger.warning(
         "Delivery to %s not accepted (paste dropped); " "re-delivering message (attempt %d)",
@@ -6342,6 +6375,7 @@ async def _confirm_worker_started_or_resubmit(
     dispatch_generation: Optional[int] = None,
     pre_dispatch_status: Optional[TerminalStatus] = None,
     earlier_dispatch_generation: Optional[int] = None,
+    watch: Optional[_PasteWatch] = None,
 ) -> bool:
     """Confirm a deferred-init worker began processing; re-submit if not.
 
@@ -6378,6 +6412,7 @@ async def _confirm_worker_started_or_resubmit(
             provider = provider_manager.get_provider(terminal_id)
         except Exception:
             provider = None
+    paste_watch = watch if watch is not None else _PasteWatch()
 
     async def wait_for_start(
         boundary: Optional[int], earlier: Optional[int] = None
@@ -6421,6 +6456,7 @@ async def _confirm_worker_started_or_resubmit(
         in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message, seen)
         if in_composer is True or (seen and isinstance(seen[0], ComposerPasteToken)):
             # A collapsed paste is the task, unsubmitted: not started.
+            paste_watch.seen = True
             return False
         logger.info(
             "First task to %s: the only started status was earned from output that "
@@ -6450,6 +6486,7 @@ async def _confirm_worker_started_or_resubmit(
             orchestration_type=orchestration_type,
             boundary_samples=redelivery_samples,
             enter_on_paste_token=True,
+            watch=paste_watch,
         )
         if already_started:
             return True
@@ -6643,6 +6680,7 @@ def _schedule_deferred_init(
                 dispatch_generation = (
                     None if get_backend().supports_event_inbox() else dispatch_boundary
                 )
+                paste_watch = _PasteWatch()
                 started = await _confirm_worker_started_or_resubmit(
                     terminal_id,
                     initial_message,
@@ -6662,6 +6700,7 @@ def _schedule_deferred_init(
                         if dispatch_generation is not None
                         else None
                     ),
+                    watch=paste_watch,
                 )
                 # Strict execution-evidence providers (currently Kimi) do not
                 # accept cached PROCESSING/COMPLETED as pickup proof. Their
@@ -6721,6 +6760,13 @@ def _schedule_deferred_init(
                             f"never started processing (input not accepted after "
                             f"retries). Re-assign the task after correcting the provider "
                             "or delivery state."
+                            + (
+                                " Its input box held the task or other text, which CAO did "
+                                "not paste over: check and clear that box first, or the "
+                                "task may run twice."
+                                if paste_watch.seen
+                                else ""
+                            )
                         ),
                         registry=registry,
                         delete_on_failure=delete_on_failure,

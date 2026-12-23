@@ -133,6 +133,7 @@ test folder's path is replaced by `<test-folder>` padded to the same length.
 | `codex_composer_paste_token.txt` | codex-cli 0.177.4 | the same text, shown as `[Pasted Content 30000 chars]` |
 | `codex_composer_draft.txt` | codex-cli 0.177.4 | 10 lines, 612 characters, shown in full |
 | `codex_composer_empty.txt` | codex-cli 0.177.4 | an empty box under the end of an earlier turn |
+| `codex_composer_unreadable.txt` | none (made up, not captured) | two transcript rows and no input box, so the reader returns None |
 
 Claude Code collapses a paste of 7 lines or more. Kiro collapses at 10 lines, and the
 older fixtures above show it at 3 and 5 lines. Codex shows 612 characters in full and

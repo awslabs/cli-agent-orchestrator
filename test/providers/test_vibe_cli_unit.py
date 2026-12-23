@@ -611,14 +611,13 @@ def test_a_status_poll_during_dispatch_does_not_read_the_last_turn(dispatch_worl
     assert waited.value.kind == "timeout"
 
 
-def test_a_first_task_with_no_turn_report_in_8_s_is_pasted_again(vibe_world, monkeypatch):
-    """A worker's first task that Vibe does not report within 8 s is pasted again in full.
+def test_a_first_task_with_no_turn_report_in_8_s_is_not_pasted_again(vibe_world, monkeypatch):
+    """A worker's first task that Vibe does not report within 8 s is not pasted again.
 
     ``assign`` and ``handoff`` confirm the first task with
     ``_confirm_worker_started_or_resubmit``. Vibe has no composer reader, so CAO cannot see
-    whether the first paste still sits in Vibe's input box, and that path re-sends the whole
-    task (``redeliver_dropped_message_with_boundary``). When only the Enter was swallowed,
-    the two copies join: the known limit in ``docs/vibe-cli.md``.
+    whether the first paste still sits in Vibe's input box. Pasting again could join two
+    copies, so nothing is sent and the task is reported as not started.
 
     :param vibe_world: The monitor and clock of a terminal whose Vibe has started.
     :param monkeypatch: Pytest monkeypatch fixture.
@@ -640,7 +639,7 @@ def test_a_first_task_with_no_turn_report_in_8_s_is_pasted_again(vibe_world, mon
     )
     backend = terminal_service.get_backend()
     assert started is False
-    assert [call.args[2] for call in backend.send_keys.call_args_list] == [task, task]
+    assert [call.args[2] for call in backend.send_keys.call_args_list] == [task]
     backend.send_special_key.assert_not_called()
 
 

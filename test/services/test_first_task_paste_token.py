@@ -12,11 +12,12 @@ The fixture screens are real captures with made-up text
 
 import asyncio
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from cli_agent_orchestrator.models.inbox import OrchestrationType
+from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import ComposerPasteToken
 from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
 from cli_agent_orchestrator.providers.codex import CodexProvider, _composer_between_rules
@@ -37,10 +38,28 @@ def reader(cls):
     return cls.__new__(cls)
 
 
-def run_first_task(provider, fixture: str, message: str = TASK, *, earlier=None):
-    """Run the first-task confirm loop against one fixed screen; return what was sent."""
+def run_first_task(
+    provider, fixture: str, message: str = TASK, *, earlier=None, after_enter=None, then=None
+):
+    """Run the first-task confirm loop against one screen; return what was sent.
+
+    ``after_enter``: the screen once an Enter was sent (the paste was submitted).
+    ``then``: the screen from the second box read on.
+    """
     sent: list = []
+    reads: list = []
     box = screen(fixture)
+    after_enter = screen(after_enter) if after_enter is not None else None
+    then = screen(then) if then is not None else None
+
+    def capture(terminal_id):
+        reads.append(terminal_id)
+        shown = box
+        if then is not None and len(reads) > 1:
+            shown = then
+        if after_enter is not None and "Enter" in sent:
+            shown = after_enter
+        return provider.extract_current_composer(shown)
 
     async def never_started(*args, **kwargs):
         return False
@@ -57,7 +76,7 @@ def run_first_task(provider, fixture: str, message: str = TASK, *, earlier=None)
         patch.object(
             ts,
             "_capture_current_composer_region",
-            side_effect=lambda tid: provider.extract_current_composer(box),
+            side_effect=capture,
         ),
         patch.object(ts, "_wait_for_post_dispatch_start", side_effect=never_started),
         patch.object(ts, "_observe_post_dispatch_start", side_effect=observe),
@@ -207,9 +226,43 @@ def test_other_text_in_the_box_is_never_pasted_over():
     assert sent == []
 
 
-def test_an_empty_box_still_gets_the_dropped_paste_again():
-    _, sent = run_first_task(reader(CodexProvider), "codex_composer_empty.txt")
-    assert sent and all(item == ("paste", True) for item in sent)
+@pytest.mark.parametrize("message", [TASK, "go"])
+def test_an_empty_box_still_gets_the_dropped_paste_again(message):
+    # A task too short to probe for still has its box read.
+    _, sent = run_first_task(reader(CodexProvider), "codex_composer_empty.txt", message)
+    assert sent == [("paste", True)] * ts._DEFERRED_SUBMIT_MAX_RESUBMITS
+
+
+def test_a_box_that_cannot_be_read_gets_nothing():
+    _, sent = run_first_task(reader(CodexProvider), "codex_composer_unreadable.txt")
+    assert sent == []
+
+
+def test_a_box_that_held_the_paste_and_then_reads_empty_is_not_pasted_again():
+    # The Enter may have submitted it with no start seen yet: pasting again could run it twice.
+    started, sent = run_first_task(
+        reader(CodexProvider),
+        "codex_composer_paste_token.txt",
+        after_enter="codex_composer_empty.txt",
+    )
+    assert sent == ["Enter"]
+    assert started is False
+
+
+def test_a_paste_seen_on_earlier_evidence_is_not_pasted_again_once_the_box_empties():
+    _, sent = run_first_task(
+        reader(CodexProvider),
+        "codex_composer_paste_token.txt",
+        earlier=1,
+        then="codex_composer_empty.txt",
+    )
+    assert sent == []
+
+
+def test_a_refused_re_send_is_logged_once(caplog):
+    with caplog.at_level("WARNING", logger=ts.__name__):
+        run_first_task(reader(KiroCliProvider), "kiro_cli_tui_composer_two_paste_tokens.txt")
+    assert sum("not pasting the message again" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_a_token_is_not_counted_as_started_on_earlier_evidence():
@@ -247,4 +300,77 @@ def test_inbox_and_step_recovery_send_nothing_for_a_token(inbox):
             full_resend_requires_probe=True,
             full_resend_requires_composer_evidence=inbox,
         )
+    assert sent == []
+
+
+# ------------------------------------------------------------------ the operator is told
+
+
+@pytest.mark.parametrize("box_held_it", [True, False])
+@pytest.mark.asyncio
+async def test_task_not_started_says_when_its_box_still_held_something(box_held_it):
+    provider = MagicMock()
+    provider.initialize = AsyncMock(return_value=True)
+    provider.shell_baseline = "bash"
+    provider.runtime_variant = None
+    provider.paste_enter_count = 1
+    provider.paste_submit_delay = 0.0
+    provider.blocks_orchestrated_input_while_waiting_user_answer = False
+    provider.requires_execution_evidence = False
+    provider.supports_direct_status_probe = False
+    provider.execution_evidence_ambiguous = False
+    provider.extract_current_composer.return_value = (
+        ComposerPasteToken("300 lines ▸", 300, "lines") if box_held_it else ""
+    )
+    metadata = {
+        "tmux_session": "s",
+        "tmux_window": "w",
+        "provider": "kiro_cli",
+        "caller_id": "supervisor1",
+    }
+    surface = AsyncMock()
+    with (
+        patch.object(ts, "MemoryService") as memory_service,
+        patch.object(ts, "status_monitor") as status_monitor,
+        patch.object(ts, "provider_manager") as provider_manager,
+        patch("cli_agent_orchestrator.backends.registry._backend") as backend,
+        patch.object(ts, "get_terminal_metadata", return_value=metadata),
+        patch.object(ts, "update_terminal_shell_command"),
+        patch.object(ts, "update_last_active"),
+        patch.object(ts, "_clear_deferred_init_external_owner", AsyncMock()),
+        patch.object(ts, "_persist_initial_delivery", MagicMock()),
+        patch.object(ts, "_notify_caller_of_deferred_failure", MagicMock()),
+        patch.object(ts, "_surface_deferred_init_failure", surface),
+        patch.object(ts, "_wait_for_post_dispatch_start", AsyncMock(return_value=False)),
+    ):
+        memory_service.return_value.get_curated_memory_context.return_value = ""
+        status_monitor.get_status.return_value = TerminalStatus.IDLE
+        provider_manager.get_provider.return_value = provider
+        backend.supports_event_inbox.return_value = False
+        backend.get_history.return_value = ""
+        backend.get_pane_current_command.return_value = "kiro-cli"
+        await ts._schedule_deferred_init(provider, "t1", TASK, None, None)
+
+    kwargs = surface.await_args.kwargs
+    assert kwargs["kind"] == "task_not_started"
+    assert ("check and clear that box" in kwargs["message"]) is box_held_it
+
+
+def test_a_step_recovery_with_a_probe_pastes_nothing_onto_other_text():
+    # No provider has both a reader and a probe today; one that did must not paste over text.
+    provider = reader(CodexProvider)
+    provider.supports_direct_status_probe = True
+    box = screen("codex_composer_draft.txt")
+    sent: list = []
+    with (
+        patch.object(ts, "_worker_is_started_direct", return_value=False),
+        patch.object(
+            ts,
+            "_capture_current_composer_region",
+            side_effect=lambda tid: provider.extract_current_composer(box),
+        ),
+        patch.object(ts, "dispatch_input", side_effect=lambda *a, **k: sent.append("paste")),
+        patch.object(ts, "send_special_key", side_effect=lambda tid, key: sent.append(key)),
+    ):
+        ts.redeliver_dropped_message("t1", TASK, 1, provider, full_resend_requires_probe=True)
     assert sent == []

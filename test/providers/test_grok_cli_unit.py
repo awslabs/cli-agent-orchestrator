@@ -1519,7 +1519,7 @@ def test_redeliver_dropped_message_full_resend_preserves_logical_turn(monkeypatc
     monkeypatch.setattr(ts.provider_manager, "get_provider", lambda _: provider)
     monkeypatch.setattr(ts, "inject_memory_context", lambda message, *_: message)
     monkeypatch.setattr(ts, "update_last_active", lambda _: None)
-    monkeypatch.setattr(ts, "_message_in_composer", lambda *_: None)
+    monkeypatch.setattr(ts, "_message_in_composer", lambda *_: False)  # read, not there
 
     assert ts.redeliver_dropped_message("grok-redelivery", "do the task", 1, provider) is False
     backend.send_keys.assert_called_once()

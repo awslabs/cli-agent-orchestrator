@@ -253,13 +253,11 @@ Vibe discarded after a failure, an interrupt or a steer is not an answer.
   example after Vibe starts or to recover from `ERROR`, reads the earlier
   status until Vibe reports `blocked`, `error` or `done`. In that time CAO
   can deliver an inbox message into the running turn.
-- **A first task whose Enter is swallowed can arrive twice.** When CAO starts a
+- **A first task whose paste is dropped is not sent again.** When CAO starts a
   Vibe worker with a task (`assign`, `handoff`) and Vibe reports no turn within
-  8 seconds, CAO pastes the whole task again, up to 3 times. CAO cannot read
-  Vibe's input box, so it cannot see whether the first paste is still there. If
-  only the Enter was swallowed, the copies join and Vibe gets the task twice in
-  one message. Inbox messages are not pasted again: that path re-sends only
-  when it can read the input box.
+  8 seconds, CAO cannot read Vibe's input box to see whether the first paste is
+  still there, so it pastes nothing more and reports the task as not started.
+  Inbox messages are not pasted again either.
 - **The herdr backends are not tested.** If a backend passes no terminal output,
   no report arrives: the status stays `UNKNOWN`, and a message reads `ERROR`
   after 15 seconds.

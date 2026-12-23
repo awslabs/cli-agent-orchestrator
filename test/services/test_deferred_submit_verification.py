@@ -1088,9 +1088,10 @@ class TestInboxRecoveryGates:
         key.assert_called_once_with("t1", "Enter")
         send.assert_not_called()
 
-    def test_gate_off_keeps_the_deferred_init_behaviour(self):
-        # Pre-existing contract for the fresh-worker path: unknown composer and
-        # a probe that ruled out a working worker -> full re-send.
+    def test_gate_off_still_pastes_nothing_into_an_unreadable_box(self):
+        # The fresh-worker path used to re-send here (unknown composer, and a
+        # probe that ruled out a working worker). A box CAO cannot read may hold
+        # the first paste, so nothing is pasted into it any more.
         provider = self._provider()
         with (
             patch.object(ts, "_worker_is_started_direct", return_value=False),
@@ -1101,9 +1102,9 @@ class TestInboxRecoveryGates:
             started, boundary = ts.redeliver_dropped_message_with_boundary(
                 "t1", "Analyze the logs", 1, provider, full_resend_requires_probe=True
             )
-        assert (started, boundary) == (False, 9)
+        assert (started, boundary) == (False, None)
         key.assert_not_called()
-        send.assert_called_once()
+        send.assert_not_called()
 
     def test_helper_forwards_the_previous_turn_flag_to_the_probe(self):
         provider = self._provider()
