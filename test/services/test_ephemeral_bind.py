@@ -598,6 +598,19 @@ async def test_stale_session_purge_releases(release_runtime):
 
 
 @pytest.mark.asyncio
+async def test_stale_session_purge_releases_when_the_reader_does_not_stop(
+    release_runtime, monkeypatch
+):
+    """A stuck FIFO reader keeps the row for a retry, not the ephemeral claim."""
+    env, name, _, _ = release_runtime
+    await launch_runtime(release_runtime)
+    monkeypatch.setattr(terminal_service.fifo_manager, "stop_reader", lambda _: False)
+    terminal_service._purge_stale_session_rows_for_recreate("cao-session")
+    assert database.get_terminal_metadata(CHILD) is not None
+    assert_released(env, name, "terminal_gone")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["success", "cancel", "extraction", "timeout"])
 async def test_run_step_release_and_timeout_residue(release_runtime, monkeypatch, outcome):
     from cli_agent_orchestrator.providers.base import OutputExtractionError

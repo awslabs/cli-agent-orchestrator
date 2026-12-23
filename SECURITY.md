@@ -389,6 +389,28 @@ As with the braces fork, upstream advisories do not automatically match the priv
 At weekly dependency reviews and before releases, check upstream advisories against the vendored code.
 Return to upstream once a released fix covers the consumers and the compatibility checks pass.
 
+#### CAO domutils adapter
+
+The docs site uses the private adapter `cao-domutils-compat@4.1.2-cao.2` as `domutils`.
+The adapter installs the official `domutils@4.1.2` release under its own name.
+That release fixes CVE-2026-145158 and CVE-2026-145164 to CVE-2026-145168.
+No fixed `domutils` 2.x or 3.x release exists.
+
+`css-select` 4 and 5 call `isTag`, `hasChildren`, `isCDATA`, `isComment`, `isDocument`,
+`isText` and `findOneChild`. `domutils` 4 no longer exports them.
+`cheerio`, `cheerio-select` and `renderkid` need those `css-select` versions.
+The adapter re-exports `domutils` 4.1.2 and adds back only those seven names.
+The node guards come from `domhandler`.
+The [vendored archive and rebuild steps](vendor/README.md#cao-domutils-adapter) give the source.
+
+The lockfile keeps real `domutils@4.1.2` with its registry URL and BSD-2-Clause license.
+Do not install it through an npm alias, because scanners then miss its real name.
+`test:dependencies` checks each lockfile consumer, the package identity, the added names,
+deep documents and `cheerio`.
+
+At weekly dependency reviews and before releases, check `domutils` advisories against 4.1.2.
+Remove the adapter when `cheerio`, `cheerio-select` and `renderkid` accept `domutils` 4.
+
 #### Additional upstream security releases
 
 The lockfiles include these published fixes across all affected toolchains:

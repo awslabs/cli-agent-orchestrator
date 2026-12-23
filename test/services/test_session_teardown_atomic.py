@@ -492,6 +492,69 @@ def test_new_session_event_precedes_first_terminal_event(real_db, runtime, monke
     assert child_event["payload"]["caller_id"] == terminal.id
 
 
+def _recreate_over_a_stale_row(runtime, name):
+    """Leave one stale row (its session is gone) and create the same name again."""
+    import asyncio
+
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    _seed(backend, name, [("t-old", "w-old")], runtime)
+    backend.kill_session(name)
+    terminal = asyncio.run(
+        terminal_service.create_terminal(
+            provider="claude_code",
+            agent_profile="developer",
+            session_name=name,
+            new_session=True,
+        )
+    )
+    return backend, terminal
+
+
+def test_recreate_stops_the_reader_of_a_stale_row_before_deleting_it(real_db, runtime):
+    """The purge of a reused session name must not leave the old reader running."""
+    name = "cao-recreate-reader"
+    _, terminal = _recreate_over_a_stale_row(runtime, name)
+
+    assert database.get_terminal_metadata("t-old") is None
+    assert runtime.fifo_readers == {terminal.id}
+
+
+@pytest.mark.parametrize("failure", ["returns-false", "raises"])
+def test_recreate_keeps_a_stale_row_whose_reader_does_not_stop(
+    real_db, runtime, monkeypatch, caplog, failure
+):
+    """The row is the retry handle for the reader. The create still succeeds, the
+    kept row is not part of the new session, and deleting it later stops the reader
+    without touching the new session."""
+    stop = terminal_service.fifo_manager.stop_reader
+
+    def _stuck(terminal_id):
+        if terminal_id != "t-old":
+            return stop(terminal_id)
+        if failure == "raises":
+            raise RuntimeError("cannot stop the reader")
+        return False
+
+    name = "cao-recreate-reader-stuck"
+    with monkeypatch.context() as patch, caplog.at_level("WARNING"):
+        patch.setattr(terminal_service.fifo_manager, "stop_reader", _stuck)
+        backend, terminal = _recreate_over_a_stale_row(runtime, name)
+
+    assert "Retaining stale terminal t-old" in caplog.text
+    assert database.get_terminal_metadata("t-old") is not None
+    assert runtime.fifo_readers == {"t-old", terminal.id}
+    current = session_service.list_current_session_terminals(name)
+    assert [row["id"] for row in current] == [terminal.id]
+
+    # The reader can stop now: a delete of the old terminal finishes the cleanup.
+    assert terminal_service.delete_terminal("t-old", end_reason="deleted") is True
+    assert database.get_terminal_metadata("t-old") is None
+    assert runtime.fifo_readers == {terminal.id}
+    assert backend.session_exists(name) is True
+    assert database.get_terminal_metadata(terminal.id) is not None
+
+
 def test_kill_session_lag_is_confirmed_before_returning_success(real_db, runtime):
     """kill_session returns before tmux reaps the session (a real race).
 
