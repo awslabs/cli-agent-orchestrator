@@ -67,6 +67,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -132,6 +133,23 @@ WAITING_USER_ANSWER_PATTERN = r"↑/↓ to navigate"
 # so it cannot distinguish idle from processing on its own — the
 # presence / absence of "ctrl+c to stop" is the reliable signal.
 TUI_PROCESSING_INDICATOR_PATTERN = r"ctrl\+c to stop"
+
+# Before a reply starts, Cursor 2026.12 may show no "ctrl+c to stop". The
+# only sign of work is a braille spinner row (" ⠰⠰ Working", " ⠞ Running  1.2k
+# tokens") above the input box. The row has a one-space indent and one word; an
+# answer has a two-space gutter, so an answer that ends with "⠙ Building" does
+# not match.
+TUI_SPINNER_ROW_PATTERN = r"^ [\u2800-\u28ff]{1,3} [A-Z][a-z]+(?:\s+\S+ tokens)?\s*$"
+# Cursor can draw one "Tip: ..." row between the spinner row and the input box.
+TUI_TIP_ROW_PATTERN = r"^\s*Tip: "
+
+# Background of the input box in the panel TUI (measured on 2026.10 and 2026.12).
+TUI_INPUT_PANEL_SGR = "48;2;21;21;21"
+
+# After submit, Cursor can take a moment to show that it is working. Frames
+# from that gap look idle, so they are not trusted for this long. The limit
+# matters: a blocked prompt or a draft left in the box looks the same forever.
+TUI_SUBMIT_GRACE_S = 10.0
 
 # Workspace trust dialog (Cursor asks once per directory the first time the
 # agent is launched there).
@@ -270,6 +288,7 @@ class CursorCliProvider(BaseProvider):
         # Incremented from :meth:`mark_input_received`, which the
         # terminal service calls after every ``send_input``.
         self._turns: int = 0
+        self._submitted_at: float = 0.0
 
     @property
     def paste_enter_count(self) -> int:
@@ -755,7 +774,9 @@ class CursorCliProvider(BaseProvider):
         # bytes on every Cursor TUI frame, so the indicator is always
         # present in the tail whenever the agent is working.
         TUI_TAIL_WINDOW = 1024
-        tail = clean[-TUI_TAIL_WINDOW:]
+        # Panel rows are padded to the pane width; without this a wide pane
+        # pushes the input box out of the window.
+        tail = re.sub(r"[ \t]{3,}", "  ", clean[-16 * TUI_TAIL_WINDOW :])[-TUI_TAIL_WINDOW:]
         placeholder_in_tail = re.search(TUI_PLACEHOLDER_PATTERN, tail, re.IGNORECASE) is not None
 
         # The indicator is rendered ON the input-box line, next to the
@@ -795,6 +816,22 @@ class CursorCliProvider(BaseProvider):
             re.search(TUI_PROCESSING_INDICATOR_PATTERN, indicator_haystack, re.IGNORECASE)
             is not None
         )
+        just_submitted = (
+            self._turns > 0
+            and TUI_INPUT_PANEL_SGR in output
+            and time.monotonic() - self._submitted_at < TUI_SUBMIT_GRACE_S
+        )
+        if _input_box_matches and not processing_indicator_in_tail:
+            # Only the row directly above the last input box belongs to the
+            # current frame; older spinner rows are stale redraws.
+            rows_above = tail[: _input_box_matches[-1].start()].split("\n")
+            # With a turn just delivered, the fresh-launch placeholder means
+            # Cursor has not started it yet.
+            placeholder = _input_box_matches[-1].group().lower()
+            first_turn_open = just_submitted and "plan, search" in placeholder
+            processing_indicator_in_tail = first_turn_open or self._ends_with_spinner_row(
+                rows_above
+            )
 
         # "The TUI has finished rendering" guard for the PROCESSING and
         # IDLE/COMPLETED branches below. The status bar renders the
@@ -898,7 +935,13 @@ class CursorCliProvider(BaseProvider):
         # (no good way to tell them apart from the buffer alone
         # in v2026), so the turn counter is the authoritative
         # source for that split.
-        if last_idle:
+        #
+        # The prompt counts only when a separator is on screen too.
+        # Text-mode Cursor always draws one, while the user's own shell
+        # may use the same ``❯`` prompt: taking that for Cursor reported
+        # IDLE before the TUI started, and the first task was pasted
+        # into a composer that was not reading Enter yet.
+        if last_idle and _sep_positions:
             return TerminalStatus.COMPLETED if self._turns > 0 else TerminalStatus.IDLE
 
         # v2026+ TUI IDLE: no "ctrl+c to stop" indicator on the last
@@ -910,6 +953,10 @@ class CursorCliProvider(BaseProvider):
         # false-positive on a half-initialised TUI. Same
         # IDLE-vs-COMPLETED split via the turn counter as above.
         if not processing_indicator_in_tail and tui_rendered:
+            if just_submitted and not _input_box_matches:
+                # The box still holds the pasted task, so this frame says
+                # nothing about whether the turn is over.
+                return TerminalStatus.UNKNOWN
             return TerminalStatus.COMPLETED if self._turns > 0 else TerminalStatus.IDLE
 
         return TerminalStatus.UNKNOWN
@@ -1046,6 +1093,14 @@ class CursorCliProvider(BaseProvider):
     allow_raw_transcript_fallback = False
 
     @staticmethod
+    def _ends_with_spinner_row(rows: list[str]) -> bool:
+        """Return whether the last row with text, below any tip row, is a live spinner."""
+        filled = [row for row in rows if row.strip()]
+        if filled and re.match(TUI_TIP_ROW_PATTERN, filled[-1]):
+            filled.pop()
+        return bool(filled) and re.match(TUI_SPINNER_ROW_PATTERN, filled[-1]) is not None
+
+    @staticmethod
     def _extract_panel_response(script_output: str) -> Optional[str]:
         """Read the coloured transcript/composer panels measured on 2026.10.22.
 
@@ -1076,6 +1131,8 @@ class CursorCliProvider(BaseProvider):
         while end > 0 and input_panel.match(rows[end - 1]):
             end -= 1
         start = user_rows[-1] + 1
+        if CursorCliProvider._ends_with_spinner_row(clean[start:end]):
+            raise OutputExtractionRejected("Cursor is still processing this turn")
         # Compact tool badges have a dim grey glyph followed by a bold name.
         tool_badge = re.compile(r"^\s*\x1b\[2m\x1b\[37m[^\x1b]*\x1b\[0m\s*\x1b\[1m")
         response_rows = [clean[i] for i in range(start, end) if not tool_badge.match(rows[i])]
@@ -1157,3 +1214,4 @@ class CursorCliProvider(BaseProvider):
         """
         super().mark_input_received()
         self._turns += 1
+        self._submitted_at = time.monotonic()

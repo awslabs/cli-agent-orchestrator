@@ -1,5 +1,7 @@
 """Reduced, synthetic payloads in the SGR layout of Cursor 2026.10.22."""
 
+from pathlib import Path
+
 import pytest
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
@@ -158,3 +160,81 @@ def test_current_approval_above_composer_still_blocks(provider):
 
 def test_no_raw_transcript_fallback(provider):
     assert provider.allow_raw_transcript_fallback is False
+
+
+WIDE = " " * 400
+
+
+def wide_composer(text):
+    pad = f" \x1b[48;2;21;21;21m{WIDE}\x1b[49m\n"
+    return f"{pad} \x1b[48;2;21;21;21m → {text}{WIDE}\x1b[49m\n{pad}\n Run Everything\n"
+
+
+def test_frames_right_after_submit_are_not_completed(provider):
+    provider.mark_input_received()
+    fresh = user_panel("Task") + wide_composer("Plan, search, build anything")
+    assert provider.get_status(fresh) == TerminalStatus.PROCESSING
+    assert provider.get_status(wide_composer("Task")) == TerminalStatus.UNKNOWN
+
+
+def test_idle_looking_frames_do_not_stay_stuck(provider):
+    # A hook can block the first prompt, and a person can leave a draft.
+    provider.mark_input_received()
+    provider._submitted_at -= 60
+    blocked = wide_composer("Plan, search, build anything")
+    assert provider.get_status(blocked) == TerminalStatus.COMPLETED
+    draft = user_panel("Task") + "  Answer\n" + wide_composer("my draft")
+    assert provider.get_status(draft) == TerminalStatus.COMPLETED
+
+
+def test_spinner_row_is_found_in_a_wide_pane(provider):
+    provider.mark_input_received()
+    provider._submitted_at -= 60
+    working = user_panel("Task") + " ⠰⠰ Working\n\n" + wide_composer("Add a follow-up")
+    assert provider.get_status(working) == TerminalStatus.PROCESSING
+    with pytest.raises(OutputExtractionRejected):
+        provider.extract_last_message_from_script(working)
+
+
+def test_answer_may_contain_braille_rows(provider):
+    output = user_panel("Task") + "  ⠁ a\n  ⠃ b\n  That is braille.\n" + composer()
+    assert provider.extract_last_message_from_script(output).endswith("That is braille.")
+
+
+@pytest.mark.parametrize("row", ["  ⠙ Building", "  ⠃ b", "  ⠙ Building 12 tokens"])
+def test_answer_may_end_with_a_spinner_like_row(provider, row):
+    # The answer gutter is two spaces wide; Cursor's own spinner row has one.
+    provider.mark_input_received()
+    provider._submitted_at -= 60
+    output = user_panel("Task") + f"  npm prints:\n{row}\n\n" + wide_composer("Add a follow-up")
+    assert provider.get_status(output) == TerminalStatus.COMPLETED
+    assert provider.extract_last_message_from_script(output).endswith(row.strip())
+
+
+def test_a_tip_row_may_follow_the_spinner_row(provider):
+    provider.mark_input_received()
+    provider._submitted_at -= 60
+    working = (
+        user_panel("Task")
+        + " ⠀⠞ Running  1.2k tokens\n    Tip: Use /model to switch.\n\n"
+        + wide_composer("Add a follow-up")
+    )
+    assert provider.get_status(working) == TerminalStatus.PROCESSING
+    with pytest.raises(OutputExtractionRejected):
+        provider.extract_last_message_from_script(working)
+
+
+def test_a_lower_case_placeholder_right_after_submit_is_processing(provider):
+    provider.mark_input_received()
+    fresh = user_panel("Task") + wide_composer("plan, search, build anything")
+    assert provider.get_status(fresh) == TerminalStatus.PROCESSING
+
+
+def test_captured_frame_before_the_first_reply_is_processing(provider):
+    # Real Cursor 2026.12.15 redraw (path replaced): a spinner row, no stop hint.
+    fixture = Path(__file__).parent / "fixtures/cursor_cli_2026_12_working_before_reply.txt"
+    frame = fixture.read_bytes().decode("utf-8")
+    assert "ctrl+c to stop" not in frame
+    provider.mark_input_received()
+    provider._submitted_at -= 60
+    assert provider.get_status("  Cursor Agent\n" + frame) == TerminalStatus.PROCESSING
