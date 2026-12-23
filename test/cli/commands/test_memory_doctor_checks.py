@@ -950,6 +950,24 @@ def test_expiry_finds_overdue_session_notes(store):
     assert report["overdue_notes"][0]["scope_id"] == "s-1"
 
 
+def test_expiry_reports_project_notes_as_not_subject_to_expiry(store):
+    store.note("old-project", scope="project", scope_id="p", dates=(_stamp(400),))
+    store.note("bad-date", scope="project", scope_id="p", index_updated="2026-13-45")
+
+    report = _run("--check", "expiry")["checks"]["expiry"]
+    lines = _text("--check", "expiry").splitlines()
+
+    assert report["retention_days"]["project"] is None
+    assert "project" not in report["overdue"]
+    assert report["overdue_notes"] == []
+    assert report["unparsable_subject_to_expiry"] == 0
+    (line,) = [text for text in lines if text.startswith("expiry:")]
+    assert line.startswith(
+        "expiry: retention from code: session 14 d; overdue (not yet expired): session 0; "
+    )
+    assert "project" not in line and "None" not in line
+
+
 def test_expiry_lists_unparsable_dates_missing_index_lines_and_untimestamped_notes(store):
     store.note("bad-date", scope="project", scope_id="p", index_updated="2026-13-45")
     store.note("no-heading", dates=(), index_updated="2026-01-01T00:00:00Z")
@@ -965,7 +983,7 @@ def test_expiry_lists_unparsable_dates_missing_index_lines_and_untimestamped_not
     assert report["not_in_index_notes"][0]["key"] == "not-indexed"
     assert report["no_timestamp"] == 1
     assert report["no_timestamp_notes"][0]["key"] == "no-heading"
-    assert report["overdue"] == {"project": 0, "session": 0}
+    assert report["overdue"] == {"session": 0}
 
 
 def test_an_unreadable_topic_file_is_counted_apart_from_notes_with_no_timestamp(store, monkeypatch):
@@ -1461,11 +1479,12 @@ def test_a_compiled_topic_counts_only_canonical_entry_headings(store):
 
 
 def test_unparsable_index_dates_count_only_the_ones_expiry_would_reach(store):
+    store.note("bad-session", scope="session", scope_id="s", index_updated="2026-13-45")
     store.note("bad-project", scope="project", scope_id="p", index_updated="2026-13-45")
     store.note(
         "bad-feedback",
-        scope="project",
-        scope_id="p",
+        scope="session",
+        scope_id="s",
         memory_type="feedback",
         index_updated="yesterday",
     )
@@ -1474,6 +1493,11 @@ def test_unparsable_index_dates_count_only_the_ones_expiry_would_reach(store):
     report = _run("--check", "expiry")["checks"]["expiry"]
 
     flags = {n["key"]: n["subject_to_expiry"] for n in report["unparsable_notes"]}
-    assert flags == {"bad-project": True, "bad-feedback": False, "bad-global": False}
-    assert report["unparsable_index_dates"] == 3
+    assert flags == {
+        "bad-session": True,
+        "bad-project": False,
+        "bad-feedback": False,
+        "bad-global": False,
+    }
+    assert report["unparsable_index_dates"] == 4
     assert report["unparsable_subject_to_expiry"] == 1
