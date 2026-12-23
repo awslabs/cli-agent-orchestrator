@@ -6167,7 +6167,7 @@ def redeliver_dropped_message_with_boundary(
         boundary = status_monitor.output_generation(terminal_id)
         send_special_key(terminal_id, "Enter")
         return False, boundary
-    if composer is not None and composer.strip():
+    if isinstance(composer, str) and composer.strip():
         logger.warning(
             "Delivery to %s not accepted and its composer holds %s; not pasting the "
             "message again (attempt %d)",
