@@ -79,9 +79,11 @@ public link to your own image:
 Turn this image into one 5 second clip with a slow push in: <image link>
 ```
 
-Source images, video and audio must be public links. The `reviewer` role has no
-tool that can send a local file, so the profile tells the agent to ask for a link
-instead.
+Source images, video and audio must be public links. On `claude_code` the
+`reviewer` role has no tool that can send a local file, so the profile tells the
+agent to ask for a link instead. On providers with prompt-only enforcement, such
+as `mcode`, the shell stays available and only the profile's instructions stop an
+upload.
 
 ## Tools
 
@@ -89,7 +91,7 @@ instead.
 | --- | --- | --- |
 | `get_account_info`, `list_saved_items`, `voices_list` | Read the balance and plan, saved items, and voices | None |
 | `ping` | Check that the server responds | None |
-| `get_upload_urls` | Get an upload address for a local file. This profile does not use it, because the role cannot send the file | None |
+| `get_upload_urls` | Get an upload address for a local file. The profile tells the agent not to use it | None |
 | `generate_image`, `edit_image` | Make or edit an image | Yes |
 | `create_video_from_text`, `create_video_from_image` | Make a clip | Yes |
 | `create_lip_sync_video`, `translate_video`, `swap_face_in_video` | Change an existing video | Yes |
@@ -123,10 +125,11 @@ cao env unset MAGIC_HOUR_API_KEY
 cao profile remove magic_hour_producer
 ```
 
-`cao install` also writes a context copy of the profile and prints its path.
-`cao profile remove` does not delete it, so remove that file by hand. It holds
-the profile text, not the key. You can also delete the key at
-[magichour.ai/developer](https://magichour.ai/developer).
+`cao install` also writes a context copy of the profile and prints its path
+(`Context file: ~/.aws/cli-agent-orchestrator/agent-context/magic_hour_producer_<id>.md`,
+or under `$CAO_HOME_DIR` if you set it). `cao profile remove` does not delete
+it, so remove that file by hand. It holds the profile text, not the key. You can
+also delete the key at [magichour.ai/developer](https://magichour.ai/developer).
 
 ## Data flow
 
