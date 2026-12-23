@@ -2026,13 +2026,21 @@ async def lifespan(app: FastAPI):
         )
     )
     backlog_attempts = None
+    backlog_wake = None
     if backlog_mode == "effective":
         from cli_agent_orchestrator.constants import DATABASE_FILE
-        from cli_agent_orchestrator.services.backlog.migration import migrate, migrate_attempts
+        from cli_agent_orchestrator.services.backlog.migration import (
+            migrate,
+            migrate_attempts,
+            migrate_wakes,
+        )
         from cli_agent_orchestrator.services.backlog.refresh import (
             AttemptSettings,
             RefreshCoordinator,
         )
+        from cli_agent_orchestrator.services.backlog.wakes import WakeSettings
+
+        backlog_wake = WakeSettings.from_numbers(backlog_numbers)
 
         backlog_attempts = AttemptSettings(
             backlog_attempts_mode,
@@ -2045,6 +2053,8 @@ async def lifespan(app: FastAPI):
             migrate(DATABASE_FILE)
             if backlog_attempts.active:
                 migrate_attempts(DATABASE_FILE)
+            if backlog_wake.active:
+                migrate_wakes(DATABASE_FILE)
         except sqlite3.Error:
             server_lock_handle.release()
             raise RuntimeError("backlog schema migration failed") from None
@@ -2241,7 +2251,7 @@ async def lifespan(app: FastAPI):
         from cli_agent_orchestrator.api.backlog import serve
         from cli_agent_orchestrator.constants import DATABASE_FILE
 
-        async with serve(backlog_mode, app, DATABASE_FILE, backlog_attempts):
+        async with serve(backlog_mode, app, DATABASE_FILE, backlog_attempts, backlog_wake):
             yield
 
     # AG-UI ambient streams: backstop for launches whose shutdown reaches the

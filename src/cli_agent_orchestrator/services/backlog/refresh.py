@@ -17,7 +17,7 @@ from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.settings_service import get_event_settings
 from cli_agent_orchestrator.utils.backlog_mode import attempts_active
 
-from . import conductor, history, projector, requests, store, tasks
+from . import conductor, history, projector, requests, store, tasks, wakes
 from .migration import connect
 from .models import (
     CONDUCTOR_KINDS,
@@ -163,10 +163,25 @@ class RefreshFence:
 
 
 class RefreshCoordinator:
-    def __init__(self, database: Path, attempts: AttemptSettings | None = None):
+    def __init__(
+        self,
+        database: Path,
+        attempts: AttemptSettings | None = None,
+        wake: wakes.WakeSettings | None = None,
+    ):
         self.database = database
         self.attempts_mode = attempts.mode if attempts is not None else "off"
         self.attempts = attempts if attempts is not None and attempts.active else None
+        # Slice 3: wakes need writable attempts; `wakes_mode` already says so, and this keeps it.
+        self.wake_settings = wake if wake is not None else wakes.WakeSettings("off")
+        self.wakes = (
+            wake
+            if wake is not None
+            and wake.active
+            and self.attempts is not None
+            and self.attempts.writes
+            else None
+        )
         self.server_instance_id = str(uuid4())
         self._locks: WeakValueDictionary[str, Lock] = WeakValueDictionary()
         self._locks_guard = Lock()
@@ -183,6 +198,8 @@ class RefreshCoordinator:
         self.pause_after_reserve: Callable[[str], None] | None = None
         self.pause_before_guard_wait: Callable[[str], None] | None = None
         self.pause_after_unlock: Callable[[str], None] | None = None
+        # Slice 3: after a refresh commits and before its wake pass, under the workplace lock.
+        self.pause_before_wake: Callable[[str], None] | None = None
 
     def register(
         self, slug: str, root: str, actor: Principal = LOCAL_OPERATOR
@@ -290,11 +307,20 @@ class RefreshCoordinator:
         if self.attempts is not None and self.attempts.agents_active:
             # 2c: the MCP tools file agent requests only where caller_id is honoured.
             result["agents"] = "effective"
+        if self.wake_settings.mode != "off":
+            # Slice 3: any mode but off is reported, invalid_settings and unavailable included.
+            result["wake"] = self.wake_settings.mode
+            if self.wake_settings.reason is not None:
+                result["wake_reason"] = self.wake_settings.reason
         if slug is not None:
             with connect(self.database, "read") as connection:
-                result |= store.workplace_status(connection, slug, now_ms())
+                now = now_ms()
+                result |= store.workplace_status(connection, slug, now)
                 if self.attempts is not None:
                     result |= store.attempt_status(connection, slug)
+                if self.wakes is not None:
+                    # Per workplace, `wake` is the detail; it carries the mode as `wake.mode`.
+                    result["wake"] = wakes.workplace_status(connection, slug, self.wakes, now)
         return result
 
     def list_items(self, slug: str, **filters: Any) -> dict:
@@ -303,9 +329,24 @@ class RefreshCoordinator:
 
     def show(self, slug: str, item_id: str) -> dict:
         with connect(self.database, "read") as connection:
-            return store.show(
+            body = store.show(
                 connection, slug, item_id, now_ms(), attempts=self.attempts is not None
             )
+            if self.wakes is not None:
+                body["wake"] = wakes.item_wake(
+                    connection, slug, item_id, body["episode_id"], self.wakes
+                )
+            return body
+
+    def wake_preview(self, slug: str) -> dict:
+        """Slice 3: the preview, in a read transaction. It writes nothing."""
+        assert self.wakes is not None and self.attempts is not None
+        with connect(self.database, "read") as connection:
+            return wakes.preview(connection, slug, self.wakes, self.attempts.max_heavy, now_ms())
+
+    def wake_ledger(self, slug: str, after: int | None, limit: int) -> dict:
+        with connect(self.database, "read") as connection:
+            return wakes.ledger(connection, slug, after, limit)
 
     def item_attempts(self, slug: str, item_id: str, after: str | None, limit: int) -> dict:
         with connect(self.database, "read") as connection:
@@ -426,7 +467,7 @@ class RefreshCoordinator:
             git_budget = git_facts.GitBudget(git_facts.GIT_REFRESH_BUDGET_SECONDS)
             for attempt in range(retries + 1):
                 try:
-                    return self._refresh(slug, git_budget)
+                    receipt = self._refresh(slug, git_budget)
                 except RefreshConflict:
                     if attempt == retries:
                         raise
@@ -435,9 +476,31 @@ class RefreshCoordinator:
                         raise
                     if attempt == retries:
                         raise RefreshConflict from exc
+                else:
+                    self._wake_pass(slug, receipt)
+                    return receipt
         finally:
             lock.release()
         raise RuntimeError("refresh had no attempts")
+
+    def _wake_pass(self, slug: str, receipt: dict) -> None:
+        """Slice 3: the wake pass after a refresh, still under its lock. Never after start's
+        pre-pass, which calls `_refresh` directly. Its own failures never fail the refresh."""
+        if self.wakes is None or self.attempts is None:
+            return
+        if self.pause_before_wake is not None:
+            self.pause_before_wake(slug)
+        wakes.after_refresh(
+            self.database,
+            slug,
+            self.wakes,
+            refresh_id=receipt["refresh_id"],
+            committed=self._committed.get(slug),
+            max_heavy=self.attempts.max_heavy,
+            server_instance_id=self.server_instance_id,
+            mirror=_mirror_enabled(),
+            now=now_ms(),
+        )
 
     # ------------------------------------------------------------- conductor binding (2b)
 

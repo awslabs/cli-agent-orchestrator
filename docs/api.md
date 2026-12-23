@@ -195,6 +195,14 @@ Attempts also add the [conductor and start](backlog.md#conductor) routes:
 | PUT | `WPATH/conductor` | Bind by `session` or `terminal_id`: 202 pending, 409 with the terminal list |
 | DELETE | `WPATH/conductor` | Clear the binding: 202 pending |
 
+With `backlog.wake.mode` set to `"dry_run"` (see [wakes](backlog.md#wakes)), two read
+routes are added. Neither writes anything, and nothing is delivered.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `WPATH/wakes` | The wake ledger, newest first, with its items, an `after` cursor and `limit` (1–200) |
+| GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass would pick in `would_send` |
+
 With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
 `read_only`), and workplace status adds `live_attempts` and `heavy_live`. An
 out-of-range setting reports `"attempts": "invalid_settings"` and otherwise

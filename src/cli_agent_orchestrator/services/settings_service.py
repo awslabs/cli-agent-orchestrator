@@ -243,11 +243,12 @@ def get_backlog_activation(local_installation: bool) -> tuple[str, str, int | No
 
 def get_backlog_activation_settings(
     local_installation: bool,
-) -> tuple[str, str, dict[str, int | None]]:
-    """The backlog mode, attempts mode and every attempts number, from one settings read.
+) -> tuple[str, str, dict[str, Any]]:
+    """The backlog mode, attempts mode and every attempts and wake number, from one settings read.
 
     ``mcp_enabled`` is 1 only when 2c's agent principals are on: attempts effective in a local
-    installation and ``backlog.mcp.enabled`` exactly true.
+    installation and ``backlog.mcp.enabled`` exactly true. ``wake_mode`` and ``wake_reason`` are
+    slice 3's activation; the ``wake_*`` numbers are present only when every wake key is valid.
     """
     from cli_agent_orchestrator.utils.backlog_mode import (
         attempts_mode,
@@ -256,19 +257,23 @@ def get_backlog_activation_settings(
         max_heavy,
         mcp_enabled,
         reservation_seconds,
+        wake_numbers,
+        wake_reason,
+        wakes_mode,
     )
 
     settings = _load()
-    return (
-        configured_mode(settings),
-        attempts_mode(settings, local_installation),
-        {
-            "external_ttl_seconds": external_ttl_seconds(settings),
-            "reservation_seconds": reservation_seconds(settings),
-            "max_heavy": max_heavy(settings),
-            "mcp_enabled": int(mcp_enabled(settings, local_installation)),
-        },
-    )
+    attempts = attempts_mode(settings, local_installation)
+    numbers: dict[str, Any] = {
+        "external_ttl_seconds": external_ttl_seconds(settings),
+        "reservation_seconds": reservation_seconds(settings),
+        "max_heavy": max_heavy(settings),
+        "mcp_enabled": int(mcp_enabled(settings, local_installation)),
+    }
+    numbers["wake_mode"] = wakes_mode(settings, attempts, numbers)
+    numbers["wake_reason"] = wake_reason(settings, attempts, numbers)
+    numbers |= {f"wake_{key}": value for key, value in (wake_numbers(settings) or {}).items()}
+    return configured_mode(settings), attempts, numbers
 
 
 def settings_readable() -> bool:

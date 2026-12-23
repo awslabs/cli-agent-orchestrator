@@ -1,0 +1,1 @@
+{"mode":"effective","server_instance_id":"<uuid:0>","attempts":"effective","workplace":"demo","counts":{"ready":6,"waiting":1,"working":1},"source_health":{"healthy":1},"refresh_id":"<uuid:1>","computed_at":1766300120000,"duration_ms":0,"live_attempts":{"active":1},"heavy_live":1,"conductor":"live"}
