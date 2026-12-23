@@ -71,6 +71,15 @@ hooks = false
 hooks = false
 """
 
+#: Grok replays a snapshot of the user's login shell before every command. With a
+#: large zsh setup that took over a minute of CPU per command (Grok 1.0.116). The
+#: worker's pane is already a login shell, so ``PATH`` and exports are inherited;
+#: only aliases and shell functions are lost.
+_SHELL_SNAPSHOT_OFF = """
+[toolset.bash]
+login_shell_capture = false
+"""
+
 #: ``grok inspect`` reads local files only; measured at 0.15 s.
 _INSPECT_TIMEOUT_SECONDS = 10.0
 
@@ -654,7 +663,7 @@ class GrokCliProvider(BaseProvider):
         if auth_source.is_file() and not auth_link.exists():
             auth_link.symlink_to(auth_source)
 
-        config = self._render_mcp_config(mcp_servers) + _VENDOR_HOOKS_OFF
+        config = self._render_mcp_config(mcp_servers) + _VENDOR_HOOKS_OFF + _SHELL_SNAPSHOT_OFF
         self._atomic_write_private(home / "config.toml", config)
         plugins = self._user_plugins_with_hooks(binary, home) if binary else []
         if plugins:
