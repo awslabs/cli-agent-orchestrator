@@ -220,8 +220,8 @@ extraction logic.
 Grok also loads hooks from the user's Claude Code and Cursor setup, and while any
 such hook exists it asks for directory trust in every folder. CAO therefore turns
 those hooks off in the isolated config: `[compat.claude]` and `[compat.cursor]` get
-`hooks = false`, and user plugins that bundle hooks (found with
-`grok inspect --json`) are listed in `[plugins] disabled`. Such a plugin's skills
+`hooks = false`, and user extensions that bundle hooks (found with
+`grok inspect --json`) are listed in `[plugins] disabled`. Such an extension's skills
 are off in the worker too. The user's own Grok sessions are not affected.
 
 The isolated config also sets `login_shell_capture = false` under `[toolset.bash]`.
