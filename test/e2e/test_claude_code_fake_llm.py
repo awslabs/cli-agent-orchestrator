@@ -250,7 +250,8 @@ def test_assigned_claude_worker_reports_back_through_cao_mcp(claude_cao_server, 
 
         _wait_for(worker_completed, name="claude worker completion")
         assert offered, "the scripted turn never ran"
-        assert SEND_MESSAGE_TOOL in offered[0], offered[0]
+        # `searched` says which path the pinned CLI took: deferred (ToolSearch) or upfront.
+        assert SEND_MESSAGE_TOOL in offered[0], {"offered": offered, "searched": searched}
 
         def supervisor_received():
             output = requests.get(
