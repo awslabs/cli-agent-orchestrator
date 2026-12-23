@@ -85,6 +85,10 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
       "idle_window_minutes": 60,
       "max_per_session": 5,
       "on_cap": "teardown_oldest"
+    },
+    "idle_timeout": {
+      "enabled": false,
+      "idle_minutes": 60
     }
   },
   "apps": {
@@ -369,6 +373,13 @@ CAO's default backend is [tmux](tmux.md). [herdr](https://herdr.dev/) is an expe
   [Keep finished agents](terminal-lifecycle.md#keep-finished-agents-for-workshops-and-debugging).
   A bad value is refused by `cao config set`, and logged and treated as off when it
   is already in the file. It has no environment variable.
+- `idle_timeout`: close child agents that have been idle for `idle_minutes` (1 to
+  10080, default 60). Off by default; turn it on with
+  `cao config set terminal.idle_timeout.enabled true`. Root terminals, busy agents,
+  agents waiting for another agent's reply, agents with pending inbox messages and kept
+  agents are never closed. See
+  [Close idle agents](terminal-lifecycle.md#close-idle-agents). Bad values are refused
+  and treated as off the same way as `keep_finished`. It has no environment variable.
 
 Select a backend for a single run without touching `settings.json`:
 
@@ -626,7 +637,11 @@ heavy attempts per workplace. Out-of-range values for either behave the same
 way. `backlog.mcp.enabled` (default off; only the exact value `true`) lets
 agents file backlog requests with `caller_id` and registers the four backlog MCP
 tools, and it takes effect only while attempts are effective in a local
-installation ([agents and MCP](backlog.md#agents-and-mcp)). None of these
+installation ([agents and MCP](backlog.md#agents-and-mcp)). The
+`backlog.wake` block (default off) turns on the [wake dry run](backlog.md#wakes);
+it needs effective attempts. With a mode of `dry_run` or `on`, a bad value in it,
+an unknown mode, or a `wake` value that isn't an object reports
+`"wake": "invalid_settings"` and behaves as off. None of these
 settings appears in the config output. Restart the server, and the MCP server,
 after a change.
 
