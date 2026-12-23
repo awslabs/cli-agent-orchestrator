@@ -850,15 +850,16 @@ def settle_stale_reply_marks(registry: PluginRegistry | None = None) -> None:
             logger.debug("delegation: could not settle reply mark of edge %d: %s", edge.id, exc)
 
 
-def handle_task_never_delivered(worker_id: str) -> int:
+def handle_task_never_delivered(worker_id: str, *, registry: PluginRegistry | None = None) -> int:
     """Close the unarmed assign edges of a worker whose task can no longer be delivered.
 
     For the restart recovery: the task was accepted but cao-server restarted
     before it was delivered, so its edges would never be armed. Each caller is
     sent a ``[CAO delivery failed]`` notice, queued in the commit that closes
-    its edge. The notice is not delivered here: this runs at startup, before
-    the plugin registry and the status consumers exist, so the inbox
-    reconciliation sweep delivers it, with the registry, once it is due.
+    its edge. At startup ``registry`` is omitted because the plugin registry and
+    status consumers do not exist yet, so the inbox reconciliation sweep delivers
+    it later. When called from a live route (e.g. a keyed replay after restart
+    recovery), passing ``registry`` starts delivery immediately.
 
     Returns the number of callers told.
     """
@@ -869,6 +870,9 @@ def handle_task_never_delivered(worker_id: str) -> int:
     text = build_task_not_delivered_message(worker_id, profile)
     told = [e for e in edges if _close_and_notify(e, EdgeState.WORKER_ENDED, worker_id, text)]
     refresh_waiting_labels(edge.caller_id for edge in told)
+    if registry is not None:
+        for edge in told:
+            _deliver(edge.caller_id, worker_id, registry)
     return len(told)
 
 

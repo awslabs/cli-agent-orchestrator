@@ -5999,9 +5999,34 @@ async def create_terminal_in_session(
                     await asyncio.to_thread(
                         create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
                     )
-                    await asyncio.to_thread(
-                        delegation_callback_service.refresh_waiting_labels, [caller_id]
-                    )
+                    settled = False
+                    if terminal_service.last_create_was_replay():
+                        delivery = result.initial_delivery
+                        if delivery is None:
+                            metadata = await asyncio.to_thread(get_terminal_metadata, result.id)
+                            delivery = (metadata or {}).get("initial_delivery")
+                        if (
+                            isinstance(delivery, dict)
+                            and delivery.get("state") == "failed"
+                            and delivery.get("kind") == "interrupted"
+                        ):
+                            try:
+                                await asyncio.to_thread(
+                                    delegation_callback_service.handle_task_never_delivered,
+                                    result.id,
+                                    registry=get_plugin_registry(request),
+                                )
+                                settled = True
+                            except Exception:
+                                logger.warning(
+                                    "Could not settle delegation edge after interrupted init for %s",
+                                    result.id,
+                                    exc_info=True,
+                                )
+                    if not settled:
+                        await asyncio.to_thread(
+                            delegation_callback_service.refresh_waiting_labels, [caller_id]
+                        )
             _set_launch_note(response, launch_plan)
             return result
         except Exception:
