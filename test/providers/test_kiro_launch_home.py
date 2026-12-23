@@ -1224,16 +1224,26 @@ def test_a_real_sibling_carrying_the_home_is_not_its_owner(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires zombie processes")
-def test_a_real_zombie_does_not_block_kiro_home_removal(store, monkeypatch):
+@pytest.mark.parametrize("candidate", ["python", "kiro-cli"])
+def test_a_real_zombie_does_not_block_kiro_home_removal(store, tmp_path, monkeypatch, candidate):
     prepared = prepare()
     k.seal_launch_home(prepared)
-    with subprocess.Popen([sys.executable, "-S", "-c", "pass"], env={}) as child:
+    if candidate == "python":
+        command = [sys.executable, "-S", "-c", "pass"]
+    else:
+        # Use a local shell binary under the candidate name.
+        executable = tmp_path / candidate
+        shutil.copy("/bin/sh", executable)
+        command = [str(executable), "-c", "exit 0"]
+    with subprocess.Popen(command, env={}) as child:
         process = psutil.Process(child.pid)
         deadline = time.monotonic() + 10
         while process.status() != psutil.STATUS_ZOMBIE:
             assert time.monotonic() < deadline, "child did not become a zombie"
             time.sleep(0.01)
-        assert k.KIRO_HOME_OWNERS.possible_owner(process.name().lower())
+        name = process.name().lower()
+        assert name.startswith(candidate)
+        assert k.KIRO_HOME_OWNERS.possible_owner(name)
 
         # Reproduce the permission error seen on the host while keeping the
         # zombie status and all other process metadata real.
