@@ -220,9 +220,12 @@ if you want the narrower, mocked-only loop.
 
 ### E2E Tests
 
-Most E2E tests require a running CAO server, authenticated CLI tools, and tmux.
-The keyless `test_mock_cli_orchestration.py` starts its own server and needs only tmux;
-use the private-socket command in [Keyless Orchestration E2E](#keyless-orchestration-e2e).
+Every E2E test runs against the managed CAO server that the session-scoped
+`require_cao_server` autouse fixture starts (`test/e2e/conftest.py`), so no test
+needs a manually started `cao-server`. All E2E tests need tmux, and all but the
+keyless `test_mock_cli_orchestration.py` also need authenticated CLI tools; the
+keyless file needs no provider account or secrets. Run it with the private-socket
+command in [Keyless Orchestration E2E](#keyless-orchestration-e2e).
 
 ```bash
 # Run all E2E tests

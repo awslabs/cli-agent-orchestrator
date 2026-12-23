@@ -58,17 +58,10 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 
 ## Planned guides
 
-Listed in roadmap order. File names are the planned ones, so they aren't links yet.
+One guide is still planned. Its file isn't named yet, so it isn't a link.
 
 | Planned guide | File | What it will cover | Status |
 | --- | --- | --- | --- |
-| Kiro CLI v3 engine | `kiro-v3.md` | The supported `kiro-cli` versions, workspace `.kiro/` checks, `cao install --engine v3`, and each refusal with its fix | Planned |
-| Agent profiles, tool restrictions and settings | `profiles.md` | Install and verify a profile per provider, `role` or `allowedTools`, which providers enforce, writing settings safely | Planned |
-| Workflows: first run and plan approval | `workflows.md` | A headless provider, create from a draft, the discovery run, your approval, the real run, the result | Planned |
-| MCP Apps, AG-UI and outside MCP hosts | `mcp-apps.md` | Turning the surfaces on, host config for `cao-mcp-server` and `cao-ops-mcp-server`, the AG-UI flag, CORS and the `agui` extra | Planned |
-| Server add-ons and surviving `cao update` | `add-ons.md` | Event plugins and extras in the server's Python, recorded in uv's receipt; agent plugins; re-checking after `cao update` | Planned |
-| Agent profiles, tool restrictions and settings | `profiles.md` | Install and verify a profile per provider, `role` or `allowedTools`, which providers enforce, writing settings safely | Planned |
-| Control-plane auth and network | `auth.md` | Local-token and IdP modes, the web UI token, widening the allowed hosts and origins only as needed | Planned |
 | Multi-machine setups | to be named | EKS elastic workers, the self-hosted decision model and the super-agent kit, each with a cost OK and a teardown | Planned |
 
 ## Front matter

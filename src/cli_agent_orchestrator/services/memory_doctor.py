@@ -20,6 +20,7 @@ The checks:
 
 from __future__ import annotations
 
+import bisect
 import csv
 import hashlib
 import json
@@ -102,6 +103,8 @@ class Note:
     header_tags: str = ""
     db: Optional[dict[str, Any]] = None
     text_tokens: frozenset[str] = field(default_factory=frozenset)
+    # The topic file could not be read: it has no title, lines or dates to report.
+    unreadable: bool = False
 
     @property
     def identity(self) -> tuple[str, str, str]:
@@ -248,10 +251,12 @@ def _read_note(container: str, path: Path, family_lines: int, lenient: bool) -> 
     wiki = path.parents[0]
     while wiki.name != "wiki":
         wiki = wiki.parent
+    unreadable = False
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
+        unreadable = True
     scope, scope_id = _identity_from_path(container, wiki, path)
     memory_type = "project"
     header_tags = ""
@@ -288,6 +293,7 @@ def _read_note(container: str, path: Path, family_lines: int, lenient: bool) -> 
         first_lines=body,
         dated_entries=dated,
         header_tags=header_tags,
+        unreadable=unreadable,
     )
     # CAO writes a new topic's title as ``# <key>``: such a title is the key, not text.
     text_title = "" if title == note.key else title
@@ -412,6 +418,64 @@ class Pair:
         return out
 
 
+def _group_candidates(
+    members: list[Note], floor: float, prefix_tokens: int
+) -> Iterator[tuple[int, int]]:
+    """Index pairs ``(i, j)``, ``i < j``, of the members that can make a family pair.
+
+    The order is the order of ``combinations(members, 2)``. Every pair left out
+    scores below ``floor`` and shares fewer than ``prefix_tokens`` leading key
+    tokens, so scoring it could only drop it.
+
+    Text uses prefix filtering. Two word sets with a Jaccard score of at least
+    ``floor`` share at least ``floor * len(set)`` words, so with every set in
+    one order (rarest word first) they share a word among each set's first
+    ``len(set) - floor * len(set) + 1`` words. The order must be the same for
+    every note, or two sets can miss the word they share. Only those words are
+    indexed, so for notes of 10 words or more a word that most notes hold
+    rarely makes a candidate (shorter notes index every word). Rounding
+    ``floor * len(set)`` down keeps the prefix long enough.
+
+    The pairs come one row ``i`` at a time, so the extra memory is the word
+    index and one row, not every candidate pair.
+    """
+    if floor <= 0 or prefix_tokens <= 0:
+        return combinations(range(len(members)), 2)  # every pair qualifies
+    return _candidate_rows(members, floor, prefix_tokens)
+
+
+def _candidate_rows(
+    members: list[Note], floor: float, prefix_tokens: int
+) -> Iterator[tuple[int, int]]:
+    frequency = Counter(token for note in members for token in note.text_tokens)
+    prefixes: list[list[str]] = []
+    postings: dict[str, list[int]] = defaultdict(list)
+    for index, note in enumerate(members):
+        ordered = sorted(note.text_tokens, key=lambda token: (frequency[token], token))
+        shared = max(1, math.floor(floor * len(ordered)))
+        prefix = ordered[: len(ordered) - shared + 1]
+        prefixes.append(prefix)
+        for token in prefix:
+            postings[token].append(index)
+    buckets: dict[tuple[str, ...], list[int]] = defaultdict(list)
+    bucket_of: list[list[int]] = []
+    for index, note in enumerate(members):
+        parts = note.key.split("-")
+        bucket = buckets[tuple(parts[:prefix_tokens])] if len(parts) >= prefix_tokens else []
+        bucket.append(index)
+        bucket_of.append(bucket)
+    # Every postings list and bucket holds indexes in ascending order.
+    for index, prefix in enumerate(prefixes):
+        later: set[int] = set()
+        for token in prefix:
+            listed = postings[token]
+            later.update(listed[bisect.bisect_right(listed, index) :])
+        bucket = bucket_of[index]
+        later.update(bucket[bisect.bisect_right(bucket, index) :])
+        for other in sorted(later):
+            yield index, other
+
+
 def candidate_pairs(notes: list[Note], options: Options) -> list[Pair]:
     """Pairs in one scope that share text (title and first lines) or a key prefix.
 
@@ -419,6 +483,7 @@ def candidate_pairs(notes: list[Note], options: Options) -> list[Pair]:
     never feeds the text score, so a title that only repeats the key (the
     ``# <key>`` title CAO writes) is left out. Pairs never cross scopes,
     because a family link (a ``supersedes`` edge) cannot cross scopes either.
+    Only pairs that can qualify are scored (``_group_candidates``).
     """
     floor = min(min(FAMILY_THRESHOLD_LADDER), options.family_threshold)
     groups: dict[tuple[str, str], list[Note]] = defaultdict(list)
@@ -427,7 +492,8 @@ def candidate_pairs(notes: list[Note], options: Options) -> list[Pair]:
     pairs: list[Pair] = []
     for members in groups.values():
         members.sort(key=lambda n: n.key)
-        for a, b in combinations(members, 2):
+        for i, j in _group_candidates(members, floor, options.key_prefix_tokens):
+            a, b = members[i], members[j]
             score = _jaccard(a.text_tokens, b.text_tokens)
             prefix = _shared_prefix(a.key, b.key)
             if score >= floor or prefix >= options.key_prefix_tokens:
@@ -441,11 +507,30 @@ def _family_pairs(pairs: list[Pair], options: Options) -> list[Pair]:
 
 
 _FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+_CELL_QUOTE = "'"
+# Sample columns that ``--labels`` matches against the notes. They are quoted
+# like the text cells (a key or scope id may start with '-'), so the reader
+# takes the quote off them again.
+_IDENTITY_FIELDS: tuple[str, ...] = ("scope", "scope_id", "key_a", "key_b")
 
 
 def _csv_cell(text: str) -> str:
-    """Note text as a CSV cell a spreadsheet shows as text: a leading quote stops a formula."""
-    return "'" + text if text.startswith(_FORMULA_STARTS) else text
+    """Text as a CSV cell a spreadsheet shows as text: a leading quote stops a formula.
+
+    A text that starts with a quote of its own gets one more, so that
+    ``_csv_uncell`` can take off exactly the quote added here.
+    """
+    return _CELL_QUOTE + text if text.startswith((*_FORMULA_STARTS, _CELL_QUOTE)) else text
+
+
+def _csv_uncell(cell: str) -> str:
+    """The inverse of ``_csv_cell``: drop the one quote it added and nothing else.
+
+    A cell saved without that quote (a spreadsheet may drop it) is kept as it is.
+    """
+    if cell.startswith(_CELL_QUOTE) and cell[1:].startswith((*_FORMULA_STARTS, _CELL_QUOTE)):
+        return cell[1:]
+    return cell
 
 
 def _sample_rows(pairs: list[Pair], options: Options) -> list[dict[str, str]]:
@@ -469,10 +554,10 @@ def _sample_rows(pairs: list[Pair], options: Options) -> list[dict[str, str]]:
         rows.append(
             {
                 "pair_id": pair.pair_id,
-                "scope": pair.a.scope,
-                "scope_id": pair.a.scope_id or "",
-                "key_a": pair.a.key,
-                "key_b": pair.b.key,
+                "scope": _csv_cell(pair.a.scope),
+                "scope_id": _csv_cell(pair.a.scope_id or ""),
+                "key_a": _csv_cell(pair.a.key),
+                "key_b": _csv_cell(pair.b.key),
                 "signal": "+".join(
                     pair.signals(options.family_threshold, options.key_prefix_tokens)
                 ),
@@ -524,6 +609,10 @@ def _read_labels(path: Path) -> list[dict[str, str]]:
         raise DoctorInputError(f"cannot read labels file {path}: {exc}") from exc
     if rows and not {"key_a", "key_b", "label"} <= set(rows[0]):
         raise DoctorInputError("labels file needs key_a, key_b and label columns")
+    for row in rows:
+        for name in _IDENTITY_FIELDS:
+            if row.get(name) is not None:
+                row[name] = _csv_uncell(row[name])
     return rows
 
 
@@ -644,11 +733,14 @@ def check_state(store: Store, options: Options, pairs: list[Pair]) -> dict[str, 
             continue
         newest = note.newest
         newer = sorted(k[2] for k in superseded_by.get(note.identity, set()) if k in by_identity)
-        if newest is not None:
-            for other_id in relatives.get(note.identity, set()):
-                other_newest = by_identity[other_id].newest
-                if other_newest is not None and other_newest > newest:
-                    newer.append(other_id[2])
+        # A family pair where either note has no date cannot say which is newer.
+        incomparable = False
+        for other_id in relatives.get(note.identity, set()):
+            other_newest = by_identity[other_id].newest
+            if newest is None or other_newest is None:
+                incomparable = True
+            elif other_newest > newest:
+                newer.append(other_id[2])
         newer = sorted(set(newer))
         last_read = _parse_db_time(note.db.get("last_accessed_at")) if note.db else None
         notes_out.append(
@@ -662,8 +754,11 @@ def check_state(store: Store, options: Options, pairs: list[Pair]) -> dict[str, 
                 "age_days": (store.now - newest).days if newest is not None else None,
                 "last_read": _iso(last_read),
                 "access_count": int(note.db.get("access_count") or 0) if note.db else None,
-                # Unknown (None) when no family pair is newer and the edges were not read.
-                "newer_in_family": True if newer else (False if edges_read else None),
+                # Unknown (None) when nothing says newer and either the edges were not
+                # read or a family pair has no date to compare.
+                "newer_in_family": (
+                    True if newer else (None if incomparable or not edges_read else False)
+                ),
                 "newer_keys": newer[:5],
             }
         )
@@ -710,8 +805,11 @@ def check_expiry(store: Store) -> dict[str, Any]:
         current: Optional[str] = None
         for line in content.splitlines():
             if line.startswith("## "):
+                # As the sweep does: a heading that names no scope leaves the
+                # entries below it under the previous scope.
                 section = line[3:].strip()
-                current = section if section in _INDEX_SCOPES else None
+                if section in _INDEX_SCOPES:
+                    current = section
                 continue
             if current is None or not line.startswith("- ["):
                 continue
@@ -752,6 +850,12 @@ def check_expiry(store: Store) -> dict[str, Any]:
         for n in store.notes
         if n.identity not in indexed
     ]
+    unreadable = [
+        {"key": n.key, "scope": n.scope, "scope_id": n.scope_id}
+        for n in store.notes
+        if n.unreadable
+    ]
+    # A file that could not be read has no dates to find: it is counted apart.
     no_timestamp = [
         {
             "key": n.key,
@@ -760,7 +864,7 @@ def check_expiry(store: Store) -> dict[str, Any]:
             "db_created": _iso(_parse_db_time(n.db.get("created_at"))) if n.db else None,
         }
         for n in store.notes
-        if not n.dated_entries
+        if not n.dated_entries and not n.unreadable
     ]
     return {
         "retention_days": retention,
@@ -778,6 +882,8 @@ def check_expiry(store: Store) -> dict[str, Any]:
         "not_in_index_notes": not_in_index,
         "no_timestamp": len(no_timestamp),
         "no_timestamp_notes": no_timestamp,
+        "unreadable": len(unreadable),
+        "unreadable_notes": unreadable,
     }
 
 
@@ -984,11 +1090,15 @@ def render_text(report: dict[str, Any]) -> list[str]:
     ]
     if "state" in checks:
         s = checks["state"]
-        unknown = (
-            f", {s['newer_in_family_unknown']} unknown (the supersedes edges could not be read)"
-            if report["store"]["relationships"] != "ok"
-            else ""
-        )
+        unknown = ""
+        if report["store"]["relationships"] != "ok":
+            unknown = (
+                f", {s['newer_in_family_unknown']} unknown (the supersedes edges could not be read)"
+            )
+        elif s["newer_in_family_unknown"]:
+            unknown = (
+                f", {s['newer_in_family_unknown']} unknown (a family pair has no date to compare)"
+            )
         lines.append(
             f"state notes (dry run): {s['candidates']} candidates "
             f"(tag {s['by_source']['tag']}, word rule {s['by_source']['word_rule']}); "
@@ -1025,7 +1135,8 @@ def render_text(report: dict[str, Any]) -> list[str]:
             f"index lines not parsed {e['index_lines_not_parsed']}; "
             f"notes not in an index {e['not_in_index']}; "
             f"notes with no timestamp {e['no_timestamp']}; "
-            f"expiry last ran: {e['expiry_last_run']}"
+            + (f"unreadable notes {e['unreadable']}; " if e["unreadable"] else "")
+            + f"expiry last ran: {e['expiry_last_run']}"
         )
     if "recall" in checks:
         r = checks["recall"]

@@ -5255,10 +5255,18 @@ def attach_output_pipeline(
         get_backend().stop_pipe_pane(s, w)
         get_backend().pipe_pane(s, w, p)
 
+    def _fifo_buffer_tail(t: str = terminal_id) -> str:
+        return status_monitor.get_buffer(t)
+
+    def _fifo_screen_display(t: str = terminal_id) -> Optional[str]:
+        return status_monitor.get_screen_display(t)
+
     created = fifo_manager.create_reader(
         terminal_id,
         pane_probe=_probe_pane,
         rearm=_rearm_pipe,
+        fifo_buffer_probe=_fifo_buffer_tail,
+        fifo_screen_probe=_fifo_screen_display,
         cold_start_check=not replace_existing,
     )
     if created is False:

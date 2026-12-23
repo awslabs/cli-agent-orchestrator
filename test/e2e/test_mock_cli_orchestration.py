@@ -190,9 +190,23 @@ def test_assign_and_send_message_in_shared_session(cao_server):
         assert sent_reply["sender_id"] == worker
         assert sent_reply["receiver_id"] == supervisor
 
+        def supervisor_delivered():
+            response = requests.get(f"{base}/terminals/{supervisor}/inbox/messages", timeout=5)
+            response.raise_for_status()
+            deliveries = response.json()
+            return (
+                any(
+                    item["id"] == sent_reply["message_id"] and item["status"] == "delivered"
+                    for item in deliveries
+                ),
+                deliveries,
+            )
+
+        assert _wait_for(supervisor_delivered, name="supervisor inbox delivery")
+
         def supervisor_received():
             response = requests.get(
-                f"{base}/terminals/{supervisor}/output", params={"mode": "full"}, timeout=5
+                f"{base}/terminals/{supervisor}/output", params={"mode": "last"}, timeout=5
             )
             response.raise_for_status()
             output = response.json()["output"]

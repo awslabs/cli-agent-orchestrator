@@ -48,6 +48,59 @@ check, inspect it, and run `cao backlog accept KEY --workplace SLUG`.
 The next refresh evaluates the saved acceptance. Acceptance applies to one
 workplace, item, and frozen check hash.
 
+## Git checks
+
+A `git_contains@1` leaf is done when a commit is on a local branch, for
+example when your work has landed on `main`:
+
+```bash
+cao backlog add kit:example --workplace demo --title "Land the change" \
+  --check '{"kind":"git_contains@1","repo":".","commit":"FULL_40_HEX_SHA","ref":"main"}'
+```
+
+- `repo` is a git repository below the registered root, as a relative path;
+  `.` is the root itself. Paths with `..`, empty or `.` segments are refused,
+  and so is a symlink anywhere on the way to the repository. A path may not
+  contain a colon (`:`), because git splits its discovery limit on colons.
+  The repository's own `.git` file or symlink, or its alternates, may still
+  point outside the root, so protect the root: anyone who can write in it can
+  make the leaf pass.
+- `commit` is a full 40-character lowercase SHA-1. A short SHA is refused.
+- `ref` is a branch name, read as exactly `refs/heads/REF`. It defaults to
+  `main`. Names that start with `-` or `refs/`, are `HEAD`, contain `..`, `@{`,
+  spaces, control characters or other characters outside letters, digits, `.`,
+  `_`, `/` and `-`, or are longer than 200 characters, are refused.
+- Other fields are refused. Backlog items accept this leaf; task records
+  don't.
+
+Each refresh reads the repository with four read-only git commands
+(`show-ref --verify`, `cat-file -e`, `cat-file -t` and `merge-base --is-ancestor`). They
+never fetch, and they run no code from the repository:
+
+- hooks and the file-system monitor are switched off on the command line;
+- every inherited `GIT_*` variable is dropped, and the system git config is
+  skipped;
+- git never looks for a repository above the named directory. When the path
+  above the repository contains a colon, for example in the root's own path,
+  the leaf reads `unknown` and no git runs;
+- every transport is refused, so a partial clone can't fetch a missing
+  object;
+- each command has a five-second limit, and one refresh spends at most about
+  five seconds reading git in total, across all its leaves. A leaf left when
+  that time runs out reads `unknown` with the others and is read again on the
+  next refresh.
+
+| What git reports | Leaf | Item |
+|---|---|---|
+| The branch contains the commit | `pass` | `done` |
+| The branch doesn't contain it yet | `fail` | Unchanged, for example `ready` |
+| The commit isn't in this clone | `fail` | Unchanged. Fetch it yourself; the backlog never fetches. |
+| The SHA names a tag, tree or blob, not a commit (tags aren't peeled) | `unknown` | `unknown` with `source_unavailable` |
+| No such branch, the repository can't be read, git is missing or too slow, or the refresh ran out of its git time | `unknown` | `unknown` with `source_unavailable` |
+
+Item details show the check and its last result. They don't say which
+`fail` case applies.
+
 ## Projection rules
 
 The first matching rule wins.
@@ -78,11 +131,18 @@ Use `depend KEY DEPENDENCY_KEY` and `undepend KEY DEPENDENCY_KEY` to edit the
 dependency graph. The server rejects cycles and unknown keys at application.
 A hold takes `--waiting-on WHO --on item:KEY|none --ask TEXT`. An item
 reference clears when that item is done. With `--on none`, a hold returns
-after seven days by default or the supplied `--return-days`. User holds
-become overdue and stay actionable. Other returned holds suggest a recheck
-when dependencies, remaining holds, and source health allow it. The filer
-or local operator can run `release KEY HOLD_REQUEST_ID`. Group approval freezes
+after seven days by default or the supplied `--return-days`. A hold filed
+with `--waiting-on user` keeps blocking after its return time, and item
+details show it with `overdue: true`. Other returned holds stop blocking and
+suggest a recheck when dependencies, remaining holds, and source health allow
+it. The filer or local operator can run `release KEY HOLD_REQUEST_ID`. Group approval freezes
 the current group members' open, unapproved checks as one operation.
+
+A hold can't name a git ref yet: `git:REPO:REF` references are a planned
+follow-up. To wait until a commit is on a branch, add a helper item whose
+check is a `git_contains@1` leaf (see [Git checks](#git-checks)), approve it,
+and hold the waiting item with `--on item:HELPER_KEY`. The hold clears when
+the helper item is done, which is when the branch contains the commit.
 
 Run `cao backlog park KEY --workplace SLUG --reason TEXT` to keep an open
 item queued after its prerequisites finish. Item details show its reason
@@ -107,6 +167,10 @@ record advisory trust. Use a direct local connection without a reverse proxy
 or tunnel. An SSH port forward can appear to the server as an ordinary
 loopback connection. Same-host callers can exercise the installation's
 advisory privileges. The CLI refuses mutations from inside a CAO terminal.
+With auth off or a standalone shared bearer, reads and every other backlog
+request need the same direct connection: a loopback client, a `localhost`,
+`127.0.0.1` or `::1` host, and no `Forwarded`, `X-Real-IP`,
+`X-Original-Forwarded-For` or `X-Forwarded-*` header. Anything else gets 403.
 
 IdP callers can read, refresh, and submit ordinary requests within their
 installation scopes. For recorded intent the server derives an opaque actor
@@ -114,9 +178,10 @@ from the verified issuer and subject. A verified human channel for trusted
 approval and acceptance is a later capability.
 
 Registration pins an absolute directory and its filesystem identity. Only
-relative file checks below that root are supported. The server rejects
-symlink traversal during evidence reads and checks only regular files up to
-64 MiB. Protect the registered root and the files your checks trust.
+relative file and repository checks below that root are supported. The server
+rejects symlink traversal during evidence reads and checks only regular files
+up to 64 MiB. Protect the registered root and the files and repositories
+your checks trust.
 
 ## Replay and source health
 
@@ -126,6 +191,8 @@ header. Keep `CAO_TERMINAL_ID` intact when running a feeder or script. The CLI
 guard is for interactive operator commands.
 
 Use a deterministic key for each imported source row and observation.
+The header value is 1 to 128 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`,
+`:`, `/` and `-`. Any other value gets 422.
 A retry with the same principal and normalized intent returns its original
 receipt. Reusing a key for different intent produces HTTP 409. Add all items
 before submitting dependency and initial approval requests, and use stable
@@ -206,27 +273,35 @@ a new episode.
 
 A feeder reports each worker with an `observe_attempt` request. The body
 carries `key`, `source_key`, `source_generation`, `external_ref` and
-`observation`, which is `open` or `closed`. `external_ref` is an opaque worker
-ID at the source, up to 128 characters. The request applies only when the
+`observation`, which is `open` or `closed`. `external_ref` is the worker's ID
+at the source. Like an item key, it is 1 to 128 characters from `A-Z`, `a-z`,
+`0-9`, `.`, `_`, `:`, `/` and `-`, with no empty, `.` or `..` part between
+slashes. Any other value gets 422. The request applies only when the
 source's current generation equals `source_generation` (otherwise
 `stale_generation`). That generation must also be healthy (otherwise
 `source_degraded`).
 
 - `open` renews the item's live attempt for the same source and reference.
   Renewing sets `expires_at` to the time received plus the TTL. If the item has
-  any other live attempt, the request is rejected as `attempt_live`.
-  Otherwise it opens a new attempt.
+  any other live attempt, or the same source and reference are live on
+  another item, the request is rejected as `attempt_live`. To move a worker
+  to a new item, send `closed` for its old item first. Otherwise it opens a
+  new attempt.
 - `closed` closes the matching attempt as `external_closed`. With no matching
   attempt, the request is rejected as `unknown_attempt`.
 
 An active attempt turns `stale` when its TTL passes or its source becomes
 unavailable. A source becomes unavailable 10 minutes after its last
 `observe_source`, so an attempt also goes stale then, whatever
-`external_ttl_seconds` says. A TTL above 600 seconds lasts only while the
+`external_ttl_seconds` says. A source is also unavailable while its latest
+observation is `degraded`, so reporting `degraded` makes its active attempts
+stale at the next refresh. A TTL above 600 seconds lasts only while the
 feeder keeps posting new source generations. Once stale, an attempt changes
 only through a renewal or a close. Derive the
 `Idempotency-Key` from `["observe_attempt", source_key, external_ref,
-source_generation, observation]`, so a retry never appends twice. On each
+source_generation, observation]`, so a retry never appends twice. The list
+itself is not a valid header value, so send a digest of it, such as its
+SHA-256 in hex (64 characters). On each
 healthy generation, re-observe every worker that is still running, and send
 `closed` for each worker that has gone. A feeder that stops leaves its
 attempts stale, and their items read `unknown`.
@@ -238,12 +313,15 @@ cao backlog attempts KEY --workplace SLUG
 cao backlog close-attempt KEY ATTEMPT_ID --workplace SLUG
 ```
 
-It closes a stale, unverified or delivered attempt, and also an active
-external one. A wedged feeder may keep renewing, so stop or fix the feeder as
-well. If the worker is really still there, the feeder's next `open` starts a
-new attempt. It refuses a closed attempt (`attempt_closed`), an ID from
-another item (`unknown_attempt`), a final item (`item_final`), and an active
-task attempt (`attempt_active`).
+It closes any live attempt as `operator_closed`: reserved, unverified, stale or
+delivered, and also an active external one. A task attempt starts `reserved`
+and becomes `active` once its task is assigned, and its item reads
+`working / attempt_reserved` or `working / attempt_active` (see
+[Starting work](#starting-work)). A wedged feeder may keep renewing, so stop
+or fix the feeder as well. If the worker is really still there, the feeder's next `open`
+starts a new attempt. It refuses a closed attempt (`attempt_closed`), an ID
+from another item (`unknown_attempt`), a final item (`item_final`), and an
+active task attempt (`attempt_active`).
 
 `observe_attempt` and `close_attempt` are for the local operator only. An IdP
 caller, or any request that carries `caller_id`, gets 403 and no row is
@@ -273,14 +351,14 @@ cao conductor backlog clear --workplace SLUG
 ```
 
 A session name resolves to that session's root terminal: the newest open launch
-of a terminal that you started yourself (`cao launch` or `cao session add`), not
-one that an agent created. The `cao-` prefix is optional. If the session has no
-such terminal, `set` exits 3 and lists the session's terminals with the reason
-each one is not a root. If it has more than one, `set` exits 4 and lists them;
-pass a terminal id instead. A terminal id with no live launch exits 5. Any
-other failure exits 1. With no target in an interactive terminal, `set` lists up
-to 50 live root terminals, marks the ones under the workplace root with `*`,
-and sends only the terminal id you pick.
+of a terminal that you started yourself (`cao launch` or the Web UI's Add Agent
+button), not one that an agent created. The `cao-` prefix is optional. If the
+session has no such terminal, `set` exits 3 and lists the session's terminals
+with the reason each one is not a root. If it has more than one, `set` exits 4
+and lists them; pass a terminal id instead. A terminal id with no live launch
+exits 5. Any other failure exits 1. With no target in an interactive terminal,
+`set` lists up to 50 live root terminals, marks the ones under the workplace
+root with `*`, and sends only the terminal id you pick.
 
 `set` records the exact launch. The binding applies at the next refresh, and
 `cao backlog refresh --workplace SLUG` applies it at once. Binding the same
@@ -311,12 +389,17 @@ The bound conductor starts work on a `ready` item with
 CAO then:
 
 1. reserves an attempt for the item, which reads `working / attempt_reserved`;
-2. creates and approves a task whose check is the item's check with its
-   person-only parts removed (an item with no worker-checkable part is refused
-   as `no_worker_check`);
+2. creates and approves a task whose check keeps only the artifact leaves of
+   the item's check (an item whose check has no artifact leaf, such as a git-
+   or person-only one, is refused as `no_worker_check`);
 3. links the task to the attempt and returns 201 with the attempt, the
    `task_id`, `reserved_until` and `next`, the `assign(task_id=...)` call to
    make.
+
+`assign` does not pass the task ID to the worker, so put the `task_id` in the
+`assign` message. The worker reports `reported_done` with `task_report_status`,
+which runs the task's check; see the [task walkthrough](tasks.md#walkthrough).
+Each refresh then follows the task, as listed below.
 
 The reservation lasts `backlog.attempts.reservation_seconds` (default 900).
 Assigning the task to a worker before it ends makes the attempt `active`;
@@ -330,7 +413,7 @@ in this order:
   between the caller check and the reservation;
 - `attempt_live`: the item already has a live attempt, which is in the body;
 - `item_not_ready`;
-- `no_worker_check`: the item's check has only person leaves;
+- `no_worker_check`: the item's check has no artifact leaf;
 - `heavy_capacity`: `backlog.max_heavy` live heavy attempts per workplace
   (default 2) are already open.
 
@@ -379,12 +462,12 @@ Some reasons cover more than one case:
 With attempts off, the server creates no attempt tables or routes, and the CLI
 shows neither `attempts`, `close-attempt` nor the `cao conductor` group.
 Pending binding requests stay pending until attempts are on again. At startup, the server
-re-projects any `working` or `attempt_*` item with slice 1 rules before it
+re-projects any `working` or `attempt_*` item without the attempt rule before it
 serves anything. If that pass fails, startup fails with `backlog attempts
 re-projection failed`. Fix the cause, or turn attempts back on. Live attempt
 rows are kept. Pending attempt requests stay pending, and they apply in
-sequence when attempts are turned back on. They apply after any slice 1
-requests that were applied in the meantime, even ones received later. An old
+sequence when attempts are turned back on. They apply after any requests
+that were applied while attempts were off, even ones received later. An old
 `open` that still applies keeps its `expires_at` of time received plus the
 TTL. If that time has passed, the attempt lands as `stale`.
 
@@ -399,8 +482,11 @@ To roll back to a binary without attempts:
 2. Optionally, install the older binary. It ignores the extra tables and the
    `backlog_component_schema` row. It rejects each pending attempt request
    once as `invalid_intent`, which is harmless because feeders re-observe.
-   If you want to keep them, wait until `GET WPATH/requests/{id}` shows none
-   pending before this step.
+   Attempt requests stay pending while attempts are off, so to keep them, let
+   them apply before step 1: with attempts still on, run
+   `cao backlog refresh --workplace SLUG` and check each one with
+   `cao backlog request REQUEST_ID --workplace SLUG`, using the `request_id`
+   from its receipt, until none is pending.
 
 The attempt schema has its own component version, so `backlog_schema.version`
 stays at 1. A binary that meets a newer component version checks only its own

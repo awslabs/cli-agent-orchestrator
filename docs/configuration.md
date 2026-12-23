@@ -112,6 +112,15 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
   "tasks": {
     "enabled": false
   },
+  "backlog": {
+    "enabled": false,
+    "max_heavy": 2,
+    "attempts": {
+      "enabled": false,
+      "external_ttl_seconds": 900,
+      "reservation_seconds": 900
+    }
+  },
   "ephemeral": {
     "enabled": false,
     "allow_runtime_in_workflows": false,
@@ -137,11 +146,12 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
 ```
 
 Every top-level key is optional — omit any section/key you don't want to override; `ConfigService` fills in built-in defaults.
-The `events`, `ephemeral`, `decisions`, `model_tiers`, `kiro` and `tasks` blocks are read outside `ConfigService`. See
+The `events`, `ephemeral`, `decisions`, `model_tiers`, `kiro` and `tasks` blocks are read outside `ConfigService`, and so is the `backlog` block. See
 [Ephemeral agents (`ephemeral`)](#ephemeral-agents-ephemeral) below for every `ephemeral` key,
 [Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`,
-[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`, and
-[Tasks (`tasks`)](#tasks-tasks) for `tasks`.
+[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`,
+[Tasks (`tasks`)](#tasks-tasks) for `tasks`, and
+[Backlog (`backlog`)](#backlog-backlog) for `backlog`.
 
 ## `cao config` CLI
 
@@ -701,7 +711,7 @@ A number of other `CAO_*` variables (runtime/process-identity vars like `CAO_TER
 | `CAO_HOME_DIR` | `~/.aws/cli-agent-orchestrator` | str (path) | Base directory for all CAO state. See [Data directory](#data-directory-cao_home_dir) above. |
 | `CAO_INSTANCE_LABEL` | *(none)* | str | A short name for this server, such as `Cluster Mode`. `GET /health` reports it as `instance_label`, and the web UI shows it beside the title and in the browser tab, so two open UIs (a local server and a cluster supervisor) can be told apart. Display only. `/health` is open in every auth mode, so anyone who can reach the server can read it: do not put anything private in it. |
 
-Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CAO_PYTE_MIDBURST_PROBE_S` (default `1.0`, the minimum interval between mid-burst PROCESSING probes; see [Event-Driven Architecture](event-driven-architecture.md#status-monitor-servicesstatus_monitorpy--publisher--consumer)), both read in `constants.py`. The pipe-pane liveness watchdog (issue #388, `services/fifo_reader.py`) adds six more of these ad-hoc vars, read directly via `_env_int`/`_env_float` in `constants.py` rather than through `ConfigService` — they have no `settings.json` mapping like the rows in the table above:
+Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CAO_PYTE_MIDBURST_PROBE_S` (default `1.0`, the minimum interval between mid-burst PROCESSING probes; see [Event-Driven Architecture](event-driven-architecture.md#status-monitor-servicesstatus_monitorpy--publisher--consumer)), both read in `constants.py`. The pipe-pane liveness watchdog (issue #388, `services/fifo_reader.py`) adds seven more of these ad-hoc vars, read directly via `_env_int`/`_env_float` in `constants.py` rather than through `ConfigService` — they have no `settings.json` mapping like the rows in the table above (`CAO_PIPE_LIVENESS_CHECK_INTERVAL_S` reads through `_env_positive_float` and `CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED` through `_env_positive_int`, and both replace a non-positive value with the default; the rest read via `_env_int`/`_env_float`):
 
 | Env var | Default | Type | Purpose |
 |---|---|---|---|
@@ -711,6 +721,7 @@ Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CA
 | `CAO_PIPE_LIVENESS_MAX_REARM_FAILURES` | `5` | int | Consecutive failed re-arm attempts before the watchdog gives up on a terminal. |
 | `CAO_PIPE_LIVENESS_COLD_START_GRACE_S` | `3.0` | float | Grace period after a terminal is registered before a FIFO that has never delivered a single byte is treated as a cold-start stall (harness-control#93) instead of "still booting". |
 | `CAO_PIPE_LIVENESS_MAX_COLD_START_ATTEMPTS` | `5` | int | Consecutive cold-start re-arm attempts (rearm() succeeded but the pipe still never delivered) before the watchdog gives up on a terminal — a separate failure class and counter from `CAO_PIPE_LIVENESS_MAX_REARM_FAILURES`, which only counts rearm() raising. |
+| `CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED` | `32` | int | Minimum folded (whitespace-stripped) length below which the whitespace-folded fallback match may not decide that the FIFO side reached the pane; an exact row match of the whole pane or of two or more non-blank rows is trusted without it. A non-positive value falls back to the default (read via `_env_positive_int`, so `0` cannot disable the floor). Guards against a short pane tail (a lone prompt row) coinciding with stale FIFO content and hiding a stall. |
 
 The `cao fleet` / `cao worker` commands ([control planes](control-planes.md#remote-fleets)) add two more, read directly in `utils/fleet.py`. They are the only configuration those commands take, and neither has a default: without both, every leaf exits with `No fleet configured.` rather than falling back to the local server.
 
