@@ -59,23 +59,30 @@ cao backlog add kit:example --workplace demo --title "Land the change" \
 ```
 
 - `repo` is a git repository below the registered root, as a relative path;
-  `.` is the root itself. Paths with `..`, empty or `.` segments are refused,
-  and so is a symlink anywhere on the way to the repository. A path may not
-  contain a colon (`:`), because git splits its discovery limit on colons.
-  The repository's own `.git` file or symlink, or its alternates, may still
-  point outside the root, so protect the root: anyone who can write in it can
-  make the leaf pass.
+  `.` is the root itself. Paths with `..`, empty or `.` segments are refused.
+  A symlink that leads out of the root is refused when the item is added
+  (`invalid_check`). Any other symlink on the way to the repository is
+  accepted then, but at refresh the leaf reads `unknown`
+  (`source_unavailable`). A path may not contain a colon (`:`): CAO sets
+  `GIT_CEILING_DIRECTORIES` so that git does not search above the repository,
+  and git splits that list on colons. The repository's own `.git` file or
+  symlink, or its alternates, may still point outside the root, so protect the
+  root: anyone who can write in it can make the leaf pass.
 - `commit` is a full 40-character lowercase SHA-1. A short SHA is refused.
 - `ref` is a branch name, read as exactly `refs/heads/REF`. It defaults to
   `main`. Names that start with `-` or `refs/`, are `HEAD`, contain `..`, `@{`,
   spaces, control characters or other characters outside letters, digits, `.`,
-  `_`, `/` and `-`, or are longer than 200 characters, are refused.
+  `_`, `/` and `-`, or are longer than 200 characters, are refused. So are
+  names that end with `.`, and names with a part between slashes that is empty
+  (a leading, trailing or doubled `/`), starts with `.` or ends with `.lock`.
 - Other fields are refused. Backlog items accept this leaf; task records
   don't.
 
 Each refresh reads the repository with four read-only git commands
 (`show-ref --verify`, `cat-file -e`, `cat-file -t` and `merge-base --is-ancestor`). They
-never fetch, and they run no code from the repository:
+never fetch, and they run no code from the repository. They need git 2.24 or
+later, for `show-ref --end-of-options`; with an older git the leaf reads
+`unknown`. The reads are limited like this:
 
 - hooks and the file-system monitor are switched off on the command line;
 - every inherited `GIT_*` variable is dropped, and the system git config is
@@ -86,9 +93,10 @@ never fetch, and they run no code from the repository:
 - every transport is refused, so a partial clone can't fetch a missing
   object;
 - each command has a five-second limit, and one refresh spends at most about
-  five seconds reading git in total, across all its leaves. A leaf left when
-  that time runs out reads `unknown` with the others and is read again on the
-  next refresh.
+  five seconds in git commands in total, across all its leaves and its one
+  retry. The refresh that `start` runs first has the same single limit over
+  its two tries. Time spent reading artifacts doesn't count. A leaf left when
+  the git time runs out reads `unknown` and is read again on the next refresh.
 
 | What git reports | Leaf | Item |
 |---|---|---|
@@ -99,7 +107,30 @@ never fetch, and they run no code from the repository:
 | No such branch, the repository can't be read, git is missing or too slow, or the refresh ran out of its git time | `unknown` | `unknown` with `source_unavailable` |
 
 Item details show the check and its last result. They don't say which
-`fail` case applies.
+`fail` case applies, or why a leaf is `unknown`.
+
+For an item with an `unknown` git leaf the server log has a warning,
+`Backlog git check unknown: workplace=SLUG item=KEY reason=CODE`, with the
+codes of all its unknown git leaves, separated by commas. It is logged when
+that set of codes changes: the first time, on a different set, and again after
+the item's git leaves had all read normally in between. A restarted server logs
+it once more. The codes are fixed, and the line never holds the path, ref or
+SHA:
+
+| Reason | Meaning |
+|---|---|
+| `show_ref_exit_N` | Git exited `N` while reading the branch: no such branch, not a repository, or git refuses it (for example `safe.directory`). |
+| `cat_file_exit_N`, `merge_base_exit_N` | Git exited `N` while reading the commit or its ancestry. |
+| `not_a_commit` | The SHA names a tag, tree or blob. |
+| `timeout`, `budget_spent` | A git command ran out of time, or the refresh had none left. |
+| `unavailable` | Git could not be started, for example it isn't installed. |
+| `undecodable`, `bad_output`, `invalid` | Git's output or arguments could not be used. |
+| `path_separator` | The path above the repository contains a colon. |
+| `repo_unreachable` | A directory on the way to the repository is a symlink, is missing or can't be opened. |
+| `root_replaced`, `repo_moved` | The registered root or the repository directory is not the one that was checked. |
+| `read_failed` | Reading the repository failed in another way, for example the root is gone. |
+
+A leaf whose item's source is unobserved, stale or degraded is `unknown` without this line.
 
 ## GitHub checks
 
@@ -753,3 +784,121 @@ identity waits for per-agent tokens.
 
 See the [route table](api.md#manual-backlog-opt-in) and
 [settings reference](configuration.md#backlog-backlog).
+
+## Wakes
+
+A wake is a short note to the bound conductor that ready work is waiting. This
+release has only the **dry run**: CAO decides, on every refresh, which ready
+items it would wake the conductor about and records that decision. It sends
+nothing. No inbox message, hook or terminal input is written in any mode.
+
+Wakes need effective attempts. Add a `wake` block to the `backlog` block and
+restart the server:
+
+```json
+{"backlog": {"enabled": true, "attempts": {"enabled": true},
+             "wake": {"mode": "dry_run"}},
+ "tasks": {"enabled": true}}
+```
+
+`GET /backlog/status` then reports `"wake": "dry_run"`. Without the block, or
+with `"mode": "off"`, status has no `wake` key, the wake routes and the
+`cao backlog wakes` command don't exist, and no wake table is created.
+`"mode": "on"` reports `"wake": "unavailable"` with
+`"wake_reason": "no_delivery_path"`, because this release can't deliver a wake;
+with `backlog.mcp.enabled` off the reason is `mcp_off`. With attempts not
+effective the reason is `attempts_not_effective`. An unavailable mode behaves
+as off.
+
+| Setting | Default | Allowed | Used |
+|---|---|---|---|
+| `backlog.wake.mode` | absent = off | `"off"`, `"dry_run"`, `"on"` | now |
+| `backlog.wake.max_per_episode` | 3 | integer 1–10 | now |
+| `backlog.wake.spacing_seconds` | 1800 | integer 60–86400 | now |
+| `backlog.wake.min_interval_seconds` | 300 | integer 60–3600 | now |
+| `backlog.wake.max_items` | 3 | integer 1–10 | now |
+| `backlog.wake.late_ready_hours` | 6 | integer 1–168 | validated only |
+| `backlog.wake.message` | absent = false | `true`, `false` | validated only |
+| `backlog.wake.needs_you_feed` | absent = false | `true`, `false` | validated only |
+| `backlog.max_heavy` | 2 | integer 0–16 | shared with attempts |
+
+With a mode of `dry_run` or `on`, every key in the table is checked, even the
+ones this release doesn't use yet. An integer must be a JSON integer, not
+`true` or `false`, and a boolean must be exactly `true` or `false`. A bad
+value, an unknown mode, or a `wake` value that isn't an object (such as
+`"wake": "dry_run"`) makes status report `"wake": "invalid_settings"`, and the
+server behaves as with wakes off. While the mode is absent or `"off"`, the
+other values aren't checked. A key CAO doesn't know is ignored, so check the
+spelling of each key. The keys don't appear in `cao config list`.
+
+### The wake rule
+
+Each item with an open or suspended ready episode, or an active hold, gets one decision, the first gate it fails, in this order:
+
+1. `not_ready`: the item isn't `ready`.
+2. `attempt_live`: it has a live attempt.
+3. `no_worker_check`: its check can't be run by a worker.
+4. `source_unavailable`: its source isn't available.
+5. `projection_stale`: the projection is 10 minutes old or more.
+6. `heavy_capacity`: a heavy item, and the workplace has no heavy slot left
+   after the live heavy attempts and the heavy items already picked.
+7. `episode_cap`: it has had `max_per_episode` wakes in this ready episode.
+8. `spacing`: its last wake was less than `spacing_seconds` ago.
+
+An item that passes every gate reads `would_wake`. CAO picks up to `max_items`
+of them, highest priority first, then longest ready, then by key. Two
+workplace gates can hold back the whole wake: `conductor_unbound` (only for
+`on`) and `conductor_spacing`, when the last wake for the workplace was less
+than `min_interval_seconds` ago. A last wake time later than now, which happens
+when the clock steps back, counts as elapsed for spacing and for the interval;
+the episode cap still limits the repeats.
+
+Each item's wakes are counted per ready episode. An item that leaves `ready`
+and comes back starts a new episode with a count of zero.
+
+### Preview, ledger and status
+
+```bash
+cao backlog wakes --workplace SLUG --preview   # what the next pass would do
+cao backlog wakes --workplace SLUG             # the wake ledger, newest first
+cao backlog wakes --workplace SLUG --after CURSOR --json
+```
+
+The preview reads the last committed projection and writes nothing. For each
+such item it shows the decision, the episode, the wake count and
+`ready_before_counts`, which is true when the item passes gates 1 to 6 and only
+the episode cap or spacing can hold it back. It
+lists the items a pass would wake in `would_send`, which is empty while a
+workplace gate is closed. A conductor bind or clear that is still pending reads
+as `unbound` in the preview and in status, as it will in the next pass.
+
+Each pass that picks items writes one ledger row with path and status
+`dry_run`, the conductor gate, the refresh it came from and the picked items.
+The pass runs once, after a refresh succeeds, and spacing then holds back the
+items it picked. A unique index also allows only one row per refresh and path.
+The ledger
+stores IDs, times and counts, never titles or other item text; the route adds each item's key.
+
+Per workplace, `GET /backlog/status?workplace=SLUG` reports `wake` with the
+mode, the conductor gate, the workplace gate (null when open),
+`message_path` (`off`), when the state last changed and the last skip reason.
+`cao backlog show` adds the item's `wake`: its episode, wake count, last wake
+time and path, and `"simulated": true` in a dry run.
+
+### Events
+
+A dry-run pass records `wake_sent` (the wake, its path and item count, with
+`simulated: true`) and one `wake_item` per picked item, with its wake count. A
+pass that wakes nothing records `wake_skipped` with the reason, but only when
+the reason changes from the last pass. Recording a skip is best effort: a pass
+that meets a busy database only logs it. These events go to the backlog history
+and, with `events.enabled`, to the event journal.
+
+### Turning wakes off
+
+Remove the `wake` block, or set `"mode": "off"`, and restart the server. The
+wake routes and the command go away, and the tables and their rows stay in
+place for a later release. The wake events stay in the backlog history too, so
+an item's history still lists its earlier `wake_item` events. Wakes never
+change items, attempts, requests or the projection, so there is nothing to roll
+back.

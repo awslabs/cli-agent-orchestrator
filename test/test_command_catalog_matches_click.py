@@ -57,7 +57,8 @@ pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def enabled_task_catalog(tmp_path, monkeypatch):
     monkeypatch.setenv("CAO_HOME_DIR", str(tmp_path))
     (tmp_path / "settings.json").write_text(
-        '{"tasks":{"enabled":true},"backlog":{"enabled":true,"attempts":{"enabled":true}}}'
+        '{"tasks":{"enabled":true},"backlog":{"enabled":true,"attempts":{"enabled":true},'
+        '"wake":{"mode":"dry_run"}}}'
     )
 
 

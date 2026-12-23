@@ -48,6 +48,7 @@ start with **basics**, end with **showcases**.
 - [`firecrawl-research/`](integrations/firecrawl-research/README.md): research with the web and Firecrawl Alexandria
 - [`tinyfish-research/`](integrations/tinyfish-research/README.md): research with web, news and research-paper search
 - [`health-vietnam/`](integrations/health-vietnam/README.md): zero-auth medical reference and clinical calculators over remote MCP
+- [`magic-hour-media/`](integrations/magic-hour-media/README.md): images, short clips and voiceovers from a brief
 - [`obsidian-vault-demo/`](integrations/obsidian-vault-demo/README.md): an Obsidian vault as memory
 - [`plugins/`](integrations/plugins/README.md): server event plugins (Discord)
 - [`agent-plugins/`](integrations/agent-plugins/README.md): agent plugin install, bench and dog-food

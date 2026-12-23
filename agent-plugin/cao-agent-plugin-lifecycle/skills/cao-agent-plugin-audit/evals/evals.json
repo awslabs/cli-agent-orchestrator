@@ -73,7 +73,7 @@
       "expected_output": "Uses --skills-dir skills/ rather than the positional form, and explains that skills/plugin.json and children without a SKILL.md are ignored in that mode.",
       "assertions": [
         "Uses --skills-dir",
-        "Explains that skills/ is not an Agent Plugin root because skills/plugin.json has no $schema",
+        "Explains that skills/ is not an Agent Plugin root because skills/plugin.json has no Agent Plugins $schema",
         "States that a top-level plugin.json and children without a SKILL.md are ignored",
         "Interprets exit 0 as no finding above advisory, 1 as findings, and anything else as an audit failure"
       ]

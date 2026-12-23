@@ -187,8 +187,8 @@ uv run --script "$SCRIPT" --skills-dir skills/
 ```
 
 **`skills/` in this repository is not an Agent Plugin root.** It holds
-`skills/plugin.json`, an inert manifest with no `$schema`, so the positional form
-rejects it with a FATAL finding. `--skills-dir` treats each immediate child that
+`skills/plugin.json`, an inert manifest whose `$schema` is not the Agent Plugins
+one, so the positional form rejects it with a FATAL finding. `--skills-dir` treats each immediate child that
 contains a `SKILL.md` as one skill and **ignores everything else**: a `plugin.json`
 at the top of the directory, and any child without a `SKILL.md`, such as
 `skills/vendor/`. It prints an `ignored:` line for each. It reads no manifest, so

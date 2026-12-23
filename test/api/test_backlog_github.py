@@ -24,6 +24,7 @@ from test.api.test_backlog_attempts import clock  # noqa: F401
 from test.api.test_backlog_attempts import configure as configure_attempts
 from test.api.test_backlog_attempts import feed, observe, rows, tables
 from test.api.test_backlog_conductor import cao, conducted, started, task_row  # noqa: F401
+from test.api.test_backlog_wakes import configure as configure_wakes
 from uuid import uuid4
 
 import pytest
@@ -714,3 +715,26 @@ def test_flag_off_has_no_github_route_or_table_and_tasks_refuse_kinds(cao, tmp_p
             with pytest.raises(ValueError, match="unsupported check kind"):
                 task_service.approve(task["id"], actor="owner", check=pr_check(kind=kind))
     assert not tables(database)
+
+
+def test_wakes_keep_github_pending_out_and_use_fresh_github_sources(cao, tmp_path, clock):
+    _, settings, _ = cao
+    configure_wakes(settings, {"mode": "dry_run"})
+    with client() as api:
+        register(api, tmp_path)
+        file(api, clock[0], facts={"prs": [pr()]})
+        refresh(api)
+
+        # A confirmed GitHub reading is still fresh after the general source TTL.
+        clock[0] += 11 * 60_000
+        approved_check(api, "waiting", pr_check())
+        approved_check(api, "ready", ARTIFACT, source_key=SOURCE)
+        refresh(api)
+
+        assert outcome(api, "waiting") == ("waiting", "github_pending", "unknown")
+        assert outcome(api, "ready")[:2] == ("ready", "eligible")
+        response = api.get(f"{WORKPLACE}/wakes")
+        assert response.status_code == 200, response.text
+        assert [item["key"] for wake in response.json()["wakes"] for item in wake["items"]] == [
+            "ready"
+        ]

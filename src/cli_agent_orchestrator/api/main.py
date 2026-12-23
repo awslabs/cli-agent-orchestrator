@@ -179,6 +179,7 @@ from cli_agent_orchestrator.services import (
     approval_gate,
     approval_provenance,
     approval_store,
+    cleanup_service,
     delegation_callback_service,
     ephemeral_service,
     flow_service,
@@ -371,6 +372,24 @@ async def kept_terminal_reaper_daemon(registry: PluginRegistry) -> None:
         except Exception:
             logger.exception("Kept-terminal reaper error")
         await asyncio.sleep(keep_service.REAPER_INTERVAL_SECONDS)
+
+
+async def idle_timeout_sweep_daemon(registry: PluginRegistry) -> None:
+    """Background task that closes child agents idle past ``terminal.idle_timeout`` (#89).
+
+    The same shape as ``kept_terminal_reaper_daemon``: the pass runs in a worker
+    thread and every error is logged and swallowed, so this task cannot die and break
+    the lifespan shutdown. The setting is re-read on every pass, so turning it on or
+    off takes effect within a minute without a restart. While it is off a pass is one
+    settings read.
+    """
+    logger.info("Idle-timeout sweep started")
+    while True:
+        try:
+            await asyncio.to_thread(cleanup_service.sweep_idle_terminals, registry)
+        except Exception:
+            logger.exception("Idle-timeout sweep error")
+        await asyncio.sleep(cleanup_service.IDLE_SWEEP_INTERVAL_SECONDS)
 
 
 # Response Models
@@ -2007,13 +2026,21 @@ async def lifespan(app: FastAPI):
         )
     )
     backlog_attempts = None
+    backlog_wake = None
     if backlog_mode == "effective":
         from cli_agent_orchestrator.constants import DATABASE_FILE
-        from cli_agent_orchestrator.services.backlog.migration import migrate, migrate_attempts
+        from cli_agent_orchestrator.services.backlog.migration import (
+            migrate,
+            migrate_attempts,
+            migrate_wakes,
+        )
         from cli_agent_orchestrator.services.backlog.refresh import (
             AttemptSettings,
             RefreshCoordinator,
         )
+        from cli_agent_orchestrator.services.backlog.wakes import WakeSettings
+
+        backlog_wake = WakeSettings.from_numbers(backlog_numbers)
 
         backlog_attempts = AttemptSettings(
             backlog_attempts_mode,
@@ -2026,6 +2053,8 @@ async def lifespan(app: FastAPI):
             migrate(DATABASE_FILE)
             if backlog_attempts.active:
                 migrate_attempts(DATABASE_FILE)
+            if backlog_wake.active:
+                migrate_wakes(DATABASE_FILE)
         except sqlite3.Error:
             server_lock_handle.release()
             raise RuntimeError("backlog schema migration failed") from None
@@ -2183,6 +2212,9 @@ async def lifespan(app: FastAPI):
     # #1225: report an ON or invalid keep setting once, then reap kept children.
     keep_service.log_startup_posture()
     kept_reaper_task = asyncio.create_task(kept_terminal_reaper_daemon(registry))
+    # #89: report an ON or invalid idle-timeout setting once, then sweep idle children.
+    cleanup_service.log_idle_timeout_posture()
+    idle_sweep_task = asyncio.create_task(idle_timeout_sweep_daemon(registry))
 
     # Herdr delivers inbox via its own socket events; the tmux backend uses the
     # FIFO -> EventBus pipeline (StatusMonitor / LogWriter / InboxService) started
@@ -2219,7 +2251,7 @@ async def lifespan(app: FastAPI):
         from cli_agent_orchestrator.api.backlog import serve
         from cli_agent_orchestrator.constants import DATABASE_FILE
 
-        async with serve(backlog_mode, app, DATABASE_FILE, backlog_attempts):
+        async with serve(backlog_mode, app, DATABASE_FILE, backlog_attempts, backlog_wake):
             yield
 
     # AG-UI ambient streams: backstop for launches whose shutdown reaches the
@@ -2303,6 +2335,13 @@ async def lifespan(app: FastAPI):
     kept_reaper_task.cancel()
     try:
         await kept_reaper_task
+    except asyncio.CancelledError:
+        pass
+
+    # And the idle-timeout sweep (#89).
+    idle_sweep_task.cancel()
+    try:
+        await idle_sweep_task
     except asyncio.CancelledError:
         pass
 

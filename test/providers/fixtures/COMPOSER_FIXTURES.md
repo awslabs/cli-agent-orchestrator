@@ -31,6 +31,25 @@ Kiro's header row (`<agent> · <model> · ◔ N% · <auth>`) differs between the
 captures and the 2.25 fixtures (`developer · auto · ◔ 11% · auth ok`), so the
 composer reader anchors on the last separator and the `›` row, not the header.
 
+## Kimi Code composer (issue #1494)
+
+These excerpts were captured on macOS with tmux 3.8a at 110 columns.
+The welcome banner and blank viewport padding are omitted. The footer
+uses a sample directory.
+
+- Kimi Code 2.3.3 shows the same message after a local HTTP stub answered
+  (`233_done`) and after it was pasted again (`233_repeated`). A submitted
+  message starts with `❯`. The editable prompt still uses `>`.
+
+The other excerpts show Kimi Code 0.23.4.
+
+- `transcript_only` shows MSG1 after submission to a local HTTP stub returning
+  the fixed answer "Done.". In `transcript_and_draft`, MSG1 was pasted again
+  with `tmux paste-buffer -p`, without pressing Enter.
+- `wrapped` shows MSG2. `multiline` shows the migration example with two leading
+  spaces on the second line and a blank line before the last one.
+- `collapsed` shows a 29-line paste rendered as a token instead of its text.
+
 ## Antigravity CLI composer (issue #1494)
 
 The `agy_composer_*.txt` excerpts were captured on macOS on 2026-11-27 with
