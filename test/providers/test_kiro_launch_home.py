@@ -1179,6 +1179,19 @@ class TestOwnerStop:
         assert k.stop_kiro_home_processes(home) is gone
         assert not proc.signals
 
+    @pytest.mark.parametrize("threads", [0, 1])
+    def test_a_thread_that_starts_a_new_program_keeps_cleanup_pending(
+        self, processes, tmp_path, caplog, threads
+    ):
+        """On Linux the PID lives on, with one thread, after its old main thread was a zombie."""
+        home = tmp_path / TID
+        proc = processes[39] = _Proc(39, "python3", {"KIRO_HOME": str(home)})
+        proc.status = Mock(side_effect=[psutil.STATUS_ZOMBIE, psutil.STATUS_RUNNING])
+        proc.num_threads = Mock(return_value=threads)
+        assert k.stop_kiro_home_processes(home) is False
+        assert not proc.signals
+        assert "process 39 before Kiro cleanup" in caplog.text
+
     @pytest.mark.parametrize("denied", ["uids", "name", "environ"])
     def test_a_candidate_that_dies_during_inspection_is_not_an_owner(
         self, processes, tmp_path, denied

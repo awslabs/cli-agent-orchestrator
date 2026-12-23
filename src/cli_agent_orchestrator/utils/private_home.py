@@ -64,7 +64,9 @@ def _zombie_is_gone(proc: psutil.Process, *, known: bool) -> bool:
     except psutil.Error:
         return False
     try:
-        return zombie and proc.num_threads() <= 1
+        # On Linux another thread can start a new program between two reads. The PID then
+        # lives on with one thread, so the process must still be a zombie after the count.
+        return zombie and proc.num_threads() <= 1 and proc.status() == psutil.STATUS_ZOMBIE
     except psutil.NoSuchProcess:
         # Collected meanwhile, or a zombie on macOS: there only an ended process is one,
         # and psutil has no count for it. Linux can count the threads of every zombie.
