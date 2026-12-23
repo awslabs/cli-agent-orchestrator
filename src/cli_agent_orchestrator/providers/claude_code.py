@@ -1751,8 +1751,8 @@ class ClaudeCodeProvider(BaseProvider):
                 # Claude Code used to preselect "Yes", but v2.1.250 changed the
                 # default to "No, exit". Inspect the latest matching option line
                 # so we remain compatible with both layouts. The prompt's prior
-                # rendering can remain in scrollback, hence rfind rather than
-                # examining the first occurrence.
+                # rendering can remain in scrollback, so the last match of
+                # TRUST_PROMPT_PATTERN is used, not the first.
                 trust_pos = list(re.finditer(TRUST_PROMPT_PATTERN, clean_output))[-1].start()
                 line_start = clean_output.rfind("\n", 0, trust_pos) + 1
                 line_end = clean_output.find("\n", trust_pos)

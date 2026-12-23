@@ -93,3 +93,12 @@ def test_trust_cursor_row_check_reads_the_repository_row():
         "  Yes, I trust this repository", "❯ Yes, I trust this repository"
     )
     assert trust_cursor_on_trust_row(moved) is True
+
+
+def test_the_docs_name_the_repository_variant():
+    """The provider and AG-UI docs give both trust rows, so a reader knows CAO answers both."""
+    root = Path(__file__).resolve().parents[2]
+    claude_doc = (root / "docs" / "claude-code.md").read_text(encoding="utf-8")
+    agui_doc = (root / "docs" / "agui.md").read_text(encoding="utf-8")
+    assert claude_doc.count("Yes, I trust this repository") >= 3
+    assert "Yes, I trust this repository" in agui_doc
