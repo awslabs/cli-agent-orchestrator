@@ -500,12 +500,11 @@ class Relays:
         with self._op_lock:
             prior = self._by_start_key(key)
             if prior is not None:
-                # a retry of a start that already has its relay. The first answer may be lost, so
-                # model_honored is read from CAO's terminal again: nothing is stored or started.
                 out = self.summary(prior)
-                if (start.get("model") or None) is not None and prior.get("conductor_id"):
-                    out["model_honored"] = self._actions.model_honored_of(
-                        str(prior["conductor_id"])
+                model = start.get("model") or None
+                if model is not None and prior.get("conductor_id"):
+                    out["model_honored"] = self._replay_model_honored(
+                        prior, model
                     )
                 return out
             # a relay that would be refused must not leave a started session behind
@@ -533,6 +532,23 @@ class Relays:
                 if rec["start_key"] == key and rec["state"] != "attaching":
                     return rec
         return None
+
+    def _replay_model_honored(
+        self, prior: Dict[str, Any], model: str
+    ) -> Optional[bool]:
+        """Read ``model_honored`` from CAO for a same-key retry, only when
+        the current ``cao_url`` still points at the CAO that started the session.
+
+        A change of ``cao_url`` between the first Start and the retry would read
+        from a different CAO with the first one's conductor ID. In that case, or
+        when ``cao_url`` validation fails, return None so the page shows no claim."""
+        try:
+            url = validate_cao_url(self._settings()["cao_url"])
+        except ShelfError:
+            return None
+        if not _same_cao(str(prior.get("cao_url", "")), url):
+            return None
+        return self._actions.model_honored_of(str(prior["conductor_id"]), model)
 
     def _check_cao_target(self) -> str:
         url = validate_cao_url(self._settings()["cao_url"])

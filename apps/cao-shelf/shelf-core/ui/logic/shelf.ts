@@ -109,10 +109,11 @@ export function startModel(value: string): string | undefined {
   return v === '' ? undefined : v
 }
 
-/** What the Start dialog says when CAO started the session but its provider did not apply the chosen
- *  model (`model_honored: false`): for example a profile that pins its own model or a native agent. */
+/** What the Start dialog says when CAO started the session but did not apply the chosen model
+ *  (`model_honored: false`): for example a provider that pins its own model, a native-agent
+ *  profile, or a same-key retry with a changed model that sees an older session. */
 export function modelNotApplied(session: string, model: string): string {
-  return `Session ${session} started, but CAO did not apply the model "${model}": its provider does not take a model for this profile. The session uses the model that its profile or provider sets.`
+  return `Session ${session} started, but CAO did not apply the model "${model}", so the session runs with a different model. Some providers and profiles set their own model.`
 }
 
 export function groupByTier(sessions: Session[]): Record<TierKey, Session[]> {
