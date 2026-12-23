@@ -478,7 +478,10 @@ async def serve(
         RefreshLoop(RefreshCoordinator(database, attempts, wake)) if mode == "effective" else None
     )
     before = tuple(app.router.routes)
+    lifespan = app.router.lifespan_context
     app.include_router(_router(loop))
+    # include_router also wraps the app's lifespan. Undo that, or every start nests it deeper.
+    app.router.lifespan_context = lifespan
     added = tuple(app.router.routes[len(before) :])
     # A wheel's root static mount matches every path. Keep feature routes ahead of it.
     mount = next(
