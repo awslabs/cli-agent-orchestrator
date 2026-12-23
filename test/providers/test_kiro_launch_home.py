@@ -1105,7 +1105,7 @@ class TestOwnerStop:
         processes[11] = _Proc(11, "kiro-cli-chat", {"KIRO_HOME": str(home)})
         processes[12] = _Proc(12, "zsh", {"KIRO_HOME": str(home)})
         processes[13] = _Proc(13, "kiro-cli-chat", {"KIRO_HOME": str(home) + "-other"})
-        processes[14] = _Proc(14, "kiro-cli", {})  # the operator's own Kiro
+        processes[14] = _Proc(14, "kiro-cli", {"HOME": "/home/operator"})  # operator's own Kiro
         processes[15] = _Proc(15, "bun", {"KIRO_HOME": str(home)}, uid=os.geteuid() + 1)
         processes[16] = _Proc(16, "Safari", {"KIRO_HOME": str(home)})
         # v3 runs its engine under node (round 1's process tree).
@@ -1127,6 +1127,15 @@ class TestOwnerStop:
         home = tmp_path / "h"
         processes[31] = _Proc(31, "python3.12", {"KIRO_HOME": str(home)}, denied=denied)
         assert k.stop_kiro_home_processes(home) is False
+
+    def test_an_empty_environment_keeps_cleanup_pending(self, processes, tmp_path, caplog):
+        """A process in the middle of exec can briefly expose an empty environment."""
+        home = tmp_path / TID
+        proc = processes[40] = _Proc(40, "python3", {})
+        assert private_home.inspect_home_process(proc.pid, home, k.KIRO_HOME_OWNERS) is None
+        assert k.stop_kiro_home_processes(home) is False
+        assert not proc.signals
+        assert "environment is empty" in caplog.text
 
     @pytest.mark.parametrize("status", [psutil.STATUS_STOPPED, psutil.STATUS_DISK_SLEEP])
     def test_a_stopped_or_disk_waiting_candidate_keeps_cleanup_pending(

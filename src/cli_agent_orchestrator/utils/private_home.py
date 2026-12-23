@@ -139,6 +139,13 @@ def inspect_home_process(
     except psutil.Error as exc:
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
         return None
+    if not environ:
+        # During exec a live process can briefly expose an empty environment;
+        # that is no evidence it is not an owner.
+        logger.warning(
+            "Cannot inspect process %s before %s cleanup: environment is empty", pid, owners.label
+        )
+        return None
     if environ.get(owners.env_key) != str(home):
         return False
     if terminal_id is not None and environ.get(TERMINAL_ID_ENV, terminal_id) != terminal_id:
