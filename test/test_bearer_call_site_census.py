@@ -356,7 +356,11 @@ def test_the_allowlist_is_empty():
 
 def test_the_census_finds_the_sites_it_polices():
     """Sanity: if a refactor renamed ``requests`` or ``API_BASE_URL``, the walker
-    would pass by finding nothing. Assert it still sees the known population."""
+    would pass by finding nothing. Assert it still sees the known population.
+
+    The floor sits just under the live count (72: 52 direct calls and 20 thread hops), so a
+    walker that stops seeing the thread hops, as one that only matched a direct
+    ``requests.<verb>(...)`` does, falls to 52 and fails. Raise it when sites are added."""
     seen = 0
     for path in sorted(SRC.rglob("*.py")):
         tree = src_ast.parse_file(path)
@@ -364,7 +368,7 @@ def test_the_census_finds_the_sites_it_polices():
             url = _url_argument(call)
             if url is not None and _base_url_name(url) is not None:
                 seen += 1
-    assert seen >= 50, f"census found only {seen} base-URL call sites; the walker is likely blind"
+    assert seen >= 70, f"census found only {seen} base-URL call sites; the walker is likely blind"
 
 
 def test_the_census_catches_a_stripped_header():

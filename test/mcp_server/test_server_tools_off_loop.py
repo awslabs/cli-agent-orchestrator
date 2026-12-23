@@ -1369,7 +1369,14 @@ def test_no_async_tool_calls_requests_on_the_loop() -> None:
 
 def test_no_async_backlog_tool_calls_requests_on_the_loop() -> None:
     """The same backstop over ``backlog_tools.py``, whose four tools are registered on this server
-    but defined in another module, so the test above never reads them."""
+    but defined in another module, so the test above never reads them.
+
+    It pins only a future direct ``requests.<verb>`` call in the body of one of the four async
+    tools. It does not show the tools are off the loop: the backlog tools reach ``requests``
+    through ``_get``, ``_post`` and a nested ``call`` that ``_guarded`` runs, and the walker skips
+    nested defs and never follows a helper, so this test also passes on the base, where the tools
+    block the loop with ``return _guarded(call)``. The real cover is the parametrized backlog
+    cases of ``test_tool_http_calls_run_off_the_event_loop``, which fail on the base."""
     tree = ast.parse(Path(backlog_tools.__file__).read_text())
     tools = [node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)]
     assert {node.name for node in tools} >= {
