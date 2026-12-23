@@ -27,6 +27,7 @@ from cli_agent_orchestrator.providers.codex import (
     _dispatched_echoes,
     _is_completion_footer,
 )
+from cli_agent_orchestrator.services import terminal_service
 
 STATUS_BAR = "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view"
 SHORTCUTS_BAR = "  ← for agents · ? for shortcuts                       ⚠ 1 warning · f2 to view"
@@ -64,6 +65,89 @@ def footer_provider(version=V0160) -> CodexProvider:
 
 def screen(*rows: str) -> list[str]:
     return [*rows, COMPOSER, STATUS_BAR]
+
+
+REFUSAL = "■ exceeded retry limit, last status: 429 Too Many Requests"
+
+
+def dispatched_provider(baseline):
+    provider = footer_provider((0, 177, 4))
+    provider.mark_input_received()
+    with patch("cli_agent_orchestrator.providers.codex.get_backend") as backend:
+        backend.return_value.get_history.return_value = "\n".join(baseline)
+        provider.record_dispatched_message("Say hello")
+    return provider
+
+
+def test_first_task_refusal_reports_only_the_bounded_error_line():
+    provider = dispatched_provider(screen(*BANNER))
+    error_row = f"\x1b[31m{REFUSAL}\x1b[0m\x01\x7f\u202e " + "x" * 400
+    frame = screen("› Say hello", "", error_row)
+    assert provider.get_error_message("\n".join(frame)) == (REFUSAL + " " + "x" * 400)[:300]
+
+
+def test_refusal_remains_visible_when_codex_elides_a_long_task():
+    provider = dispatched_provider(screen(*BANNER))
+    frame = screen("› [Pasted Content 1024 chars]", "", REFUSAL)
+    assert provider.get_error_message("\n".join(frame)) == REFUSAL
+
+
+def test_captured_conversation_interruption_is_not_a_task_refusal():
+    provider = dispatched_provider(screen(*BANNER))
+    raw = (Path(__file__).parent / "fixtures/codex_approval_edits_raw.txt").read_text()
+    interruption = next(
+        line for line in raw.splitlines() if line.startswith("■ Conversation interrupted")
+    )
+    frame = screen("› Say hello", "", interruption)
+    assert provider.get_error_message("\n".join(frame)) is None
+    assert provider.get_status_from_screen(frame) != TerminalStatus.ERROR
+
+
+def test_previous_refusal_or_quoted_error_is_not_current_task_failure():
+    earlier = screen("› Earlier task", "", REFUSAL)
+    provider = dispatched_provider(earlier)
+    assert provider.get_error_message("\n".join(earlier)) is None
+    quoted = screen("› Say hello", "• An example of a failed request:", REFUSAL)
+    assert provider.get_error_message("\n".join(quoted)) is None
+    refused = screen("› Earlier task", REFUSAL, "› Say hello", REFUSAL)
+    assert provider.get_error_message("\n".join(refused)) == REFUSAL
+
+
+@pytest.mark.asyncio
+async def test_confirm_first_task_stops_before_retrying_a_codex_refusal(monkeypatch):
+    provider = dispatched_provider(screen(*BANNER))
+    backend = MagicMock()
+    backend.get_history.return_value = "\n".join(screen("› Say hello", REFUSAL))
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(
+        terminal_service, "_wait_for_post_dispatch_start", AsyncMock(return_value=False)
+    )
+    resend = MagicMock(return_value=(False, None))
+    monkeypatch.setattr(terminal_service, "redeliver_dropped_message_with_boundary", resend)
+
+    with pytest.raises(RuntimeError, match=REFUSAL):
+        await terminal_service._confirm_worker_started_or_resubmit(
+            provider.terminal_id, "Say hello", None, None, None, provider=provider
+        )
+    resend.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_refusal_capture_still_allows_delivery_recovery(monkeypatch):
+    provider = dispatched_provider(screen(*BANNER))
+    backend = MagicMock()
+    backend.get_history.side_effect = OSError("capture failed")
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(
+        terminal_service, "_wait_for_post_dispatch_start", AsyncMock(side_effect=[False, True])
+    )
+    resend = MagicMock(return_value=(False, 2))
+    monkeypatch.setattr(terminal_service, "redeliver_dropped_message_with_boundary", resend)
+
+    assert await terminal_service._confirm_worker_started_or_resubmit(
+        provider.terminal_id, "Say hello", None, None, None, provider=provider
+    )
+    resend.assert_called_once()
 
 
 class TestSeparateShortcutsBar:

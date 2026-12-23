@@ -1700,6 +1700,7 @@ class CodexProvider(BaseProvider):
     # through StatusMonitor's pyte-composited viewport so get_status() sees only
     # the live frame rather than stale redraw history.
     supports_screen_detection = True
+    detects_task_refusal_from_screen = True
 
     # The raw stream of a working Codex turn can parse as IDLE (see the base
     # class), so the poller re-check reads the screen as well.
@@ -2787,6 +2788,30 @@ class CodexProvider(BaseProvider):
 
     def get_status(self, output: str) -> TerminalStatus:
         return self._get_status(output, rendered=False)
+
+    def get_error_message(self, buffer: str) -> Optional[str]:
+        """Read a refusal below the latest task on a rendered pane."""
+        rows = _body_rows(buffer)
+        last_user = next(
+            (i for i in range(len(rows) - 1, -1, -1) if re.match(USER_PREFIX_PATTERN, rows[i])),
+            None,
+        )
+        if last_user is None:
+            return None
+        turn = rows[last_user + 1 :]
+        if _find_assistant_marker("\n".join(turn)) is not None:
+            return None
+        error = next((row for row in reversed(turn) if re.match(ERROR_CELL_PATTERN, row)), "")
+        if not error or error[1:].lstrip().casefold().startswith("conversation interrupted"):
+            return None
+        with self._dispatch_lock:
+            baseline = self._pre_dispatch_body
+        if not baseline or (
+            any(re.match(ERROR_CELL_PATTERN, row) for row in baseline)
+            and self._current_dispatch_echo_end(buffer) is None
+        ):
+            return None
+        return "".join(ch for ch in error if ch.isprintable())[:300]
 
     def _get_status(self, output: str, *, rendered: bool) -> TerminalStatus:
         """Detect the status of ``output``, a rendered screen or the raw stream.
