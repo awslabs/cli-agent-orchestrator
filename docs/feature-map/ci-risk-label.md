@@ -10,6 +10,7 @@ check or a merge blocker. See [the CI guide](../../DEVELOPMENT.md#informational-
 ## How a user reaches it
 
 The scheduled workflow on `main` labels open pull requests about every 15 minutes.
+A failed run opens or updates one tracking issue labelled `risk-label-failure`.
 Maintainers may dispatch `Risk Label` manually, optionally specifying one open PR number.
 Run the script directly with a JSON array on stdin for a local classification.
 
@@ -31,8 +32,14 @@ The output starts with `{"label": "risk: low", "rules": []}`, followed by
 - Symptom: a PR has no risk label. Cause: 300 or more files in its SHA-pinned
   comparison, an empty change, an API error, a low API budget, or a rejected
   classifier input leaves no label rather than a possibly inaccurate low-risk label. Fix: inspect the run summary and split
-  the change or fix its inputs; create all three repository labels before merging this
-  workflow to `main`, or runs fail until the labels exist.
+  the change or fix its inputs.
+- Symptom: every run fails and no risk label changes. Cause: one of the repository labels
+  `risk: low`, `risk: medium` or `risk: high` is missing; `apply` stops before any label
+  write without all three. Fix: create the missing label in the repository settings.
+- Symptom: an issue labelled `risk-label-failure` is open. Cause: a run failed; the
+  `alert` job opens that issue, assigned to `fanhongy`, its owner, and edits its body
+  with the latest failed run's link while it stays open. Fix: read the linked run's log,
+  fix the cause, and close the issue once a run passes.
 - Symptom: a run fails and some risk labels disappear. Cause: the API budget
   allowed stripping stale labels but not classification. Fix: wait for refresh and retry.
 - Symptom: a run fails without label changes. Cause: not enough API budget remains
