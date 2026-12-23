@@ -237,3 +237,24 @@ def test_an_answer_to_both_requests_is_all_the_sender_gets_after_a_kill(server):
 
     assert server.typed_into(W) == ["a question", "one more detail"]
     assert server.typed_into(S) == ["the answer to both"]
+
+
+def test_no_wait_is_left_when_the_follow_up_and_then_the_reply_fail_before_a_kill(server):
+    """S was told about its follow-up. The server dies right after it unlinks W's failed reply."""
+    server.start("clear_reply_in_flight", 2)
+    (server.home / "busy").write_text(f"{S} {W}")
+    server.send(S, W, "a follow-up that cannot be typed")
+    server.send(W, S, "progress that cannot be typed")
+    (server.home / "busy").write_text(S)
+    server.wait_for(lambda: server.rows("SELECT 1 FROM inbox WHERE id = 1 AND status = 'failed'"))
+    server.wait_for(lambda: server.rows("SELECT 1 FROM inbox WHERE is_system_notice = 1"))
+    (server.home / "busy").write_text("")
+    server.was_killed()
+
+    server.start()
+    server.wait_for(lambda: server.typed_into(W) and server.typed_into(S))
+    time.sleep(1)  # five more sweeps
+
+    assert server.open_waits() == []
+    (told,) = server.typed_into(S)
+    assert told.startswith("[CAO delivery failed] Your message 1 to terminal bbbb0003")

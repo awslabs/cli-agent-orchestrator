@@ -777,10 +777,8 @@ def _tell_caller_if_replier_ended(
     so the caller gets the stored reply text instead of a wait that cannot end.
     That one notice also ends any other wait of this caller on the ended worker.
     """
-    if get_terminal_metadata(edge.worker_id) is not None:
-        if _opening_status(edge) == MessageStatus.FAILED:
-            if close_delegation_edge(edge.id, EdgeState.WORKER_ENDED, exclude_reply_in_flight=True):
-                refresh_waiting_labels([edge.caller_id])
+    if edge.state != EdgeState.OPEN or get_terminal_metadata(edge.worker_id) is not None:
+        refresh_waiting_labels([edge.caller_id])
         return
     text = build_reply_lost_message(edge.worker_id, reason, reply, uncertain=uncertain)
     others = [
@@ -908,7 +906,7 @@ def _resume_waits(_registry: PluginRegistry | None) -> None:
     if unreadable := list_unreadable_messages():
         logger.warning("Skipped inbox rows with an unknown status or date: %s", unreadable)
         with _keep_going("their waits"):
-            clear_reply_in_flight(unreadable)
+            clear_reply_in_flight(unreadable, keep_open=True)  # failures are reported later
     arm_typed_edges()
     replies, terminals = newest_replies(), list_terminal_ids()
     for edge in list_open_edges():
@@ -945,6 +943,8 @@ def _report_failures(registry: PluginRegistry | None) -> None:
             if has_system_notice(receiver, sender, told):
                 # The reply was reported, but the wait it answered can still be marked.
                 _settle_reply_mark(receiver, message.id, registry)
+                if any(not e.reply_message_id for e in list_open_message_edges([message.id])):
+                    mark_message_edges_delivered([message.id])
                 continue
             reason = message.last_error or "cao-server restarted"
             handle_messages_failed(receiver, [message], reason, uncertain=True, registry=registry)

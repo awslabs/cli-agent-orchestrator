@@ -108,6 +108,13 @@ def _raw_waits():
         ).fetchall()
 
 
+def _notices(terminal_id):
+    """The texts of CAO's notices to it, also when it has a message that cannot be read."""
+    query = "SELECT message FROM inbox WHERE receiver_id = :t AND is_system_notice = 1 ORDER BY id"
+    with database.SessionLocal() as db:
+        return [text for (text,) in db.execute(sql(query), {"t": terminal_id})]
+
+
 def _all_waits_closed():
     return EdgeState.OPEN.value not in _edge_states()
 
@@ -460,6 +467,30 @@ class TestAFailure:
         assert len(_forwards(S)) == 1, "W read that and stopped"
         assert _all_waits_closed()
 
+    @pytest.mark.parametrize(
+        "after, nth",
+        [("update_message_status", 2), ("create_inbox_message", 1), ("clear_reply_in_flight", 1)],
+        ids=["failed", "worker told", "unlinked"],
+    )
+    def test_a_follow_up_and_then_the_reply_fail(self, busy, after, nth):  # noqa: F811
+        """S was told about its follow-up, and only W's message still kept the wait open."""
+        _armed(C, S)
+        message = _send(S, W, "follow-up")
+        _send(W, S, "written before it arrived")
+        _fail_next(busy, W)
+        with _stops_after(after, nth):
+            _fail_next(busy, S)
+
+        for _ in range(2):
+            _restart(busy)
+        _run_dry(busy)
+
+        assert [f"Your message {message} " in m.message for m in _failure_notices(S)] == [True]
+        assert len(_failure_notices(W)) == 1
+        assert _forwards(S) == []
+        assert len(_forwards(C)) == 1
+        assert _all_waits_closed()
+
     def test_a_failed_reply_is_not_replaced_by_an_older_one(self, busy):  # noqa: F811
         """It stops while typing the older one, and before W hears that the newer one failed."""
         _armed(S, W)
@@ -802,6 +833,57 @@ class TestTheStartupStep:
         assert len(named) == 1
         assert "secret" not in caplog.text
 
+    @pytest.mark.parametrize("told", [True, False], ids=["sender told", "not told yet"])
+    def test_a_reply_it_cannot_read_does_not_hide_a_failed_follow_up(
+        self, busy, told
+    ):  # noqa: F811
+        message = _send(S, W, "follow-up")
+        reply = _send(W, S, "progress")
+        if told:
+            _fail_next(busy, W)
+        else:
+            update_message_status(message, MessageStatus.FAILED)
+        with database.SessionLocal() as db:
+            db.execute(sql("UPDATE inbox SET status = 'newer' WHERE id = :i"), {"i": reply})
+            db.commit()
+
+        for _ in range(2):
+            _restart(busy)
+        _run_dry(busy)
+
+        first, *rest = _notices(S)
+        assert first.startswith("[CAO delivery failed]") and f"message {message} " in first
+        assert [n.split("]")[0] for n in rest] == (["[CAO auto-forward"] if told else [])
+        assert _all_waits_closed()
+
+    def test_a_reply_it_cannot_read_does_not_hide_the_end_of_its_worker(self, busy):  # noqa: F811
+        _send(S, W, "follow-up")
+        reply = _send(W, S, "progress")
+        _fail_next(busy, W)
+        with database.SessionLocal() as db:
+            db.execute(sql("UPDATE inbox SET status = 'newer' WHERE id = :i"), {"i": reply})
+            db.commit()
+        database.delete_terminal(W, end_reason="deleted")
+        _restart(busy)
+        assert [n.split("]")[0] for n in _notices(S)] == [
+            "[CAO delivery failed",
+            "[CAO worker ended",
+        ]
+        assert _all_waits_closed()
+
+    def test_a_wait_with_an_unknown_state_is_named(self, busy, caplog):  # noqa: F811
+        _send(S, W, "secret text")
+        _armed(C, W)
+        database.close_delegation_edge(list_open_edges_out_of(C)[0].id, EdgeState.REPLIED)
+        with database.SessionLocal() as db:
+            db.execute(sql("UPDATE delegation_edges SET state = 'newer' WHERE id = 1"))
+            db.commit()
+        _restart(busy)
+        assert "delegation_edges row 1" in caplog.text
+        assert "delegation_edges row 2" not in caplog.text
+        assert "secret" not in caplog.text
+        assert [w.state for w in _raw_waits()] == ["newer", "replied"]
+
     @pytest.mark.parametrize("left", ["task failed", "reply failed", "follow-up"])
     def test_a_damaged_wait_beside_it_changes_nothing(self, busy, left):  # noqa: F811
         """The damaged wait is on the same worker, or on the sender itself."""
@@ -856,7 +938,7 @@ class TestTheStartupStep:
             broken = MagicMock(side_effect=RuntimeError("database is locked"))
             patch.setattr(svc, "clear_reply_in_flight", broken)
             _restart(busy)
-        broken.assert_called_once_with([unread])
+        broken.assert_called_once_with([unread], keep_open=True)
 
         assert _stop(busy, W) == 1
         assert list_open_edges_out_of(S) == []

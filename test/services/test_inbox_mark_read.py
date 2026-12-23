@@ -80,6 +80,28 @@ def _fail_next(live, terminal_id, error=None):  # noqa: F811
     live.paste.dispatch_input.side_effect = None
 
 
+def _fail_reported(live, terminal_id, message_id):  # noqa: F811
+    """As ``_fail_next``, but the sender hears of it from its own send_message."""
+    live.paste.dispatch_input.side_effect = RuntimeError("lost while typing")
+    _status(live, TerminalStatus.IDLE)
+    _attempt(terminal_id, report_to_sender=message_id)
+    live.paste.dispatch_input.side_effect = None
+
+
+def _around_clear(monkeypatch, before=lambda: None, after=lambda: None):
+    """Run something just before or after CAO unlinks a failed reply from its wait, once."""
+    real = svc.clear_reply_in_flight
+
+    def clear(message_ids):
+        monkeypatch.setattr(svc, "clear_reply_in_flight", real)
+        before()
+        edges = real(message_ids)
+        after()
+        return edges
+
+    monkeypatch.setattr(svc, "clear_reply_in_flight", clear)
+
+
 def _stop(live, terminal_id):  # noqa: F811
     """The terminal's turn ends; returns how many callers are told."""
     _status(live, TerminalStatus.IDLE)
@@ -411,21 +433,55 @@ class TestFailedFollowUp:
         assert len(_forwards(C)) == 1
 
     def test_a_newer_reply_keeps_its_wait_until_that_one_fails_too(self, busy, monkeypatch):
+        """The second reply arrives just before CAO settles the failure of the first."""
         follow_up = _send(S, W, "follow-up")
         _send(W, S, "first reply")
         _fail_next(busy, W)
-        real_clear = svc.clear_reply_in_flight
-
-        def clear_then_reply(message_ids):
-            edges = real_clear(message_ids)
-            _send(W, S, "second reply")
-            return edges
-
-        with monkeypatch.context() as during:
-            during.setattr(svc, "clear_reply_in_flight", clear_then_reply)
-            _fail_next(busy, S)
+        _around_clear(monkeypatch, before=lambda: _send(W, S, "second reply"))
+        _fail_next(busy, S)
         (edge,) = list_open_edges_out_of(S)
         assert edge.message_id == follow_up
+        while get_pending_messages(S, limit=1):
+            _fail_next(busy, S)
+        assert list_open_edges_out_of(S) == []
+
+    def test_a_follow_up_sent_right_after_the_reply_failed_is_tracked(self, busy, monkeypatch):
+        """It must not share the wait that closes."""
+        follow_up = _send(S, W, "follow-up")
+        _send(W, S, "progress")
+        _fail_reported(busy, W, follow_up)
+        _around_clear(monkeypatch, after=lambda: _send(S, W, "another follow-up"))
+        _fail_next(busy, S)
+        while get_pending_messages(W, limit=1):
+            _type_next(busy, W)
+        assert _stop(busy, W) == 1
+        assert len(_forwards(S)) == 1
+        assert list_open_edges_out_of(S) == []
+
+    @pytest.mark.parametrize("worker_removed", [False, True])
+    def test_its_sender_no_longer_shows_as_waiting_when_the_reply_failed(
+        self, busy, monkeypatch, worker_removed
+    ):
+        _send(S, W, "follow-up")
+        _send(W, S, "progress")
+        _fail_next(busy, W)
+        refreshed = []
+        monkeypatch.setattr(svc, "refresh_waiting_labels", lambda ids: refreshed.extend(ids))
+        if worker_removed:
+            _around_clear(monkeypatch, after=lambda: database.delete_terminal(W, end_reason="gone"))
+        _fail_next(busy, S)
+        assert S in refreshed
+        assert count_open_edges_by_caller() == {}
+
+    def test_nobody_is_told_the_worker_went_idle_when_the_reply_failed(self, busy, monkeypatch):
+        """Both senders have the failure from their own call, and W stops right after."""
+        follow_up = _send(S, W, "follow-up")
+        reply = _send(W, S, "progress")
+        _fail_reported(busy, W, follow_up)
+        _around_clear(monkeypatch, after=lambda: _stop(busy, W))
+        _fail_reported(busy, S, reply)
+        assert _forwards(S) == []
+        assert list_open_edges_out_of(S) == []
 
     def test_a_reply_lost_after_its_worker_ended_still_reaches_the_sender(self, busy):
         """The failed follow-up's wait is the only one that still carries the reply."""

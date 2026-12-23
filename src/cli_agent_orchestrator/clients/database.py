@@ -5475,14 +5475,15 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
         return closed
 
 
-def clear_reply_in_flight(message_ids: List[int]) -> List[DelegationEdge]:
+def clear_reply_in_flight(message_ids: List[int], keep_open: bool = False) -> List[DelegationEdge]:
     """Clear the reply mark of OPEN edges carrying one of ``message_ids`` (design D7).
 
     Args:
         message_ids: Inbox ids of replies that failed for good.
 
     Returns:
-        The edges as they were before clearing, so ``reply_message_id`` still
+        The edges. One whose own message failed too is closed in this commit, unless its
+        worker is gone or ``keep_open`` is set. Its state is new, but ``reply_message_id`` still
         names the failed reply. Closed edges are neither returned nor changed.
     """
     if not message_ids:
@@ -5501,11 +5502,18 @@ def clear_reply_in_flight(message_ids: List[int]) -> List[DelegationEdge]:
         from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
         receipts_enabled = is_memory_receipt_enabled() if rows else False
-        for row in rows:
+        for row, edge in zip(rows, edges):
             row.reply_message_id = None
             if receipts_enabled and row.source == EdgeSource.ASSIGN.value:
                 row.receipt_after_id = -1
+            asked = None if keep_open else db.get(InboxModel, edge.message_id or 0)
+            if asked and asked.status == MessageStatus.FAILED.value:
+                if db.get(TerminalModel, edge.worker_id):
+                    edge.state = EdgeState.WORKER_ENDED
+                    row.state, row.closed_at = edge.state.value, _utcnow()
         db.commit()
+        for edge in [e for e in edges if e.state != EdgeState.OPEN]:
+            _closed_event(edge.id, edge.state)
         return edges
 
 
@@ -5745,7 +5753,7 @@ def list_terminal_ids() -> Set[str]:
 def list_open_edges() -> List[DelegationEdge]:
     """Every readable OPEN edge, oldest first."""
     with SessionLocal() as db:
-        query = db.query(DelegationEdgeModel).filter_by(state=EdgeState.OPEN.value)
+        query = db.query(DelegationEdgeModel).filter_by(closed_at=None)
         return _read_each(query, DelegationEdgeModel, _edge_from_row)
 
 
