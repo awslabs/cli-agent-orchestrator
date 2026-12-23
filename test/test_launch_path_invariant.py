@@ -45,7 +45,10 @@ import ast
 import re
 from pathlib import Path
 from test._support import src_ast
+from test.test_bearer_call_site_census import _hop_partial, _requests_call_view
 from typing import Dict, Optional, Set, Tuple
+
+import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 PACKAGES = (SRC / "cli_agent_orchestrator", SRC / "cao_workflow")
@@ -194,27 +197,19 @@ def _is_launch_call(call: ast.Call) -> bool:
 
 
 def _threaded_post_view(call: ast.Call) -> ast.Call:
-    """A thread hop, ``asyncio.to_thread(requests.post, url, json=...)`` or the same through
-    ``_long_to_thread``, viewed as ``requests.post(url, json=...)``.
+    """The ``requests.<verb>(...)`` request ``call`` makes, or ``call`` itself if it makes none.
 
     A post handed to a worker thread is the same launch as a direct one. Without this
-    the walker cannot see a launch route written that way (#1883). Any other call is
-    returned unchanged.
+    the walker cannot see a launch route written that way (#1883). The shapes are the ones the
+    bearer census reads, and its ``_requests_call_view`` is reused, not copied, so this guard and
+    the census cannot drift apart on what a hop, a ``functools.partial`` or a ``run_in_executor``
+    looks like (the scope guard, ``test_bearer_scope_boundary.py``, still has its own copy):
+    ``asyncio.to_thread(requests.post, url, json=...)`` and the same through
+    ``_long_to_thread``, ``loop.run_in_executor(executor, requests.post, url)``, and
+    ``functools.partial(requests.post, url, json=...)`` standing alone or handed to any of
+    those, where a keyword the hop passes replaces the one the partial binds.
     """
-    func = call.func
-    # ``_long_to_thread`` is server.py's ``to_thread`` for the dedicated long-call pool.
-    if (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
-        isinstance(func, ast.Name) and func.id in {"to_thread", "_long_to_thread"}
-    ):
-        first = call.args[0] if call.args else None
-        if (
-            isinstance(first, ast.Attribute)
-            and isinstance(first.value, ast.Name)
-            and first.value.id == "requests"
-        ):
-            hop = ast.Call(func=first, args=call.args[1:], keywords=call.keywords)
-            return ast.copy_location(hop, call)
-    return call
+    return _requests_call_view(call) or call
 
 
 def _http_launch_url(call: ast.Call, consts: Dict[str, object]) -> Optional[str]:
@@ -352,58 +347,67 @@ def _enclosing(tree: ast.Module) -> Dict[int, str]:
     return owner
 
 
+def _scan_tree(tree: ast.Module, rel: str, sites: Dict[str, dict]) -> None:
+    """Add the launch sites of one parsed module to ``sites``, keyed ``<rel>::<function>``."""
+    consts = _module_string_constants(tree)
+    functions = _functions(tree)
+    owner = _enclosing(tree)
+    # One scope per enclosing function, not per call: building it walks
+    # the whole function, so doing that for every call inside it was
+    # quadratic, and this module's import was the slowest part of
+    # collecting the suite, repeated on every xdist worker (#1726).
+    scopes: Dict[str, Dict[str, object]] = {}
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    # ``to_thread(partial(requests.post, ...))`` holds two calls that each view as the post: the
+    # hop, which sees the partial's keywords and the hop's together, and the partial inside it,
+    # which sees only its own. The hop is the request; the partial it took is not a second one.
+    taken = {id(inner) for inner in map(_hop_partial, calls) if inner is not None}
+    for call in calls:
+        if id(call) in taken:
+            continue
+        kind: Optional[str] = None
+        detail = ""
+        function_name = owner.get(id(call), "<module>")
+        if function_name not in scopes:
+            scopes[function_name] = dict(consts)
+            if function_name in functions:
+                scopes[function_name].update(_local_url_assignments(functions[function_name]))
+        scope = scopes[function_name]
+        if _is_launch_call(call):
+            kind, detail = "call", _callee(call)[0]
+        else:
+            post = _threaded_post_view(call)
+            url = _http_launch_url(post, scope)
+            if url:
+                kind, detail = "http", url
+        if kind is None:
+            continue
+        function = owner.get(id(call), "<module>")
+        if kind == "call" and function == detail:
+            # A launcher wrapping itself (create_terminal's guarded entry
+            # delegating to its body) is not a new path.
+            continue
+        key = f"{rel}::{function}"
+        if kind == "call":
+            call_kwargs = {kw.arg for kw in call.keywords if kw.arg}
+            threads = bool(call_kwargs & CEILING_KEYS)
+        else:
+            threads = _http_payload_threads(post, functions.get(function), functions)
+        entry = sites.setdefault(
+            key, {"kinds": set(), "details": set(), "threads": False, "line": call.lineno}
+        )
+        entry["kinds"].add(kind)
+        entry["details"].add(detail)
+        entry["threads"] = entry["threads"] or threads
+
+
 def launch_sites() -> Dict[str, dict]:
     """Every launch site under src/, keyed ``<path>::<function>``."""
     sites: Dict[str, dict] = {}
     for package in PACKAGES:
         for path in sorted(package.rglob("*.py")):
             tree = src_ast.parse_file(path)
-            consts = _module_string_constants(tree)
-            functions = _functions(tree)
-            owner = _enclosing(tree)
-            rel = str(path.relative_to(SRC))
-            # One scope per enclosing function, not per call: building it walks
-            # the whole function, so doing that for every call inside it was
-            # quadratic, and this module's import was the slowest part of
-            # collecting the suite, repeated on every xdist worker (#1726).
-            scopes: Dict[str, Dict[str, object]] = {}
-            for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
-                kind: Optional[str] = None
-                detail = ""
-                function_name = owner.get(id(call), "<module>")
-                if function_name not in scopes:
-                    scopes[function_name] = dict(consts)
-                    if function_name in functions:
-                        scopes[function_name].update(
-                            _local_url_assignments(functions[function_name])
-                        )
-                scope = scopes[function_name]
-                if _is_launch_call(call):
-                    kind, detail = "call", _callee(call)[0]
-                else:
-                    post = _threaded_post_view(call)
-                    url = _http_launch_url(post, scope)
-                    if url:
-                        kind, detail = "http", url
-                if kind is None:
-                    continue
-                function = owner.get(id(call), "<module>")
-                if kind == "call" and function == detail:
-                    # A launcher wrapping itself (create_terminal's guarded entry
-                    # delegating to its body) is not a new path.
-                    continue
-                key = f"{rel}::{function}"
-                if kind == "call":
-                    call_kwargs = {kw.arg for kw in call.keywords if kw.arg}
-                    threads = bool(call_kwargs & CEILING_KEYS)
-                else:
-                    threads = _http_payload_threads(post, functions.get(function), functions)
-                entry = sites.setdefault(
-                    key, {"kinds": set(), "details": set(), "threads": False, "line": call.lineno}
-                )
-                entry["kinds"].add(kind)
-                entry["details"].add(detail)
-                entry["threads"] = entry["threads"] or threads
+            _scan_tree(tree, str(path.relative_to(SRC)), sites)
     return sites
 
 
@@ -440,3 +444,92 @@ def test_operator_paths_are_real_and_still_unbounded():
     )
     for key, why in OPERATOR_PATHS.items():
         assert len(why.split()) >= 6, f"{key}: justification too short"
+
+
+# The launch POST in the shapes a thread hop gives it. ``_threaded_post_view`` reads the same ones
+# as the bearer census (``functools.partial`` and ``loop.run_in_executor`` included), so each is
+# checked here: a POST to a launch route that sends no ceiling is a site that does not thread one,
+# and one that sends it does.
+_SNIPPET_PRELUDE = (
+    "import asyncio\nimport functools\nfrom functools import partial\nimport requests\n"
+)
+_LAUNCH_URL = "f'{base_url}/sessions'"
+_WITH_CEILING = "json={'caller_id': ceiling}"
+_WITHOUT_CEILING = "json={'name': 'x'}"
+_HOPS = {
+    "to_thread": "await asyncio.to_thread({p})",
+    "long_to_thread": "await _long_to_thread({p})",
+    "run_in_executor": "await loop.run_in_executor(None, {p})",
+    "standing_alone": "job = {p}",
+}
+
+
+def _snippet_sites(call: str) -> Dict[str, dict]:
+    """The launch sites ``_scan_tree``, the walker the real scan uses, finds in ``call``."""
+    sites: Dict[str, dict] = {}
+    body = f"async def f(loop, base_url, ceiling):\n    {call}\n"
+    _scan_tree(ast.parse(_SNIPPET_PRELUDE + body), "snippet.py", sites)
+    return sites
+
+
+def _only_site(call: str) -> dict:
+    sites = _snippet_sites(call)
+    assert list(sites) == ["snippet.py::f"], sites
+    assert sites["snippet.py::f"]["kinds"] == {"http"}, sites
+    return sites["snippet.py::f"]
+
+
+@pytest.mark.parametrize("spelling", ["functools.partial", "partial"])
+@pytest.mark.parametrize("shape", _HOPS)
+def test_a_launch_post_through_a_partial_is_seen_and_needs_a_ceiling(shape: str, spelling: str):
+    def snippet(payload: str) -> str:
+        return _HOPS[shape].format(p=f"{spelling}(requests.post, {_LAUNCH_URL}, {payload})")
+
+    assert _only_site(snippet(_WITHOUT_CEILING))["threads"] is False
+    assert _only_site(snippet(_WITH_CEILING))["threads"] is True
+
+
+def test_a_launch_post_through_run_in_executor_is_seen_and_has_no_ceiling_to_send():
+    """``run_in_executor`` takes no keywords, so a bare ``requests.post`` can send no payload."""
+    site = _only_site(f"await loop.run_in_executor(None, requests.post, {_LAUNCH_URL})")
+    assert site["threads"] is False
+
+
+@pytest.mark.parametrize("shape", ["to_thread", "long_to_thread"])
+def test_the_keywords_a_hop_passes_replace_the_ones_a_partial_binds(shape: str):
+    """The ceiling counts only if it is in the payload that is sent."""
+    hop = _HOPS[shape]
+
+    def snippet(partial_payload: str, hop_payload: str) -> str:
+        return hop.format(
+            p=f"partial(requests.post, {_LAUNCH_URL}, {partial_payload}), {hop_payload}"
+        )
+
+    # The ceiling is bound in the partial, then the hop sends another payload without it.
+    assert _only_site(snippet(_WITH_CEILING, _WITHOUT_CEILING))["threads"] is False
+    # And the reverse: the hop's payload carries it.
+    assert _only_site(snippet(_WITHOUT_CEILING, _WITH_CEILING))["threads"] is True
+
+
+def test_a_partial_in_a_hop_is_one_launch_site_not_two():
+    """The hop and the partial inside it are the same request, so the partial alone (which does
+    not see the hop's keywords) must not count as a second one that could hide the first."""
+    site = _only_site(
+        f"await asyncio.to_thread(partial(requests.post, {_LAUNCH_URL}, {_WITH_CEILING}), "
+        f"{_WITHOUT_CEILING})"
+    )
+    assert site["threads"] is False
+
+
+def test_a_partial_that_is_not_a_launch_post_is_ignored():
+    assert (
+        _snippet_sites(
+            "await asyncio.to_thread(partial(requests.post, f'{base_url}/other', json={}))"
+        )
+        == {}
+    )
+    assert _snippet_sites("await asyncio.to_thread(partial(send, f'{base_url}/sessions'))") == {}
+    assert (
+        _snippet_sites("await asyncio.to_thread(partial(requests.get, f'{base_url}/sessions'))")
+        == {}
+    )
