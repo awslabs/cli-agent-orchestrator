@@ -7,10 +7,15 @@ from typing import Any, Optional
 from cli_agent_orchestrator.services import workflow_journal
 
 # A retry starts only while this much time, counted from the first attempt, has not
-# passed. One attempt can wait out the journal's busy timeout on a locked database, and
-# the script cancel route waits for this write before it answers `cao workflow cancel`,
-# whose HTTP timeout is MCP_REQUEST_TIMEOUT. Without the budget a locked journal could
-# cost three full waits here (#1651). Fast transient failures still get every attempt.
+# passed. An attempt on a locked database waits out the journal's busy timeout, which is
+# longer than this budget, so such a write gets one attempt; fast transient failures
+# still get every attempt. The budget is for the script cancel route, which waits for
+# this write before it answers `cao workflow cancel` (HTTP timeout MCP_REQUEST_TIMEOUT);
+# without it a locked journal could cost three full waits there (#1651).
+# script_runner._finalize and the YAML engine's _journal_run_state share the budget. Both
+# publish the terminal state only after this write returns (#1514), so giving up sooner
+# also reports the end sooner. The price is a row left non-terminal when a later attempt
+# might have outlasted the lock.
 _RETRY_BUDGET_SECONDS = 1.0
 
 
