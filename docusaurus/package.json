@@ -68,7 +68,7 @@
     "parse5": "^8.1.1",
     "picomatch": "$picomatch",
     "postcss": "^8.5.23",
-    "postcss-selector-parser": "^7.1.6",
+    "postcss-selector-parser": "^7.2.1",
     "qs": "^6.16.1",
     "serialize-javascript": "^7.1.3",
     "shell-quote": "^1.11.0",
