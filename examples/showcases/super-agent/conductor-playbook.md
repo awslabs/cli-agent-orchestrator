@@ -46,8 +46,10 @@ refresh and release its own slot without WRITER; never copy heavy markers during
 ## 1. Each turn, in order
 1. **A user message in the batch comes first;** background work waits. Why: the user is the only
    one who can't be queued.
-2. **Drain the inbox:** `curl -s "$API/terminals/$CAO_TERMINAL_ID/inbox/messages?status=pending&limit=100"`.
-   Read every `message` in full, group by PR or task, decide on the batch together. If a callback
+2. **Drain the inbox** with the `read_inbox` tool; while `more` is true, call it again with
+   `after_id`. Read every `message` in full, group by PR or task, decide on the batch together.
+   After step 3, call it with `mark_read` set to the ids you dealt with: a message you don't mark is
+   typed to you again later. If a callback
    is overdue, check `GET $API/terminals/$CAO_TERMINAL_ID` for a status stuck on `processing`
    (the inbox only delivers while idle).
 3. **Act** on §2. Run the resource gate before creating, assigning or approving.

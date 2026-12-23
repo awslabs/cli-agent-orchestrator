@@ -62,6 +62,10 @@ class MessageOutcome(EventPayload):
     final: Optional[bool] = None
 
 
+class MessageRead(EventPayload):
+    inbox_id: int
+
+
 class AssignmentOpened(EventPayload):
     caller_id: str
     worker_id: str
@@ -101,6 +105,7 @@ CORE_KINDS: dict[str, type[EventPayload]] = {
     "message.queued": MessageQueued,
     "message.delivered": MessageOutcome,
     "message.failed": MessageOutcome,
+    "message.read": MessageRead,
     "assignment.opened": AssignmentOpened,
     "assignment.closed": AssignmentClosed,
     "store.gap": StoreGap,

@@ -62,6 +62,7 @@ EXPECTED_PATHS = {
     "/apps/cao-shelf/kiro-crew/ui/vite.config.ts",
     "/apps/cao-shelf/kiro-crew/ui/test/shared-imports.test.ts",
     "/apps/cao-shelf/kiro-crew/ui/test/check-shared-imports.ts",
+    "/apps/cao-shelf/kiro-crew/ui/test/shared/no-host-words.test.ts",
     "/apps/cao-shelf/kiro-crew/ui/test/page-sources.ts",
     "/examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini",
     "/apps/cao-shelf/shelf-core/cao_shelf/auth.py",
