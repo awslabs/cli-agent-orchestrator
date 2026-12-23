@@ -3,8 +3,13 @@
 Several guard tests build their parametrize lists by parsing every module under
 ``src/cli_agent_orchestrator`` at import time. Each one used to parse the whole
 tree itself, so collection paid for the same ~360 parses four or five times per
-xdist worker (about 2.7 s each time on a CI runner). Routing them through
+xdist worker (about 2.7 s each time, measured locally). Routing them through
 :func:`parse_file` makes that one parse per file per process.
+
+``test/test_http_only_boundary.py`` does not use this: it is owned in
+``.github/CODEOWNERS``, and routing its input through an unowned helper would
+let an edit here weaken that gate without the owners' review. Keep owned gates
+parsing inline.
 
 The trees are shared between callers, so treat them as read-only. Nothing that
 uses this module mutates a node; a walker that needs to (``.parent`` links,

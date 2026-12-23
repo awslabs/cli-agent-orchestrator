@@ -7,13 +7,16 @@ import importlib
 from pathlib import Path
 from test._support import src_ast
 
-#: The guard modules that build parametrize lists from the shared trees at import.
+#: The guard modules that walk the shared trees at import time, to build their
+#: parametrize lists. Importing them is what runs those walks. This catches a
+#: mutation in import-time code only: walks that run inside test functions
+#: (``callsite_lint``'s rules, the bearer census's ``_violations``) are not
+#: exercised here. ``test_http_only_boundary`` is deliberately absent: it is a
+#: CODEOWNERS-owned gate and parses inline rather than through this cache.
 WALKERS = (
     "test.test_bearer_call_site_census",
-    "test.test_http_only_boundary",
     "test.test_launch_path_invariant",
     "test.test_mcp_identity_writers",
-    "test.test_callsite_lint_rules",
 )
 
 #: Files every walker above visits; small enough to re-parse here.
