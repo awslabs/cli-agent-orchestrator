@@ -7,8 +7,10 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 
 from cli_agent_orchestrator.services.done_checks import (
     MAX_BRANCH_NAME,
+    MAX_GITHUB_NUMBER,
     MAX_REPO_PATH,
     valid_branch,
+    valid_github_repo,
     valid_repo_path,
 )
 
@@ -37,6 +39,7 @@ Rule = Literal[
     "dependency_pending",
     "parked",
     "active_hold",
+    "github_pending",
     "eligible",
     "check_passed",
     "cancelled",
@@ -137,6 +140,9 @@ WORKER_KINDS = frozenset({"propose", "hold", "release"})
 MAX_LINEAGE_HOPS = 8
 ITEM_FINAL = frozenset({"done", "cancelled"})
 SOURCE_TTL_MS = 600_000
+GITHUB_SOURCE_PREFIX = "github:"
+GITHUB_TTL_MS = 3_600_000
+GITHUB_CLOCK_SKEW_MS = 60_000
 EPISODE_GRACE_MS = 600_000
 DAY_MS = 86_400_000
 
@@ -203,6 +209,33 @@ class GitCheck(Body):
     ref: BranchName | None = None
 
 
+def _github_repo(value: str) -> str:
+    if not valid_github_repo(value):
+        raise ValueError("invalid GitHub repository")
+    return value
+
+
+GitHubNumber = Annotated[int, Field(ge=1, le=MAX_GITHUB_NUMBER)]
+
+
+class GitHubCheck(Body):
+    repo: Annotated[str, AfterValidator(_github_repo)]
+    pr: GitHubNumber
+
+
+class PRMergedCheck(GitHubCheck):
+    kind: Literal["pr_merged@1"]
+    base: BranchName | None = None
+
+    def model_post_init(self, __context: object) -> None:
+        if "base" in self.model_fields_set and self.base is None:
+            raise ValueError("omit the base to use main")
+
+
+class CIGreenCheck(GitHubCheck):
+    kind: Literal["ci_green@1"]
+
+
 class AllCheck(Body):
     all: Annotated[list["Check"], Field(min_length=1, max_length=16)]
 
@@ -211,7 +244,7 @@ class AnyCheck(Body):
     any: Annotated[list["Check"], Field(min_length=1, max_length=16)]
 
 
-Check = ArtifactCheck | PersonCheck | GitCheck | AllCheck | AnyCheck
+Check = ArtifactCheck | PersonCheck | GitCheck | PRMergedCheck | CIGreenCheck | AllCheck | AnyCheck
 AllCheck.model_rebuild()
 AnyCheck.model_rebuild()
 
@@ -304,11 +337,67 @@ class Release(Body):
     hold_id: Digest
 
 
+EpochMs = Annotated[int, Field(ge=0, le=2**63 - 1)]
+Generation = Annotated[int, Field(ge=1, le=2**63 - 1)]
+
+
+class GitHubPullRequest(Body):
+    pr: GitHubNumber
+    state: Literal["open", "closed", "merged"]
+    base: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
+    head: CommitSha
+    ci: Literal["green", "red", "red_shared", "pending", "incomplete"] | None = None
+    review_at: EpochMs | None = None
+    comment_at: EpochMs | None = None
+
+    def model_post_init(self, __context: object) -> None:
+        if "ci" in self.model_fields_set and self.ci is None:
+            raise ValueError("omit unknown CI")
+
+
+class GitHubIssue(Body):
+    issue: GitHubNumber
+    state: Literal["open", "closed"]
+    comment_at: EpochMs | None = None
+
+
+class GitHubFacts(Body):
+    prs: Annotated[list[GitHubPullRequest], Field(max_length=80)] = Field(default_factory=list)
+    issues: Annotated[list[GitHubIssue], Field(max_length=40)] = Field(default_factory=list)
+
+    def model_post_init(self, __context: object) -> None:
+        if len({pr.pr for pr in self.prs}) != len(self.prs):
+            raise ValueError("duplicate GitHub pull request")
+        if len({issue.issue for issue in self.issues}) != len(self.issues):
+            raise ValueError("duplicate GitHub issue")
+
+
 class ObserveSource(Body):
     kind: Literal["observe_source"]
     source_key: Key
-    source_generation: Annotated[int, Field(ge=1, le=2**63 - 1)]
+    source_generation: Generation
     source_health: Health
+    facts: GitHubFacts | None = None
+    unchanged_since: Generation | None = None
+
+    @property
+    def confirms_github(self) -> bool:
+        return self.facts is not None or self.unchanged_since is not None
+
+    def model_post_init(self, __context: object) -> None:
+        for field_name in {"facts", "unchanged_since"} & self.model_fields_set:
+            if getattr(self, field_name) is None:
+                raise ValueError("GitHub observation fields cannot be null")
+        if not self.confirms_github:
+            return
+        if not self.source_key.startswith(GITHUB_SOURCE_PREFIX) or not valid_github_repo(
+            self.source_key.removeprefix(GITHUB_SOURCE_PREFIX)
+        ):
+            raise ValueError("invalid GitHub source")
+        if self.facts is not None and (
+            self.unchanged_since is not None or self.source_health != "healthy"
+        ):
+            raise ValueError("conflicting GitHub observation fields")
 
 
 class ObserveAttempt(Body):
@@ -482,12 +571,28 @@ class Item:
 
 
 @dataclass(frozen=True)
+class GitHubRecord:
+    facts_generation: int
+    confirmed_generation: int | None
+    facts: GitHubFacts
+
+
+@dataclass(frozen=True)
 class Source:
     generation: int
     health: Health
     observed_at: int
+    github: GitHubRecord | None = None
+
+    @property
+    def github_confirmed(self) -> bool:
+        return self.github is not None and self.github.confirmed_generation == self.generation
 
     def available(self, now: int) -> bool:
+        if self.github_confirmed:
+            return self.health == "healthy" and (
+                now - GITHUB_TTL_MS < self.observed_at <= now + GITHUB_CLOCK_SKEW_MS
+            )
         return self.health == "healthy" and now < self.observed_at + SOURCE_TTL_MS
 
 
