@@ -1140,6 +1140,7 @@ class TestOwnerStop:
     def test_a_candidate_that_exits_with_an_empty_environment_is_not_an_owner(
         self, processes, tmp_path
     ):
+        """Pin that an exited candidate still reads as gone after the empty-environment recheck."""
         home = tmp_path / TID
         proc = processes[46] = _Proc(46, "python3", {})
         proc.status = Mock(
