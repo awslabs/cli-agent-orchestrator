@@ -1866,10 +1866,12 @@ class KiroCliProvider(BaseProvider):
     # The TUI's live prompt row: "› " then the first row of the text, or the
     # placeholder / status text the TUI shows there when nothing is typed.
     _COMPOSER_PROMPT_RE = re.compile(r"^\s*›(?:\s(.*)|\s*)$")
-    # Text the TUI itself paints in the prompt row; none of it is user input.
+    # A prompt row the TUI itself paints: its own words first, then only its own
+    # tail (`` ↵`` or `` · 3s · Type to steer``). The same words anywhere else in the
+    # row are a draft, or a paste that quotes them, not an empty box.
     _COMPOSER_CHROME_RE = re.compile(
-        rf"{NEW_TUI_IDLE_PATTERN}|{TUI_PROCESSING_PATTERN}|{TUI_INITIALIZING_PATTERN}"
-        r"|type to queue a message|Type to steer"
+        rf"(?:{NEW_TUI_IDLE_PATTERN}|{TUI_PROCESSING_PATTERN}|{TUI_INITIALIZING_PATTERN}"
+        r"|type to queue a message|Type to steer)(?:\s*↵|\s+·.*)?"
     )
 
     def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
@@ -1911,7 +1913,7 @@ class KiroCliProvider(BaseProvider):
             return None
         match = self._COMPOSER_PROMPT_RE.match(rows[prompt_index])
         first = ((match.group(1) if match else None) or "").strip()
-        if self._COMPOSER_CHROME_RE.search(first):
+        if self._COMPOSER_CHROME_RE.fullmatch(first):
             return ""
         continuation = [row.strip() for row in rows[prompt_index + 1 :] if row.strip()]
         token = re.fullmatch(r"(\d+) lines ▸(?:\s+Press Tab to expand)?", first)

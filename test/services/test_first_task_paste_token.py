@@ -156,6 +156,29 @@ def test_codex_0177_token_reads_as_a_token_on_a_full_pane_too():
     assert isinstance(reader(CodexProvider).extract_current_composer(pane), ComposerPasteToken)
 
 
+KIRO_TOKEN_ROW = "›  300 lines ▸   Press Tab to expand"
+
+
+def kiro_box(first_row: str) -> str:
+    """The real Kiro screen with text in its box, holding *first_row* instead."""
+    pane = screen("kiro_cli_tui_composer_paste_token.txt")
+    assert pane.count(KIRO_TOKEN_ROW) == 1
+    return pane.replace(KIRO_TOKEN_ROW, "›  " + first_row)
+
+
+@pytest.mark.parametrize("draft", ["why does it say Kiro is working", "Thinking... about this"])
+def test_a_kiro_draft_with_kiros_own_words_is_not_an_empty_box(draft):
+    assert reader(KiroCliProvider).extract_current_composer(kiro_box(draft)) == draft
+
+
+@pytest.mark.parametrize(
+    "fixture", ["kiro_cli_tui_2_35_1_v3_idle.txt", "kiro_cli_tui_2_35_1_v3_busy_4.txt"]
+)
+def test_a_real_empty_kiro_box_still_reads_empty(fixture):
+    # The idle placeholder, and the working row, both start the prompt row.
+    assert reader(KiroCliProvider).extract_current_composer(screen(fixture)) == ""
+
+
 RULE = "─" * 40
 
 
@@ -258,6 +281,19 @@ def test_a_paste_seen_on_earlier_evidence_is_not_pasted_again_once_the_box_empti
         then="codex_composer_empty.txt",
     )
     assert sent == []
+
+
+def test_cao_text_quoting_kiros_words_is_its_own_paste_not_an_empty_box(tmp_path):
+    # A short first task, shown in full; its first row quotes Kiro's screen.
+    task = 'Kiro said "Kiro is working · 3s" for an hour.\nFind out why.'
+    rows = task.split("\n")
+    pane = kiro_box(rows[0]).replace("›  " + rows[0], "›  " + rows[0] + "\n   " + rows[1])
+    (tmp_path / "box.txt").write_text(pane, encoding="utf-8")
+    with patch.object(ts, "_capture_current_composer_region") as capture:
+        capture.side_effect = lambda tid: reader(KiroCliProvider).extract_current_composer(pane)
+        assert ts._message_in_composer("t1", task) is True
+    _, sent = run_first_task(reader(KiroCliProvider), str(tmp_path / "box.txt"), task)
+    assert sent and set(sent) == {"Enter"}
 
 
 def test_a_refused_re_send_is_logged_once(caplog):

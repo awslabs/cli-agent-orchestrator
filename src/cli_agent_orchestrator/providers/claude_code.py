@@ -2961,7 +2961,8 @@ class ClaudeCodeProvider(BaseProvider):
     # The indent before the text is possessive: ``.*`` would take any blanks it
     # gave back, so splitting them differently can never change the match.
     _COMPOSER_PROMPT_RE = re.compile(r"^[ \t]*[>❯](?:[ \t\xa0]++(.*)|[ \t\xa0]*)$")
-    # Placeholder the empty box shows: ❯ Try "fix typecheck errors"
+    # Placeholder the empty box shows: ❯ Try "fix typecheck errors". Without colours a
+    # one-line draft that is exactly Try "..." looks the same, and reads as empty too.
     _COMPOSER_PLACEHOLDER_RE = re.compile(r'^Try "[^"]*"$')
 
     def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
