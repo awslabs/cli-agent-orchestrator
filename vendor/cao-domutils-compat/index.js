@@ -2,7 +2,8 @@
 // domutils 4 no longer re-exports the domhandler node guards or findOneChild.
 // css-select 4 and 5 (used by cheerio-select and renderkid) still call them.
 // This shim gives those callers the domutils 3 API on top of domutils 4.
-export * from 'cao-domutils-v4';
+// The package name is not domutils, so this import finds the nested real domutils.
+export * from 'domutils';
 export {
   hasChildren,
   isCDATA,

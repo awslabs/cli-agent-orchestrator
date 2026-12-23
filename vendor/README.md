@@ -75,10 +75,11 @@ legacy Windows callers is not part of this archive. See
 
 ## CAO domutils adapter
 
-`cao-domutils-compat-4.1.2-cao.1.tgz` is a small CAO adapter for the docs site.
+`cao-domutils-compat-4.1.2-cao.2.tgz` is a small CAO adapter for the docs site.
 Its source is in [`cao-domutils-compat/`](cao-domutils-compat/).
 
-- It re-exports `domutils@4.1.2` from the registry, installed as `cao-domutils-v4`.
+- It re-exports the official `domutils@4.1.2` from the registry, installed under its real name.
+- Do not use an npm alias for it. Scanners then report the alias name, not `domutils`.
 - `domutils` 4.1.0 fixes CVE-2026-145158 and CVE-2026-145164 to CVE-2026-145168.
 - No patched `domutils` 2.x or 3.x exists.
 - `domutils` 4 no longer re-exports the `domhandler` node guards or `findOneChild`.
@@ -98,7 +99,12 @@ set -eu
 work=$(mktemp -d)
 cp -r vendor/cao-domutils-compat "$work/package"
 (cd "$work/package" && corepack npm@10.9.4 pack --ignore-scripts --pack-destination "$work")
-cmp "$work/cao-domutils-compat-4.1.2-cao.1.tgz" vendor/cao-domutils-compat-4.1.2-cao.1.tgz
+cmp "$work/cao-domutils-compat-4.1.2-cao.2.tgz" vendor/cao-domutils-compat-4.1.2-cao.2.tgz
 ```
+
+`docusaurus/package-lock.json` records the archive SHA-512 once, in the `node_modules/domutils` entry.
+If you change the adapter, bump its version, pack it again, update `docusaurus/package.json`
+and the test, and run `npm install` to regenerate the lockfile.
+See [SECURITY.md](../SECURITY.md#cao-domutils-adapter) for the upstream review checkpoint.
 
 Remove the adapter when `cheerio`, `cheerio-select` and `renderkid` accept `domutils` 4.

@@ -272,14 +272,12 @@ test('svgo still inlines selector-scoped styles through css-what 8', () => {
 // domutils 4.1.0 fixes CVE-2026-145158 and CVE-2026-145164 to CVE-2026-145168.
 // cheerio, cheerio-select and renderkid still ask for domutils 2 or 3, so every
 // copy resolves to the private CAO adapter in vendor/ on top of domutils 4.1.2.
-const domutilsConsumers = [
-  ['cheerio', []],
-  ['cheerio-select', ['cheerio']],
-  ['css-select', []],
-  ['htmlparser2', []],
-  ['css-select', ['renderkid']],
-  ['htmlparser2', ['renderkid']],
-];
+const docsRoot = path.resolve(__dirname, '..');
+const lockPackages = JSON.parse(
+  fs.readFileSync(path.join(docsRoot, 'package-lock.json'), 'utf8'),
+).packages;
+const adapterKey = 'node_modules/domutils';
+const upstreamKey = `${adapterKey}/node_modules/domutils`;
 
 // Find an installed package folder the way Node does, without its "exports" map.
 function packageDir(name, fromDir) {
@@ -294,29 +292,43 @@ function packageDir(name, fromDir) {
   }
 }
 
-function consumerDir(chain, name) {
-  let dir = path.resolve(__dirname, '..');
-  for (const parent of chain) {
-    dir = packageDir(parent, dir);
-  }
-  return packageDir(name, dir);
-}
-
 function readPackage(dir) {
   return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
 }
 
-test('every domutils copy is the CAO adapter on domutils 4.1.2', () => {
-  for (const [name, chain] of domutilsConsumers) {
-    const where = [...chain, name].join(' > ');
-    const adapterDir = packageDir('domutils', consumerDir(chain, name));
-    const adapter = readPackage(adapterDir);
-    assert.equal(adapter.name, 'cao-domutils-compat', where);
-    assert.equal(adapter.version, '4.1.2-cao.1', where);
-    const upstream = readPackage(packageDir('cao-domutils-v4', adapterDir));
-    assert.equal(upstream.name, 'domutils', where);
-    assert.equal(upstream.version, '4.1.2', where);
+function lockDomutilsConsumers() {
+  return Object.entries(lockPackages)
+    .filter(([key, entry]) => key !== adapterKey && key !== '' && entry.dependencies?.domutils)
+    .map(([key]) => key);
+}
+
+test('every domutils consumer in the lockfile resolves to the CAO adapter', () => {
+  const consumers = lockDomutilsConsumers();
+  for (const name of ['cheerio', 'css-select', 'htmlparser2']) {
+    assert.ok(consumers.includes(`node_modules/${name}`), name);
   }
+  assert.ok(consumers.includes('node_modules/renderkid/node_modules/css-select'));
+  for (const key of consumers) {
+    const adapter = readPackage(packageDir('domutils', path.join(docsRoot, key)));
+    assert.equal(adapter.name, 'cao-domutils-compat', key);
+    assert.equal(adapter.version, '4.1.2-cao.2', key);
+  }
+});
+
+test('the lockfile keeps real domutils 4.1.2 under its own name', () => {
+  const copies = Object.keys(lockPackages).filter(
+    (key) => key === 'domutils' || key.endsWith('/domutils') || lockPackages[key].name === 'domutils',
+  );
+  assert.deepEqual(copies.sort(), [adapterKey, upstreamKey]);
+  assert.match(lockPackages[adapterKey].resolved, /^file:\.\.\/vendor\/cao-domutils-compat-4\.1\.2-cao\.2\.tgz$/);
+  const upstream = lockPackages[upstreamKey];
+  assert.equal(upstream.version, '4.1.2');
+  assert.equal(upstream.name, undefined, 'an npm alias hides the package from scanners');
+  assert.equal(upstream.resolved, 'https://registry.npmjs.org/domutils/-/domutils-4.1.2.tgz');
+  assert.equal(upstream.license, 'BSD-2-Clause');
+  const installed = readPackage(path.join(docsRoot, upstreamKey));
+  assert.equal(installed.name, 'domutils');
+  assert.equal(installed.version, '4.1.2');
 });
 
 test('the domutils adapter keeps the domutils 3 names that css-select 4 and 5 call', () => {

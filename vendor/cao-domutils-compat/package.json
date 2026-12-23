@@ -1,6 +1,6 @@
 {
   "name": "cao-domutils-compat",
-  "version": "4.1.2-cao.1",
+  "version": "4.1.2-cao.2",
   "private": true,
   "type": "module",
   "main": "index.js",
@@ -10,7 +10,7 @@
   "license": "Apache-2.0",
   "description": "Private CAO adapter: domutils 4.1.2 with the domutils 3 node guards and findOneChild.",
   "dependencies": {
-    "cao-domutils-v4": "npm:domutils@4.1.2",
+    "domutils": "4.1.2",
     "domhandler": "^6.0.1"
   },
   "files": [

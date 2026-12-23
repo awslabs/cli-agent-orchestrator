@@ -28,7 +28,7 @@
     "braces": "file:braces-compat",
     "cao-picomatch-guard": "file:../vendor/cao-picomatch-guard-4.0.7-cao.3.tgz",
     "clsx": "^2.0.0",
-    "domutils": "file:../vendor/cao-domutils-compat-4.1.2-cao.1.tgz",
+    "domutils": "file:../vendor/cao-domutils-compat-4.1.2-cao.2.tgz",
     "patch-package": "8.0.1",
     "picomatch": "file:picomatch-compat",
     "prism-react-renderer": "^2.3.0",
@@ -62,7 +62,10 @@
     "brace-expansion": "^5.0.12",
     "braces": "$braces",
     "css-what": "^8.1.0",
-    "domutils": "$domutils",
+    "domutils": {
+      ".": "$domutils",
+      "domutils": "4.1.2"
+    },
     "http-cache-semantics": "^4.3.0",
     "image-size": "npm:image-size-safe@2.0.3",
     "js-yaml": "^4.3.2",
