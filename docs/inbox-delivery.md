@@ -62,17 +62,25 @@ If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery r
 
 | Provider can... | Recovery |
 |-----------------|----------|
-| read its composer and the text is still there (`extract_current_composer`: antigravity_cli, codex, claude_code, kiro_cli) | bare Enter |
-| read its composer, the text is gone, and it has a direct status probe (`supports_direct_status_probe`) | full re-send |
+| read its composer and the text is still there (`extract_current_composer`: antigravity_cli, codex, claude_code, kiro_cli, qwen_cli, boxed Kimi Code) | bare Enter |
+| read its composer, the text is gone, and it has a direct status probe without requiring a whole-draft match (no current provider) | full re-send |
 | not read its composer (all other providers) | nothing is sent; the drop is logged |
 
 A full re-send is never attempted when the composer cannot be read: it would paste a second copy on top of the first and submit both.
 
-A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent. No provider has both a composer reader and a direct status probe today, so the full re-send row is not reached by any shipped provider.
+A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent.
 
-The providers with no composer reader are copilot_cli, cursor_cli, grok_cli, hermes, kimi_cli, mcode, mock_cli, omp, opencode_cli, qwen_cli and vibe. `TestInboxRecoveryCoverageByProvider` in `test/services/test_inbox_service.py` pins that list (`NO_RECOVERY`), and issue #1494 tracks adding composer readers.
+Kimi Code can report PROCESSING as soon as it redraws a pasted draft. If a draft is still visible in the box, the inbox waits for the usual timeout and checks again before retrying Enter. It never pastes a second copy. An empty box can mean the first message already reached Kimi, even if the status monitor missed the turn.
 
-The `WAITING_USER_ANSWER` guard protects dialogs from both recovery paths (issue #896). A full re-send uses the guard in `dispatch_input`. The bare-Enter path checks the same guard before sending Enter, and on herdr the pane check under Standard Delivery too. It skips the key when the receiver is waiting on a prompt and the provider sets `blocks_orchestrated_input_while_waiting_user_answer`. Nearly all recorded dialog captures for Antigravity CLI, Claude Code, and Codex hide the composer. The exception found so far is a Claude Code AskUserQuestion in a named session with the cursor on "Chat about this": that row is drawn between two rules and reads as a composer. The guard also covers dialogs that leave it visible.
+For Kimi, a bare Enter requires the same words in the same order, including punctuation and case. If the terminal wraps a word, URL or file path in the middle, the reader sees a line break and the draft no longer matches. CAO logs the drop and sends nothing.
+
+A partial or unrelated draft, a collapsed paste, a busy screen or an unrecognized layout also stops recovery. The legacy Kimi prompt has no reader.
+
+Sometimes CAO cannot read the box, for example because Kimi shows a long paste as `[paste #1 +29 lines]` instead of its text. PROCESSING then confirms the delivery only after Kimi's spinner has appeared since the send. If it does not appear before the timeout, CAO logs the drop and sends nothing.
+
+The providers with no composer reader are copilot_cli, cursor_cli, grok_cli, hermes, mcode, mock_cli, omp, opencode_cli and vibe. `TestInboxRecoveryCoverageByProvider` in `test/services/test_inbox_service.py` pins that list (`NO_RECOVERY`), and issue #1494 tracks adding composer readers.
+
+The `WAITING_USER_ANSWER` guard protects dialogs from both recovery paths (issue #896). A full re-send uses the guard in `dispatch_input`. The bare-Enter path checks the same guard before sending Enter, and on herdr the pane check under Standard Delivery too. It skips the key when the receiver is waiting on a prompt and the provider sets `blocks_orchestrated_input_while_waiting_user_answer`. Nearly all recorded dialog captures for Antigravity CLI, Claude Code, Codex, and Qwen Code hide the composer. The exception found so far is a Claude Code AskUserQuestion in a named session with the cursor on "Chat about this": that row is drawn between two rules and reads as a composer. The guard also covers dialogs that leave it visible.
 
 Cost: a healthy delivery pays one or two status reads. A dropped one holds **that terminal's** delivery lock for the first wait plus one more wait per recovery actually sent (up to 24s with the defaults). Other terminals are not affected: each delivery runs on its own worker thread, and the sweeps fan out. `POST /terminals/{id}/inbox/messages` answers once the paste has reached the pane (bounded by `INBOX_IMMEDIATE_DELIVERY_WAIT`, 5s, or by `INBOX_DELIVERY_OUTCOME_WAIT`, 45s, when the client sets `wait_for_outcome=true`), not after the confirmation.
 

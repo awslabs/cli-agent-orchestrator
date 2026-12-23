@@ -515,6 +515,8 @@ class LintFinding(BaseModel):
         "unenforced-recovery-policy",
         # issue #753 — literal script step ids rejected by the run-step route.
         "invalid-step-id",
+        # issue #1749 — duplicate literal step ids in workflow scripts.
+        "duplicate-step-id",
     ]
     severity: Literal["error", "warning"]
     line: int

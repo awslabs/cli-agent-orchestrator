@@ -220,9 +220,21 @@ if you want the narrower, mocked-only loop.
 
 ### E2E Tests
 
-Most E2E tests require a running CAO server, authenticated CLI tools, and tmux.
-The keyless `test_mock_cli_orchestration.py` starts its own server and needs only tmux;
-use the private-socket command in [Keyless Orchestration E2E](#keyless-orchestration-e2e).
+The E2E tests share two session-scoped autouse fixtures in
+`test/e2e/conftest.py`: `require_cao_server` starts a managed CAO server, so no
+test needs a manually started `cao-server`, and `require_tmux` skips the tests
+when tmux is missing. The tests in `test/e2e/script_runner` and
+`test/e2e/examples` override both with no-ops and need no server, tmux or
+provider CLI.
+
+Most of the other tests also need authenticated CLI tools. These need no
+provider account or secrets:
+
+- `test_mock_cli_orchestration.py`: run it with the private-socket command in
+  [Keyless Orchestration E2E](#keyless-orchestration-e2e).
+- `test_claude_code_fake_llm.py`: needs a `claude` binary and starts its own
+  server.
+- `test_herdr_app_backend_e2e.py`: needs `herdr-core`.
 
 ```bash
 # Run all E2E tests
@@ -566,7 +578,7 @@ cli-agent-orchestrator/
 │   ├── api/                       # API endpoint tests
 │   ├── cli/                       # CLI command tests
 │   ├── clients/                   # Client tests (database, tmux)
-│   ├── e2e/                       # End-to-end tests (require running CAO server)
+│   ├── e2e/                       # End-to-end tests (fixtures start a managed CAO server)
 │   ├── mcp_server/                # MCP server tests
 │   ├── models/                    # Data model tests
 │   ├── providers/                 # Provider tests (unit + integration)

@@ -190,6 +190,14 @@ including when the terminal omits the column (for example, `ESC [ H`).
   `true` itself, and the unanswered Settings Error dialog:
   [claude-code.md](../claude-code.md#permission-bypass).
 
+## qwen_cli
+
+- **Inbox submit recovery reads the live composer, not conversation history.**
+  In a supported ready pane, matching draft text can be submitted by another
+  Enter without repeating the paste. An empty box, a picker or an unfamiliar
+  layout leaves Qwen untouched. See
+  [Qwen inbox recovery](../qwen-cli.md#recovering-an-unsubmitted-inbox-message).
+
 ## codex
 
 - **Codex 0.174.0 can appear stuck after finishing a task.** This release draws
@@ -230,6 +238,16 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 ## kiro_cli
 
+- **Private-home cleanup can stay pending.** Only ephemeral Kiro helpers
+  get a private home for each launch. Kiro and Grok cleanup skips a zombie
+  after verifying that no other threads remain. On Linux, a process can
+  show as a zombie while a thread still writes. If CAO cannot rule out a
+  living owner, it keeps the home for a retry. `delete_terminal` reports
+  "Retry delete_terminal after any remaining provider processes exit."
+  Exercise this cleanup locally with
+  `uv run pytest -m "not e2e" test/providers/test_kiro_launch_home.py
+  test/providers/test_grok_cli_unit.py test/mcp_server/test_terminal_cleanup.py`.
+
 - **A Kiro terminal can show a status but refuse input.** CAO types into a `kiro_cli`
   terminal only after its identity check passes (`identity_verified: true`). Until then,
   input is refused whatever `status` says: transiently while it's still starting, and
@@ -254,6 +272,18 @@ including when the terminal omits the column (for example, `ESC [ H`).
 - **On a loaded machine, a v3 start can outlast the client's wait.** With
   `provider_init_timeout` above about 90 s, `cao launch` reports a failure while the
   server goes on to start the agent ([kiro-cli.md](../kiro-cli.md#known-limitations)).
+
+## kimi_cli
+
+- A Kimi Code pane can show the same message twice, in its transcript and in
+  the editable input. [Inbox recovery](../inbox-delivery.md) reads only the
+  bottom framed prompt above the context meter. A visible draft can repaint
+  as PROCESSING before Enter lands. CAO checks again at the deadline and
+  retries only Enter, never the paste. A spinner, a collapsed paste
+  or an unsupported layout (including the legacy emoji prompt) gives no
+  reliable draft. PROCESSING then counts as pickup only after the spinner
+  has appeared since the send. Replay the captures with
+  `uv run pytest test/providers/test_kimi_cli_composer.py`.
 
 ## vibe
 
@@ -328,5 +358,5 @@ No in-depth entries yet. Facts checked so far:
   Once CAO has seen OpenCode in front, a return to the shell fails immediately.
 - `cursor_cli`: the binary is called `agent` (see above).
 
-Entries for `kimi_cli`, `qwen_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`
+Entries for `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`
 and `mcode`: to come. Start from each provider's doc page.

@@ -6,7 +6,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import App from '../src/App'
-import type { ShelfRelay, ShelfResponse } from '../src/types'
+import type { ShelfRelay, ShelfResponse } from 'shelf-core-ui/types'
 import { busy, err, mockBackend, quiet } from './helpers'
 import { resetStub } from './sdk-stub'
 

@@ -5,6 +5,13 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 
+from cli_agent_orchestrator.services.done_checks import (
+    MAX_BRANCH_NAME,
+    MAX_REPO_PATH,
+    valid_branch,
+    valid_repo_path,
+)
+
 Slug = Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=r"^[a-z0-9-]+$")]
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 IdempotencyKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:/-]{1,128}$")]
@@ -65,6 +72,7 @@ Reason = Literal[
     "task_refused",
     "no_worker_check",
     "launch_not_live",
+    "not_own_item",
 ]
 AttemptKind = Literal["task", "external"]
 AttemptStatus = Literal["reserved", "active", "unverified", "stale", "delivered", "closed"]
@@ -96,11 +104,37 @@ StatusReason = Literal[
     "task_done",
 ]
 Observed = Literal["live", "ended", "missing"]
+# Slice 3 (3a-1): why a wake pass wrote no wake. 3b adds the message path's reasons.
+SkipReason = Literal[
+    "pass_error",
+    "db_busy",
+    "projection_moved",
+    "conductor_unbound",
+    "conductor_spacing",
+    "no_wake_ready",
+]
 # Every slice 2 kind name. `start` rows always carry their outcome, so none is ever pending.
 SLICE2_KINDS = ("observe_attempt", "close_attempt", "start", "bind_conductor", "clear_conductor")
 APPLIED_SLICE2_KINDS = frozenset(
     {"observe_attempt", "close_attempt", "bind_conductor", "clear_conductor"}
 )
+# 2c's agent kinds (§2.6). Every other kind is the local operator's alone.
+CONDUCTOR_KINDS = frozenset(
+    {
+        "add",
+        "propose",
+        "set_check",
+        "depend",
+        "hold",
+        "park",
+        "release",
+        "undepend",
+        "unpark",
+        "prioritise",
+    }
+)
+WORKER_KINDS = frozenset({"propose", "hold", "release"})
+MAX_LINEAGE_HOPS = 8
 ITEM_FINAL = frozenset({"done", "cancelled"})
 SOURCE_TTL_MS = 600_000
 EPISODE_GRACE_MS = 600_000
@@ -123,6 +157,27 @@ ArtifactPath = Annotated[
 ]
 
 
+def _repo_path(value: str) -> str:
+    if not valid_repo_path(value):
+        raise ValueError("invalid repo path")
+    return value
+
+
+def _branch(value: str) -> str:
+    if not valid_branch(value):
+        raise ValueError("invalid branch name")
+    return value
+
+
+RepoPath = Annotated[
+    str, StringConstraints(min_length=1, max_length=MAX_REPO_PATH), AfterValidator(_repo_path)
+]
+BranchName = Annotated[
+    str, StringConstraints(min_length=1, max_length=MAX_BRANCH_NAME), AfterValidator(_branch)
+]
+CommitSha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
+
+
 class Body(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
@@ -140,6 +195,14 @@ class PersonCheck(Body):
     ask: Annotated[str, StringConstraints(min_length=1, max_length=200)]
 
 
+class GitCheck(Body):
+    kind: Literal["git_contains@1"]
+    repo: RepoPath
+    commit: CommitSha
+    # Absent means main. Bodies are dumped without None, so an absent ref stays absent.
+    ref: BranchName | None = None
+
+
 class AllCheck(Body):
     all: Annotated[list["Check"], Field(min_length=1, max_length=16)]
 
@@ -148,7 +211,7 @@ class AnyCheck(Body):
     any: Annotated[list["Check"], Field(min_length=1, max_length=16)]
 
 
-Check = ArtifactCheck | PersonCheck | AllCheck | AnyCheck
+Check = ArtifactCheck | PersonCheck | GitCheck | AllCheck | AnyCheck
 AllCheck.model_rebuild()
 AnyCheck.model_rebuild()
 
@@ -366,6 +429,22 @@ class Principal:
 
 
 LOCAL_OPERATOR = Principal("local-operator", "advisory", "http")
+AGENT_PREFIX = "launch:"
+
+
+def agent_principal(launch_id: int) -> Principal:
+    """An agent's advisory principal, named by its launch: terminal ids are reused."""
+    return Principal(f"{AGENT_PREFIX}{launch_id}", "advisory", "http")
+
+
+def agent_launch(principal: Principal) -> int | None:
+    """The launch an agent principal names, or None for the operator and IdP callers."""
+    if principal.channel != "http" or not principal.identity.startswith(AGENT_PREFIX):
+        return None
+    text = principal.identity.removeprefix(AGENT_PREFIX)
+    return int(text) if text.isascii() and text.isdecimal() else None
+
+
 SYSTEM = Principal("system", "system", "system")
 
 
@@ -499,3 +578,7 @@ class Snapshot:
     # None while attempts are off. Otherwise live attempts plus rows named by pending closes.
     attempts: dict[str, Attempt] | None = None
     external_ttl_ms: int = 0
+    # 2c, read only with agent principals on: group receipts (actor, trust) by group, and the
+    # live bound conductor launch. Inheritance and worker holds read them at application.
+    group_approvals: dict[str, tuple[str, str]] = field(default_factory=dict)
+    conductor_launch: int | None = None

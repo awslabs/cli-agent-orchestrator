@@ -2,8 +2,8 @@ import { ErrorNotice, Modal } from '@kirocrew/app-sdk/ui'
 import { useEffect, useRef, useState } from 'react'
 import { toShelfError } from '../api'
 import { useShelfCtx } from '../context'
-import { ageWords } from '../format'
-import type { StopExecuteResponse, StopPlan } from '../types'
+import { ageWords } from 'shelf-core-ui/format'
+import type { StopExecuteResponse, StopPlan } from 'shelf-core-ui/types'
 import { Button } from './Button'
 
 export type StopTarget = { scope: 'stale' } | { scope: 'named'; name: string }

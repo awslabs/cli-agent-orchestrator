@@ -18,10 +18,13 @@ from .models import Attempt, Projection, Snapshot
 
 
 def derived_check(check: Any) -> Any:
-    """The item's check without person leaves; None when no artifact leaf remains."""
+    """The item's check with only its artifact leaves; None when no artifact leaf remains.
+
+    Person leaves are the operator's, and task records don't accept ``git_contains@1``.
+    """
     if not isinstance(check, dict):
         return None
-    if check.get("kind") == "person_accepted@1":
+    if "kind" in check and check["kind"] != "artifact_present@1":
         return None
     for combinator in ("all", "any"):
         if combinator in check:

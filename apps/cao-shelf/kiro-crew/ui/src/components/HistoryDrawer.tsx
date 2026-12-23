@@ -2,8 +2,8 @@ import { ErrorNotice } from '@kirocrew/app-sdk/ui'
 import { useEffect, useId, useState } from 'react'
 import { toShelfError } from '../api'
 import { useShelfCtx } from '../context'
-import { ageSince, fmtAge, helperName } from '../format'
-import type { HistoryResponse, HistoryRows } from '../types'
+import { ageSince, fmtAge, helperName } from 'shelf-core-ui/format'
+import type { HistoryResponse, HistoryRows } from 'shelf-core-ui/types'
 import { Button } from './Button'
 
 function Rows({ session, terminalId }: { session: string; terminalId: string }) {

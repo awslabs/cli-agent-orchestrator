@@ -60,7 +60,10 @@ from cli_agent_orchestrator.services.prompt_answer_service import (
     dispatch_prompt_answer,
     validate_answer,
 )
-from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+from cli_agent_orchestrator.services.settings_service import (
+    is_backlog_mcp_enabled,
+    is_tasks_enabled,
+)
 from cli_agent_orchestrator.utils.caller_tools import caller_terminal_context
 from cli_agent_orchestrator.utils.ephemeral_capabilities import ephemeral_providers
 from cli_agent_orchestrator.utils.orchestration import (
@@ -98,6 +101,8 @@ def _path_segment(value: str) -> str:
 # Environment variable to enable/disable working_directory parameter
 ENABLE_WORKING_DIRECTORY = os.getenv("CAO_ENABLE_WORKING_DIRECTORY", "false").lower() == "true"
 TASKS_ENABLED = is_tasks_enabled()
+# 2c: the four backlog tools, only with the backlog and attempts effective and the flag true.
+BACKLOG_TOOLS_ENABLED = is_backlog_mcp_enabled()
 
 # Create MCP server
 mcp = FastMCP(
@@ -974,6 +979,16 @@ if TASKS_ENABLED:
                 memory=_memory_pack_arg(memory),
                 task_id=task_id,
             )
+
+
+if BACKLOG_TOOLS_ENABLED:
+    from cli_agent_orchestrator.mcp_server import backlog_tools
+
+    # Every agent with @cao-mcp-server sees these; the backlog server enforces each role.
+    backlog_list = mcp.tool()(backlog_tools.backlog_list)
+    backlog_get = mcp.tool()(backlog_tools.backlog_get)
+    backlog_request = mcp.tool()(backlog_tools.backlog_request)
+    backlog_start = mcp.tool()(backlog_tools.backlog_start)
 
 
 @mcp.tool()
@@ -2153,7 +2168,13 @@ _register_ephemeral_tool(mcp, _ephemeral_enabled_at_startup())
 
 @mcp.tool()
 async def memory_store(
-    content: str = Field(description="Memory content to store (markdown supported)"),
+    content: str = Field(
+        description=(
+            'Memory content to store (markdown supported). For a lesson (memory_type="feedback"), '
+            "start with what to do, in one sentence of at most 160 characters; "
+            "put the background after it."
+        )
+    ),
     scope: str = Field(
         default="project",
         description=(
@@ -2447,6 +2468,8 @@ async def memory_get(
     """
     from cli_agent_orchestrator.services.memory_gateway import (
         get_memory,
+        opened_note_sink,
+        record_opened,
         remote_memory_url,
     )
     from cli_agent_orchestrator.services.memory_service import MemoryService
@@ -2462,24 +2485,24 @@ async def memory_get(
         }
     try:
         terminal_context = _get_terminal_context_from_env()
-        memory = (
-            await get_memory(
-                key=key,
-                scope=scope,
-                include_history=include_history,
-                max_chars=max_chars,
-                terminal_context=terminal_context,
-            )
-            if remote_memory_url()
-            else await MemoryService().get_memory(
-                key=key,
-                scope=scope,
-                include_history=include_history,
-                max_chars=max_chars,
-                terminal_context=terminal_context,
-            )
-        )
-        return {"success": True, "memory": memory}
+        kwargs: Dict[str, Any] = {
+            "key": key,
+            "scope": scope,
+            "include_history": include_history,
+            "max_chars": max_chars,
+            "terminal_context": terminal_context,
+        }
+        if remote_memory_url():
+            # The node that owns the notes writes the receipt.
+            return {"success": True, "memory": await get_memory(**kwargs)}
+        service = MemoryService()
+        opened = opened_note_sink()
+        if opened is not None:
+            kwargs["opened"] = opened
+        reply = {"success": True, "memory": await service.get_memory(**kwargs)}
+        if opened is not None:
+            await record_opened(service, opened, reply, terminal_context, origin="local")
+        return reply
     except MemoryAmbiguousScopeError as error:
         return {
             "success": False,
@@ -2960,6 +2983,8 @@ async def store_lesson(
     content: str = Field(
         description=(
             "The lesson: 1-2 sentence conclusion ending with 'Applies when: <trigger>'. "
+            "Start with what to do, in one sentence of at most 160 characters; "
+            "put the background after it. "
             "Conclusions only — never transcripts, logs, or secrets."
         )
     ),

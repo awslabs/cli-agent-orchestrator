@@ -195,16 +195,32 @@ Attempts also add the [conductor and start](backlog.md#conductor) routes:
 | PUT | `WPATH/conductor` | Bind by `session` or `terminal_id`: 202 pending, 409 with the terminal list |
 | DELETE | `WPATH/conductor` | Clear the binding: 202 pending |
 
+With `backlog.wake.mode` set to `"dry_run"` (see [wakes](backlog.md#wakes)), two read
+routes are added. Neither writes anything, and nothing is delivered.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `WPATH/wakes` | The wake ledger, newest first, with its items, an `after` cursor and `limit` (1–200) |
+| GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass would pick in `would_send` |
+
 With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
 `read_only`), and workplace status adds `live_attempts` and `heavy_live`. An
 out-of-range setting reports `"attempts": "invalid_settings"` and otherwise
 behaves as attempts off.
 
+With `backlog.mcp.enabled` also true (see [agents and MCP](backlog.md#agents-and-mcp)),
+`POST WPATH/requests` takes `?caller_id=` for agent requests, the server checks the
+caller's role before writing anything (403 otherwise), and `GET /backlog/status` adds
+`"agents": "effective"`. `cao-mcp-server` then registers `backlog_list`, `backlog_get`,
+`backlog_request` and `backlog_start`. With attempts effective and the flag off, a request
+or accept that carries `caller_id` gets 403 `backlog agent requests are off` and writes
+nothing.
+
 The item routes use opaque item UUIDs. Resolve display keys with the exact
 `key` list filter. The `park` request takes `key` and a reason up to 160 characters.
-The `unpark` request takes `key`. New requests return 202 pending. A terminal replay returns
-200 with its existing outcome. An incompatible replay or stale refresh
-returns 409.
+The `unpark` request takes `key`. New requests return 202 pending. A replay returns the
+stored receipt: 202 while the request is still pending, and 200 once it is
+applied or rejected. An incompatible replay or stale refresh returns 409.
 
 ### Profiles, providers, and settings
 
@@ -846,8 +862,26 @@ The spec-route scope checks apply when authentication is enabled.
   retention note in [Configuration](configuration.md#memory-memory). It is a
   superset of the older status-snapshot shape, so callers reading only
   `state`/`current_step_id`/`steps[].{id,state,attempts}` are unaffected.
-  The terminal journal write is made up to three times (two retries). If every
-  attempt fails, the server logs `terminal journal write failed for run '<run_id>'`
+  - `steps[].terminal_id` is set as soon as the step's terminal exists, while the step
+    runs. Before the run view it was set only after the step ended, and never for YAML
+    runs.
+  - `steps[].result` is the step's final answer, or `null`:
+    `{"text": "...", "status": "completed", "truncated": false, "redacted": false}`.
+    It is parsed from the step's saved result envelope. `text` is the step's last terminal
+    message with secrets redacted (`redacted`) and capped at 32 KiB (`truncated`). A step
+    that failed or was cancelled has empty `text`, and its state as `status`. `result` is
+    `null` for a step that has not settled, for runs from before the run view, and for an
+    envelope that does not parse.
+
+  The terminal journal write is made up to three times (two retries). No retry
+  starts once one second has passed since the first attempt. An attempt on a locked
+  journal waits out the 5 s busy timeout, so such a write is tried once; failures that
+  return quickly get the retries. The limit keeps `cao workflow cancel` on a script run,
+  which waits for this write, from spending three busy waits on it. Script and YAML runs
+  that finish on their own share the limit. They publish the terminal state only after
+  the write returns, so the terminal state is reported after one busy wait instead of three, but the row stays non-terminal even if a
+  later attempt might have succeeded. If every attempt fails, the server logs
+  `terminal journal write failed for run '<run_id>'`
   at ERROR, and this route reports the run's in-memory terminal `state` and
   `current_step_id`, so `cao workflow wait` and MCP `workflow_wait` end. The journal
   row stays non-terminal, and nothing repairs it yet (reconciling it is tracked in
@@ -879,16 +913,6 @@ The spec-route scope checks apply when authentication is enabled.
        cao-server again and cancel the run before anything reads it.
        `cao workflow resume <run_id>` also accepts the row, but it runs again every
        step that is not journaled as completed.
-  - `steps[].terminal_id` is set as soon as the step's terminal exists, while the step
-    runs. Before the run view it was set only after the step ended, and never for YAML
-    runs.
-  - `steps[].result` is the step's final answer, or `null`:
-    `{"text": "...", "status": "completed", "truncated": false, "redacted": false}`.
-    It is parsed from the step's saved result envelope. `text` is the step's last terminal
-    message with secrets redacted (`redacted`) and capped at 32 KiB (`truncated`). A step
-    that failed or was cancelled has empty `text`, and its state as `status`. `result` is
-    `null` for a step that has not settled, for runs from before the run view, and for an
-    envelope that does not parse.
 - `GET /workflows/runs/{run_id}/steps/{step_id}/screen` returns a running step's screen:
   `{terminal_id, text, truncated, redacted, captured_at}`. `text` is plain text with no
   escape codes: the visible screen plus the scrollback above it, at most 200 lines and

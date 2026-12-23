@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { toShelfError } from '../api'
 import { RELAY_EXPLAIN, RELAY_EXPLAIN_DETAIL, RELAY_EXPLAIN_SUMMARY, relayErrorText, useOpenChat } from '../chat'
 import { useShelfCtx } from '../context'
-import type { Session } from '../types'
+import type { Session } from 'shelf-core-ui/types'
 import { Button } from './Button'
 
 export const NO_CONDUCTOR = 'This session has no conductor, so there is nothing to remote control.'

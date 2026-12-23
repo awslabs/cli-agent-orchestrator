@@ -21,7 +21,9 @@ Design invariants (see issue #297):
 2. SQL row authoritative on mutation — contradiction/poison re-read the DB row
    by ``(key, scope, scope_id)`` and trust the DB, never the LintIssue payload.
 3. Atomic per-issue-type batch — each group's DB writes run in one transaction.
-4. Concurrency guard — a dedicated ``.heal.lock`` (fcntl.flock, LOCK_NB).
+4. Concurrency guard — a dedicated ``.heal.lock`` (fcntl.flock, LOCK_NB), plus
+   each note's own lock around its check and change (LOCK_NB: a note that is
+   busy, or whose lock cannot be opened, is skipped by name).
 5. Bounded blast radius — ``MAX_HEAL_ACTIONS`` run-level cap + per-type caps.
 6. Recovery field — ``stale_claim`` stashes the pre-strip paragraph (size-capped).
 7. Full audit trail — every applied mutation emits an AWAITED audit event.
@@ -29,6 +31,7 @@ Design invariants (see issue #297):
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import fcntl
 import logging
@@ -147,8 +150,8 @@ def _heal_lock_path(svc: MemoryService, scope: str, scope_id: Optional[str]) -> 
 
 def _acquire_lock(lock_path: Path) -> int:
     """Acquire the non-blocking heal lock; raise HealConflictError on contention."""
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
     except OSError as e:
         raise HealError(f"lock open failed: {type(e).__name__}") from e
@@ -176,6 +179,29 @@ def _release_lock(lock_fd: int) -> None:
         os.close(lock_fd)
     except OSError:
         pass
+
+
+def _lock_note(wiki_path: Path, db: Any) -> Optional[str]:
+    """Take the lock ``store`` holds while it writes this note; else say why not.
+
+    Never waits: a saver may itself be waiting for this batch's DB transaction.
+    The lock stays in ``db.info`` until ``_unlock_notes``.
+    """
+    held = db.info.setdefault("note_locks", {})
+    lock_path = wiki_path.parent / f".{wiki_path.stem}.lock"
+    if lock_path not in held:  # flock would refuse a second descriptor of our own
+        try:
+            held[lock_path] = _acquire_lock(lock_path)
+        except HealConflictError:
+            return f"{wiki_path.stem} is being written; not healed"
+        except HealError as e:
+            return f"{wiki_path.stem} could not be locked ({e}); not healed"
+    return None
+
+
+def _unlock_notes(db: Any) -> None:
+    for note_fd in db.info.pop("note_locks", {}).values():
+        _release_lock(note_fd)
 
 
 # -----------------------------------------------------------------------------
@@ -333,6 +359,14 @@ def _delete_row(db: Any, key: str, scope: str, scope_id: Optional[str]) -> int:
     return deleted
 
 
+def _note_removed(db: Any, key: str) -> None:
+    """Remember a removed note until the batch ends; its usage receipts are blanked then.
+
+    Not at once: the batch session can hold the write lock that blanking needs.
+    """
+    db.info.setdefault("removed_notes", []).append(key)
+
+
 async def _heal_orphan(
     svc: MemoryService, issue: LintIssue, scope: str, scope_id: Optional[str], db: Any
 ) -> HealAction:
@@ -353,6 +387,9 @@ async def _heal_orphan(
         return HealAction(
             "orphan_pruned", key, status="skipped", description="path traversal guard rejected key"
         )
+
+    if why := _lock_note(wiki_path, db):
+        return HealAction("orphan_pruned", key, status="skipped", description=why)
 
     # Defensive orphan re-check (cross-project safety). The LintIssue carries no
     # scope_id, and run_lint(scope="project") returns orphans across ALL project
@@ -386,6 +423,7 @@ async def _heal_orphan(
             if index_removed
             else "file already absent; metadata row removed (index removal failed, see logs)"
         )
+        _note_removed(db, key)
         return HealAction(
             "orphan_pruned",
             key,
@@ -408,6 +446,7 @@ async def _heal_orphan(
 
     try:
         wiki_path.unlink()
+        _note_removed(db, key)
         svc._update_index(scope, scope_id, key, "", "", "", _now_ts(), "remove")
         _delete_row(db, key, scope, scope_id)
     except Exception as e:
@@ -452,9 +491,11 @@ async def _heal_contradiction(
         )
 
     # SQL-row authoritative: re-read both rows on the SHARED batch session.
+    # populate_existing: a second read must show a save made since the first.
     def _read(k: str) -> Optional[Any]:
         return (
             db.query(MemoryMetadataModel)
+            .populate_existing()
             .filter(
                 MemoryMetadataModel.key == k,
                 MemoryMetadataModel.scope == scope,
@@ -479,6 +520,7 @@ async def _heal_contradiction(
             description="one or both rows missing; nothing to resolve",
         )
 
+    seen = {key_a: row_a.updated_at, key_b: row_b.updated_at}
     ua = row_a.updated_at
     ub = row_b.updated_at
     if ua.tzinfo is None:
@@ -512,8 +554,25 @@ async def _heal_contradiction(
             loser_path = svc.get_wiki_path(scope, scope_id, loser_key_s)
         except ValueError:
             loser_key_s, loser_path = loser_key, None
+        if loser_path is not None:
+            why = _lock_note(loser_path, db)
+            if not why:
+                loser_now = getattr(_read(loser_key), "updated_at", None)
+                if loser_now != seen[loser_key]:
+                    why = f"{loser_key} changed while heal was reading it; not healed"
+                elif _read(winner_key) is None:
+                    why = f"{winner_key} was deleted while heal was reading it; not healed"
+            if why:
+                return HealAction(
+                    "contradiction_resolved",
+                    winner_key,
+                    related_key=loser_key,
+                    status="skipped",
+                    description=why,
+                )
         if loser_path is not None and loser_path.exists():
             loser_path.unlink()
+        _note_removed(db, loser_key_s)
         svc._update_index(scope, scope_id, loser_key_s, "", "", "", _now_ts(), "remove")
         _delete_row(db, loser_key_s, scope, scope_id)
     except Exception as e:
@@ -579,6 +638,9 @@ async def _heal_stale_claim(
             status="skipped",
             description="key failed sanitisation / traversal guard",
         )
+
+    if why := _lock_note(wiki_path, db):
+        return HealAction("stale_claim_pruned", key, status="skipped", description=why)
 
     if not wiki_path.exists():
         return HealAction(
@@ -953,6 +1015,11 @@ async def heal(
                         continue
                     action = await healer(svc, issue, scope, scope_id, db)
                     actions.append(action)
+                    # A stale claim leaves nothing for the commit below, so its note
+                    # is free again. The other two delete rows there: a save in
+                    # between could lose its row.
+                    if t == "stale_claim":
+                        _unlock_notes(db)
                     # Only actionable work consumes the blast-radius budget; a
                     # skipped no-op (unparseable description, missing row, …)
                     # mutated nothing and must not crowd out a real fix.
@@ -1010,10 +1077,16 @@ async def heal(
                     )
                 continue
             finally:
+                _unlock_notes(db)
                 try:
                     db.close()
                 except Exception:
                     pass
+                # Also after a rollback: that does not bring a deleted file back.
+                for key in db.info.get("removed_notes", ()):
+                    await asyncio.to_thread(
+                        svc._blank_usage_receipts, key, scope, scope_id, "native"
+                    )
             # Commit succeeded — NOW flush the group's buffered audit events.
             # Emitting only post-commit guarantees the audit log never records a
             # mutation that was rolled back. Gate on status=="applied" (P3): a
