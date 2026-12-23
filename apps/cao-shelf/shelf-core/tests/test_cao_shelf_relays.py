@@ -489,6 +489,62 @@ def test_relay_start_retry_without_model_omits_model_honored(rig: RelayRig) -> N
     assert "model_honored" not in rig.relays.create(req)
 
 
+def test_relay_start_retry_with_changed_model_no_model_first(rig: RelayRig) -> None:
+    """First Start has no model; retry with the same key asks for 'pinned-elsewhere': the
+    terminal's model (None) differs from the requested one, so model_honored is False."""
+    req_no_model = {"acknowledge_risk": True, "start": start_body("nomod-first")}
+    first = rig.relays.create(req_no_model)
+    assert "model_honored" not in first
+    posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
+    assert len(posts) == 1
+    req_with_model = {
+        "acknowledge_risk": True,
+        "start": dict(start_body("nomod-first"), model="pinned-elsewhere"),
+    }
+    again = rig.relays.create(req_with_model)
+    assert again["model_honored"] is False
+    assert again["relay_id"] == first["relay_id"]
+    assert [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"] == posts
+
+
+def test_relay_start_retry_with_different_model(rig: RelayRig) -> None:
+    """First Start has model 'a'; retry asks for 'b': the terminal's model differs, so
+    model_honored is False."""
+    req_a = {"acknowledge_risk": True, "start": dict(start_body("mod-a"), model="a")}
+    first = rig.relays.create(req_a)
+    assert first.get("model_honored") is True
+    posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
+    req_b = {"acknowledge_risk": True, "start": dict(start_body("mod-a"), model="b")}
+    again = rig.relays.create(req_b)
+    assert again["model_honored"] is False
+    assert again["relay_id"] == first["relay_id"]
+    assert [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"] == posts
+
+
+def test_relay_start_retry_cao_url_changed_gives_none_and_no_terminal_read(
+    rig: RelayRig,
+) -> None:
+    """cao_url changes between the first Start and the retry: model_honored is None, and no
+    GET /terminals/... call is made for the retry."""
+    req = {
+        "acknowledge_risk": True,
+        "start": dict(start_body("urlchange"), model="pinned-elsewhere"),
+    }
+    first = rig.relays.create(req)
+    assert first.get("model_honored") is not None
+    calls_before = list(rig.cao.calls)
+    rig.settings["cao_url"] = "http://127.0.0.1:9990"
+    again = rig.relays.create(req)
+    assert again["model_honored"] is None
+    assert again["relay_id"] == first["relay_id"]
+    terminal_reads = [
+        c
+        for c in rig.cao.calls[len(calls_before) :]
+        if c[0] == "GET" and "/terminals/" in c[1]
+    ]
+    assert terminal_reads == []
+
+
 def test_relay_start_without_model_omits_model_honored(rig: RelayRig) -> None:
     out = rig.relays.create(
         {
