@@ -39,12 +39,22 @@ def reader(cls):
 
 
 def run_first_task(
-    provider, fixture: str, message: str = TASK, *, earlier=None, after_enter=None, then=None
+    provider,
+    fixture: str,
+    message: str = TASK,
+    *,
+    earlier=None,
+    after_enter=None,
+    then=None,
+    sequence=None,
+    dialog=False,
 ):
     """Run the first-task confirm loop against one screen; return what was sent.
 
     ``after_enter``: the screen once an Enter was sent (the paste was submitted).
     ``then``: the screen from the second box read on.
+    ``sequence``: one pane per box read, the last one repeated (overrides the rest).
+    ``dialog``: the dialog guard says a dialog is open.
     """
     sent: list = []
     reads: list = []
@@ -54,6 +64,8 @@ def run_first_task(
 
     def capture(terminal_id):
         reads.append(terminal_id)
+        if sequence is not None:
+            return provider.extract_current_composer(sequence[min(len(reads), len(sequence)) - 1])
         shown = box
         if then is not None and len(reads) > 1:
             shown = then
@@ -81,7 +93,7 @@ def run_first_task(
         patch.object(ts, "_wait_for_post_dispatch_start", side_effect=never_started),
         patch.object(ts, "_observe_post_dispatch_start", side_effect=observe),
         patch.object(ts.status_monitor, "output_generation", return_value=0),
-        patch.object(ts, "_dialog_blocks_orchestrated_input", return_value=False),
+        patch.object(ts, "_dialog_blocks_orchestrated_input", return_value=dialog),
         patch.object(ts, "_pane_shows_dialog_native_status_missed", return_value=False),
         patch.object(ts, "dispatch_input", side_effect=fake_dispatch),
         patch.object(ts, "send_special_key", side_effect=lambda tid, key: sent.append(key)),
@@ -180,6 +192,10 @@ def test_a_real_empty_kiro_box_still_reads_empty(fixture):
 
 
 RULE = "─" * 40
+OLD_TURN_PANE = (
+    f"{RULE}\n› Please water the garden beds\n• Done, all watered.\n{RULE}\n"
+    "› my unsent draft\n  gpt-5 high · ~/work\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -194,10 +210,29 @@ RULE = "─" * 40
         (f"{RULE}\n{RULE}\n  model · /work\n", None),
         # The placeholder without the shortcuts hint is still an empty box.
         (f"{RULE}\n› Ask Codex to do anything\n{RULE}\n  model · /work\n", ""),
+        # The box is read between the LAST two rules, whatever rules are above.
+        (f"{RULE}\n• an old reply\n{RULE}\n› my draft\n{RULE}\n  model · /work\n", "my draft"),
+        # An old turn between two rules, with a prompt below them: not this box.
+        (OLD_TURN_PANE, None),
+        # A reply row at the margin between the rules is not a continuation.
+        (f"{RULE}\n› a draft\n• a reply\n{RULE}\n  model · /work\n", None),
+        # Nothing but status rows below the box; and at least the status row.
+        (f"{RULE}\n› a draft\n{RULE}\n", None),
+        (f"{RULE}\n› a draft\n{RULE}\n  plain words\n", None),
     ],
 )
 def test_codex_0177_box_reader_reads_only_its_own_box(pane, expected):
     assert _composer_between_rules(pane.splitlines()) == expected
+
+
+def test_an_old_codex_turn_between_two_rules_is_not_taken_for_the_box():
+    # The footer scan, as before this change, reads the prompt row below.
+    composer = reader(CodexProvider).extract_current_composer(OLD_TURN_PANE)
+    assert "my unsent draft" in composer and "garden" not in composer
+    _, sent = recover(
+        reader(CodexProvider), OLD_TURN_PANE, "Please water the garden beds", inbox=True
+    )
+    assert sent == []
 
 
 @pytest.mark.parametrize(
@@ -317,6 +352,31 @@ def test_a_token_is_not_counted_as_started_on_earlier_evidence():
 # ------------------------------------------------------------------ other paths
 
 
+def recover(provider, pane, message, *, inbox, dialog=False):
+    """One inbox (or step) recovery attempt against one pane; return what was sent."""
+    sent: list = []
+    with (
+        patch.object(ts.provider_manager, "get_provider", return_value=provider),
+        patch.object(
+            ts,
+            "_capture_current_composer_region",
+            side_effect=lambda tid: provider.extract_current_composer(pane),
+        ),
+        patch.object(ts, "_dialog_blocks_orchestrated_input", return_value=dialog),
+        patch.object(ts, "_pane_shows_dialog_native_status_missed", return_value=False),
+        patch.object(ts, "dispatch_input", side_effect=lambda *a, **k: sent.append("paste")),
+        patch.object(ts, "send_special_key", side_effect=lambda tid, key: sent.append(key)),
+    ):
+        started, _ = ts.redeliver_dropped_message_with_boundary(
+            "t1",
+            message,
+            1,
+            full_resend_requires_probe=True,
+            full_resend_requires_composer_evidence=inbox,
+        )
+    return started, sent
+
+
 @pytest.mark.parametrize("inbox", [True, False])
 def test_inbox_and_step_recovery_send_nothing_for_a_token(inbox):
     provider = reader(KiroCliProvider)
@@ -347,9 +407,20 @@ def test_inbox_and_step_recovery_send_nothing_for_a_token(inbox):
 # ------------------------------------------------------------------ the operator is told
 
 
-@pytest.mark.parametrize("box_held_it", [True, False])
+@pytest.mark.parametrize(
+    "box_held_it,delete_on_failure,cao_deletes,kept",
+    [
+        (True, False, None, True),
+        (True, None, True, False),  # CAO owns teardown: no box is left to clear
+        (True, None, False, True),  # an external owner keeps the worker
+        (False, False, None, False),
+    ],
+    ids=["held-kept", "held-torn-down", "held-kept-by-owner", "empty-kept"],
+)
 @pytest.mark.asyncio
-async def test_task_not_started_says_when_its_box_still_held_something(box_held_it):
+async def test_task_not_started_says_when_its_box_still_held_something(
+    box_held_it, delete_on_failure, cao_deletes, kept
+):
     provider = MagicMock()
     provider.initialize = AsyncMock(return_value=True)
     provider.shell_baseline = "bash"
@@ -383,6 +454,7 @@ async def test_task_not_started_says_when_its_box_still_held_something(box_held_
         patch.object(ts, "_notify_caller_of_deferred_failure", MagicMock()),
         patch.object(ts, "_surface_deferred_init_failure", surface),
         patch.object(ts, "_wait_for_post_dispatch_start", AsyncMock(return_value=False)),
+        patch.object(ts, "_deferred_failure_delete_worker", return_value=cao_deletes),
     ):
         memory_service.return_value.get_curated_memory_context.return_value = ""
         status_monitor.get_status.return_value = TerminalStatus.IDLE
@@ -390,11 +462,14 @@ async def test_task_not_started_says_when_its_box_still_held_something(box_held_
         backend.supports_event_inbox.return_value = False
         backend.get_history.return_value = ""
         backend.get_pane_current_command.return_value = "kiro-cli"
-        await ts._schedule_deferred_init(provider, "t1", TASK, None, None)
+        await ts._schedule_deferred_init(
+            provider, "t1", TASK, None, None, delete_on_failure=delete_on_failure
+        )
 
     kwargs = surface.await_args.kwargs
     assert kwargs["kind"] == "task_not_started"
-    assert ("check and clear that box" in kwargs["message"]) is box_held_it
+    assert ("which CAO did not paste over" in kwargs["message"]) is box_held_it
+    assert ("Check and clear that box" in kwargs["message"]) is kept
 
 
 def test_a_step_recovery_with_a_probe_pastes_nothing_onto_other_text():
@@ -414,4 +489,62 @@ def test_a_step_recovery_with_a_probe_pastes_nothing_onto_other_text():
         patch.object(ts, "send_special_key", side_effect=lambda tid, key: sent.append(key)),
     ):
         ts.redeliver_dropped_message("t1", TASK, 1, provider, full_resend_requires_probe=True)
+    assert sent == []
+
+
+# -------------------------------------- new keystrokes on the inbox and step paths
+
+
+def test_inbox_recovery_now_submits_a_codex_0177_message_still_in_its_box():
+    # Before: the 0.177 box read as None, so nothing was sent. Now it is read.
+    pane = screen("codex_composer_draft.txt")
+    message = reader(CodexProvider).extract_current_composer(pane)
+    assert message.startswith("L01 quiet river")
+    _, sent = recover(reader(CodexProvider), pane, message, inbox=True)
+    assert sent == ["Enter"]
+
+
+def test_step_recovery_now_submits_a_kiro_message_that_quotes_kiros_words():
+    # Before: the row read as Kiro's empty box, so nothing was sent.
+    message = 'Kiro said "Kiro is working · 3s" for an hour.'
+    _, sent = recover(reader(KiroCliProvider), kiro_box(message), message, inbox=False)
+    assert sent == ["Enter"]
+
+
+# ------------------------------------------------------------------ planted faults
+
+
+def test_a_task_seen_in_its_box_is_not_pasted_again_once_the_box_empties():
+    # Attempt 1: the task is in the box, the Enter goes; the box then reads as
+    # nothing, then empty. The Enter may have submitted it: no second paste.
+    draft = screen("codex_composer_draft.txt")
+    message = reader(CodexProvider).extract_current_composer(draft)
+    _, sent = run_first_task(
+        reader(CodexProvider),
+        "codex_composer_draft.txt",
+        message,
+        sequence=[
+            draft,
+            screen("codex_composer_unreadable.txt"),
+            screen("codex_composer_empty.txt"),
+        ],
+    )
+    assert sent == ["Enter"]
+
+
+def test_the_token_enter_is_never_sent_into_an_open_dialog():
+    _, sent = run_first_task(
+        reader(ClaudeCodeProvider), "claude_code_composer_paste_token.txt", dialog=True
+    )
+    assert sent == []
+
+
+def test_a_claude_token_with_text_after_it_is_not_one_paste(tmp_path):
+    pane = screen("claude_code_composer_paste_token.txt")
+    assert pane.count("[Pasted text #4 +299 lines]") == 1
+    pane = pane.replace("[Pasted text #4 +299 lines]", "[Pasted text #4 +299 lines] hi")
+    composer = reader(ClaudeCodeProvider).extract_current_composer(pane)
+    assert not isinstance(composer, ComposerPasteToken)
+    (tmp_path / "box.txt").write_text(pane, encoding="utf-8")
+    _, sent = run_first_task(reader(ClaudeCodeProvider), str(tmp_path / "box.txt"))
     assert sent == []

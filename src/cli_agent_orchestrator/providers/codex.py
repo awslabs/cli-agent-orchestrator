@@ -602,15 +602,24 @@ def _composer_between_rules(lines: list[str]) -> Optional[str]:
     """Codex 0.177's box: the ``›`` row and its continuation between the last two rules.
 
     Below the lower rule there is only the status row, and the shortcuts hint
-    while the box is empty. Anything else is not this layout: None. Read first:
-    on a half-empty pane the box is not in the last rows the footer scan looks
-    at, and on a full one that scan would count the lower rule as draft text.
+    while the box is empty: indented rows with a `` · ``. Between the rules,
+    every row after the ``›`` row is an indented continuation. Anything else,
+    such as an old turn between two rules with a prompt below them, is not this
+    layout: None. Read first: on a half-empty pane the box is not in the last
+    rows the footer scan looks at, and on a full one that scan would count the
+    lower rule as draft text.
     """
     rules = [index for index, line in enumerate(lines) if re.fullmatch(r"─{3,}", line.strip())]
-    if len(rules) < 2 or sum(1 for line in lines[rules[-1] + 1 :] if line.strip()) > 2:
+    below = [line for line in lines[rules[-1] + 1 :] if line.strip()] if rules else []
+    if len(rules) < 2 or not 1 <= len(below) <= 2:
         return None
-    body = [line.strip() for line in lines[rules[-2] + 1 : rules[-1]] if line.strip()]
+    if not all(re.match(r"  \S.* · ", line) for line in below):
+        return None
+    rows = [line for line in lines[rules[-2] + 1 : rules[-1]] if line.strip()]
+    body = [line.strip() for line in rows]
     if not body or not re.match(IDLE_PROMPT_PATTERN, body[0]):
+        return None
+    if not all(row[:1].isspace() for row in rows[1:]):
         return None
     if re.match(STARTUP_IDLE_PLACEHOLDER_PATTERN, body[0]):
         return ""

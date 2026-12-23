@@ -6261,6 +6261,12 @@ def redeliver_dropped_message_with_boundary(
     # the first paste). One seen holding something, now or before, gets nothing.
     held = bool((composer or "").strip())
     if held or (watch is not None and watch.seen):
+        if watch is not None:
+            # The re-send not tried here would have been refused on a provider
+            # that is gone; keep that report: the task's effect is unknown.
+            _refuse_if_provider_gone(
+                terminal_id, provider, get_terminal_metadata(terminal_id) or {}
+            )
         if watch is None or not watch.logged:
             logger.warning(
                 "Delivery to %s not accepted and its composer %s; not pasting the "
@@ -6807,6 +6813,23 @@ def _schedule_deferred_init(
                         "resubmits; task not delivered.",
                         terminal_id,
                     )
+                    box_note = ""
+                    if paste_watch.seen:
+                        box_note = (
+                            " Its input box held the task or other text, which CAO did not "
+                            "paste over."
+                        )
+                        kept = delete_on_failure is False or (
+                            delete_on_failure is None
+                            and not await asyncio.to_thread(
+                                _deferred_failure_delete_worker, terminal_id
+                            )
+                        )
+                        if kept:
+                            box_note += (
+                                " Check and clear that box before re-assigning, or the task "
+                                "may run twice."
+                            )
                     await _surface_deferred_init_failure(
                         terminal_id,
                         kind="task_not_started",
@@ -6814,14 +6837,7 @@ def _schedule_deferred_init(
                             f"Worker {terminal_id} received the assigned task but "
                             f"never started processing (input not accepted after "
                             f"retries). Re-assign the task after correcting the provider "
-                            "or delivery state."
-                            + (
-                                " Its input box held the task or other text, which CAO did "
-                                "not paste over: check and clear that box first, or the "
-                                "task may run twice."
-                                if paste_watch.seen
-                                else ""
-                            )
+                            "or delivery state." + box_note
                         ),
                         registry=registry,
                         delete_on_failure=delete_on_failure,
