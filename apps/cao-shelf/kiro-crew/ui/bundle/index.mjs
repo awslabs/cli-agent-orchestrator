@@ -471,7 +471,7 @@ function startModel(value) {
   return v === "" ? void 0 : v;
 }
 function modelNotApplied(session, model) {
-  return `Session ${session} started, but CAO did not apply the model "${model}": its provider does not take a model for this profile. The session uses the model that its profile or provider sets.`;
+  return `Session ${session} started, but CAO did not apply the model "${model}", so the session runs with a different model. Some providers and profiles set their own model.`;
 }
 function groupByTier(sessions) {
   const g = { needs_you: [], live: [], parked: [], stale: [] };
