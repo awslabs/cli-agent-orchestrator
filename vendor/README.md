@@ -72,3 +72,33 @@ cmp "$work/cao-picomatch-guard-4.0.7-cao.3.tgz" "$vendor/cao-picomatch-guard-4.0
 The four lockfiles record the archive SHA-512. The separate postinstall patch for
 legacy Windows callers is not part of this archive. See
 [SECURITY.md](../SECURITY.md#guarded-picomatch-parser) for guard behavior and upstream monitoring.
+
+## CAO domutils adapter
+
+`cao-domutils-compat-4.1.2-cao.1.tgz` is a small CAO adapter for the docs site.
+Its source is in [`cao-domutils-compat/`](cao-domutils-compat/).
+
+- It re-exports `domutils@4.1.2` from the registry, installed as `cao-domutils-v4`.
+- `domutils` 4.1.0 fixes CVE-2026-145158 and CVE-2026-145164 to CVE-2026-145168.
+- No patched `domutils` 2.x or 3.x exists.
+- `domutils` 4 no longer re-exports the `domhandler` node guards or `findOneChild`.
+- `css-select` 4 and 5 still call them. `cheerio`, `cheerio-select` and `renderkid` need those versions.
+- The adapter adds back `hasChildren`, `isCDATA`, `isComment`, `isDocument`, `isTag`,
+  `isText` (from `domhandler`) and `findOneChild`. It adds nothing else.
+- License: **Apache-2.0**, as for the rest of this repository.
+
+`docusaurus/package.json` installs it as `domutils`, and its `overrides` entry
+`"domutils": "$domutils"` sends every copy to it.
+`docusaurus/test/dependency-security.test.cjs` checks each consumer.
+
+To reproduce the archive, run from the root of this checkout:
+
+```bash
+set -eu
+work=$(mktemp -d)
+cp -r vendor/cao-domutils-compat "$work/package"
+(cd "$work/package" && corepack npm@10.9.4 pack --ignore-scripts --pack-destination "$work")
+cmp "$work/cao-domutils-compat-4.1.2-cao.1.tgz" vendor/cao-domutils-compat-4.1.2-cao.1.tgz
+```
+
+Remove the adapter when `cheerio`, `cheerio-select` and `renderkid` accept `domutils` 4.

@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const {createRequire} = require('node:module');
+const fs = require('node:fs');
 const path = require('node:path');
 const {test} = require('node:test');
 const {SourceMapConsumer} = require('source-map-js');
@@ -266,4 +267,91 @@ test('svgo still inlines selector-scoped styles through css-what 8', () => {
     '<svg xmlns="http://www.w3.org/2000/svg"><g class="a"><rect width="1" height="1" style="fill:red"/></g>'
       + '<rect width="2" height="2"/></svg>',
   );
+});
+
+// domutils 4.1.0 fixes CVE-2026-145158 and CVE-2026-145164 to CVE-2026-145168.
+// cheerio, cheerio-select and renderkid still ask for domutils 2 or 3, so every
+// copy resolves to the private CAO adapter in vendor/ on top of domutils 4.1.2.
+const domutilsConsumers = [
+  ['cheerio', []],
+  ['cheerio-select', ['cheerio']],
+  ['css-select', []],
+  ['htmlparser2', []],
+  ['css-select', ['renderkid']],
+  ['htmlparser2', ['renderkid']],
+];
+
+// Find an installed package folder the way Node does, without its "exports" map.
+function packageDir(name, fromDir) {
+  for (let dir = fromDir; ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, 'node_modules', name);
+    if (fs.existsSync(path.join(candidate, 'package.json'))) {
+      return fs.realpathSync(candidate);
+    }
+    if (path.dirname(dir) === dir) {
+      throw new Error(`${name} is not installed above ${fromDir}`);
+    }
+  }
+}
+
+function consumerDir(chain, name) {
+  let dir = path.resolve(__dirname, '..');
+  for (const parent of chain) {
+    dir = packageDir(parent, dir);
+  }
+  return packageDir(name, dir);
+}
+
+function readPackage(dir) {
+  return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+}
+
+test('every domutils copy is the CAO adapter on domutils 4.1.2', () => {
+  for (const [name, chain] of domutilsConsumers) {
+    const where = [...chain, name].join(' > ');
+    const adapterDir = packageDir('domutils', consumerDir(chain, name));
+    const adapter = readPackage(adapterDir);
+    assert.equal(adapter.name, 'cao-domutils-compat', where);
+    assert.equal(adapter.version, '4.1.2-cao.1', where);
+    const upstream = readPackage(packageDir('cao-domutils-v4', adapterDir));
+    assert.equal(upstream.name, 'domutils', where);
+    assert.equal(upstream.version, '4.1.2', where);
+  }
+});
+
+test('the domutils adapter keeps the domutils 3 names that css-select 4 and 5 call', () => {
+  const domutils = require('domutils');
+  for (const name of [
+    'hasChildren', 'isCDATA', 'isComment', 'isDocument', 'isTag', 'isText',
+    'findOneChild', 'getText', 'textContent', 'findOne', 'findAll',
+    'removeSubsets', 'getSiblings', 'prevElementSibling', 'existsOne',
+  ]) {
+    assert.equal(typeof domutils[name], 'function', name);
+  }
+  const doc = parseDocument('<p>a</p><!--c--><span>b</span>');
+  assert.equal(domutils.isTag(doc.children[0]), true);
+  assert.equal(domutils.isComment(doc.children[1]), true);
+  assert.equal(domutils.isDocument(doc), true);
+  assert.equal(domutils.hasChildren(doc.children[0]), true);
+  assert.equal(domutils.isText(doc.children[0].children[0]), true);
+  assert.equal(domutils.findOneChild((node) => node.name === 'span', doc.children).name, 'span');
+  assert.equal(domutils.findOneChild(() => false, doc.children), undefined);
+});
+
+test('domutils walks a deeply nested document without overflowing the stack', () => {
+  const domutils = require('domutils');
+  const depth = 50000;
+  const doc = parseDocument(`${'<b>'.repeat(depth)}x${'</b>'.repeat(depth)}`);
+  assert.equal(domutils.textContent(doc), 'x');
+  assert.equal(domutils.innerText(doc), 'x');
+  assert.equal(domutils.findOne(() => false, doc.children), null);
+  assert.equal(domutils.findAll((node) => node.name === 'b', doc.children).length, depth);
+});
+
+test('cheerio still loads, selects and reads text through the domutils adapter', () => {
+  const cheerio = createRequire(require.resolve('@docusaurus/plugin-content-blog'))('cheerio');
+  const $ = cheerio.load('<div class="a"><p id="x">hi <b>there</b></p><p>two</p></div>');
+  assert.equal($('div.a > p#x').text(), 'hi there');
+  assert.deepEqual($('p').map((_, el) => $(el).text()).get(), ['hi there', 'two']);
+  assert.equal($('p:not(#x)').length, 1);
 });
