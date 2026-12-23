@@ -101,7 +101,8 @@ def caller_has_memory_get(context: Dict[str, Any]) -> bool:
     """Whether the caller surely has ``memory_get``. If not, a recall card would hide its note.
 
     CAO's gate grants the whole MCP server, but Kiro and Kimi also drop every tool that a
-    profile's ``tools`` list leaves out. The curator is excluded too: it copies whole notes.
+    profile's ``tools`` list leaves out, and a profile can block tools with ``disabledTools``.
+    The curator is excluded too: it copies whole notes.
     """
     from cli_agent_orchestrator.services.vault.reader import MEMORY_MANAGER_PROFILE
     from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
@@ -113,10 +114,14 @@ def caller_has_memory_get(context: Dict[str, Any]) -> bool:
     if context.get("ephemeral"):  # a generated profile never lists single tools
         return True
     try:
-        tools = load_agent_profile(profile).tools
+        loaded = load_agent_profile(profile)
     except Exception as exc:
         logger.warning("Recall keeps full text: profile %r could not be read (%s)", profile, exc)
         return False
+    server = (loaded.mcpServers or {}).get("cao-mcp-server")
+    if isinstance(server, dict) and server.get("disabledTools"):
+        return False
+    tools = loaded.tools
     return tools is None or any(
         mcp_reference_covers(tool, "@cao-mcp-server/memory_get")
         or fnmatchcase("mcp__cao-mcp-server__memory_get", tool)

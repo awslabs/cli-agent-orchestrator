@@ -2689,7 +2689,10 @@ async def memory_recall(
                 if memory.scope in injectable_scopes and getattr(memory, "kind", None) != "state"
             ]
         if cards:
-            return {"success": True, "cards": memory_cards(memories), "next": NEXT_STEP}
+            try:
+                return {"success": True, "cards": memory_cards(memories), "next": NEXT_STEP}
+            except Exception as exc:  # noqa: BLE001 — the caller still gets its notes
+                logger.warning("Recall keeps full text: card maker failed (%s)", type(exc).__name__)
         from cli_agent_orchestrator.services.settings_service import (
             is_memory_recall_v2_fields_enabled,
         )

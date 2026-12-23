@@ -13,6 +13,7 @@ import unicodedata
 from typing import Any, Sequence
 
 from cli_agent_orchestrator.models.memory import Memory
+from cli_agent_orchestrator.services.memory_service import MemoryService
 
 #: Goes once into every reply with cards. Its size counts towards the target.
 NEXT_STEP = (
@@ -39,7 +40,6 @@ GET_MOST_CHARS = 100_000
 _TIME = r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?"
 # The compiler writes every entry of a note as ``### Entry <time>``.
 _ENTRY = re.compile(rf"^#+ +Entry +({_TIME})", re.MULTILINE)
-_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _HEADING = re.compile(r"#+(?: |$)")
 # Lines that say nothing by themselves: rules, lone dates and entry headings.
 _SILENT = re.compile(rf"(?:[-*_=] *){{3,}}|\W*(?:Entry +)?{_TIME}\W*")
@@ -79,6 +79,15 @@ def _visible(match: re.Match[str]) -> str:
 def _clean(text: str) -> str:
     """One line without control or invisible characters."""
     return " ".join(_UNUSUAL.sub(_visible, text).split())
+
+
+def _without_comments(text: str) -> str:
+    """The text without ``<!-- -->`` comments. One that never ends is kept as text."""
+    kept, at = [], 0
+    while (start := text.find("<!--", at)) >= 0 and (end := text.find("-->", start + 4)) >= 0:
+        kept.append(text[at:start])
+        at = end + 3
+    return "".join(kept) + text[at:]
 
 
 def _lines(text: str) -> list[str]:
@@ -161,7 +170,7 @@ def _split_applies(source: str) -> tuple[str, str]:
 
 def _summary(memory: Memory) -> dict[str, Any]:
     """The ``gist`` and, where they apply, ``applies`` and ``whole``."""
-    content = _COMMENT.sub("", memory.content)
+    content = _without_comments(memory.content)
     # A note that is all headings shows the first one.
     first_line = (_lines(content) or [_clean(content)])[0].lstrip("# ")
     sources = _sources(content) or [first_line]
@@ -232,8 +241,15 @@ def _size(value: Any) -> int:
 
 
 def _opens_another(memory: Memory, memories: Sequence[Memory]) -> bool:
-    """Whether ``memory_get`` may open another of these notes: it takes the newest one."""
-    return any(
+    """Whether ``memory_get`` may open another note, or none, for this note's key.
+
+    It takes the newest note with a key, and it cleans the key first.
+    """
+    try:
+        cleaned = MemoryService._sanitize_key(memory.key)
+    except ValueError:  # nothing is left of it
+        return True
+    return cleaned != memory.key or any(
         (other.key, other.scope) == (memory.key, memory.scope)
         and other.file_path != memory.file_path
         and other.updated_at >= memory.updated_at
