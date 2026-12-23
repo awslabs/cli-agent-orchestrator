@@ -273,6 +273,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
 | `recall.v2_fields` | `false` | Add `fact_date`, `edited_at`, `match`, `status`, and `earlier_entries` to recall results. Env override: `CAO_MEMORY_RECALL_V2_FIELDS`. |
+| `recall.default_detail` | `"full"` | Set to `card` to make the `memory_recall` MCP tool return [short cards](memory.md#recall-cards-opt-in) instead of whole notes. Any other value means `full`. Env override: `CAO_MEMORY_RECALL_DEFAULT_DETAIL`. Read when an agent's MCP server starts. |
 | `lifecycle.enabled` | `false` | Opt-in active supersedes exclusion for injection plus recall demotion/labels. Nested under `memory.lifecycle`; env override `CAO_MEMORY_LIFECYCLE_ENABLED`. Read/validation errors leave it off. |
 | `injection.clear_on_empty` | `true` | Replace an existing managed provider block with an empty stamped block after a successful retrieval selects no memories. |
 | `injection.v1_fixes` | `true` | Enable project-alias traversal, per-scope clipping, and skip-oversized injection hygiene fixes. |
@@ -677,6 +678,7 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_LOG_LEVEL` | `logging.level` | str |
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |
 | `CAO_MEMORY_RECALL_V2_FIELDS` | `memory.recall.v2_fields` | bool |
+| `CAO_MEMORY_RECALL_DEFAULT_DETAIL` | `memory.recall.default_detail` | str (`full` or `card`) |
 | `CAO_MEMORY_LIFECYCLE_ENABLED` | `memory.lifecycle.enabled` | bool |
 | `CAO_MEMORY_SUPERSEDE_AUTO` | `memory.supersede.auto` | bool |
 | `CAO_MEMORY_ENTITIES_ENABLED` | `memory.entities.enabled` | bool |

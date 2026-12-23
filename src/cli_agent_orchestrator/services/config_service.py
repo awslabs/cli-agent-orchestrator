@@ -95,6 +95,7 @@ _INJECTION_V2_DEFAULTS = {
 
 class RecallConfig(BaseModel):
     v2_fields: bool = False
+    default_detail: Literal["full", "card"] = "full"
 
 
 class RankingConfig(BaseModel):
@@ -317,6 +318,7 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_MEMORY_EXPLAIN_ENABLED": ("memory.explain_enabled", "bool", True),
     "CAO_MEMORY_NON_ACCESSING_INSPECTION": ("memory.non_accessing_inspection", "bool", True),
     "CAO_MEMORY_RECALL_V2_FIELDS": ("memory.recall.v2_fields", "bool", False),
+    "CAO_MEMORY_RECALL_DEFAULT_DETAIL": ("memory.recall.default_detail", "str", "full"),
     "CAO_MEMORY_LIFECYCLE_ENABLED": ("memory.lifecycle.enabled", "bool", False),
     "CAO_MEMORY_SUPERSEDE_AUTO": ("memory.supersede.auto", "bool", False),
     "CAO_MEMORY_ENTITIES_ENABLED": ("memory.entities.enabled", "bool", False),
@@ -669,6 +671,10 @@ def _get_value(path: str, default: Any = None, override: Optional[Any] = None) -
         from cli_agent_orchestrator.services import settings_service
 
         return settings_service.is_memory_lint_enabled()
+    if path == "memory.recall.default_detail":
+        from cli_agent_orchestrator.services import settings_service
+
+        return settings_service.memory_recall_default_detail()
     if path == "memory.supersede.auto":
         from cli_agent_orchestrator.services import settings_service
 
@@ -852,6 +858,7 @@ _ALL_PATHS = sorted(
         "memory.compile_timeout_s",
         "memory.parser.lenient",
         "memory.recall.v2_fields",
+        "memory.recall.default_detail",
         "memory.relationships.content_links",
         "memory.supersede.auto",
         "memory.entities.enabled",
@@ -967,7 +974,8 @@ class ConfigService:
                 non_accessing_inspection=settings_service.is_non_accessing_inspection_enabled(),
                 parser=MemoryParserConfig(lenient=settings_service.is_memory_parser_lenient()),
                 recall=RecallConfig(
-                    v2_fields=settings_service.is_memory_recall_v2_fields_enabled()
+                    v2_fields=settings_service.is_memory_recall_v2_fields_enabled(),
+                    default_detail=_get_value("memory.recall.default_detail"),
                 ),
                 relationships=RelationshipsConfig(
                     content_links=settings_service.is_memory_content_links_enabled()

@@ -61,7 +61,7 @@ promoted, even when every intent uses one repository.
 The supervisor delivers promoted learnings at dispatch instead:
 
 1. It calls `memory_recall` in its own scope (`scope: "project"`,
-   `memory_type: "feedback"`) and saves the JSON result.
+   `memory_type: "feedback"`, `detail: "full"`) and saves the JSON result.
 2. `dispatch message --recall <file>` joins each recalled entry to the
    promotion ledger by memory key. An entry is delivered only if it names a
    promoted learning, its recalled scope and type match the promotion, and the

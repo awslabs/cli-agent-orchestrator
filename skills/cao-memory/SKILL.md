@@ -44,7 +44,7 @@ for what it doesn't cover.
 - A miss is an answer: if two specific queries find nothing, ask the user or work it out,
   then save what you learned.
 
-For a compact reply, use `memory_recall(query=..., detail="snippet")`; each result carries a `memory_get` hint. `memory_get(key=..., scope=...)` fetches one note's latest entry, and `include_history=True` adds its history.
+If the `memory_recall` reply `cards` is present, each card is only a summary: open the note you need with `memory_get(key=..., scope=...)` before you rely on it. In `memory_recall`, `detail="full"` returns whole notes and `detail="snippet"` a short excerpt. `memory_get` fetches one note's latest entry, and `include_history=True` adds its history.
 
 ## Chains, and when to stop
 

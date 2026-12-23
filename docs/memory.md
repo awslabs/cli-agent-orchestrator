@@ -475,7 +475,7 @@ memory_recall(
   search_mode=None,        # optional: "hybrid" (default), "bm25", "metadata"
   sort_by=None,            # optional: "recency" (default), "score", "usage", "relevance"
   include_related=False,   # optional, expand cross-referenced memories
-  detail="full"            # optional: "full" or a 300-character "snippet"
+  detail="full"            # optional: "full", a 300-character "snippet", or "card" (opt-in)
 )
 ```
 
@@ -559,6 +559,39 @@ the worker cuts each snippet from the first 300 characters, which may not show
 the matched term. `memory_get` needs the owner (and, on EKS, the broker) at
 this version: an older one has no `/internal/memory/get` route, so the call
 fails with that HTTP error. Upgrade them with the worker.
+
+#### Recall cards (opt-in)
+
+With `memory.recall.default_detail` set to `card`, the `memory_recall` MCP tool
+returns `cards` instead of `memories`: one short summary per note, in the same
+order, and a `next` line that says how to open a note.
+
+```json
+{"success": true,
+ "cards": [{"key": "resource-gate", "scope": "global", "type": "feedback",
+            "date": "2026-12-02", "gist": "Run the gate before each worker."}],
+ "next": "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) before you rely on it, unless whole is true."}
+```
+
+- A card always has `key`, `scope`, `type` and `date` (the latest edit). `gist` is
+  the start of the note, or for a `feedback` note its advice. `applies`, `matched`,
+  `status`, `kind`, `related` and `open_with` (extra `memory_get` arguments) appear
+  only when they apply. `whole: true` means there is nothing more to open.
+- A reply of up to 10 notes aims for 2,400 bytes. Lessons and the first three
+  notes keep their `gist` even past that, and no note is left out.
+- `detail="full"` and `detail="snippet"` work as before. The HTTP routes, the
+  CLI, the web UI and startup injection don't change.
+- Restart an agent after changing the setting: its MCP server reads it at startup.
+
+These callers keep full text, because a card would hide the note from them:
+
+- the `memory_manager` curator;
+- an agent whose profile has a `tools:` list that doesn't cover `memory_get`;
+- an agent whose profile CAO can't read;
+- any agent that uses a remote memory owner.
+
+CAO can't see a `memory_get` block made in a CLI's own settings. Such an agent
+still gets cards; tell it to use `detail="full"`, or leave the setting off.
 
 ### `memory_related`
 

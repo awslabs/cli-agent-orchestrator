@@ -94,10 +94,11 @@ def disabled_output(tmp_path_factory, request):
 def test_disabled_config_output_is_byte_identical_to_base(disabled_output):
     _, output = disabled_output
     # Re-pinned by PR #1657, which adds `memory.role_family.enabled = false` to `cao config list`,
-    # and for issue #2056, which adds `act.enabled = false`.
+    # for issue #2056, which adds `act.enabled = false`, and for issue #1329, which adds
+    # `memory.recall.default_detail = "full"`.
     assert (
         hashlib.sha256(bytes.fromhex(output["config"])).hexdigest()
-        == "04ece35d310b7dbd7abe1273ba759460edb82a6656fc3eedba5700eea7953958"
+        == "e1273bc1e9208c7443d43d4c12683aa185dec96db6bb2c06f161a6968a09a5d7"
     )
 
 

@@ -1,0 +1,340 @@
+"""``memory_recall`` with ``memory.recall.default_detail``: cards when on, today's bytes when off (#1329)."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import hashlib
+import importlib.util
+import json
+import sys
+from datetime import datetime, timezone
+from types import ModuleType
+from typing import Any, Optional
+
+import pytest
+from fastmcp import Client
+
+from cli_agent_orchestrator.mcp_server import server as off_server
+from cli_agent_orchestrator.models.agent_profile import AgentProfile
+from cli_agent_orchestrator.models.memory import Memory
+from cli_agent_orchestrator.services import memory_gateway, settings_service
+from cli_agent_orchestrator.services.memory_card import NEXT_STEP, memory_cards
+from cli_agent_orchestrator.services.memory_service import MemoryService
+
+AT = datetime(2026, 5, 4, 3, 2, 1, tzinfo=timezone.utc)
+ENV = "CAO_MEMORY_RECALL_DEFAULT_DETAIL"
+
+# Measured on the code before the setting existed.
+OFF_TOOL = "ac085347e177d4c00a17946086e3778fe9f3d603c89044d792cf8707ba830871"
+OFF_REPLIES = {
+    ("full", False): "8ac32dbb6d5960c09d51ff8162ecabd808d0c3d9139cb9e7404409cdcab2bbe1",
+    ("full", True): "7dc4527f136798de7abe66cbcb30817f7e3f9f9af1fe634e36ef4a2f2e45300d",
+    ("snippet", False): "5146e52bb7798f00b4f60981c8be8d9ccccd6fe5d37256086d0cbdfd9a97209c",
+    ("snippet", True): "dd1feb07a68baa6d03e9875e14f7ecae739eab481c088eb2f72e7a6f391e703c",
+}
+OFF_REMOTE_REQUEST = {
+    "query": "valve",
+    "limit": 10,
+    "terminal_context": {"terminal_id": "deadbeef", "agent_profile": "worker"},
+    "include_related": False,
+    "include_v2_fields": False,
+}
+
+
+def _sha(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest()
+
+
+def _note(key: str, content: str = "Turn the brass valve first.", **fields: Any) -> Memory:
+    defaults: dict[str, Any] = {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "memory_type": "reference",
+        "scope": "global",
+        "file_path": f"/invented/{key}.md",
+        "tags": "valves",
+        "created_at": AT,
+        "updated_at": AT,
+        "edited_at": AT,
+        "match": {"mode": "bm25", "terms": ["valve"], "rank_reason": "bm25 match"},
+    }
+    return Memory(key=key, content=content, **{**defaults, **fields})
+
+
+def _notes() -> list[Memory]:
+    return [
+        _note("native", "Turn the brass valve first. " * 30),
+        _note("vault", source_kind="vault", source_path="Valves.md", index_freshness="fresh"),
+        _note("old", lifecycle_status="superseded", scope="project", memory_type="feedback"),
+        _note("near", is_related=True, scope="agent"),
+        _note("today", "The valve is open.", kind="state", scope="project"),
+    ]
+
+
+@pytest.fixture(scope="module")
+def on_server() -> Any:
+    """The server as an agent started with the setting on has it: its own module and tools."""
+    name = "server_with_cards"
+    spec = importlib.util.spec_from_file_location(name, off_server.__file__)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(sys.modules, name, module)
+        patch.setenv(ENV, "card")
+        spec.loader.exec_module(module)
+        yield module
+
+
+@pytest.fixture
+def recall(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Call the tool as an MCP client does. ``recall.asked`` is what the service was asked."""
+    asked: list[dict[str, Any]] = []
+
+    async def service_recall(self: Any, **kwargs: Any) -> list[Memory]:
+        asked.append(kwargs)
+        return _notes()
+
+    monkeypatch.setattr(MemoryService, "recall", service_recall)
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: False)
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: None)
+
+    def call(
+        module: ModuleType,
+        profile: Optional[AgentProfile] = None,
+        context: Optional[dict[str, Any]] = None,
+        bound: bool = True,
+        known: bool = True,
+        **arguments: Any,
+    ) -> dict[str, Any]:
+        if bound:
+            monkeypatch.setenv("CAO_TERMINAL_ID", "deadbeef")
+            context = {
+                "terminal_id": "deadbeef",
+                "agent_profile": "worker",
+                "allowed_tools": ["*"],
+                **(context or {}),
+            }
+        else:
+            monkeypatch.delenv("CAO_TERMINAL_ID", raising=False)
+
+        if not known:  # the gate refuses such a caller first; the tool must not rely on that
+            context = None
+            monkeypatch.setattr(module, "_tool_denied_reason", lambda name: None)
+
+        def load(name: str) -> AgentProfile:
+            if profile is None:
+                raise FileNotFoundError(name)
+            return profile
+
+        monkeypatch.setattr(module, "_get_terminal_context_from_env", lambda: context)
+        monkeypatch.setattr("cli_agent_orchestrator.utils.agent_profiles.load_agent_profile", load)
+
+        async def run() -> dict[str, Any]:
+            async with Client(module.mcp) as client:
+                result = await client.call_tool("memory_recall", {"query": "valve", **arguments})
+                return json.loads(result.content[0].text)
+
+        return asyncio.run(run())
+
+    call.asked = asked  # type: ignore[attr-defined]
+    return call
+
+
+def _profile(tools: Optional[list[str]] = None) -> AgentProfile:
+    return AgentProfile(name="worker", description="A worker.", tools=tools)
+
+
+def _tool(module: ModuleType) -> dict[str, Any]:
+    [tool] = [t for t in asyncio.run(module.mcp.list_tools()) if t.name == "memory_recall"]
+    # A copy: the live schema is shared with every other test.
+    return {"description": tool.description, "parameters": copy.deepcopy(tool.parameters)}
+
+
+# -- off -------------------------------------------------------------------------------------
+
+
+def test_off_advertises_the_same_tool():
+    assert _sha(_tool(off_server)) == OFF_TOOL
+
+
+@pytest.mark.parametrize("detail,v2", list(OFF_REPLIES))
+def test_off_replies_with_the_same_bytes(recall, monkeypatch, detail, v2):
+    monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: v2)
+
+    assert _sha(recall(off_server, _profile(), detail=detail)) == OFF_REPLIES[detail, v2]
+    if detail == "full":
+        assert _sha(recall(off_server, _profile())) == OFF_REPLIES[detail, v2]
+    assert all("include_v2_fields" not in asked for asked in recall.asked)
+
+
+def test_off_refuses_card(recall):
+    with pytest.raises(Exception, match="full.*snippet"):
+        recall(off_server, _profile(), detail="card")
+    assert recall.asked == []
+
+
+@pytest.mark.parametrize("cards_on", [False, True])
+def test_a_remote_owner_gets_the_same_request_and_its_full_text_is_kept(
+    recall, on_server, monkeypatch, cards_on
+):
+    sent: list[Any] = []
+
+    def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        sent.append((path, body))
+        return {"memories": [note.model_dump(mode="json") for note in _notes()]}
+
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: "http://owner")
+    monkeypatch.setattr(memory_gateway, "_post", post)
+
+    context = {"terminal_id": "deadbeef", "agent_profile": "worker"}
+    reply = recall(on_server if cards_on else off_server, _profile(), context=context)
+
+    [(path, body)] = sent
+    body["terminal_context"].pop("allowed_tools")
+    assert (path, body) == ("/internal/memory/recall", OFF_REMOTE_REQUEST)
+    assert "cards" not in reply and reply["memories"][0]["content"] == _notes()[0].content
+
+
+# -- on --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("arguments", [{}, {"detail": "card"}])
+def test_on_replies_with_cards(recall, on_server, arguments):
+    reply = recall(on_server, _profile(), **arguments)
+
+    assert reply == {"success": True, "cards": memory_cards(_notes()), "next": NEXT_STEP}
+    assert list(reply) == ["success", "cards", "next"]
+    assert [card["key"] for card in reply["cards"]] == ["native", "vault", "old", "near", "today"]
+    assert reply["cards"][4]["kind"] == "state"
+    # The match, the edit date and the entry count come from the v2 fields, setting or not.
+    [asked] = recall.asked
+    assert asked["include_v2_fields"] is True and asked["detail"] == "full"
+
+
+@pytest.mark.parametrize("detail,v2", list(OFF_REPLIES))
+def test_on_still_gives_full_and_snippet_when_asked(recall, on_server, monkeypatch, detail, v2):
+    monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: v2)
+
+    assert _sha(recall(on_server, _profile(), detail=detail)) == OFF_REPLIES[detail, v2]
+    assert "include_v2_fields" not in recall.asked[0]
+
+
+def test_on_advertises_cards_first(on_server):
+    tool, before = _tool(on_server), _tool(off_server)
+
+    detail = tool["parameters"]["properties"].pop("detail")
+    assert (detail["default"], detail["enum"]) == ("card", ["card", "full", "snippet"])
+    old = before["parameters"]["properties"].pop("detail")["description"]
+    assert detail["description"].startswith(old)
+    assert '"card"' in detail["description"].removeprefix(old)
+    assert tool["parameters"] == before["parameters"]
+    assert tool["description"].startswith(before["description"])
+    added = tool["description"].removeprefix(before["description"])
+    assert "`cards`" in added and "memory_get" in added and 'detail="full"' in added
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [
+        None,
+        ["*"],
+        ["fs_read", "@cao-mcp-server"],
+        ["@cao-mcp-server/memory_get"],
+        ["@cao-mcp-server/memory_*"],
+        ["@cao-*"],
+        ["mcp__cao-mcp-server__memory_get"],
+        ["mcp__cao-mcp-server__*"],
+    ],
+)
+def test_on_a_profile_that_can_open_notes_gets_cards(recall, on_server, tools):
+    assert "cards" in recall(on_server, _profile(tools))
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [
+        [],
+        ["fs_read"],
+        ["memory_get"],
+        ["@cao-mcp-server/memory_recall"],
+        ["@other/memory_get"],
+        ["mcp__cao-mcp-server__memory_recall"],
+    ],
+)
+def test_on_a_profile_that_cannot_open_notes_keeps_full_text(recall, on_server, tools):
+    assert _sha(recall(on_server, _profile(tools))) == OFF_REPLIES["full", False]
+    assert "include_v2_fields" not in recall.asked[0]
+
+
+def test_on_a_profile_that_cannot_be_read_keeps_full_text(recall, on_server):
+    assert _sha(recall(on_server, None)) == OFF_REPLIES["full", False]
+    assert _sha(recall(on_server, _profile(), {"agent_profile": None})) == (
+        OFF_REPLIES["full", False]
+    )
+    # Asking for a card by name doesn't make the note openable.
+    assert "memories" in recall(on_server, None, detail="card")
+
+
+def test_on_an_ephemeral_agent_gets_cards_without_a_stored_profile(recall, on_server):
+    context = {"agent_profile": "builder-1a2b", "ephemeral": True}
+    assert "cards" in recall(on_server, None, context)
+
+
+def test_on_the_curator_keeps_full_text_and_its_filter(recall, on_server):
+    curator = {"agent_profile": "memory_manager"}
+
+    reply = recall(on_server, _profile(["*"]), curator)
+
+    assert reply == recall(off_server, _profile(["*"]), curator)
+    assert [memory["key"] for memory in reply["memories"]] == ["native", "vault", "old"]
+    assert "cards" not in recall(on_server, _profile(["*"]), curator, detail="card")
+    assert "cards" not in recall(on_server, _profile(["*"]), {**curator, "ephemeral": True})
+
+
+def test_on_a_host_outside_cao_gets_cards_but_an_unknown_terminal_does_not(recall, on_server):
+    assert "cards" in recall(on_server, bound=False)
+    assert "memories" in recall(on_server, known=False)
+
+
+# -- the setting -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "env,saved,value,warns",
+    [
+        (None, {}, "full", False),
+        (None, {"recall": {"default_detail": "card"}}, "card", False),
+        (None, {"recall": {"default_detail": "full"}}, "full", False),
+        ("card", {}, "card", False),
+        ("full", {"recall": {"default_detail": "card"}}, "full", False),
+        (" ", {"recall": {"default_detail": "card"}}, "card", False),
+        ("true", {"recall": {"default_detail": "card"}}, "full", True),
+        (None, {"recall": {"default_detail": "snippet"}}, "full", True),
+        (None, {"recall": {"default_detail": ["card"]}}, "full", True),
+        (None, {"recall": "card"}, "full", True),
+    ],
+)
+def test_the_setting(monkeypatch, caplog, env, saved, value, warns):
+    from cli_agent_orchestrator.services.config_service import ConfigService
+
+    monkeypatch.setattr(settings_service, "_load", lambda: {"memory": saved})
+    monkeypatch.delenv(ENV, raising=False)
+    if env is not None:
+        monkeypatch.setenv(ENV, env)
+
+    assert settings_service.memory_recall_default_detail() == value
+    assert ("memory.recall.default_detail" in caplog.text) is warns
+    assert ConfigService.get("memory.recall.default_detail") == value
+    assert ConfigService.get_config().memory.recall.default_detail == value
+
+
+def test_unreadable_settings_mean_full(monkeypatch, caplog):
+    def unreadable() -> dict[str, Any]:
+        raise settings_service.SettingsUnreadableError("broken")
+
+    monkeypatch.delenv(ENV, raising=False)
+    monkeypatch.setattr(settings_service, "_load", unreadable)
+
+    assert settings_service.memory_recall_default_detail() == "full"
+    assert "memory.recall.default_detail" in caplog.text

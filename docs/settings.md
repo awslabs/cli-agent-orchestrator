@@ -8,6 +8,8 @@ For the on-demand memory ranking diagnostic, see [Memory explain](memory.md#on-d
 
 `memory.recall.v2_fields` defaults to `false`; set it to `true` to add `fact_date`, `edited_at`, `match`, `status`, and `earlier_entries` to recall results. `CAO_MEMORY_RECALL_V2_FIELDS` overrides the file value.
 
+`memory.recall.default_detail` defaults to `full`; set it to `card` for [recall cards](memory.md#recall-cards-opt-in). `CAO_MEMORY_RECALL_DEFAULT_DETAIL` overrides the file value.
+
 `memory.lifecycle.enabled` defaults to `false`; see [Supersedes lifecycle](memory.md#supersedes-lifecycle-opt-in). `CAO_MEMORY_LIFECYCLE_ENABLED` overrides the nested file value.
 
 `memory.injection.clear_on_empty` and `memory.injection.v1_fixes` default to `true`. Set either key to `false` with `cao config set` to disable that injection-hygiene behavior. `memory.injection.write_project_files` defaults to `false`; set it to `true` to opt into legacy provider memory writes under the terminal working directory.

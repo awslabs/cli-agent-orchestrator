@@ -1444,6 +1444,21 @@ def is_memory_recall_v2_fields_enabled() -> bool:
         return False
 
 
+def memory_recall_default_detail() -> str:
+    """``card`` or ``full``: what recall returns unless the agent says. Env > file > ``full``."""
+    value: Any = os.environ.get("CAO_MEMORY_RECALL_DEFAULT_DETAIL", "").strip()
+    try:
+        if not value:
+            recall = get_memory_settings().get("recall", {})
+            value = recall.get("default_detail", "full") if isinstance(recall, dict) else None
+    except Exception:
+        value = None
+    if value in ("card", "full"):
+        return str(value)
+    logger.warning("Invalid or unreadable memory.recall.default_detail; defaulting to full")
+    return "full"
+
+
 def is_memory_content_links_enabled() -> bool:
     """Content-authored relationship edges: env > nested file value > False."""
     try:
