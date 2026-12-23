@@ -88,7 +88,9 @@ def test_inbox_post_applies_edge_rules(client):
     )
 
 
-def test_create_terminal_replay_after_interrupted_init_closes_wait_and_notifies_once(tmp_path, monkeypatch):
+def test_create_terminal_replay_after_interrupted_init_closes_wait_and_notifies_once(
+    tmp_path, monkeypatch
+):
     import asyncio
 
     from fastapi.testclient import TestClient
@@ -104,7 +106,9 @@ def test_create_terminal_replay_after_interrupted_init_closes_wait_and_notifies_
     monkeypatch.setattr(db, "DATABASE_URL", f"sqlite:///{db_path}")
     engine = db.create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
     monkeypatch.setattr(db, "engine", engine)
-    monkeypatch.setattr(db, "SessionLocal", db.sessionmaker(autocommit=False, autoflush=False, bind=engine))
+    monkeypatch.setattr(
+        db, "SessionLocal", db.sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    )
     db.init_db()
 
     caller, worker = "a1" * 4, "b2" * 4
@@ -159,7 +163,8 @@ def test_create_terminal_replay_after_interrupted_init_closes_wait_and_notifies_
         edge = db.find_any_edge(caller, worker)
         assert edge is not None and edge.state.value == "worker_ended"
         notices = [
-            m for m in db.get_inbox_messages(caller, limit=10)
+            m
+            for m in db.get_inbox_messages(caller, limit=10)
             if m.message.startswith("[CAO delivery failed]")
         ]
         assert len(notices) == 1
@@ -172,8 +177,78 @@ def test_create_terminal_replay_after_interrupted_init_closes_wait_and_notifies_
         assert resp2.json()["id"] == worker
         assert db.list_open_edges_into(worker) == []
         notices_after = [
-            m for m in db.get_inbox_messages(caller, limit=10)
+            m
+            for m in db.get_inbox_messages(caller, limit=10)
             if m.message.startswith("[CAO delivery failed]")
         ]
         assert len(notices_after) == 1
         assert deliver.call_count == 1
+
+
+def test_create_terminal_replay_metadata_fallback_and_non_interrupted_kind(client):
+    """Fallback reads metadata when replay returns initial_delivery=None, and ignores non-interrupted failures."""
+    from cli_agent_orchestrator.models.terminal import Terminal
+
+    replayed = Terminal(
+        id=RECEIVER,
+        name="worker",
+        provider="claude_code",
+        session_name="cao-s",
+        agent_profile="developer",
+        initial_delivery=None,
+    )
+
+    with (
+        patch(f"{MAIN}.terminal_service.create_terminal", return_value=replayed),
+        patch(f"{MAIN}.terminal_service.last_create_was_replay", return_value=True),
+        patch(f"{MAIN}.find_any_edge", return_value=None),
+        patch(f"{MAIN}.create_delegation_edge"),
+        patch(
+            f"{MAIN}.get_terminal_metadata",
+            return_value={"initial_delivery": {"state": "failed", "kind": "interrupted"}},
+        ),
+        patch(f"{MAIN}.delegation_callback_service.handle_task_never_delivered") as settle,
+        patch(f"{MAIN}.delegation_callback_service.refresh_waiting_labels") as refresh,
+    ):
+        resp = client.post(
+            "/sessions/cao-s/terminals",
+            params={
+                "agent_profile": "developer",
+                "provider": "claude_code",
+                "caller_id": CALLER,
+                "defer_init": "true",
+                "expect_callback": "true",
+            },
+            json={"initial_message": "task", "initial_message_orchestration_type": "assign"},
+        )
+    assert resp.status_code == 201
+    settle.assert_called_once()
+    refresh.assert_not_called()
+
+    # Non-interrupted failed state (e.g. waiting_user_answer) must NOT emit the restart notice.
+    with (
+        patch(f"{MAIN}.terminal_service.create_terminal", return_value=replayed),
+        patch(f"{MAIN}.terminal_service.last_create_was_replay", return_value=True),
+        patch(f"{MAIN}.find_any_edge", return_value=None),
+        patch(f"{MAIN}.create_delegation_edge"),
+        patch(
+            f"{MAIN}.get_terminal_metadata",
+            return_value={"initial_delivery": {"state": "failed", "kind": "waiting_user_answer"}},
+        ),
+        patch(f"{MAIN}.delegation_callback_service.handle_task_never_delivered") as settle,
+        patch(f"{MAIN}.delegation_callback_service.refresh_waiting_labels") as refresh,
+    ):
+        resp2 = client.post(
+            "/sessions/cao-s/terminals",
+            params={
+                "agent_profile": "developer",
+                "provider": "claude_code",
+                "caller_id": CALLER,
+                "defer_init": "true",
+                "expect_callback": "true",
+            },
+            json={"initial_message": "task", "initial_message_orchestration_type": "assign"},
+        )
+    assert resp2.status_code == 201
+    settle.assert_not_called()
+    refresh.assert_called_once_with([CALLER])

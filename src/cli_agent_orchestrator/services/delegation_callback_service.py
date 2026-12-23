@@ -774,9 +774,7 @@ def settle_stale_reply_marks(registry: PluginRegistry | None = None) -> None:
             logger.debug("delegation: could not settle reply mark of edge %d: %s", edge.id, exc)
 
 
-def handle_task_never_delivered(
-    worker_id: str, *, registry: PluginRegistry | None = None
-) -> int:
+def handle_task_never_delivered(worker_id: str, *, registry: PluginRegistry | None = None) -> int:
     """Close the unarmed assign edges of a worker whose task can no longer be delivered.
 
     For the restart recovery: the task was accepted but cao-server restarted
