@@ -6459,7 +6459,7 @@ async def _confirm_worker_started_or_resubmit(
                     provider.session_name,
                     provider.window_name,
                     strip_escapes=True,
-                    visible_only=True,
+                    tail_lines=2000,
                 )
                 error = provider.get_error_message(screen)
             except Exception:

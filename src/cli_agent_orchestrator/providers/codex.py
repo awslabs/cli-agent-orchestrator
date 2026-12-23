@@ -2801,15 +2801,23 @@ class CodexProvider(BaseProvider):
         turn = rows[last_user + 1 :]
         if _find_assistant_marker("\n".join(turn)) is not None:
             return None
-        error = next((row for row in reversed(turn) if re.match(ERROR_CELL_PATTERN, row)), "")
-        if not error or error[1:].lstrip().casefold().startswith("conversation interrupted"):
+        for error in reversed(turn):
+            if re.search(TUI_PROGRESS_PATTERN, error):
+                return None
+            if re.match(ERROR_CELL_PATTERN, error):
+                break
+        else:
+            return None
+        if error[1:].lstrip().casefold().startswith("conversation interrupted"):
             return None
         with self._dispatch_lock:
             baseline = self._pre_dispatch_body
-        if not baseline or (
-            any(re.match(ERROR_CELL_PATTERN, row) for row in baseline)
-            and self._current_dispatch_echo_end(buffer) is None
-        ):
+        if not baseline:
+            return None
+        could_be_previous_turn = rows[last_user] in baseline or any(
+            re.match(ERROR_CELL_PATTERN, row) for row in baseline
+        )
+        if could_be_previous_turn and self._current_dispatch_echo_end(buffer) is None:
             return None
         return "".join(ch for ch in error if ch.isprintable())[:300]
 
