@@ -74,10 +74,11 @@ the dashboard chrome and the exact host look are only on the real host.
   `api.ts`, `chat.ts`, `context.ts`, `logic/*`, `hooks/useShelf.ts`) live in
   [`../../shelf-core/ui/`](../../shelf-core/ui/README.md) and are imported through the
   `shelf-core-ui` alias (`vite.config.ts`, `vitest.config.ts`, `tsconfig.json`).
-  Relay texts that name Kiro Crew (`RELAY_EXPLAIN`, `NOT_TOLD`, `PENDING_NOTICE`, the three
-  host-specific error sentences) stay in `src/chat.ts` and `src/components/RelayControls.tsx`.
-  `test/shared/no-host-words.test.ts` enforces this.
-  `scripts/inputs_hash.py` includes them in the bundle input hash. The shared files have no
+  `scripts/inputs_hash.py` includes the shared files in the bundle input hash.
+  Relay texts that name Kiro Crew (`RELAY_EXPLAIN*`, `RELAY_RISK*`, `NOT_TOLD`, `PENDING_NOTICE`
+  and the three host-specific error sentences) stay in `src/chat.ts` and
+  `src/components/RelayControls.tsx`. `test/shared/no-host-words.test.ts` keeps host words out of
+  the shared files. The shared files have no
   `node_modules` above them, so `tsconfig.json` sets `typeRoots` to this folder's
   `node_modules`: without it, `tsc` cannot find `react` or `react/jsx-runtime` for them.
 * Colours come from host tokens only: `shelf-core/ui/styles.ts` reads an allowlisted set

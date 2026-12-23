@@ -35,12 +35,13 @@ assets. The Kiro Crew install test
 (`kiro-crew/tests/test_cao_shelf_install_sh.py`) checks the bundle input hash.
 
 **No host-specific words.** `kiro-crew/ui/test/shared/no-host-words.test.ts`
-reads every source file (except `README.md` and generated `types.ts`) and
+reads every source file (except the top-level `README.md` and the generated
+top-level `types.ts`) and
 fails if the text contains `Kiro Crew`, `kirocrew`, `kas backend`,
 `claude backend`, `install.sh` or `Hermes` (case-insensitive). Text that
 names a host product stays in the host's own source tree.
 
-**Only `.ts`, `.tsx` and `.md` files.** The same test refuses any other file
+**Only `.ts`, `.tsx` and `.md` files.** `shared-imports.test.ts` also refuses any other file
 in this folder (`.js`, `.mts`, `.cts`, `.d.ts`, `.json`, `.css` and so on),
 so no file type can reach a host build without the import check reading it.
 

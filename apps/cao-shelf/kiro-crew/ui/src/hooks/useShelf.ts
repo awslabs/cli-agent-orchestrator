@@ -8,7 +8,7 @@ export { POLL_MS, pollMs, type ShelfState } from 'shelf-core-ui/hooks/useShelf'
 export function useShelf(): ShelfState {
   const api = useShelfApi()
   const { active } = useAppInfo()
-  const enabled = active !== false
+  const enabled = active !== false // undefined means true
   const apiFn = useCallback(
     (since: number | null, signal?: AbortSignal) => api.shelf(since, signal),
     [api],

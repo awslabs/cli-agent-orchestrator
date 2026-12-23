@@ -26,9 +26,15 @@ export interface ShelfState {
 
 const isUnchanged = (r: ShelfResponse | Unchanged): r is Unchanged => (r as Unchanged).unchanged === true
 
+/** The host's adapter. `apiFn` and `toError` are effect dependencies: each must keep one identity
+ *  across renders (module scope, `useCallback` or `useMemo`). An inline function is new on every
+ *  render, so each render would restart the poll at once and skip the backoff. */
 export interface UseShelfOpts {
+  /** Read the shelf; `since` is the last revision seen, or null for a full read. Must be stable. */
   apiFn: (since: number | null, signal?: AbortSignal) => Promise<ShelfResponse | Unchanged>
+  /** Turn a thrown value into a `ShelfError`. Must be stable. */
   toError: (e: unknown) => ShelfError
+  /** False stops the poll. */
   enabled: boolean
 }
 
