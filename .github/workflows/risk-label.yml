@@ -11,13 +11,18 @@ name: Risk Label
 #   runs on a schedule and by manual dispatch from main, so its file, its
 #   scripts and its inputs come from main, never from a pull request. A fork
 #   cannot start it.
-# - Nothing from a pull request runs or is checked out. Each job checks out
-#   only the label scripts and CODEOWNERS from main. `classify` reads each
-#   pull request's changed files from the API as data and passes them to
-#   risk_label.py as JSON on stdin.
-# - Two jobs. `classify` has a read-only token. `apply` is the only job that
-#   can write. It validates pull request numbers, head SHAs, base refs, file
-#   counts and labels before adding or removing risk labels only.
+# - Nothing from a pull request runs or is checked out. `classify` and `apply`
+#   check out only the label scripts and CODEOWNERS from main. `classify`
+#   reads each pull request's changed files from the API as data and passes
+#   them to risk_label.py as JSON on stdin.
+# - Three jobs. `classify` has a read-only token. `apply` is the only job that
+#   can write to pull requests. It validates pull request numbers, head SHAs,
+#   base refs, file counts and labels before adding or removing risk labels
+#   only.
+# - `alert` runs only when `classify` or `apply` failed. Its token can write
+#   issues and nothing else. It checks out nothing and runs no action, and it
+#   writes only the run link into one tracking issue: it opens the issue,
+#   assigned to its owner, or edits the open one, never one comment per run.
 
 run-name: "Risk label (${{ github.event_name == 'workflow_dispatch' && inputs.pr || 'every open PR' }})"
 
@@ -103,3 +108,33 @@ jobs:
         run: >-
           python3 trusted/scripts/risk_label_github.py apply
           --repo "$GITHUB_REPOSITORY"
+
+  alert:
+    name: Open or update the failure tracking issue
+    needs: [classify, apply]
+    # Only after a failed classify or apply, on the upstream repository, from main.
+    if: failure() && github.repository == 'awslabs/cli-agent-orchestrator' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # create the label, find, open or edit the one tracking issue
+    steps:
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          label="risk-label-failure"
+          title="Risk Label: a scheduled run failed"
+          run_url="$SERVER_URL/$GH_REPO/actions/runs/$RUN_ID"
+          body="$(printf 'The latest failed Risk Label run is %s\n\nRisk labels may be missing or stale until a run succeeds. Read the run log, fix the cause, and close this issue once a run passes.\n' "$run_url")"
+          gh label create "$label" --force --color D93F0B --description "A Risk Label workflow run failed"
+          existing="$(gh issue list --state open --label "$label" --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --label "$label" --assignee fanhongy --body "$body"
+          fi

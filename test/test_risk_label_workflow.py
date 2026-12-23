@@ -21,7 +21,7 @@ def test_trigger_permissions_and_concurrency():
         "default": "",
     }
     assert doc["permissions"] == {}
-    assert set(doc["jobs"]) == {"classify", "apply"}
+    assert set(doc["jobs"]) == {"classify", "apply", "alert"}
     assert doc["jobs"]["classify"]["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert doc["jobs"]["apply"]["permissions"] == {"contents": "read", "pull-requests": "write"}
     assert doc["concurrency"] == {"group": "risk-label", "cancel-in-progress": False}
@@ -60,6 +60,43 @@ def test_only_trusted_main_scripts_are_checked_out():
     assert " classify " in doc["jobs"]["classify"]["steps"][1]["run"]
     assert "--script trusted/scripts/risk_label.py" in doc["jobs"]["classify"]["steps"][1]["run"]
     assert " apply " in doc["jobs"]["apply"]["steps"][1]["run"]
+
+
+def test_failure_alert_opens_or_updates_one_assigned_issue():
+    doc = yaml.safe_load(WORKFLOW.read_text())
+    alert = doc["jobs"]["alert"]
+    assert alert["needs"] == ["classify", "apply"]
+    assert alert["if"] == (
+        "failure() && github.repository == 'awslabs/cli-agent-orchestrator'"
+        " && github.ref == 'refs/heads/main'"
+    )
+    assert alert["permissions"] == {"issues": "write"}
+    assert len(alert["steps"]) == 1
+    (step,) = alert["steps"]
+    assert step.keys() == {"name", "env", "run"}
+    assert step["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "GH_REPO": "${{ github.repository }}",
+        "SERVER_URL": "${{ github.server_url }}",
+        "RUN_ID": "${{ github.run_id }}",
+    }
+    script = step["run"]
+    assert "${{" not in script
+    assert script.startswith("set -euo pipefail\n")
+    assert 'run_url="$SERVER_URL/$GH_REPO/actions/runs/$RUN_ID"' in script
+    assert 'gh label create "$label" --force' in script
+    assert "|| true" not in script
+    assert (
+        "gh issue list --state open --label \"$label\" --json number --jq '.[0].number // empty'"
+        in script
+    )
+    assert 'gh issue edit "$existing" --body "$body"' in script
+    assert (
+        'gh issue create --title "$title" --label "$label" --assignee fanhongy --body "$body"'
+        in script
+    )
+    assert "gh issue comment" not in script
+    assert script.count("gh ") == 4
 
 
 def test_label_set_matches_classifier_and_source_has_only_label_writes():
