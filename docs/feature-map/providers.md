@@ -229,6 +229,10 @@ including when the terminal omits the column (for example, `ESC [ H`).
   config, together with user plugins that bundle hooks. If a worker still stops with
   "waiting for directory trust", the folder has its own project configuration
   ([grok-cli.md](../grok-cli.md#mcp-isolation)).
+- **A Grok worker has no zsh aliases or shell functions.** CAO turns off Grok's login shell
+  snapshot because a large zsh setup cost over a minute per command. `nvm use` or a project
+  alias can fail in a worker and still work in your own Grok
+  ([grok-cli.md](../grok-cli.md)).
 - **Kimi reports slow MCP servers in the middle of a turn.** The `MCP server "…" connected`
   row can sit between the message and the answer. CAO skips it.
 - **A Kimi 2.10 moon `· Tip:` row means the turn is still running.** Up to 2.3 it meant idle
