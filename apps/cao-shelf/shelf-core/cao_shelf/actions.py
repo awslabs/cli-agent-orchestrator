@@ -323,22 +323,22 @@ class Actions:
         }
 
     def model_honored_of(self, terminal_id: str, model: str) -> Optional[bool]:
-        """Whether CAO applied *model* to this terminal, read from CAO now.
+        """Whether CAO applied *model* to this terminal, read from CAO now. Reads only.
 
-        Returns False when the terminal's model differs from the requested one, even
-        when ``model_honored`` is True, because a same-key retry with a changed model
-        sees an older session that does not run the requested model. Returns None when
-        ``model_honored`` is not a bool or the read fails: a retry that only rebuilds a
-        lost answer must not fail on this read. Reads only."""
+        None when CAO does not say (``model_honored`` is not a bool, as from a CAO without the
+        field) or the read fails: a retry that only rebuilds a lost answer must not fail on this
+        read, and a CAO that says nothing must not give a warning. False when the terminal runs
+        another model (CAO records the model it launched): a same-key retry with a changed model
+        finds the first session, which does not run the requested model."""
         try:
             term = self._writer().get_terminal(terminal_id)
         except ShelfError:
             return None
-        if term.get("model") != model:
-            return False
         got = term.get("model_honored")
         if not isinstance(got, bool):
             return None
+        if term.get("model") != model:
+            return False
         return got
 
     def conductor_of_session(self, name: str) -> Optional[str]:

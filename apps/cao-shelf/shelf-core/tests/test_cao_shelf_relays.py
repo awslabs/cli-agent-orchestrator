@@ -490,8 +490,8 @@ def test_relay_start_retry_without_model_omits_model_honored(rig: RelayRig) -> N
 
 
 def test_relay_start_retry_with_changed_model_no_model_first(rig: RelayRig) -> None:
-    """First Start has no model; retry with the same key asks for 'pinned-elsewhere': the
-    terminal's model (None) differs from the requested one, so model_honored is False."""
+    """First Start has no model; retry with the same key asks for 'pinned-elsewhere'. CAO says
+    model_honored True for that first session, but it runs another model, so the answer is False."""
     req_no_model = {"acknowledge_risk": True, "start": start_body("nomod-first")}
     first = rig.relays.create(req_no_model)
     assert "model_honored" not in first
@@ -519,6 +519,23 @@ def test_relay_start_retry_with_different_model(rig: RelayRig) -> None:
     assert again["model_honored"] is False
     assert again["relay_id"] == first["relay_id"]
     assert [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"] == posts
+
+
+def test_relay_start_retry_with_changed_model_and_a_cao_that_says_nothing_gives_none(
+    rig: RelayRig,
+) -> None:
+    """A CAO without ``model_honored`` makes no claim, so a changed-model retry gives null, not
+    a warning: the bool check comes before the model check."""
+    rig.cao.model_honored = "absent"
+    first = rig.relays.create({"acknowledge_risk": True, "start": start_body("saysnothing")})
+    again = rig.relays.create(
+        {
+            "acknowledge_risk": True,
+            "start": dict(start_body("saysnothing"), model="pinned-elsewhere"),
+        }
+    )
+    assert again["relay_id"] == first["relay_id"]
+    assert again["model_honored"] is None
 
 
 def test_relay_start_retry_cao_url_changed_gives_none_and_no_terminal_read(
