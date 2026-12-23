@@ -1,0 +1,1 @@
+- A `COMMIT` that SQLite refused (for example "database is locked" while another process was reading) left its transaction open on the pooled connection: other processes could not write, and the change reported as failed could still be saved later. The main database now rolls the transaction back before it raises the error.

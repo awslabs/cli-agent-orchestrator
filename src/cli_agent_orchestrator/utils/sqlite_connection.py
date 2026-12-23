@@ -35,3 +35,20 @@ def closing_transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection
             yield conn
     finally:
         conn.close()
+
+
+class RollbackOnFailedCommitConnection(sqlite3.Connection):
+    """A connection whose ``commit()`` rolls back before it raises.
+
+    SQLite can refuse a ``COMMIT`` ("database is locked") and keep the transaction open.
+    SQLAlchemy counts the transaction as over, so its pool sends no rollback: the write
+    lock stays held, and a later commit on the connection saves the refused change. Pass
+    this class as ``connect_args={"factory": ...}`` to an engine.
+    """
+
+    def commit(self) -> None:
+        try:
+            super().commit()
+        except BaseException:
+            self.rollback()
+            raise
