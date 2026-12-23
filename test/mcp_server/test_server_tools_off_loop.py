@@ -729,6 +729,22 @@ def _long_pool_capacity() -> int:
     return getattr(server, "LONG_CALL_MAX_WORKERS", _DEFAULT_POOL_FOR_TEST)
 
 
+async def _eventually(condition: Callable[[], bool], what: str, within: float = 2.0) -> None:
+    """Wait, in steps of 10 ms and for at most ``within`` seconds, until ``condition()`` holds.
+
+    A task that was just started has not necessarily reached its ``submit`` after one turn of
+    the loop, so a single ``await asyncio.sleep(0)`` before an assertion is a race. This returns
+    as soon as the condition holds, and fails with ``what`` if it never does, rather than
+    letting the assertion that follows report a half-finished state.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + within
+    while not condition():
+        if loop.time() >= deadline:
+            pytest.fail(f"{what}: not true within {within} s")
+        await asyncio.sleep(0.01)
+
+
 async def _completes(awaitable: Any, what: str) -> Any:
     try:
         return await asyncio.wait_for(awaitable, 5)
@@ -823,10 +839,11 @@ async def test_a_full_long_pool_queues_and_a_cancelled_waiter_never_starts() -> 
     try:
         await asyncio.wait_for(all_blocked.wait(), 10)
         waiter = asyncio.ensure_future(server._long_to_thread(lambda: waiter_ran.append("ran")))
-        # One turn of the loop runs the waiter up to its submit, which parks it behind the busy
-        # workers. Nothing else can run it before the holders end.
-        await asyncio.sleep(0)
-        assert server._long_in_flight_count() == capacity + 1, "the waiter was not submitted"
+        # The waiter is started on the next turn of the loop and parks behind the busy workers
+        # at its submit. Nothing else can run it before the holders end.
+        await _eventually(
+            lambda: server._long_in_flight_count() == capacity + 1, "the waiter was not submitted"
+        )
         assert not waiter.done()
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -837,6 +854,32 @@ async def test_a_full_long_pool_queues_and_a_cancelled_waiter_never_starts() -> 
     assert results == ["held"] * capacity
     assert waiter_ran == [], "the cancelled waiter ran after all"
     assert all(name.startswith("cao-mcp-long") for name in running), running
+
+
+@pytest.mark.asyncio
+async def test_a_refused_submit_gives_the_slot_back_and_raises_the_same_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """If the executor refuses the call (it has been shut down), the caller gets that very
+    error, the call never runs, and the slot taken for it is released, so the count is 0 again.
+    The pool was empty, so no warning is logged either."""
+    error = RuntimeError("cannot schedule new futures after shutdown")
+    ran: List[str] = []
+
+    def _refuse(*args: Any, **kwargs: Any) -> Any:
+        raise error
+
+    assert server._long_in_flight_count() == 0, "an earlier test left a slot taken"
+    monkeypatch.setattr(server._LONG_CALL_EXECUTOR, "submit", _refuse)
+    caplog.set_level(logging.WARNING, logger=_POOL_LOGGER)
+
+    with pytest.raises(RuntimeError) as caught:
+        await server._long_to_thread(lambda: ran.append("ran"), _tool="workflow_run")
+
+    assert caught.value is error
+    assert ran == []
+    assert server._long_in_flight_count() == 0, "the refused call kept its slot"
+    assert _pool_warnings(caplog) == [], "a call that found the pool empty logged a warning"
 
 
 _UNSET = contextvars.ContextVar("_unset", default="default")
@@ -999,7 +1042,10 @@ async def test_a_call_submitted_to_a_full_long_pool_logs_one_warning_naming_the_
                 _queued, "secret-argument-1", _tool="workflow_run", token="secret-token"
             )
         )
-        await asyncio.sleep(0)
+        await _eventually(
+            lambda: len(_pool_warnings(caplog)) >= 1,
+            "no warning for a call that found the pool full",
+        )
         warned = _pool_warnings(caplog)
         assert len(warned) == 1, [r.getMessage() for r in warned]
         record = warned[0]
@@ -1049,8 +1095,9 @@ async def test_the_long_pool_count_returns_to_zero_after_a_cancelled_waiter_and_
     try:
         await asyncio.wait_for(all_blocked.wait(), 10)
         waiter = asyncio.ensure_future(server._long_to_thread(lambda: "x", _tool="workflow_run"))
-        await asyncio.sleep(0)
-        assert server._long_in_flight_count() == capacity + 1
+        await _eventually(
+            lambda: server._long_in_flight_count() == capacity + 1, "the waiter was not submitted"
+        )
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiter
