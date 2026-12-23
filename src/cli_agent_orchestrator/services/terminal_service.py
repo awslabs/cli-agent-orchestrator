@@ -4729,6 +4729,11 @@ def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
     ``delete_terminal_row`` so any lifecycle sidecars are reclaimed too.  A row of a
     provider in ``STALE_ROW_CLEANUP_PROVIDERS`` is deleted only after its provider
     cleanup; a deferred cleanup keeps the row for a later retry.
+
+    The FIFO reader of each ordinary row is stopped first. When it does not stop, or
+    stopping it raises, the row is the only retry handle for the reader thread and its
+    FIFO file, so it is kept. Provider cleanup still runs and the ephemeral claim is
+    still released, as in ``dismantle_terminal_runtime``.
     """
 
     for terminal in list_terminals_by_session(session_name):
@@ -4741,6 +4746,11 @@ def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
                 session_name,
             )
             continue
+        try:
+            reader_stopped = fifo_manager.stop_reader(terminal_id) is not False
+        except Exception as e:
+            logger.warning(f"Failed to stop FIFO reader for {terminal_id}: {e}")
+            reader_stopped = False
         provider = metadata.get("provider") if metadata else None
         if (
             provider in STALE_ROW_CLEANUP_PROVIDERS
@@ -4753,6 +4763,15 @@ def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
                 terminal_id,
                 session_name,
             )
+            continue
+        if not reader_stopped:
+            logger.warning(
+                "Retaining stale terminal %s while recreating session %s: "
+                "its FIFO reader did not stop",
+                terminal_id,
+                session_name,
+            )
+            ephemeral_service.release(terminal_id, "terminal_gone")
             continue
         delete_terminal_row(terminal_id, metadata, registry=None, end_reason="stale_cleanup")
 
