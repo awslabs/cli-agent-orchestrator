@@ -11,6 +11,14 @@ components, API adapter and navigation.
 | `types.ts` | Generated from `../schemas/*.json` by `kiro-crew/ui/scripts/gen-types.mjs`. |
 | `format.ts` | Date and age formatting: `fmtAge`, `ageSince`, `ageWords`, `hours`, `helperName`. |
 | `styles.ts` | CSS string using host tokens only. Injected as `<style data-cao-shelf>`. |
+| `api.ts` | `ShelfError` and `ShelfApi` interface. Each host supplies a concrete adapter. |
+| `chat.ts` | `SENTENCES` error map and `relayErrorText()`. Host-neutral relay error text. |
+| `context.ts` | `ShelfCtx` interface and `ShelfContext` React context. |
+| `logic/shelf.ts` | `caoProblem()`, `statusText()`, `tagVariant()`, `tagText()`, tier logic, `groupByTier()`, `loadTiers()`, `NAME_RE`, `newStartKey()`. |
+| `logic/answers.ts` | `DELIVERY` map and `deliveryText()`. Answer delivery status text. |
+| `logic/stops.ts` | `OUTCOME` map and `StopTarget` type. Stop outcome text. |
+| `logic/relays.ts` | Relay explanation text: `NO_CONDUCTOR`, `NOT_TOLD`, `PENDING_SHORT`, `PENDING_NOTICE`, `RELAY_EXPLAIN`, `RELAY_EXPLAIN_SUMMARY`, `RELAY_EXPLAIN_DETAIL`. |
+| `hooks/useShelf.ts` | Host-neutral poll hook `useShelfCore()`. Accepts `apiFn`, `toError`, `enabled`; each host wraps it with its SDK. |
 | `Section.tsx` | A titled section with a count and a grid. Uses only React. |
 
 ## Rules
