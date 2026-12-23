@@ -113,6 +113,11 @@ def test_previous_refusal_or_quoted_error_is_not_current_task_failure():
     assert provider.get_error_message("\n".join(refused)) == REFUSAL
 
 
+def test_a_startup_error_without_a_submitted_user_cell_is_not_a_task_refusal():
+    provider = dispatched_provider(screen(*BANNER))
+    assert provider.get_error_message("\n".join(screen(*BANNER, REFUSAL))) is None
+
+
 @pytest.mark.asyncio
 async def test_confirm_first_task_stops_before_retrying_a_codex_refusal(monkeypatch):
     provider = dispatched_provider(screen(*BANNER))
