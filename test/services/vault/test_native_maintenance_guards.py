@@ -140,9 +140,18 @@ def test_wiki_healer_refuses_when_vault_config_is_unavailable(monkeypatch) -> No
     svc._get_db_session.assert_not_called()
 
 
+def _give_project_scope_a_window(monkeypatch) -> None:
+    """Make a project note expire, to reach the sweep's vault guard.
+
+    No vault-mappable scope expires by age today, so the guard needs a window set here.
+    """
+    monkeypatch.setitem(cleanup_service.SCOPE_RETENTION_DAYS, "project", 90)
+
+
 def test_cleanup_expires_native_copy_and_preserves_vault_note(
     tmp_path: Path, monkeypatch, caplog
 ) -> None:
+    _give_project_scope_a_window(monkeypatch)
     index = tmp_path / "project-id" / "wiki" / "index.md"
     index.parent.mkdir(parents=True)
     index.write_text(
@@ -173,6 +182,7 @@ def test_cleanup_expires_native_copy_and_preserves_vault_note(
 def test_cleanup_expires_only_native_copy_when_vault_config_is_unavailable(
     tmp_path: Path, monkeypatch, caplog
 ) -> None:
+    _give_project_scope_a_window(monkeypatch)
     index = tmp_path / "project-id" / "wiki" / "index.md"
     index.parent.mkdir(parents=True)
     index.write_text(
