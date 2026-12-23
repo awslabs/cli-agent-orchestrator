@@ -1,1 +1,1 @@
-- Keep ephemeral Kiro homes while a zombie process still has live threads. Skip fully exited zombies and describe pending terminal cleanup without naming a provider.
+- A finished zombie process no longer blocks the clean-up of ephemeral Kiro homes. Kiro and Grok homes are kept while a zombie process still has running threads. The message about a pending terminal clean-up no longer names a provider.

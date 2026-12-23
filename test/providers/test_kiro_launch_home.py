@@ -1148,10 +1148,17 @@ class TestOwnerStop:
 
     @pytest.mark.parametrize("read", ["uids", "status", "environ", "status-retry"])
     @pytest.mark.parametrize(
-        "remaining_threads", [2, psutil.AccessDenied(37), psutil.ZombieProcess(37)]
+        "remaining_threads, gone",
+        [
+            (2, False),
+            (psutil.AccessDenied(37), False),
+            # psutil's answer for a zombie on macOS, where only an ended process is one.
+            (psutil.ZombieProcess(37), True),
+            (psutil.NoSuchProcess(37), True),
+        ],
     )
-    def test_uncertain_zombie_thread_count_keeps_cleanup_pending(
-        self, processes, tmp_path, read, remaining_threads
+    def test_a_zombie_is_gone_only_without_other_threads(
+        self, processes, tmp_path, read, remaining_threads, gone
     ):
         home = tmp_path / TID
         proc = processes[37] = _Proc(37, "python3", {"KIRO_HOME": str(home)})
@@ -1169,7 +1176,7 @@ class TestOwnerStop:
             proc.num_threads = Mock(return_value=remaining_threads)
         else:
             proc.num_threads = Mock(side_effect=remaining_threads)
-        assert k.stop_kiro_home_processes(home) is False
+        assert k.stop_kiro_home_processes(home) is gone
         assert not proc.signals
 
     @pytest.mark.parametrize("denied", ["uids", "name", "environ"])
@@ -1179,7 +1186,9 @@ class TestOwnerStop:
         home = tmp_path / TID
         proc = processes[32] = _Proc(32, "python3", {"KIRO_HOME": str(home)}, denied=denied)
         if denied == "environ":
-            proc.status = Mock(side_effect=[psutil.STATUS_SLEEPING, psutil.STATUS_ZOMBIE])
+            proc.status = Mock(
+                side_effect=[psutil.STATUS_SLEEPING, psutil.STATUS_ZOMBIE, psutil.STATUS_ZOMBIE]
+            )
         else:
             proc.status = Mock(return_value=psutil.STATUS_ZOMBIE)
         assert private_home.inspect_home_process(proc.pid, home, k.KIRO_HOME_OWNERS) is False
@@ -1198,11 +1207,11 @@ class TestOwnerStop:
     ):
         home = tmp_path / TID
         proc = processes[33] = _Proc(33, "python3", {"KIRO_HOME": str(home)}, denied="environ")
-        proc.status = Mock(side_effect=[psutil.STATUS_SLEEPING, retry_error(proc.pid)])
+        proc.status = Mock(side_effect=[psutil.STATUS_SLEEPING, *[retry_error(proc.pid)] * 2])
         expected = False if allowed else None
         assert private_home.inspect_home_process(proc.pid, home, k.KIRO_HOME_OWNERS) is expected
         proc.environ = Mock(side_effect=psutil.AccessDenied(proc.pid))
-        proc.status = Mock(side_effect=[psutil.STATUS_SLEEPING, retry_error(proc.pid)])
+        proc.status = Mock(side_effect=[psutil.STATUS_SLEEPING, *[retry_error(proc.pid)] * 2])
         assert k.stop_kiro_home_processes(home) is allowed
         assert not proc.signals
 
@@ -1260,7 +1269,7 @@ def test_stop_rechecks_uncertainty_until_grace(tmp_path, monkeypatch, later_scan
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux exposes the zombie thread leader")
-def test_a_zombie_leader_with_a_live_writer_keeps_the_home(store, monkeypatch):
+def test_a_zombie_leader_with_a_live_writer_keeps_the_home(store, monkeypatch, caplog):
     prepared = prepare()
     k.seal_launch_home(prepared)
     output = prepared.home / "writer"
@@ -1294,6 +1303,7 @@ ctypes.CDLL(None).pthread_exit(None)
         inspected = private_home.inspect_home_process(child.pid, prepared.home, k.KIRO_HOME_OWNERS)
         removed = k.remove_kiro_home(TID, prepared.hashes(), global_home=prepared.global_home)
         assert (inspected, removed) == (None, False)
+        assert f"process {child.pid} before Kiro cleanup" in caplog.text
         written = output.stat().st_size
         deadline = time.monotonic() + 10
         while output.stat().st_size <= written:

@@ -65,6 +65,10 @@ def _zombie_is_gone(proc: psutil.Process, *, known: bool) -> bool:
         return False
     try:
         return zombie and proc.num_threads() <= 1
+    except psutil.NoSuchProcess:
+        # Collected meanwhile, or a zombie on macOS: there only an ended process is one,
+        # and psutil has no count for it. Linux can count the threads of every zombie.
+        return zombie
     except psutil.Error:
         return False
 
@@ -107,7 +111,15 @@ def inspect_home_process(
         if not owners.possible_owner(proc.name().lower()):
             return False
         if proc.status() == psutil.STATUS_ZOMBIE:
-            return False if _zombie_is_gone(proc, known=True) else None
+            if _zombie_is_gone(proc, known=True):
+                return False
+            logger.warning(
+                "Cannot rule out process %s before %s cleanup: "
+                "its main thread has ended, but other threads may still run",
+                pid,
+                owners.label,
+            )
+            return None
         executable = proc.exe() if owners.verified_owner is not None else ""
         if owners.verified_owner is not None and not owners.verified_owner(
             executable, proc.cmdline()

@@ -2428,14 +2428,16 @@ def test_home_process_ignores_process_that_exited_before_inspection(tmp_path):
         assert GrokCliProvider._pid_uses_home(12345, tmp_path) is False
 
 
-@pytest.mark.parametrize("threads, expected", [(1, False), (2, None)])
+@pytest.mark.parametrize(
+    "threads, expected", [([1], False), ([2], None), (psutil.ZombieProcess(pid=12345), False)]
+)
 def test_grok_executable_zombie_error_needs_a_thread_count(tmp_path, threads, expected):
     proc = MagicMock()
     proc.uids.return_value.effective = os.geteuid()
     proc.name.return_value = "grok"
-    proc.status.return_value = psutil.STATUS_SLEEPING
+    proc.status.side_effect = [psutil.STATUS_SLEEPING, psutil.STATUS_ZOMBIE]
     proc.exe.side_effect = psutil.ZombieProcess(pid=12345)
-    proc.num_threads.return_value = threads
+    proc.num_threads.side_effect = threads
 
     with patch("cli_agent_orchestrator.providers.grok_cli.psutil.Process", return_value=proc):
         assert GrokCliProvider._pid_uses_home(12345, tmp_path) is expected
