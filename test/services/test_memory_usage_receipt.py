@@ -1773,6 +1773,20 @@ def test_the_sweep_also_limits_receipts_that_name_no_note(home, monkeypatch, ori
     assert receipts.sweep() == 0
 
 
+@pytest.mark.parametrize("named,kept", [([2, 2, 0, 0, 0], [3, 4, 5]), ([0, 0, 2, 2, 0], [4, 5])])
+def test_the_sweep_keeps_to_both_totals(home, monkeypatch, named, kept):
+    """Receipts and note names can each be the one that is further over."""
+    receipts = _receipts()
+    monkeypatch.setattr(receipts, "MAX_NOTE_ROWS", 3)
+    for count in named:
+        notes = [(f"note-{n}", "global", None, "native") for n in range(count)]
+        receipts.record("recall_served", terminal_id=TERMINAL, origin="local", notes=notes)
+
+    receipts.sweep()
+
+    assert [event["id"] for event in home.events()] == kept
+
+
 def test_a_recall_receipt_changes_no_note_and_no_counter(home):
     def counters():
         with closing_transaction(sqlite3.connect(home.db)) as connection:
