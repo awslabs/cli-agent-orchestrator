@@ -1,0 +1,10 @@
+{
+  "name": "cao-shelf",
+  "label": "CAO Shelf",
+  "description": "CAO sessions at a glance: what needs you, what is working, what is parked.",
+  "icon": "Layers",
+  "version": "0.1.0",
+  "tab": {"path": "/cao-shelf", "hidden": true},
+  "entry": "dist/index.js",
+  "api": "plugin_api.py"
+}

@@ -5,11 +5,18 @@ driving it. Full reference: [`docs/mcp-apps.md`](../../../docs/mcp-apps.md).
 
 ## 1. Start CAO with the surface enabled
 
+Follow the [checkout setup](../../../docs/mcp-apps.md#enabling) to build the
+views and install CAO. Start the API server in its own terminal and leave it running:
+
 ```bash
 export CAO_MCP_APPS_ENABLED=true
 uv run cao-server        # FastAPI + SSE /events on http://127.0.0.1:9889
-uv run cao-mcp-server    # registers the MCP App tools/resources/widget
 ```
+
+Your MCP host launches `cao-mcp-server` over stdio. See
+[Connect an MCP host](../../../docs/mcp-apps.md#connect-an-mcp-host) for the
+host configuration. The setting must also be in that server entry's `env`;
+the export above only configures the API server.
 
 ## 2. Confirm the surface is live
 
@@ -26,16 +33,18 @@ curl -s "http://127.0.0.1:9889/events/history?limit=20"
 
 ## 3. Use it from an MCP App host
 
-Point an MCP App-capable host (Claude / Claude Desktop, ChatGPT, VS Code GitHub
-Copilot, Microsoft 365 Copilot, Goose, Postman, MCPJam, Archestra.AI — see the
-[client matrix](https://modelcontextprotocol.io/extensions/client-matrix))
-at `cao-mcp-server`. The host discovers the `io.modelcontextprotocol/ui`
-capability during `initialize` and offers the views:
+Configure an MCP App-capable host (Claude / Claude Desktop, ChatGPT, VS Code
+GitHub Copilot, Microsoft 365 Copilot, Goose, Postman, MCPJam, Archestra.AI —
+see the [client matrix](https://modelcontextprotocol.io/extensions/client-matrix))
+as described in [Connect an MCP host](../../../docs/mcp-apps.md#connect-an-mcp-host).
+The host discovers the `io.modelcontextprotocol/ui` capability during
+`initialize` and offers the views:
 
 - **Dashboard** (`ui://cao/dashboard`) — call `render_dashboard` to see sessions,
   terminals, and provider status, then act on the fleet.
 - **Agent detail** (`ui://cao/agent`) — call `render_agent_view` for one terminal.
 - **Event stream** (`ui://cao/event-stream`) — a live governance ticker.
+- **Knowledge graph** (`ui://cao/graph`) — call `render_graph_view` for the memory graph.
 
 All state changes go through the single `submit_command` choke point, e.g.:
 
@@ -82,8 +91,8 @@ stable [2026-01-26 spec](https://github.com/modelcontextprotocol/ext-apps/blob/m
 
 | MCP Apps capability (spec) | CAO surface |
 |---|---|
-| `ui://` UI resources + `text/html;profile=mcp-app` | `ui://cao/dashboard`, `ui://cao/agent`, `ui://cao/event-stream` |
-| Tool→UI linkage (`_meta.ui.resourceUri` + `visibility`) | `render_dashboard` / `render_agent_view` carry `_meta.ui` |
+| `ui://` UI resources + `text/html;profile=mcp-app` | `ui://cao/dashboard`, `ui://cao/agent`, `ui://cao/event-stream`, `ui://cao/graph` |
+| Tool→UI linkage (`_meta.ui.resourceUri` + `visibility`) | `render_dashboard`, `render_agent_view` and `render_graph_view` carry `_meta.ui` |
 | Resource `_meta.ui` `csp` / `permissions` / `domain` / `prefersBorder` | structured loopback `csp`; **no elevated `permissions`** by design; per-view `domain`; `prefersBorder` |
 | `ui/initialize` handshake + `appCapabilities.availableDisplayModes` | bridge handshake, declares `inline` + `fullscreen` |
 | `tools/call` from the app | every read/poll + the `submit_command` choke point |

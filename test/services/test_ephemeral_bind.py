@@ -365,6 +365,40 @@ def test_fresh_session_still_has_no_owner_and_ignores_claim_query(runtime_store,
         monkey.undo()
 
 
+def test_fresh_session_launches_for_its_owner_caller_only(runtime_store):
+    """``cao launch`` from a terminal sends caller_id on POST /sessions: the owner
+    of a pending ephemeral name may launch it there without a claim, as on the
+    in-session route; another caller is refused with not_owner."""
+    from cli_agent_orchestrator.api import main
+    from cli_agent_orchestrator.plugins.registry import PluginRegistry
+
+    env, name, backend, factory = runtime_store
+    backend.session_exists.return_value = False
+    monkey = pytest.MonkeyPatch()
+    monkey.setitem(app_state_items(main.app), "plugin_registry", PluginRegistry())
+    try:
+        client = TestClient(main.app, base_url="http://localhost")
+        params = dict(provider="claude_code", agent_profile=name)
+        database.create_terminal(
+            "0badc0de",
+            "cao-other",
+            "window",
+            "claude_code",
+            agent_profile="reviewer",
+            allowed_tools=["@cao-mcp-server", "fs_read", "fs_list"],
+        )
+        other = client.post("/sessions", params={**params, "caller_id": "0badc0de"})
+        assert other.status_code == 400 and other.json()["detail"]["rule"] == "not_owner"
+        backend.create_session.assert_not_called()
+        owner = client.post("/sessions", params={**params, "caller_id": CALLER})
+        assert owner.status_code == 201, owner.text
+        row = database.get_ephemeral_agent(name)
+        assert row["state"] == "launched" and row["launched_terminal_id"] == CHILD
+        assert database.get_terminal_metadata(CHILD)["caller_id"] == CALLER
+    finally:
+        monkey.undo()
+
+
 @pytest.mark.parametrize("route", ["terminal", "run_step"])
 def test_api_claim_is_forwarded_and_refusals_structured(runtime_store, monkeypatch, route):
     from cli_agent_orchestrator.api import main

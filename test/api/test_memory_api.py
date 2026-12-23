@@ -122,6 +122,31 @@ def mock_service():
         yield svc
 
 
+class TestInternalMemoryContext:
+    def test_exclusion_flags_reach_service(self, client, mock_service):
+        mock_service.get_memory_context.return_value = "global context"
+        with patch(ENABLED_TARGET, return_value=True):
+            response = client.post(
+                "/internal/memory/context",
+                json={
+                    "terminal_context": {
+                        "terminal_id": "worker",
+                        "session_name": "test-session",
+                        "cwd": "/synthetic",
+                    },
+                    "include_session_scope": False,
+                },
+            )
+
+        assert response.status_code == 200
+        assert response.json() == {"context": "global context"}
+        assert mock_service.get_memory_context.call_args.kwargs == {
+            "budget_chars": 3000,
+            "include_session_scope": False,
+            "include_agent_scope": False,
+        }
+
+
 class TestMemorySettingsEndpoint:
     """Tests for GET /settings/memory."""
 

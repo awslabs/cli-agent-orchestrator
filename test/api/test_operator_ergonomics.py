@@ -766,7 +766,9 @@ class TestCreationIsPerRequest:
     def test_the_field_is_the_last_query_parameter_on_both_create_routes(self, client):
         """Appending keeps every existing property index in the generated
         OpenAPI stable, so a client generated from the old schema still lines
-        up."""
+        up. A parameter added later is appended after the field, so the field is
+        followed only by those (``caller_id`` on ``POST /sessions``)."""
+        appended_since = {"/sessions": ["caller_id"]}
         schema = client.get("/openapi.json").json()
         for path, method in (
             ("/sessions", "post"),
@@ -776,7 +778,8 @@ class TestCreationIsPerRequest:
             names = [
                 p["name"] for p in schema["paths"][path][method]["parameters"] if p["in"] == "query"
             ]
-            assert names[-1] == "create_working_directory", (path, names)
+            after = names[names.index("create_working_directory") + 1 :]
+            assert after == appended_since.get(path, []), (path, names)
 
 
 class TestWorkingDirectoryNormalizationAtTheBoundary:

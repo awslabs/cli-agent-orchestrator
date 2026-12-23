@@ -330,13 +330,22 @@ def launch_sites() -> Dict[str, dict]:
             functions = _functions(tree)
             owner = _enclosing(tree)
             rel = str(path.relative_to(SRC))
+            # One scope per enclosing function, not per call: building it walks
+            # the whole function, so doing that for every call inside it was
+            # quadratic, and this module's import was the slowest part of
+            # collecting the suite, repeated on every xdist worker (#1726).
+            scopes: Dict[str, Dict[str, object]] = {}
             for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
                 kind: Optional[str] = None
                 detail = ""
                 function_name = owner.get(id(call), "<module>")
-                scope = dict(consts)
-                if function_name in functions:
-                    scope.update(_local_url_assignments(functions[function_name]))
+                if function_name not in scopes:
+                    scopes[function_name] = dict(consts)
+                    if function_name in functions:
+                        scopes[function_name].update(
+                            _local_url_assignments(functions[function_name])
+                        )
+                scope = scopes[function_name]
                 if _is_launch_call(call):
                     kind, detail = "call", _callee(call)[0]
                 else:

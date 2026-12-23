@@ -22,7 +22,7 @@
       "size": {
         "px": 268
       },
-      "min": 200,
+      "min": 44,
       "max": 640,
       "background": "chrome",
       "resizable": false,

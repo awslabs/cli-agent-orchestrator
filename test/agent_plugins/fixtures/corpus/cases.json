@@ -167,5 +167,76 @@
     "findings": {
       "mcp.invalid_json": "\u00a77.2.2"
     }
+  },
+  "v110-minimal": {
+    "row": "1.1.0 package with a skill, displayName and one stdio server \u2192 loads, server mapped, no finding",
+    "loadable": true,
+    "skills": [
+      "alpha"
+    ],
+    "mcp_present": true,
+    "findings": {}
+  },
+  "v110-extensions-not-object": {
+    "row": "1.1.0: extensions not an object \u2192 FATAL (\u00a75.2, \u00a78.1), no component loads",
+    "loadable": false,
+    "skills": [],
+    "mcp_present": false,
+    "findings": {
+      "manifest.invalid": "\u00a75.2"
+    }
+  },
+  "v110-hooks-present": {
+    "row": "1.1.0 hooks.json \u2192 one informational finding, never read, the rest loads",
+    "loadable": true,
+    "skills": [
+      "alpha"
+    ],
+    "mcp_present": true,
+    "findings": {
+      "hooks.unsupported": "\u00a711.3"
+    }
+  },
+  "v110-server-extensions-invalid": {
+    "row": "1.1.0: a server's extensions not an object \u2192 only that server is skipped",
+    "loadable": true,
+    "skills": [
+      "alpha"
+    ],
+    "mcp_present": true,
+    "findings": {
+      "mcp.server_invalid": "\u00a77.2.2"
+    }
+  },
+  "v110-mcp-targets-100": {
+    "row": "plugin.json 1.1.0 with mcp.json 1.0.0 \u2192 MCP disabled, skills unaffected",
+    "loadable": true,
+    "skills": [
+      "alpha"
+    ],
+    "mcp_present": true,
+    "findings": {
+      "mcp.schema_version_mismatch": "\u00a77.2.2.2"
+    }
+  },
+  "v100-mcp-targets-110": {
+    "row": "plugin.json 1.0.0 with mcp.json 1.1.0 \u2192 MCP disabled, skills unaffected",
+    "loadable": true,
+    "skills": [
+      "alpha"
+    ],
+    "mcp_present": true,
+    "findings": {
+      "mcp.schema_version_mismatch": "\u00a77.2.2.2"
+    }
+  },
+  "v100-hooks-present": {
+    "row": "1.0.0 with a hooks.json \u2192 no finding (hooks are not a 1.0.0 component)",
+    "loadable": true,
+    "skills": [
+      "alpha"
+    ],
+    "mcp_present": false,
+    "findings": {}
   }
 }

@@ -60,6 +60,14 @@ ALLOWLIST: Dict[str, str] = {
         "write when that read fails. _stored_spec returns None, not a default, and "
         "the spec file is write-once."
     ),
+    "cli_agent_orchestrator/services/ephemeral_service.py::create_ephemeral_agent": (
+        "installed_profile_exists() returns False only for not-found or an invalid name; "
+        "a permission fault propagates and create refuses unexpected_failure without "
+        "staging a row or live file. Generated names are always reserved, and "
+        "load_launch_profile never serves reserved names from installed stores. "
+        "The write the guard sees is the post-claim _audit_update, which re-reads "
+        "the archive itself."
+    ),
     "cli_agent_orchestrator/api/main.py::_prepare_delegation": (
         "_recorded_tier() degrades an unreadable decision record to None by design "
         "(#1068), the same as an unwritten one: recheck_decided then reverse-maps the "
@@ -94,13 +102,6 @@ ALLOWLIST: Dict[str, str] = {
     # (``_unregister_mcp_servers`` rewrites the same file and is NOT flagged: its
     # write sits inside the try that swallows, so a parse failure skips the write.
     # Same file, same module, one method safe and one destructive.)
-    "cli_agent_orchestrator/providers/claude_code.py::"
-    "ClaudeCodeProvider._ensure_skip_bypass_prompt_setting": (
-        "LIVE #737-class defect, separate issue: an unparseable "
-        "~/.claude/settings.json is swallowed and replaced with "
-        '{"skipDangerousModePermissionPrompt": true}, discarding the user\'s own '
-        "permissions/env/hooks."
-    ),
 }
 
 _ABSENT_ONLY = {"FileNotFoundError", "NotADirectoryError", "IsADirectoryError"}

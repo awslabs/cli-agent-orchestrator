@@ -181,9 +181,14 @@ def status(session_name, terminal_id, workers, as_json):
         last_output = None
 
     if as_json:
+        # A --terminal target is not the session's conductor; keying it as
+        # "conductor" misreports an arbitrary worker as the conductor to the
+        # script/CI consumers --json exists for. The default view targets the
+        # conductor, where the key is accurate.
+        target_key = "terminal" if terminal_id else "conductor"
         result = {
             "session": session_name,
-            "conductor": {
+            target_key: {
                 "id": target["id"],
                 "agent_profile": target.get("agent_profile"),
                 "provider": target.get("provider"),

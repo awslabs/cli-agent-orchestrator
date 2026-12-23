@@ -72,6 +72,11 @@ import requests
 # ---------------------------------------------------------------------------
 
 _HEALTH_POLL_INTERVAL = 0.05
+# The deadline must cover a cold first start in CI, which builds a fresh
+# virtualenv: the maintainer measured 7.85 s cold on the first run, 3.8 s with a
+# cold bytecode cache and 1.7 to 1.9 s warm. 30 s leaves about 4x margin over
+# the 7.85 s cold start; it costs nothing when the server is healthy, while a
+# miss fails every managed-server test in setup.
 _HEALTH_TIMEOUT_DEFAULT = 30.0
 _STOP_GRACE_SECONDS = 5.0
 _LOG_TAIL_LINES = 80

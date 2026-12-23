@@ -168,7 +168,7 @@ export default function App() {
   const modalOpen = useStore(s => s.modalCount > 0)
 
   // Two independent gates, both fail-closed. Memory is a runtime capability
-  // check; Plugins is the build-time graduation gate (#1244) and mirrors
+  // check; Plugins is the build-time graduation gate (#1393) and mirrors
   // `hidden=True` on the Click group and `Policy::Hidden` on the TUI rows.
   const fullBleed = tab === 'workspace'
 

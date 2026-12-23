@@ -45,7 +45,7 @@ the same way.
 
 ## Contents
 
-Version `2.5.5`, synced from CAO's package metadata.
+Version `2.6.0`, synced from CAO's package metadata.
 
 - `cao-agent-plugin-creator`
 - `cao-agent-plugin-audit`

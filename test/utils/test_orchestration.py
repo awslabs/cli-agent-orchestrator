@@ -376,6 +376,37 @@ def test_remote_assignment_description_payload(description):
     assert post.call_args.kwargs["json"]["initial_message"] == "Task"
 
 
+def test_remote_assignment_reports_unavailable_at_launch_not_on_reply():
+    from cli_agent_orchestrator.services import settings_service
+
+    with (
+        patch.dict(os.environ, {"CAO_ADVERTISED_URL": "http://supervisor:9889"}),
+        patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+        patch.object(orch, "_resolve_target_base_url", return_value="http://remote:9889"),
+        patch.object(orch, "_require_remote_delegation_ceiling", return_value=None),
+        patch.object(orch, "_own_delegation_ceiling", return_value=["*"]),
+        patch.object(
+            orch.requests,
+            "post",
+            return_value=_description_response(
+                {"id": "feed1234", "session_name": "remote-session"}
+            ),
+        ),
+    ):
+        result = orch._assign_remote(
+            agent_profile="developer",
+            worker_message="Task",
+            current_terminal_id="abcd1234",
+            target_host="remote",
+            working_directory=None,
+            engine=None,
+            model=None,
+            use_worktree=False,
+        )
+    assert result["success"] is True
+    assert result["memory_receipt_error"] == "memory_receipt_unavailable"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("description", _DESCRIPTION_VALUES)
 @pytest.mark.parametrize("remote", [False, True])

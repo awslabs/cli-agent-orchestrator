@@ -43,6 +43,12 @@
       "config": "server",
       "lockfile": "docusaurus/package-lock.json",
       "output_dir": null
+    },
+    {
+      "project": "apps/cao-shelf/kiro-crew/ui",
+      "config": "kiro-crew-page",
+      "lockfile": "apps/cao-shelf/kiro-crew/ui/package-lock.json",
+      "output_dir": "apps/cao-shelf/kiro-crew/ui/bundle"
     }
   ],
   "sentinels": {
@@ -63,6 +69,12 @@
     "tui/Cargo.lock": [
       "serde",
       "ratatui"
+    ],
+    "apps/cao-shelf/kiro-crew/ui/package-lock.json": [
+      "react"
+    ],
+    "apps/cao-shelf/hermes/tests/page/package-lock.json": [
+      "react"
     ]
   },
   "html_writers": {

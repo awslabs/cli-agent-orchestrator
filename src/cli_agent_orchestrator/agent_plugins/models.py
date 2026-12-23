@@ -1,4 +1,4 @@
-"""Data models for Agent Plugins 1.0.0 support.
+"""Data models for Agent Plugins 1.0.0 and 1.1.0 support.
 
 Every model here is frozen. A validation report, an install record, and a
 finding are all *values* that get rendered by the CLI, the HTTP API, the web

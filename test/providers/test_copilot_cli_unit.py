@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.copilot_cli import CopilotCliProvider
 
@@ -1620,7 +1621,7 @@ class TestCopilotCliProviderMisc:
     def test_build_runtime_mcp_config_adds_no_address_for_a_default_cao(self, monkeypatch):
         """A default CAO (none of the three address vars set) adds no address or
         home to the env: only the terminal id and the workflow step identity."""
-        for key in ("CAO_API_HOST", "CAO_API_PORT", "CAO_HOME_DIR"):
+        for key in ("CAO_API_HOST", "CAO_API_PORT", "CAO_HOME_DIR", "CAO_AUTH_LOCAL_TOKEN"):
             monkeypatch.delenv(key, raising=False)
         provider = CopilotCliProvider("abc12345", "test-session", "window-0")
         runtime_cfg = json.loads(provider._build_runtime_mcp_config())
@@ -1651,6 +1652,51 @@ class TestCopilotCliProviderMisc:
             parts = shlex.split(provider._command())
         mcp_json = json.loads(parts[parts.index("--additional-mcp-config") + 1])
         assert mcp_json["mcpServers"]["cao-mcp-server"]["env"] == server_env
+
+    def test_build_runtime_mcp_config_forwards_local_token_by_reference(self, monkeypatch):
+        """Local-token mode (#1776): the bundled server gets the bearer as a
+        ${VAR:-} reference that Copilot expands from its own environment. The
+        token's value is never in the launch line."""
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-token-secret-value")
+        provider = CopilotCliProvider("abc12345", "test-session", "window-0")
+        runtime_json = provider._build_runtime_mcp_config()
+        server_env = json.loads(runtime_json)["mcpServers"]["cao-mcp-server"]["env"]
+        assert server_env["CAO_AUTH_LOCAL_TOKEN"] == "${CAO_AUTH_LOCAL_TOKEN:-}"
+        assert server_env["CAO_TERMINAL_ID"] == "abc12345"
+        assert "local-token-secret-value" not in runtime_json
+
+    def test_build_runtime_mcp_config_token_ref_only_for_bundled_profile_entries(self, monkeypatch):
+        """A profile entry that launches the bundled server under another name
+        gets the reference too; a third-party server does not."""
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-token-secret-value")
+        profile = AgentProfile(
+            name="worker",
+            description="test profile",
+            mcpServers={
+                "orchestrator": {"command": "cao-mcp-server"},
+                "other": {"command": "third-party-server"},
+            },
+        )
+        with patch(
+            "cli_agent_orchestrator.providers.copilot_cli.load_agent_profile",
+            return_value=profile,
+        ):
+            provider = CopilotCliProvider("abc12345", "s", "w", agent_profile="worker")
+            servers = json.loads(provider._build_runtime_mcp_config())["mcpServers"]
+        assert servers["orchestrator"]["env"]["CAO_AUTH_LOCAL_TOKEN"] == "${CAO_AUTH_LOCAL_TOKEN:-}"
+        assert "CAO_AUTH_LOCAL_TOKEN" not in servers["other"].get("env", {})
+
+    @pytest.mark.parametrize("token", [None, "", "   "])
+    def test_build_runtime_mcp_config_adds_no_token_ref_without_a_local_token(
+        self, monkeypatch, token
+    ):
+        if token is None:
+            monkeypatch.delenv("CAO_AUTH_LOCAL_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", token)
+        provider = CopilotCliProvider("abc12345", "test-session", "window-0")
+        runtime_cfg = json.loads(provider._build_runtime_mcp_config())
+        assert "CAO_AUTH_LOCAL_TOKEN" not in runtime_cfg["mcpServers"]["cao-mcp-server"]["env"]
 
     def test_cleanup_resets_initialized_state(self):
         provider = CopilotCliProvider("test1234", "test-session", "window-0")

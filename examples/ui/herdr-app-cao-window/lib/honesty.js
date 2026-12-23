@@ -1,5 +1,5 @@
-// Honesty labels: every surface whose content is a guess, a heuristic, inferred, the
-// agent's own words, proposed or missing in CAO carries one fixed label. HONESTY is the table of label
+// Honesty labels: every surface whose content is a guess, a heuristic, inferred,
+// proposed or missing in CAO carries one fixed label. HONESTY is the table of label
 // texts; HONESTY_SOURCES names, for each surface, the function whose view model must contain that label
 // and a fixture to call it with; HONESTY_PENDING lists the surfaces whose function is not built yet.
 export const HONESTY = Object.freeze({
@@ -7,7 +7,6 @@ export const HONESTY = Object.freeze({
   heuristic: "heuristic",
   handOff: "held while you were busy",
   knownGap: "known gap: a done agent asking in prose is not counted",
-  recap: "the agent's own words",
   flowInferred: "inferred from the session name",
   needsCaoChange: "needs a CAO change",
   serverChecksSkipped: "server checks skipped",
@@ -37,7 +36,6 @@ export const HONESTY_SOURCES = {
         focus: { terminal: "cao/t1", state: "idle", since: 0 } },
       { type: "focus", terminal: "cao/t1", agentState: "working", busy: true }, 10_000] },
   knownGap: { label: "knownGap", module: "./logic.js", fn: "knownGapNote", args: () => [] },
-  recap: { label: "recap", module: "./logic.js", fn: "parseRecap", args: () => ["※ recap: Tests pass; waiting for review."] },
   startedByFlow: { label: "flowInferred", module: "./logic.js", fn: "flowOfSession", args: () => ["cao-flow-daily", ["daily"]] },
   flowRoutesMissing: { label: "needsCaoChange", module: "./flows.js", fn: "routesState", args: () => [404] },
   flowRuns: { label: "needsCaoChange", module: "./flows.js", fn: "flowRunsNote", args: () => [] },

@@ -282,6 +282,20 @@ class TestInboxSubmitConfirmation:
             patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_MAX_RESUBMITS", 1),
         )
 
+    def test_native_pickup_uses_no_pane_capture(self):
+        from cli_agent_orchestrator.services import inbox_service
+        from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+        with (
+            patch.object(inbox_service, "status_monitor") as monitor,
+            patch.object(inbox_service.terminal_service, "inbox_draft_pending") as pending,
+        ):
+            monitor.status_observation.return_value = StatusObservation(
+                TerminalStatus.PROCESSING, None
+            )
+            assert InboxService()._wait_for_pickup("t1", 7, native=True)
+            pending.assert_not_called()
+
     def test_swallowed_enter_is_recovered_with_a_bare_enter(self):
         """No pickup after the send → the real recovery path sends a bare Enter."""
         from types import SimpleNamespace
@@ -330,16 +344,57 @@ class TestInboxSubmitConfirmation:
 
         assert enters == [("term-1", "Enter")]
 
-    def test_confirmed_pickup_sends_no_recovery(self):
+    def test_matching_draft_is_checked_once_per_processing_stamp(self):
+        from cli_agent_orchestrator.services import inbox_service
+        from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+        # Repeated polls of stamp 8 still refer to the same visible draft.
+        # Stamp 9 arrives when the delayed submit finally clears the box.
+        with (
+            patch.object(inbox_service, "status_monitor") as monitor,
+            patch.object(inbox_service, "_SUBMIT_CONFIRM_POLL_INTERVAL", 0),
+            patch.object(
+                inbox_service.terminal_service, "inbox_draft_pending", side_effect=[True, False]
+            ) as pending,
+        ):
+            monitor.status_observation.side_effect = [
+                StatusObservation(TerminalStatus.PROCESSING, stamp) for stamp in (8, 8, 9)
+            ]
+            assert InboxService()._wait_for_pickup("t1", 7)
+            assert monitor.status_observation.call_count == 3
+            assert pending.call_count == 2
+
+    def test_unreadable_box_is_checked_again_without_a_new_stamp(self):
+        """A running spinner can keep one PROCESSING stamp for seconds."""
+        from cli_agent_orchestrator.services import inbox_service
+        from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+        with (
+            patch.object(inbox_service, "status_monitor") as monitor,
+            patch.object(inbox_service, "_SUBMIT_CONFIRM_POLL_INTERVAL", 0),
+            patch.object(
+                inbox_service.terminal_service, "inbox_draft_pending", side_effect=[None, False]
+            ) as pending,
+        ):
+            monitor.status_observation.return_value = StatusObservation(
+                TerminalStatus.PROCESSING, 8
+            )
+            assert InboxService()._wait_for_pickup("t1", 7)
+            assert pending.call_count == 2
+
+    @pytest.mark.parametrize(
+        "status",
+        [TerminalStatus.PROCESSING, TerminalStatus.COMPLETED, TerminalStatus.WAITING_USER_ANSWER],
+    )
+    def test_confirmed_pickup_sends_no_recovery(self, status):
         """A receiver that picks the message up must not be poked again."""
         from cli_agent_orchestrator.services.status_monitor import StatusObservation
 
         sm = MagicMock()
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.output_generation.return_value = 7
-        # PROCESSING earned at a generation past the delivery boundary: real
-        # evidence that this delivery was accepted.
-        sm.status_observation.return_value = StatusObservation(TerminalStatus.PROCESSING, 8)
+        # A fresh stamp for this delivery, not a status latched before it.
+        sm.status_observation.return_value = StatusObservation(status, 8)
 
         timeout_patch, resubmit_patch = self._fast_confirm()
         with (
@@ -2189,7 +2244,7 @@ class TestInboxRecoveryNeverDuplicates:
                 args.append("developer")
         return cls(*args)
 
-    def _deliver(self, provider, provider_type, screen, caplog=None):
+    def _deliver(self, provider, provider_type, screen, caplog=None, *, draft_repaint=False):
         import sys
 
         from cli_agent_orchestrator.services import terminal_service as ts
@@ -2201,12 +2256,13 @@ class TestInboxRecoveryNeverDuplicates:
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.output_generation.return_value = 7
         sm.probe_execution_evidence.return_value = False
-        # A submit that reaches the agent earns a post-boundary PROCESSING stamp;
-        # until then the receiver reads IDLE at the dispatch generation.
-        sm.status_observation.side_effect = lambda tid: (
-            StatusObservation(TerminalStatus.PROCESSING, 100)
-            if pane.submitted
+        pending_status = (
+            StatusObservation(TerminalStatus.PROCESSING, 8)
+            if draft_repaint
             else StatusObservation(TerminalStatus.IDLE, 7)
+        )
+        sm.status_observation.side_effect = lambda tid: (
+            StatusObservation(TerminalStatus.PROCESSING, 100) if pane.submitted else pending_status
         )
         events = []
         provider_module = sys.modules[type(provider).__module__]
@@ -2269,6 +2325,36 @@ class TestInboxRecoveryNeverDuplicates:
         assert events.count("post_send_message") == 1
         assert "composer cannot be read" in caplog.text
 
+    @pytest.mark.parametrize(
+        "draft, repaint",
+        [
+            pytest.param("[paste #1 +29 lines]", False, id="collapsed-paste"),
+            pytest.param("an unrelated draft", False, id="unrelated"),
+            pytest.param("other work: " + MESSAGE, False, id="matching-suffix"),
+            pytest.param(MESSAGE[:-4], False, id="partial-paste"),
+            pytest.param(MESSAGE[:-4], True, id="partial-repaint"),
+            pytest.param("an unrelated draft", True, id="unrelated-repaint"),
+            pytest.param("[paste #1 +29 lines]", True, id="collapsed-repaint"),
+        ],
+    )
+    def test_kimi_never_appends_to_or_submits_an_unverified_draft(self, draft, repaint, caplog):
+        """Keep the old no-recovery behavior when the new reader cannot verify the draft."""
+        from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
+
+        capture = (self.FIXTURES / "kimi_code_composer_transcript_and_draft.txt").read_text()
+        original = "MSG1: refactor module A so the retry policy lives in one place"
+        # The first occurrence is a *submitted* copy of the expected message.
+        # Only the second occurrence is editable.
+        before, between, after = capture.split(original)
+        screen = f"{before}{self.MESSAGE}{between}{draft}{after}"
+        pane, events = self._deliver(
+            self._make_provider(KimiCliProvider), "kimi_cli", screen, draft_repaint=repaint
+        )
+        assert pane.enters == 1
+        assert not pane.submitted
+        assert events.count("post_send_message") == 1
+        assert "composer cannot be read or the draft cannot be verified" in caplog.text
+
     @pytest.mark.parametrize("provider_type", [t.value for t in ProviderType])
     def test_no_provider_receives_an_inbox_message_twice_in_one_prompt(self, provider_type):
         """The class, enumerated: for every registered provider, a swallowed
@@ -2304,6 +2390,14 @@ class TestInboxRecoveryNeverDuplicates:
         # that it could not recover.
         assert "composer cannot be read" in caplog.text, "a silent false confirmation is the bug"
 
+    def test_kimi_empty_draft_after_a_fast_reply_never_triggers_a_second_paste(self):
+        from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
+
+        screen = (self.FIXTURES / "kimi_code_composer_233_done.txt").read_text()
+        pane, events = self._deliver(self._make_provider(KimiCliProvider), "kimi_cli", screen)
+        assert pane.enters == 1
+        assert events.count("post_send_message") == 1
+
 
 class TestSwallowedEnterRecoveryOnRealComposers:
     """The #78 pile-up on providers with a live composer capture.
@@ -2326,6 +2420,11 @@ class TestSwallowedEnterRecoveryOnRealComposers:
         def __init__(self, idle_screen, msg1_screen, msg1):
             super().__init__(idle_screen)
             self.msg1_screen, self.msg1 = msg1_screen, msg1
+            self.pastes = []
+
+        def send_keys(self, session, window, text, enter_count=1, **kw):
+            self.pastes.append(text)
+            super().send_keys(session, window, text, enter_count=enter_count, **kw)
 
         def get_history(self, *a, **k):
             return self.msg1_screen if self.composer == self.msg1 else self.screen
@@ -2346,10 +2445,37 @@ class TestSwallowedEnterRecoveryOnRealComposers:
                 MSG1,
             ),
             (
+                "kimi_cli",
+                "kimi_code_composer_transcript_only.txt",
+                "kimi_code_composer_transcript_and_draft.txt",
+                MSG1,
+            ),
+            (
                 "antigravity_cli",
                 "agy_composer_transcript_only.txt",
                 "agy_composer_transcript_and_draft.txt",
                 "Reply with exactly one word: PONG",
+            ),
+            (
+                "qwen_cli",
+                "qwen_cli_composer_transcript_only.txt",
+                "qwen_cli_composer_transcript_and_draft.txt",
+                "CAO record this retained draft only once",
+            ),
+            pytest.param(
+                "qwen_cli",
+                "qwen_cli_composer_launch_empty.txt",
+                "qwen_cli_composer_launch_draft.txt",
+                "CAO launch mode retains this draft once.",
+                id="qwen-default-launch-draft",
+            ),
+            pytest.param(
+                "qwen_cli",
+                "qwen_cli_composer_launch_empty.txt",
+                "qwen_cli_composer_launch_wrapped.txt",
+                "CAO wrap probe: keep the retained draft when a single input line "
+                "wraps across visible rows; confirm the trailing marker 82174 exactly once.",
+                id="qwen-default-launch-soft-wrap",
             ),
         ],
     )
@@ -2376,10 +2502,15 @@ class TestSwallowedEnterRecoveryOnRealComposers:
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.output_generation.return_value = 7
         sm.probe_execution_evidence.return_value = False
-        sm.status_observation.side_effect = lambda tid: (
-            StatusObservation(TerminalStatus.PROCESSING, 100)
-            if pane.submitted
+        # Kimi reports PROCESSING while awaiting evidence. A repaint of the
+        # paste can earn a new stamp even when Enter never reached the CLI.
+        pending_status = (
+            StatusObservation(TerminalStatus.PROCESSING, 8)
+            if provider_type == "kimi_cli"
             else StatusObservation(TerminalStatus.IDLE, 7)
+        )
+        sm.status_observation.side_effect = lambda tid: (
+            StatusObservation(TerminalStatus.PROCESSING, 100) if pane.submitted else pending_status
         )
 
         def pending(tid, limit=1):
@@ -2430,8 +2561,51 @@ class TestSwallowedEnterRecoveryOnRealComposers:
             # MSG2's own Enter lands (only MSG1's frame is captured for real).
             svc.deliver_pending("term-1", registry=MagicMock())  # MSG2
 
+        assert pane.pastes == [msg1, self.MSG2], "recovery must not paste again"
+        assert pane.enters == 3, "initial Enter, bare retry, and the second message's Enter"
         assert pane.submitted == [msg1, self.MSG2], "each message must reach the agent alone"
         assert pane.composer == ""
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "qwen_cli_composer_transcript_only.txt",
+        "qwen_cli_composer_slash_picker.txt",
+        "qwen_cli_composer_launch_empty.txt",
+        "qwen_cli_composer_launch_wrapped.txt",
+    ],
+)
+def test_qwen_recovery_never_submits_without_a_matching_draft(fixture):
+    from cli_agent_orchestrator.providers.qwen_cli import QwenCliProvider
+    from cli_agent_orchestrator.services import terminal_service as ts
+
+    provider = QwenCliProvider("term-1", "s", "w")
+    pane = MagicMock()
+    pane.get_history.return_value = (
+        TestSwallowedEnterRecoveryOnRealComposers.FIXTURES / fixture
+    ).read_text()
+    with (
+        patch.object(ts, "get_backend", return_value=pane),
+        patch.object(
+            ts, "get_terminal_metadata", return_value={"tmux_session": "s", "tmux_window": "w"}
+        ),
+        patch.object(ts.provider_manager, "get_provider", return_value=provider),
+        patch.object(ts, "send_special_key") as send_key,
+        patch.object(ts, "dispatch_input") as dispatch,
+    ):
+        assert ts.redeliver_dropped_message_with_boundary(
+            "term-1",
+            "CAO record this retained draft only once",
+            1,
+            provider=provider,
+            full_resend_requires_probe=True,
+            full_resend_requires_composer_evidence=True,
+            screen_may_show_previous_turn=True,
+        ) == (False, None)
+    pane.get_history.assert_called_once_with("s", "w", strip_escapes=True, visible_only=True)
+    send_key.assert_not_called()
+    dispatch.assert_not_called()
 
 
 class TestCodexNoStatusSubmitRecovery:
@@ -2594,10 +2768,6 @@ class TestInboxRecoveryCoverageByProvider:
         "cursor_cli",
         "grok_cli",
         "hermes",
-        "kimi_cli",
-        # Qwen has no composer reader, so a swallowed submit cannot be retried
-        # safely without risking duplicate input.
-        "qwen_cli",
         "omp",
         "mock_cli",
         # Probe but no composer reader: the probe can confirm a working agent
@@ -2605,6 +2775,8 @@ class TestInboxRecoveryCoverageByProvider:
         # logged.
         "opencode_cli",
         "mcode",
+        # Vibe has no composer reader and no direct status probe.
+        "vibe",
     }
 
     def test_every_provider_either_reads_its_composer_or_is_listed(self):
@@ -2652,6 +2824,7 @@ class TestDialogGuardCoversSubmitRecovery:
         "antigravity_cli": "agy_",
         "claude_code": "claude_code",
         "codex": "codex",
+        "qwen_cli": "qwen_cli_",
     }
 
     def test_overlap_matches_providers_with_dialog_block_and_reader(self):
@@ -2674,18 +2847,33 @@ class TestDialogGuardCoversSubmitRecovery:
             "guard below. Add its dialog fixture prefix to DIALOG_FIXTURE_PREFIXES."
         )
 
+    #: The one real dialog capture on which a composer IS read (#896 live run,
+    #: Claude Code 2.1.330 through herdr). In a named session, with the cursor on
+    #: an AskUserQuestion's "Chat about this" row, that row sits between the
+    #: dialog's inner rule and the session-name rule, which is the shape of an
+    #: input box: ``❯ 4. Chat about this`` is read as the composer. The text
+    #: read is the dialog's own, never a delivered message, so the bare Enter
+    #: is still not sent for it; but "a dialog hides the composer" is no longer
+    #: true of every capture, which is the case the explicit guard is for.
+    DIALOG_CAPTURES_THAT_SHOW_A_COMPOSER = {
+        "claude_code_896_herdr_named_session_focus_chat.txt": "4. Chat about this",
+        # The same shape, captured later with 13 padding rows above the rule (#1502).
+        "claude_code_896_herdr_named_session_page2_padded_13_rows.txt": "4. Chat about this",
+    }
+
     @pytest.mark.parametrize(
         "provider_type, fixture_prefix", sorted(DIALOG_FIXTURE_PREFIXES.items())
     )
     def test_real_dialog_captures_hide_the_composer(self, provider_type, fixture_prefix):
         """Why this is latent rather than live today.
 
-        On every real dialog capture in test/providers/fixtures the prompt
+        On the real dialog captures in test/providers/fixtures the prompt
         replaces the composer box, so ``extract_current_composer`` returns None
         and the inbox path (``full_resend_requires_composer_evidence=True``)
         sends nothing at all. That is what keeps the unguarded bare Enter out of
         reach on these captures. The separate guard tests also cover a dialog
-        that leaves the composer visible.
+        that leaves the composer visible, and
+        ``DIALOG_CAPTURES_THAT_SHOW_A_COMPOSER`` lists the real captures that do.
         """
         from cli_agent_orchestrator.providers.manager import ProviderManager
 
@@ -2700,6 +2888,14 @@ class TestDialogGuardCoversSubmitRecovery:
         ]
         assert dialogs, f"no WAITING_USER_ANSWER capture for {provider_type}"
         for path in dialogs:
+            known = self.DIALOG_CAPTURES_THAT_SHOW_A_COMPOSER.get(path.name)
+            if known is not None:
+                composer = provider.extract_current_composer(path.read_text())
+                assert composer is not None and composer.startswith(known), (
+                    f"{path.name} no longer reads a composer under its dialog; "
+                    "remove it from DIALOG_CAPTURES_THAT_SHOW_A_COMPOSER"
+                )
+                continue
             assert provider.extract_current_composer(path.read_text()) is None, (
                 f"{path.name} now exposes a composer while a dialog is open; the "
                 "bare-Enter guard in redeliver_dropped_message_with_boundary is what "

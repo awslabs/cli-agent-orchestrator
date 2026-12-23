@@ -983,7 +983,7 @@ EOF
 fi
 host_key_file="${ROOT}/etc/ssh/ssh_host_ed25519_key.pub"
 if [ -r "$host_key_file" ]; then
-  host_key="$(awk '$1 == "ssh-ed25519" && $2 ~ /^[A-Za-z0-9+/]+={0,2}$/ { print $1 " " $2; exit }' "$host_key_file")"
+  host_key="$(awk '$1 == "ssh-ed25519" && $2 ~ /^[A-Za-z0-9+\/]+={0,2}$/ { print $1 " " $2; exit }' "$host_key_file")"
   if [ -n "$host_key" ]; then
     printf 'HOST KEY: %s\n' "$host_key"
   fi

@@ -88,6 +88,7 @@ Beyond the browser dashboard, CAO can render its fleet UI **inside any MCP App-c
 | Dashboard | `ui://cao/dashboard` | Sessions, terminals, provider status, fleet overview |
 | Agent detail | `ui://cao/agent` | One terminal: status, output tail, inbox depth, sub-agents |
 | Event stream | `ui://cao/event-stream` | Compact governance ticker of normalized fleet events |
+| Knowledge graph | `ui://cao/graph` | Memory graph opened by `render_graph_view` |
 | Topology widget | `cao://widget/topology` | Vanilla-JS live event view (build-free fallback) |
 
 ### Enabling MCP Apps
@@ -97,10 +98,13 @@ MCP Apps is **default-off** and behavior-preserving. Enable it:
 ```bash
 export CAO_MCP_APPS_ENABLED=true
 cao-server                  # REST + SSE /events on :9889
-cao-mcp-server              # registers MCP App tools/resources for your host
 ```
 
-Or persist in settings.json:
+Leave the API server running. [Configure your MCP host](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/mcp-apps.md#connect-an-mcp-host)
+to launch `cao-mcp-server` over stdio with `CAO_MCP_APPS_ENABLED=true` in the
+child process environment. A desktop host may not inherit the terminal's export.
+
+If both processes use the same CAO settings, you can persist the flag instead:
 ```bash
 cao config set apps.enabled true
 ```
@@ -108,6 +112,7 @@ cao config set apps.enabled true
 ### MCP App Tools
 
 - `render_dashboard` / `render_agent_view` -- return snapshot HTML the host renders
+- `render_graph_view` -- opens the memory graph in the host
 - `cao_fetch_history` -- replay normalized events from the ring buffer
 - `subscribe_events` -- returns the live SSE endpoint descriptor
 - `submit_command` -- single mutation choke point (classifies, scope-checks, routes)

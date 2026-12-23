@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import requests
 
@@ -16,6 +16,8 @@ from cli_agent_orchestrator.services.elastic_worker_gateway import (
 )
 from cli_agent_orchestrator.services.memory_service import (
     ForgetResult,
+    MemoryAmbiguousScopeError,
+    MemoryNotFoundError,
     MemoryPartialWriteError,
     MemoryService,
 )
@@ -83,12 +85,20 @@ def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
                                 for item in partial["superseded"]
                             ]
                         raise partial_error
-        if path == "/internal/memory/related" and error.get("error_kind") in {
+        if path in {"/internal/memory/related", "/internal/memory/map"} and error.get(
+            "error_kind"
+        ) in {
             "not_found",
             "ambiguous_scope",
             "invalid_argument",
         }:
             return error
+        if error.get("error_kind") == MemoryAmbiguousScopeError.error_kind:
+            scopes = error.get("scopes")
+            if isinstance(scopes, list) and all(isinstance(scope, str) for scope in scopes):
+                raise MemoryAmbiguousScopeError(str(error.get("key", body.get("key", ""))), scopes)
+        if error.get("error_kind") == MemoryNotFoundError.error_kind:
+            raise MemoryNotFoundError(str(error.get("key", body.get("key", ""))))
     response.raise_for_status()
     result: dict[str, Any] = response.json()
     return result
@@ -145,7 +155,10 @@ async def recall_memory(
     search_mode: Optional[str],
     sort_by: Optional[str],
     include_related: bool,
+    detail: Literal["full", "snippet"] = "full",
 ):
+    from cli_agent_orchestrator.services.settings_service import is_memory_recall_v2_fields_enabled
+
     if not remote_memory_url():
         return await MemoryService().recall(
             query=query,
@@ -156,6 +169,7 @@ async def recall_memory(
             search_mode=search_mode,
             sort_by=sort_by,
             include_related=include_related,
+            detail=detail,
         )
     body = {
         key: value
@@ -168,6 +182,8 @@ async def recall_memory(
             "search_mode": search_mode,
             "sort_by": sort_by,
             "include_related": include_related,
+            "detail": detail if detail != "full" else None,
+            "include_v2_fields": is_memory_recall_v2_fields_enabled(),
         }.items()
         if value is not None
     }
@@ -178,7 +194,50 @@ async def recall_memory(
     )
     from cli_agent_orchestrator.models.memory import Memory
 
-    return [Memory.model_validate(item) for item in payload["memories"]]
+    memories = []
+    for item in payload["memories"]:
+        memory = Memory.model_validate(item)
+        memory.v2_fields_present = "fact_date" in item
+        memories.append(memory)
+    return memories
+
+
+async def get_memory(
+    *,
+    key: str,
+    scope: Optional[str],
+    include_history: bool,
+    max_chars: int,
+    terminal_context: Optional[dict[str, Any]],
+    record_access: bool = True,
+) -> dict[str, Any]:
+    if not remote_memory_url():
+        return await MemoryService().get_memory(
+            key=key,
+            scope=scope,
+            include_history=include_history,
+            max_chars=max_chars,
+            terminal_context=terminal_context,
+            record_access=record_access,
+        )
+    payload = await asyncio.to_thread(
+        _post,
+        "/internal/memory/get",
+        {
+            key_: value
+            for key_, value in {
+                "key": key,
+                "scope": scope,
+                "include_history": include_history,
+                "max_chars": max_chars,
+                "terminal_context": terminal_context,
+                "record_access": False if not record_access else None,
+            }.items()
+            if value is not None
+        },
+    )
+    result: dict[str, Any] = payload["memory"]
+    return result
 
 
 async def related_memory(
@@ -215,6 +274,35 @@ async def related_memory(
         if value is not None
     }
     return await asyncio.to_thread(_post, "/internal/memory/related", body)
+
+
+async def map_memory_entities(
+    *,
+    scope: Optional[str],
+    entity_id: Optional[str],
+    kind: Optional[str],
+    limit: int,
+    terminal_context: Optional[dict[str, Any]],
+) -> dict[str, Any]:
+    if not remote_memory_url():
+        return await MemoryService().entity_map(
+            scope=scope,
+            entity_id=entity_id,
+            kind=kind,
+            limit=limit,
+            terminal_context=terminal_context,
+        )
+    return await asyncio.to_thread(
+        _post,
+        "/internal/memory/map",
+        {
+            "scope": scope,
+            "entity_id": entity_id,
+            "kind": kind,
+            "limit": limit,
+            "terminal_context": terminal_context,
+        },
+    )
 
 
 async def restore_memory(
@@ -285,4 +373,21 @@ def memory_context_for_terminal(terminal_id: str, task_description: str = "") ->
     if v2:
         request.update({"mode": "v2", "task_description": task_description[:1000]})
     payload = _post("/internal/memory/context", request)
+    return str(payload.get("context", ""))
+
+
+def memory_context_for_run(root: str) -> str:
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    if not is_memory_enabled():
+        return ""
+    context = {"cwd": root}
+    if not remote_memory_url():
+        return MemoryService().get_memory_context(
+            context, include_session_scope=False, include_agent_scope=False
+        )
+    payload = _post(
+        "/internal/memory/context",
+        {"terminal_context": context, "include_session_scope": False},
+    )
     return str(payload.get("context", ""))

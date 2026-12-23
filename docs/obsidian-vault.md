@@ -10,9 +10,41 @@ the Obsidian application to be running.
 
 ## Configure a vault
 
-Add a `memory.vault` object to `settings.json`. Replace every path and
-identifier in this example with values for your own environment; the paths
-below are placeholders.
+Set the complete `memory.vault` object with
+`cao config set memory.vault '<json object>'`, or add the object directly to
+`settings.json`. `cao config set` accepts only the whole object — subkeys such
+as `memory.vault.enabled` are rejected so the configuration is validated as
+one unit. After saving, run `cao memory vault status` to check the
+configuration.
+
+Replace every path and identifier in the examples below with values for
+your own environment — the paths are placeholders. Create the vault `root`
+directory and the `managed_folder` inside it before enabling the vault.
+
+The CLI argument is the inner vault object only — without the
+`{"memory": {"vault": ...}}` wrapper used in `settings.json`:
+
+```bash
+cao config set memory.vault '{
+  "enabled": true,
+  "vaults": [{
+    "id": "knowledge-vault",
+    "root": "/path/to/your-vault",
+    "managed_folder": "_cao",
+    "mappings": [{
+      "folder": "_cao",
+      "scope": "global",
+      "writable": true
+    }]
+  }]
+}'
+```
+
+The stored copy replaces any previous `memory.vault` object wholesale (it is
+not merged), with schema defaults filled in and each vault `root` resolved to
+its real path.
+
+The same object in `settings.json`, with the full field set:
 
 ```json
 {
@@ -364,9 +396,9 @@ atomically on that filesystem. A non-empty managed note whose frontmatter
 cannot be recognized is a conflict, not permission to rewrite it. Resolve the
 note and run `cao memory vault reconcile --apply` before retrying.
 
-Retention may remove CAO's native copy in a vault-backed scope, but it never
-deletes the vault file. A vault-backed memory can therefore outlive the native
-scope retention period until its vault note is changed or removed by its owner.
+Age-based [retention](memory.md#retention) removes nothing in a vault-backed
+scope. A vault mapping covers `global`, `project` or `agent` scope, and notes in
+those scopes do not expire.
 
 The release-one writer coordinates CAO writers, not Obsidian or a sync client.
 "Obsidian open and writing" is not a guarantee in this release. Avoid a

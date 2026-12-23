@@ -39,6 +39,7 @@ TERMINAL_ID = "abcdef12"
 # fails the guard instead of silently passing it.
 _GATED_ROUTES = [
     ("GET", "/journal"),
+    ("GET", "/needs-you"),
     ("GET", "/agents/profiles"),
     ("GET", "/agents/profiles/{name}"),
     ("GET", "/agents/profiles/{name}/source"),
@@ -69,6 +70,7 @@ def _sample_requests():
     """Example (method, url, request-kwargs) for each gated route's HTTP tests."""
     return [
         ("GET", "/journal", {}),
+        ("GET", "/needs-you", {}),
         ("GET", "/agents/profiles", {}),
         ("GET", "/agents/profiles/sample", {}),
         ("GET", "/agents/profiles/sample/source", {}),

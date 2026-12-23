@@ -98,8 +98,14 @@ async def create_session(
     inject_memory_at_start: bool = False,
     spawn_primitive: str = "operator_launch",
     launched_from_terminal_id: str | None = None,
+    caller_id: str | None = None,
 ) -> Terminal:
     """Create a new session by creating its initial terminal.
+
+    ``caller_id`` is the terminal that ran ``cao launch``. It is forwarded to
+    ``create_terminal``, which records it as the creator and bounds the new
+    terminal by that terminal's delegation ceiling. Only passed when set, so
+    an operator launch stays byte-identical.
 
     ``env_vars`` are operator-forwarded env vars from ``cao launch --env``.
     They are persisted on the session record so every worker spawned later
@@ -158,6 +164,8 @@ async def create_session(
     launch_options: dict[str, Any] = {"launch_plan": launch_plan} if launch_plan is not None else {}
     if launched_from_terminal_id is not None:
         launch_options["launched_from_terminal_id"] = launched_from_terminal_id
+    if caller_id is not None:
+        launch_options["caller_id"] = caller_id
     terminal = await create_terminal(
         provider=resolved_provider,
         agent_profile=agent_profile,

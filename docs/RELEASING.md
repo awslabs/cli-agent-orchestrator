@@ -79,12 +79,65 @@ In GitHub: **Settings → Environments**.
   > `verify-release-version` step refuses any ref that is not a tag. The `pypi` escape
   > hatch below can run from `main`, where only the tree and PyPI are checked.
 
+**`release-deploy`** — holds the deploy key that pushes to `main`:
+- **Deployment branches and tags:** the `main` branch and tags matching `v*`. A job that
+  declares the environment on any other ref is refused, and so never gets the key.
+- **Environment secret:** `RELEASE_DEPLOY_KEY`, the private half of a deploy key with write
+  access.
+- No required reviewers.
+
+Create it here before anything runs against it. A job that names an environment which does
+not exist makes GitHub create it, with no rules and no secrets. The job then runs on any
+ref, and reads a repository-level secret of the same name if there is one.
+
+> **The live setting (read 2026-12-01):** `release-deploy` exists with exactly those two
+> rules and its own `RELEASE_DEPLOY_KEY`. A repository-level `RELEASE_DEPLOY_KEY` also
+> still exists, because `release.yml` and `publish-to-pypi.yml` read the key without
+> declaring the environment.
+
 ### 3. Verify Web UI build works in CI
 
 Nothing to configure — the `build` job runs `npm ci && npm run build` in `web/`
 and copies `web/dist/` into `src/cli_agent_orchestrator/web_ui/` before `uv build`.
 The wheel artifact includes this per `[tool.hatch.build].artifacts` in
 `pyproject.toml`.
+
+### 4. Check the release deploy key
+
+`release.yml` and the repin job in `publish-to-pypi.yml` push to `main` with the
+deploy key in `RELEASE_DEPLOY_KEY`. The repin job first uses it after the PyPI
+upload, so a wrong key would be found only once a release is out.
+
+To check the key with nothing at stake, run **Release key proof**
+(`release-key-proof.yml`) from `main`: `gh workflow run release-key-proof.yml --ref main`.
+It declares the `release-deploy` environment, checks out with the key, reads the
+remote, and does a dry-run push. It pushes nothing. Run it after the key or the
+environment is created or changed. The environment must exist first (section 2).
+
+What a green run means depends on where the key can be seen. A job in an
+environment gets the environment's secret if it has one, and otherwise the
+repository or organization secret of the same name. The job cannot tell which
+it got. So the workflow has a second job, outside the environment, that reports
+whether a secret of that name is visible there:
+
+- **None is visible.** The key came from the environment. Green means the
+  environment holds a key that can read and write this repository.
+- **One is visible.** Green means a key works. It does not show that the
+  environment holds one. The run carries a warning and says so in its summary.
+
+To remove the repository-level secret:
+
+1. Run the proof. It must be green; the warning is expected.
+2. Move every reader of the key to the `release-deploy` environment.
+   `TestWhoReadsTheReleaseKey` in `test/scripts/test_release_key_proof.py` lists them.
+3. Delete the repository-level secret.
+4. Run the proof again with the strict input, before the next release:
+   `gh workflow run release-key-proof.yml --ref main -f require_environment_source=true`.
+   A green run is the conclusive one. A red run says which job failed:
+   - the first job: the key is still visible outside the environment, so the
+     repository-level (or an organization-level) secret was not removed;
+   - the proof job: the environment secret is missing or does not work. Set it
+     again from the deploy key, or add a new deploy key, and repeat this step.
 
 ---
 

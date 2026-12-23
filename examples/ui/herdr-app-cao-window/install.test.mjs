@@ -286,9 +286,9 @@ const assertTwoBlockLayout = (layout) => {
   assert.deepEqual(all.filter((id, i) => all.indexOf(id) !== i), [], "an id appears twice");
   assert.equal(find(layout, "cao-window-panel").hidden, true);
   assert.equal(find(layout, "cao-window-tabs").min, 34);
-  // the left sidebar's edge drags between 200 and 640 px, from 268 px
+  // the left sidebar's edge drags between 44 px (the rail) and 640 px, from 268 px
   const side = find(layout, "sidebar");
-  assert.deepEqual([side.size, side.min, side.max], [{ px: 268 }, 200, 640]);
+  assert.deepEqual([side.size, side.min, side.max], [{ px: 268 }, 44, 640]);
   assert.equal(side.resizable, false, "the blocks inside the sidebar stay locked");
   assert.notEqual(find(layout, "root").resizable, false, "the root row's boundary, the one the user drags, is not locked");
 };
@@ -2963,9 +2963,10 @@ test("app copy: a missing codesign, xattr, chflags or PlistBuddy stops the insta
   for (const tool of ["codesign", "xattr", "chflags", "PlistBuddy"]) {
     const w = world({ copy: true });
     rmSync(join(w.stubs, tool));
-    const r = w.install(["--local"], { PATH: `${w.stubs}:${JQ_DIR}:/usr/bin:/bin` });
     const real = onPath(tool, `${w.stubs}:${JQ_DIR}:/usr/bin:/bin`);
     if (real || tool === "PlistBuddy" && existsSync("/usr/libexec/PlistBuddy")) continue;   // the tool exists on this machine: nothing to refuse
+    // Running first could set the real macOS immutable flag on the temporary app.
+    const r = w.install(["--local"], { PATH: `${w.stubs}:${JQ_DIR}:/usr/bin:/bin` });
     assert.equal(r.status, 3, `${tool}: ${r.text}`);
     assert.match(r.err, new RegExp(tool));
     assert.match(r.err, /--no-app-copy/);

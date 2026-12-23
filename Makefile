@@ -5,6 +5,7 @@
 # (modelcontextprotocol/ext-apps). See skills/vendor/ext-apps/README.md.
 
 .PHONY: refresh-ext-apps-skills check-ext-apps-skills \
+	check-setup-guides \
         refresh-agent-plugins-schemas check-agent-plugins-schemas \
         agent-plugin agent-plugin-keep-pin check-agent-plugin check-agent-plugin-links \
         record-agui-trace check-agui-trace check-agui-trace-release
@@ -20,11 +21,14 @@ refresh-ext-apps-skills:
 check-ext-apps-skills:
 	uv run python scripts/vendor_ext_apps_skills.py --check
 
-# --- Agent Plugins 1.0.0 pinned schemas -------------------------------------
+# --- Agent Plugins pinned schemas (every supported version) -----------------
 # Agent Plugins §5.2 forbids retrieving a schema while loading a plugin, so CAO
 # validates against bytes committed to this repo. See docs/agent-plugins.md.
 
-# Re-fetch the canonical 1.0.0 schemas and rewrite PIN.json. Requires network.
+# Re-fetch the canonical schemas of every pinned version and rewrite each
+# version's PIN.json. Requires network. To refresh one version only, run the
+# script directly with --version, e.g.
+# `uv run python scripts/vendor_agent_plugins_schemas.py --version 1.1.0`.
 refresh-agent-plugins-schemas:
 	uv run python scripts/vendor_agent_plugins_schemas.py
 
@@ -97,3 +101,6 @@ check-agui-trace:
 # against an older shape. Needs no server and no credentials.
 check-agui-trace-release:
 	$(AGUI_PY) $(AGUI_TOOLS)/record_trace.py --check-debt
+
+check-setup-guides:
+	uv run python scripts/check_setup_guides.py

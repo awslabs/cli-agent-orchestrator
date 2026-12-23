@@ -6,7 +6,7 @@ no alternative is configured.
 """
 
 import logging
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 from cli_agent_orchestrator.backends.base import (
     TerminalBackend,
@@ -166,6 +166,9 @@ class TmuxBackend(TerminalBackend):
             terminal_id, session_name, window_name, close=close
         )
 
+    def adopt_terminal_window(self, terminal_id: str, session_name: str, window_name: str) -> None:
+        self._client.adopt_terminal_window(terminal_id, session_name, window_name)
+
     # --- Input ---
 
     def send_keys(
@@ -176,6 +179,7 @@ class TmuxBackend(TerminalBackend):
         enter_count: int = 1,
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
+        pre_write_hook: Optional[Callable[[], None]] = None,
     ) -> None:
         self._client.send_keys(
             session_name,
@@ -184,6 +188,7 @@ class TmuxBackend(TerminalBackend):
             enter_count=enter_count,
             force_bracketed_paste=force_bracketed_paste,
             submit_delay=submit_delay,
+            pre_write_hook=pre_write_hook,
         )
 
     def send_special_key(self, session_name: str, window_name: str, key: str) -> None:

@@ -179,16 +179,15 @@ a permanently stale protected PR exactly 7.
 
 ## Platform gaps
 
-This example is deliberately conservative about APIs it does not have, and these
-gaps are recorded rather than guessed around:
+This example is deliberately conservative about APIs that not every CAO release
+has, and these gaps are recorded rather than guessed around:
 
-- **Step recovery policy.** The reviewer step uses `run_step()`, which declares
-  no recovery policy. Newer CAO releases add `step(..., recovery=...)` to the
-  `cao_workflow` shim, which is the correct surface for a read-only
-  `idempotent` analysis step. The shim vendored with this checkout exports only
-  `run_step`, so migrating would break the example here; the call is left on
-  `run_step` and the reviewer step is idempotent by construction (it reads two
-  artifact files and writes one).
+- **Step recovery policy.** The reviewer step uses `step(...,
+  recovery="idempotent")`, because the reviewer agent only reads two artifact
+  files and changes nothing; the script then writes its output to
+  `importance-analysis.md`. On an older CAO release whose `cao_workflow` shim
+  exports only `run_step`, switch the call back to `run_step` and drop the
+  `recovery` argument.
 - **Plan approval enforcement.** `cao workflow approve` and
   `workflow.require_approval` are the gate described above. They are not present
   in every CAO release; on a build without them, apply mode has no platform gate
@@ -289,6 +288,17 @@ lifetime cap are reported as `report_only` and are never commented.
 step used for advisory importance synthesis. They do not affect deterministic
 scores or actions.
 
+### How to contest a notification
+
+A PR author who thinks a health comment is wrong should reply on the PR and
+mention a maintainer. A comment by the PR author after the notice counts as
+owner activity, so later runs settle that notice into a cooldown instead of
+escalating it. A maintainer checks the PR's row
+in `decisions.json` and `report.md` for that `as_of` date; if the score is wrong,
+they fix the signal (for example by re-running CI or updating the review state)
+rather than editing or deleting the comment's `cao-pr-health` marker, which the
+workflow uses to avoid repeat comments.
+
 ## Schedule every two weeks
 
 Traditional cron expressions cannot represent a continuous 14-day interval
@@ -325,10 +335,12 @@ CAO uses APScheduler weekday numbering, where `0` is Monday. The flow therefore
 uses `0 9 * * 0` for Monday at 09:00 in the server's local timezone. The
 `cao-server` process must remain running for scheduled flows to execute.
 
-The guard derives `as_of` from the **UTC** date, not the server's local date,
-because the scoring rules compare it against GitHub's UTC timestamps. A
-local-date `as_of` would shift the 7/14/21-day threshold crossings by a day for
-runs scheduled near midnight.
+The guard checks the 14 day schedule against the server's **local** date.
+For example, Monday 09:00 at UTC+10 is still Sunday in UTC.
+
+The guard derives `as_of` from the **UTC** date to match GitHub's UTC
+timestamps. Using the local date could shift the 7/14/21 day scoring
+thresholds by a day.
 
 Manage the schedule with:
 

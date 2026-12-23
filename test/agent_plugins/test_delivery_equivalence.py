@@ -347,6 +347,7 @@ STDIO_ONLY_PROVIDERS = {
     ProviderType.CODEX.value,
     ProviderType.ANTIGRAVITY_CLI.value,
     ProviderType.QWEN_CLI.value,
+    ProviderType.VIBE.value,
 }
 
 

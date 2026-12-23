@@ -107,9 +107,21 @@ def profile():
 
 
 @profile.command("list")
-def list_cmd():
+@click.option("--json", "as_json", is_flag=True, help="Output results as JSON.")
+def list_cmd(as_json: bool):
     """List all available agent profiles."""
     profiles = list_agent_profiles()
+    if as_json:
+        results = [
+            {
+                "name": p.get("name") or "",
+                "source": p.get("source") or "",
+                "description": p.get("description") or "",
+            }
+            for p in sorted(profiles, key=lambda x: x.get("name", ""))
+        ]
+        click.echo(json.dumps(results, indent=2))
+        return
     if not profiles:
         click.echo("No agent profiles found.")
         return

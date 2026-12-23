@@ -49,6 +49,7 @@ CAO_PROVIDERS = frozenset(
         "omp",
         "opencode_cli",
         "qwen_cli",
+        "vibe",
     }
 )
 # The providers whose runtime refuses the tools that a profile does not allow

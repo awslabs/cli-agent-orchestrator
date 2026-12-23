@@ -29,13 +29,16 @@ The surface is **default-off**. Enable and run:
 ```bash
 export CAO_MCP_APPS_ENABLED=true
 uv run cao-server        # :9889 (REST + SSE /events)
-uv run cao-mcp-server    # registers tools/resources via the mcp_apps plugin
 ```
 
-It is packaged as the built-in `mcp_apps` plugin (`cao.plugins` entry-point). The
-plugin's `on_mcp_server` hook registers the `ui://cao/*` resources, the five app
-tools, the topology widget, and advertises the `io.modelcontextprotocol/ui`
-capability — best-effort and default-off, so nothing changes when the flag is unset.
+Leave the API server running. [Configure the host](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/mcp-apps.md#connect-an-mcp-host)
+to launch `cao-mcp-server` over stdio with `CAO_MCP_APPS_ENABLED=true` in
+the child process environment. The terminal export only sets it for the API server.
+
+When enabled, the built-in `mcp_apps` plugin (`cao.plugins` entry-point) registers
+the `ui://cao/*` resources, three render tools, three app-only tools and the
+topology widget. Its `on_mcp_server` hook also advertises the
+`io.modelcontextprotocol/ui` capability.
 
 To check a running server, run this skill's `scripts/validate.sh`. It curls `localhost:9889`
 and reports whether the topology widget, the `/events` stream and the AG-UI stream answer. It
@@ -46,6 +49,7 @@ prints `SKIP` and exits 0 when no server is up.
 - `ui://cao/dashboard` — fleet overview + the mutation entry point.
 - `ui://cao/agent` — one terminal's status, output tail, inbox, sub-agents.
 - `ui://cao/event-stream` — live governance ticker (app-only).
+- `ui://cao/graph` — memory graph opened by `render_graph_view`.
 - `cao://widget/topology` + `/widgets/topology/` — build-free live event view.
 
 All mutations flow through `submit_command(kind, payload)` — kinds:
@@ -76,12 +80,17 @@ See [assets/mcp-apps-example.md](assets/mcp-apps-example.md) for a worked MCP Ap
 
 ## Gotchas
 
-- **Host doesn't offer the views** → confirm `CAO_MCP_APPS_ENABLED=true` and that
-  `initialize` advertises `io.modelcontextprotocol/ui` (the host must speak
-  SEP-1865). Non-SEP-1865 hosts still get text-only tool results.
-- **Views are blank / fail to load** → the React bundles aren't built. Run
-  `cd cao_mcp_apps && npm ci && npm run build:all`. The topology widget needs no
-  build and is the quickest smoke test (`curl /widgets/topology/topology.html`).
+- **Host doesn't offer the views** → check that the host passes
+  `CAO_MCP_APPS_ENABLED=true` to its `cao-mcp-server` child process and that
+  `initialize` advertises `io.modelcontextprotocol/ui`. Hosts without SEP-1865
+  support still get text-only tool results.
+- **Views are blank or fail to load** → check for `dashboard.html`, `agent.html`,
+  `event-stream.html` and `graph.html` in `apps_static/`. To rebuild missing files
+  from the checkout root, run `(cd cao_mcp_apps && npm ci && npm run build:all)`.
+  If the host uses a separate CAO installation, set `CAO_MCP_APPS_STATIC_DIR`
+  in the child process environment to the absolute path of the checkout's
+  `src/cli_agent_orchestrator/ext_apps/apps_static/` directory. Reconnect the host.
+  The topology widget works without a build at `/widgets/topology/topology.html`.
 - **Mutations rejected with 403** → the auth layer is enabled and the token lacks
   `cao:write`/`cao:admin` (`cao:admin` for `delete_session`). Unset
   `AUTH0_DOMAIN`/`CAO_AUTH_JWKS_URI` to disable enforcement.

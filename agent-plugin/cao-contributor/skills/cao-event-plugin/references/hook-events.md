@@ -75,6 +75,7 @@ class PostCreateTerminalEvent(CaoEvent):
     terminal_id: str = ""
     agent_name: str | None = None  # Agent profile name, if one was supplied
     provider: str = ""             # e.g. "claude_code", "kiro_cli", "codex", "antigravity_cli"
+    frozen_memory_only: bool = False  # Script run: skip provider project-file memory writes
 ```
 
 Use cases: per-agent observability, provider-specific setup, external inventory of running agents.
@@ -100,7 +101,7 @@ Use cases: per-agent cleanup, alerting on abnormal terminal exit (when combined 
 | `post_send_message` | `PostSendMessageEvent` | `sender`, `receiver`, `message`, `orchestration_type` |
 | `post_create_session` | `PostCreateSessionEvent` | `session_name` |
 | `post_kill_session` | `PostKillSessionEvent` | `session_name` |
-| `post_create_terminal` | `PostCreateTerminalEvent` | `terminal_id`, `agent_name`, `provider` |
+| `post_create_terminal` | `PostCreateTerminalEvent` | `terminal_id`, `agent_name`, `provider`, `frozen_memory_only` |
 | `post_kill_terminal` | `PostKillTerminalEvent` | `terminal_id`, `agent_name` |
 
 ## Not yet supported

@@ -138,7 +138,9 @@ wrong. Providers that do not opt in keep edge-only detection.
 The per-poll PROCESSING re-check in `get_status()` has a sibling opt-in,
 `status_recheck_uses_screen` (Codex and Claude Code today): the provider is re-read from the
 composited screen instead of the raw rolling buffer, and the verdict is reused until new output
-lands (`_redetect`). Everyone else keeps the raw re-check.
+lands (`_redetect`). Everyone else keeps the raw re-check. A provider whose `get_status()` does
+not read the buffer sets `status_recheck_on_empty_buffer` (Vibe today), so the re-check also runs
+while the buffer is empty, as it is right after `dispatch_input` clears it.
 
 Two buffer-reset primitives with different semantics:
 

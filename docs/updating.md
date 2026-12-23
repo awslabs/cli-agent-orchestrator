@@ -25,8 +25,19 @@ different upgrade actions:
 | `uv tool install ./dist/x.whl` | `path = "/path/x.whl"` | *(nothing — prints guidance)* | A built wheel is a frozen artifact. `cao update` tells you to rebuild and reinstall. |
 | `uv tool install --editable .` | `editable = "/path"` | *(nothing — prints guidance)* | An editable clone has no remote to advance. `cao update` tells you to update the source and reinstall **with `--editable`** to preserve the editable install. |
 
-For local installs, `cao update` exits non-zero and prints the exact commands
-to run yourself, e.g. for a directory:
+For local installs, `cao update` exits non-zero and tells you to update the
+source (or rebuild a wheel) before reinstalling. The reinstall hint carries
+CAO's own recorded extras on the local source and other recorded requirements
+as `--with` arguments. If an extra requirement or index setting cannot be
+reconstructed safely, the refusal names the receipt and prints a command to
+finish by hand, sometimes with `<...>` placeholders. If CAO's own requirement
+contains an unsupported key (such as `marker`) or malformed extras, it names
+the key and receipt but prints no reinstall command. The same applies if the
+receipt disappears or becomes unreadable between source detection and the
+reinstall hint. In every refusal, the update/rebuild step and, for a local
+checkout, the `git pull` suggestion remain visible. A receipt unreadable at
+source detection instead falls back to the registry upgrade below. For a
+directory with no extras:
 
 ```text
 update the local source, then reinstall: uv tool install /path --reinstall

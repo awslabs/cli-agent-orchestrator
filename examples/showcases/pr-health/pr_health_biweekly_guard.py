@@ -16,20 +16,10 @@ def is_due(today: date) -> bool:
     return days >= 0 and days % 14 == 0
 
 
-def today_utc() -> date:
-    """Today in UTC.
-
-    The workflow's idle/threshold math compares ``as_of`` against GitHub's UTC
-    timestamps, so deriving ``as_of`` from the server's local date would shift
-    the 7/14/21-day threshold crossings by a day for runs near midnight.
-    """
-    return datetime.now(timezone.utc).date()
-
-
 def main() -> None:
-    today = today_utc()
-    as_of = today.isoformat()
-    due = is_due(today)
+    now = datetime.now().astimezone()
+    as_of = now.astimezone(timezone.utc).date().isoformat()
+    due = is_due(now.date())
     # Identifiers are mode-qualified so the dry-run and apply flows can both be
     # registered: a shared snapshot_id would make the second flow to run on a
     # due date collide with the first flow's manifest.

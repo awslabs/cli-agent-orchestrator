@@ -81,6 +81,14 @@ def test_status_reads_worker_details(tmp_path, monkeypatch, as_json, selection):
                 assert data["workers"] == []
             else:
                 assert "workers" not in data
+            if selection == "terminal":
+                # A --terminal target is not the conductor; it must not be
+                # mislabeled as one in the machine-readable output.
+                assert data["terminal"]["id"] == "20000000"
+                assert "conductor" not in data
+            elif selection == "conductor":
+                assert data["conductor"]["id"] == ids[0]
+                assert "terminal" not in data
         elif selection == "empty":
             assert "No worker terminals" in result.output
         if selection in ("conductor", "empty"):

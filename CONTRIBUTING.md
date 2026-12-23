@@ -7,6 +7,64 @@ Please read through this document before submitting any issues or pull requests 
 information to effectively respond to your bug report or contribution.
 
 
+## Quick start for new contributors
+
+Find a [good first issue](https://github.com/awslabs/cli-agent-orchestrator/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22).
+Ask questions in [Discussions](https://github.com/awslabs/cli-agent-orchestrator/discussions) or use the
+[issue chooser](https://github.com/awslabs/cli-agent-orchestrator/issues/new/choose) to report a bug or request a feature.
+
+1. [Fork the repository](https://github.com/awslabs/cli-agent-orchestrator/fork) on GitHub. Replace `<your-username>`
+   with your GitHub username and clone your fork so `origin` points to it.
+
+   ```bash
+   git clone 'https://github.com/<your-username>/cli-agent-orchestrator.git'
+   cd cli-agent-orchestrator
+   git remote add upstream https://github.com/awslabs/cli-agent-orchestrator.git
+   git fetch upstream
+   ```
+
+2. Start one branch per topic from the latest `upstream/main`. Use a prefix such
+   as `feat/`, `fix/`, `docs/`, or `test/`. An issue number is optional
+   (`fix/1234-short-name`).
+
+   ```bash
+   git checkout -b docs/quick-start upstream/main
+   ```
+
+3. Install the [development prerequisites](DEVELOPMENT.md#prerequisites), then
+   install dependencies and run the quick test.
+
+   ```bash
+   uv sync
+   uv run pytest test/providers/test_kiro_cli_unit.py -v -k "test_initialization"
+   ```
+
+4. Make your change and run the checks that apply to it. See
+   [What CI runs on your pull request](DEVELOPMENT.md#what-ci-runs-on-your-pull-request)
+   and [Run All Quality Checks](DEVELOPMENT.md#run-all-quality-checks).
+   Review your change against [REVIEW.md](REVIEW.md).
+5. Stage the files you changed and use a Conventional Commits subject.
+   Common types here include `feat`, `fix`, `docs`, `test`, `build`, and `chore`.
+
+   ```bash
+   git add CONTRIBUTING.md
+   git commit -m "docs: clarify contributor setup"
+   ```
+
+6. Update your branch and push it to your fork. Use your branch name in the
+   push command. Maintainers may prefer a rebase before review.
+
+   ```bash
+   git fetch upstream
+   git merge upstream/main
+   git push -u origin docs/quick-start
+   ```
+
+7. Open a pull request from your fork branch into `awslabs/cli-agent-orchestrator`
+   on `main`. For a notable change, add a [changelog fragment](#changelog-entries)
+   once you have the pull request number, then commit and push it to the same branch.
+
+
 ## Reporting Bugs/Feature Requests
 
 We welcome you to use the GitHub issue tracker to report bugs or suggest features.
@@ -29,7 +87,7 @@ Contributions via pull requests are much appreciated. Before sending us a pull r
 
 To send us a pull request, please:
 
-1. Fork the repository.
+1. Fork the repository and start a topic branch as shown in the [quick start](#quick-start-for-new-contributors).
 2. Modify the source; please focus on the specific change you are contributing. If you also reformat all the code, it will be hard for us to focus on your change.
 3. Ensure local tests pass.
 4. Check the change against [`REVIEW.md`](REVIEW.md). It holds the lessons from earlier reviews. Human reviewers and the AI review apply it.

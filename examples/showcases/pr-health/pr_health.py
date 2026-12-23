@@ -63,7 +63,7 @@ from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import quote
 
-from cao_workflow import ShimError, emit_output, get_inputs, run_step
+from cao_workflow import ShimError, emit_output, get_inputs, step
 
 INPUTS = {
     "repo": {
@@ -1457,10 +1457,13 @@ def _run_locked(inputs: dict[str, Any]) -> None:
     analysis_error = None
     if importance_analysis:
         try:
-            handle = run_step(
+            # Read-only analysis: the agent reads two artifact files and
+            # changes nothing, so re-running it after a halt is safe.
+            handle = step(
                 importance_provider,
                 importance_agent,
                 _importance_prompt(report_path, scores_path, repo, as_of),
+                recovery="idempotent",
                 step_id=f"importance-{snapshot_id}",
                 timeout=1800.0,
             )

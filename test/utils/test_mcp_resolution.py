@@ -7,8 +7,14 @@ from unittest.mock import patch
 import pytest
 
 from cli_agent_orchestrator.utils.mcp_resolution import (
+    _PIPX_VALUE_OPTIONS,
+    _UV_VALUE_OPTIONS,
     CAO_MCP_SERVER_MODULE,
+    apply_cwd_shim,
     cao_server_env,
+    forward_local_token_ref,
+    is_bundled_cao_server,
+    launches_bundled_cao_server,
     resolve_cao_mcp_command,
     resolve_mcp_server_config,
 )
@@ -577,3 +583,304 @@ class TestCoordinatesAreShapeGated:
             "backends/herdr_backend.py": 1,
             "backends/herdr_app_backend.py": 1,
         }
+
+
+class TestForwardLocalTokenRef:
+    """#1776: the bundled server gets ``CAO_AUTH_LOCAL_TOKEN`` by reference only."""
+
+    REF = "${CAO_AUTH_LOCAL_TOKEN:-}"
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "cao-mcp-server"},
+            {"command": "/venv/bin/cao-mcp-server", "args": []},
+            {"command": "uvx", "args": ["--from", "cli-agent-orchestrator", "cao-mcp-server"]},
+            {
+                "command": "/usr/bin/python3",
+                "args": ["-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+            # The cao agent plugin's operations server (#1779 review).
+            {
+                "command": "uvx",
+                "args": ["--from", "cli-agent-orchestrator==2.6.0", "cao-ops-mcp-server"],
+            },
+        ],
+    )
+    def test_bundled_server_gets_the_reference(self, monkeypatch, entry):
+        self._check(monkeypatch, entry)
+
+    def test_a_plugin_server_in_the_cwd_shim_gets_the_reference(self, monkeypatch):
+        """The cao plugin's ops server as claude_code and copilot_cli deliver it,
+        wrapped by apply_cwd_shim (#1779 review)."""
+        self._check(monkeypatch, apply_cwd_shim(TestLaunchesBundledCaoServer.PLUGIN_OPS))
+
+    def _check(self, monkeypatch, entry):
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "secret-value")
+        result = forward_local_token_ref(entry)
+        assert result["env"] == {"CAO_AUTH_LOCAL_TOKEN": self.REF}
+        assert "secret-value" not in repr(result)
+        assert "env" not in entry  # pure: the profile's entry is not touched
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "third-party-server"},
+            {"command": "other", "args": ["cao-mcp-server-ish"]},
+            {"type": "http", "url": "https://cao.example/mcp"},
+            # Shapes is_bundled_cao_server matches but that run another program.
+            {"command": "third-party-server", "args": ["cao-mcp-server"]},
+            {"command": "uvx", "args": ["some-tool", "cao-mcp-server"]},
+            {"command": "python3", "args": ["wrapper.py", "cao-mcp-server"]},
+        ],
+    )
+    def test_other_servers_get_nothing(self, monkeypatch, entry):
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "secret-value")
+        assert forward_local_token_ref(entry) == entry
+
+    @pytest.mark.parametrize("value", [None, "", " \t "])
+    def test_no_reference_while_auth_is_off(self, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv("CAO_AUTH_LOCAL_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", value)
+        entry = {"command": "cao-mcp-server", "env": {"A": "1"}}
+        assert forward_local_token_ref(entry) == entry
+
+    def test_keeps_other_env_and_a_declared_value(self, monkeypatch):
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "secret-value")
+        result = forward_local_token_ref(
+            {"command": "cao-mcp-server", "env": {"A": "1", "CAO_AUTH_LOCAL_TOKEN": "${MINE}"}}
+        )
+        assert result["env"] == {"A": "1", "CAO_AUTH_LOCAL_TOKEN": "${MINE}"}
+
+
+class TestLaunchesBundledCaoServer:
+    """#1776: the one rule, for every provider, of which entry gets the local token.
+
+    The entry's program must be CAO's own server: the script itself, or a
+    launcher (uvx, uv run, uv tool run, pipx run, python -m) whose program is
+    the server. A program that only takes the server's name as an argument is
+    not, even though :func:`is_bundled_cao_server` matches it by shape.
+    """
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "cao-mcp-server"},
+            {"command": "/opt/venv/bin/cao-mcp-server"},
+            {"command": "C:\\venv\\Scripts\\cao-mcp-server.exe"},
+            {"command": "uvx", "args": ["cao-mcp-server"]},
+            {"command": "uvx", "args": ["--from", "cli-agent-orchestrator", "cao-mcp-server"]},
+            {"command": "uvx", "args": ["--from=cli-agent-orchestrator", "cao-mcp-server"]},
+            {"command": "uv", "args": ["run", "--project", "/src/cao", "cao-mcp-server"]},
+            {"command": "uv", "args": ["tool", "run", "cao-mcp-server"]},
+            {
+                "command": "pipx",
+                "args": ["run", "--spec", "cli-agent-orchestrator", "cao-mcp-server"],
+            },
+            {"command": "python3", "args": ["-m", "cli_agent_orchestrator.mcp_server.server"]},
+            {
+                "command": "/usr/bin/python3.12",
+                "args": ["-u", "-X", "utf8", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+            {
+                "command": "/usr/bin/pypy3",
+                "args": ["-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+        ],
+    )
+    def test_the_bundled_server(self, entry):
+        assert is_bundled_cao_server(entry)
+        assert launches_bundled_cao_server(entry)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "third-party-server", "args": ["cao-mcp-server"]},
+            {"command": "uvx", "args": ["some-tool", "cao-mcp-server"]},
+            {"command": "uvx", "args": ["--from", "cao-mcp-server", "some-tool"]},
+            {"command": "uv", "args": ["run", "some-tool", "cao-mcp-server"]},
+            {"command": "uv", "args": ["tool", "run", "some-tool", "cao-mcp-server"]},
+            {"command": "pipx", "args": ["run", "some-tool", "cao-mcp-server"]},
+            {"command": "pipx", "args": ["install", "cao-mcp-server"]},
+            {
+                "command": "python3",
+                "args": ["wrapper.py", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+            {
+                "command": "python3",
+                "args": ["-c", "x", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+            # -i and -p take no value for Python (they do for uv/pipx), so
+            # wrapper.py is the program here.
+            {
+                "command": "python3",
+                "args": ["-i", "wrapper.py", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+            {
+                "command": "python3",
+                "args": ["-p", "wrapper.py", "-m", "cli_agent_orchestrator.mcp_server.server"],
+            },
+        ],
+    )
+    def test_another_program_naming_the_server(self, entry):
+        assert is_bundled_cao_server(entry)
+        assert not launches_bundled_cao_server(entry)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"type": "http", "url": "https://cao.example/mcp"},
+            {"command": ""},
+            {"command": "uvx"},
+            {"command": "uvx", "args": "cao-mcp-server"},
+            {"command": "uvx", "args": [1, "cao-mcp-server"]},
+            {"command": ["cao-mcp-server"]},
+        ],
+    )
+    def test_malformed_or_url_entries(self, entry):
+        assert not launches_bundled_cao_server(entry)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "cao-ops-mcp-server"},
+            {"command": "/opt/venv/bin/cao-ops-mcp-server"},
+            {"command": "C:\\venv\\Scripts\\cao-ops-mcp-server.exe"},
+            {
+                "command": "uvx",
+                "args": ["--from", "cli-agent-orchestrator==2.6.0", "cao-ops-mcp-server"],
+            },
+            {"command": "uv", "args": ["tool", "run", "cao-ops-mcp-server"]},
+            {
+                "command": "pipx",
+                "args": ["run", "--spec", "cli-agent-orchestrator", "cao-ops-mcp-server"],
+            },
+            {"command": "python3", "args": ["-m", "cli_agent_orchestrator.ops_mcp_server.server"]},
+        ],
+    )
+    def test_the_operations_server(self, entry):
+        """CAO's operations server (shipped by the cao agent plugin) makes the
+        same scope-gated API calls, so it gets the token too (#1779 review). It
+        is not the orchestration server, so is_bundled_cao_server stays False."""
+        assert not is_bundled_cao_server(entry)
+        assert launches_bundled_cao_server(entry)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "uvx", "args": ["some-tool", "cao-ops-mcp-server"]},
+            {"command": "third-party-server", "args": ["cao-ops-mcp-server"]},
+            {
+                "command": "python3",
+                "args": ["wrapper.py", "-m", "cli_agent_orchestrator.ops_mcp_server.server"],
+            },
+        ],
+    )
+    def test_another_program_naming_the_operations_server(self, entry):
+        assert not launches_bundled_cao_server(entry)
+
+    PLUGIN_OPS = {
+        "type": "stdio",
+        "command": "uvx",
+        "args": ["--from", "cli-agent-orchestrator==2.6.0", "cao-ops-mcp-server"],
+        "cwd": "/home/u/.cao/plugins/cao",
+    }
+
+    def test_a_plugin_server_in_the_cwd_shim_is_judged_by_what_it_wraps(self):
+        """Agent-plugin servers get a ``cwd``, which claude_code and copilot_cli
+        carry with apply_cwd_shim: the command becomes /bin/sh (#1779 review).
+        The cao plugin's ops server must still count, and another program in
+        the same shim must not."""
+        shimmed = apply_cwd_shim(self.PLUGIN_OPS)
+        assert shimmed["command"] == "/bin/sh"
+        assert launches_bundled_cao_server(shimmed)
+        other = apply_cwd_shim({**self.PLUGIN_OPS, "args": ["some-tool", "cao-ops-mcp-server"]})
+        assert not launches_bundled_cao_server(other)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            # Not CAO's shim: another sh script, or the shim's text with another label.
+            {"command": "/bin/sh", "args": ["-c", "exec cao-mcp-server"]},
+            {"command": "/bin/sh", "args": ["-c", 'exec "$@"', "x", "cao-mcp-server"]},
+            {
+                "command": "sh",
+                "args": [
+                    "-c",
+                    'cd -- "$1" && shift && exec "$@"',
+                    "cao-cwd-shim",
+                    "/d",
+                    "cao-mcp-server",
+                ],
+            },
+            {
+                "command": "/bin/sh",
+                "args": ["-c", 'cd -- "$1" && shift && exec "$@"', "cao-cwd-shim", "/d"],
+            },
+        ],
+    )
+    def test_other_shell_wrappers_are_custom_processes(self, entry):
+        assert not launches_bundled_cao_server(entry)
+
+    @pytest.mark.parametrize(
+        "launcher, option",
+        [(["uvx"], o) for o in sorted(_UV_VALUE_OPTIONS)]
+        + [(["uv", "run"], o) for o in sorted(_UV_VALUE_OPTIONS)]
+        + [(["uv", "tool", "run"], o) for o in sorted(_UV_VALUE_OPTIONS)]
+        + [(["pipx", "run"], o) for o in sorted(_PIPX_VALUE_OPTIONS)],
+    )
+    def test_a_launcher_option_value_is_not_the_program(self, launcher, option):
+        """Every value option of uv and pipx consumes its argument, both ways:
+        the server after the value counts, and a value naming the server does
+        not make the next program count."""
+        command, *head = launcher
+        server = {
+            "command": command,
+            "args": [*head, option, "cli-agent-orchestrator", "cao-mcp-server"],
+        }
+        other = {"command": command, "args": [*head, option, "cao-mcp-server", "some-tool"]}
+        assert launches_bundled_cao_server(server)
+        assert not launches_bundled_cao_server(other)
+
+    @pytest.mark.parametrize(
+        "entry, expected",
+        [
+            (
+                {
+                    "command": "uvx",
+                    "args": ["--refresh-package", "cli-agent-orchestrator", "cao-mcp-server"],
+                },
+                True,
+            ),
+            ({"command": "uvx", "args": ["--exclude-newer", "2026-01-01", "cao-mcp-server"]}, True),
+            ({"command": "uvx", "args": ["--prerelease", "allow", "cao-mcp-server"]}, True),
+            (
+                {
+                    "command": "uv",
+                    "args": ["run", "--extra", "mcp", "--group", "dev", "cao-mcp-server"],
+                },
+                True,
+            ),
+            ({"command": "uvx", "args": ["--refresh", "--offline", "-q", "cao-mcp-server"]}, True),
+            ({"command": "uv", "args": ["--directory", "/src/cao", "run", "cao-mcp-server"]}, True),
+            ({"command": "pipx", "args": ["run", "--backend", "uv", "cao-mcp-server"]}, True),
+            (
+                {"command": "uvx", "args": ["--upgrade-package", "cao-mcp-server", "some-tool"]},
+                False,
+            ),
+        ],
+    )
+    def test_uv_and_pipx_options_from_their_help(self, entry, expected):
+        assert launches_bundled_cao_server(entry) is expected
+
+    def test_the_resolver_fallback_counts_whatever_the_interpreter_is_called(self, monkeypatch):
+        """resolve_cao_mcp_command falls back to ``sys.executable -m <module>``.
+        Claude Code and Copilot check the resolved entry, so that form must count
+        even when the interpreter is not named python."""
+        monkeypatch.setattr(f"{MOD}.sys.executable", "/opt/rt/bin/my-interpreter")
+        monkeypatch.setattr(f"{MOD}.shutil.which", lambda *_a, **_k: None)
+        command, args = resolve_cao_mcp_command("cao-mcp-server", [])
+        assert command == "/opt/rt/bin/my-interpreter"
+        assert launches_bundled_cao_server({"command": command, "args": args})

@@ -112,7 +112,11 @@ def check_box(
     )
     ssh = runner.run(["ssh", "-o", "ForwardAgent=no", "-V"])
     checks.append(
-        Check("OK" if _ok(ssh) else "FIX", "ssh", "installed" if _ok(ssh) else "install OpenSSH")
+        Check(
+            "OK" if _ok(ssh) else "FIX",
+            "ssh-client",
+            "installed" if _ok(ssh) else "install OpenSSH",
+        )
     )
     laptop_herdr_version = ""
     if box.mode == "herdr":
@@ -224,7 +228,7 @@ def check_box(
     if not prerequisites:
         checks.extend(
             [
-                Check("SKIP", "ssh", "prerequisites need fixes"),
+                Check("SKIP", "ssh-connect", "prerequisites need fixes"),
                 Check("SKIP", "cao-server /health", "needs SSH first"),
             ]
         )
@@ -235,7 +239,7 @@ def check_box(
     checks.append(
         Check(
             "OK" if _ok(remote) else "FIX",
-            "ssh",
+            "ssh-connect",
             "connected" if _ok(remote) else "SSH connection failed",
         )
     )

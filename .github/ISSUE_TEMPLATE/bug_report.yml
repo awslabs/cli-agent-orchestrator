@@ -1,0 +1,111 @@
+name: Bug report
+description: Report something in CAO that does not work as documented.
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not report security vulnerabilities here.** Report them privately as described in the
+        [security policy](https://github.com/awslabs/cli-agent-orchestrator/security/policy).
+
+        Before you file, search the [existing issues](https://github.com/awslabs/cli-agent-orchestrator/issues?q=is%3Aissue),
+        open and recently closed. Ask questions in
+        [Discussions](https://github.com/awslabs/cli-agent-orchestrator/discussions).
+  - type: input
+    id: cao-version
+    attributes:
+      label: CAO version
+      description: The output of `cao --version`. For a source install from `main`, add the commit.
+      placeholder: cao --version
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider
+      description: The provider CLI the bug involves.
+      options:
+        - Not applicable
+        - kiro_cli (Kiro CLI)
+        - claude_code (Claude Code)
+        - codex (Codex CLI)
+        - kimi_cli (Kimi CLI)
+        - qwen_cli (Qwen Code)
+        - copilot_cli (GitHub Copilot CLI)
+        - opencode_cli (OpenCode CLI)
+        - hermes (Hermes)
+        - cursor_cli (Cursor CLI)
+        - antigravity_cli (Antigravity CLI)
+        - omp (Oh My Pi)
+        - grok_cli (Grok Build CLI)
+        - mcode (MiniMax Code)
+        - vibe (Mistral Vibe)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: provider-version
+    attributes:
+      label: Provider CLI version
+      description: The version the provider CLI itself reports, if a provider is involved.
+      placeholder: e.g. the output of kiro-cli --version
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      description: CAO supports macOS and Linux. On Windows it runs under WSL2.
+      options:
+        - macOS
+        - Linux
+        - Windows (WSL2)
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Install method
+      options:
+        - uv tool install from git (main)
+        - PyPI release
+        - Source checkout
+        - Devcontainer feature
+        - Other
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The commands you ran and the agent profiles involved, in order.
+      placeholder: |
+        1. cao launch --agents code_supervisor
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead, including any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Relevant lines from `~/.aws/cli-agent-orchestrator/logs/cao_<timestamp>.log`
+        (or `$CAO_HOME_DIR/logs/`). Remove tokens, keys and other secrets before you paste.
+      render: shell
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Local changes, tmux version, or anything unusual about your environment.

@@ -17,7 +17,6 @@ const TABLE = {
   contextPercent: ["heuristic", "logic", "contextPercent"],
   releasedToast: ["held while you were busy", "logic", "toastStep"],
   knownGap: ["known gap: a done agent asking in prose is not counted", "logic", "knownGapNote"],
-  recap: ["the agent's own words", "logic", "parseRecap"],
   startedByFlow: ["inferred from the session name", "logic", "flowOfSession"],
   flowRoutesMissing: ["needs a CAO change", "flows", "routesState"],
   flowRuns: ["needs a CAO change", "flows", "flowRunsNote"],
@@ -31,8 +30,8 @@ const TABLE = {
 const EXPECTED = Object.keys(TABLE);
 const load = (m) => import(new URL(m, import.meta.url).href);
 
-test("the table has 15 surfaces and the registry has exactly one entry per key", () => {
-  assert.equal(EXPECTED.length, 15);
+test("the table has 14 surfaces and the registry has exactly one entry per key", () => {
+  assert.equal(EXPECTED.length, 14);
   assert.deepEqual(Object.keys(HONESTY_SOURCES).sort(), [...EXPECTED].sort());
 });
 
@@ -51,9 +50,9 @@ test("every surface is produced by the function and module the table names", () 
   }
 });
 
-test("the table holds the 13 distinct label texts and is frozen", () => {
+test("the table holds the 12 distinct label texts and is frozen", () => {
   const texts = new Set(Object.values(TABLE).map(([text]) => text));
-  assert.equal(texts.size, 13);
+  assert.equal(texts.size, 12);
   assert.deepEqual([...new Set(Object.values(HONESTY))].sort(), [...texts].sort());
   assert.ok(Object.isFrozen(HONESTY));
   assert.throws(() => { HONESTY.heuristic = "changed"; }, TypeError);

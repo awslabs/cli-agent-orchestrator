@@ -196,6 +196,7 @@ def test_refuses_anything_but_ubuntu_2404_arm64(sandbox, os_id, version, arch) -
         ({"BOX_UID": "0"}, "BOX_UID must be"),
         ({"BOX_USER": "x; rm"}, "plain Linux user name"),
         ({"BOX_HOME": "/home/cao-herdr/a b"}, "BOX_HOME must be"),
+        ({"BOX_HOME": "/home/cao-herdr/café"}, "BOX_HOME must be"),
         ({"BOX_HOME": "/home/cao-herdr/a|b"}, "BOX_HOME must be"),
         ({"BOX_HOME": "/Users/../etc"}, "contain .."),
         ({"DATA_VOLUME_ID": "vol-123"}, "DATA_VOLUME_ID looks like"),
@@ -309,17 +310,27 @@ def test_a_crlf_ssh_key_in_a_settings_file_is_accepted(sandbox) -> None:
     assert authorized_keys.read_text(encoding="utf-8").endswith("IFakeKey\n")
 
 
-def test_an_unusable_ed25519_host_key_does_not_fail_a_completed_run(sandbox) -> None:
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("ssh-rsa AAAA-not-an-ed25519-key", []),
+        ("ssh-ed25519 AAAA!BB/", []),
+        ("ssh-ed25519 AAAA+B/= fixture", ["HOST KEY: ssh-ed25519 AAAA+B/="]),
+    ],
+)
+def test_bootstrap_reports_only_the_ed25519_host_key_fields(sandbox, line, expected) -> None:
     root = make_root(sandbox.root)
     seed_volume_box_env(root)
     host_key = root / "etc" / "ssh" / "ssh_host_ed25519_key.pub"
     host_key.parent.mkdir(parents=True)
-    host_key.write_text("ssh-rsa AAAA-not-an-ed25519-key\n", encoding="utf-8")
+    host_key.write_text(line + "\n", encoding="utf-8")
     arm_stubs(sandbox, skip=frozenset(FILE_TOOLS))
 
     result = sandbox.run("bootstrap.sh", "--root", str(root), **VOLUME_SETTINGS)
 
     assert result.returncode == 0, result.stdout + result.stderr
+    reports = [row for row in result.stdout.splitlines() if row.startswith("HOST KEY:")]
+    assert reports == expected
 
 
 def test_data_mount_never_allows_home(sandbox) -> None:

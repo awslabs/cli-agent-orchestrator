@@ -28,9 +28,11 @@ from typing import Any, Iterator, Literal, Optional
 import frontmatter
 from jsonschema import Draft202012Validator as _Draft202012Validator
 from jsonschema import ValidationError, validators
+from pydantic import ValidationError as ModelValidationError
 
 from cli_agent_orchestrator.constants import ROLE_TOOL_DEFAULTS
 from cli_agent_orchestrator.models.agent_profile import (
+    AgentProfile,
     ProfileParamDecl,
     param_declaration_problems,
 )
@@ -222,6 +224,11 @@ class _FindingCollector:
         """Record omission without counting or exhausting the producer."""
         if self._omitted_severity is None or severity == "error":
             self._omitted_severity = severity
+
+    def has_errors(self) -> bool:
+        return self._omitted_severity == "error" or any(
+            finding.severity == "error" for finding in self._findings
+        )
 
     def has_error_under(self, key: str) -> bool:
         """Whether an error added so far has the path ``key`` or a path below it."""
@@ -493,8 +500,8 @@ def validate_frontmatter(metadata: dict) -> list[ValidationMessage]:
 
     Returns a bounded prefix in stable producer order: deprecated fields, then
     non-string mapping keys, then a bounded JSON-Schema prefix sorted by path,
-    then the ``params`` rules the schema does not state, then ``allowedTools``
-    vocabulary warnings, then the role check. At most ``_MAX_FINDINGS`` are
+    then the extra ``params`` rules and, if no errors were found, the profile
+    model checks, then ``allowedTools`` and role warnings. At most ``_MAX_FINDINGS`` are
     returned, including one final omission marker when the shared count or
     aggregate-text budget fills. An empty list means the profile is valid with no
     advisories.
@@ -564,6 +571,17 @@ def _check_frontmatter(metadata: dict) -> tuple[list[ValidationMessage], bool]:
         if not _collect_param_rule_findings(metadata["params"], sampled_errors, collector):
             return collector.finalize(), False
         params_passed = not collector.has_error_under("params")
+
+    # The loader supplies a missing description. Keep the stricter schema and
+    # params diagnostics instead of reporting the same failure twice.
+    if not collector.has_errors():
+        try:
+            AgentProfile.model_validate({"description": "", **metadata})
+        except ModelValidationError as exc:
+            for detail in exc.errors(include_input=False, include_url=False):
+                path = ".".join(map(str, detail["loc"])) or "(root)"
+                if not collector.add(ValidationMessage("error", detail["msg"], path)):
+                    return collector.finalize(), params_passed
 
     # 5. allowedTools vocabulary check (advisory, not blocking).
     #

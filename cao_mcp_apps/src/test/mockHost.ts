@@ -18,6 +18,17 @@ export type ToolImpl = (
   args: Record<string, unknown>,
 ) => unknown | Promise<unknown>;
 
+/**
+ * Return this from a tool to model a server-side tool failure. FastMCP does not
+ * reject the `tools/call` request when a tool raises; it answers with a
+ * `CallToolResult` whose `isError` is true, whose `content` holds the error
+ * text, and which has no `structuredContent`. Throwing from a `ToolImpl`
+ * models something else: a JSON-RPC error response.
+ */
+export class ToolFailure {
+  constructor(readonly text: string) {}
+}
+
 type Listener = (event: { data: unknown; origin: string }) => void;
 
 /** Minimal Window stand-in: message listeners + interval timers. */
@@ -190,6 +201,13 @@ export class MockHost {
       }
       try {
         const structured = await impl(args);
+        if (structured instanceof ToolFailure) {
+          this.reply(id, {
+            content: [{ type: "text", text: structured.text }],
+            isError: true,
+          });
+          return;
+        }
         this.reply(id, this.wrapToolResult(structured));
       } catch (err) {
         this.replyError(id, err instanceof Error ? err.message : "tool failed");

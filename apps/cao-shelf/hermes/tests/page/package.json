@@ -1,0 +1,15 @@
+{
+  "name": "hermes-cao-shelf-page-tests",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Renders desktop/plugin.js in jsdom against a scripted plugin API. React matches the Hermes desktop app.",
+  "scripts": {
+    "test": "node --test page.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "25.0.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  }
+}

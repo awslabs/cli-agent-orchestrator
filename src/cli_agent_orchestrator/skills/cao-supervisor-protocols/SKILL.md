@@ -104,6 +104,17 @@ Other providers may still emit prompts in their terminal output without reportin
 3. End the turn so asynchronous worker messages can be delivered.
 4. When messages arrive, synthesize the results and continue the workflow.
 
+## Optional Comprehension Gate
+
+Some workflows pause after each Reviewer report until the user understands the slice. For this gate, assign a worker that loads the `cao-code-coach` skill, with a profile that has `role: reviewer` and no rules to use memory tools or to write output files. The built-in `reviewer` profile has both kinds of rule, which conflict with coach Hard Rules 1-2. On providers with soft enforcement, the prompt is all that keeps the worker read-only.
+
+1. Keep each slice to at most about 80-120 changed code lines, and split a larger slice into several gates. In the assign message, give the slice (a diff file, or files with line ranges), the Reviewer report, and your own terminal ID.
+2. `COACH_READY` only means that the gate opened; it is not the result. Unlike step 4 of the Practical Workflow, do not synthesize and continue: tell the user the coach terminal ID, where Question 1 waits (the `terminal_id` of the `assign` result, or the ID in the automatic `[Message from terminal <id>. ...` suffix), then end the turn and keep waiting.
+3. The delivered `COACH_READY` ends your wait for the coach's reply, so CAO sends no `[CAO worker ended]` notice if the coach terminal crashes or closes before `GATE_STATUS`. If the coach terminal has ended or is gone before `GATE_STATUS` (a check shows it, or the user tells you), treat the gate as `STOPPED_BEFORE_MASTERY` with every Reviewer finding undecided.
+4. The final report closes the gate. It starts with `GATE_STATUS`, and its status is `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL`, or `STOPPED_BEFORE_MASTERY`.
+5. On `STOPPED_BEFORE_MASTERY`, route nothing yet and do not continue as if the user were certified. Ask the user whether to waive the gate or to resume it; to resume, assign the gate again.
+6. After `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL`, or a stop that the user waived, send `ACCEPTED_EDITS` to the developer and the `REJECTED_FINDINGS` reasons to the Reviewer. Send `UNDECIDED_FINDINGS` to the user or the developer, as your workflow decides.
+
 ## Reliability Guidelines
 
 - Tell workers exactly what deliverable they should return.

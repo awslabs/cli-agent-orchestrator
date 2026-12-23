@@ -39,10 +39,11 @@ FROM python:3.12-slim AS builder
 WORKDIR /build
 RUN pip install --no-cache-dir build
 
-# Only what the wheel build needs (keeps cache stable across doc/web changes).
+# Only what the wheel build needs, including the packaged setup guides.
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY scripts/hatch_build_tui_tag.py scripts/
 COPY src/ src/
+COPY docs/setup/ docs/setup/
 
 RUN python -m build --wheel --outdir /build/dist
 

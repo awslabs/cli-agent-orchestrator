@@ -9,6 +9,7 @@ system is a recording stub, and a dry run must never call one.
 from __future__ import annotations
 
 import hashlib
+import shutil
 from pathlib import Path
 import re
 
@@ -25,9 +26,9 @@ from remote_ec2_support import (
 VOLUME = {**BOOTSTRAP_SETTINGS, "DATA_VOLUME_ID": FAKE_VOLUME_ID}
 
 
-def dry_run(sandbox, fake: FakeSystem, *flags: str, **settings: str):
+def dry_run(sandbox, fake: FakeSystem, *flags: str, script: str = "bootstrap.sh", **settings: str):
     env = fake.build()
-    return sandbox.run("bootstrap.sh", "--dry-run", *flags, **{**env, **settings})
+    return sandbox.run(script, "--dry-run", *flags, **{**env, **settings})
 
 
 def assert_stopped_without_formatting(sandbox, result, message: str) -> None:
@@ -433,10 +434,18 @@ def test_a_claude_folder_linked_to_the_unit_folder_is_refused(sandbox) -> None:
 def test_a_checkout_inside_the_box_users_home_is_refused(sandbox) -> None:
     # Root sources and runs the sample's files: in the home, any agent could
     # change them before the next re-run.
-    home = str(SAMPLE_DIR.parent)
+    # A checkout path with spaces or non-ASCII characters fails BOX_HOME
+    # validation before the containment check. Stage the sample under the test home.
+    home = sandbox.home.resolve()
+    checkout = home / "ec2"
+    (checkout / "bin").mkdir(parents=True)
+    for name in ("bootstrap.sh", "bin/lib-cao-box.sh"):
+        shutil.copyfile(SAMPLE_DIR / name, checkout / name)
+
     fake = FakeSystem(sandbox)
     fake.home_owner = "1001"
-    result = dry_run(sandbox, fake, **{**BOOTSTRAP_SETTINGS, "BOX_HOME": home})
+    settings = {**BOOTSTRAP_SETTINGS, "BOX_HOME": str(home)}
+    result = dry_run(sandbox, fake, script=str(checkout / "bootstrap.sh"), **settings)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "inside the box user's home" in result.stderr
     assert "/opt/cao-box-src" in result.stderr

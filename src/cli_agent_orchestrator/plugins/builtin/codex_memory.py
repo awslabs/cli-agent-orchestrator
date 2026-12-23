@@ -138,6 +138,8 @@ class CodexMemoryPlugin(CaoPlugin):
     @hook("post_create_terminal")
     async def on_post_create_terminal(self, event: PostCreateTerminalEvent) -> None:
         """Write the <cao-memory> block into <cwd>/AGENTS.md."""
+        if event.frozen_memory_only:
+            return
 
         if event.provider != "codex":
             return

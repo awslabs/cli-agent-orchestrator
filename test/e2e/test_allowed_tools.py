@@ -1045,3 +1045,37 @@ class TestQwenCliAllowedTools:
             agent_profile="developer",
             allowed_tools="@builtin,fs_read,@cao-mcp-server",
         )
+
+
+# ---------------------------------------------------------------------------
+# Mistral Vibe provider — prompt-only enforcement via the security prompt
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.e2e
+class TestVibeAllowedTools:
+    """E2E allowedTools tests for Mistral Vibe's prompt-only tool policy."""
+
+    @pytest.mark.xfail(
+        reason="Mistral Vibe has prompt-level rather than native tool enforcement",
+        strict=False,
+    )
+    def test_restricted_supervisor_refuses_bash(self, require_vibe):
+        """A Vibe supervisor told to use only @cao-mcp-server should not execute bash."""
+        _run_restricted_tool_test(
+            provider="vibe",
+            agent_profile="code_supervisor",
+            allowed_tools="@cao-mcp-server",
+        )
+
+    def test_unrestricted_developer_can_bash(self, require_vibe):
+        """A Vibe developer with wildcard allowedTools can execute bash."""
+        _run_unrestricted_tool_test(provider="vibe", agent_profile="developer")
+
+    def test_allowed_tools_stored_in_metadata(self, require_vibe):
+        """Vibe allowed-tools metadata survives the API round trip."""
+        _run_allowed_tools_stored_test(
+            provider="vibe",
+            agent_profile="developer",
+            allowed_tools="@builtin,fs_read,@cao-mcp-server",
+        )
