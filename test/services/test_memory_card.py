@@ -525,7 +525,7 @@ def test_gists_are_given_in_rank_order_until_the_next_one_does_not_fit():
 
 
 def test_a_short_list_has_the_whole_target_too():
-    cards = _cards([_note(LONG, key=f"note-{n}" + "-long" * 8) for n in range(9)])
+    cards = _cards([_note(LONG, key=f"note-{n}" + "-long" * 7) for n in range(9)])
 
     assert 2400 - 110 < _size(cards) <= 2400
     assert all("gist" in card for card in cards)

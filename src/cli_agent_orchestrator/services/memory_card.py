@@ -18,7 +18,8 @@ from cli_agent_orchestrator.services.memory_service import MemoryService
 #: Goes once into every reply with cards. Its size counts towards the target.
 NEXT_STEP = (
     "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) "
-    "before you rely on it, unless whole is true."
+    "before you rely on it, unless whole is true. "
+    'If a note doesn\'t answer, open the next card, or recall with detail="full".'
 )
 
 # Decided 2026-12-23, up from 2,048: about half of ten results are lessons, whose gists always stay.

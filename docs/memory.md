@@ -570,7 +570,7 @@ order, and a `next` line that says how to open a note.
 {"success": true,
  "cards": [{"key": "resource-gate", "scope": "global", "type": "feedback",
             "date": "2026-12-02", "gist": "Run the gate before each worker."}],
- "next": "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) before you rely on it, unless whole is true."}
+ "next": "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) before you rely on it, unless whole is true. If a note doesn't answer, open the next card, or recall with detail=\"full\"."}
 ```
 
 - A card always has `key`, `scope`, `type` and `date` (the latest edit). `gist` is

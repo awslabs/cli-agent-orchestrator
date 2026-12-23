@@ -212,6 +212,17 @@ def test_on_replies_with_cards(recall, on_server, arguments):
     assert asked["include_v2_fields"] is True and asked["detail"] == "full"
 
 
+def test_the_next_line_says_what_to_do_when_a_note_does_not_answer(recall, on_server):
+    line = recall(on_server, _profile())["next"]
+
+    assert "memory_get(key=<key>, scope=<scope>)" in line
+    assert line.endswith(
+        'If a note doesn\'t answer, open the next card, or recall with detail="full".'
+    )
+    # Recall lists the newest note first unless another ranking is chosen.
+    assert "best" not in line.lower()
+
+
 @pytest.mark.parametrize("detail,v2", list(OFF_REPLIES))
 def test_on_still_gives_full_and_snippet_when_asked(recall, on_server, monkeypatch, detail, v2):
     monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: v2)
