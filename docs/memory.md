@@ -1080,6 +1080,7 @@ cao memory lint --scope project --format json
 
 # Compact wiki topics with the LLM compiler (repair sweep)
 cao memory compact --scope global
+cao memory compact --scope federated
 cao memory compact --key testing-framework
 
 # Rebuild metadata and indexes from canonical topic files
