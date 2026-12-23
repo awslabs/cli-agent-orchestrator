@@ -62,7 +62,7 @@ jobs:
   e2e-mock:
     name: E2E (mock_cli)
     runs-on: ubuntu-latest
-    # Above the sum of its step timeouts (59), so a step timeout fires first and
+    # Above the sum of its step timeouts (62), so a step timeout fires first and
     # the log step below still runs.
     timeout-minutes: 65
     permissions:
@@ -108,10 +108,10 @@ jobs:
         timeout-minutes: 4
         uses: ./.github/actions/install-claude-code
       - name: Run real Claude Code e2e against a fake model
-        # The tests' own HTTP and polling waits add up to about 20.5 min (about 14 min
-        # for test_claude_code_fake_llm.py, 6.5 min for test_cao_shelf_claude_code.py), so a
+        # The tests' own HTTP and polling waits add up to about 24 min (about 13 min
+        # for test_claude_code_fake_llm.py, 11 min for test_cao_shelf_claude_code.py), so a
         # slow run fails inside pytest, with its summary, before this fires. ~2 min normally.
-        timeout-minutes: 22
+        timeout-minutes: 25
         env:
           CAO_MUST_RUN: e2e-claude-fake
           CAO_E2E_CLAUDE_BIN: /usr/local/bin/claude

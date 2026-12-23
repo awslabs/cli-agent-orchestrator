@@ -172,8 +172,9 @@ The first file (`test_claude_code_fake_llm`) tests handoff and MCP wiring.
 The second (`test_cao_shelf_claude_code`) drives the CAO Shelf backend
 (shelf-core `Actions`, wired as `cao_shelf/http.py` does). A model chosen at
 Start must reach CAO and the request that Claude Code sends to the model API.
-With no model, Claude Code uses its own default. A Shelf Ask must reach the
-agent, and a Shelf Stop must end the session. Both share the
+With no model, Claude Code uses its own default. A model that the provider does
+not apply (`mock_cli`) must come back as `model_honored: false`. A Shelf Ask
+must reach the agent, and a Shelf Stop must end the session. Both share the
 `fake_llm` and `claude_cao_server` fixtures from `test/e2e/conftest.py` and
 helpers from `test/e2e/claude_fake.py`. They start their own private tmux
 server under `/tmp` and stop it when the module finishes.

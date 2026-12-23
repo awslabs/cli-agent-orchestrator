@@ -125,7 +125,7 @@ def _ask_and_wait(
 
 
 def _delete(base: str, started: Dict[str, Any]) -> None:
-    requests.delete(f"{base}/sessions/{cao_session_name(started['session'])}", timeout=60)
+    requests.delete(f"{base}/sessions/{cao_session_name(started['session'])}", timeout=30)
 
 
 def test_a_model_chosen_at_start_reaches_claude_code(shelf, claude_cao_server, fake_llm, tmp_path):
