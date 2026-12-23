@@ -11,6 +11,14 @@ components, API adapter and navigation.
 | `types.ts` | Generated from `../schemas/*.json` by `kiro-crew/ui/scripts/gen-types.mjs`. |
 | `format.ts` | Date and age formatting: `fmtAge`, `ageSince`, `ageWords`, `hours`, `helperName`. |
 | `styles.ts` | CSS string using host tokens only. Injected as `<style data-cao-shelf>`. |
+| `api.ts` | `ShelfError` and `ShelfApi` interface. Each host supplies a concrete adapter. |
+| `chat.ts` | `NEUTRAL_SENTENCES` error map and `relayErrorText(e, sentences)`. Each host spreads these into its own full map and adds host-specific entries. |
+| `context.ts` | `ShelfCtx` interface and `ShelfContext` React context. |
+| `logic/shelf.ts` | `caoProblem()`, `statusText()`, `tagVariant()`, `tagText()`, tier logic, `groupByTier()`, `loadTiers()`, `NAME_RE`, `newStartKey()`. |
+| `logic/answers.ts` | `DELIVERY` map and `deliveryText()`. Answer delivery status text. |
+| `logic/stops.ts` | `OUTCOME` map and `StopTarget` type. Stop outcome text. |
+| `logic/relays.ts` | Host-neutral relay text: `NO_CONDUCTOR`, `PENDING_SHORT`. Texts that name a host product stay in the host. |
+| `hooks/useShelf.ts` | Host-neutral poll hook `useShelfCore()`. Accepts `apiFn`, `toError`, `enabled`; each host wraps it with its SDK. |
 | `Section.tsx` | A titled section with a count and a grid. Uses only React. |
 
 ## Rules
@@ -26,7 +34,14 @@ Vite's `import.meta.glob` (always refused) and `new URL(…, import.meta.url)`
 assets. The Kiro Crew install test
 (`kiro-crew/tests/test_cao_shelf_install_sh.py`) checks the bundle input hash.
 
-**Only `.ts`, `.tsx` and `.md` files.** The same test refuses any other file
+**No host-specific words.** `kiro-crew/ui/test/shared/no-host-words.test.ts`
+reads every source file (except the top-level `README.md` and the generated
+top-level `types.ts`) and
+fails if the text contains `Kiro Crew`, `kirocrew`, `kas backend`,
+`claude backend`, `install.sh` or `Hermes` (case-insensitive). Text that
+names a host product stays in the host's own source tree.
+
+**Only `.ts`, `.tsx` and `.md` files.** `shared-imports.test.ts` also refuses any other file
 in this folder (`.js`, `.mts`, `.cts`, `.d.ts`, `.json`, `.css` and so on),
 so no file type can reach a host build without the import check reading it.
 

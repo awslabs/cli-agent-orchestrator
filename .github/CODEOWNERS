@@ -59,6 +59,7 @@
 # colour rules scan.
 /apps/cao-shelf/kiro-crew/ui/test/shared-imports.test.ts @awslabs/multiq
 /apps/cao-shelf/kiro-crew/ui/test/check-shared-imports.ts @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/test/shared/no-host-words.test.ts @awslabs/multiq
 /apps/cao-shelf/kiro-crew/ui/test/page-sources.ts @awslabs/multiq
 # The rig gate's pytest settings (which files and functions count as tests); CI passes it with -c.
 /examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini @awslabs/multiq
