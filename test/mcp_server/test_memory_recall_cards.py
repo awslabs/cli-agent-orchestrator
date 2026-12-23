@@ -7,14 +7,17 @@ import copy
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from types import ModuleType
 from typing import Any, Optional
 
 import pytest
 from fastmcp import Client
 
+import cli_agent_orchestrator
 from cli_agent_orchestrator.mcp_server import server as off_server
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.memory import Memory
@@ -337,6 +340,34 @@ def test_on_a_note_whose_key_memory_get_rewrites_has_its_text_on_the_card(
     assert "content" not in plain and plain["gist"]
     assert (card["key"], card["content"]) == (key, found[1].content)
     assert "gist" not in card and "open_with" not in card
+
+
+def test_no_text_tells_an_agent_to_open_a_note_whose_text_is_on_the_card(recall, on_server):
+    """For such a card ``memory_get`` finds nothing, or opens another note."""
+    advice = "memory_get(key="
+    skill = Path(cli_agent_orchestrator.__file__).parent / "skills/cao-memory/SKILL.md"
+    texts = {
+        "next": recall(on_server, _profile())["next"],
+        "tool": _tool(on_server)["description"],
+        "skill": skill.read_text(encoding="utf-8"),
+    }
+
+    for name, text in texts.items():
+        [sentence] = [
+            part
+            for part in re.split(r"\. |\n", text)
+            if advice in part and (name == "next" or "card" in part)
+        ]
+        assert re.search(r"unless .*\bcontent\b", sentence), name
+
+
+def test_on_an_empty_reply_has_no_next_line(recall, on_server, monkeypatch):
+    async def nothing(self: Any, **_kwargs: Any) -> list[Memory]:
+        return []
+
+    monkeypatch.setattr(MemoryService, "recall", nothing)
+
+    assert recall(on_server, _profile()) == {"success": True, "cards": []}
 
 
 def test_a_card_maker_that_fails_leaves_the_full_reply(recall, on_server, monkeypatch, caplog):
