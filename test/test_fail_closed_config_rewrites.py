@@ -90,6 +90,13 @@ ALLOWLIST: Dict[str, str] = {
         "test_an_unreadable_sidecar_holds_nothing_back_and_still_warns and "
         "test_the_record_functions_report_whether_the_record_was_written."
     ),
+    "cli_agent_orchestrator/cli/commands/memory.py::vault_init": (
+        "settings_readable() returns a bool, not a loaded document: init "
+        "refuses before creating or writing anything when it is False, and "
+        "the settings write itself goes through set_memory_setting, whose "
+        "locked rewrite re-reads settings.json fail-closed. Pinned by "
+        "test_memory_vault.py's unreadable-config init test."
+    ),
     # --- Live instances of the #737 class, found by this guard. Each rewrites the
     # --- same file it read leniently. Recorded, not fixed here: they are separate
     # --- issues (see .sweep/out/guard.md for GH#737).
