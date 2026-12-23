@@ -139,8 +139,9 @@ def test_label_set_matches_classifier_and_source_has_only_label_writes():
 
 def test_no_exemptions_or_ci_gate_wiring():
     config = (ROOT / ".github/zizmor.yml").read_text()
-    assert "dangerous-triggers" not in config
     assert "risk-label.yml" not in config
+    # Another workflow may have its own exception, but the rule must stay on for this one.
+    assert not yaml.safe_load(config)["rules"].get("dangerous-triggers", {}).get("disable")
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     assert "risk_label" not in str(ci["jobs"])
     gate = ci["jobs"].get("ci-gate", {})
