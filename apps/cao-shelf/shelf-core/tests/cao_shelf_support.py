@@ -110,6 +110,9 @@ class FakeCao:
         self.calls: List[Tuple[str, str, Dict[str, str]]] = []
         self.bodies: List[Optional[bytes]] = []
         self.mode = "ok"  # ok | down | slow | 401 | 500 | badshape
+        # what POST /sessions says in ``model_honored`` when a model was asked for:
+        # True, False, or "absent" (the field is left out, as an older CAO does)
+        self.model_honored: Any = True
         self.profiles: List[Dict[str, Any]] = [
             {"name": "developer", "description": "writes code", "source": "built-in"},
             {"name": "supervisor", "description": "coordinates"},
@@ -279,8 +282,11 @@ class FakeCao:
                     "status": "idle",
                     "session_name": name,
                     "model": model_val,
-                    "model_honored": True if model_val else None,
                 }
+                if model_val and self.model_honored != "absent":
+                    term["model_honored"] = self.model_honored
+                elif not model_val:
+                    term["model_honored"] = None
                 self.sessions[name] = {
                     "row": {"id": name, "name": name, "status": "detached"},
                     "terminals": [term],

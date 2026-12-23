@@ -769,6 +769,32 @@ def test_start_with_model_returns_model_honored(rig: ActionsRig) -> None:
     assert got["model_honored"] is True
 
 
+@pytest.mark.parametrize(
+    ("cao_says", "shelf_says"), [(False, False), ("absent", None), ("yes", None)]
+)
+def test_start_passes_on_what_cao_said_about_the_model(
+    rig: ActionsRig, cao_says, shelf_says
+) -> None:
+    """CAO's ``model_honored`` goes to the page as it is; a missing or non-bool value becomes null."""
+    rig.cao.model_honored = cao_says
+    body = {
+        "idempotency_key": f"{31:032x}",
+        "name": "mh-said",
+        "agent_profile": "developer",
+        "working_directory": "/w",
+        "model": "pinned-elsewhere",
+    }
+    got = rig.actions.start(body)
+    validate("actions.schema.json", got, "StartResponse")
+    assert got["model_honored"] is shelf_says
+    # a retry of the same Start gets the first answer, with the same model_honored, and no new launch
+    posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
+    rig.cao.model_honored = True
+    again = rig.actions.start(body)
+    assert again == got
+    assert [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"] == posts
+
+
 def test_start_without_model_omits_model_honored(rig: ActionsRig) -> None:
     got = rig.actions.start(
         {

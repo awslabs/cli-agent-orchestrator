@@ -12,7 +12,9 @@ They prove that:
 1. A model chosen at Start goes to CAO, CAO records it as honoured, Claude Code asks the model
    API for that model, and the Shelf Ask reaches the agent and gets the reply.
 2. With no model, Claude Code asks for its own default.
-3. Stop (plan, then execute) ends the real session.
+3. When the provider does not take the model (mock_cli never does), the Shelf Start answer says
+   ``model_honored: false``, as CAO records it.
+4. Stop (plan, then execute) ends the real session.
 
 Run locally (``claude`` on PATH, or ``CAO_E2E_CLAUDE_BIN``):
 
@@ -85,11 +87,13 @@ def shelf(
         poller.stop()
 
 
-def _start(shelf: Actions, workdir: Path, model: Optional[str]) -> Dict[str, Any]:
+def _start(
+    shelf: Actions, workdir: Path, model: Optional[str], provider: str = "claude_code"
+) -> Dict[str, Any]:
     body: Dict[str, Any] = {
         "idempotency_key": uuid.uuid4().hex,
         "agent_profile": "developer",
-        "provider": "claude_code",
+        "provider": provider,
         "working_directory": str(workdir),
         "name": f"shelf-e2e-{uuid.uuid4().hex[:10]}",
     }
@@ -164,6 +168,20 @@ def test_with_no_model_claude_code_uses_its_default(shelf, claude_cao_server, fa
         assert len(models) == 1 and MODEL not in models, models
         (default,) = models
         assert isinstance(default, str) and default.startswith("claude-"), default
+    finally:
+        _delete(base, started)
+
+
+def test_the_shelf_reports_a_model_that_cao_did_not_apply(shelf, claude_cao_server, tmp_path):
+    """mock_cli never applies a requested model (``providers/mock_cli.py`` ``honors_model``), so
+    CAO records ``model_honored: false`` and the Shelf Start answer must say so: the page
+    then tells the user the model was not used."""
+    base = claude_cao_server.url
+    started = _start(shelf, tmp_path, MODEL, provider="mock_cli")
+    try:
+        assert started["model_honored"] is False, started
+        term = requests.get(f"{base}/terminals/{started['conductor_id']}", timeout=10).json()
+        assert term["provider"] == "mock_cli" and term["model_honored"] is False, term
     finally:
         _delete(base, started)
 
