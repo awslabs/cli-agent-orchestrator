@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from 'react'
 import { toShelfError } from '../api'
 import { relayErrorText, useOpenChat } from '../chat'
 import { useShelfCtx } from '../context'
-import { modelProblem, NAME_RE, newStartKey, startModel } from 'shelf-core-ui/logic/shelf'
+import { modelNotApplied, modelProblem, NAME_RE, newStartKey, startModel } from 'shelf-core-ui/logic/shelf'
 import type { Profiles } from 'shelf-core-ui/types'
 import { Button } from './Button'
 import { Select } from './kit'
@@ -70,14 +70,17 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
       // the handshake is the session's first message; the owner's first message goes through the chat
       try {
         const r = await api.relayCreate({ start: fields, acknowledge_risk: true })
+        const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null
         if (openChat) {
           openChat(r.slot_key)
-          announce(`Session ${r.session} started; its remote control chat is open`)
+          announce(warning ?? `Session ${r.session} started; its remote control chat is open`)
         } else {
-          announce(`Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`)
+          announce(warning ?? `Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`)
         }
+        if (warning) setError(warning)
         refresh()
-        onClose()
+        if (!warning) onClose()
+        else setBusy(false)
       } catch (err) {
         setError(relayErrorText(toShelfError(err)))
         setBusy(false)
@@ -86,9 +89,12 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
     }
     try {
       const r = await api.start({ ...fields, ...(message.trim() ? { message: message.trim() } : {}) })
-      announce(`Session ${r.session} started`)
+      const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null
+      announce(warning ?? `Session ${r.session} started`)
+      if (warning) setError(warning)
       refresh()
-      onClose()
+      if (!warning) onClose()
+      else setBusy(false)
     } catch (err) {
       setError(toShelfError(err).message || 'The session was not started.')
       setBusy(false)

@@ -97,6 +97,10 @@
             "unreachable"
           ],
           "description": "Take over only: whether the replaced relay's chat got its relay-ended message. unreachable means Kiro Crew did not answer: that chat keeps relaying until it is told, and CAO Shelf posts the message again on every watch pass until it is."
+        },
+        "model_honored": {
+          "type": ["boolean", "null"],
+          "description": "Start path only: whether the provider applied the requested model. Present only when the relay was started with a model."
         }
       }
     },

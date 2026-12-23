@@ -577,7 +577,10 @@ class Actions:
         )
         if not isinstance(bare, str) or not bare:
             bare = req.get("name") or ""
-        result = {"session": bare, "conductor_id": data["id"]}
+        result: Dict[str, Any] = {"session": bare, "conductor_id": data["id"]}
+        if model is not None:
+            mh = data.get("model_honored")
+            result["model_honored"] = mh if isinstance(mh, bool) else None
         with self._lock:
             if len(self._started) >= MAX_START_RESULTS:
                 del self._started[min(self._started, key=lambda k: self._started[k][0])]

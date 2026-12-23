@@ -441,10 +441,22 @@ def test_relay_start_and_attach_with_model_sends_model_to_cao(rig: RelayRig) -> 
         }
     )
     assert out["session"] == "withmodel"
+    assert out.get("model_honored") is True
     posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
     assert len(posts) == 1
     _, _, query = posts[0]
     assert query["model"] == "claude-sonnet-4-6"
+
+
+def test_relay_start_without_model_omits_model_honored(rig: RelayRig) -> None:
+    out = rig.relays.create(
+        {
+            "acknowledge_risk": True,
+            "start": start_body("nomodel"),
+        }
+    )
+    assert out["session"] == "nomodel"
+    assert "model_honored" not in out
 
 
 def test_backend_handshake_and_templates_equal_the_contract() -> None:

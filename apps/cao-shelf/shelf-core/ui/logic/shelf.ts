@@ -109,6 +109,10 @@ export function startModel(value: string): string | undefined {
   return v === '' ? undefined : v
 }
 
+export function modelNotApplied(session: string, model: string): string {
+  return `Session ${session} started, but the provider did not apply the requested model "${model}". The session uses the provider's own default.`
+}
+
 export function groupByTier(sessions: Session[]): Record<TierKey, Session[]> {
   const g: Record<TierKey, Session[]> = { needs_you: [], live: [], parked: [], stale: [] }
   for (const s of sessions) g[s.tier].push(s)

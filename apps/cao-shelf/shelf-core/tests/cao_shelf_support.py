@@ -267,6 +267,7 @@ class FakeCao:
                 if name in self.sessions:
                     return 409, {"detail": "exists"}
                 tid = f"{abs(hash(name)) % 0xFFFFFFFF:08x}"
+                model_val = query.get("model")
                 term = {
                     "id": tid,
                     "tmux_session": name,
@@ -277,6 +278,8 @@ class FakeCao:
                     "pending_inbox_count": 0,
                     "status": "idle",
                     "session_name": name,
+                    "model": model_val,
+                    "model_honored": True if model_val else None,
                 }
                 self.sessions[name] = {
                     "row": {"id": name, "name": name, "status": "detached"},

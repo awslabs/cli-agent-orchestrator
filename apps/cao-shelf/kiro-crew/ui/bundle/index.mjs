@@ -470,6 +470,9 @@ function startModel(value) {
   const v = value.trim();
   return v === "" ? void 0 : v;
 }
+function modelNotApplied(session, model) {
+  return `Session ${session} started, but the provider did not apply the requested model "${model}". The session uses the provider's own default.`;
+}
 function groupByTier(sessions) {
   const g = { needs_you: [], live: [], parked: [], stale: [] };
   for (const s of sessions) g[s.tier].push(s);
@@ -1001,14 +1004,17 @@ function StartDialog({ onClose }) {
     if (remote) {
       try {
         const r = await api.relayCreate({ start: fields, acknowledge_risk: true });
+        const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null;
         if (openChat) {
           openChat(r.slot_key);
-          announce(`Session ${r.session} started; its remote control chat is open`);
+          announce(warning ?? `Session ${r.session} started; its remote control chat is open`);
         } else {
-          announce(`Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`);
+          announce(warning ?? `Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`);
         }
+        if (warning) setError(warning);
         refresh();
-        onClose();
+        if (!warning) onClose();
+        else setBusy(false);
       } catch (err) {
         setError(relayErrorText(toShelfError(err)));
         setBusy(false);
@@ -1017,9 +1023,12 @@ function StartDialog({ onClose }) {
     }
     try {
       const r = await api.start({ ...fields, ...message.trim() ? { message: message.trim() } : {} });
-      announce(`Session ${r.session} started`);
+      const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null;
+      announce(warning ?? `Session ${r.session} started`);
+      if (warning) setError(warning);
       refresh();
-      onClose();
+      if (!warning) onClose();
+      else setBusy(false);
     } catch (err) {
       setError(toShelfError(err).message || "The session was not started.");
       setBusy(false);

@@ -754,6 +754,46 @@ def test_start_with_model_sends_it_as_a_query_parameter(rig: ActionsRig) -> None
     assert query["model"] == "claude-sonnet-4-6"
 
 
+def test_start_with_model_returns_model_honored(rig: ActionsRig) -> None:
+    got = rig.actions.start(
+        {
+            "idempotency_key": f"{30:032x}",
+            "name": "mh-true",
+            "agent_profile": "developer",
+            "working_directory": "/w",
+            "model": "claude-sonnet-4-6",
+        }
+    )
+    validate("actions.schema.json", got, "StartResponse")
+    assert "model_honored" in got
+    assert got["model_honored"] is True
+
+
+def test_start_without_model_omits_model_honored(rig: ActionsRig) -> None:
+    got = rig.actions.start(
+        {
+            "idempotency_key": f"{31:032x}",
+            "agent_profile": "developer",
+            "working_directory": "/w",
+        }
+    )
+    validate("actions.schema.json", got, "StartResponse")
+    assert "model_honored" not in got
+
+
+def test_start_with_null_model_omits_model_honored(rig: ActionsRig) -> None:
+    got = rig.actions.start(
+        {
+            "idempotency_key": f"{32:032x}",
+            "agent_profile": "developer",
+            "working_directory": "/w",
+            "model": None,
+        }
+    )
+    validate("actions.schema.json", got, "StartResponse")
+    assert "model_honored" not in got
+
+
 def test_start_without_model_sends_no_model_parameter(rig: ActionsRig) -> None:
     rig.actions.start(
         {

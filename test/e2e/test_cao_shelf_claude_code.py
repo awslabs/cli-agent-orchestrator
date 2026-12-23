@@ -128,6 +128,7 @@ def test_a_model_chosen_at_start_reaches_claude_code(shelf, claude_cao_server, f
     base = claude_cao_server.url
     started = _start(shelf, tmp_path, MODEL)
     try:
+        assert started.get("model_honored") is True, started
         conductor = started["conductor_id"]
         term = requests.get(f"{base}/terminals/{conductor}", timeout=10).json()
         assert term["provider"] == "claude_code", term
@@ -152,6 +153,7 @@ def test_with_no_model_claude_code_uses_its_default(shelf, claude_cao_server, fa
     base = claude_cao_server.url
     started = _start(shelf, tmp_path, None)
     try:
+        assert "model_honored" not in started, started
         term = requests.get(f"{base}/terminals/{started['conductor_id']}", timeout=10).json()
         assert term["model"] is None, term
 

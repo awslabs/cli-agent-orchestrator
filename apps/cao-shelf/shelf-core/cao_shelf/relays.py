@@ -509,13 +509,16 @@ class Relays:
             conductor = str(result["conductor_id"])
             if TERMINAL_ID_RE.fullmatch(conductor) is None:
                 raise ShelfError("cao_incompatible", "CAO did not name the new conductor")
-            return self._attach(
+            out = self._attach(
                 session,
                 label or session,
                 origin="started_by_relay",
                 conductor_id=conductor,
                 start_key=key,
             )
+            if "model_honored" in result:
+                out["model_honored"] = result["model_honored"]
+            return out
 
     def _by_start_key(self, key: str) -> Optional[Dict[str, Any]]:
         with self._lock:
