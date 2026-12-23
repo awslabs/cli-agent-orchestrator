@@ -471,7 +471,7 @@ function startModel(value) {
   return v === "" ? void 0 : v;
 }
 function modelNotApplied(session, model) {
-  return `Session ${session} started, but the provider did not apply the requested model "${model}". The session uses the provider's own default.`;
+  return `Session ${session} started, but CAO did not apply the model "${model}": its provider does not take a model for this profile. The session uses the model that its profile or provider sets.`;
 }
 function groupByTier(sessions) {
   const g = { needs_you: [], live: [], parked: [], stale: [] };
@@ -959,6 +959,7 @@ function StartDialog({ onClose }) {
   const id = useId();
   const [profiles, setProfiles] = useState(null);
   const [error, setError] = useState(null);
+  const [notApplied, setNotApplied] = useState(null);
   const [profile, setProfile] = useState("");
   const [provider, setProvider] = useState("");
   const [cwd, setCwd] = useState("");
@@ -1011,10 +1012,11 @@ function StartDialog({ onClose }) {
         } else {
           announce(warning ?? `Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`);
         }
-        if (warning) setError(warning);
         refresh();
-        if (!warning) onClose();
-        else setBusy(false);
+        if (warning) {
+          setNotApplied(warning);
+          setBusy(false);
+        } else onClose();
       } catch (err) {
         setError(relayErrorText(toShelfError(err)));
         setBusy(false);
@@ -1025,20 +1027,27 @@ function StartDialog({ onClose }) {
       const r = await api.start({ ...fields, ...message.trim() ? { message: message.trim() } : {} });
       const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null;
       announce(warning ?? `Session ${r.session} started`);
-      if (warning) setError(warning);
       refresh();
-      if (!warning) onClose();
-      else setBusy(false);
+      if (warning) {
+        setNotApplied(warning);
+        setBusy(false);
+      } else onClose();
     } catch (err) {
       setError(toShelfError(err).message || "The session was not started.");
       setBusy(false);
     }
   };
   const formId = `${id}-f`;
-  const footer = /* @__PURE__ */ jsxs("div", { className: "cs-actions", children: [
+  const footer = notApplied ? (
+    // the session has started: only Close is left, so nothing can start it a second time
+    /* @__PURE__ */ jsx("div", { className: "cs-actions", children: /* @__PURE__ */ jsx(Button, { onClick: onClose, primary: true, children: "Close" }) })
+  ) : /* @__PURE__ */ jsxs("div", { className: "cs-actions", children: [
     /* @__PURE__ */ jsx(Button, { onClick: onClose, children: "Cancel" }),
     /* @__PURE__ */ jsx(Button, { type: "submit", form: formId, primary: true, disabled: !complete, busy, children: busy ? "Starting..." : "Start" })
   ] });
+  if (notApplied) {
+    return /* @__PURE__ */ jsx(Modal, { open: true, onClose, title: "Start a session", maxWidth: 520, footer, children: /* @__PURE__ */ jsx("div", { className: "cs-notice", "data-tone": "warn", role: "status", children: notApplied }) });
+  }
   return /* @__PURE__ */ jsxs(Modal, { open: true, onClose, title: "Start a session", maxWidth: 520, guardAccidentalDismiss: dirty, dismissDisabled: busy, footer, children: [
     /* @__PURE__ */ jsx("small", { className: "cs-small", children: "Nothing is sent until you press Start." }),
     /* @__PURE__ */ jsxs("form", { id: formId, onSubmit: submit, children: [

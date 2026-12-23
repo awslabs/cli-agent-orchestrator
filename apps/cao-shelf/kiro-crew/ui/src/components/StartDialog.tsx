@@ -16,6 +16,8 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
   const id = useId()
   const [profiles, setProfiles] = useState<Profiles['profiles'] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // set when the session started but CAO did not apply the chosen model: the dialog stays open to say so
+  const [notApplied, setNotApplied] = useState<string | null>(null)
   const [profile, setProfile] = useState('')
   const [provider, setProvider] = useState('')
   const [cwd, setCwd] = useState('')
@@ -77,10 +79,11 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
         } else {
           announce(warning ?? `Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`)
         }
-        if (warning) setError(warning)
         refresh()
-        if (!warning) onClose()
-        else setBusy(false)
+        if (warning) {
+          setNotApplied(warning)
+          setBusy(false)
+        } else onClose()
       } catch (err) {
         setError(relayErrorText(toShelfError(err)))
         setBusy(false)
@@ -91,10 +94,11 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
       const r = await api.start({ ...fields, ...(message.trim() ? { message: message.trim() } : {}) })
       const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null
       announce(warning ?? `Session ${r.session} started`)
-      if (warning) setError(warning)
       refresh()
-      if (!warning) onClose()
-      else setBusy(false)
+      if (warning) {
+        setNotApplied(warning)
+        setBusy(false)
+      } else onClose()
     } catch (err) {
       setError(toShelfError(err).message || 'The session was not started.')
       setBusy(false)
@@ -102,7 +106,14 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
   }
 
   const formId = `${id}-f`
-  const footer = (
+  const footer = notApplied ? (
+    // the session has started: only Close is left, so nothing can start it a second time
+    <div className="cs-actions">
+      <Button onClick={onClose} primary>
+        Close
+      </Button>
+    </div>
+  ) : (
     <div className="cs-actions">
       <Button onClick={onClose}>Cancel</Button>
       <Button type="submit" form={formId} primary disabled={!complete} busy={busy}>
@@ -110,6 +121,17 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
       </Button>
     </div>
   )
+
+  if (notApplied) {
+    return (
+      <Modal open onClose={onClose} title="Start a session" maxWidth={520} footer={footer}>
+        {/* a caution, not an error: the session started; CAO did not apply the model */}
+        <div className="cs-notice" data-tone="warn" role="status">
+          {notApplied}
+        </div>
+      </Modal>
+    )
+  }
 
   return (
     <Modal open onClose={onClose} title="Start a session" maxWidth={520} guardAccidentalDismiss={dirty} dismissDisabled={busy} footer={footer}>

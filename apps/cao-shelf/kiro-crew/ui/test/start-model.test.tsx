@@ -140,3 +140,56 @@ describe('Start dialog model field', () => {
     expect(input).toHaveAttribute('aria-invalid', 'true')
   })
 })
+
+describe('Start dialog: CAO did not apply the chosen model', () => {
+  async function startWith(user: ReturnType<typeof userEvent.setup>, remote: boolean, honored: boolean | null) {
+    // a handler returns { status, body }; a plain route value would be sent as the body itself
+    const route = remote
+      ? { 'POST /relays': () => ({ status: 201, body: { ...relayOk.body, model_honored: honored } }) }
+      : { 'POST /sessions': () => ({ status: 201, body: { ...sessionOk.body, model_honored: honored } }) }
+    const b = mockBackend({ 'GET /shelf': quiet(), 'GET /profiles': profiles, ...route })
+    render(<App />)
+    await screen.findAllByRole('article')
+    await user.click(screen.getByRole('button', { name: 'Start session' }))
+    const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
+    await within(dlg).findByRole('option', { name: /developer/ })
+    await user.type(within(dlg).getByLabelText('Working directory (required)'), '/work')
+    await user.type(within(dlg).getByLabelText('Model (optional)'), 'pinned-elsewhere')
+    if (remote) {
+      await user.click(within(dlg).getByRole('checkbox', { name: 'and remote control it' }))
+      await user.click(within(dlg).getByRole('checkbox', { name: 'I accept this risk' }))
+    }
+    await user.click(within(dlg).getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(b.writes()).toHaveLength(1))
+    return b
+  }
+
+  it.each([false, true])('says so and offers only Close (remote control: %s)', async (remote) => {
+    const user = userEvent.setup()
+    const b = await startWith(user, remote, false)
+    const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
+    const note = await within(dlg).findByRole('status')
+    expect(note).toHaveTextContent('Session x started, but CAO did not apply the model "pinned-elsewhere"')
+    expect(screen.getByTestId('live-region')).toHaveTextContent('did not apply the model "pinned-elsewhere"')
+    // the session runs: no Start is left to press, and no error is shown
+    expect(within(dlg).queryByRole('button', { name: 'Start' })).toBeNull()
+    expect(within(dlg).queryByRole('alert')).toBeNull()
+    // the footer Close (the header X has the same name and also closes)
+    const closes = within(dlg).getAllByRole('button', { name: 'Close' })
+    await user.click(closes[closes.length - 1])
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Start a session' })).toBeNull())
+    expect(b.writes()).toHaveLength(1)
+  })
+
+  it.each([
+    [false, true],
+    [false, null],
+    [true, true],
+    [true, null],
+  ])('closes as usual when it applied or did not say (remote control: %s, model_honored: %s)', async (remote, honored) => {
+    const user = userEvent.setup()
+    await startWith(user, remote, honored)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Start a session' })).toBeNull())
+  })
+})
+
