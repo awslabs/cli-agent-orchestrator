@@ -457,6 +457,19 @@ const POLL_NOTE = { hot: " (read every poll)", parked: " (read about every 15 s)
 const TIER_WORD = { needs_you: "needs you", live: "live", parked: "parked", stale: "stale" };
 const MAX_CHIPS = 5;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,58}$/;
+const MODEL_MAX = 128;
+const MODEL_RE = /[A-Za-z0-9._:/-]+/;
+function modelProblem(value) {
+  const v = value.trim();
+  if (v === "") return null;
+  if (v.length > MODEL_MAX || !new RegExp(`^${MODEL_RE.source}$`).test(v))
+    return "Letters, digits, dot, colon, slash and dash only, up to 128 characters.";
+  return null;
+}
+function startModel(value) {
+  const v = value.trim();
+  return v === "" ? void 0 : v;
+}
 function groupByTier(sessions) {
   const g = { needs_you: [], live: [], parked: [], stale: [] };
   for (const s of sessions) g[s.tier].push(s);
@@ -948,6 +961,7 @@ function StartDialog({ onClose }) {
   const [cwd, setCwd] = useState("");
   const [message, setMessage] = useState("");
   const [name, setName] = useState("");
+  const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
   const [remote, setRemote] = useState(false);
   const [accepted, setAccepted] = useState(false);
@@ -965,9 +979,10 @@ function StartDialog({ onClose }) {
     };
   }, [api]);
   const nameBad = name !== "" && !NAME_RE.test(name);
-  const complete = profile !== "" && cwd.trim() !== "" && !nameBad && (!remote || accepted);
+  const modelBad = modelProblem(model);
+  const complete = profile !== "" && cwd.trim() !== "" && !nameBad && !modelBad && (!remote || accepted);
   const ready = complete && !busy;
-  const dirty = provider !== "" || cwd !== "" || message !== "" || name !== "" || remote;
+  const dirty = provider !== "" || cwd !== "" || message !== "" || name !== "" || model !== "" || remote;
   const chosen = profiles?.find((p) => p.name === profile);
   const submit = async (e) => {
     e.preventDefault();
@@ -979,7 +994,8 @@ function StartDialog({ onClose }) {
       agent_profile: profile,
       working_directory: cwd.trim(),
       ...provider.trim() ? { provider: provider.trim() } : {},
-      ...name ? { name } : {}
+      ...name ? { name } : {},
+      ...startModel(model) !== void 0 ? { model: startModel(model) } : {}
     };
     if (remote) {
       try {
@@ -1041,6 +1057,10 @@ function StartDialog({ onClose }) {
       /* @__PURE__ */ jsx("label", { className: "cs-field", htmlFor: `${id}-n`, children: "Session name (optional)" }),
       /* @__PURE__ */ jsx(Input, { id: `${id}-n`, className: "cs-input", value: name, onChange: (e) => setName(e.target.value), "aria-invalid": nameBad, "aria-describedby": nameBad ? `${id}-ne` : void 0 }),
       nameBad ? /* @__PURE__ */ jsx("small", { id: `${id}-ne`, className: "cs-bad", role: "alert", children: "Letters, digits, dash and underscore only, starting with a letter or digit, up to 59 characters." }) : null,
+      /* @__PURE__ */ jsx("label", { className: "cs-field", htmlFor: `${id}-o`, children: "Model (optional)" }),
+      /* @__PURE__ */ jsx(Input, { id: `${id}-o`, className: "cs-input", value: model, onChange: (e) => setModel(e.target.value), "aria-invalid": !!modelBad, "aria-describedby": modelBad ? `${id}-oe` : void 0 }),
+      /* @__PURE__ */ jsx("small", { className: "cs-help", children: "Leave empty to use the profile's model, or the provider's default." }),
+      modelBad ? /* @__PURE__ */ jsx("small", { id: `${id}-oe`, className: "cs-bad", role: "alert", children: modelBad }) : null,
       /* @__PURE__ */ jsxs("label", { className: "cs-checkrow", children: [
         /* @__PURE__ */ jsx("input", { type: "checkbox", className: "cs-check", checked: remote, onChange: (e) => setRemote(e.target.checked) }),
         "and remote control it"
