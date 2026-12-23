@@ -5593,10 +5593,13 @@ def clear_reply_in_flight(message_ids: List[int], keep_open: bool = False) -> Li
         from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
         receipts_enabled = is_memory_receipt_enabled() if rows else False
-        for row, edge in zip(rows, edges):
+        for row in rows:
             row.reply_message_id = None
             if receipts_enabled and row.source == EdgeSource.ASSIGN.value:
                 row.receipt_after_id = -1
+        # Takes the write lock: a message that fails from here on finds its edge without the mark.
+        db.flush()
+        for row, edge in zip(rows, edges):
             asked = None if keep_open else db.get(InboxModel, edge.message_id or 0)
             if asked and asked.status == MessageStatus.FAILED.value:
                 if db.get(TerminalModel, edge.worker_id):

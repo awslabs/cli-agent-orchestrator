@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+import sys
+import threading
 from datetime import datetime, timedelta, timezone
 from test.services.test_delegation_callback_service import live  # noqa: F401
 from test.services.test_delegation_callback_service import (
@@ -19,7 +21,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import event
 from sqlalchemy import text as sql
+from sqlalchemy.orm import Session
 
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients.database import (
@@ -443,6 +447,34 @@ class TestFailedFollowUp:
         assert edge.message_id == follow_up
         while get_pending_messages(S, limit=1):
             _fail_next(busy, S)
+        assert list_open_edges_out_of(S) == []
+
+    def test_no_wait_is_left_when_it_and_the_reply_fail_at_the_same_moment(self, busy):
+        """The follow-up fails on another thread while CAO is about to unlink the failed reply."""
+        follow_up = _send(S, W, "follow-up")
+        _send(W, S, "progress")
+        _status(busy, TerminalStatus.IDLE)
+        busy.paste.dispatch_input.side_effect = RuntimeError("lost while typing")
+        other = threading.Thread(target=_attempt, args=(W,))
+
+        def about_to_commit(_session):
+            frame = sys._getframe()
+            while frame is not None and frame.f_code.co_name != "clear_reply_in_flight":
+                frame = frame.f_back
+            if frame is not None and other.ident is None:
+                other.start()
+                other.join(1)  # it may have to wait for this commit
+
+        event.listen(Session, "before_commit", about_to_commit)
+        try:
+            _attempt(S)
+        finally:
+            event.remove(Session, "before_commit", about_to_commit)
+        other.join(10)
+
+        assert get_inbox_message(follow_up).status == MessageStatus.FAILED
+        assert [f"Your message {follow_up} " in m.message for m in _failure_notices(S)] == [True]
+        assert len(_failure_notices(W)) == 1
         assert list_open_edges_out_of(S) == []
 
     def test_a_follow_up_sent_right_after_the_reply_failed_is_tracked(self, busy, monkeypatch):
