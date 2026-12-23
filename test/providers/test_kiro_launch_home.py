@@ -1062,6 +1062,10 @@ class _Proc:
         self._check("name")
         return self._name
 
+    def status(self):
+        self._check("status")
+        return psutil.STATUS_SLEEPING
+
     def environ(self):
         self._check("environ")
         return dict(self._env)
@@ -1120,6 +1124,51 @@ class TestOwnerStop:
         processes[31] = _Proc(31, "python3.12", {"KIRO_HOME": str(home)}, denied=denied)
         assert k.stop_kiro_home_processes(home) is False
 
+    @pytest.mark.parametrize("denied", ["uids", "name", "environ"])
+    def test_a_candidate_that_dies_during_inspection_is_not_an_owner(
+        self, processes, tmp_path, denied
+    ):
+        home = tmp_path / TID
+        proc = processes[32] = _Proc(32, "python3", {"KIRO_HOME": str(home)}, denied=denied)
+        if denied == "environ":
+            proc.status = Mock(side_effect=[psutil.STATUS_SLEEPING, psutil.STATUS_ZOMBIE])
+        else:
+            proc.status = Mock(return_value=psutil.STATUS_ZOMBIE)
+        assert private_home.inspect_home_process(proc.pid, home, k.KIRO_HOME_OWNERS) is False
+        assert not proc.signals
+
+    @pytest.mark.parametrize(
+        "retry_error, allowed",
+        [
+            (psutil.ZombieProcess, True),
+            (psutil.AccessDenied, False),
+            (psutil.NoSuchProcess, False),
+        ],
+    )
+    def test_a_status_retry_needs_definite_zombie_evidence(
+        self, processes, tmp_path, retry_error, allowed
+    ):
+        home = tmp_path / TID
+        proc = processes[33] = _Proc(33, "python3", {"KIRO_HOME": str(home)}, denied="environ")
+        proc.status = Mock(side_effect=[psutil.STATUS_SLEEPING, retry_error(proc.pid)])
+        expected = False if allowed else None
+        assert private_home.inspect_home_process(proc.pid, home, k.KIRO_HOME_OWNERS) is expected
+        proc.environ = Mock(side_effect=psutil.AccessDenied(proc.pid))
+        proc.status = Mock(side_effect=[psutil.STATUS_SLEEPING, retry_error(proc.pid)])
+        assert k.stop_kiro_home_processes(home) is allowed
+        assert not proc.signals
+
+    def test_a_process_that_cannot_be_opened_keeps_cleanup_pending(
+        self, processes, tmp_path, monkeypatch
+    ):
+        home = tmp_path / TID
+        proc = processes[34] = _Proc(34, "python3", {"KIRO_HOME": str(home)})
+        monkeypatch.setattr(
+            private_home.psutil, "Process", Mock(side_effect=psutil.AccessDenied(proc.pid))
+        )
+        assert private_home.inspect_home_process(proc.pid, home, k.KIRO_HOME_OWNERS) is None
+        assert k.stop_kiro_home_processes(home) is False
+
     def test_a_process_of_another_terminal_is_never_an_owner(self, processes, tmp_path):
         """A sibling window that inherited this home keeps its processes (#1074)."""
         home = tmp_path / TID
@@ -1172,6 +1221,34 @@ def test_a_real_sibling_carrying_the_home_is_not_its_owner(tmp_path):
         for proc in sleepers.values():
             proc.kill()
             proc.wait(timeout=10)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires zombie processes")
+def test_a_real_zombie_does_not_block_kiro_home_removal(store, monkeypatch):
+    prepared = prepare()
+    k.seal_launch_home(prepared)
+    with subprocess.Popen([sys.executable, "-S", "-c", "pass"], env={}) as child:
+        process = psutil.Process(child.pid)
+        deadline = time.monotonic() + 10
+        while process.status() != psutil.STATUS_ZOMBIE:
+            assert time.monotonic() < deadline, "child did not become a zombie"
+            time.sleep(0.01)
+        assert k.KIRO_HOME_OWNERS.possible_owner(process.name().lower())
+
+        # Reproduce the permission error seen on the host while keeping the
+        # zombie status and all other process metadata real.
+        denied = Mock(side_effect=psutil.AccessDenied(child.pid))
+        send_signal = Mock(side_effect=AssertionError("a zombie must not be signalled"))
+        monkeypatch.setattr(psutil, "pids", lambda: [child.pid])
+        monkeypatch.setattr(psutil.Process, "environ", denied)
+        monkeypatch.setattr(psutil.Process, "send_signal", send_signal)
+
+        inspected = private_home.inspect_home_process(child.pid, prepared.home, k.KIRO_HOME_OWNERS)
+        removed = k.remove_kiro_home(TID, prepared.hashes(), global_home=prepared.global_home)
+        assert (inspected, removed) == (False, True)
+        assert not prepared.home.exists()
+        denied.assert_not_called()
+        send_signal.assert_not_called()
 
 
 class TestRemove:

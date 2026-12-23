@@ -440,10 +440,11 @@ owner-only modes, and both agent files pass CAO's v3 validator before the window
 never changes `~/.kiro`: it only stats Kiro's two copy sources and their migration markers. It
 refuses a helper whose secret store Kiro has not marked migrated, and refuses after the header
 when a placeholder changed or a marker appeared. The launch command and the pane environment
-both carry that `KIRO_HOME`. Provider cleanup stops every process whose `KIRO_HOME` is that
-directory, then removes the whole directory, Kiro's own session files included. A cleanup
-that cannot prove those processes gone keeps the directory and the terminal row for a retry,
-as Grok's private home does.
+both carry that `KIRO_HOME`. Provider cleanup stops verified living owners of that
+directory, then removes the whole directory, Kiro's own session files included.
+A confirmed zombie cannot own a private home. When cleanup cannot rule out a
+living owner, it keeps the directory and the terminal row for a retry. Grok's
+private home uses the same process check.
 
 Release removes only the exact regular &lt;name&gt;.md and &lt;name&gt;.spec.json
 inside the opened live directory, best-effort, and keeps registry identity and

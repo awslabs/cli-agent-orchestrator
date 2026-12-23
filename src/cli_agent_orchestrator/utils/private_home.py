@@ -55,6 +55,16 @@ class HomeOwners:
     verified_owner: Optional[Callable[[str, Sequence[str]], bool]] = None
 
 
+def _is_zombie(proc: psutil.Process) -> bool:
+    """Recheck a failed read without treating an unreadable status as evidence."""
+    try:
+        return proc.status() == psutil.STATUS_ZOMBIE
+    except psutil.ZombieProcess:
+        return True
+    except psutil.Error:
+        return False
+
+
 def inspect_home_process(
     pid: int, home: Path, owners: HomeOwners, *, terminal_id: Optional[str] = None
 ) -> Inspection:
@@ -66,6 +76,7 @@ def inspect_home_process(
     ``home`` alone.
     """
 
+    proc: psutil.Process | None = None
     try:
         proc = psutil.Process(pid)
         # Seed psutil's pid+creation-time identity before examining the
@@ -77,6 +88,8 @@ def inspect_home_process(
     except psutil.NoSuchProcess:
         return False
     except psutil.AccessDenied as exc:
+        if proc is not None and _is_zombie(proc):
+            return False
         # We cannot establish same-user ownership, so this can still be an
         # owner of the private home. Retain it for a later retry rather than
         # racing a live writer.
@@ -89,20 +102,9 @@ def inspect_home_process(
     try:
         if not owners.possible_owner(proc.name().lower()):
             return False
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            return False
         executable = proc.exe() if owners.verified_owner is not None else ""
-    except psutil.NoSuchProcess:
-        return False
-    except psutil.AccessDenied as exc:
-        # Same-user, with a candidate name, but its identity cannot be fully
-        # verified. Fail closed so cleanup never removes a home a live process
-        # may recreate.
-        logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
-        return None
-    except psutil.Error as exc:
-        logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
-        return None
-
-    try:
         if owners.verified_owner is not None and not owners.verified_owner(
             executable, proc.cmdline()
         ):
@@ -111,6 +113,9 @@ def inspect_home_process(
     except psutil.NoSuchProcess:
         return False
     except psutil.AccessDenied as exc:
+        # A candidate can exit between the status and identity or environment reads.
+        if _is_zombie(proc):
+            return False
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
         return None
     except psutil.Error as exc:

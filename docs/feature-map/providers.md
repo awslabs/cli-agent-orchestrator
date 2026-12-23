@@ -238,6 +238,14 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 ## kiro_cli
 
+- **Private-home cleanup can stay pending.** For Kiro and Grok, a process
+  confirmed to be a zombie cannot own the home. If CAO cannot rule out a
+  living owner, it keeps the home for a retry. `delete_terminal` reports
+  "Retry delete_terminal after any remaining provider processes exit."
+  Exercise this cleanup locally with
+  `uv run pytest -m "not e2e" test/providers/test_kiro_launch_home.py
+  test/providers/test_grok_cli_unit.py test/mcp_server/test_terminal_cleanup.py`.
+
 - **A Kiro terminal can show a status but refuse input.** CAO types into a `kiro_cli`
   terminal only after its identity check passes (`identity_verified: true`). Until then,
   input is refused whatever `status` says: transiently while it's still starting, and
