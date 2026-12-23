@@ -233,10 +233,11 @@ def test_a_message_without_a_wait_is_typed_as_before(pane, idle, monkeypatch):
     idle(pane)
     _ask(X, "just so you know", expect_reply=False)
     pane.answers("answer for C")
-    read = MagicMock(side_effect=AssertionError("no check before this one"))
+    checks = MagicMock(wraps=svc.evaluate_completion)
     with monkeypatch.context() as patch:
-        patch.setattr(svc, "_last_response", read)
+        patch.setattr(svc, "evaluate_completion", checks)
         idle(pane)
+    assert not [call for call in checks.call_args_list if "delivery_lock_held" in call.kwargs]
     assert pane.typed[-1] == (S, "just so you know")
     assert _received(C) == []
     pane.answers("noted")
@@ -325,8 +326,10 @@ def test_a_report_for_an_earlier_question_is_not_passed_off_as_the_answer(pane, 
 
 
 def test_what_another_terminal_is_asked_does_not_matter(pane):
+    pane.monitor.notify_input_sent(W)
+    pane.answers("an old answer", W)
     _ask(X, "question from X", receiver=W)
-    pane.box.deliver_pending(W)
+    assert pane.box.deliver_pending(W) == 1
     _ask(C, "question from C")
     pane.box.deliver_pending(S)
     pane.answers("answer for C")
@@ -361,6 +364,18 @@ def test_two_questions_typed_together_are_not_told_apart(pane):
         assert MAYBE in text
 
 
+def test_a_queued_notice_is_not_a_question(pane):
+    """CAO names C as the sender when it tells S that C never got a message. C waits for nothing more."""
+    _ask(C, "question from C")
+    pane.box.deliver_pending(S)
+    _ask(X, "question from X")
+    db.create_inbox_message(C, S, "[CAO delivery failed] ...", is_system_notice=True)
+    pane.answers("answer for C")
+    pane.box.deliver_pending(S)
+    assert _answers_to(C) == ["answer for C"]
+    assert [edge.caller_id for edge in db.list_open_edges_into(S)] == [X]
+
+
 @pytest.mark.parametrize("closed_by", ["message", "check"])
 def test_an_earlier_question_that_is_settled_does_not_make_the_next_one_uncertain(pane, closed_by):
     _ask(C, "question from C")
@@ -380,14 +395,15 @@ def test_an_earlier_question_that_is_settled_does_not_make_the_next_one_uncertai
 
 
 @pytest.mark.parametrize(
-    "other", [None, "question", "plain message", "failed", "to S", "read only later"]
+    "other",
+    [None, "question", "plain message", "failed", "to S", "question later", "plain message later"],
 )
 def test_a_wait_that_starts_late_says_if_the_worker_did_something_else_since(pane, other):
     """S repeats the create of W after a server stop (#1935). W finished its task before that."""
     db.update_terminal_initial_delivery(W, {"state": "delivered"}, only_if_pending=False)
     pane.monitor.notify_input_sent(W)
     pane.answers("answer to the task", W)
-    if other and other != "read only later":
+    if other and "later" not in other:
         receiver = S if other == "to S" else W
         sent = _ask(X, "something else", receiver=receiver, expect_reply=other == "question")
         if other == "failed":
@@ -399,9 +415,10 @@ def test_a_wait_that_starts_late_says_if_the_worker_did_something_else_since(pan
             pane.answers("answer for X", W)
             svc.evaluate_completion(W)
     svc.settle_first_task(db.create_delegation_edge(S, W, EdgeSource.ASSIGN))
-    if other == "read only later":
-        _ask(X, "question from X", receiver=W)
-        pane.box.deliver_pending(W)
+    if other and "later" in other:
+        _ask(X, "something else", receiver=W, expect_reply=other == "question later")
+        assert pane.box.deliver_pending(W) == 1
+        pane.answers("answer for X", W)
     svc.evaluate_completion(W)
     (text,) = [text for text in _received(S) if text != "something else"]
     assert (MAYBE in text) == (other in ("question", "plain message"))

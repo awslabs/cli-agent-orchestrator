@@ -655,8 +655,8 @@ def evaluate_completion(
             and edge.delivered_at is None
             and _opening_status(edge) == MessageStatus.DELIVERED
         ]
-        unsure = len(inbound) > 1 or was_asked_something_else(inbound[0])
-        for caller_id in callers if pending else ():
+        unsure = was_asked_something_else(inbound[0])
+        for caller_id in callers:
             _keep_waiting_for_queued(caller_id, terminal_id)
         forwarded = _close_and_notify_once(
             [*inbound, *never_armed], EdgeState.AUTO_FORWARDED, terminal_id, text
