@@ -141,20 +141,22 @@ every minute, so turning it on or off needs no restart.
 
 Once a minute, CAO closes a terminal only when all of these hold:
 
-- it is a **child**: some agent created it (`assign`, `handoff`). The terminal you
-  launched yourself, and any other terminal with no creator, is never closed;
+- it is a **child**: some agent created it, with `assign`, `handoff` or a `cao launch`
+  run from inside a CAO terminal. A terminal you launched from your own shell, and any
+  other terminal with no creator, is never closed;
 - its status is `idle` or `completed`, checked again just before the close. A busy
   agent, one waiting on your answer, one in `error`, and one whose status CAO cannot
-  read are left alone;
+  read are left alone. On the **tmux** backend that includes every child from before a
+  server restart whose status still reads `unknown`: it stays open until you delete it;
 - it has **no pending inbox messages**: someone still means to reach it;
 - it is **not waiting for a reply** from another agent. A supervisor that assigned work
   is idle until its workers answer, so it stays open until they do;
 - it is not [kept](#keep-finished-agents-for-workshops-and-debugging): kept agents
   have their own window and reaper;
 - its quiet stretch began at least `idle_minutes` ago. The start is the first `idle`
-  or `completed` status row after its last other status, or the last input CAO
-  delivered to it if that is later. A terminal with no status row in its current
-  launch has no honest start and is left alone.
+  or `completed` status recorded after its last other status, or the last input CAO
+  delivered to it if that is later. CAO needs at least one status change recorded
+  since the terminal was last launched, and leaves it open until it has one.
 
 A closed agent goes the normal delete way: CAO saves its scrollback and
 `snapshot.json`, closes the window and removes the record, so
@@ -177,7 +179,7 @@ once, under the first reason it stays open, or under what happened to it:
 | `unknown` | CAO could not read its status |
 | `pending_inbox` | it has pending inbox messages |
 | `waiting` | it is waiting for a reply from another agent |
-| `no_record` | no status row in its current launch, so no start to measure from |
+| `no_record` | no status change recorded since it was last launched, so CAO cannot tell how long it has been quiet |
 | `recent` | quiet, but for less than `idle_minutes` |
 
 ## Keep finished agents (for workshops and debugging)
