@@ -529,7 +529,7 @@ def sweep_idle_terminals(registry: Any = None) -> Dict[str, int]:
 SCOPE_RETENTION_DAYS: dict[str, int | None] = {
     "global": None,
     "agent": None,
-    "project": 90,
+    "project": None,
     "session": 14,
     "federated": None,
 }
@@ -540,7 +540,7 @@ async def cleanup_expired_memories() -> None:
     """Delete expired memories based on scope-keyed retention policy.
 
     - session scope: 14 days
-    - project scope: 90 days
+    - project scope: never expires
     - global scope:  never expires
     - agent scope:   never expires
     - memory_type ``user`` or ``feedback``: never expires (regardless of scope)

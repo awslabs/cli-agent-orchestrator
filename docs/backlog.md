@@ -749,9 +749,8 @@ source outage, the mark is kept but not shown.
 
 `cao backlog show` and the item list (`cao backlog list --json`) add `late` to
 each item: null, or its `reason`, the time it was marked in `since`, and
-`simulated`. In a dry run `simulated` is true, because the mark comes from
-simulated wakes. Dry-run marks have their own columns and never count as real
-ones.
+`simulated`. In a dry run `simulated` is true, because a dry run writes its
+marks to their own columns, and they never count as real ones.
 
 ### What needs you
 
@@ -777,8 +776,9 @@ your acceptance counts as able to change the outcome when every other leaf of th
 check passes or is unknown, or when the acceptance passes the check by itself, as
 in an `any`. The rule doesn't work through a check that nests `all` inside `any`,
 so it can miss an item your acceptance would finish. A delivered item whose check
-has a person leaf and also a failing artifact leaf isn't listed either;
-`cao backlog show` still shows both.
+has a person leaf and fails isn't listed either when your acceptance can't change
+the outcome, for example when an artifact leaf fails too, or the person leaf is
+for someone else; `cao backlog show` still shows it.
 
 An item with no valid check can't be approved: `cao backlog approve` is refused
 with `invalid_check`, for its whole group too. Give it a check first with
@@ -790,8 +790,9 @@ an item's row also has `item_id` and `key`. In a dry run a `late` row has
 `"simulated": true`. `action` is a command built only from checked ids, so it is
 safe to paste. Text that a person or an agent wrote is never in it: a `user_hold`
 row has the hold's `ask`, and a group's approval row has its `group`. A group name
-with anything but letters, digits and `._:/-` shows as `<group>` in the command,
-for you to fill in. The text output prints `group` and `ask` on their own line and
+goes into the command only if it starts with a letter or digit and has only
+letters, digits and `._:/-`. Any other name shows as `<group>`, for you to fill
+in. The text output prints `group` and `ask` on their own line and
 shows control characters as `?`. The rows are only here: the shared
 `GET /needs-you` doesn't list them.
 
