@@ -6497,12 +6497,17 @@ class MemoryService:
                     )
                 return result
 
-        self.get_wiki_path(scope, scope_id, key)  # refuses a bad identity before the ``try``
-        try:
-            return await asyncio.to_thread(self._forget_native_memory, key, scope, scope_id)
-        finally:
-            # Also when a step after the file's removal failed.
-            await asyncio.to_thread(self._blank_usage_receipts, key, scope, scope_id, "native")
+        self.get_wiki_path(scope, scope_id, key)  # refuses a bad identity before the thread
+
+        def forget_and_blank() -> ForgetResult:
+            # One thread for both, so a cancelled caller cannot blank before the delete.
+            try:
+                return self._forget_native_memory(key, scope, scope_id)
+            finally:
+                # Also when a step after the file's removal failed.
+                self._blank_usage_receipts(key, scope, scope_id, "native")
+
+        return await asyncio.to_thread(forget_and_blank)
 
     def _usage_note_exists(
         self, key: str, scope: str, scope_id: Optional[str], source_kind: str

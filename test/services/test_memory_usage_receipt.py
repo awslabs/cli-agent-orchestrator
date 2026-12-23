@@ -1117,6 +1117,36 @@ def test_a_forget_that_fails_blanks_only_when_the_file_is_gone(home, monkeypatch
     assert [n["key"] for n in home.notes()] == ["", "project-fact"]
 
 
+def test_a_cancelled_forget_still_blanks_the_name(home):
+    """The caller gives up while forget waits for a busy note; the note goes later.
+
+    The name must go with it, not stay in the receipts until they age out.
+    """
+    import fcntl
+
+    home.open()
+    path = MemoryService().get_wiki_path("global", None, "cobalt-rule")
+    holder = open(path.parent / f".{path.stem}.lock", "w")
+    fcntl.flock(holder, fcntl.LOCK_EX)  # another writer holds the note
+
+    async def scenario() -> None:
+        task = asyncio.create_task(MemoryService().forget("cobalt-rule", scope="global"))
+        await asyncio.sleep(0.2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        holder.close()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (path.exists() or home.notes()[0]["key"]):
+            await asyncio.sleep(0.05)
+
+    asyncio.run(scenario())
+
+    assert not path.exists()
+    assert [n["key"] for n in home.notes()] == [""]
+
+
 async def _longest_gap(work):
     """The result of ``work`` and the longest time the event loop stood still for it."""
     longest, last = 0.0, time.monotonic()
