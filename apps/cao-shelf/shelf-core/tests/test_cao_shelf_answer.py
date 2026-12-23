@@ -789,6 +789,7 @@ def test_start_model_too_long_is_refused(rig: ActionsRig) -> None:
     with pytest.raises(ShelfError) as exc:
         rig.actions.start(body)
     assert exc.value.code == "invalid_request"
+    assert "model" in exc.value.message and "length" in exc.value.message
     assert rig.cao.writes() == []
 
 
@@ -803,6 +804,7 @@ def test_start_model_bad_characters_refused_before_cao(rig: ActionsRig) -> None:
         with pytest.raises(ShelfError) as exc:
             rig.actions.start(body)
         assert exc.value.code == "invalid_request", bad
+        assert "model" in exc.value.message and "format" in exc.value.message, bad
     assert rig.cao.writes() == []
 
 
@@ -856,6 +858,15 @@ def test_model_pattern_matches_cao_regex() -> None:
         assert shelf_re.fullmatch(sample) is None, f"shelf should refuse {sample!r}"
 
 
+def test_cao_model_id_re_equals_anchored_shelf_pattern() -> None:
+    """Direct string comparison: CAO's regex is `^` + shelf-core's pattern + `$`."""
+    from cao_shelf.actions import MODEL_ID_PATTERN, START
+
+    cao_pattern, cao_max_len = _cao_model_rule()
+    assert cao_pattern == f"^{MODEL_ID_PATTERN}$"
+    assert cao_max_len == START["model"].max_len
+
+
 def test_start_schema_and_python_spec_agree_on_model() -> None:
     from cao_shelf.actions import MODEL_ID_PATTERN, START
 
@@ -867,6 +878,8 @@ def test_start_schema_and_python_spec_agree_on_model() -> None:
         assert prop["type"] == ["string", "null"]
         assert prop["maxLength"] == START["model"].max_len
         assert prop["pattern"] == f"^{MODEL_ID_PATTERN}$"
+
+
 
 
 def test_profiles_are_cached_for_a_minute(rig: ActionsRig) -> None:

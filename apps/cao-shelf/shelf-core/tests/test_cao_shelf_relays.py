@@ -409,6 +409,41 @@ def test_start_and_attach_refuses_a_first_message(rig: RelayRig) -> None:
     assert not any(c[1] == "/sessions" and c[0] == "POST" for c in rig.cao.calls)
 
 
+def test_relay_start_model_too_long_is_refused(rig: RelayRig) -> None:
+    body = {
+        "acknowledge_risk": True,
+        "start": dict(start_body("toolong"), model="a" * 129),
+    }
+    with pytest.raises(ShelfError) as exc:
+        rig.relays.create(body)
+    assert exc.value.code == "invalid_request"
+    assert "model" in exc.value.message and "length" in exc.value.message
+    assert not any(c[1] == "/sessions" and c[0] == "POST" for c in rig.cao.calls)
+
+
+def test_relay_start_model_bad_characters_is_refused(rig: RelayRig) -> None:
+    body = {
+        "acknowledge_risk": True,
+        "start": dict(start_body("badchar"), model="has space"),
+    }
+    with pytest.raises(ShelfError) as exc:
+        rig.relays.create(body)
+    assert exc.value.code == "invalid_request"
+    assert "model" in exc.value.message and "format" in exc.value.message
+    assert not any(c[1] == "/sessions" and c[0] == "POST" for c in rig.cao.calls)
+
+
+def test_relay_start_and_attach_with_model_sends_model_to_cao(rig: RelayRig) -> None:
+    out = rig.relays.create(
+        {"acknowledge_risk": True, "start": dict(start_body("withmodel"), model="claude-sonnet-4-6")}
+    )
+    assert out["session"] == "withmodel"
+    posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
+    assert len(posts) == 1
+    _, _, query = posts[0]
+    assert query["model"] == "claude-sonnet-4-6"
+
+
 def test_backend_handshake_and_templates_equal_the_contract() -> None:
     texts = contract_texts()
     assert relays_mod.HANDSHAKE == texts["handshake"]
