@@ -17,6 +17,7 @@ from cli_agent_orchestrator.services.elastic_worker_gateway import (
     elastic_worker_gateway_headers,
 )
 from cli_agent_orchestrator.services.memory_service import (
+    VALID_SEARCH_MODES,
     ForgetResult,
     MemoryAmbiguousScopeError,
     MemoryNotFoundError,
@@ -259,11 +260,55 @@ async def record_opened(
     *,
     origin: Literal["local", "remote"],
 ) -> None:
-    """Record that an agent opened a note. Never raises and never changes ``reply``.
+    """Record that an agent opened a note. Never raises and never changes ``reply``."""
+    await _write_receipt(service, "opened", opened, reply, terminal_context, origin)
 
-    A forget that ran since the note was read found no receipt to blank, so the receipt
+
+async def record_served(
+    service: MemoryService,
+    memories: list[Memory],
+    reply: dict[str, Any],
+    terminal_context: Optional[dict[str, Any]],
+    *,
+    origin: Literal["local", "remote"],
+    query: Optional[str],
+    mode: Optional[str],
+    detail: str,
+) -> None:
+    """Record what a recall returned, if receipts are on. Never raises or changes ``reply``.
+
+    Call it last, with the notes that are left after every filter.
+    """
+    from cli_agent_orchestrator.services.settings_service import is_memory_usage_receipt_enabled
+
+    if is_memory_usage_receipt_enabled():
+        await _write_receipt(
+            service,
+            "recall_served",
+            memories,
+            reply,
+            terminal_context,
+            origin,
+            mode=mode if mode in VALID_SEARCH_MODES else "default",
+            detail=detail,
+            query=query,
+        )
+
+
+async def _write_receipt(
+    service: MemoryService,
+    kind: str,
+    memories: list[Memory],
+    reply: dict[str, Any],
+    terminal_context: Optional[dict[str, Any]],
+    origin: str,
+    **asked: Optional[str],
+) -> None:
+    """Write one receipt off the event loop. Never raises.
+
+    A forget that ran since the notes were read found no receipt to blank, so the receipt
     is checked again once it is written. That asks for the write lock only once, because
-    the caller is waiting for the note.
+    the caller is waiting for the reply.
     """
     try:
         from cli_agent_orchestrator.services import memory_usage_receipt
@@ -272,18 +317,20 @@ async def record_opened(
         return
     try:
         size = len(json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        notes = [service._identity(memory) for memory in opened]
+        notes = [service._identity(memory) for memory in memories]
 
         def write() -> None:
             memory_usage_receipt.record(
-                "opened",
+                kind,
                 terminal_id=(terminal_context or {}).get("terminal_id"),
                 origin=origin,
                 notes=notes,
                 result_bytes=size,
+                **asked,
             )
             for note in notes:
-                service._blank_usage_receipts(*note, attempts=1)
+                if not service._blank_usage_receipts(*note, attempts=1):
+                    break  # the next note would only wait for the same lock
 
         await asyncio.to_thread(write)
     except Exception as exc:  # noqa: BLE001 — a receipt must not fail the read

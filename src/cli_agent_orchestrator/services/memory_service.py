@@ -6493,16 +6493,16 @@ class MemoryService:
         source_kind: str,
         *,
         attempts: Optional[int] = None,
-    ) -> None:
+    ) -> bool:
         """Take a note's name out of its usage receipts if the note is gone. Never raises.
 
-        Runs whether or not receipts are being recorded now, on the database this
+        Returns whether that worked; a note that still exists counts as done. Runs whether or not receipts are being recorded now, on the database this
         service uses. The receipts' counts stay. It can wait for the database, so call
         it from a worker thread and without holding a lock.
         """
         try:
             if self._usage_note_exists(key, scope, scope_id, source_kind):
-                return
+                return True
             from cli_agent_orchestrator.services import memory_usage_receipt
 
             database_file = None
@@ -6516,11 +6516,13 @@ class MemoryService:
                 database_file=database_file,
                 attempts=attempts,
             )
+            return True
         except Exception as exc:  # noqa: BLE001 — never fail a completed forget
             logger.warning(
                 "A forgotten note's name may still be in the memory usage receipts: %s",
                 type(exc).__name__,
             )
+            return False
 
     def _forget_native_memory(self, key: str, scope: str, scope_id: Optional[str]) -> ForgetResult:
         """Remove only CAO-owned native state, without binding resolution.

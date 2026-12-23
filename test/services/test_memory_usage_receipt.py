@@ -1644,15 +1644,12 @@ def test_no_query_or_note_text_is_stored_or_logged(home, caplog, broken):
 
     assert home.kinds() == ([] if broken else ["recall_served"] * 4)
     written = json.dumps([home.events(), home.notes()]).lower()
-    logged = "\n".join(
-        r.getMessage()
-        for r in caplog.records
-        if broken or "receipt" in r.name or "gateway" in r.name
-    ).lower()
+    logged = [r.getMessage().lower() for r in caplog.records]
     private = ("wombat", "lives here", "parity-session", "parity-agent", str(home.base).lower())
     for word in (planted.lower(), "levels", "pump", *private):
         assert word not in written, word
-    lines = [line for line in logged.splitlines() if "usage receipt" in line]
+    assert not [line for line in logged if planted.lower() in line or "wombat" in line]
+    lines = [line for line in logged if "usage receipt" in line]
     assert lines == ["memory usage receipt not recorded: operationalerror"] * (4 if broken else 0)
 
 
