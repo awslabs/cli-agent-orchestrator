@@ -90,6 +90,22 @@ export const MAX_CHIPS = 5
 
 export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,58}$/
 
+export const MODEL_MAX = 128
+export const MODEL_RE = /[A-Za-z0-9._:/-]+/
+
+export function modelProblem(value: string): string | null {
+  const v = value.trim()
+  if (v === '') return null
+  if (v.length > MODEL_MAX || !new RegExp(`^${MODEL_RE.source}$`).test(v))
+    return 'Letters, digits, dot, colon, slash and dash only, up to 128 characters.'
+  return null
+}
+
+export function startModel(value: string): string | undefined {
+  const v = value.trim()
+  return v === '' ? undefined : v
+}
+
 export function groupByTier(sessions: Session[]): Record<TierKey, Session[]> {
   const g: Record<TierKey, Session[]> = { needs_you: [], live: [], parked: [], stale: [] }
   for (const s of sessions) g[s.tier].push(s)
