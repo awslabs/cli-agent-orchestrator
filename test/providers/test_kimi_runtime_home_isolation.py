@@ -1,13 +1,10 @@
 """Security isolation tests for the per-worker Kimi runtime home.
 
-Two independently reproduced findings live here:
+Two findings live here:
 
-**Finding 1 (P2).** ``_copy_tree`` passes ``symlinks=True`` so an *internal*
-symlink under ``credentials/`` (a member of :data:`SECRET_DIR_NAMES`) was
-reproduced verbatim into the runtime home. Writing through the runtime copy then
-wrote through the link back into shared/source state. Secret credential state
-must never contain a writable path back out of the runtime home, so the secret
-copy policy is deliberately not the ordinary ``skills``/``plugins`` policy.
+**Login loss.** Workers used to get their own copy of ``credentials/``. Every
+token refresh invalidates the previous refresh token, so a refresh in a worker
+killed the operator's login. The login directories are now shared.
 
 **Finding 2 (P3).** ``_copy_trust_tree`` did ``entries = sorted(scan, ...)``,
 which materialised the *entire* source directory before :data:`MAX_TRUST_ENTRIES`
@@ -22,7 +19,9 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
-from typing import Any, Dict
+from typing import Dict
+
+import pytest
 
 from cli_agent_orchestrator.providers import kimi_runtime_home as mod
 from cli_agent_orchestrator.providers.kimi_runtime_home import (
@@ -36,180 +35,74 @@ def _build(source: Path, temp: Path):
     return KimiCodeRuntimeHomeBuilder(source, temp).build()
 
 
-def _assert_no_escape(root: Path) -> None:
-    """Every entry under ``root`` must be a real entry inside ``root``.
+def _rotate(home: Path, token: str) -> None:
+    """Store a refreshed token the way Kimi does: temp file, then rename."""
 
-    This is the core credential invariant: no symlink, and nothing whose real
-    path resolves outside the runtime home (i.e. no writable path back into the
-    source home or any shared target).
-    """
-
-    assert not root.is_symlink(), f"{root} is a symlink"
-    resolved_root = root.resolve()
-    for path in root.rglob("*"):
-        assert not path.is_symlink(), f"{path} is a symlink"
-        real = Path(os.path.realpath(path))
-        assert real.is_relative_to(resolved_root), f"{path} escapes to {real}"
+    tmp = home / "credentials" / f"kimi-code.json.tmp.{token}"
+    tmp.write_text(token)
+    os.rename(tmp, home / "credentials" / "kimi-code.json")
 
 
-class TestCredentialSymlinkIsolation:
-    """Finding 1 — secret trees never retain a writable path out."""
+class TestLoginIsShared:
+    """A login has one valid copy, because a refresh invalidates the old token."""
 
-    def test_internal_relative_file_symlink_is_not_reproduced(self, tmp_path, caplog):
+    def _source(self, tmp_path: Path) -> Path:
         source = tmp_path / "src"
-        creds = source / "credentials"
-        creds.mkdir(parents=True)
-        (creds / "real.json").write_text("real")
-        (creds / "alias.json").symlink_to("real.json")
+        (source / "credentials").mkdir(parents=True)
+        (source / "credentials" / "kimi-code.json").write_text("t0")
+        return source
+
+    def test_refresh_reaches_the_operator_and_every_worker(self, tmp_path):
+        source = self._source(tmp_path)
+        a = _build(source, tmp_path / "a").home
+        b = _build(source, tmp_path / "b").home
+
+        for writer, token in ((a, "t1"), (source, "t2"), (b, "t3")):
+            _rotate(writer, token)
+            for reader in (source, a, b):
+                assert (reader / "credentials" / "kimi-code.json").read_text() == token
+
+    def test_refresh_lock_is_shared(self, tmp_path):
+        """Kimi locks by creating the directory ``oauth/<name>.lock``."""
+
+        source = self._source(tmp_path)
+        a = _build(source, tmp_path / "a").home
+        b = _build(source, tmp_path / "b").home
+
+        (a / "oauth" / "kimi-code.lock").mkdir()
+
+        for other in (source, b):
+            with pytest.raises(FileExistsError):
+                (other / "oauth" / "kimi-code.lock").mkdir()
+
+    def test_first_login_in_a_worker_outlives_it(self, tmp_path):
+        source = tmp_path / "src"
+        source.mkdir()
+        builder = KimiCodeRuntimeHomeBuilder(source, tmp_path / "temp")
+        home = builder.build().home
+        _rotate(home, "new-login")
+
+        assert builder.cleanup() is True
+
+        assert not home.exists()
+        assert (source / "credentials" / "kimi-code.json").read_text() == "new-login"
+        assert stat.S_IMODE(os.stat(source / "credentials").st_mode) == 0o700
+
+    def test_login_is_not_shared_without_the_lock(self, tmp_path):
+        source = self._source(tmp_path)
+        (source / "oauth").write_text("not a directory")
 
         result = _build(source, tmp_path / "temp")
 
-        runtime = result.home / "credentials"
-        _assert_no_escape(runtime)
-        assert (runtime / "real.json").read_text() == "real"
-        assert not (runtime / "alias.json").is_symlink()
+        assert result.skipped_dirs == ["credentials", "oauth"]
+        assert not (result.home / "credentials").exists()
+        assert (source / "credentials" / "kimi-code.json").read_text() == "t0"
 
-    def test_internal_directory_symlink_is_not_followed(self, tmp_path, caplog):
-        source = tmp_path / "src"
-        creds = source / "credentials"
-        creds.mkdir(parents=True)
-        external = tmp_path / "external-creds"
-        (external / "deep").mkdir(parents=True)
-        (external / "deep" / "token.json").write_text("external-token")
-        (creds / "linked-dir").symlink_to(external, target_is_directory=True)
+    def test_missing_source_home_is_not_created(self, tmp_path):
+        result = _build(tmp_path / "absent", tmp_path / "temp")
 
-        external_before = {
-            str(p.relative_to(external)): p.read_bytes() for p in external.rglob("*") if p.is_file()
-        }
-
-        result = _build(source, tmp_path / "temp")
-
-        runtime = result.home / "credentials"
-        _assert_no_escape(runtime)
-        assert not (runtime / "linked-dir").exists()
-        assert not (runtime / "linked-dir" / "deep" / "token.json").exists()
-        after = {
-            str(p.relative_to(external)): p.read_bytes() for p in external.rglob("*") if p.is_file()
-        }
-        assert after == external_before
-
-    def test_relative_symlink_to_target_outside_source_home(self, tmp_path):
-        source = tmp_path / "src"
-        creds = source / "credentials"
-        creds.mkdir(parents=True)
-        shared = tmp_path / "shared-rel-token.json"
-        shared.write_text("shared-original")
-        relative = os.path.relpath(shared, creds)
-        (creds / "rel.json").symlink_to(relative)
-
-        result = _build(source, tmp_path / "temp")
-
-        runtime = result.home / "credentials"
-        _assert_no_escape(runtime)
-        assert not (runtime / "rel.json").is_symlink()
-        assert shared.read_text() == "shared-original"
-
-    def test_absolute_symlink_to_target_outside_source_home(self, tmp_path):
-        source = tmp_path / "src"
-        creds = source / "credentials"
-        creds.mkdir(parents=True)
-        shared = tmp_path / "shared-abs-token.json"
-        shared.write_text("shared-original")
-        (creds / "abs.json").symlink_to(shared)
-
-        result = _build(source, tmp_path / "temp")
-
-        runtime = result.home / "credentials"
-        _assert_no_escape(runtime)
-        assert not (runtime / "abs.json").is_symlink()
-        assert shared.read_text() == "shared-original"
-
-    def test_dangling_symlink_is_skipped_without_aborting(self, tmp_path):
-        source = tmp_path / "src"
-        creds = source / "credentials"
-        creds.mkdir(parents=True)
-        (creds / "kept.json").write_text("kept")
-        (creds / "dangling.json").symlink_to(creds / "missing.json")
-
-        result = _build(source, tmp_path / "temp")
-
-        runtime = result.home / "credentials"
-        _assert_no_escape(runtime)
-        assert (runtime / "kept.json").read_text() == "kept"
-
-    def test_ordinary_credential_file_is_a_real_private_copy(self, tmp_path):
-        source = tmp_path / "src"
-        creds = source / "credentials"
-        creds.mkdir(parents=True)
-        plain = creds / "plain.json"
-        plain.write_text("plain")
-        os.chmod(plain, 0o644)
-
-        result = _build(source, tmp_path / "temp")
-
-        runtime = result.home / "credentials"
-        copied = runtime / "plain.json"
-        assert copied.is_file()
-        assert not copied.is_symlink()
-        assert copied.read_text() == "plain"
-        assert stat.S_IMODE(os.stat(copied).st_mode) == 0o600
-        assert stat.S_IMODE(os.stat(runtime).st_mode) == 0o700
-
-    def test_writing_the_runtime_copy_cannot_mutate_source_or_target(self, tmp_path):
-        """The exact reproduction: a shared target must stay unchanged."""
-
-        source = tmp_path / "src"
-        creds = source / "credentials"
-        creds.mkdir(parents=True)
-        shared = tmp_path / "shared-token.json"
-        shared.write_text("shared-original")
-        link = creds / "token.json"
-        link.symlink_to(shared)
-        (creds / "plain.json").write_text("plain-original")
-
-        result = _build(source, tmp_path / "temp")
-        runtime = result.home / "credentials"
-
-        # Simulate Kimi writing credentials during a real run: overwrite the
-        # runtime plain copy and re-create the linked name as a regular file.
-        (runtime / "plain.json").write_text("plain-tampered")
-        (runtime / "token.json").write_text("tampered")
-
-        assert shared.read_text() == "shared-original"
-        assert link.is_symlink()
-        assert os.readlink(link) == str(shared)
-        assert (creds / "plain.json").read_text() == "plain-original"
-
-    def test_source_credential_tree_is_not_mutated_by_the_build(self, tmp_path):
-        source = tmp_path / "src"
-        creds = source / "credentials"
-        creds.mkdir(parents=True)
-        (creds / "real.json").write_text("real")
-        (creds / "alias.json").symlink_to("real.json")
-        external = tmp_path / "external"
-        external.mkdir()
-        (external / "t").write_text("t")
-        (creds / "dir-link").symlink_to(external, target_is_directory=True)
-
-        def snapshot(root: Path) -> Dict[str, Any]:
-            out: Dict[str, Any] = {}
-            for path in sorted(root.rglob("*")):
-                rel = str(path.relative_to(root))
-                if path.is_symlink():
-                    out[rel] = ("link", os.readlink(path))
-                elif path.is_dir():
-                    out[rel] = ("dir", stat.S_IMODE(os.stat(path).st_mode))
-                else:
-                    out[rel] = ("file", path.read_bytes())
-            return out
-
-        before = snapshot(source)
-        external_before = snapshot(external)
-
-        _build(source, tmp_path / "temp")
-
-        assert snapshot(source) == before
-        assert snapshot(external) == external_before
+        assert not (tmp_path / "absent").exists()
+        assert result.skipped_dirs == ["credentials", "oauth"]
 
 
 class _CountingScandir:

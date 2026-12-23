@@ -235,6 +235,9 @@ including when the terminal omits the column (for example, `ESC [ H`).
   ([grok-cli.md](../grok-cli.md)).
 - **Kimi reports slow MCP servers in the middle of a turn.** The `MCP server "…" connected`
   row can sit between the message and the answer. CAO skips it.
+- **A Kimi worker shares your login.** `credentials/` and `oauth/` in its private home are
+  links to yours, so `/logout` in a worker logs you out too. A copy would lose the login at
+  the next token refresh ([kimi-cli.md](../kimi-cli.md#per-worker-kimi_code_home)).
 - **A Kimi 2.10 moon `· Tip:` row means the turn is still running.** Up to 2.3 it meant idle
   ([kimi-cli.md](../kimi-cli.md#completion-and-message-extraction)).
 - **A Codex release with a new folder-trust dialog stalls startup.** CAO knows three
