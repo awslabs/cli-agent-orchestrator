@@ -9,17 +9,13 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from test.mcp_server.test_backlog_defaults import BASE_DESCRIPTIONS
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
 
 BACKLOG_TOOLS = {"backlog_list", "backlog_get", "backlog_request", "backlog_start"}
-# The base's pinned description hashes (test_backlog_defaults.py), by tasks on or off.
-BASE_DESCRIPTIONS = {
-    False: "e37a82415910452efefd196e0d10b05c7df0afff22e53de82c8c4ec2687eb150",
-    True: "2e830bfe44e20e562f740d9f7330bbdab95310ffc066ff5cf361177d2a81e1d3",
-}
 CALLER = f"{0xA9000001:08x}"
 ITEM_ID = str(uuid4())
 TASK_ID = str(uuid4())

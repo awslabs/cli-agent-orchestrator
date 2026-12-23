@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
+# Bound here, before a test patches the memory settings.
+import cli_agent_orchestrator.services.workflow_retention  # noqa: F401
 from cli_agent_orchestrator.services import memory_gateway
 
 

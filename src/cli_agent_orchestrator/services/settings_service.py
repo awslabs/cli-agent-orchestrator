@@ -243,11 +243,12 @@ def get_backlog_activation(local_installation: bool) -> tuple[str, str, int | No
 
 def get_backlog_activation_settings(
     local_installation: bool,
-) -> tuple[str, str, dict[str, int | None]]:
-    """The backlog mode, attempts mode and every attempts number, from one settings read.
+) -> tuple[str, str, dict[str, Any]]:
+    """The backlog mode, attempts mode and every attempts and wake number, from one settings read.
 
     ``mcp_enabled`` is 1 only when 2c's agent principals are on: attempts effective in a local
-    installation and ``backlog.mcp.enabled`` exactly true.
+    installation and ``backlog.mcp.enabled`` exactly true. ``wake_mode`` and ``wake_reason`` are
+    slice 3's activation; the ``wake_*`` numbers are present only when every wake key is valid.
     """
     from cli_agent_orchestrator.utils.backlog_mode import (
         attempts_mode,
@@ -256,19 +257,23 @@ def get_backlog_activation_settings(
         max_heavy,
         mcp_enabled,
         reservation_seconds,
+        wake_numbers,
+        wake_reason,
+        wakes_mode,
     )
 
     settings = _load()
-    return (
-        configured_mode(settings),
-        attempts_mode(settings, local_installation),
-        {
-            "external_ttl_seconds": external_ttl_seconds(settings),
-            "reservation_seconds": reservation_seconds(settings),
-            "max_heavy": max_heavy(settings),
-            "mcp_enabled": int(mcp_enabled(settings, local_installation)),
-        },
-    )
+    attempts = attempts_mode(settings, local_installation)
+    numbers: dict[str, Any] = {
+        "external_ttl_seconds": external_ttl_seconds(settings),
+        "reservation_seconds": reservation_seconds(settings),
+        "max_heavy": max_heavy(settings),
+        "mcp_enabled": int(mcp_enabled(settings, local_installation)),
+    }
+    numbers["wake_mode"] = wakes_mode(settings, attempts, numbers)
+    numbers["wake_reason"] = wake_reason(settings, attempts, numbers)
+    numbers |= {f"wake_{key}": value for key, value in (wake_numbers(settings) or {}).items()}
+    return configured_mode(settings), attempts, numbers
 
 
 def settings_readable() -> bool:
@@ -870,6 +875,81 @@ def get_keep_finished_settings() -> KeepFinishedSettings:
     terminal = _load().get("terminal", {})
     block = terminal.get("keep_finished") if isinstance(terminal, dict) else None
     return parse_keep_finished_block(block)
+
+
+# Close idle child agents (#89). Machine-wide and off by default: an assigned worker is
+# addressable and long-lived, so being idle between messages is its normal state, and a
+# minutes-scale window that deletes it could lose work its supervisor still means to ask
+# for. ``idle_minutes`` defaults to the keep-finished window, and has the same bounds.
+IDLE_TIMEOUT_SETTING = "terminal.idle_timeout"
+IDLE_TIMEOUT_DEFAULTS: Dict[str, Any] = {
+    "enabled": False,
+    "idle_minutes": 60,
+}
+IDLE_TIMEOUT_MINUTES_RANGE = KEEP_FINISHED_WINDOW_RANGE
+
+
+class IdleTimeoutSettingsError(ValueError):
+    """``terminal.idle_timeout`` in settings.json holds a value CAO refuses.
+
+    Same contract as :class:`KeepFinishedSettingsError`: raised at load time with a
+    message naming the dotted key, so ``cao config set`` refuses it and writes nothing.
+    """
+
+
+class IdleTimeoutSettings(NamedTuple):
+    """The validated ``terminal.idle_timeout`` block (#89)."""
+
+    enabled: bool
+    idle_minutes: int
+
+
+def parse_idle_timeout_block(block: Any) -> IdleTimeoutSettings:
+    """Validate a ``terminal.idle_timeout`` object; absent keys take their defaults.
+
+    Raises:
+        IdleTimeoutSettingsError: the block is not an object, names an unknown key,
+            or holds a value of the wrong type or outside its range.
+    """
+    if block is None:
+        block = {}
+    if not isinstance(block, dict):
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING} must be an object with the keys "
+            f"{', '.join(IDLE_TIMEOUT_DEFAULTS)} (got {type(block).__name__})"
+        )
+    unknown = sorted(set(block) - set(IDLE_TIMEOUT_DEFAULTS))
+    if unknown:
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING} has unknown key(s) {', '.join(unknown)}; "
+            f"the known keys are {', '.join(IDLE_TIMEOUT_DEFAULTS)}"
+        )
+    merged = {**IDLE_TIMEOUT_DEFAULTS, **block}
+    enabled = merged["enabled"]
+    if not isinstance(enabled, bool):
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING}.enabled must be true or false (got {enabled!r})"
+        )
+    minutes = merged["idle_minutes"]
+    low, high = IDLE_TIMEOUT_MINUTES_RANGE
+    # bool is an int subclass and 1.5 is not a whole number of minutes: both refused.
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not low <= minutes <= high:
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING}.idle_minutes must be a whole number from {low} to {high} "
+            f"(got {minutes!r})"
+        )
+    return IdleTimeoutSettings(enabled=enabled, idle_minutes=minutes)
+
+
+def get_idle_timeout_settings() -> IdleTimeoutSettings:
+    """Read ``terminal.idle_timeout`` from settings.json (no environment override).
+
+    Absent means the defaults, so off. A present but invalid block RAISES
+    :class:`IdleTimeoutSettingsError`; the sweep catches it and behaves as off.
+    """
+    terminal = _load().get("terminal", {})
+    block = terminal.get("idle_timeout") if isinstance(terminal, dict) else None
+    return parse_idle_timeout_block(block)
 
 
 def get_max_terminals() -> Optional[int]:
