@@ -2383,16 +2383,21 @@ def test_home_process_fails_closed_when_candidate_environment_is_protected(tmp_p
 
 
 @pytest.mark.parametrize(
-    "executable, cmdline",
-    [("/usr/bin/python3", []), ("", ["python3", "/usr/local/bin/cao-mcp-server"])],
+    "executable, cmdline, environ_matches_home",
+    [
+        ("/usr/bin/python3", [], False),
+        ("", ["python3", "/usr/local/bin/cao-mcp-server"], True),
+    ],
 )
-def test_home_process_empty_identity_during_exec_is_uncertain(tmp_path, executable, cmdline):
+def test_home_process_empty_identity_during_exec_is_uncertain(
+    tmp_path, executable, cmdline, environ_matches_home
+):
     proc = MagicMock()
     proc.uids.return_value.effective = os.geteuid()
     proc.name.return_value = "python3"
     proc.exe.return_value = executable
     proc.cmdline.return_value = cmdline
-    proc.environ.return_value = {}
+    proc.environ.return_value = {"GROK_HOME": str(tmp_path)} if environ_matches_home else {}
     with patch("cli_agent_orchestrator.providers.grok_cli.psutil.Process", return_value=proc):
         assert GrokCliProvider._pid_uses_home(12345, tmp_path) is None
 
