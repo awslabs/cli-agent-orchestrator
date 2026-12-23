@@ -15,6 +15,7 @@ import os
 import re
 import signal
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -334,13 +335,12 @@ def test_server_stop_ends_run_cancelled(monkeypatch: pytest.MonkeyPatch) -> None
     assert "TOOL_CALL_END" in _types(events)  # the open call was closed first
 
 
-def _held_bus(monkeypatch: pytest.MonkeyPatch, live: List[Dict[str, Any]]) -> threading.Event:
-    """A bus that holds its stream open after ``live`` until the returned event is set.
-
-    The test sets it from a safety timer, so a stream that ignores the stop signal
-    still ends, and the test fails on time instead of hanging.
-    """
+def _held_bus(
+    monkeypatch: pytest.MonkeyPatch, live: List[Dict[str, Any]]
+) -> tuple[threading.Event, threading.Event]:
+    """Signal when the live drain starts and hold it open until the watchdog releases it."""
     install(monkeypatch)
+    draining = threading.Event()
     released = threading.Event()
 
     class _Held:
@@ -353,29 +353,35 @@ def _held_bus(monkeypatch: pytest.MonkeyPatch, live: List[Dict[str, Any]]) -> th
         async def drain(self, sub: Any):
             for event in live:
                 yield event
+            draining.set()
             while not released.is_set():
                 await asyncio.sleep(0.05)
 
     monkeypatch.setattr("cli_agent_orchestrator.services.sse_bus.get_bus", lambda: _Held())
-    return released
+    return draining, released
 
 
-def _get_timed(handler: Any, params: Dict[str, Any], released: threading.Event) -> tuple:
-    """GET the stream, deliver ``handler(SIGTERM)`` after 0.5 s, release the bus at 5 s."""
-    import time
+def _get_until_stop(
+    handler: Any, params: Dict[str, Any], draining: threading.Event, released: threading.Event
+) -> tuple:
+    """Stop once the stream is live and wait for both the response and the handler."""
 
-    stop = threading.Timer(0.5, handler, args=(signal.SIGTERM, None))
+    def stop() -> None:
+        assert draining.wait(5.0), "the stream did not enter its live drain"
+        handler(signal.SIGTERM, None)
+
     safety = threading.Timer(5.0, released.set)
-    stop.start()
-    safety.start()
-    start = time.monotonic()
-    try:
-        code, body = _get(params)
-    finally:
-        stop.cancel()
-        safety.cancel()
-        released.set()
-    return code, body, time.monotonic() - start
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        stopped = executor.submit(stop)
+        safety.start()
+        try:
+            response = _get(params)
+        finally:
+            safety.cancel()
+            safety.join()
+        stopped.result()
+    assert not released.is_set(), "the watchdog released the bus before stream shutdown"
+    return response
 
 
 def test_server_stop_ends_a_legacy_stream(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -383,13 +389,12 @@ def test_server_stop_ends_a_legacy_stream(monkeypatch: pytest.MonkeyPatch) -> No
     # framing=cao-legacy stream held uvicorn's shutdown until a second signal.
     import uvicorn
 
-    released = _held_bus(monkeypatch, [R.SESSION_LAUNCH])
+    draining, released = _held_bus(monkeypatch, [R.SESSION_LAUNCH])
     monkeypatch.setattr(uvicorn.Server, "handle_exit", uvicorn.Server.handle_exit)
     ambient_run.install_uvicorn_exit_hook()
     server = uvicorn.Server(uvicorn.Config(app))
-    code, body, elapsed = _get_timed(server.handle_exit, {"framing": "cao-legacy"}, released)
+    code, body = _get_until_stop(server.handle_exit, {"framing": "cao-legacy"}, draining, released)
     assert code == 200
-    assert elapsed < 4.0, f"the legacy stream ignored the stop signal ({elapsed:.1f} s)"
     assert server.should_exit
     assert re.search(r"(?m)^event: ", body)  # it is still the legacy wire
 
@@ -402,7 +407,7 @@ def test_the_lifespan_hook_stops_streams_under_a_plain_uvicorn_launch(
     # its own signal handler and then runs the lifespan, which wraps it.
     import uvicorn
 
-    released = _held_bus(monkeypatch, [R.SESSION_LAUNCH])
+    draining, released = _held_bus(monkeypatch, [R.SESSION_LAUNCH])
     server = uvicorn.Server(uvicorn.Config(app))
     sigs = (signal.SIGINT, signal.SIGTERM)
     saved = {sig: signal.getsignal(sig) for sig in sigs}
@@ -411,11 +416,10 @@ def test_the_lifespan_hook_stops_streams_under_a_plain_uvicorn_launch(
             signal.signal(sig, server.handle_exit)  # what uvicorn's capture_signals does
         ambient_run.install_signal_stop_hook()
         handler = signal.getsignal(signal.SIGTERM)
-        code, body, elapsed = _get_timed(handler, {}, released)
+        code, body = _get_until_stop(handler, {}, draining, released)
     finally:
         for sig, previous in saved.items():
             signal.signal(sig, previous)
-    assert elapsed < 4.0, f"the stream ignored the stop signal ({elapsed:.1f} s)"
     assert server.should_exit  # uvicorn's own handler still ran
     events = _conformant("review-note2-plain-uvicorn", body)
     assert events[-1]["metadata"]["cao"]["endReason"] == "server_stop"

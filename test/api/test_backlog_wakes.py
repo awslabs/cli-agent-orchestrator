@@ -1147,10 +1147,15 @@ def test_a_repeated_skip_reason_after_a_wake_is_recorded_again(cao, tmp_path, cl
         tick(api, clock, 1_800)
         assert len(ledger(database)) == 2
         tick(api, clock, 10)
-    assert [payload["skip_reason"] for *_, payload in wake_events(database, "wake_skipped")] == [
-        "conductor_spacing",
-        "conductor_spacing",
+    # A startup refresh can legitimately record a skip before the first item is ready.
+    events = wake_events(database)
+    first_wake = next(i for i, (kind, _, _) in enumerate(events) if kind == "backlog.wake_sent")
+    skipped = [
+        payload["skip_reason"]
+        for kind, _, payload in events[first_wake:]
+        if kind == "backlog.wake_skipped"
     ]
+    assert skipped == ["conductor_spacing", "conductor_spacing"]
 
 
 @pytest.mark.parametrize("restart", [False, True])
