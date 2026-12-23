@@ -6,6 +6,7 @@ import builtins
 import json
 import random
 import re
+import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -631,6 +632,61 @@ def _random_note(rng: random.Random, number: int) -> Memory:
             "rank_reason": rng.choice(["bm25 match", "historical match"]),
         },
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a <!-- b --> c <!-- d",
+        "<!--> a --> b",
+        "<!-- a <!-- b --> c --> d",
+        "--> a <!-- b\nc --> d",
+        "<!----> a <!---> b --> c",
+        "no comment",
+    ],
+)
+def test_comments_are_removed_as_before(text):
+    from cli_agent_orchestrator.services.memory_card import _without_comments
+
+    assert _without_comments(text) == re.sub(r"<!--.*?-->", "", text, flags=re.S)
+
+
+def test_random_comments_are_removed_as_before():
+    from cli_agent_orchestrator.services.memory_card import _without_comments
+
+    rng = random.Random(SEED)
+    for _ in range(3000):
+        text = "".join(
+            rng.choices(["<!--", "-->", "-", ">", "<!", "a", "\n"], k=rng.randint(0, 12))
+        )
+        assert _without_comments(text) == re.sub(r"<!--.*?-->", "", text, flags=re.S)
+
+
+@pytest.mark.parametrize("memory_type", ["feedback", "reference"])
+@pytest.mark.parametrize(
+    "piece",
+    [
+        "<!-- ",
+        "<!-- a --> ",
+        "# ",
+        "- ",
+        "* ",
+        "*_",
+        ". ",
+        '."',
+        "Rule: ",
+        "fix (a ",
+        "applies when: ",
+    ]
+    + ["1", "1. ", "2026-", "never ", "if a, ", "### Entry ", "a", "\n", "\u200b"],
+)
+def test_a_large_note_takes_no_longer_than_its_size(memory_type, piece):
+    note = _note((piece * 200_000)[:200_000], memory_type=memory_type)
+
+    started = time.monotonic()
+    _cards([note])
+
+    assert time.monotonic() - started < 5  # well under a second here
 
 
 LABELS = {"status", "kind", "open_with", "related", "whole"}

@@ -267,6 +267,104 @@ def test_on_a_profile_that_cannot_open_notes_keeps_full_text(recall, on_server, 
     assert "include_v2_fields" not in recall.asked[0]
 
 
+@pytest.mark.parametrize(
+    "blocked,cards", [("[memory_get]", False), ("[memory_forget]", False), ("[]", True)]
+)
+def test_on_a_profile_file_that_blocks_tools_keeps_full_text(
+    recall, on_server, monkeypatch, tmp_path, blocked, cards
+):
+    """``disabledTools`` is CAO's own profile, so CAO can see it. Any entry counts."""
+    from cli_agent_orchestrator.utils import agent_profiles
+
+    (tmp_path / "worker.md").write_text(
+        "---\nname: worker\ndescription: A worker.\nmcpServers:\n"
+        f"  cao-mcp-server: {{command: cao-mcp-server, disabledTools: {blocked}}}\n"
+        "  other: {command: other, disabledTools: [memory_get]}\n---\nWork.\n"
+    )
+    monkeypatch.setattr(agent_profiles, "LOCAL_AGENT_STORE_DIR", tmp_path)
+    profile = agent_profiles.load_agent_profile("worker")
+    assert profile.mcpServers["cao-mcp-server"]["command"] == "cao-mcp-server"
+
+    reply = recall(on_server, profile)
+
+    assert ("cards" in reply) is cards
+    if not cards:
+        assert _sha(reply) == OFF_REPLIES["full", False]
+
+
+def test_on_a_server_entry_that_is_no_mapping_is_not_a_block(recall, on_server):
+    profile = _profile().model_copy(update={"mcpServers": {"cao-mcp-server": "cao-mcp-server"}})
+    assert "cards" in recall(on_server, profile)
+
+
+LONG_NAME = "Why the brass valve must be turned before the iron one is opened.md"
+
+
+@pytest.mark.parametrize("kind", ["long vault name", "vault key", "handmade file", "no letters"])
+def test_on_a_note_whose_key_memory_get_rewrites_has_its_text_on_the_card(
+    recall, on_server, monkeypatch, kind
+):
+    """Recall gives the key as it is, but ``memory_get`` cleans it and then finds nothing."""
+    from cli_agent_orchestrator.services.vault import identity
+
+    key = {
+        "long vault name": identity.derive_cao_key(LONG_NAME),
+        "vault key": identity.validate_cao_key("my--key"),
+        "handmade file": "Old_Note",
+        "no letters": "___",
+    }[kind]
+    assert "--" in key or "_" in key
+    found = [_note("plain"), _note(key, "Turn the brass valve first. " * 30)]
+
+    async def service_recall(self: Any, **_kwargs: Any) -> list[Memory]:
+        return found
+
+    monkeypatch.setattr(MemoryService, "recall", service_recall)
+
+    plain, card = recall(on_server, _profile())["cards"]
+
+    assert "content" not in plain and plain["gist"]
+    assert (card["key"], card["content"]) == (key, found[1].content)
+    assert "gist" not in card and "open_with" not in card
+
+
+def test_a_card_maker_that_fails_leaves_the_full_reply(recall, on_server, monkeypatch, caplog):
+    def fail(_memories: Any) -> Any:
+        raise ZeroDivisionError("Turn the brass valve first.")
+
+    monkeypatch.setattr(on_server, "memory_cards", fail)
+
+    assert _sha(recall(on_server, _profile())) == OFF_REPLIES["full", False]
+    [line] = [r.getMessage() for r in caplog.records if "card maker" in r.getMessage()]
+    assert "ZeroDivisionError" in line and "brass" not in caplog.text
+
+
+def test_on_every_note_of_a_long_reply_gets_a_card(recall, on_server, monkeypatch):
+    found = [_note(f"note-{n}") for n in range(12)]
+
+    async def service_recall(self: Any, **_kwargs: Any) -> list[Memory]:
+        return found
+
+    monkeypatch.setattr(MemoryService, "recall", service_recall)
+
+    cards = recall(on_server, _profile(), limit=12)["cards"]
+
+    assert [card["key"] for card in cards] == [f"note-{n}" for n in range(12)]
+
+
+@pytest.mark.parametrize("cards_on", [False, True])
+def test_a_running_agent_keeps_the_setting_it_started_with(
+    recall, on_server, monkeypatch, cards_on
+):
+    monkeypatch.setenv(ENV, "full" if cards_on else "card")
+    changed = settings_service.memory_recall_default_detail()
+    assert changed == ("full" if cards_on else "card")
+
+    reply = recall(on_server if cards_on else off_server, _profile())
+
+    assert ("cards" in reply) is cards_on
+
+
 def test_on_a_profile_that_cannot_be_read_keeps_full_text(recall, on_server):
     assert _sha(recall(on_server, None)) == OFF_REPLIES["full", False]
     assert _sha(recall(on_server, _profile(), {"agent_profile": None})) == (
