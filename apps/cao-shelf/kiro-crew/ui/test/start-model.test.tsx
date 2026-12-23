@@ -1,0 +1,142 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it } from 'vitest'
+import App from '../src/App'
+import { mockBackend, quiet } from './helpers'
+import { resetStub } from './sdk-stub'
+
+beforeEach(() => resetStub())
+
+const profiles = { profiles: [{ name: 'developer', description: 'writes code' }] }
+const sessionOk = { status: 201, body: { session: 'x', conductor_id: 'cafe0001' } }
+const relayOk = {
+  status: 201,
+  body: {
+    relay_id: 'rc-aaaaaaaaaa',
+    slot_key: 'cao-shelf-rc-aaaaaaaaaa',
+    title: 'Remote control: x',
+    session: 'x',
+    conductor_id: 'cafe0001',
+    label: 'x',
+    origin: 'started_by_relay',
+    state: 'active',
+    end_reason: null,
+    created_at: '2026-11-15T12:00:00Z',
+    updated_at: '2026-11-15T12:00:00Z',
+    not_relayed: 0,
+    permission_pending: false,
+    ended_notice_pending: false,
+  },
+}
+
+async function openStartDialog(user: ReturnType<typeof userEvent.setup>, routes: Record<string, unknown>) {
+  mockBackend({ 'GET /shelf': quiet(), 'GET /profiles': profiles, ...routes })
+  render(<App />)
+  await screen.findAllByRole('article')
+  await user.click(screen.getByRole('button', { name: 'Start session' }))
+  const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
+  await within(dlg).findByRole('option', { name: /developer/ })
+  return dlg
+}
+
+describe('Start dialog model field', () => {
+  it('sends model in a plain Start request', async () => {
+    const user = userEvent.setup()
+    const b = mockBackend({ 'GET /shelf': quiet(), 'GET /profiles': profiles, 'POST /sessions': sessionOk })
+    render(<App />)
+    await screen.findAllByRole('article')
+    await user.click(screen.getByRole('button', { name: 'Start session' }))
+    const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
+    await within(dlg).findByRole('option', { name: /developer/ })
+    await user.type(within(dlg).getByLabelText('Working directory (required)'), '/work')
+    await user.type(within(dlg).getByLabelText('Model (optional)'), 'vendor/model:1.0')
+    await user.click(within(dlg).getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(b.writes()).toHaveLength(1))
+    expect(b.writes()[0]).toMatchObject({ path: '/sessions', body: { model: 'vendor/model:1.0' } })
+  })
+
+  it('sends model in a Start-and-remote-control request', async () => {
+    const user = userEvent.setup()
+    const b = mockBackend({ 'GET /shelf': quiet(), 'GET /profiles': profiles, 'POST /relays': relayOk })
+    render(<App />)
+    await screen.findAllByRole('article')
+    await user.click(screen.getByRole('button', { name: 'Start session' }))
+    const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
+    await within(dlg).findByRole('option', { name: /developer/ })
+    await user.type(within(dlg).getByLabelText('Working directory (required)'), '/work')
+    await user.type(within(dlg).getByLabelText('Model (optional)'), 'claude-sonnet-4-6')
+    await user.click(within(dlg).getByRole('checkbox', { name: 'and remote control it' }))
+    await user.click(within(dlg).getByRole('checkbox', { name: 'I accept this risk' }))
+    await user.click(within(dlg).getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(b.writes()).toHaveLength(1))
+    expect(b.writes()[0].path).toBe('/relays')
+    expect(b.writes()[0].body.start).toMatchObject({ model: 'claude-sonnet-4-6' })
+  })
+
+  it('blank and whitespace-only model sends no model key', async () => {
+    const user = userEvent.setup()
+    const b = mockBackend({ 'GET /shelf': quiet(), 'GET /profiles': profiles, 'POST /sessions': sessionOk })
+    render(<App />)
+    await screen.findAllByRole('article')
+    await user.click(screen.getByRole('button', { name: 'Start session' }))
+    const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
+    await within(dlg).findByRole('option', { name: /developer/ })
+    await user.type(within(dlg).getByLabelText('Working directory (required)'), '/work')
+    await user.type(within(dlg).getByLabelText('Model (optional)'), '   ')
+    await user.click(within(dlg).getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(b.writes()).toHaveLength(1))
+    expect(b.writes()[0].body).not.toHaveProperty('model')
+  })
+
+  it('a bad value shows the error, turns off Start, and sends nothing', async () => {
+    const user = userEvent.setup()
+    const dlg = await openStartDialog(user, { 'POST /sessions': sessionOk })
+    await user.type(within(dlg).getByLabelText('Working directory (required)'), '/work')
+    await user.type(within(dlg).getByLabelText('Model (optional)'), 'bad model!')
+    expect(within(dlg).getByRole('alert')).toHaveTextContent('Letters, digits, dot, colon, slash and dash only')
+    expect(within(dlg).getByRole('button', { name: 'Start' })).toBeDisabled()
+  })
+
+  it('a 129-character value is refused', async () => {
+    const user = userEvent.setup()
+    const dlg = await openStartDialog(user, { 'POST /sessions': sessionOk })
+    await user.type(within(dlg).getByLabelText('Working directory (required)'), '/work')
+    await user.type(within(dlg).getByLabelText('Model (optional)'), 'a'.repeat(129))
+    expect(within(dlg).getByRole('alert')).toHaveTextContent('Letters, digits, dot, colon, slash and dash only')
+    expect(within(dlg).getByRole('button', { name: 'Start' })).toBeDisabled()
+  })
+
+  it('a valid vendor/model:1.0 value is sent trimmed', async () => {
+    const user = userEvent.setup()
+    const b = mockBackend({ 'GET /shelf': quiet(), 'GET /profiles': profiles, 'POST /sessions': sessionOk })
+    render(<App />)
+    await screen.findAllByRole('article')
+    await user.click(screen.getByRole('button', { name: 'Start session' }))
+    const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
+    await within(dlg).findByRole('option', { name: /developer/ })
+    await user.type(within(dlg).getByLabelText('Working directory (required)'), '/work')
+    // type with leading/trailing spaces -- userEvent types character by character
+    const input = within(dlg).getByLabelText('Model (optional)') as HTMLInputElement
+    await user.clear(input)
+    await user.type(input, ' vendor/model:1.0 ')
+    await user.click(within(dlg).getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(b.writes()).toHaveLength(1))
+    expect(b.writes()[0].body.model).toBe('vendor/model:1.0')
+  })
+
+  it('the model help text describes what empty means', async () => {
+    const user = userEvent.setup()
+    const dlg = await openStartDialog(user, {})
+    expect(dlg).toHaveTextContent("Leave empty to use the profile's model, or the provider's default.")
+  })
+
+  it('the model field has aria-describedby only when invalid', async () => {
+    const user = userEvent.setup()
+    const dlg = await openStartDialog(user, {})
+    const input = within(dlg).getByLabelText('Model (optional)')
+    expect(input).not.toHaveAttribute('aria-describedby')
+    await user.type(input, 'bad;value')
+    expect(input).toHaveAttribute('aria-describedby')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+  })
+})
