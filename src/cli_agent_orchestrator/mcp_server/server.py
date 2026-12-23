@@ -2168,7 +2168,13 @@ _register_ephemeral_tool(mcp, _ephemeral_enabled_at_startup())
 
 @mcp.tool()
 async def memory_store(
-    content: str = Field(description="Memory content to store (markdown supported)"),
+    content: str = Field(
+        description=(
+            'Memory content to store (markdown supported). For a lesson (memory_type="feedback"), '
+            "start with what to do, in one sentence of at most 160 characters; "
+            "put the background after it."
+        )
+    ),
     scope: str = Field(
         default="project",
         description=(
@@ -2979,6 +2985,8 @@ async def store_lesson(
     content: str = Field(
         description=(
             "The lesson: 1-2 sentence conclusion ending with 'Applies when: <trigger>'. "
+            "Start with what to do, in one sentence of at most 160 characters; "
+            "put the background after it. "
             "Conclusions only — never transcripts, logs, or secrets."
         )
     ),
