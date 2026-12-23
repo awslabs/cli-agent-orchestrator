@@ -2758,6 +2758,7 @@ def test_worker_config_disables_only_user_hooks_that_wait_for_folder_trust(tmp_p
     assert config["compat"]["claude"]["hooks"] is False
     assert config["compat"]["cursor"]["hooks"] is False
     assert config["plugins"]["disabled"] == ["hooky"]
+    assert config["toolset"]["bash"]["login_shell_capture"] is False
     assert "folder_trust" not in config
 
 
