@@ -374,7 +374,7 @@ def test_each_ci_value_and_absent(isolated, tmp_path, clock):
     entries = (
         ("green", ("done", "check_passed", "pass")),
         ("red", ("waiting", "github_pending", "fail")),
-        ("red_shared", ("waiting", "github_pending", "unknown")),
+        ("red_shared", ("waiting", "ci_repo_wide", "unknown")),
         ("pending", ("waiting", "github_pending", "unknown")),
         ("incomplete", ("waiting", "github_pending", "fail")),
         (None, ("unknown", "source_unavailable", "unknown")),

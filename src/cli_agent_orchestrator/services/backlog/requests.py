@@ -479,13 +479,13 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
     elif isinstance(intent, HoldIntent):
         target_id = None
         returns_at = None
-        if intent.on == "none":
-            returns_at = now + DAY_MS * (intent.return_days or 7)
-        else:
+        if intent.on.startswith("item:"):
             target = snapshot.items.get(intent.on.removeprefix("item:"))
             if target is None or target.item_id == item_id:
                 return Applied(request, item_id, "invalid_hold_target")
             target_id = target.item_id
+        else:
+            returns_at = now + DAY_MS * (intent.return_days or 7)
         snapshot.holds[request.request_id] = Hold(
             request.request_id,
             item_id,
@@ -495,6 +495,8 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
             request.principal.identity,
             now,
             returns_at,
+            ref=intent.on if intent.on != "none" and target_id is None else None,
+            filed_at=request.received_at,
         )
     elif isinstance(intent, Release):
         hold = snapshot.holds.get(intent.hold_id)

@@ -165,7 +165,7 @@ The server rejects unknown fields and requires strict JSON types.
 | `source_health` | `healthy` or `degraded`. A full `facts` record requires `healthy` |
 | `facts.prs` | Up to 80 PRs. Each has a unique `pr` number from 1 through 9,999,999, a `state` of `open`, `closed` or `merged`, a `base` containing the first 16 lower-case hex digits of the SHA-256 of its target branch name, and a `head` containing the full 40-character lower-case commit SHA |
 | `facts.issues` | Up to 40 issues. Each has a unique `issue` number from 1 through 9,999,999 and a `state` of `open` or `closed` |
-| `ci` | Optional PR field for the stated head. Omit it when the outcome is unknown |
+| `ci` | Optional PR field for the stated head. Omitting it leaves the CI facts unavailable, so an item that still needs them reads `unknown / source_unavailable` |
 | `review_at`, `comment_at` | Optional PR fields for the last outside review or comment, in epoch milliseconds or null. Issues only have `comment_at`. Exclude bots and the workplace's own account |
 
 Omit either list if you read none of its entries. A full record replaces both
@@ -174,7 +174,8 @@ generation of the last applied full record in place of `facts`. After a
 rejection, resend the full facts.
 
 Every observation on a `github:` key needs a later generation and may be at
-most 60 seconds ahead when received. If the last stored generation is more
+most 60 seconds ahead when received. A reading beyond that limit is rejected
+as `stale_generation`. If the last stored generation is more
 than 60 seconds ahead of the current clock, a new reading can replace it.
 Facts expire after one hour, measured from the reading time or receipt time,
 whichever came first. Facts observed more than 60 seconds ahead of the current
@@ -201,6 +202,12 @@ attached while source health blocks the item. The next healthy record
 restores evaluation. You can include `person_accepted@1` in an `any` check
 before approving the item, then use `cao backlog accept` to finish by hand.
 
+On a binary that predates GitHub checks, open items using either check read
+`unknown / invalid_check`, and pending fact requests are rejected as
+`invalid_intent`. A binary that predates GitHub waits keeps already applied
+holds until their return time or a release. Holds on `user` still require a
+release.
+
 The operator files facts directly on loopback. Requests carrying `caller_id`
 get 403. Identity-provider installations allow scoped reads and refuse fact
 writes. A local process can omit `caller_id` and act as the operator. The MCP
@@ -214,8 +221,8 @@ your own item titles.
   `usable`. Age is measured from the current confirmed observation, or the
   original full record when unconfirmed.
 - `wanted` uses `owner/name` keys with sorted `prs` and `issues` lists. It
-  names the PRs checked by approved open items. The issue lists are empty
-  because issue records have no backlog checks in this release.
+  names the PRs checked and the PRs and issues actively waited on by approved
+  open items.
 - `stuck` lists each affected item and PR once as `{key, repo, pr}`. These
   entries have a current reading for a PR that closed or merged and a check
   that still needs to pass.
@@ -229,10 +236,12 @@ For a CI item a worker may take, add a report leaf for the worker's own file.
 The task gets the report check. The backlog item finishes when CI is green,
 even before a report arrives. Use a separate report path for each item. When a
 feeder marks a check as shared, a PR-specific failure in that same check job
-may stay hidden until the shared failure clears. With a current reading for
-the PR, the worker item stays `ready` while checks run, when CI fails, or when
-the PR closes before CI is green. File this kind of item for a failure of the
-PR’s own checks.
+may stay hidden until the shared failure clears. With current facts, a worker
+item is ready when an open PR's CI reads `red` or `incomplete`. Shared failures
+read `waiting / ci_repo_wide` when no open PR in the item's check has a failure
+of its own. Running CI and finished PRs with non-green CI read
+`waiting / github_pending` under the same condition. An item with a CI leaf
+waits as a whole. File separate work in a separate item.
 
 ### File a single reading
 
@@ -308,7 +317,9 @@ The first matching rule wins.
 | The item is parked | `queued` with `parked` |
 | An active structured hold exists | `waiting` on the hold |
 | An otherwise eligible item awaits approval | `waiting` for approval |
+| An open PR's unpassed CI leaf reads `red_shared`, with no open PR's CI reading `red` or `incomplete` | `waiting` with `ci_repo_wide` |
 | An approved item has a GitHub leaf that still needs to pass and its check contains no worker artifact | `waiting` with `github_pending` |
+| A CI leaf still needs to pass, with no open PR's CI reading `red` or `incomplete` | `waiting` with `github_pending` |
 | All eligibility blockers have cleared | `ready` |
 
 The same batch evaluates all final latches before dependencies and referenced
@@ -322,14 +333,30 @@ health, a dependency, parking, or a hold supplies the primary rule.
 
 Use `depend KEY DEPENDENCY_KEY` and `undepend KEY DEPENDENCY_KEY` to edit the
 dependency graph. The server rejects cycles and unknown keys at application.
-A hold takes `--waiting-on WHO --on item:KEY|none --ask TEXT`. An item
-reference clears when that item is done. With `--on none`, a hold returns
-after seven days by default or the supplied `--return-days`. A hold filed
-with `--waiting-on user` keeps blocking after its return time, and item
+A hold takes `--waiting-on WHO --on REF --ask TEXT`. An `item:KEY` reference
+clears when that item is done. With `--on none` or a GitHub wait reference, a
+hold returns after seven days by default or the supplied `--return-days`.
+A hold filed with `--waiting-on user` keeps blocking after its return time, and item
 details show it with `overdue: true`. Other returned holds stop blocking and
 suggest a recheck when dependencies, remaining holds, and source health allow
 it. The filer or local operator can run `release KEY HOLD_REQUEST_ID`. Group approval freezes
 the current group members' open, unapproved checks as one operation.
+
+Use these references to wait on confirmed [GitHub facts](#github-checks).
+Use lower-case repository names and positive numbers without leading zeros.
+
+| Reference | When it clears |
+|---|---|
+| `pr:owner/name:N:merged` | The PR merges or closes unmerged. To require a merge, depend on an item with a `pr_merged@1` check. |
+| `pr:owner/name:N:review` | An outside review arrives after filing the hold. |
+| `pr:owner/name:N:comment` | An outside comment arrives after filing the hold. |
+| `issue:owner/name:N:comment` | An outside comment arrives after filing the hold. |
+| `issue:owner/name:N:closed` | The issue closes. |
+
+Any outside reviewer or commenter can clear the wait. A hold on `user` can
+wait for a merge or closure and refuses review and comment references. Item
+details show the reference as `ref`. Once the wait clears, it stays cleared
+if the PR or issue reopens or the facts expire.
 
 A hold can't name a git ref yet: `git:REPO:REF` references are a planned
 follow-up. To wait until a commit is on a branch, add a helper item whose
@@ -418,7 +445,7 @@ limits each JSON body to 32 KiB and derives the actor, channel and trust.
 | `prioritise` | `key`, `priority` | |
 | `set_weight` | `key`, `weight` | |
 | `park` | `key`, `reason` (up to 160 characters) | |
-| `hold` | `key`, `who`, `on` (`item:KEY` or `none`), `ask` | `return_days` (1 to 365, for `none`) |
+| `hold` | `key`, `who`, `on` (`item:KEY`, `none`, PR or issue reference), `ask` | `return_days` (1 to 365, for `none` or a GitHub reference) |
 | `release` | `key`, `hold_id` (the hold's request ID) | |
 | `observe_source` | `source_key`, `source_generation`, `source_health` | `facts` or `unchanged_since` for [GitHub checks](#github-checks) |
 
@@ -473,7 +500,9 @@ at the source. Like an item key, it is 1 to 128 characters from `A-Z`, `a-z`,
 slashes. Any other value gets 422. The request applies only when the
 source's current generation equals `source_generation` (otherwise
 `stale_generation`). That generation must also be healthy (otherwise
-`source_degraded`).
+`source_degraded`). For confirmed GitHub facts, this source health check
+uses the one-hour freshness limit. The attempt itself still expires according
+to `external_ttl_seconds`.
 
 - `open` renews the item's live attempt for the same source and reference.
   Renewing sets `expires_at` to the time received plus the TTL. If the item has

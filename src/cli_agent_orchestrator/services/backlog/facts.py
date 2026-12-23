@@ -24,10 +24,14 @@ from cli_agent_orchestrator.services.done_checks import validate_check
 from .models import (
     GITHUB_SOURCE_PREFIX,
     LOCAL_OPERATOR,
+    GitHubIssue,
     GitHubPullRequest,
+    GitHubRecord,
+    Hold,
     Result,
     Source,
     Workplace,
+    parse_github_wait,
 )
 
 
@@ -155,13 +159,38 @@ def addressed_to_local_operator(check: dict | None) -> bool:
     )
 
 
+def _available_github(source: Source | None, now: int) -> GitHubRecord | None:
+    return source.github if source and source.github_confirmed and source.available(now) else None
+
+
 def github_prs(sources: dict[str, Source], now: int) -> dict[tuple[str, int], GitHubPullRequest]:
     return {
         (key.removeprefix(GITHUB_SOURCE_PREFIX), pr.pr): pr
         for key, source in sources.items()
-        if source.github is not None and source.github_confirmed and source.available(now)
-        for pr in source.github.facts.prs
+        if (record := _available_github(source, now)) is not None
+        for pr in record.facts.prs
     }
+
+
+def github_wait_satisfied(hold: Hold, sources: dict[str, Source], now: int) -> bool:
+    wait = parse_github_wait(hold.ref)
+    if wait is None or hold.filed_at is None:
+        return False
+    kind, repo, number, event = wait
+    record = _available_github(sources.get(GITHUB_SOURCE_PREFIX + repo), now)
+    if record is None:
+        return False
+    entry: GitHubPullRequest | GitHubIssue | None
+    if kind == "pr":
+        entry = next((pr for pr in record.facts.prs if pr.pr == number), None)
+    else:
+        entry = next((issue for issue in record.facts.issues if issue.issue == number), None)
+    if entry is None:
+        return False
+    if event in {"merged", "closed"}:
+        return entry.state != "open"
+    answered_at = getattr(entry, f"{event}_at")
+    return answered_at is not None and answered_at > hold.filed_at
 
 
 def github_observation(spec: dict, pr: GitHubPullRequest | None) -> dict | None:
@@ -170,11 +199,13 @@ def github_observation(spec: dict, pr: GitHubPullRequest | None) -> dict | None:
     return {"state": pr.state, "base": pr.base, "ci": pr.ci}
 
 
-def has_pending_github(spec: dict, observed: Any) -> bool:
+def pending_github(spec: dict, observed: Any) -> Iterator[tuple[str, Any]]:
     children = _children(spec)
     if children is not None:
-        return any(has_pending_github(child, fact) for child, fact in zip(children, observed))
-    return spec["kind"] in GITHUB_KINDS and evaluate_facts(spec, observed) != "pass"
+        for child, fact in zip(children, observed):
+            yield from pending_github(child, fact)
+    elif spec["kind"] in GITHUB_KINDS and evaluate_facts(spec, observed) != "pass":
+        yield spec["kind"], observed
 
 
 def read_check(

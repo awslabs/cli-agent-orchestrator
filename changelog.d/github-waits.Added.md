@@ -1,0 +1,1 @@
+- Backlog holds can wait on GitHub pull requests and issues, and fix-CI items wait while checks run or failures are shared across the repository.
