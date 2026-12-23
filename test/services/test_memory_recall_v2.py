@@ -12,6 +12,8 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+# Bound here, before a test patches MemoryService.
+import cli_agent_orchestrator.services.memory_relationship_service  # noqa: F401
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
 from cli_agent_orchestrator.models.memory import (
     Memory,
