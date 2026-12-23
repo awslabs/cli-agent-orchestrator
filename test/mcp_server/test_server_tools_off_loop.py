@@ -58,9 +58,8 @@ TASK = "7f3c1a52-8b9d-4e6f-a1c2-3d4e5f607182"  # a canonical UUIDv4, as validate
 _VERBS = ("get", "post", "put", "patch", "delete")
 # Every module-level request function ``requests.api`` defines. The backstop at the end of this
 # file matches these, so a coroutine cannot call ``requests.head``, ``requests.options`` or the
-# generic ``requests.request`` on the loop unseen. The bearer guards keep their own verb sets
-# (``test_bearer_call_site_census.VERBS`` and ``test_bearer_scope_boundary.VERBS``), and those lack
-# ``options``, so they are not reused here.
+# generic ``requests.request`` on the loop unseen. The bearer guards share one verb set
+# (``test_bearer_call_site_census.VERBS``), and it lacks ``options``, so it is not reused here.
 _EVERY_REQUESTS_FUNCTION = ("get", "post", "put", "patch", "delete", "head", "options", "request")
 
 

@@ -201,13 +201,12 @@ def _threaded_post_view(call: ast.Call) -> ast.Call:
 
     A post handed to a worker thread is the same launch as a direct one. Without this
     the walker cannot see a launch route written that way (#1883). The shapes are the ones the
-    bearer census reads, and its ``_requests_call_view`` is reused, not copied, so this guard and
-    the census cannot drift apart on what a hop, a ``functools.partial`` or a ``run_in_executor``
-    looks like (the scope guard, ``test_bearer_scope_boundary.py``, still has its own copy):
-    ``asyncio.to_thread(requests.post, url, json=...)`` and the same through
-    ``_long_to_thread``, ``loop.run_in_executor(executor, requests.post, url)``, and
-    ``functools.partial(requests.post, url, json=...)`` standing alone or handed to any of
-    those, where a keyword the hop passes replaces the one the partial binds.
+    bearer census reads, and its ``_requests_call_view`` is reused, not copied, so this guard, the
+    census and the scope guard cannot drift apart on what a hop, a ``functools.partial`` or a
+    ``run_in_executor`` looks like: ``asyncio.to_thread(requests.post, url, json=...)`` and the
+    same through ``_long_to_thread``, ``loop.run_in_executor(executor, requests.post, url)``, and
+    ``functools.partial(requests.post, url, json=...)`` standing alone or handed to any of those,
+    where a keyword the hop passes replaces the one the partial binds.
     """
     return _requests_call_view(call) or call
 
