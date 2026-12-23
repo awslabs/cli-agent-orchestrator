@@ -37,7 +37,7 @@ from sqlalchemy import (
     or_,
     text,
 )
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.orm import Session, declarative_base, sessionmaker
 from sqlalchemy.types import TypeDecorator
 
 if TYPE_CHECKING:
@@ -4987,6 +4987,20 @@ def get_pending_inbox_counts(receiver_ids: List[str]) -> Dict[str, int]:
         return {receiver_id: int(count) for receiver_id, count in counts}
 
 
+def _inbox_message_from_row(row: InboxModel) -> InboxMessage:
+    return InboxMessage(
+        id=row.id,
+        sender_id=row.sender_id,
+        receiver_id=row.receiver_id,
+        message=row.message,
+        status=MessageStatus(row.status),
+        created_at=row.created_at,
+        delivery_attempts=row.delivery_attempts or 0,
+        last_error=row.last_error,
+        is_system_notice=bool(row.is_system_notice),
+    )
+
+
 def get_pending_messages(receiver_id: str, limit: int = 1) -> List[InboxMessage]:
     """Get pending messages ordered by created_at ASC (oldest first)."""
     return get_inbox_messages(receiver_id, limit=limit, status=MessageStatus.PENDING)
@@ -4998,6 +5012,7 @@ def get_inbox_messages(
     status: Optional[MessageStatus] = None,
     sender_id: Optional[str] = None,
     newest_first: bool = False,
+    after_id: Optional[int] = None,
 ) -> List[InboxMessage]:
     """Get inbox messages with optional status and sender filters.
 
@@ -5012,9 +5027,11 @@ def get_inbox_messages(
         sender_id: Optional filter by sender id (None = all senders)
         newest_first: When True, order by created_at descending so ``limit``
             keeps the newest messages. Defaults to False.
+        after_id: Only messages with a higher id. Oldest-first results are then
+            ordered by id, so the last id returned is a cursor that skips none.
 
     Returns:
-        List of inbox messages ordered by creation time
+        List of inbox messages ordered by creation time, or by id (see ``after_id``)
     """
     with SessionLocal() as db:
         query = db.query(InboxModel).filter(InboxModel.receiver_id == receiver_id)
@@ -5025,25 +5042,42 @@ def get_inbox_messages(
         if sender_id is not None:
             query = query.filter(InboxModel.sender_id == sender_id)
 
-        created_at_order = (
-            InboxModel.created_at.desc() if newest_first else InboxModel.created_at.asc()
-        )
-        messages = query.order_by(created_at_order).limit(limit).all()
+        order = InboxModel.created_at.desc() if newest_first else InboxModel.created_at.asc()
+        if after_id is not None:
+            query = query.filter(InboxModel.id > after_id)
+            if not newest_first:
+                order = InboxModel.id.asc()
+        messages = query.order_by(order).limit(limit).all()
 
-        return [
-            InboxMessage(
-                id=msg.id,
-                sender_id=msg.sender_id,
-                receiver_id=msg.receiver_id,
-                message=msg.message,
-                status=MessageStatus(msg.status),
-                created_at=msg.created_at,
-                delivery_attempts=msg.delivery_attempts or 0,
-                last_error=msg.last_error,
-                is_system_notice=bool(msg.is_system_notice),
+        return [_inbox_message_from_row(msg) for msg in messages]
+
+
+def mark_messages_read(receiver_id: str, message_ids: List[int]) -> List[InboxMessage]:
+    """Mark ``receiver_id``'s own PENDING messages as read; return the ones this call marked.
+
+    A marked message becomes DELIVERED, the status every settling rule looks
+    for, so no delivery types it. The update is conditional, so a message that
+    a delivery has claimed, or that is not the receiver's, is left alone. The
+    waits that the marked messages opened start in the same commit, as for a
+    typed message (``mark_message_edges_delivered``): nothing starts them later.
+    """
+    with SessionLocal() as db:
+        marked = [
+            message_id
+            for message_id in message_ids
+            if db.query(InboxModel)
+            .filter(
+                InboxModel.id == message_id,
+                InboxModel.receiver_id == receiver_id,
+                InboxModel.status == MessageStatus.PENDING.value,
             )
-            for msg in messages
+            .update({InboxModel.status: MessageStatus.DELIVERED.value}, synchronize_session=False)
         ]
+        _arm_message_edges(db, marked)
+        rows = db.query(InboxModel).filter(InboxModel.id.in_(marked)).order_by(InboxModel.id)
+        messages = [_inbox_message_from_row(row) for row in rows]
+        db.commit()
+        return messages
 
 
 def record_project_alias(project_id: str, alias: str, kind: str) -> None:
@@ -5371,20 +5405,24 @@ def mark_assign_edges_delivered(worker_id: str) -> int:
         return count
 
 
+def _arm_message_edges(db: Session, message_ids: List[int]) -> int:
+    return (
+        db.query(DelegationEdgeModel)
+        .filter(
+            DelegationEdgeModel.message_id.in_(message_ids),
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
+            DelegationEdgeModel.delivered_at.is_(None),
+        )
+        .update({DelegationEdgeModel.delivered_at: _utcnow()}, synchronize_session=False)
+    )
+
+
 def mark_message_edges_delivered(message_ids: List[int]) -> int:
     """Arm open send_message edges opened by any of ``message_ids``."""
     if not message_ids:
         return 0
     with SessionLocal() as db:
-        count = (
-            db.query(DelegationEdgeModel)
-            .filter(
-                DelegationEdgeModel.message_id.in_(message_ids),
-                DelegationEdgeModel.state == EdgeState.OPEN.value,
-                DelegationEdgeModel.delivered_at.is_(None),
-            )
-            .update({DelegationEdgeModel.delivered_at: _utcnow()}, synchronize_session=False)
-        )
+        count = _arm_message_edges(db, message_ids)
         db.commit()
         return count
 
@@ -5580,19 +5618,7 @@ def get_inbox_message(message_id: int) -> Optional[InboxMessage]:
     """The inbox message with id ``message_id``, or None when its row is gone."""
     with SessionLocal() as db:
         row = db.query(InboxModel).filter(InboxModel.id == message_id).first()
-        if row is None:
-            return None
-        return InboxMessage(
-            id=row.id,
-            sender_id=row.sender_id,
-            receiver_id=row.receiver_id,
-            message=row.message,
-            status=MessageStatus(row.status),
-            created_at=row.created_at,
-            delivery_attempts=row.delivery_attempts or 0,
-            last_error=row.last_error,
-            is_system_notice=bool(row.is_system_notice),
-        )
+        return None if row is None else _inbox_message_from_row(row)
 
 
 def record_delivery_failure(message_id: int, error: str, *, final: bool = True) -> int:
@@ -5810,13 +5836,17 @@ def list_open_edges_out_of(caller_id: str) -> List[DelegationEdge]:
 
 
 def count_open_edges_by_caller() -> Dict[str, int]:
-    """Open outbound edges per caller: how many terminals each caller waits on.
+    """How many terminals each caller waits on, from its open outbound edges.
 
-    A caller with no open edge is absent. This is what ``cao.waiting`` holds.
+    A worker counts once, however many edges the caller has open to it. A
+    caller with no open edge is absent. This is what ``cao.waiting`` holds.
     """
     with SessionLocal() as db:
         rows = (
-            db.query(DelegationEdgeModel.caller_id, func.count(DelegationEdgeModel.id))
+            db.query(
+                DelegationEdgeModel.caller_id,
+                func.count(DelegationEdgeModel.worker_id.distinct()),
+            )
             .filter(DelegationEdgeModel.state == EdgeState.OPEN.value)
             .group_by(DelegationEdgeModel.caller_id)
             .all()
@@ -5839,18 +5869,36 @@ def find_any_edge(caller_id: str, worker_id: str) -> Optional[DelegationEdge]:
         return _edge_from_row(row) if row else None
 
 
-def find_open_edge(caller_id: str, worker_id: str) -> Optional[DelegationEdge]:
+def find_open_edge(
+    caller_id: str,
+    worker_id: str,
+    *,
+    exclude_reply_in_flight: bool = False,
+    exclude_undelivered: bool = False,
+) -> Optional[DelegationEdge]:
+    """The oldest OPEN edge caller -> worker.
+
+    ``exclude_reply_in_flight`` skips an edge whose reply is stored but not yet
+    delivered. That reply closes it, so it cannot track a later message.
+    ``exclude_undelivered`` skips an edge opened by a message that is not yet
+    delivered. If that message fails for good, the edge closes with it.
+    """
     with SessionLocal() as db:
-        row = (
-            db.query(DelegationEdgeModel)
-            .filter(
-                DelegationEdgeModel.caller_id == caller_id,
-                DelegationEdgeModel.worker_id == worker_id,
-                DelegationEdgeModel.state == EdgeState.OPEN.value,
-            )
-            .order_by(DelegationEdgeModel.id)
-            .first()
+        query = db.query(DelegationEdgeModel).filter(
+            DelegationEdgeModel.caller_id == caller_id,
+            DelegationEdgeModel.worker_id == worker_id,
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
         )
+        if exclude_reply_in_flight:
+            query = query.filter(DelegationEdgeModel.reply_message_id.is_(None))
+        if exclude_undelivered:
+            query = query.filter(
+                or_(
+                    DelegationEdgeModel.message_id.is_(None),
+                    DelegationEdgeModel.delivered_at.isnot(None),
+                )
+            )
+        row = query.order_by(DelegationEdgeModel.id).first()
         return _edge_from_row(row) if row else None
 
 
