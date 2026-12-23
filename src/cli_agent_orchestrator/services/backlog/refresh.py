@@ -13,6 +13,7 @@ from typing import Any, Callable, Literal
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.settings_service import get_event_settings
 from cli_agent_orchestrator.utils.backlog_mode import attempts_active
 
@@ -173,6 +174,8 @@ class RefreshCoordinator:
         self._guards: dict[str, Lock] = {}
         self._guards_lock = Lock()
         self._committed: dict[str, int] = {}
+        # Per workplace, by item key: each open item's git reason codes as last logged, in memory.
+        self._git_unknown: dict[str, dict[str, frozenset[str]]] = {}
         # Test-only pause points (spec §6): before the write transaction of a refresh,
         # between start's pre-pass and its reservation, and after the reservation commits.
         self.pause_before_write: Callable[[str], None] | None = None
@@ -316,7 +319,7 @@ class RefreshCoordinator:
         with connect(self.database, "read") as connection:
             return store.item_history(connection, slug, item_id, after, limit)
 
-    def _refresh(self, slug: str) -> dict:
+    def _refresh(self, slug: str, git_budget: git_facts.GitBudget) -> dict:
         started = time.monotonic_ns()
         refresh_id = str(uuid4())
         attempts = self.attempts
@@ -333,7 +336,7 @@ class RefreshCoordinator:
         fence = RefreshFence.from_snapshot(snapshot)
         sampled = now_ms()
         plan = requests.plan_requests(snapshot, sampled)
-        observations = projector.prepare_facts(plan, sampled)
+        observations, git_unknown = projector.prepare_facts(plan, sampled, git_budget)
         mirror = _mirror_enabled()
         if self.pause_before_write is not None:
             self.pause_before_write(slug)
@@ -369,6 +372,8 @@ class RefreshCoordinator:
                 (refresh_id, now, duration, now if material or heartbeat else last, slug),
             )
             self._committed[slug] = store.workplace(connection, slug).input_revision
+        # After the commit, so an attempt that is retried or gives up logs nothing.
+        self._log_git_unknown(slug, git_unknown)
         if any(outcome.reason == "invalid_intent" for outcome in plan.outcomes):
             logger.warning("Backlog request rejected: invalid_intent")
         return {
@@ -377,6 +382,29 @@ class RefreshCoordinator:
             "duration_ms": duration,
             "server_instance_id": self.server_instance_id,
         }
+
+    def _log_git_unknown(self, slug: str, found: dict[str, set[str] | None]) -> None:
+        """Warn when an item's set of git reason codes changes. Call under the workplace lock.
+
+        An item read with no code is forgotten, so the same failure is logged again later. One
+        that wasn't read keeps its codes, and one that is gone or final is dropped.
+        """
+        logged = self._git_unknown.get(slug, {})
+        current: dict[str, frozenset[str]] = {}
+        for key, reasons in found.items():
+            before = logged.get(key)
+            codes = before if reasons is None else frozenset(reasons)
+            if not codes:
+                continue
+            current[key] = codes
+            if codes != before:
+                logger.warning(
+                    "Backlog git check unknown: workplace=%s item=%s reason=%s",
+                    slug,
+                    key,
+                    ",".join(sorted(codes)),
+                )
+        self._git_unknown[slug] = current
 
     def _lock(self, slug: str) -> Lock:
         # A running or waiting caller holds a strong reference. Idle workplaces use no lock entries.
@@ -394,9 +422,11 @@ class RefreshCoordinator:
         if not lock.acquire(timeout=REFRESH_WAIT_SECONDS if wait else 0):
             raise RefreshConflict
         try:
+            # One git budget for the whole call, so a retry can't hold the lock for a second one.
+            git_budget = git_facts.GitBudget(git_facts.GIT_REFRESH_BUDGET_SECONDS)
             for attempt in range(retries + 1):
                 try:
-                    return self._refresh(slug)
+                    return self._refresh(slug, git_budget)
                 except RefreshConflict:
                     if attempt == retries:
                         raise
@@ -574,10 +604,12 @@ class RefreshCoordinator:
     def _reserve_with_prepass(
         self, slug: str, request_id: str, intent: Start, principal: Principal, launch: int
     ) -> tuple[int, dict]:
+        # One git budget for both rounds, as in refresh().
+        git_budget = git_facts.GitBudget(git_facts.GIT_REFRESH_BUDGET_SECONDS)
         for round_ in range(2):
             try:
                 # The pre-pass, under the lock this request already holds: never refresh().
-                self._refresh(slug)
+                self._refresh(slug, git_budget)
                 if self.pause_before_reserve is not None:
                     self.pause_before_reserve(slug)
                 return self._reserve(slug, request_id, intent, principal, launch)

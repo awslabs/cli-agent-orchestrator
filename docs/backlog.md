@@ -59,23 +59,30 @@ cao backlog add kit:example --workplace demo --title "Land the change" \
 ```
 
 - `repo` is a git repository below the registered root, as a relative path;
-  `.` is the root itself. Paths with `..`, empty or `.` segments are refused,
-  and so is a symlink anywhere on the way to the repository. A path may not
-  contain a colon (`:`), because git splits its discovery limit on colons.
-  The repository's own `.git` file or symlink, or its alternates, may still
-  point outside the root, so protect the root: anyone who can write in it can
-  make the leaf pass.
+  `.` is the root itself. Paths with `..`, empty or `.` segments are refused.
+  A symlink that leads out of the root is refused when the item is added
+  (`invalid_check`). Any other symlink on the way to the repository is
+  accepted then, but at refresh the leaf reads `unknown`
+  (`source_unavailable`). A path may not contain a colon (`:`): CAO sets
+  `GIT_CEILING_DIRECTORIES` so that git does not search above the repository,
+  and git splits that list on colons. The repository's own `.git` file or
+  symlink, or its alternates, may still point outside the root, so protect the
+  root: anyone who can write in it can make the leaf pass.
 - `commit` is a full 40-character lowercase SHA-1. A short SHA is refused.
 - `ref` is a branch name, read as exactly `refs/heads/REF`. It defaults to
   `main`. Names that start with `-` or `refs/`, are `HEAD`, contain `..`, `@{`,
   spaces, control characters or other characters outside letters, digits, `.`,
-  `_`, `/` and `-`, or are longer than 200 characters, are refused.
+  `_`, `/` and `-`, or are longer than 200 characters, are refused. So are
+  names that end with `.`, and names with a part between slashes that is empty
+  (a leading, trailing or doubled `/`), starts with `.` or ends with `.lock`.
 - Other fields are refused. Backlog items accept this leaf; task records
   don't.
 
 Each refresh reads the repository with four read-only git commands
 (`show-ref --verify`, `cat-file -e`, `cat-file -t` and `merge-base --is-ancestor`). They
-never fetch, and they run no code from the repository:
+never fetch, and they run no code from the repository. They need git 2.24 or
+later, for `show-ref --end-of-options`; with an older git the leaf reads
+`unknown`. The reads are limited like this:
 
 - hooks and the file-system monitor are switched off on the command line;
 - every inherited `GIT_*` variable is dropped, and the system git config is
@@ -86,9 +93,10 @@ never fetch, and they run no code from the repository:
 - every transport is refused, so a partial clone can't fetch a missing
   object;
 - each command has a five-second limit, and one refresh spends at most about
-  five seconds reading git in total, across all its leaves. A leaf left when
-  that time runs out reads `unknown` with the others and is read again on the
-  next refresh.
+  five seconds in git commands in total, across all its leaves and its one
+  retry. The refresh that `start` runs first has the same single limit over
+  its two tries. Time spent reading artifacts doesn't count. A leaf left when
+  the git time runs out reads `unknown` and is read again on the next refresh.
 
 | What git reports | Leaf | Item |
 |---|---|---|
@@ -99,7 +107,30 @@ never fetch, and they run no code from the repository:
 | No such branch, the repository can't be read, git is missing or too slow, or the refresh ran out of its git time | `unknown` | `unknown` with `source_unavailable` |
 
 Item details show the check and its last result. They don't say which
-`fail` case applies.
+`fail` case applies, or why a leaf is `unknown`.
+
+For an item with an `unknown` git leaf the server log has a warning,
+`Backlog git check unknown: workplace=SLUG item=KEY reason=CODE`, with the
+codes of all its unknown git leaves, separated by commas. It is logged when
+that set of codes changes: the first time, on a different set, and again after
+the item's git leaves had all read normally in between. A restarted server logs
+it once more. The codes are fixed, and the line never holds the path, ref or
+SHA:
+
+| Reason | Meaning |
+|---|---|
+| `show_ref_exit_N` | Git exited `N` while reading the branch: no such branch, not a repository, or git refuses it (for example `safe.directory`). |
+| `cat_file_exit_N`, `merge_base_exit_N` | Git exited `N` while reading the commit or its ancestry. |
+| `not_a_commit` | The SHA names a tag, tree or blob. |
+| `timeout`, `budget_spent` | A git command ran out of time, or the refresh had none left. |
+| `unavailable` | Git could not be started, for example it isn't installed. |
+| `undecodable`, `bad_output`, `invalid` | Git's output or arguments could not be used. |
+| `path_separator` | The path above the repository contains a colon. |
+| `repo_unreachable` | A directory on the way to the repository is a symlink, is missing or can't be opened. |
+| `root_replaced`, `repo_moved` | The registered root or the repository directory is not the one that was checked. |
+| `read_failed` | Reading the repository failed in another way, for example the root is gone. |
+
+A leaf whose item's source is unobserved, stale or degraded is `unknown` without this line.
 
 ## Projection rules
 
