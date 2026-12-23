@@ -2570,7 +2570,8 @@ def _register_memory_recall(function):
     if _RECALL_CARDS:
         description = (
             f"{inspect.getdoc(function)}\n\nA reply with `cards` holds summaries: open the note "
-            "you need with memory_get(key=..., scope=...) before you rely on it. "
+            "you need with memory_get(key=..., scope=...) before you rely on it, unless its "
+            "card has `content`. "
             'detail="full" returns whole notes.'
         )
     return mcp.tool(description=description)(function)
@@ -2690,7 +2691,8 @@ async def memory_recall(
             ]
         if cards:
             try:
-                return {"success": True, "cards": memory_cards(memories), "next": NEXT_STEP}
+                cards_only = {"success": True, "cards": memory_cards(memories)}
+                return {**cards_only, "next": NEXT_STEP} if memories else cards_only
             except Exception as exc:  # noqa: BLE001 — the caller still gets its notes
                 logger.warning("Recall keeps full text: card maker failed (%s)", type(exc).__name__)
         from cli_agent_orchestrator.services.settings_service import (

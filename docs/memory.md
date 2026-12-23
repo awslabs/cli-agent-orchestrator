@@ -564,13 +564,13 @@ fails with that HTTP error. Upgrade them with the worker.
 
 With `memory.recall.default_detail` set to `card`, the `memory_recall` MCP tool
 returns `cards` instead of `memories`: one short summary per note, in the same
-order, and a `next` line that says how to open a note.
+order, and a `next` line that says how to open a note. An empty reply has no `next`.
 
 ```json
 {"success": true,
  "cards": [{"key": "resource-gate", "scope": "global", "type": "feedback",
             "date": "2026-12-02", "gist": "Run the gate before each worker."}],
- "next": "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) before you rely on it, unless whole is true. If a note doesn't answer, open the next card, or recall with detail=\"full\"."}
+ "next": "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) before you rely on it, unless whole is true or the card has content. If a note doesn't answer, open the next card, or recall with detail=\"full\"."}
 ```
 
 - A card always has `key`, `scope`, `type` and `date` (the latest edit). `gist` is
@@ -589,6 +589,7 @@ order, and a `next` line that says how to open a note.
 - If `memory_get` can't open a note by its key, or would open another note, the card
   has the note's full text in `content`. That happens when two notes share a key, or
   when a key has characters `memory_get` cleans away, such as `my--key` or `Old_Note`.
+  Don't open such a note by its key: `memory_get` may return another one.
 
 These callers keep full text, because a card would hide the note from them:
 

@@ -15,10 +15,11 @@ from typing import Any, Sequence
 from cli_agent_orchestrator.models.memory import Memory
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
-#: Goes once into every reply with cards. Its size counts towards the target.
+#: Goes once into every reply with cards. Its size counts towards the target. It must not send
+#: an agent to a note whose card has ``content``: ``memory_get`` may open another note there.
 NEXT_STEP = (
     "Cards are summaries. Open a note with memory_get(key=<key>, scope=<scope>) "
-    "before you rely on it, unless whole is true. "
+    "before you rely on it, unless whole is true or the card has content. "
     'If a note doesn\'t answer, open the next card, or recall with detail="full".'
 )
 
