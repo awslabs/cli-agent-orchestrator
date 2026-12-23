@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from 'react'
 import { toShelfError } from '../api'
 import { relayErrorText, useOpenChat } from '../chat'
 import { useShelfCtx } from '../context'
-import { NAME_RE, newStartKey } from 'shelf-core-ui/logic/shelf'
+import { modelProblem, NAME_RE, newStartKey, startModel } from 'shelf-core-ui/logic/shelf'
 import type { Profiles } from 'shelf-core-ui/types'
 import { Button } from './Button'
 import { Select } from './kit'
@@ -21,6 +21,7 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
   const [cwd, setCwd] = useState('')
   const [message, setMessage] = useState('')
   const [name, setName] = useState('')
+  const [model, setModel] = useState('')
   const [busy, setBusy] = useState(false)
   const [remote, setRemote] = useState(false)
   const [accepted, setAccepted] = useState(false)
@@ -43,11 +44,12 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
   }, [api])
 
   const nameBad = name !== '' && !NAME_RE.test(name)
+  const modelBad = modelProblem(model)
   // the host Select has no `required`: Start stays off until a profile is chosen
-  const complete = profile !== '' && cwd.trim() !== '' && !nameBad && (!remote || accepted)
+  const complete = profile !== '' && cwd.trim() !== '' && !nameBad && !modelBad && (!remote || accepted)
   const ready = complete && !busy
   // a part-filled form ignores Escape and a backdrop click; Cancel and the X still close it
-  const dirty = provider !== '' || cwd !== '' || message !== '' || name !== '' || remote
+  const dirty = provider !== '' || cwd !== '' || message !== '' || name !== '' || model !== '' || remote
   const chosen = profiles?.find((p) => p.name === profile)
 
   const submit = async (e: React.FormEvent) => {
@@ -61,6 +63,7 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
       working_directory: cwd.trim(),
       ...(provider.trim() ? { provider: provider.trim() } : {}),
       ...(name ? { name } : {}),
+      ...(startModel(model) !== undefined ? { model: startModel(model) } : {}),
     }
     if (remote) {
       // the handshake is the session's first message; the owner's first message goes through the chat
@@ -143,6 +146,16 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
         {nameBad ? (
           <small id={`${id}-ne`} className="cs-bad" role="alert">
             Letters, digits, dash and underscore only, starting with a letter or digit, up to 59 characters.
+          </small>
+        ) : null}
+        <label className="cs-field" htmlFor={`${id}-o`}>
+          Model (optional)
+        </label>
+        <Input id={`${id}-o`} className="cs-input" value={model} onChange={(e) => setModel(e.target.value)} aria-invalid={!!modelBad} aria-describedby={modelBad ? `${id}-oe` : undefined} />
+        <small className="cs-help">Leave empty to use the profile&apos;s model, or the provider&apos;s default.</small>
+        {modelBad ? (
+          <small id={`${id}-oe`} className="cs-bad" role="alert">
+            {modelBad}
           </small>
         ) : null}
         <label className="cs-checkrow">
