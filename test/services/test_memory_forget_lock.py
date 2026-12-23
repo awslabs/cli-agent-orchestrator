@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import multiprocessing as mp
+import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -598,3 +600,181 @@ def test_cleanup_skips_busy_note_and_continues(
     assert "busy" in caplog.text
     assert not svc.get_wiki_path("session", "cleanup-session", free_key).exists()
     assert svc.get_wiki_path("session", "cleanup-session", busy_key).exists()
+
+
+def _lock_is_held(lock_path: Path) -> bool:
+    """Whether some open file holds the note lock (flock is per open file)."""
+    if not lock_path.exists():
+        return False
+    with open(lock_path, "a") as probe:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        return False
+
+
+def _spy_on_writes(
+    svc: MemoryService, monkeypatch: pytest.MonkeyPatch, lock_path: Path
+) -> list[tuple[str, bool]]:
+    """Record every write forget makes, and whether the note lock was held then."""
+    from cli_agent_orchestrator.services import memory_entities
+
+    calls: list[tuple[str, bool]] = []
+
+    def spy(name: str, real: Any) -> Any:
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            calls.append((name, _lock_is_held(lock_path)))
+            return real(*args, **kwargs)
+
+        return wrapper
+
+    monkeypatch.setattr(svc, "_update_index", spy("index", svc._update_index))
+    monkeypatch.setattr(svc, "_delete_metadata", spy("metadata", svc._delete_metadata))
+    monkeypatch.setattr(svc, "_purge_relationships", spy("relations", svc._purge_relationships))
+    monkeypatch.setattr(
+        memory_entities, "forget_topic", spy("mentions", memory_entities.forget_topic)
+    )
+    return calls
+
+
+def _relations_service(svc: MemoryService, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from sqlalchemy.orm import sessionmaker
+
+    from cli_agent_orchestrator.services import memory_relationship_service
+
+    monkeypatch.setattr(
+        memory_relationship_service, "SessionLocal", sessionmaker(bind=svc._db_engine)
+    )
+    return memory_relationship_service.MemoryRelationshipService()
+
+
+def test_save_that_creates_the_folder_after_forget_looked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save that makes the note's folder after forget's first look stays whole."""
+    svc = _service(tmp_path, tmp_path / "memory.db")
+    folder = svc.get_wiki_path("global", None, KEY).parent
+    assert not folder.exists()
+
+    forget_looked, store_paused, resume_store = (threading.Event() for _ in range(3))
+    real_exists = Path.exists
+
+    def exists(self: Path, *args: Any, **kwargs: Any) -> bool:
+        found = real_exists(self, *args, **kwargs)
+        if self == folder and not forget_looked.is_set():
+            # Only forget runs yet; hold it here until the save is half done.
+            forget_looked.set()
+            assert store_paused.wait(20), "save did not reach its pause point"
+        return found
+
+    real_update_index = svc._update_index
+
+    def pausing_update_index(*args: Any, **kwargs: Any) -> Any:
+        if args[-1] != "remove":
+            # The note file is written; its index line and row are not yet.
+            store_paused.set()
+            assert resume_store.wait(20), "save was not resumed"
+        return real_update_index(*args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    monkeypatch.setattr(svc, "_update_index", pausing_update_index)
+
+    results: dict[str, Any] = {}
+
+    def run(name: str, coro_factory: Any) -> None:
+        try:
+            results[name] = asyncio.run(coro_factory())
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            results[name] = exc
+
+    forget = threading.Thread(
+        target=run, args=("forget", lambda: svc.forget(KEY, "global")), daemon=True
+    )
+    store = threading.Thread(
+        target=run,
+        args=(
+            "store",
+            lambda: svc.store(
+                content="new content", scope="global", memory_type="user", key=KEY, tags="new"
+            ),
+        ),
+        daemon=True,
+    )
+    forget.start()
+    assert forget_looked.wait(20), "forget did not look at the folder"
+    store.start()
+    forget.join(20)
+    assert not forget.is_alive(), "forget waited for the save; it had nothing to wait for"
+    resume_store.set()
+    store.join(20)
+    assert not store.is_alive()
+
+    assert not isinstance(results["store"], BaseException), results["store"]
+    assert _state(svc) == {
+        "file": True,
+        "index": True,
+        "db": True,
+        "old_text": False,
+        "new_text": True,
+    }
+    assert results["forget"].action == "absent"
+
+
+@pytest.mark.parametrize("trace", ["index", "metadata", "relations"])
+def test_forget_after_folder_removed_cleans_up_under_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trace: str
+) -> None:
+    """A note folder removed by hand: forget clears what is left, holding the lock."""
+    svc = _service(tmp_path, tmp_path / "memory.db")
+    relations = _relations_service(svc, monkeypatch)
+    _store_baseline(svc)
+    _store_baseline(svc, "other-note")
+    relations.create("global", None, KEY, "other-note", "relates_to", "human")
+    wiki = svc.get_wiki_path("global", None, KEY)
+    shutil.rmtree(wiki.parent)  # the index lives one folder up and stays
+    # Leave only the one kind of trace this case is about.
+    if trace != "index":
+        svc._update_index("global", None, KEY, "", "", "", "2026-01-01T00:00:00Z", "remove")
+    if trace != "metadata":
+        svc._delete_metadata(KEY, "global", None)
+    if trace != "relations":
+        relations.purge_for_key("global", None, KEY)
+    assert not wiki.parent.exists()
+    calls = _spy_on_writes(svc, monkeypatch, wiki.parent / f".{wiki.stem}.lock")
+
+    result = asyncio.run(svc.forget(KEY, "global"))
+
+    assert result.action == "absent"
+    assert calls, "forget left the stale trace in place"
+    assert all(held for _name, held in calls), calls
+    assert _state(svc) == {
+        "file": False,
+        "index": False,
+        "db": False,
+        "old_text": False,
+        "new_text": False,
+    }
+    assert not relations.purge_for_key("global", None, KEY)
+
+
+def test_forget_of_a_note_that_never_was_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No folder, no lock file and no write when nothing names the note."""
+    svc = _service(tmp_path, tmp_path / "memory.db")
+    _relations_service(svc, monkeypatch)
+    _store_baseline(svc, "other-note")  # the index exists, without this note's line
+    index = svc.get_index_path("session", "s-1")
+    before = index.read_bytes()
+    wiki = svc.get_wiki_path("session", "s-1", "never-was")
+    assert not wiki.parent.exists()
+    calls = _spy_on_writes(svc, monkeypatch, wiki.parent / f".{wiki.stem}.lock")
+
+    result = asyncio.run(svc.forget("never-was", "session", scope_id="s-1"))
+
+    assert result.action == "absent"
+    assert calls == []
+    assert not wiki.parent.exists()
+    assert index.read_bytes() == before

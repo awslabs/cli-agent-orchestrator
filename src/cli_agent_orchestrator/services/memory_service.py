@@ -306,6 +306,19 @@ async def _offload_vault_projection(
         raise
 
 
+def _index_relative_path(scope: str, scope_id: Optional[str], key: str) -> str:
+    """A note's path in index.md. Session and agent scopes nest scope_id into it,
+    so different sessions or agents do not collide on the same key."""
+    if scope in (MemoryScope.SESSION.value, MemoryScope.AGENT.value) and scope_id:
+        return f"{scope}/{scope_id}/{key}.md"
+    return f"{scope}/{key}.md"
+
+
+def _index_line_names(line: str, scope: str, scope_id: Optional[str], key: str) -> bool:
+    """Whether an index.md line is the note's entry."""
+    return f"[{key}](" in line and _index_relative_path(scope, scope_id, key) in line
+
+
 class MemoryNoteBusyError(RuntimeError):
     pass
 
@@ -822,21 +835,26 @@ class MemoryService:
         self, key: str, scope: str, scope_id: Optional[str], *, source_kind: str = "native"
     ) -> bool:
         """Delete the metadata row for (key, scope, scope_id). Returns True if removed."""
-        from cli_agent_orchestrator.clients.database import MemoryMetadataModel
-
         with self._get_db_session() as db:
-            q = db.query(MemoryMetadataModel).filter(
-                MemoryMetadataModel.key == key,
-                MemoryMetadataModel.scope == scope,
-                MemoryMetadataModel.source_kind == source_kind,
-            )
-            if scope_id is not None:
-                q = q.filter(MemoryMetadataModel.scope_id == scope_id)
-            else:
-                q = q.filter(MemoryMetadataModel.scope_id.is_(None))
-            deleted: int = q.delete()
+            deleted: int = self._metadata_query(db, key, scope, scope_id, source_kind).delete()
             db.commit()
             return deleted > 0
+
+    @staticmethod
+    def _metadata_query(
+        db: Any, key: str, scope: str, scope_id: Optional[str], source_kind: str = "native"
+    ) -> Any:
+        """The metadata row of (key, scope, scope_id) for ``source_kind``."""
+        from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+
+        q = db.query(MemoryMetadataModel).filter(
+            MemoryMetadataModel.key == key,
+            MemoryMetadataModel.scope == scope,
+            MemoryMetadataModel.source_kind == source_kind,
+        )
+        if scope_id is not None:
+            return q.filter(MemoryMetadataModel.scope_id == scope_id)
+        return q.filter(MemoryMetadataModel.scope_id.is_(None))
 
     # -------------------------------------------------------------------------
     # Scope resolution
@@ -3594,13 +3612,7 @@ class MemoryService:
 
             est_tokens = int(len(content.split()) * 1.3)
 
-            # Build the new entry line. Session and agent scopes nest
-            # scope_id into the path so different sessions/agents do
-            # not collide on the same key.
-            if scope in (MemoryScope.SESSION.value, MemoryScope.AGENT.value) and scope_id:
-                relative_path = f"{scope}/{scope_id}/{key}.md"
-            else:
-                relative_path = f"{scope}/{key}.md"
+            relative_path = _index_relative_path(scope, scope_id, key)
             entry_line = (
                 f"- [{key}]({relative_path}) — "
                 f"type:{memory_type} tags:{tags} ~{est_tokens}tok updated:{timestamp}"
@@ -3637,10 +3649,10 @@ class MemoryService:
 
             if action == "remove":
                 # Remove existing entry for this key
-                lines = [ln for ln in lines if not (f"[{key}](" in ln and f"{relative_path}" in ln)]
+                lines = [ln for ln in lines if not _index_line_names(ln, scope, scope_id, key)]
             else:
                 # Remove existing entry for this key if present (for update)
-                lines = [ln for ln in lines if not (f"[{key}](" in ln and f"{relative_path}" in ln)]
+                lines = [ln for ln in lines if not _index_line_names(ln, scope, scope_id, key)]
                 # Re-find section after removal
                 section_idx = None
                 for i, line in enumerate(lines):
@@ -6581,10 +6593,44 @@ class MemoryService:
         The caller blanks the usage receipts afterwards: that can wait for the database.
         """
         wiki_path = self.get_wiki_path(scope, scope_id, key)
-        if _lock_held or not wiki_path.parent.exists():
+        if _lock_held:
             return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
+        if not wiki_path.parent.exists() and not self._native_note_is_named(key, scope, scope_id):
+            # Nothing to remove, so no lock: it would create the folder. A save that
+            # starts now comes after this forget.
+            return ForgetResult("absent", "native", str(wiki_path))
+        # The lock creates the folder if a hand-removed one left the note named.
         with _topic_lock(wiki_path):
             return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
+
+    def _native_note_is_named(self, key: str, scope: str, scope_id: Optional[str]) -> bool:
+        """Whether an index line or a row forget removes still names the note. Reads only.
+
+        True when a check fails, so that forget takes the lock and cleans up as usual.
+        """
+        from cli_agent_orchestrator.clients.database import engine as default_engine
+        from cli_agent_orchestrator.services.memory_entities import topic_has_mentions
+        from cli_agent_orchestrator.services.memory_relationship_service import (
+            MemoryRelationshipService,
+        )
+
+        try:
+            index_path = self.get_index_path(scope, scope_id)
+            if index_path.exists():
+                lines = index_path.read_text(encoding="utf-8").splitlines()
+                if any(_index_line_names(line, scope, scope_id, key) for line in lines):
+                    return True
+            with self._get_db_session() as db:
+                if self._metadata_query(db, key, scope, scope_id).first() is not None:
+                    return True
+            if MemoryRelationshipService().has_rows_for_key(scope, scope_id, key):
+                return True
+            return topic_has_mentions(self._db_engine or default_engine, scope, scope_id, key)
+        except Exception as exc:  # noqa: BLE001 — the locked clean-up handles errors
+            logger.warning(
+                "Memory forget check failed, taking the note lock: %s", type(exc).__name__
+            )
+            return True
 
     def _forget_native_memory_locked(
         self, wiki_path: Path, key: str, scope: str, scope_id: Optional[str]
