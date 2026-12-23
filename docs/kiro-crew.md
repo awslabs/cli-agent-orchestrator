@@ -188,8 +188,8 @@ request a model for this session. Leave it empty to use the profile's model,
 or the provider's default. Not every provider applies a requested model: CAO
 records this as `model_honored` on the terminal, and the Start response
 carries it back. When CAO did not apply the model, the dialog stays open and
-tells you. The session runs with the model that its profile or provider sets.
-With remote control, the chat opens only when you select **Open chat**.
+tells you. The session runs with a different model. Some providers and profiles set their own model.
+When CAO did not apply the model and you chose remote control, the chat opens only when you select **Open chat**.
 
 To start a session and remote control it at once, tick **and remote control
 it** in the Start dialog, then tick **I accept this risk**. The full behaviour
