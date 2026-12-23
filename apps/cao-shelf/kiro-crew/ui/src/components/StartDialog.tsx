@@ -3,20 +3,13 @@ import { useEffect, useId, useState } from 'react'
 import { toShelfError } from '../api'
 import { relayErrorText, useOpenChat } from '../chat'
 import { useShelfCtx } from '../context'
+import { NAME_RE, newStartKey } from 'shelf-core-ui/logic/shelf'
 import type { Profiles } from 'shelf-core-ui/types'
 import { Button } from './Button'
 import { Select } from './kit'
 import { RiskText } from './RelayDialog'
 
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,58}$/
-
-/** One key per opened dialog: a retry of the same Start sends it again, so CAO and the backend can
- *  tell the retry from a second launch. A new dialog gets a new key. */
-export function newStartKey(): string {
-  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
-  if (c?.randomUUID) return c.randomUUID()
-  return `k${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`.padEnd(20, '0')
-}
+export { newStartKey } from 'shelf-core-ui/logic/shelf'
 
 export function StartDialog({ onClose }: { onClose: () => void }) {
   const { api, announce, refresh } = useShelfCtx()

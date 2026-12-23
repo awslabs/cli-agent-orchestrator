@@ -1,5 +1,6 @@
 import { useAppApi } from '@kirocrew/app-sdk'
 import { useMemo } from 'react'
+import type { ShelfApi, ShelfError } from 'shelf-core-ui/api'
 import type {
   AnswerRequest,
   AnswerResponse,
@@ -29,16 +30,9 @@ import type {
   Unchanged,
 } from 'shelf-core-ui/types'
 
-export const BASE = '/apps/cao-shelf/api'
+export type { ShelfError } from 'shelf-core-ui/api'
 
-/** A failure from the app backend, normalised from the SDK's `API <status>: <body>` Error. */
-export interface ShelfError {
-  status: number | null
-  code: ApiError['code'] | 'backend_unreachable'
-  message: string
-  retryable: boolean
-  detail?: Record<string, unknown>
-}
+export const BASE = '/apps/cao-shelf/api'
 
 export function toShelfError(e: unknown): ShelfError {
   const err = e as { status?: number; body?: string; name?: string; message?: string }
@@ -99,11 +93,9 @@ export function makeApi(api: ReturnType<typeof useAppApi>) {
   }
 }
 
-export type ShelfApi = ReturnType<typeof makeApi>
+export type { ShelfApi } from 'shelf-core-ui/api'
 
-/** Stable for the life of the component. */
 export function useShelfApi(): ShelfApi {
   const api = useAppApi()
-  // The SDK client is memoised by the host; keep our wrapper stable regardless.
   return useMemo(() => makeApi(api), [api])
 }
