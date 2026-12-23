@@ -2,7 +2,9 @@
 
 The server, its startup, its routes, its sweep and its database file are real.
 Only the panes are not: typing appends to a file, and every terminal is idle
-unless its id is in the ``busy`` file.
+unless its id is in the ``busy`` file. The ``first`` file can say which of the
+two deliveries, the POST's own or the sweep's, types the first message; its
+receiver is then busy from that moment.
 """
 
 import json
@@ -25,7 +27,7 @@ C, S, W = "cccc0001", "aaaa0002", "bbbb0003"
 
 # argv: port, function to stop after ("" for none), which of its commits.
 _SERVER = r"""
-import os, signal, sys
+import os, signal, sys, time
 from pathlib import Path
 
 import uvicorn
@@ -54,6 +56,8 @@ class Monitor:
 def type_text(terminal_id, text, **_kwargs):
     if "cannot be typed" in text:
         raise RuntimeError("lost while typing")
+    if (home / "first").read_text() and not (home / "typed").read_text():
+        (home / "busy").write_text(terminal_id)  # it starts to work on the first message
     with open(home / "typed", "a") as typed:
         typed.write(f"{terminal_id} {text.splitlines()[0]}\n")
     return 0
@@ -69,7 +73,22 @@ svc.terminal_service = inbox_service.terminal_service = Panes
 inbox_service.INBOX_SUBMIT_CONFIRMATION = False
 inbox_service.INBOX_RECONCILE_GRACE_SECONDS = 0
 main.INBOX_RECONCILE_INTERVAL = 0.2
+main.INBOX_IMMEDIATE_DELIVERY_WAIT = 15  # a slow machine must not change the POST's answer
 terminal_service.reattach_surviving_terminals = lambda: 0
+
+deliver = inbox_service.InboxService.deliver_pending
+
+
+def deliver_in_order(self, *args, **kwargs):
+    first, is_post = (home / "first").read_text(), kwargs.get("report_to_sender") is not None
+    while first == "sweep" and is_post and not (home / "typed").read_text():
+        time.sleep(0.01)
+    if first == "post" and not is_post and not (home / "typed").read_text():
+        return 0
+    return deliver(self, *args, **kwargs)
+
+
+inbox_service.InboxService.deliver_pending = deliver_in_order
 
 database.init_db()
 if database.get_terminal_metadata("cccc0001") is None:
@@ -103,6 +122,7 @@ class Server:
         self.process: subprocess.Popen | None = None
         (home / "busy").write_text("")
         (home / "typed").write_text("")
+        (home / "first").write_text("")
 
     def start(self, stop_after: str = "", nth: int = 1, *, serves: bool = True) -> None:
         with socket.socket() as probe:
@@ -205,10 +225,19 @@ def test_the_sender_hears_once_after_a_kill(server, text, stops, notice):
     assert told.startswith(notice)
 
 
-def test_a_stored_answer_is_not_reported_as_silence_after_a_kill(server):
+# The POST answers "delivered" only for its own typing. When the sweep types the
+# message first, the POST finds nothing to do and says "queued".
+either_order = pytest.mark.parametrize(
+    "first, answer", [("post", "delivered"), ("sweep", "queued")], ids=["post", "sweep"]
+)
+
+
+@either_order
+def test_a_stored_answer_is_not_reported_as_silence_after_a_kill(server, first, answer):
+    (server.home / "first").write_text(first)
     server.start("create_inbox_message", 2)
-    assert server.send(S, W, "a question")["delivery"] == "delivered"
-    (server.home / "busy").write_text(W)
+    assert server.send(S, W, "a question")["delivery"] == answer
+    assert server.typed_into(W) == ["a question"]
     assert server.send(W, S, "the answer") is None
     server.was_killed()
 
@@ -218,12 +247,15 @@ def test_a_stored_answer_is_not_reported_as_silence_after_a_kill(server):
     time.sleep(1)  # five more sweeps
 
     assert server.typed_into(S) == ["the answer"]
+    assert server.typed_into(W) == ["a question"]
 
 
-def test_an_answer_to_both_requests_is_all_the_sender_gets_after_a_kill(server):
+@either_order
+def test_an_answer_to_both_requests_is_all_the_sender_gets_after_a_kill(server, first, answer):
     """The follow-up shares the wait that the answer ends, and is still waiting to be typed."""
+    (server.home / "first").write_text(first)
     server.start()
-    assert server.send(S, W, "a question")["delivery"] == "delivered"
+    assert server.send(S, W, "a question")["delivery"] == answer
     (server.home / "busy").write_text(f"{S} {W}")
     server.send(S, W, "one more detail")
     server.send(W, S, "the answer to both")
