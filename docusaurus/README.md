@@ -61,6 +61,16 @@ Relevant dependency security controls include:
   matching, and svgo's `inlineStyles` selector pass. Keep this override until
   `css-select`, `cheerio-select`, `renderkid` and `svgo` allow css-what 8.1.0 or
   later themselves.
+- **`domutils`** resolves to the private CAO adapter
+  `cao-domutils-compat@4.1.2-cao.2`. The adapter installs real `domutils@4.1.2`
+  under its own name and re-exports it. `domutils` 4.1.0 fixes CVE-2026-145158
+  and CVE-2026-145164 to CVE-2026-145168. `css-select` 4 and 5 still call the
+  `domhandler` node guards and `findOneChild`, which `domutils` 4 removed. The
+  adapter adds back only those names. Checks cover every lockfile consumer, the
+  real package identity, the added names, deep documents and `cheerio`. See
+  [the vendor notes](../vendor/README.md#cao-domutils-adapter) and
+  [SECURITY.md](../SECURITY.md#cao-domutils-adapter). Remove the adapter when
+  `cheerio`, `cheerio-select` and `renderkid` accept `domutils` 4.
 - **`http-cache-semantics`** requires `^4.3.0`, outside the affected range
   currently recorded for
   [GHSA-ch52-4w7c-c8xp](https://github.com/advisories/GHSA-ch52-4w7c-c8xp).
