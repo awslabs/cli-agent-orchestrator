@@ -201,16 +201,19 @@ jobs:
             --cov-report=json \
             --cov-fail-under=80 \
             --cov-report=term-missing \
-            -n logical --dist loadgroup \
+            -n logical --dist worksteal \
             --durations=25 \
             -v
-        # `-n logical --dist loadgroup` (#1408, #1726): pytest-xdist runs the suite
+        # `-n logical --dist worksteal` (#1408, #1726): pytest-xdist runs the suite
         # on one worker per LOGICAL CPU. `-n auto` counts physical cores when psutil
         # is installed (CAO depends on it), so on the 4-vCPU public ubuntu-latest
         # runner it started only 2 workers (`created: 2/2 workers` in the log);
-        # `logical` starts 4. No test carries an `xdist_group` mark today;
-        # `--dist loadgroup` is kept so a mark can be added for a test that shares
-        # a process-global resource (with no marks it behaves as `load`).
+        # `logical` starts 4. `worksteal` lets an idle worker take queued tests from
+        # a busy one, so a few slow tests landing on one worker no longer leave the
+        # others idle at the end (34:03 -> 29:21 on a local 4-worker run, same
+        # results). It ignores `xdist_group` marks; none exist. A test that needs
+        # its own process-global resource must isolate it rather than rely on a
+        # group -- or switch this back to `loadgroup` together with the mark.
         # pytest-cov combines the workers' data, so `--cov-fail-under`, the
         # ratchet's coverage.json, CAO_MUST_RUN (test/_must_run.py) and the
         # decision-home guard (test/conftest.py) read the same as in a serial
