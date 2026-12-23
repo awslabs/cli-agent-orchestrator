@@ -28,6 +28,7 @@ export function SessionCard({
   const [ask, setAsk] = useState(false)
   const [hist, setHist] = useState(false)
   const c = s.conductor
+  // Without a conductor the first terminal is an orphaned helper: it gets a chip like the others.
   const chipped = s.conductor_missing ? [c, ...s.helpers] : s.helpers
   const shown = chipped.slice(0, MAX_CHIPS)
   const more = chipped.length - shown.length
@@ -37,6 +38,7 @@ export function SessionCard({
   const askReason = askOff ? 'This session has no conductor, so there is nobody to ask.' : disabledReason
   const hasError = s.tier === 'needs_you' && s.tier_reason === 'error'
   const remoteReason = s.conductor_missing ? NO_CONDUCTOR : disabledReason
+  // a turned-off control points at the reason already on screen: the no-conductor note or the banner
   const offNote = `${id}-off`
   const askDescribed = askOff ? offNote : reasonId
   const remoteDescribed = s.conductor_missing ? offNote : reasonId

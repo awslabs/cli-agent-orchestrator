@@ -22,6 +22,7 @@ import type { Session } from 'shelf-core-ui/types'
 const CLOCK_MS = 15000
 const REASON_ID = 'cs-reason'
 
+/** A state that holds `Date.now()` and refreshes every `ms`, so ages on screen keep moving. */
 function useClock(ms: number): number {
   const [t, setT] = useState(() => Date.now())
   useEffect(() => {
@@ -77,11 +78,16 @@ export default function App() {
   const problem = data ? caoProblem(data) : null
   const noSnapshot = !!data && !data.cao.reachable && !data.stale_snapshot
   const backendDown = !!error
+  // one banner says why actions are off; the controls it turns off point at it
   const disabledReason = backendDown ? 'The CAO Shelf backend is not reachable.' : problem ? 'CAO is not reachable.' : null
   const problemBanner = !!problem && !!data && !noSnapshot
   const backendBanner = backendDown && !!data
   const reasonId = disabledReason && (problemBanner || backendBanner) ? REASON_ID : undefined
 
+  // The page's "now" is the backend's clock as of the last full answer, moved on by this page's own
+  // elapsed time, so ages follow `last_active` between polls and a skewed browser clock does not show.
+  // The age of a stale snapshot is taken from `last_good_at` against this clock too: the backend
+  // answers "unchanged" while CAO stays down, so `snapshot_age_seconds` would be frozen.
   const generatedAt = data?.generated_at
   const now = useMemo(() => {
     if (!generatedAt) return new Date(tickMs).toISOString()
@@ -107,8 +113,10 @@ export default function App() {
       </p>
     ) : null
   const stopFromCard = (name: string) => setStop({ scope: 'named', name })
+  // the dialog follows the live session while it is open, and keeps the last copy if it goes away
   const remoteSession = remote ? (data?.sessions.find((x) => x.name === remote.name) ?? remote) : null
 
+  // with zero sessions the empty state holds the one Start session
   const zeroSessions = !!data && !noSnapshot && data.sessions.length === 0
   const startButton = (
     <Button primary onClick={() => setStart(true)} disabled={!!disabledReason} title={disabledReason ?? undefined} aria-describedby={reasonId}>
@@ -194,6 +202,7 @@ export default function App() {
       {header}
       <div className="cs-root cs-page px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0" data-active={active === false ? 'false' : 'true'}>
         {problemBanner && problem && data ? (
+          // a problem banner implies a stale snapshot: without one the page shows the empty state instead
           <ErrorNotice
             id={backendBanner ? undefined : REASON_ID}
             className="cs-gap"

@@ -7,6 +7,7 @@ const MIN_POLL_MS = 3000
 const MAX_POLL_MS = 60000
 const MAX_BACKOFF_MS = 60000
 
+/** The poll interval the backend sent (the poll_seconds setting), bounded to 3..60 s; 5 s when absent. */
 export function pollMs(intervalSeconds: number | undefined): number {
   if (typeof intervalSeconds !== 'number' || !Number.isFinite(intervalSeconds)) return POLL_MS
   return Math.min(MAX_POLL_MS, Math.max(MIN_POLL_MS, intervalSeconds * 1000))
@@ -14,9 +15,12 @@ export function pollMs(intervalSeconds: number | undefined): number {
 
 export interface ShelfState {
   data: ShelfResponse | null
+  /** Date.now() when `data` arrived; with `data.generated_at` it gives the browser-to-backend clock skew. */
   receivedAt: number
+  /** Set when the last request to the app backend failed; `data` keeps the last good shelf. */
   error: ShelfError | null
   loading: boolean
+  /** Fetch now (after an action). */
   refresh: () => void
 }
 
@@ -98,6 +102,7 @@ export function useShelfCore(opts: UseShelfOpts): ShelfState {
   }, [apiFn, toError, enabled])
 
   const refresh = useCallback(() => {
+    // Force a full read: an action may have changed things without a revision bump we have seen.
     revision.current = null
     loop.current?.()
   }, [])

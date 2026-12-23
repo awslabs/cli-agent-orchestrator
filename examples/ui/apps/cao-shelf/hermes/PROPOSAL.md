@@ -365,12 +365,12 @@ A shared package at `apps/cao-shelf/shelf-core/ui/` with no host SDK imports:
 | `format.ts` | `kiro-crew/ui/src/format.ts` | 29 | `fmtAge()`, `ageSince()`, `hours()`. | 1a |
 | `styles.ts` | `kiro-crew/ui/src/styles.ts` | 178 | CSS string, host-agnostic CSS variables. Stays `.ts`: converting to `.css` changes bundle loading (deferred). | 1a |
 | `api.ts` | `kiro-crew/ui/src/api.ts` (neutral part) | 70 | `ShelfError` and `ShelfApi` interface. Each host supplies a concrete adapter. | 1b |
-| `chat.ts` | `kiro-crew/ui/src/chat.ts` (neutral part) | 24 | `SENTENCES` error map, `relayErrorText()`. | 1b |
+| `chat.ts` | `kiro-crew/ui/src/chat.ts` (neutral part) | 28 | `NEUTRAL_SENTENCES` (9 codes) and `relayErrorText(e, sentences)`. Each host spreads these into its own full map and adds host-specific entries (`gateway_unavailable`, `gateway_refused`, `relay_cao_mismatch`). | 1b |
 | `context.ts` | `kiro-crew/ui/src/context.ts` | 20 | `ShelfCtx` interface and React context. | 1b |
 | `logic/shelf.ts` | Extracted from `App.tsx`, `SessionCard.tsx`, `Chip.tsx`, `TierToggles.tsx`, `StartDialog.tsx` | 115 | `caoProblem()`, `statusText()`, `tagVariant()`, `tagText()`, tier logic, `groupByTier()`, `loadTiers()`, `NAME_RE`, `newStartKey()`. | 1b |
 | `logic/answers.ts` | Extracted from `AskForm.tsx` | 12 | `DELIVERY` map, `deliveryText()`. | 1b |
 | `logic/stops.ts` | Extracted from `StopDialog.tsx` | 17 | `OUTCOME` map, `StopTarget` type. | 1b |
-| `logic/relays.ts` | Extracted from `RelayControls.tsx`, `chat.ts` | 42 | Relay explanation text: `NO_CONDUCTOR`, `NOT_TOLD`, `PENDING_SHORT`, `PENDING_NOTICE`, `RELAY_EXPLAIN`, `RELAY_EXPLAIN_SUMMARY`, `RELAY_EXPLAIN_DETAIL`. | 1b |
+| `logic/relays.ts` | Extracted from `RelayControls.tsx` | 3 | Host-neutral relay text: `NO_CONDUCTOR`, `PENDING_SHORT`. Texts that name a host product (`NOT_TOLD`, `PENDING_NOTICE`, `RELAY_EXPLAIN*`) stay in the host. `no-host-words.test.ts` enforces this. | 1b |
 | `hooks/useShelf.ts` | `kiro-crew/ui/src/hooks/useShelf.ts` (neutral part) | 70 | Poll loop, backoff, visibility; takes `apiFn` adapter. | 1b |
 | `Section.tsx` | `kiro-crew/ui/src/components/Section.tsx` | 13 | Fully portable, no host dependency. | 1a |
 | **TOTAL** | | **~985** | | |

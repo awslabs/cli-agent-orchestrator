@@ -1,5 +1,5 @@
 import { useAppInfo } from '@kirocrew/app-sdk'
-import { useCallback, useMemo } from 'react'
+import { useCallback } from 'react'
 import { toShelfError, useShelfApi } from '../api'
 import { useShelfCore, type ShelfState } from 'shelf-core-ui/hooks/useShelf'
 
@@ -13,6 +13,5 @@ export function useShelf(): ShelfState {
     (since: number | null, signal?: AbortSignal) => api.shelf(since, signal),
     [api],
   )
-  const toError = useMemo(() => toShelfError, [])
-  return useShelfCore({ apiFn, toError, enabled })
+  return useShelfCore({ apiFn, toError: toShelfError, enabled })
 }

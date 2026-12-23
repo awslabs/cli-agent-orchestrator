@@ -34,6 +34,7 @@ export type { ShelfError } from 'shelf-core-ui/api'
 
 export const BASE = '/apps/cao-shelf/api'
 
+/** A failure from the app backend, normalised from the SDK's `API <status>: <body>` Error. */
 export function toShelfError(e: unknown): ShelfError {
   const err = e as { status?: number; body?: string; name?: string; message?: string }
   if (typeof err?.status === 'number') {
@@ -95,7 +96,9 @@ export function makeApi(api: ReturnType<typeof useAppApi>) {
 
 export type { ShelfApi } from 'shelf-core-ui/api'
 
+/** Stable for the life of the component. */
 export function useShelfApi(): ShelfApi {
   const api = useAppApi()
+  // The SDK client is memoised by the host; keep our wrapper stable regardless.
   return useMemo(() => makeApi(api), [api])
 }

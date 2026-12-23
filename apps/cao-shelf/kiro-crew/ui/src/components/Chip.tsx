@@ -6,6 +6,7 @@ import type { Terminal } from 'shelf-core-ui/types'
 export { statusText } from 'shelf-core-ui/logic/shelf'
 
 export function Dot({ status }: { status: Terminal['status'] }) {
+  // Idle (and unknown) is a hollow dot; the status word is always printed next to it.
   return <i className={`cs-dot cs-dot-${status}`} aria-hidden="true" />
 }
 

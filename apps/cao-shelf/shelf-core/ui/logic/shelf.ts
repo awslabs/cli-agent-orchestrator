@@ -44,6 +44,8 @@ export function caoProblem(d: ShelfResponse): Problem | null {
   }
 }
 
+/** Ages are computed from `last_active` against `now` (the page's ticking clock), not read from the
+ *  shelf, so they keep moving between polls while the backend answers "unchanged". */
 export function statusText(t: Terminal, now: string): string {
   const age = ageWords(t.last_active, now)
   const known = age !== 'age unknown'
@@ -59,6 +61,7 @@ export function statusText(t: Terminal, now: string): string {
   }
 }
 
+/** The tier Badge's variant: the host's text-safe colours, never a raw status hue as text. */
 export function tagVariant(s: Session): 'warn' | 'err' | 'ok' | 'muted' {
   if (s.tier === 'needs_you') return s.tier_reason === 'error' ? 'err' : 'warn'
   return s.tier === 'live' ? 'ok' : 'muted'
@@ -103,6 +106,8 @@ export function tierItems(data: ShelfResponse): Array<[TierKey, string, number]>
   ]
 }
 
+/** One key per opened dialog: a retry of the same Start sends it again, so CAO and the backend can
+ *  tell the retry from a second launch. A new dialog gets a new key. */
 export function newStartKey(): string {
   const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
   if (c?.randomUUID) return c.randomUUID()

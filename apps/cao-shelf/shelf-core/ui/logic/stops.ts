@@ -10,7 +10,3 @@ export const OUTCOME: Record<StopExecuteResponse['results'][number]['outcome'], 
   not_found: 'already gone',
   failed: 'failed',
 }
-
-export function isWorkingSession(s: { working: boolean }): boolean {
-  return s.working
-}
