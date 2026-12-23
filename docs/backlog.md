@@ -359,7 +359,7 @@ details show the reference as `ref`. Once the wait clears, it stays cleared
 if the PR or issue reopens or the facts expire. Dismissing a review leaves
 its cleared hold closed. Deleting a comment leaves its cleared hold closed.
 A review or comment timestamp can clear a hold once that time arrives.
-Timestamps more than 60 seconds later than the original reading cannot clear a hold.
+Timestamps more than 60 seconds later than the latest reading cannot clear a hold.
 
 A hold can't name a git ref yet: `git:REPO:REF` references are a planned
 follow-up. To wait until a commit is on a branch, add a helper item whose

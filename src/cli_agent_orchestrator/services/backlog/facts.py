@@ -194,7 +194,7 @@ def github_wait_satisfied(hold: Hold, sources: dict[str, Source], now: int) -> b
     if event in {"merged", "closed"}:
         return entry.state != "open" and source.observed_at >= hold.filed_at
     answered_at = getattr(entry, f"{event}_at")
-    latest_answer = min(now, record.facts_generation + GITHUB_CLOCK_SKEW_MS)
+    latest_answer = min(now, source.generation + GITHUB_CLOCK_SKEW_MS)
     return answered_at is not None and hold.filed_at < answered_at <= latest_answer
 
 

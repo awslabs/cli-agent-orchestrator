@@ -166,7 +166,7 @@ def test_future_answer_clears_only_after_its_time_arrives(isolated, tmp_path, cl
         assert outcome(api)[:2] == ("ready", "eligible")
 
 
-def test_answer_beyond_original_reading_window_stays_invalid(isolated, tmp_path, clock):
+def test_answer_beyond_first_reading_window_can_clear_after_confirmation(isolated, tmp_path, clock):
     _, settings = isolated
     configure(settings)
     with client() as api:
@@ -180,13 +180,31 @@ def test_answer_beyond_original_reading_window_stays_invalid(isolated, tmp_path,
         file(api, generation, facts=reading)
         refresh(api)
         clock[0] = future
-        file(api, clock[0], unchanged_since=generation)
         refresh(api)
         assert outcome(api)[1] == "active_hold"
-        clock[0] += 1
-        file(api, clock[0], facts={"prs": [pr(comment_at=clock[0] + GITHUB_CLOCK_SKEW_MS)]})
-        clock[0] += GITHUB_CLOCK_SKEW_MS
+        file(api, generation + 1, unchanged_since=generation)
         refresh(api)
+        assert outcome(api)[:2] == ("ready", "eligible")
+
+
+def test_late_comment_from_slow_read_clears_on_unchanged_confirmation(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", ARTIFACT)
+        hold(api, f"pr:{REPO}:5:comment")
+        clock[0] += 1
+        reading_started_at = clock[0]
+        comment_at = reading_started_at + 90_000
+        clock[0] = comment_at + 5_000
+        file(api, reading_started_at, facts={"prs": [pr(comment_at=comment_at)]})
+        refresh(api)
+        assert outcome(api)[1] == "active_hold"
+        clock[0] += 5_000
+        confirmation = file(api, clock[0], unchanged_since=reading_started_at)
+        refresh(api)
+        assert status(api, confirmation)["status"] == "applied"
         assert outcome(api)[:2] == ("ready", "eligible")
 
 
