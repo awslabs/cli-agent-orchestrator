@@ -102,6 +102,8 @@ describe('useShelfCore', () => {
     render(<Probe opts={{ apiFn, toError, enabled: false }} />)
     await tick(20000)
     expect(apiFn).not.toHaveBeenCalled()
+    expect(last.data).toBeNull()
+    expect(last.loading).toBe(true)
   })
 
   it('does not poll when hidden', async () => {
@@ -155,28 +157,24 @@ describe('useShelfCore', () => {
     expect(apiFn).toHaveBeenCalledOnce()
   })
 
-  it('enabled:false makes no request even after 20 s', async () => {
-    const apiFn = vi.fn(async () => busy())
-    render(<Probe opts={{ apiFn, toError, enabled: false }} />)
-    await tick(20000)
-    expect(apiFn).toHaveBeenCalledTimes(0)
-    expect(last.data).toBeNull()
-    expect(last.loading).toBe(true)
-  })
-
-  it('switching enabled from true to false stops the poll and aborts in-flight', async () => {
+  it('switching enabled from true to false stops the poll and drops the in-flight response', async () => {
+    type Snap = ReturnType<typeof busy>
+    const pending: Array<(r: Snap) => void> = []
     const signals: AbortSignal[] = []
-    const apiFn = vi.fn(async (_since: number | null, signal?: AbortSignal) => {
+    const apiFn = vi.fn((_since: number | null, signal?: AbortSignal) => {
       if (signal) signals.push(signal)
-      return busy()
+      return new Promise<Snap>((resolve) => void pending.push(resolve))
     })
     const { rerender } = render(<Probe opts={{ apiFn, toError, enabled: true }} />)
     await tick(10)
-    const countBefore = apiFn.mock.calls.length
-    expect(countBefore).toBeGreaterThanOrEqual(1)
+    expect(apiFn).toHaveBeenCalledOnce()
+    expect(pending).toHaveLength(1)
     rerender(<Probe opts={{ apiFn, toError, enabled: false }} />)
-    await tick(20000)
-    expect(apiFn.mock.calls.length).toBe(countBefore)
+    await act(async () => pending[0](busy()))
+    await tick(0)
+    expect(last.data).toBeNull()
     expect(signals.some((s) => s.aborted)).toBe(true)
+    await tick(20000)
+    expect(apiFn).toHaveBeenCalledOnce()
   })
 })

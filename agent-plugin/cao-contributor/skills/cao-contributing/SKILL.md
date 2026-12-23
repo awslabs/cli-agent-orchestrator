@@ -73,7 +73,7 @@ noise. `test/test_cao_contributing_skill_accuracy.py` fails if this table drifts
 | Job | Runs | Blocking? |
 |-----|------|-----------|
 | **Unit Tests** (3.11 / 3.12; 3.12 only when the `python` filter below is false; coverage, its 80% floor and the Codecov upload on 3.12 only, 3.11 runs with `--no-cov`) | `uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ --ignore=test/providers/test_kiro_cli_integration.py --ignore=test/e2e -m "not e2e" --cov=src/cli_agent_orchestrator --cov-branch --cov-fail-under=80 --cov-report=term-missing --cov-report=json -n logical --dist worksteal` | **Yes** |
-| **E2E (mock_cli)** | keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner with real tmux; mock_cli cannot call MCP tools. Then the real Claude Code CLI (pinned and SHA-256 checked by `.github/actions/install-claude-code`) against a scripted fake Anthropic endpoint on 127.0.0.1: a handoff round trip and an assigned worker that reports back through the CAO MCP server (`test/e2e/test_claude_code_fake_llm.py`, gate `e2e-claude-fake`) | **Yes** |
+| **E2E (mock_cli)** | keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner with real tmux; mock_cli cannot call MCP tools. Then the real Claude Code CLI (pinned and SHA-256 checked by `.github/actions/install-claude-code`) against a scripted fake Anthropic endpoint on 127.0.0.1: a handoff round trip and an assigned worker that reports back through the CAO MCP server (`test/e2e/test_claude_code_fake_llm.py` and `test/e2e/test_cao_shelf_claude_code.py`, gate `e2e-claude-fake`) | **Yes** |
 | **Code Quality** | black `--check`, isort `--check-only`, `uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/`, then `uv run python scripts/mypy_ratchet.py` | **Yes** (all four; the mypy step's `continue-on-error` was removed in issue #1005) |
 | ↳ step: **Validate Markdown links** | `uv run python scripts/validate_markdown_links.py` — every relative link in every tracked `.md`, including `skills/` | **Yes** |
 | ↳ step: **Check links inside each built agent plugin package** | `make check-agent-plugin-links` — builds each `agent-plugin/` package on its own and checks its links, including the generated `README.md` and `CHANGELOG.md` | **Yes** |
@@ -136,7 +136,7 @@ failure states, and the required-status rollout after the workflow lands.
 > `--ignore=test/providers/test_kiro_cli_integration.py` and `--ignore=test/e2e`, and
 > `--ignore` wins over `-m`: that Kiro provider test needs an authenticated external CLI
 > and **never runs in CI**. The Unit Tests job excludes `test/e2e`, but the
-> E2E (mock_cli) job runs `test/e2e/test_mock_cli_orchestration.py` and `test/e2e/test_claude_code_fake_llm.py`. So *most*
+> E2E (mock_cli) job runs `test/e2e/test_mock_cli_orchestration.py`, `test/e2e/test_claude_code_fake_llm.py` and `test/e2e/test_cao_shelf_claude_code.py`. So *most*
 > `integration`-marked tests do run in CI — but not the Kiro provider test.
 > If you change that test, you have to run it yourself.
 

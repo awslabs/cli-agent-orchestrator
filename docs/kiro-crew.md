@@ -183,9 +183,11 @@ Keep these points in mind:
 - **End relay** on the card stops the chat, never the CAO session.
 
 The Start dialog has an optional **Model** field. Enter a model identifier
-(letters, digits, dot, colon, slash and dash, up to 128 characters) to
-override the profile's model for this session. Leave it empty to use the
-profile's model, or the provider's default.
+(letters, digits, dot, underscore, colon, slash and dash, up to 128 characters) to
+request a model for this session. Leave it empty to use the profile's model,
+or the provider's default. Not every provider applies a requested model: CAO
+records this as `model_honored` on the terminal, and the Start response
+carries it back so the dialog can warn you.
 
 To start a session and remote control it at once, tick **and remote control
 it** in the Start dialog, then tick **I accept this risk**. The full behaviour

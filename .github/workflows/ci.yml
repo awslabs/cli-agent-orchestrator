@@ -62,9 +62,9 @@ jobs:
   e2e-mock:
     name: E2E (mock_cli)
     runs-on: ubuntu-latest
-    # Above the sum of its step timeouts (52), so a step timeout fires first and
+    # Above the sum of its step timeouts (59), so a step timeout fires first and
     # the log step below still runs.
-    timeout-minutes: 60
+    timeout-minutes: 65
     permissions:
       contents: read
     steps:
