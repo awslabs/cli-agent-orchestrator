@@ -140,6 +140,11 @@ class Server:
         if serves:
             self.wait_for(lambda: self._request("GET", "/health") is not None)
 
+    def set_busy(self, *terminal_ids: str) -> None:
+        """In one step: a half-written file would show a busy terminal as idle."""
+        (self.home / "busy.new").write_text(" ".join(terminal_ids))
+        os.replace(self.home / "busy.new", self.home / "busy")
+
     def _request(self, method: str, path: str):
         request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method)
         try:
@@ -241,7 +246,7 @@ def test_a_stored_answer_is_not_reported_as_silence_after_a_kill(server, first, 
     assert server.send(W, S, "the answer") is None
     server.was_killed()
 
-    (server.home / "busy").write_text("")
+    server.set_busy()
     server.start()
     server.wait_for(lambda: server.typed_into(S) and not server.open_waits())
     time.sleep(1)  # five more sweeps
@@ -256,13 +261,13 @@ def test_an_answer_to_both_requests_is_all_the_sender_gets_after_a_kill(server, 
     (server.home / "first").write_text(first)
     server.start()
     assert server.send(S, W, "a question")["delivery"] == answer
-    (server.home / "busy").write_text(f"{S} {W}")
+    server.set_busy(S, W)
     server.send(S, W, "one more detail")
     server.send(W, S, "the answer to both")
     server.process.kill()
     server.was_killed()
 
-    (server.home / "busy").write_text("")
+    server.set_busy()
     server.start()
     server.wait_for(lambda: server.typed_into(S) and not server.open_waits())
     time.sleep(1)  # five more sweeps
@@ -274,13 +279,13 @@ def test_an_answer_to_both_requests_is_all_the_sender_gets_after_a_kill(server, 
 def test_no_wait_is_left_when_the_follow_up_and_then_the_reply_fail_before_a_kill(server):
     """S was told about its follow-up. The server dies right after it unlinks W's failed reply."""
     server.start("clear_reply_in_flight", 2)
-    (server.home / "busy").write_text(f"{S} {W}")
+    server.set_busy(S, W)
     server.send(S, W, "a follow-up that cannot be typed")
     server.send(W, S, "progress that cannot be typed")
-    (server.home / "busy").write_text(S)
+    server.set_busy(S)
     server.wait_for(lambda: server.rows("SELECT 1 FROM inbox WHERE id = 1 AND status = 'failed'"))
     server.wait_for(lambda: server.rows("SELECT 1 FROM inbox WHERE is_system_notice = 1"))
-    (server.home / "busy").write_text("")
+    server.set_busy()
     server.was_killed()
 
     server.start()
