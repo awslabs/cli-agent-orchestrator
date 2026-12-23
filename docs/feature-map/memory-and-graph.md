@@ -1,9 +1,12 @@
 # Memory and graph
 
 The code citations in this partial entry were checked against commit
-`ce854a8b3fb06bc8dc8ff7e7bbb11073c22df895`, except the citations about note kinds,
-approved ruling pins and state notes (such as `CuratorStateSource`), which were
-checked against the change that added that code (pull request #1640).
+`ce854a8b3fb06bc8dc8ff7e7bbb11073c22df895`. The `memory_service.py`, `server.py`,
+`settings_service.py` and `docs/memory.md` citations were also checked against
+`fbeda2b864483a4b45ae956b1eb91dc3fe84186e`. The citations for note kinds,
+approved ruling pins and state notes (such as `CuratorStateSource`) refer to
+pull request #1640. The main drive step covers native notes. Relationship
+editing and vault operations have separate workflows.
 
 ## What exists
 
@@ -15,6 +18,8 @@ tree, tests typed reversible changes against recall, and never changes the sourc
 The bundled workflow that applies these changes automatically with undo is not
 yet available.
 
+Scoped wiki notes are stored by `MemoryService.store` in
+`src/cli_agent_orchestrator/services/memory_service.py`.
 With entity indexing enabled, host aliases mention a canonical host when the
 alias name appears in note body text, not just its header tags or title;
 `memory_map` exposes the caller-visible entity mentions.
@@ -192,6 +197,12 @@ For local worker delegation, first enable `memory.briefing.enabled` (default
 `false`, and `memory.enabled` must remain on), then pass a `memory` pack to
 `assign` or `handoff`.
 
+With `memory.role_family.enabled=true`, local ephemeral helpers sharing a
+family can recall each other's agent-scope lessons; installed profiles retain
+their own agent scopes.
+The role-family setting defaults to false; enable it with
+`cao config set memory.role_family.enabled true` to opt in.
+
 ### How to drive it
 
 Illustrative MCP call (not executed for this page, so no output is shown):
@@ -206,7 +217,17 @@ one `[CAO memory receipt]` block on the existing assign callback. `op` records
 `created`, `updated`, or `superseded`; `undo` appears only when the exact
 version-pinned restore hint is available. With the flag off, there is no block.
 
+For a local role-family check, create two ephemeral agents with different
+purposes and `memory_family="builder"`, store a synthetic `scope="agent"`
+lesson from the first, then recall it from the second. A different family
+must not see that lesson.
+
 ### What usually lies
+
+- **Symptom:** A helper's family note is not visible to another helper.
+  **Cause:** Role families are off by default or remote memory is configured.
+  **Fix:** Set `memory.role_family.enabled=true` on the local memory owner and
+  use the same family for both helpers; remote memory resolves its own registry.
 
 - **Symptom:** The worker receives no briefing hooks. **Cause:** Briefing is
   disabled, the pack was omitted, or no eligible worker-visible note matched.

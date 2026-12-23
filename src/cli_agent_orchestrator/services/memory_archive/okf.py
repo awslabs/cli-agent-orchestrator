@@ -732,6 +732,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         Imported locally: memory_service ↔ okf would otherwise be a cycle
         once the service grows an archive entry point.
         """
+        from cli_agent_orchestrator.services.memory_role_family import is_family_scope_id
         from cli_agent_orchestrator.services.memory_service import MemoryService
 
         try:
@@ -742,6 +743,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         if (
             entry_scope_id is not None
             and MemoryService._sanitize_scope_id(entry_scope_id) != entry_scope_id
+            and not is_family_scope_id(entry_scope_id)
         ):
             return False
         return True
