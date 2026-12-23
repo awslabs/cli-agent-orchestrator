@@ -182,6 +182,11 @@ Keep these points in mind:
   opens its reply with a brief of what happened in between.
 - **End relay** on the card stops the chat, never the CAO session.
 
+The Start dialog has an optional **Model** field. Enter a model identifier
+(letters, digits, dot, colon, slash and dash, up to 128 characters) to
+override the profile's model for this session. Leave it empty to use the
+profile's model, or the provider's default.
+
 To start a session and remote control it at once, tick **and remote control
 it** in the Start dialog, then tick **I accept this risk**. The full behaviour
 is in [Remote control](../examples/ui/apps/cao-shelf/kiro-crew/README.md#remote-control),
