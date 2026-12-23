@@ -144,26 +144,6 @@ const Button = forwardRef(function Button2({ type = "button", className, quiet, 
   const cls = ["cs-btn", quiet ? "cs-quiet" : "", className ?? ""].filter(Boolean).join(" ");
   return /* @__PURE__ */ jsx(Btn, { ref, type, danger, className: cls, ...danger ? caution : {}, ...rest });
 });
-function useOpenChat() {
-  const hook = sdk.useChatLauncher;
-  const launcher = hook ? hook() : null;
-  return launcher ? (slotKey) => launcher.openChat({ slotKey }) : null;
-}
-const RELAY_EXPLAIN = "Remote control ties a Kiro Crew chat to one CAO session, so you can talk to that session from the chat.";
-const RELAY_EXPLAIN_SUMMARY = "What is remote control?";
-const RELAY_EXPLAIN_DETAIL = [
-  "Your messages go to the session's conductor tagged [REMOTE-CONTROL], and its replies come back to the chat. A message that starts with / goes to the session untagged.",
-  "The chat's relay agent reads the conductor's replies to judge progress. Idle does not mean done: the conductor can be idle while its helpers are still working. So the agent checks back with pauses between checks, and reports what the conductor said and which helpers are still working.",
-  "You can keep typing to the session directly. Your next message from the chat then carries the tag [REMOTE-CONTROL catch-up], and the session opens its reply with a brief of what happened in between.",
-  "End relay stops the chat, never the CAO session: the session keeps working.",
-  "To start, press Remote control on a session's card, or tick and remote control it when you start a session."
-];
-const RELAY_RISK = "A Kiro Crew chat sends your messages to the CAO session and shows its replies. Text from the session reaches the chat's model, so an instruction hidden in it could make the model call a tool the chat has, and an allowed tool runs without asking you. On the claude backend the chat also has your own Claude Code tools and plugins, and on any backend a host plugin can add servers to every agent, for example a credentials server.";
-const RELAY_RISK_DETAIL = [
-  "On the kas backend the chat is offered only its four CAO tools (send_session_message, get_terminal_status, read_session_output and get_session_info) and Kiro Crew's wait tool, which only pauses the chat. They run without asking you, and a CAO tool runs for any terminal the model names. No Kiro built-in tool (shell, files, web or sub-agents), no Claude Code setting or plugin and no server from your mcp.json reaches it, except servers that Kiro Crew or a host plugin adds to every agent.",
-  "On the claude backend the chat runs with your own Claude Code settings. Besides its four CAO tools and Kiro Crew's wait tool (which only pauses the chat), it can reach your Claude Code plugins, your user-level MCP servers and Claude Code's other built-in tools (for example Read, WebFetch, sub-agents, scheduled tasks and worktrees). Kiro Crew refuses the shell and Claude Code's file-edit tools here; if you enable the Claude Code sandbox, also set sandbox.autoAllowBashIfSandboxed to false, or sandboxed shell commands run without that refusal. A call runs without asking you when your Claude Code settings allow that tool or use auto mode. Sub-agents start without asking and can go on after End relay or Take over. Read plus WebFetch, or any plugin that posts or sends, is enough to send out any file you can read.",
-  "On both backends a host plugin can add an MCP server to every agent, this one included: on some installs a credentials server whose tool hands out cloud credentials. Such a tool asks you first unless an allow rule, auto mode or a YOLO grant covers it. In a relay chat, refuse any request for a tool other than the four CAO tools and wait."
-];
 const SENTENCES = {
   no_conductor: "This session has no conductor, so there is nothing to remote control.",
   relay_exists: "This session already has an active relay.",
@@ -189,6 +169,26 @@ const NO_CONDUCTOR = "This session has no conductor, so there is nothing to remo
 const NOT_TOLD = "Kiro Crew did not answer, so the chat has not been told the relay ended yet: it keeps relaying until it is. CAO Shelf tells it as soon as Kiro Crew answers.";
 const PENDING_SHORT = "A tool request is waiting in the relay chat. Deny it unless you expect it.";
 const PENDING_NOTICE = `A tool request is waiting in the relay chat. The relay's four CAO tools and its wait tool, which only pauses the chat, never ask on the kas backend, nor on claude with the allow rule from the CAO Shelf documentation section "Remote control", so deny this request unless you are on claude, have not added that rule yet, and the chat shows one of those five tools. The name a request shows can be chosen by the model.`;
+const RELAY_EXPLAIN = "Remote control ties a Kiro Crew chat to one CAO session, so you can talk to that session from the chat.";
+const RELAY_EXPLAIN_SUMMARY = "What is remote control?";
+const RELAY_EXPLAIN_DETAIL = [
+  "Your messages go to the session's conductor tagged [REMOTE-CONTROL], and its replies come back to the chat. A message that starts with / goes to the session untagged.",
+  "The chat's relay agent reads the conductor's replies to judge progress. Idle does not mean done: the conductor can be idle while its helpers are still working. So the agent checks back with pauses between checks, and reports what the conductor said and which helpers are still working.",
+  "You can keep typing to the session directly. Your next message from the chat then carries the tag [REMOTE-CONTROL catch-up], and the session opens its reply with a brief of what happened in between.",
+  "End relay stops the chat, never the CAO session: the session keeps working.",
+  "To start, press Remote control on a session's card, or tick and remote control it when you start a session."
+];
+function useOpenChat() {
+  const hook = sdk.useChatLauncher;
+  const launcher = hook ? hook() : null;
+  return launcher ? (slotKey) => launcher.openChat({ slotKey }) : null;
+}
+const RELAY_RISK = "A Kiro Crew chat sends your messages to the CAO session and shows its replies. Text from the session reaches the chat's model, so an instruction hidden in it could make the model call a tool the chat has, and an allowed tool runs without asking you. On the claude backend the chat also has your own Claude Code tools and plugins, and on any backend a host plugin can add servers to every agent, for example a credentials server.";
+const RELAY_RISK_DETAIL = [
+  "On the kas backend the chat is offered only its four CAO tools (send_session_message, get_terminal_status, read_session_output and get_session_info) and Kiro Crew's wait tool, which only pauses the chat. They run without asking you, and a CAO tool runs for any terminal the model names. No Kiro built-in tool (shell, files, web or sub-agents), no Claude Code setting or plugin and no server from your mcp.json reaches it, except servers that Kiro Crew or a host plugin adds to every agent.",
+  "On the claude backend the chat runs with your own Claude Code settings. Besides its four CAO tools and Kiro Crew's wait tool (which only pauses the chat), it can reach your Claude Code plugins, your user-level MCP servers and Claude Code's other built-in tools (for example Read, WebFetch, sub-agents, scheduled tasks and worktrees). Kiro Crew refuses the shell and Claude Code's file-edit tools here; if you enable the Claude Code sandbox, also set sandbox.autoAllowBashIfSandboxed to false, or sandboxed shell commands run without that refusal. A call runs without asking you when your Claude Code settings allow that tool or use auto mode. Sub-agents start without asking and can go on after End relay or Take over. Read plus WebFetch, or any plugin that posts or sends, is enough to send out any file you can read.",
+  "On both backends a host plugin can add an MCP server to every agent, this one included: on some installs a credentials server whose tool hands out cloud credentials. Such a tool asks you first unless an allow rule, auto mode or a YOLO grant covers it. In a relay chat, refuse any request for a tool other than the four CAO tools and wait."
+];
 function RemoteControlIntro() {
   return /* @__PURE__ */ jsxs("div", { className: "cs-rc-intro", role: "note", "aria-label": "About remote control", children: [
     /* @__PURE__ */ jsx("p", { children: RELAY_EXPLAIN }),
@@ -250,16 +250,13 @@ function RelayControls({ s }) {
       /* @__PURE__ */ jsx("span", { children: "Remote control stopped: this session's conductor changed." }),
       /* @__PURE__ */ jsx("div", { className: "cs-row", children: /* @__PURE__ */ jsx(Button, { onClick: () => end(relay.relay_id), busy, children: "Dismiss" }) })
     ] }) : null,
-    active && active.permission_pending ? (
-      // a caution to act on, not an error: amber, with the reason behind a disclosure
-      /* @__PURE__ */ jsxs("div", { className: "cs-notice", "data-tone": "warn", children: [
-        /* @__PURE__ */ jsx("span", { children: PENDING_SHORT }),
-        /* @__PURE__ */ jsxs("details", { className: "cs-disc cs-disc--bare", children: [
-          /* @__PURE__ */ jsx("summary", { children: "Why" }),
-          /* @__PURE__ */ jsx("p", { children: PENDING_NOTICE })
-        ] })
+    active && active.permission_pending ? /* @__PURE__ */ jsxs("div", { className: "cs-notice", "data-tone": "warn", children: [
+      /* @__PURE__ */ jsx("span", { children: PENDING_SHORT }),
+      /* @__PURE__ */ jsxs("details", { className: "cs-disc cs-disc--bare", children: [
+        /* @__PURE__ */ jsx("summary", { children: "Why" }),
+        /* @__PURE__ */ jsx("p", { children: PENDING_NOTICE })
       ] })
-    ) : null,
+    ] }) : null,
     /* @__PURE__ */ jsx(ErrorNotice, { message: error }),
     relay?.ended_notice_pending ? /* @__PURE__ */ jsx("p", { className: "cs-note", role: "status", children: NOT_TOLD }) : null,
     fallback ? /* @__PURE__ */ jsxs("p", { className: "cs-note", role: "status", children: [
@@ -382,6 +379,39 @@ function Section({ title, count, empty, children }) {
     count === 0 ? empty ? /* @__PURE__ */ jsx("p", { className: "cs-none", children: empty }) : null : /* @__PURE__ */ jsx("div", { className: "cs-grid", children })
   ] });
 }
+const DEFAULT_TIERS = { needs_you: true, live: true, parked: true, stale: false };
+const TIER_KEY = "cao-shelf:tiers";
+function loadTiers() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TIER_KEY) ?? "null");
+    if (raw && typeof raw === "object") {
+      return {
+        needs_you: raw.needs_you ?? DEFAULT_TIERS.needs_you,
+        live: raw.live ?? DEFAULT_TIERS.live,
+        parked: raw.parked ?? DEFAULT_TIERS.parked,
+        stale: raw.stale ?? DEFAULT_TIERS.stale
+      };
+    }
+  } catch {
+  }
+  return DEFAULT_TIERS;
+}
+function caoProblem(d) {
+  if (d.cao.reachable) return null;
+  const url = d.cao.base_url;
+  switch (d.cao.error?.code) {
+    case "cao_auth_required":
+      return { kind: "auth", text: "CAO answered 401 or 403: it has authentication on. This version of the CAO Shelf cannot sign in to an auth-enabled CAO." };
+    case "cao_incompatible":
+      return { kind: "incompatible", text: `CAO at ${url} answered in a shape this version does not understand: ${d.cao.error.message}` };
+    case "cao_error":
+      return { kind: "error", text: `CAO at ${url} returned an error: ${d.cao.error.message}` };
+    case "forbidden_host":
+      return { kind: "address", text: `The CAO address ${url} is not allowed. Only http on 127.0.0.1, localhost or ::1 works. Change it in Settings.` };
+    default:
+      return { kind: "unreachable", text: `CAO is not reachable at ${url}.` };
+  }
+}
 function statusText(t, now) {
   const age = ageWords(t.last_active, now);
   const known = age !== "age unknown";
@@ -395,6 +425,47 @@ function statusText(t, now) {
     default:
       return t.status;
   }
+}
+function tagVariant(s) {
+  if (s.tier === "needs_you") return s.tier_reason === "error" ? "err" : "warn";
+  return s.tier === "live" ? "ok" : "muted";
+}
+function tagText(s, now) {
+  const age = ageWords(s.last_active, now);
+  switch (s.tier) {
+    case "needs_you":
+      return s.tier_reason === "error" ? "NEEDS YOU, error" : "NEEDS YOU";
+    case "live":
+      return "LIVE";
+    case "parked":
+      if (s.tier_reason === "age_unknown") return "PARKED, age unknown";
+      return s.warm ? `WARM, idle ${age}` : `PARKED, idle ${age}`;
+    default:
+      return `STALE, idle ${age}`;
+  }
+}
+const POLL_NOTE = { hot: " (read every poll)", parked: " (read about every 15 s)", stale: " (read about every 60 s)" };
+const TIER_WORD = { needs_you: "needs you", live: "live", parked: "parked", stale: "stale" };
+const MAX_CHIPS = 5;
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,58}$/;
+function groupByTier(sessions) {
+  const g = { needs_you: [], live: [], parked: [], stale: [] };
+  for (const s of sessions) g[s.tier].push(s);
+  return g;
+}
+function tierItems(data) {
+  const t = data.counts.by_tier;
+  return [
+    ["needs_you", "Needs you", t.needs_you],
+    ["live", "Live", t.live],
+    ["parked", "Parked", t.parked],
+    ["stale", `Stale, over ${hours(data.thresholds.stale_hours)} h`, t.stale]
+  ];
+}
+function newStartKey() {
+  const c = globalThis.crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  return `k${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`.padEnd(20, "0");
 }
 function Dot({ status }) {
   return /* @__PURE__ */ jsx("i", { className: `cs-dot cs-dot-${status}`, "aria-hidden": "true" });
@@ -571,6 +642,10 @@ const DELIVERY = {
   failed: "CAO could not deliver the message to the conductor of {name}.",
   unknown: "CAO accepted the message for {name}; its delivery could not be confirmed."
 };
+function deliveryText(delivery, name) {
+  const tpl = DELIVERY[delivery] ?? DELIVERY.unknown;
+  return tpl.replace("{name}", name);
+}
 function AskForm({ session, onClose }) {
   const { api, disabledReason, announce, refresh } = useShelfCtx();
   const id = useId();
@@ -599,10 +674,10 @@ function AskForm({ session, onClose }) {
     try {
       const r = await api.ask(session.name, { message, conductor_id: session.conductor.id });
       setText("");
-      const said = DELIVERY[r.delivery] ?? DELIVERY.unknown;
+      const said = deliveryText(r.delivery, session.name);
       setSent(r.delivery === "delivered");
-      setOutcome(said.replace("{name}", session.name));
-      announce(said.replace("{name}", session.name));
+      setOutcome(said);
+      announce(said);
       timer.current = setTimeout(() => setSent(false), 2e3);
       refresh();
     } catch (err) {
@@ -700,27 +775,6 @@ function HistoryDrawer({ session }) {
       ] }) : null
     ] }) : null
   ] });
-}
-const MAX_CHIPS = 5;
-const POLL_NOTE = { hot: " (read every poll)", parked: " (read about every 15 s)", stale: " (read about every 60 s)" };
-const TIER_WORD = { needs_you: "needs you", live: "live", parked: "parked", stale: "stale" };
-function tagVariant(s) {
-  if (s.tier === "needs_you") return s.tier_reason === "error" ? "err" : "warn";
-  return s.tier === "live" ? "ok" : "muted";
-}
-function tagText(s, now) {
-  const age = ageWords(s.last_active, now);
-  switch (s.tier) {
-    case "needs_you":
-      return s.tier_reason === "error" ? "NEEDS YOU, error" : "NEEDS YOU";
-    case "live":
-      return "LIVE";
-    case "parked":
-      if (s.tier_reason === "age_unknown") return "PARKED, age unknown";
-      return s.warm ? `WARM, idle ${age}` : `PARKED, idle ${age}`;
-    default:
-      return `STALE, idle ${age}`;
-  }
 }
 function SessionCard({
   s,
@@ -874,12 +928,6 @@ function Settings({ onClose }) {
       /* @__PURE__ */ jsx(Button, { onClick: onClose, children: "Close" })
     ] })
   ] }) });
-}
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,58}$/;
-function newStartKey() {
-  const c = globalThis.crypto;
-  if (c?.randomUUID) return c.randomUUID();
-  return `k${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`.padEnd(20, "0");
 }
 function StartDialog({ onClose }) {
   const { api, announce, refresh } = useShelfCtx();
@@ -1122,13 +1170,7 @@ function StopDialog({ target, onClose }) {
   ] }) });
 }
 function TierToggles({ data, visible, onToggle }) {
-  const t = data.counts.by_tier;
-  const items = [
-    ["needs_you", "Needs you", t.needs_you],
-    ["live", "Live", t.live],
-    ["parked", "Parked", t.parked],
-    ["stale", `Stale, over ${hours(data.thresholds.stale_hours)} h`, t.stale]
-  ];
+  const items = tierItems(data);
   return /* @__PURE__ */ jsx("div", { className: "cs-tiers", role: "group", "aria-label": "Tiers to show", children: items.map(([k, label, n]) => /* @__PURE__ */ jsxs(Button, { className: "cs-tier", "aria-pressed": visible[k], onClick: () => onToggle(k), children: [
     label,
     " ",
@@ -1174,10 +1216,8 @@ function pollMs(intervalSeconds) {
   return Math.min(MAX_POLL_MS, Math.max(MIN_POLL_MS, intervalSeconds * 1e3));
 }
 const isUnchanged = (r) => r.unchanged === true;
-function useShelf() {
-  const api = useShelfApi();
-  const { active } = useAppInfo();
-  const enabled = active !== false;
+function useShelfCore(opts) {
+  const { apiFn, toError, enabled } = opts;
   const [data, setData] = useState(null);
   const [receivedAt, setReceivedAt] = useState(0);
   const [error, setError] = useState(null);
@@ -1205,7 +1245,7 @@ function useShelf() {
       const c = new AbortController();
       ctrl.current = c;
       try {
-        const r = await api.shelf(revision.current, c.signal);
+        const r = await apiFn(revision.current, c.signal);
         if (dead || c.signal.aborted) return;
         failures.current = 0;
         setError(null);
@@ -1218,7 +1258,7 @@ function useShelf() {
       } catch (e) {
         if (dead || c.signal.aborted) return;
         failures.current += 1;
-        setError(toShelfError(e));
+        setError(toError(e));
       } finally {
         if (!dead && !c.signal.aborted) setLoading(false);
       }
@@ -1241,12 +1281,23 @@ function useShelf() {
       if (timer.current) clearTimeout(timer.current);
       ctrl.current?.abort();
     };
-  }, [api, enabled]);
+  }, [apiFn, toError, enabled]);
   const refresh = useCallback(() => {
     revision.current = null;
     loop.current?.();
   }, []);
   return { data, receivedAt, error, loading, refresh };
+}
+function useShelf() {
+  const api = useShelfApi();
+  const { active } = useAppInfo();
+  const enabled = active !== false;
+  const apiFn = useCallback(
+    (since, signal) => api.shelf(since, signal),
+    [api]
+  );
+  const toError = useMemo(() => toShelfError, []);
+  return useShelfCore({ apiFn, toError, enabled });
 }
 const CSS = `
 .cs-root{font-size:14px;line-height:1.4;position:relative}
@@ -1417,39 +1468,8 @@ button.cs-chip{cursor:pointer}
   .cs-input,.cs-textarea{min-height:44px}
 }
 `;
-const TIER_KEY = "cao-shelf:tiers";
-const DEFAULT_TIERS = { needs_you: true, live: true, parked: true, stale: false };
-function loadTiers() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(TIER_KEY) ?? "null");
-    if (raw && typeof raw === "object") {
-      return {
-        needs_you: raw.needs_you ?? DEFAULT_TIERS.needs_you,
-        live: raw.live ?? DEFAULT_TIERS.live,
-        parked: raw.parked ?? DEFAULT_TIERS.parked,
-        stale: raw.stale ?? DEFAULT_TIERS.stale
-      };
-    }
-  } catch {
-  }
-  return DEFAULT_TIERS;
-}
-function caoProblem(d) {
-  if (d.cao.reachable) return null;
-  const url = d.cao.base_url;
-  switch (d.cao.error?.code) {
-    case "cao_auth_required":
-      return { kind: "auth", text: "CAO answered 401 or 403: it has authentication on. This version of the CAO Shelf cannot sign in to an auth-enabled CAO." };
-    case "cao_incompatible":
-      return { kind: "incompatible", text: `CAO at ${url} answered in a shape this version does not understand: ${d.cao.error.message}` };
-    case "cao_error":
-      return { kind: "error", text: `CAO at ${url} returned an error: ${d.cao.error.message}` };
-    case "forbidden_host":
-      return { kind: "address", text: `The CAO address ${url} is not allowed. Only http on 127.0.0.1, localhost or ::1 works. Change it in Settings.` };
-    default:
-      return { kind: "unreachable", text: `CAO is not reachable at ${url}.` };
-  }
-}
+const CLOCK_MS = 15e3;
+const REASON_ID = "cs-reason";
 function useClock(ms) {
   const [t, setT] = useState(() => Date.now());
   useEffect(() => {
@@ -1458,8 +1478,6 @@ function useClock(ms) {
   }, [ms]);
   return t;
 }
-const CLOCK_MS = 15e3;
-const REASON_ID = "cs-reason";
 function App() {
   const api = useShelfApi();
   const { data, receivedAt, error, loading, refresh } = useShelf();
@@ -1513,11 +1531,7 @@ function App() {
     () => ({ api, disabledReason, reasonId, announce, refresh, now }),
     [api, disabledReason, reasonId, announce, refresh, now]
   );
-  const grouped = useMemo(() => {
-    const g = { needs_you: [], live: [], parked: [], stale: [] };
-    for (const s of data?.sessions ?? []) g[s.tier].push(s);
-    return g;
-  }, [data]);
+  const grouped = useMemo(() => groupByTier(data?.sessions ?? []), [data]);
   const subtitle = data && !noSnapshot ? `${data.counts.sessions} CAO session${data.counts.sessions === 1 ? "" : "s"} at a glance: what needs you, what is working, what is parked.` : "Your CAO sessions at a glance: what needs you, what is working, what is parked.";
   const hidden = data?.counts.hidden_sessions ?? 0;
   const hiddenNote = hidden > 0 ? /* @__PURE__ */ jsxs("p", { className: "cs-note", role: "status", children: [
@@ -1584,17 +1598,14 @@ function App() {
     /* @__PURE__ */ jsx("style", { "data-cao-shelf": "", children: CSS }),
     header,
     /* @__PURE__ */ jsxs("div", { className: "cs-root cs-page px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0", "data-active": active === false ? "false" : "true", children: [
-      problemBanner && problem && data ? (
-        // a problem banner implies a stale snapshot: without one the page shows the empty state instead
-        /* @__PURE__ */ jsx(
-          ErrorNotice,
-          {
-            id: backendBanner ? void 0 : REASON_ID,
-            className: "cs-gap",
-            title: problem.text,
-            message: `Showing the last snapshot, ${fmtAge(ageSince(data.last_good_at ?? data.generated_at, now))} old. Actions are off until CAO answers.`
-          }
-        )
+      problemBanner && problem && data ? /* @__PURE__ */ jsx(
+        ErrorNotice,
+        {
+          id: backendBanner ? void 0 : REASON_ID,
+          className: "cs-gap",
+          title: problem.text,
+          message: `Showing the last snapshot, ${fmtAge(ageSince(data.last_good_at ?? data.generated_at, now))} old. Actions are off until CAO answers.`
+        }
       ) : null,
       backendBanner && data ? /* @__PURE__ */ jsx(
         ErrorNotice,
