@@ -313,20 +313,16 @@ def _blocking_bus(monkeypatch: pytest.MonkeyPatch, live: List[Dict[str, Any]]) -
 def test_server_stop_ends_run_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
     import uvicorn
 
-    _blocking_bus(monkeypatch, [R.SESSION_LAUNCH, R.TERMINAL_A_LAUNCH, R.HANDOFF])
+    live = [R.SESSION_LAUNCH, R.TERMINAL_A_LAUNCH, R.HANDOFF]
+    draining, released = _held_bus(monkeypatch, live)
     # The hook cao-server's main() installs before uvicorn.run; restored afterwards.
     monkeypatch.setattr(uvicorn.Server, "handle_exit", uvicorn.Server.handle_exit)
     ambient_run.install_uvicorn_exit_hook()
     server = uvicorn.Server(uvicorn.Config(app))
     # TestClient only hands the body back once the app finishes, so the signal is
     # delivered the way uvicorn delivers SIGTERM: from another thread, while the
-    # stream is blocked on a bus that never ends on its own.
-    timer = threading.Timer(1.0, server.handle_exit, args=(signal.SIGTERM, None))
-    timer.start()
-    try:
-        code, body = _get()
-    finally:
-        timer.cancel()
+    # stream is blocked on a bus that stays open.
+    code, body = _get_until_stop(server.handle_exit, {}, draining, released)
     assert server.should_exit  # uvicorn's own exit flag was set too
     events = _conformant("A-M8-server-stop", body)
     last = events[-1]

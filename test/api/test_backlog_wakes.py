@@ -66,6 +66,21 @@ TITLE_CANARY = "Wake title canary 4f1e"
 KEY_CANARY = "roadmap:wakecanary"
 
 
+@pytest.fixture(autouse=True)
+def only_the_tests_own_passes(monkeypatch):
+    """Keep the server's background refresh from running a wake pass between a test's steps.
+
+    Its first pass starts with the server and can run late, after the conductor's bind. It then
+    writes a skip or uses up a one-shot hook. Every test here calls the refreshes it needs.
+    """
+    from cli_agent_orchestrator.services.backlog import refresh as runtime
+
+    async def no_pass(self, workplaces=None):
+        pass
+
+    monkeypatch.setattr(runtime.RefreshLoop, "_refresh_due", no_pass)
+
+
 # ------------------------------------------------------------------ settings and the world
 
 
@@ -1147,15 +1162,10 @@ def test_a_repeated_skip_reason_after_a_wake_is_recorded_again(cao, tmp_path, cl
         tick(api, clock, 1_800)
         assert len(ledger(database)) == 2
         tick(api, clock, 10)
-    # A startup refresh can legitimately record a skip before the first item is ready.
-    events = wake_events(database)
-    first_wake = next(i for i, (kind, _, _) in enumerate(events) if kind == "backlog.wake_sent")
-    skipped = [
-        payload["skip_reason"]
-        for kind, _, payload in events[first_wake:]
-        if kind == "backlog.wake_skipped"
+    assert [payload["skip_reason"] for *_, payload in wake_events(database, "wake_skipped")] == [
+        "conductor_spacing",
+        "conductor_spacing",
     ]
-    assert skipped == ["conductor_spacing", "conductor_spacing"]
 
 
 @pytest.mark.parametrize("restart", [False, True])
