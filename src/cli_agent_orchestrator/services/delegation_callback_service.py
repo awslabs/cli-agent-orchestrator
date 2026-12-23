@@ -651,8 +651,15 @@ def handle_worker_ended(
     ``build_worker_ended_message``). An inbound edge with a reply in flight is
     left open with no notice: the reply's delivery outcome settles it (D8).
     """
-    # Deletion goes on after an error here, and closes the waits without a notice.
-    inbound = _try_twice(lambda: list_open_edges_into(terminal_id, exclude_reply_in_flight=True))
+    # Deletion goes on after an error here, and closes the waits without a notice. A second
+    # try finds only the waits that the first one has not closed, so nobody is told twice.
+    _try_twice(lambda: _end_waits_on(terminal_id, how, registry, may_be_running))
+
+
+def _end_waits_on(
+    terminal_id: str, how: str, registry: PluginRegistry | None, may_be_running: bool
+) -> None:
+    inbound = list_open_edges_into(terminal_id, exclude_reply_in_flight=True)
     notified: List[DelegationEdge] = []
     if inbound:
         profile = (get_terminal_metadata(terminal_id) or {}).get("agent_profile")

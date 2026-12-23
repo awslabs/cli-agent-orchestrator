@@ -1028,6 +1028,36 @@ def _right_before(at, run, times=1):
         other.close()
 
 
+@contextmanager
+def _fails_once(nth):
+    """The ``nth`` step of the database fails: a statement, a commit, or the moment after one.
+
+    A failed commit is rolled back, as ``RollbackOnFailedCommitConnection`` does in the server.
+    """
+    engine = database.SessionLocal.kw["bind"]
+    steps = []
+
+    def step(name, connection=None):
+        steps.append(name)
+        if len(steps) == nth:
+            if connection is not None:
+                connection.connection.rollback()
+            raise OperationalError(name, {}, sqlite3.OperationalError("database is locked"))
+
+    listeners = [
+        (engine, "before_cursor_execute", lambda *args: step(args[2])),
+        (engine, "commit", lambda connection: step("commit", connection)),
+        (Session, "after_commit", lambda _session: step("after the commit")),
+    ]
+    for listener in listeners:
+        event.listen(*listener)
+    try:
+        yield steps
+    finally:
+        for listener in listeners:
+            event.remove(*listener)
+
+
 LOCK = "BEGIN EXCLUSIVE"
 
 
@@ -1122,6 +1152,30 @@ class TestADatabaseError:
             svc.handle_worker_ended(W, "was deleted")
         assert len(hits) == 1
         assert [n.split("]")[0] for n in _notices(S)] == ["[CAO worker ended"]
+
+    def test_one_anywhere_in_a_delete_costs_no_notice_and_repeats_none(self, busy):  # noqa: F811
+        """Each read, write and commit fails once in turn, also just after it was stored."""
+        for nth in range(1, 200):
+            _armed(C, W)
+            _armed(S, W)
+            svc.create_delegation_edge(S, W, EdgeSource.SEND_MESSAGE, message_id=nth)
+            _armed(W, C)
+            with _fails_once(nth) as steps:
+                try:
+                    svc.handle_worker_ended(W, "was deleted")
+                except OperationalError:
+                    pass  # deletion goes on, and closes what is left without a notice
+            database.close_open_edges_for_terminal(W, EdgeState.WORKER_ENDED)
+            told = {name: [n.split("]")[0] for n in _notices(name)] for name in (C, S)}
+            assert told == {C: ["[CAO worker ended"], S: ["[CAO worker ended"]}, (nth, steps[-1])
+            assert _all_waits_closed()
+            if len(steps) < nth:
+                break
+            with database.SessionLocal() as db:
+                db.execute(sql("DELETE FROM inbox"))
+                db.execute(sql("DELETE FROM delegation_edges"))
+                db.commit()
+        assert nth > 10
 
     def test_a_long_one_closes_no_wait_of_an_ended_worker(self, busy):  # noqa: F811
         _armed(S, W)
