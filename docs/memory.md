@@ -150,7 +150,9 @@ spaces. Each process makes its own random key in memory and never saves it, so
 once the process has ended, nobody can test a guessed query against the mark.
 The same query therefore gets another mark in another terminal, or after the
 agent's CAO MCP server restarts. A recall without a query or without a terminal
-ID has no mark.
+ID has no mark. The list of returned notes can still give a query away: someone
+who can read the database and the notes can run a guessed query and compare the
+results.
 
 **What a receipt never holds:** note text, titles, tags, file paths, queries,
 task text, the working directory, or the profile or session name in plain text.
@@ -159,30 +161,35 @@ from the first six words of the note.
 
 **Remote memory owners:** with `CAO_MEMORY_API_URL` set, the node that owns the
 notes writes the receipt, and that node's switch decides. The terminal ID in
-such a receipt is the caller's claim, so the receipt is marked `remote`.
+such a receipt is the caller's claim, so the receipt is marked `remote`. For a
+remote recall, the stored size is that of the owner's reply. The agent gets
+less, because its CAO MCP server leaves out some fields, so the doctor's sizes
+mix the two when both kinds are present.
 
 **Failures:** a receipt never fails or changes a reply, but the reply waits for
-it. If the database is busy, the write waits at most 250 ms and is then dropped.
-After the write, CAO checks that each note still exists, and if one was
-forgotten in the meantime, takes its name out of the new receipt (see
-Forgetting). For a native note the check only looks for the file. For a vault
-note it is an ordinary database query, so if another process locks the database
-even for reading just then, it can wait about five seconds. The first check that
-fails is the last one for that receipt. The process counts the drops and adds a
-`gap` row with that count at its next successful write. If the process ends
-first, the count is lost, so reports say "at least".
+it. It waits at most 250 ms for a free worker thread, and then at most 250 ms
+for a busy database; after that the receipt is dropped. After the write, CAO
+checks that each note still exists, and if one was forgotten in the meantime,
+takes its name out of the new receipt (see Forgetting). For a native note the
+check only looks for the file. For a vault note it is an ordinary database
+query, so if another process locks the database even for reading just then, it
+can wait about five seconds. If the check of a vault note fails, the other vault
+notes of that receipt are not checked. A name that can't be checked stays, and
+the log says so. The process counts the drops and adds a `gap` row with that
+count at its next successful write. If the process ends first, the count is
+lost, so reports say "at least".
 
-**Limits:** one terminal keeps at most 2,000 receipts; later ones are only
-counted, in one `gap` row. Recalls and opens count together. All calls without a
-terminal ID share one such limit, as if they came from one terminal. Local and
-remote receipts are counted apart, so each has its own 2,000. The server deletes
-receipts older than 90 days, and the oldest ones above 300,000 stored note
-names, when it starts and then once a day. This also happens with the switch
-off. Receipts marked `remote` have a total of their own, 50,000 names, and never
-push out local ones. Both totals also apply to the number of receipts, because
-an empty recall names no note. Ages follow the system clock: if it jumps far
-ahead, a sweep can delete receipts early, and a receipt written during the jump
-stays longer.
+**Limits:** one terminal keeps at most 2,000 receipts of recalls and 2,000 of
+opened notes; later ones are only counted, in one `gap` row. All calls without a
+terminal ID share these limits, as if they came from one terminal. Local and
+remote receipts are counted apart, so each has its own limits. The server
+deletes receipts older than 90 days, and the oldest ones above 300,000 stored
+note names, when it starts and then once a day. This also happens with the
+switch off. Receipts marked `remote` have a total of their own, 50,000 names,
+and never push out local ones. Both totals also apply to the number of receipts,
+because an empty recall names no note. Ages follow the system clock: if it jumps
+far ahead, a sweep can delete receipts early, and a receipt written during the
+jump stays longer.
 
 **Forgetting:** when a note is forgotten or expires, its key and scope ID are
 removed from its receipts and the counts stay. This also happens with the switch
@@ -202,10 +209,10 @@ causes a note to be deleted.
 If a note is forgotten while an agent recalls or opens it, CAO checks again
 after writing the receipt and removes the name. That can add up to 250 ms for
 each of two short database steps. The name can still stay until the receipt ages
-out if the process stops before it is removed, or if the database stays busy
-longer than that, which the log then says. If the note is saved and opened again
-at the moment it is forgotten, the new receipt can lose its name too; its count
-stays.
+out if the process stops before it is removed, if the note can't be checked, or
+if the database stays busy longer than that; the log reports the last two. If
+the note is saved and opened again at the moment it is forgotten, the new
+receipt can lose its name too; its count stays.
 
 **Who can read them:** `cao memory doctor`, with `--check recall` or `--check
 usage` on the server host, is the only reader. No HTTP route, MCP tool or web

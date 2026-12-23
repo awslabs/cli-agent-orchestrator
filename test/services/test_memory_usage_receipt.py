@@ -1835,6 +1835,15 @@ def test_a_name_that_cannot_be_checked_does_not_keep_forgotten_names(home, monke
     ]
 
 
+def test_a_gone_note_without_a_receipt_does_not_hide_the_next_one(home):
+    home.open()
+    notes = [("no-such-note", "global", None, "native"), ("cobalt-rule", "global", None, "native")]
+
+    assert _receipts().blank_notes(notes) == 1
+
+    assert [n["key"] for n in home.notes()] == [""]
+
+
 def test_several_failed_checks_log_one_line(home, caplog):
     bad = [(f"with space {n}", "global", None, "native") for n in range(3)]
 
@@ -1860,6 +1869,7 @@ def test_a_vault_check_that_fails_leaves_out_only_the_other_vault_notes(
     monkeypatch.setattr(MemoryService, "_usage_note_exists", exists)
     _unlink_parity_notes()
     notes = [
+        ("with space", "global", None, "native"),  # fails too, but doesn't stop a vault check
         ("vault-topic", "global", None, "vault"),
         ("cobalt-rule", "global", None, "native"),
         ("vault-other", "global", None, "vault"),
@@ -1869,9 +1879,16 @@ def test_a_vault_check_that_fails_leaves_out_only_the_other_vault_notes(
 
     MemoryService()._blank_usage_receipts(*notes, attempts=1)
 
-    assert asked == ["vault-topic", "cobalt-rule", "project-fact"]
-    assert [n["key"] for n in vault_home.notes()] == ["vault-topic", "", "vault-other", ""]
-    assert len([m for m in caplog.messages if "usage receipt" in m]) == 1
+    assert asked == ["with space", "vault-topic", "cobalt-rule", "project-fact"]
+    assert [n["key"] for n in vault_home.notes()] == [
+        "with space",
+        "vault-topic",
+        "",
+        "vault-other",
+        "",
+    ]
+    [line] = [m for m in caplog.messages if "usage receipt" in m]
+    assert line.endswith("still exists: ValueError, OperationalError")
 
 
 def test_fifty_notes_forgotten_during_a_recall_go_in_one_write(home, monkeypatch):
