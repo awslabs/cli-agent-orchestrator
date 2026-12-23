@@ -210,11 +210,14 @@ def test_vault_migrate_delete_source_requires_both_named_flags() -> None:
 class _FakeVaultSettings:
     """Stand-in for settings_service vault reads/writes during init."""
 
-    def __init__(self, existing_vaults=(), unreadable=False, save_error=None, enabled=True):
+    def __init__(
+        self, existing_vaults=(), unreadable=False, save_error=None, enabled=True, invalid=False
+    ):
         self.existing_vaults = list(existing_vaults)
         self.unreadable = unreadable
         self.save_error = save_error
         self.enabled = enabled
+        self.invalid = invalid
         self.saved = None
 
     def settings_readable(self):
@@ -224,6 +227,10 @@ class _FakeVaultSettings:
         # Match the real reader: lenient, unreadable looks like no config.
         if self.unreadable and self.saved is None:
             return SimpleNamespace(enabled=False, vaults=[])
+        if self.invalid and self.saved is None:
+            # Readable JSON, invalid memory.vault object: the real reader
+            # raises when validating it.
+            raise ValueError("vaults.0.root: field required")
         vaults = self.existing_vaults
         if self.saved is not None:
             vaults = [SimpleNamespace(id=self.saved["vaults"][0]["id"])]
@@ -627,3 +634,24 @@ def test_parse_vault_map_agent_split_with_non_ascii_folder(tmp_path) -> None:
     assert mapping["folder"] == "Projeler/İş"
     assert mapping["scope"] == "agent"
     assert mapping["scope_id"] == "reviewer"
+
+
+def test_vault_init_invalid_existing_config_refuses_without_force(monkeypatch, tmp_path) -> None:
+    fake = _FakeVaultSettings(invalid=True)
+    _install_fake_settings(monkeypatch, fake)
+    root = tmp_path / "vault"
+    (root / "Notes").mkdir(parents=True)
+
+    refused = CliRunner().invoke(memory, _init_args(root))
+
+    assert refused.exit_code != 0
+    assert "existing vault configuration is unreadable" in refused.output
+    assert "--force" in refused.output
+    assert not (root / "Notes" / "_cao").exists()
+    assert fake.saved is None
+
+    forced = CliRunner().invoke(memory, _init_args(root, "--force"))
+
+    assert forced.exit_code == 0, forced.output
+    assert fake.saved is not None
+    assert (root / "Notes" / "_cao").is_dir()
