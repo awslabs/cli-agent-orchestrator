@@ -31,17 +31,24 @@ Elastic and remote-owner results instead report `memory_receipt_unavailable`.
 If an index update or receipt insert fails after a durable note write, a failure
 marker, when it can be persisted, causes later local receipt reads to report
 unavailable rather than no writes.
+Opt-in `memory.usage_receipt.enabled` records which notes agents open with
+`memory_get` (`src/cli_agent_orchestrator/services/memory_usage_receipt.py`).
+`cao memory doctor --check usage` shows the count, and forgetting a note removes
+its name from the receipts. See [usage receipts](../memory.md#usage-receipts).
 Script workflows resolve root-project and global memory at admission; their run row stores a digest,
 and the first agent terminal persists the bounded, redacted manifest block before injection
 (`src/cli_agent_orchestrator/services/frozen_run_memory.py`).
 
 ## How a user reaches it
 
-To keep notes in an Obsidian vault, set the whole
-[`memory.vault`](../obsidian-vault.md#configure-a-vault) object with
-`cao config set memory.vault '<json object>'` (subkeys are rejected), or edit
-it in `settings.json`, then run `cao memory vault status` to check the
-configuration.
+To keep notes in an Obsidian vault, run `cao memory vault init ROOT
+--map 'Folder:scope' --managed FOLDER`. It builds and saves the
+[`memory.vault`](../obsidian-vault.md#configure-a-vault) object, deriving a
+project mapping's `scope_id` from the current directory or `--project-dir`.
+An already-configured vault is only replaced with `--force`. Alternatives:
+set the whole object with `cao config set memory.vault '<json object>'`
+(subkeys are rejected), or edit it in `settings.json`. After any of these,
+run `cao memory vault status` to check the configuration.
 
 Run `cao memory dream --scope global|project --dry-run`; choose a separate
 scratch directory with `--staging-root` when testing. There is no apply mode.

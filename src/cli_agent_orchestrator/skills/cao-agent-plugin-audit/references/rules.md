@@ -30,7 +30,7 @@ The pinned values are the `PINNED_SHA256` constant in the script. They equal the
 | Code | Severity | CAO | Condition |
 |---|---|---|---|
 | `manifest.missing` | FATAL | yes | no `plugin.json` at the package root |
-| `manifest.invalid_json` | FATAL | yes | not UTF-8, not JSON, or unreadable |
+| `manifest.invalid_json` | FATAL | yes | not UTF-8, not JSON, unreadable, or nested too deeply to read |
 | `manifest.not_an_object` | FATAL | yes | the document is not a JSON object |
 | `manifest.schema_missing` | FATAL | yes | no `$schema` key |
 | `manifest.schema_unsupported` | FATAL | yes | `$schema` is not the 1.0.0 `plugin.schema.json` identifier |
@@ -46,7 +46,7 @@ judgement about whether they correspond, and no input changes its severity.
 
 | Code | Severity | CAO | Condition |
 |---|---|---|---|
-| `mcp.invalid_json` | SKIPPED | yes | not UTF-8, not JSON, unreadable, or holding a non-finite number anywhere in the file (`NaN`, `Infinity`, `-Infinity`, or an overflowing literal such as `1e400`; the first three are not JSON and the last reads as infinity, though Python's reader accepts them all); the message names the key path. CAO refuses the whole file, delivers none of its servers, and loads the skills |
+| `mcp.invalid_json` | SKIPPED | yes | not UTF-8, not JSON, unreadable, nested too deeply to read, or holding a non-finite number anywhere in the file (`NaN`, `Infinity`, `-Infinity`, or an overflowing literal such as `1e400`; the first three are not JSON and the last reads as infinity, though Python's reader accepts them all); the message names the key path. CAO refuses the whole file, delivers none of its servers, and loads the skills |
 | `mcp.invalid` | SKIPPED | yes | violates the vendored `mcp.schema.json` |
 
 An absent `mcp.json` is not a finding.

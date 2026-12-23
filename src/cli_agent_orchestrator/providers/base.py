@@ -309,6 +309,12 @@ class BaseProvider(ABC):
     # this False — their COMPLETED/IDLE split is not screen-detectable.
     supports_direct_status_probe: bool = False
 
+    # A paste repaint can look like PROCESSING before Enter. If the provider
+    # exposes a draft, wait for it to clear. Only retry Enter on a full match.
+    # An empty box can mean the agent has already accepted the message. If the
+    # box cannot be read, wait for the direct probe to see activity.
+    requires_whole_draft_for_inbox: bool = False
+
     # Whether the direct probe's COMPLETED verdict identifies WHICH turn
     # completed. A rendered pane keeps the previous turn's completion marker on
     # screen, so a probe that only pattern-matches the marker reports COMPLETED

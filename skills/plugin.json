@@ -1,4 +1,5 @@
 {
+  "$schema": "https://www.schemastore.org/claude-code-plugin-manifest.json",
   "name": "cao-skills",
   "description": "CAO development skills — provider creation, plugin creation, dev workflow, and orchestration protocols",
   "version": "1.0.0",

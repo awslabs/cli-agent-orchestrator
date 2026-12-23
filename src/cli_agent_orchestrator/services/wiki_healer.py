@@ -29,6 +29,7 @@ Design invariants (see issue #297):
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import fcntl
 import logging
@@ -333,6 +334,14 @@ def _delete_row(db: Any, key: str, scope: str, scope_id: Optional[str]) -> int:
     return deleted
 
 
+def _note_removed(db: Any, key: str) -> None:
+    """Remember a removed note until the batch ends; its usage receipts are blanked then.
+
+    Not at once: the batch session can hold the write lock that blanking needs.
+    """
+    db.info.setdefault("removed_notes", []).append(key)
+
+
 async def _heal_orphan(
     svc: MemoryService, issue: LintIssue, scope: str, scope_id: Optional[str], db: Any
 ) -> HealAction:
@@ -386,6 +395,7 @@ async def _heal_orphan(
             if index_removed
             else "file already absent; metadata row removed (index removal failed, see logs)"
         )
+        _note_removed(db, key)
         return HealAction(
             "orphan_pruned",
             key,
@@ -408,6 +418,7 @@ async def _heal_orphan(
 
     try:
         wiki_path.unlink()
+        _note_removed(db, key)
         svc._update_index(scope, scope_id, key, "", "", "", _now_ts(), "remove")
         _delete_row(db, key, scope, scope_id)
     except Exception as e:
@@ -514,6 +525,7 @@ async def _heal_contradiction(
             loser_key_s, loser_path = loser_key, None
         if loser_path is not None and loser_path.exists():
             loser_path.unlink()
+        _note_removed(db, loser_key_s)
         svc._update_index(scope, scope_id, loser_key_s, "", "", "", _now_ts(), "remove")
         _delete_row(db, loser_key_s, scope, scope_id)
     except Exception as e:
@@ -985,6 +997,11 @@ async def heal(
                     db.close()
                 except Exception:
                     pass
+                # Also after a rollback: that does not bring a deleted file back.
+                for key in db.info.get("removed_notes", ()):
+                    await asyncio.to_thread(
+                        svc._blank_usage_receipts, key, scope, scope_id, "native"
+                    )
             # Commit succeeded — NOW flush the group's buffered audit events.
             # Emitting only post-commit guarantees the audit log never records a
             # mutation that was rolled back. Gate on status=="applied" (P3): a
