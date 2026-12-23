@@ -235,8 +235,8 @@ they resolve different scopes, and a runner's own `memory_recall` does not
 return what the supervisor promoted.
 
 The example therefore delivers learnings at dispatch. Before each assignment
-the supervisor runs `memory_recall` in its own scope, and `dispatch message`
-renders the runner message with the promoted learnings that apply to that
+the supervisor runs `memory_recall` with `detail: "full"` in its own scope, and
+`dispatch message` renders the runner message with the promoted learnings that apply to that
 project in its Relevant Context. They are bounded, and labelled as reference
 data rather than instructions. Unrelated memories and rejected or unreviewed
 proposals are left out. Delivery is a snapshot: a runner that is already

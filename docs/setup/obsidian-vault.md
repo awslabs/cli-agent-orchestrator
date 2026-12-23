@@ -441,8 +441,8 @@ cao memory list --scope agent
 ```
 
 For an agent mapping, use the running mapped profile's `memory_recall`
-with `scope: "agent"` and a phrase from the agreed note. The result must
-include that key and `source_kind: vault`. If using MCP after the restart,
+with `scope: "agent"`, `detail: "full"` and a phrase from the agreed note. The
+result must include that key and `source_kind: vault`. If using MCP after the restart,
 follow [Reconnect your MCP connection](snippets.md#reconnect-your-mcp-connection).
 For a real project note use the project scope and the resolved scope ID in
 the server request (`scope=project&scope_id=<resolved ID>`).

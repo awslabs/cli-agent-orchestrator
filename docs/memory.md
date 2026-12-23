@@ -582,16 +582,25 @@ order, and a `next` line that says how to open a note.
 - `detail="full"` and `detail="snippet"` work as before. The HTTP routes, the
   CLI, the web UI and startup injection don't change.
 - Restart an agent after changing the setting: its MCP server reads it at startup.
+  Restart it after changing its profile too. CAO reads the profile at each recall,
+  but a running agent keeps the tools it started with.
+- Set it in `settings.json`. `CAO_MEMORY_RECALL_DEFAULT_DETAIL` doesn't reach every
+  agent: Codex, for one, starts its MCP server with a fixed list of variables.
+- If `memory_get` can't open a note by its key, or would open another note, the card
+  has the note's full text in `content`. That happens when two notes share a key, or
+  when a key has characters `memory_get` cleans away, such as `my--key` or `Old_Note`.
 
 These callers keep full text, because a card would hide the note from them:
 
 - the `memory_manager` curator;
 - an agent whose profile has a `tools:` list that doesn't cover `memory_get`;
+- an agent whose profile sets any `disabledTools` for `cao-mcp-server`;
 - an agent whose profile CAO can't read;
 - any agent that uses a remote memory owner.
 
-CAO can't see a `memory_get` block made in a CLI's own settings. Such an agent
-still gets cards; tell it to use `detail="full"`, or leave the setting off.
+CAO can't see a `memory_get` block made in a CLI's own settings, or the tool list
+of a Claude Code `native_agent`. Such an agent still gets cards; tell it to use
+`detail="full"`, or leave the setting off.
 
 ### `memory_related`
 
