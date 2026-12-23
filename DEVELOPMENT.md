@@ -165,11 +165,18 @@ endpoint that the test starts on 127.0.0.1 and scripts turn by turn. It needs a
 call; `$HOME` is redirected, so your own Claude login is never read:
 
 ```bash
-CAO_E2E_CLAUDE_BIN="$(command -v claude)" CAO_MUST_RUN=e2e-claude-fake env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_claude_code_fake_llm.py
+CAO_E2E_CLAUDE_BIN="$(command -v claude)" CAO_MUST_RUN=e2e-claude-fake env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_claude_code_fake_llm.py test/e2e/test_cao_shelf_claude_code.py
 ```
 
-This test starts its own private tmux server under `/tmp` and stops it when the
-module finishes.
+The first file (`test_claude_code_fake_llm`) tests handoff and MCP wiring.
+The second (`test_cao_shelf_claude_code`) drives the CAO Shelf backend
+(shelf-core `Actions`, wired as `cao_shelf/http.py` does). A model chosen at
+Start must reach CAO and the request that Claude Code sends to the model API.
+With no model, Claude Code uses its own default. A Shelf Ask must reach the
+agent, and a Shelf Stop must end the session. Both share the
+`fake_llm` and `claude_cao_server` fixtures from `test/e2e/conftest.py` and
+helpers from `test/e2e/claude_fake.py`. They start their own private tmux
+server under `/tmp` and stop it when the module finishes.
 
 ### Unit Tests
 
@@ -232,8 +239,8 @@ provider account or secrets:
 
 - `test_mock_cli_orchestration.py`: run it with the private-socket command in
   [Keyless Orchestration E2E](#keyless-orchestration-e2e).
-- `test_claude_code_fake_llm.py`: needs a `claude` binary and starts its own
-  server.
+- `test_claude_code_fake_llm.py`, `test_cao_shelf_claude_code.py`: need a
+  `claude` binary and start their own server.
 - `test_herdr_app_backend_e2e.py`: needs `herdr-core`.
 
 ```bash
