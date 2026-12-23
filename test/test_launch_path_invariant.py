@@ -44,6 +44,7 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from test._support import src_ast
 from typing import Dict, Optional, Set, Tuple
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -325,7 +326,7 @@ def launch_sites() -> Dict[str, dict]:
     sites: Dict[str, dict] = {}
     for package in PACKAGES:
         for path in sorted(package.rglob("*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            tree = src_ast.parse_file(path)
             consts = _module_string_constants(tree)
             functions = _functions(tree)
             owner = _enclosing(tree)
