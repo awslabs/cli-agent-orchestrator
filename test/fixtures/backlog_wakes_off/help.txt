@@ -1,0 +1,34 @@
+Usage: cli backlog [OPTIONS] COMMAND [ARGS]...
+
+  Inspect and manage the checked backlog.
+
+Options:
+  --help  Show this message and exit.
+
+Commands:
+  accept         Record advisory acceptance of the current frozen check.
+  add            Append a request to add a draft item.
+  approve        Approve and freeze the check of an item or current group.
+  attempts       List an item's attempts, newest first.
+  cancel         Cancel an open item.
+  close-attempt  Close a stale, unverified or external attempt on an item.
+  depend         Require another workplace item to finish first.
+  history        Read an item's metadata history.
+  hold           File a structured hold on an item.
+  list           List the workplace's projected items.
+  park           Park an item with a short reason.
+  prioritise     Set an item's priority.
+  propose        Append a proposal for a draft item.
+  refresh        Run a server-side workspace refresh.
+  release        Release an item's hold by its request ID.
+  request        Look up the durable outcome of a request.
+  set-check      Set a draft item's completion check.
+  show           Show an item, its blockers, and its check receipt.
+  status         Show activation and refresh status.
+  undepend       Remove an item's dependency.
+  unpark         Return a parked item to the normal eligibility rules.
+  weight         Set an item's weight.
+  workplace      Register and inspect workplaces.
+
+  AI agent? If a CAO skill is already in your context, skip this.
+  Otherwise run: cao --skill

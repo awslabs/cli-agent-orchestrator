@@ -88,7 +88,9 @@ def read_artifact(spec: dict, workplace: Workplace) -> dict | None:
             return {"exists": True, "size": size, "sha256": digest.hexdigest()}
 
 
-def read_git(spec: dict, workplace: Workplace, deadline: float | None = None) -> dict | None:
+def read_git(
+    spec: dict, workplace: Workplace, budget: git_facts.GitBudget | None = None
+) -> dict | None:
     """Read a git leaf from a repository reached from the pinned root with no symlink."""
     directory_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
     with ExitStack() as stack:
@@ -96,6 +98,7 @@ def read_git(spec: dict, workplace: Workplace, deadline: float | None = None) ->
         stack.callback(os.close, directory)
         root = os.fstat(directory)
         if (root.st_dev, root.st_ino) != (workplace.root_device, workplace.root_inode):
+            git_facts.note_unknown("root_replaced")
             return None
         repo = spec["repo"]
         segments = [] if repo == "." else repo.split("/")
@@ -106,16 +109,17 @@ def read_git(spec: dict, workplace: Workplace, deadline: float | None = None) ->
                 directory = os.open(segment, directory_flags, dir_fd=directory)
                 stack.callback(os.close, directory)
         except OSError:
+            # A symlink on the way, or a directory that is missing or can't be opened.
+            git_facts.note_unknown("repo_unreachable")
             return None
         walked = os.fstat(directory)
         path = os.path.join(workplace.root, *segments)
         # git takes a path: it must still name the directory the walk reached.
         named = os.stat(path, follow_symlinks=False)
         if (named.st_dev, named.st_ino) != (walked.st_dev, walked.st_ino):
+            git_facts.note_unknown("repo_moved")
             return None
-        return git_facts.read_contains(
-            path, spec["commit"], spec.get("ref", "main"), deadline=deadline
-        )
+        return git_facts.read_contains(path, spec["commit"], spec.get("ref", "main"), budget=budget)
 
 
 def _children(spec: dict) -> list[dict] | None:
@@ -139,20 +143,25 @@ def addressed_to_local_operator(check: dict | None) -> bool:
 
 
 def read_check(
-    spec: dict, workplace: Workplace, source_available: bool, deadline: float | None = None
+    spec: dict,
+    workplace: Workplace,
+    source_available: bool,
+    budget: git_facts.GitBudget | None = None,
 ) -> Any:
-    """Read a check's facts. ``deadline`` (``time.monotonic()``) bounds the git reads only."""
+    """Read a check's facts. ``budget`` bounds the git reads only."""
     children = _children(spec)
     if children is not None:
-        return [read_check(child, workplace, source_available, deadline) for child in children]
+        return [read_check(child, workplace, source_available, budget) for child in children]
     if spec["kind"] == "person_accepted@1" or not source_available:
         return None
     try:
         if spec["kind"] == GIT_CONTAINS:
-            return read_git(spec, workplace, deadline)
+            return read_git(spec, workplace, budget)
         return read_artifact(spec, workplace)
     except Exception:
         # Fact adapters may fail independently of each other; their inputs are private.
+        if spec["kind"] == GIT_CONTAINS:
+            git_facts.note_unknown("read_failed")
         return None
 
 
