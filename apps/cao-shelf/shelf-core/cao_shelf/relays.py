@@ -503,9 +503,7 @@ class Relays:
                 out = self.summary(prior)
                 model = start.get("model") or None
                 if model is not None and prior.get("conductor_id"):
-                    out["model_honored"] = self._replay_model_honored(
-                        prior, model
-                    )
+                    out["model_honored"] = self._replay_model_honored(prior, model)
                 return out
             # a relay that would be refused must not leave a started session behind
             self._check_cao_target()
@@ -533,9 +531,7 @@ class Relays:
                     return rec
         return None
 
-    def _replay_model_honored(
-        self, prior: Dict[str, Any], model: str
-    ) -> Optional[bool]:
+    def _replay_model_honored(self, prior: Dict[str, Any], model: str) -> Optional[bool]:
         """Read ``model_honored`` from CAO for a same-key retry, only when
         the current ``cao_url`` still points at the CAO that started the session.
 

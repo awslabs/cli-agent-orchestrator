@@ -538,9 +538,7 @@ def test_relay_start_retry_cao_url_changed_gives_none_and_no_terminal_read(
     assert again["model_honored"] is None
     assert again["relay_id"] == first["relay_id"]
     terminal_reads = [
-        c
-        for c in rig.cao.calls[len(calls_before) :]
-        if c[0] == "GET" and "/terminals/" in c[1]
+        c for c in rig.cao.calls[len(calls_before) :] if c[0] == "GET" and "/terminals/" in c[1]
     ]
     assert terminal_reads == []
 
