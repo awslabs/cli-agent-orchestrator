@@ -136,7 +136,10 @@ def _save_intent(
     for hold_id, hold in snapshot.holds.items():
         if hold != original.holds.get(hold_id):
             connection.execute(
-                """INSERT INTO backlog_holds VALUES (?,?,?,?,?,?,?,?,?,?)
+                """INSERT INTO backlog_holds
+                       (workplace, hold_id, item_id, who, ask, referenced_item_id,
+                        created_by, created_at, returns_at, closed_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT (workplace,hold_id) DO UPDATE SET closed_at=excluded.closed_at""",
                 (
                     workplace,

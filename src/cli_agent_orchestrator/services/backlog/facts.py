@@ -22,6 +22,7 @@ from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.done_checks import validate_check
 
 from .models import (
+    GITHUB_CLOCK_SKEW_MS,
     GITHUB_SOURCE_PREFIX,
     LOCAL_OPERATOR,
     GitHubIssue,
@@ -159,8 +160,8 @@ def addressed_to_local_operator(check: dict | None) -> bool:
     )
 
 
-def _available_github(source: Source | None, now: int) -> GitHubRecord | None:
-    return source.github if source and source.github_confirmed and source.available(now) else None
+def _available_github(source: Source, now: int) -> GitHubRecord | None:
+    return source.github if source.github_confirmed and source.available(now) else None
 
 
 def github_prs(sources: dict[str, Source], now: int) -> dict[tuple[str, int], GitHubPullRequest]:
@@ -177,7 +178,10 @@ def github_wait_satisfied(hold: Hold, sources: dict[str, Source], now: int) -> b
     if wait is None or hold.filed_at is None:
         return False
     kind, repo, number, event = wait
-    record = _available_github(sources.get(GITHUB_SOURCE_PREFIX + repo), now)
+    source = sources.get(GITHUB_SOURCE_PREFIX + repo)
+    if source is None:
+        return False
+    record = _available_github(source, now)
     if record is None:
         return False
     entry: GitHubPullRequest | GitHubIssue | None
@@ -188,9 +192,10 @@ def github_wait_satisfied(hold: Hold, sources: dict[str, Source], now: int) -> b
     if entry is None:
         return False
     if event in {"merged", "closed"}:
-        return entry.state != "open"
+        return entry.state != "open" and source.observed_at >= hold.filed_at
     answered_at = getattr(entry, f"{event}_at")
-    return answered_at is not None and answered_at > hold.filed_at
+    latest_answer = min(now, record.facts_generation + GITHUB_CLOCK_SKEW_MS)
+    return answered_at is not None and hold.filed_at < answered_at <= latest_answer
 
 
 def github_observation(spec: dict, pr: GitHubPullRequest | None) -> dict | None:

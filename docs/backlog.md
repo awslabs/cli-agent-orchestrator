@@ -204,9 +204,9 @@ before approving the item, then use `cao backlog accept` to finish by hand.
 
 On a binary that predates GitHub checks, open items using either check read
 `unknown / invalid_check`, and pending fact requests are rejected as
-`invalid_intent`. A binary that predates GitHub waits keeps already applied
-holds until their return time or a release. Holds on `user` still require a
-release.
+`invalid_intent`. A binary that predates GitHub waits rejects queued GitHub
+holds as `invalid_intent`. It keeps already applied holds until their return
+time or a release. Holds on `user` still require a release.
 
 The operator files facts directly on loopback. Requests carrying `caller_id`
 get 403. Identity-provider installations allow scoped reads and refuse fact
@@ -347,16 +347,19 @@ Use lower-case repository names and positive numbers without leading zeros.
 
 | Reference | When it clears |
 |---|---|
-| `pr:owner/name:N:merged` | The PR merges or closes unmerged. To require a merge, depend on an item with a `pr_merged@1` check. |
+| `pr:owner/name:N:merged` | A reading taken at or after filing shows the PR merged or closed unmerged. To require a merge, depend on an item with a `pr_merged@1` check. |
 | `pr:owner/name:N:review` | An outside review arrives after filing the hold. |
 | `pr:owner/name:N:comment` | An outside comment arrives after filing the hold. |
 | `issue:owner/name:N:comment` | An outside comment arrives after filing the hold. |
-| `issue:owner/name:N:closed` | The issue closes. |
+| `issue:owner/name:N:closed` | A reading taken at or after filing shows the issue closed. |
 
 Any outside reviewer or commenter can clear the wait. A hold on `user` can
 wait for a merge or closure and refuses review and comment references. Item
 details show the reference as `ref`. Once the wait clears, it stays cleared
-if the PR or issue reopens or the facts expire.
+if the PR or issue reopens or the facts expire. Dismissing a review leaves
+its cleared hold closed. Deleting a comment leaves its cleared hold closed.
+A review or comment timestamp can clear a hold once that time arrives.
+Timestamps more than 60 seconds later than the original reading cannot clear a hold.
 
 A hold can't name a git ref yet: `git:REPO:REF` references are a planned
 follow-up. To wait until a commit is on a branch, add a helper item whose

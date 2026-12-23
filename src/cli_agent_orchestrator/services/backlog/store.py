@@ -32,7 +32,9 @@ MAX_PAGE = 200
 # The original hold request retains its reference and filing time across refreshes.
 _HOLD_REF = "CASE WHEN json_valid(r.intent) THEN json_extract(r.intent, '$.on') END"
 _HOLD_VIEW = f"""
-    SELECT h.*, r.received_at AS filed_at, {_HOLD_REF} AS ref
+    SELECT h.workplace, h.hold_id, h.item_id, h.who, h.ask, h.referenced_item_id,
+           h.created_by, h.created_at, h.returns_at, h.closed_at,
+           r.received_at AS filed_at, {_HOLD_REF} AS ref
     FROM backlog_holds h LEFT JOIN backlog_requests r
       ON r.workplace=h.workplace AND r.request_id=h.hold_id
 """

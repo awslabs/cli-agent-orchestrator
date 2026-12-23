@@ -32,6 +32,8 @@ from test.api.test_backlog_wakes import configure as configure_wakes
 
 import pytest
 
+from cli_agent_orchestrator.services.backlog.migration import connect
+from cli_agent_orchestrator.services.backlog.models import GITHUB_CLOCK_SKEW_MS
 from cli_agent_orchestrator.services.backlog.refresh import RefreshLoop
 from cli_agent_orchestrator.services.done_checks import _validate_github
 
@@ -100,6 +102,112 @@ def test_wait_clears_from_a_fresh_fact_and_stays_closed(
             refresh(api)
             assert show(api, "one")["holds"] == []
             assert outcome(api)[:2] == ("ready", "eligible")
+
+
+@pytest.mark.parametrize(
+    ("kind", "event", "state"),
+    [("pr", "merged", "closed"), ("pr", "merged", "merged"), ("issue", "closed", "closed")],
+)
+def test_terminal_reading_older_than_hold_does_not_clear_it(
+    isolated, tmp_path, clock, kind, event, state
+):
+    _, settings = isolated
+    configure(settings)
+    collection, entry = ("prs", pr) if kind == "pr" else ("issues", issue)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", ARTIFACT)
+        file(api, clock[0], facts={collection: [entry(state=state)]})
+        refresh(api)
+        clock[0] += 1
+        hold(api, f"{kind}:{REPO}:5:{event}")
+        refresh(api)
+        assert outcome(api)[1] == "active_hold"
+        clock[0] += 1
+        file(api, clock[0], facts={collection: [entry()]})
+        refresh(api)
+        assert outcome(api)[1] == "active_hold"
+
+
+def test_terminal_reading_confirmed_at_filing_can_clear_hold(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", ARTIFACT)
+        generation = clock[0]
+        file(api, generation, facts={"prs": [pr(state="closed")]})
+        refresh(api)
+        clock[0] += 1
+        hold(api, f"pr:{REPO}:5:merged")
+        file(api, clock[0], unchanged_since=generation)
+        clock[0] += 1
+        refresh(api)
+        assert outcome(api)[:2] == ("ready", "eligible")
+
+
+@pytest.mark.parametrize(
+    ("kind", "event"), [("pr", "review"), ("pr", "comment"), ("issue", "comment")]
+)
+def test_future_answer_clears_only_after_its_time_arrives(isolated, tmp_path, clock, kind, event):
+    _, settings = isolated
+    configure(settings)
+    collection, entry = ("prs", pr) if kind == "pr" else ("issues", issue)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", ARTIFACT)
+        hold(api, f"{kind}:{REPO}:5:{event}")
+        clock[0] += 1
+        file(api, clock[0], facts={collection: [entry(**{f"{event}_at": clock[0] + 1})]})
+        refresh(api)
+        assert outcome(api)[1] == "active_hold"
+        clock[0] += 1
+        refresh(api)
+        assert outcome(api)[:2] == ("ready", "eligible")
+
+
+def test_answer_beyond_original_reading_window_stays_invalid(isolated, tmp_path, clock):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", ARTIFACT)
+        hold(api, f"pr:{REPO}:5:comment")
+        clock[0] += 1
+        generation = clock[0]
+        future = generation + GITHUB_CLOCK_SKEW_MS + 1
+        reading = {"prs": [pr(comment_at=future)]}
+        file(api, generation, facts=reading)
+        refresh(api)
+        clock[0] = future
+        file(api, clock[0], unchanged_since=generation)
+        refresh(api)
+        assert outcome(api)[1] == "active_hold"
+        clock[0] += 1
+        file(api, clock[0], facts={"prs": [pr(comment_at=clock[0] + GITHUB_CLOCK_SKEW_MS)]})
+        clock[0] += GITHUB_CLOCK_SKEW_MS
+        refresh(api)
+        assert outcome(api)[:2] == ("ready", "eligible")
+
+
+@pytest.mark.parametrize("existing_hold", [True, False], ids=["read", "write"])
+def test_hold_refresh_with_extra_database_column(isolated, tmp_path, existing_hold):
+    database, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", ARTIFACT)
+        ref = f"pr:{REPO}:5:merged"
+        if existing_hold:
+            receipt = hold(api, ref)
+        refresh(api)
+        with connect(database, "write") as connection:
+            connection.execute("ALTER TABLE backlog_holds ADD COLUMN later_value TEXT")
+        if not existing_hold:
+            receipt = hold(api, ref)
+        refresh(api)
+        assert active_hold(api)["ref"] == ref
+        assert status(api, receipt)["status"] == "applied"
 
 
 def test_waits_use_the_right_number_kind_repo_and_confirmed_record(isolated, tmp_path, clock):
