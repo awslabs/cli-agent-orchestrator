@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 from typing import Any, Literal, Optional
 
 import requests
@@ -308,7 +309,8 @@ async def _write_receipt(
 
     A forget that ran since the notes were read found no receipt to blank, so the receipt
     is checked again once it is written. That asks for the write lock only once, because
-    the caller is waiting for the reply.
+    the caller is waiting for the reply. For the same reason the receipt is dropped if no
+    worker thread is free in time.
     """
     try:
         from cli_agent_orchestrator.services import memory_usage_receipt
@@ -319,7 +321,11 @@ async def _write_receipt(
         size = len(json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         notes = [service._identity(memory) for memory in memories]
 
+        turn = threading.Lock()  # taken by the write when it starts, or by giving up on it
+
         def write() -> None:
+            if not turn.acquire(blocking=False):
+                return
             memory_usage_receipt.record(
                 kind,
                 terminal_id=(terminal_context or {}).get("terminal_id"),
@@ -328,11 +334,13 @@ async def _write_receipt(
                 result_bytes=size,
                 **asked,
             )
-            for note in notes:
-                if not service._blank_usage_receipts(*note, attempts=1):
-                    break  # the next note would only wait for the same lock
+            service._blank_usage_receipts(*notes, attempts=1)
 
-        await asyncio.to_thread(write)
+        job = asyncio.ensure_future(asyncio.to_thread(write))
+        done, _ = await asyncio.wait({job}, timeout=memory_usage_receipt.BUSY_TIMEOUT_MS / 1000)
+        if not done and turn.acquire(blocking=False):
+            raise TimeoutError
+        await job
     except Exception as exc:  # noqa: BLE001 — a receipt must not fail the read
         memory_usage_receipt.count_lost(exc)
 

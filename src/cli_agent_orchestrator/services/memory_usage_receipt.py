@@ -150,16 +150,20 @@ def _insert_event(
     ).lastrowid
 
 
-def _over_limit(connection: sqlite3.Connection, terminal_id: Optional[str], origin: str) -> bool:
-    """Whether this terminal is at its limit. If so, count the event in its one gap row.
+def _over_limit(
+    connection: sqlite3.Connection, kind: str, terminal_id: Optional[str], origin: str
+) -> bool:
+    """Whether this terminal is at its limit for ``kind``. If so, count it in its one gap row.
+
+    Each kind has its own limit, so many recalls never push out what was opened.
 
     Local and remote are counted apart: a remote terminal id is only a claim, so it must
     not use up the limit of the local terminal it names.
     """
     held = connection.execute(
         "SELECT COUNT(*) FROM memory_usage_events "
-        "WHERE terminal_id IS ? AND origin = ? AND kind != 'gap'",
-        (terminal_id, origin),
+        "WHERE terminal_id IS ? AND origin = ? AND kind = ?",
+        (terminal_id, origin, kind),
     ).fetchone()[0]
     if held < EVENTS_PER_TERMINAL:
         return False
@@ -212,7 +216,7 @@ def record(
                     result_count=pending,
                     outcome="write_failed",
                 )
-            if _over_limit(connection, terminal_id, origin):
+            if _over_limit(connection, kind, terminal_id, origin):
                 return
             event_id = _insert_event(
                 connection,
@@ -281,30 +285,30 @@ def _maintain(
     return 0
 
 
-def blank_note(
-    key: str,
-    scope: str,
-    scope_id: Optional[str],
-    source_kind: str,
+def blank_notes(
+    notes: Sequence[NoteIdentity],
     *,
     database_file: Optional[Union[str, Path]] = None,
     attempts: Optional[int] = None,
 ) -> int:
-    """Remove a forgotten note's name from every receipt; the counts stay. May raise.
+    """Remove forgotten notes' names from every receipt; the counts stay. May raise.
 
-    Looks first, so a note without receipts never waits for the write lock.
+    Looks first, so notes without receipts never wait for the write lock.
     """
     where = "WHERE key = ? AND scope = ? AND scope_id IS ? AND source_kind = ?"
-    note = (key[:MAX_IDENTITY_CHARS], scope, stored_scope_id(scope, scope_id), source_kind)
+    stored = [
+        (key[:MAX_IDENTITY_CHARS], scope, stored_scope_id(scope, scope_id), source_kind)
+        for key, scope, scope_id, source_kind in notes
+    ]
     target = database_file or constants.DATABASE_FILE
 
     def look(connection: sqlite3.Connection) -> int:
-        found = connection.execute(f"SELECT 1 FROM memory_usage_notes {where} LIMIT 1", note)
-        return int(found.fetchone() is not None)
+        first = f"SELECT 1 FROM memory_usage_notes {where} LIMIT 1"
+        return int(any(connection.execute(first, note).fetchone() for note in stored))
 
     def blank(connection: sqlite3.Connection) -> int:
-        return connection.execute(
-            f"UPDATE memory_usage_notes SET key = '', scope_id = NULL {where}", note
+        return connection.executemany(
+            f"UPDATE memory_usage_notes SET key = '', scope_id = NULL {where}", stored
         ).rowcount
 
     if not _maintain(target, look, write=False, attempts=attempts):

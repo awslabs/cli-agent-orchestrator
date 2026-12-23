@@ -1835,6 +1835,16 @@ def test_a_name_that_cannot_be_checked_does_not_keep_forgotten_names(home, monke
     ]
 
 
+def test_several_failed_checks_log_one_line(home, caplog):
+    bad = [(f"with space {n}", "global", None, "native") for n in range(3)]
+
+    MemoryService()._blank_usage_receipts(*bad)
+
+    assert [m for m in caplog.messages if "usage receipt" in m] == [
+        "Could not check whether every note in the memory usage receipts still exists: ValueError"
+    ]
+
+
 def test_a_vault_check_that_fails_leaves_out_only_the_other_vault_notes(
     vault_home, monkeypatch, caplog
 ):
