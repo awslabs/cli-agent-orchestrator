@@ -66,8 +66,11 @@ def test_failure_alert_opens_or_updates_one_assigned_issue():
     doc = yaml.safe_load(WORKFLOW.read_text())
     alert = doc["jobs"]["alert"]
     assert alert["needs"] == ["classify", "apply"]
+    # A job over timeout-minutes is cancelled, which failure() does not see.
     assert alert["if"] == (
-        "failure() && github.repository == 'awslabs/cli-agent-orchestrator'"
+        "always() && (needs.classify.result == 'failure' || needs.classify.result == 'cancelled'"
+        " || needs.apply.result == 'failure' || needs.apply.result == 'cancelled')"
+        " && github.repository == 'awslabs/cli-agent-orchestrator'"
         " && github.ref == 'refs/heads/main'"
     )
     assert alert["permissions"] == {"issues": "write"}

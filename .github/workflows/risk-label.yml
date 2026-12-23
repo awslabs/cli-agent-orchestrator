@@ -19,7 +19,8 @@ name: Risk Label
 #   can write to pull requests. It validates pull request numbers, head SHAs,
 #   base refs, file counts and labels before adding or removing risk labels
 #   only.
-# - `alert` runs only when `classify` or `apply` failed. Its token can write
+# - `alert` runs only when `classify` or `apply` failed or was cancelled (a
+#   timeout cancels a job). Its token can write
 #   issues and nothing else. It checks out nothing and runs no action, and it
 #   writes only the run link into one tracking issue: it opens the issue,
 #   assigned to its owner, or edits the open one, never one comment per run.
@@ -112,8 +113,12 @@ jobs:
   alert:
     name: Open or update the failure tracking issue
     needs: [classify, apply]
-    # Only after a failed classify or apply, on the upstream repository, from main.
-    if: failure() && github.repository == 'awslabs/cli-agent-orchestrator' && github.ref == 'refs/heads/main'
+    # After a failed or cancelled classify or apply, on the upstream repository, from main.
+    # A job over timeout-minutes is cancelled, which failure() does not see.
+    if: >-
+      always() && (needs.classify.result == 'failure' || needs.classify.result == 'cancelled'
+      || needs.apply.result == 'failure' || needs.apply.result == 'cancelled')
+      && github.repository == 'awslabs/cli-agent-orchestrator' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

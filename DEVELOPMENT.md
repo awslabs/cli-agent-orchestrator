@@ -435,19 +435,19 @@ runs every 15 minutes or on manual dispatch from `main`. Its read-only `classify
 fetches open pull requests and computes their labels using trusted scripts at the workflow's `main` commit;
 the separate `apply` job replaces only the three `risk:` labels. The repository labels
 `risk: low`, `risk: medium`, and `risk: high` must exist; `apply` fails without them.
-When `classify` or `apply` fails, the `alert` job opens a tracking issue labelled
+When `classify` or `apply` fails, times out or is cancelled, the `alert` job opens a tracking issue labelled
 `risk-label-failure` and assigned to `fanhongy`, who owns it. While that issue is open,
 later failures edit its body to link the latest failed run; no comment is added per run.
 For 300 or more files in the
-SHA-pinned compare response, an empty change, or rejected input, it removes any old
-risk label. Per-PR API errors also remove a matching head's risk label and fail the run;
+SHA-pinned compare response, an empty change, or rejected input, the `apply` job removes
+any old risk label. Per-PR API errors also remove a matching head's risk label and fail the run;
 under API budget pressure, unclassified PRs lose their risk labels and the run fails.
 Only when the budget cannot cover even those removals does the run stop without writes.
 Existing risk labels may then remain stale until the hourly budget refresh if other
 workflows exhaust the repository's shared `GITHUB_TOKEN` budget.
-A changed PR head or base is skipped until the next tick. At 47 PRs, expect roughly
-100 API calls per tick (about 400 hourly), plus any label changes. Maintainer edits to risk labels are overwritten on the
-next tick. This is informational, never a required check or merge blocker.
+A changed PR head or base is skipped until the next scheduled run. At 47 PRs, expect roughly
+100 API calls per scheduled run (about 400 hourly), plus any label changes. Maintainer edits to risk labels are overwritten on the
+next scheduled run. This is informational, never a required check or merge blocker.
 See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a local drive step.
 
 ### Comprehensive Workflow (`ci.yml`)

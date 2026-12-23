@@ -490,6 +490,23 @@ def test_aba_files_are_pinned_to_head(module, fake, tmp_path, monkeypatch):
     assert json.loads(writes[0][1]["input"]) == {"labels": ["risk: high"]}
 
 
+def test_rename_away_from_an_owned_path_stays_high(module, fake, tmp_path, monkeypatch):
+    fake[0][("GET", f"repos/{REPO}/pulls/12")] = pr()
+    renamed = {
+        "filename": "docs/ci.yml",
+        "previous_filename": ".github/workflows/ci.yml",
+        "additions": 0,
+        "deletions": 0,
+    }
+    fake[0][("GET", f"repos/{REPO}/compare/{'b' * 40}...{SHA}")] = {"files": [renamed]}
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    fake[0][("SCRIPT", "test.py")] = "AUTO"
+    assert module.main(["classify", "--repo", REPO, "--pr", "12", "--script", "test.py"]) == 0
+    entry = json.loads((tmp_path / "out").read_text().split("=", 1)[1])[0]
+    assert entry["label"] == "risk: high"
+
+
 @pytest.mark.parametrize(
     "value,accepted",
     [("", True), ("12", True), ("012", False), ("-1", False), ("1;id", False), ("1 2", False)],
