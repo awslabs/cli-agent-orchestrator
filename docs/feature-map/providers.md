@@ -238,8 +238,10 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 ## kiro_cli
 
-- **Private-home cleanup can stay pending.** For Kiro and Grok, a process
-  confirmed to be a zombie cannot own the home. If CAO cannot rule out a
+- **Private-home cleanup can stay pending.** Only ephemeral Kiro helpers
+  get a private home for each launch. Kiro and Grok cleanup skips a zombie
+  after verifying that no other threads remain. On Linux, a process can
+  show as a zombie while a thread still writes. If CAO cannot rule out a
   living owner, it keeps the home for a retry. `delete_terminal` reports
   "Retry delete_terminal after any remaining provider processes exit."
   Exercise this cleanup locally with

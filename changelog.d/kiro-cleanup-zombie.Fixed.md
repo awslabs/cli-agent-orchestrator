@@ -1,1 +1,1 @@
-Let Kiro private-home cleanup proceed past confirmed zombie processes and use provider-neutral wording when terminal cleanup needs a retry.
+- Keep ephemeral Kiro homes while a zombie process still has live threads. Skip fully exited zombies and describe pending terminal cleanup without naming a provider.

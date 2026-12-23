@@ -55,12 +55,16 @@ class HomeOwners:
     verified_owner: Optional[Callable[[str, Sequence[str]], bool]] = None
 
 
-def _is_zombie(proc: psutil.Process) -> bool:
+def _zombie_is_gone(proc: psutil.Process, *, known: bool) -> bool:
     """Recheck a failed read without treating an unreadable status as evidence."""
     try:
-        return proc.status() == psutil.STATUS_ZOMBIE
+        zombie = known or proc.status() == psutil.STATUS_ZOMBIE
     except psutil.ZombieProcess:
-        return True
+        zombie = True
+    except psutil.Error:
+        return False
+    try:
+        return zombie and proc.num_threads() <= 1
     except psutil.Error:
         return False
 
@@ -85,39 +89,39 @@ def inspect_home_process(
         proc.create_time()
         if proc.uids().effective != os.geteuid():
             return False
-    except psutil.NoSuchProcess:
-        return False
-    except psutil.AccessDenied as exc:
-        if proc is not None and _is_zombie(proc):
+    except (psutil.AccessDenied, psutil.ZombieProcess) as exc:
+        if proc is not None and _zombie_is_gone(proc, known=isinstance(exc, psutil.ZombieProcess)):
             return False
         # We cannot establish same-user ownership, so this can still be an
         # owner of the private home. Retain it for a later retry rather than
         # racing a live writer.
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
         return None
+    except psutil.NoSuchProcess:
+        return False
     except psutil.Error as exc:
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
-        return False
+        return None
 
     try:
         if not owners.possible_owner(proc.name().lower()):
             return False
         if proc.status() == psutil.STATUS_ZOMBIE:
-            return False
+            return False if _zombie_is_gone(proc, known=True) else None
         executable = proc.exe() if owners.verified_owner is not None else ""
         if owners.verified_owner is not None and not owners.verified_owner(
             executable, proc.cmdline()
         ):
             return False
         environ = proc.environ()
-    except psutil.NoSuchProcess:
-        return False
-    except psutil.AccessDenied as exc:
+    except (psutil.AccessDenied, psutil.ZombieProcess) as exc:
         # A candidate can exit between the status and identity or environment reads.
-        if _is_zombie(proc):
+        if _zombie_is_gone(proc, known=isinstance(exc, psutil.ZombieProcess)):
             return False
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
         return None
+    except psutil.NoSuchProcess:
+        return False
     except psutil.Error as exc:
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
         return None
@@ -156,8 +160,6 @@ def pids_using_home(
             continue
         uses_home = pid_uses_home(pid, home)
         if uses_home is None:
-            # Uncertainty only follows a same-user candidate whose environment
-            # cannot be read. Retain the home rather than race that process.
             return None
         if uses_home:
             pids.add(pid)
@@ -201,14 +203,13 @@ def stop_home_processes(
 
     def wait_gone(grace: float) -> Optional[bool]:
         deadline = time.monotonic() + grace
+        remaining: Optional[set[int]] = set()
         while time.monotonic() < deadline:
             remaining = pids_using_home(home)
-            if remaining is None:
-                return None
-            if not remaining:
+            if remaining is not None and not remaining:
                 return True
             time.sleep(0.05)
-        return False
+        return None if remaining is None else False
 
     pids = pids_using_home(home)
     if pids is None:
