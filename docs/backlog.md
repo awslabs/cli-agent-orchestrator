@@ -774,8 +774,9 @@ writes nothing. Rows come in this order, then oldest first, then by key:
 An item is listed once, under the first reason it meets. For `person_accept`,
 your acceptance counts as able to change the outcome when every other leaf of the
 check passes or is unknown, or when the acceptance passes the check by itself, as
-in an `any`. The rule doesn't work through a check that nests `all` inside `any`,
-so it can miss an item your acceptance would finish. A delivered item whose check
+in an `any`. The rule counts leaves and doesn't follow nesting, such as `all`
+inside `any` or `any` inside `all`, so it can miss an item your acceptance would
+finish. A delivered item whose check
 has a person leaf and fails isn't listed either when your acceptance can't change
 the outcome, for example when an artifact leaf fails too, or the person leaf is
 for someone else; `cao backlog show` still shows it.
