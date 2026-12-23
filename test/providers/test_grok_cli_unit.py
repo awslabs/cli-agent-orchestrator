@@ -2382,6 +2382,21 @@ def test_home_process_fails_closed_when_candidate_environment_is_protected(tmp_p
         assert GrokCliProvider._pid_uses_home(12345, tmp_path) is None
 
 
+@pytest.mark.parametrize(
+    "executable, cmdline",
+    [("/usr/bin/python3", []), ("", ["python3", "/usr/local/bin/cao-mcp-server"])],
+)
+def test_home_process_empty_identity_during_exec_is_uncertain(tmp_path, executable, cmdline):
+    proc = MagicMock()
+    proc.uids.return_value.effective = os.geteuid()
+    proc.name.return_value = "python3"
+    proc.exe.return_value = executable
+    proc.cmdline.return_value = cmdline
+    proc.environ.return_value = {}
+    with patch("cli_agent_orchestrator.providers.grok_cli.psutil.Process", return_value=proc):
+        assert GrokCliProvider._pid_uses_home(12345, tmp_path) is None
+
+
 @pytest.mark.parametrize("blocked_attribute", ["uids", "exe", "cmdline"])
 def test_cleanup_retains_home_when_process_identity_inspection_is_protected(
     tmp_path, blocked_attribute

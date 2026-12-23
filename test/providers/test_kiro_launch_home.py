@@ -1137,6 +1137,25 @@ class TestOwnerStop:
         assert not proc.signals
         assert "environment is empty" in caplog.text
 
+    def test_a_candidate_that_exits_with_an_empty_environment_is_not_an_owner(
+        self, processes, tmp_path
+    ):
+        home = tmp_path / TID
+        proc = processes[46] = _Proc(46, "python3", {})
+        proc.status = Mock(
+            side_effect=[
+                psutil.STATUS_SLEEPING,
+                psutil.STATUS_ZOMBIE,
+                psutil.STATUS_ZOMBIE,
+                psutil.STATUS_SLEEPING,
+                psutil.STATUS_ZOMBIE,
+                psutil.STATUS_ZOMBIE,
+            ]
+        )
+        assert private_home.inspect_home_process(proc.pid, home, k.KIRO_HOME_OWNERS) is False
+        assert k.stop_kiro_home_processes(home) is True
+        assert not proc.signals
+
     @pytest.mark.parametrize("status", [psutil.STATUS_STOPPED, psutil.STATUS_DISK_SLEEP])
     def test_a_stopped_or_disk_waiting_candidate_keeps_cleanup_pending(
         self, processes, tmp_path, status

@@ -123,10 +123,18 @@ def inspect_home_process(
             )
             return None
         executable = proc.exe() if owners.verified_owner is not None else ""
-        if owners.verified_owner is not None and not owners.verified_owner(
-            executable, proc.cmdline()
-        ):
-            return False
+        if owners.verified_owner is not None:
+            cmdline = proc.cmdline()
+            if not executable or not cmdline:
+                logger.warning(
+                    "Cannot inspect process %s before %s cleanup: "
+                    "its executable or command line is empty",
+                    pid,
+                    owners.label,
+                )
+                return None
+            if not owners.verified_owner(executable, cmdline):
+                return False
         environ = proc.environ()
     except (psutil.AccessDenied, psutil.ZombieProcess) as exc:
         # A candidate can exit between the status and identity or environment reads.
@@ -140,6 +148,8 @@ def inspect_home_process(
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
         return None
     if not environ:
+        if _zombie_is_gone(proc, known=False):
+            return False
         # During exec a live process can briefly expose an empty environment;
         # that is no evidence it is not an owner.
         logger.warning(

@@ -242,9 +242,9 @@ including when the terminal omits the column (for example, `ESC [ H`).
   get a private home for each launch. Kiro and Grok cleanup skips a zombie
   after verifying that no other threads remain. On Linux, a process can
   show as a zombie while a thread still writes. A candidate whose
-  environment reads as empty, as it can briefly during `exec`, is also
-  uncertain. If CAO cannot rule out a living owner, it keeps the home for
-  a retry. `delete_terminal` reports
+  environment, executable or command line reads as empty, as can briefly
+  happen during `exec`, is also uncertain. If CAO cannot rule out a
+  living owner, it keeps the home for a retry. `delete_terminal` reports
   "Retry delete_terminal after any remaining provider processes exit."
   Exercise this cleanup locally with
   `uv run pytest -m "not e2e" test/providers/test_kiro_launch_home.py
