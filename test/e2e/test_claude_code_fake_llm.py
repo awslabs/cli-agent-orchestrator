@@ -170,6 +170,8 @@ def test_handoff_round_trip_through_real_claude(claude_cao_server, fake_llm, tmp
 
 
 SEND_MESSAGE_TOOL = "mcp__cao-mcp-server__send_message"
+#: Claude Code's loader for deferred tools. 2.1.352 puts MCP tools behind it; 2.1.139 did not.
+TOOL_SEARCH = "ToolSearch"
 
 
 def _wait_for(predicate, timeout=90, name="condition"):
@@ -193,15 +195,34 @@ def test_assigned_claude_worker_reports_back_through_cao_mcp(claude_cao_server, 
     marker = f"assign-{uuid.uuid4().hex}"
     result = f"result-{marker}"
     offered: list[list[str]] = []
+    searched: list[list[str]] = []
+    sent: list[bool] = []
+
+    def send() -> Reply:
+        sent.append(True)
+        return Reply(tool_name=SEND_MESSAGE_TOOL, tool_input={"message": result})
 
     def responder(body):
+        tools = [tool["name"] for tool in body.get("tools") or []]
         last = (body.get("messages") or [{}])[-1]
         content = last.get("content")
         if isinstance(content, list) and any(b.get("type") == "tool_result" for b in content):
-            return Reply(text=f"Reported {result} to the supervisor.")
+            if sent:
+                return Reply(text=f"Reported {result} to the supervisor.")
+            # The ToolSearch result: the tool it loaded must now be offered.
+            offered.append(tools)
+            return send()
         if marker in last_user_text(body):
-            offered.append([tool["name"] for tool in body.get("tools") or []])
-            return Reply(tool_name=SEND_MESSAGE_TOOL, tool_input={"message": result})
+            if SEND_MESSAGE_TOOL not in tools and TOOL_SEARCH in tools:
+                # Newer Claude Code defers MCP tools behind ToolSearch (2.1.139
+                # offered them upfront). Load it the way a real model would.
+                searched.append(tools)
+                return Reply(
+                    tool_name=TOOL_SEARCH,
+                    tool_input={"query": f"select:{SEND_MESSAGE_TOOL}", "max_results": 1},
+                )
+            offered.append(tools)
+            return send()
         return Reply(text="ok")
 
     fake_llm.responder = responder
