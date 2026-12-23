@@ -64,6 +64,29 @@ describe('useShelfCore', () => {
     expect(apiFn).toHaveBeenCalledWith(1, expect.any(AbortSignal))
   })
 
+  it('drops a superseded response even when the adapter ignores cancellation', async () => {
+    type Snap = ReturnType<typeof busy>
+    const pending: Array<(r: Snap) => void> = []
+    // This adapter never reads the signal: each call stays open until the test resolves it.
+    const apiFn = vi.fn(() => new Promise<Snap>((resolve) => void pending.push(resolve)))
+    render(<Probe opts={{ apiFn, toError, enabled: true }} />)
+    await tick(10)
+    expect(apiFn).toHaveBeenCalledTimes(1)
+    act(() => last.refresh())
+    await tick(10)
+    expect(apiFn).toHaveBeenCalledTimes(2)
+    const older: Snap = { ...busy(), revision: 1, counts: { ...busy().counts, sessions: 1 } }
+    const newer: Snap = { ...busy(), revision: 2, counts: { ...busy().counts, sessions: 2 } }
+    // The answers come back in reverse order: the newer request first, then the superseded one.
+    await act(async () => pending[1](newer))
+    await tick(0)
+    expect(last.data?.revision).toBe(2)
+    await act(async () => pending[0](older))
+    await tick(0)
+    expect(last.data?.revision).toBe(2)
+    expect(last.data?.counts.sessions).toBe(2)
+  })
+
   it('keeps data when the response is unchanged', async () => {
     let n = 0
     const apiFn = vi.fn(async () => (n++ === 0 ? busy() : { revision: 1, unchanged: true as const }))
