@@ -163,6 +163,16 @@ Each status verdict is still discarded if output arrives during detection.
 Continuous redraws faster than a status poll can therefore delay completion
 until a poll finishes between writes, even though the settle observation is retained.
 
+MCP servers connect in the background, so Kimi can print `MCP server "…" connected`
+or `failed` between the submitted message and the answer. CAO skips these notices.
+
+Kimi Code 2.10 folds reasoning and tool use into grey title rows (`Thought for 3s,
+read 1 file`, `$ ls -la`) with a dim `└ …` row below. CAO treats them like a tool
+call: they are never part of the answer, and the answer is the text after the last
+one. While 2.10 waits for the model or a command it shows a moon `· Tip:` row above
+the composer, so on the `❯` layout that row keeps the turn **PROCESSING**. Checked
+against recorded 2.10.2 worker panes.
+
 Completion and answer availability are separate: `get_output` with `mode=last`
 still reports an extraction error when there is no publishable final answer or
 no reliable answer boundary. It does not substitute reasoning, tool-only output,

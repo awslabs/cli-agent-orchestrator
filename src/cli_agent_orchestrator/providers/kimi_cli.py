@@ -1029,6 +1029,8 @@ class KimiCliProvider(BaseProvider):
             # A draft in the composer does not make the previous turn busy.
             rows = kt.classify_lines(pane, kt.SpinnerSemantics.CODE)
             composer_index = kt.find_composer_prompt(rows)
+            if composer_index is not None:
+                busy = busy or kt.is_waiting_above_composer(rows, composer_index)
             ready = re.search(NEW_TUI_STATUS_PATTERN, "\n".join(clean_rows))
             dialog = False
             for _, _, kind in reversed(rows):
@@ -3360,6 +3362,9 @@ class KimiCliProvider(BaseProvider):
         braille indicator glyph or an SGR sequence. The other anchors are already
         confirmed structurally: a composer needs its frame, a dialog needs the
         whole dialog, and the footer is measured text.
+
+        An MCP connection notice never anchors: a slow server reports after the
+        user's message, above the answer.
         """
 
         echo_idx = -1
@@ -3379,7 +3384,10 @@ class KimiCliProvider(BaseProvider):
             kind = kinds[index]
             if kind is kt.KimiLineKind.BOOT_CHROME:
                 raw = raw_lines[index] if raw_lines and index < len(raw_lines) else ""
-                if not KimiCliProvider._boot_chrome_is_shaped(raw, kt.strip_sgr(raw)):
+                clean = kt.strip_sgr(raw)
+                if kt.is_mcp_notice_line(clean):
+                    continue
+                if not KimiCliProvider._boot_chrome_is_shaped(raw, clean):
                     continue
             elif kind not in end_anchors:
                 continue
@@ -3426,6 +3434,17 @@ class KimiCliProvider(BaseProvider):
                 last_tool_index = i
 
         publish_start = start if last_tool_index is None else last_tool_index + 1
+        # Kimi Code 2.10 can add an activity row after its last words ("Updated
+        # todos"). Once the turn is closed by its summary row, nothing more is
+        # coming, so the answer is the last segment that has one.
+        window = kinds[start:end]
+        if last_tool_index is not None and kt.KimiLineKind.TURN_SUMMARY in window:
+            finals = [i for i in range(start, end) if kinds[i] is kt.KimiLineKind.FINAL_BULLET]
+            if finals and finals[-1] < last_tool_index:
+                publish_start = 1 + max(
+                    (i for i in range(start, finals[-1]) if kinds[i] is kt.KimiLineKind.TOOL_CALL),
+                    default=start - 1,
+                )
 
         answers: List[str] = []
         region_kinds: List[kt.KimiLineKind] = []

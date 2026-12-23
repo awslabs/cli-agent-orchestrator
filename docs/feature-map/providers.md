@@ -222,6 +222,17 @@ including when the terminal omits the column (for example, `ESC [ H`).
   (`providers/codex.py:1718-1771`; [codex-cli.md](../codex-cli.md#launch-flags)).
 - **The launch command shows the reasoning effort CAO requested.** CAO sends
   `model_reasoning_effort` as a `-c` override (`providers/codex.py:1988-1992`).
+- **`grok models` can say "You are not authenticated" while the login works.** Check with
+  `grok -p "Reply with OK only"`.
+- **A Grok worker runs without your Claude Code and Cursor hooks.** They would make Grok
+  ask for folder trust in every directory, so CAO turns them off in the worker's private
+  config, together with user plugins that bundle hooks. If a worker still stops with
+  "waiting for directory trust", the folder has its own project configuration
+  ([grok-cli.md](../grok-cli.md#mcp-isolation)).
+- **Kimi reports slow MCP servers in the middle of a turn.** The `MCP server "…" connected`
+  row can sit between the message and the answer. CAO skips it.
+- **A Kimi 2.10 moon `· Tip:` row means the turn is still running.** Up to 2.3 it meant idle
+  ([kimi-cli.md](../kimi-cli.md#completion-and-message-extraction)).
 - **A Codex release with a new folder-trust dialog stalls startup.** CAO knows three
   versions of the dialog, the newest from Codex 0.156 (`providers/codex.py:251-263`).
   If a new release shows different text, the start waits out `provider_init_timeout`.

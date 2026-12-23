@@ -624,3 +624,108 @@ def test_completion_probe_failure_is_unknown(provider, monkeypatch):
 def test_bare_exit_in_answer_is_not_a_trust_dialog(provider):
     output = ECHO + ANSWER + "   Exit\n   More explanation.\n" + FOOTER
     assert "Exit\nMore explanation." in provider.extract_last_message_from_script(output)
+
+
+# Kimi Code 2.10.2 rows, reduced from recorded CAO worker panes.
+MCP_CONNECTED = '   \x1b[38;5;114mMCP server "slow" connected · 60 tools (http)\x1b[39m\n'
+MCP_FAILED = (
+    '   \x1b[38;5;210mMCP server "slow" failed: fetch\x1b[39m\n   \x1b[38;5;210mfailed\x1b[39m\n'
+)
+WORKED = "\n  \x1b[38;5;244mWorked for 1m 5s · done 8:16 AM\x1b[39m\n"
+WAITING = "\n  🌔\x1b[38;5;244m · Tip: /goal for multi-step work\x1b[39m\n"
+DETAIL = " \x1b[2m  └ PRIVATE thought\x1b[0m\n"
+
+
+def activity(title):
+    return f"\n   \x1b[38;5;244m{title}\x1b[39m\n"
+
+
+THOUGHT = activity("Thought for 1s") + "\n"
+SHIMMER = activity("Running 1 co\x1b[38;5;245mm\x1b[38;5;249ma\x1b[38;5;253mnd")
+SHIMMER_START = "\n   \x1b[38;5;253mR\x1b[38;5;251mu\x1b[38;5;244mnning 1 command\x1b[39m\n"
+
+
+@pytest.mark.parametrize("notice", ["", MCP_CONNECTED, MCP_FAILED, "\n" + MCP_FAILED])
+def test_late_mcp_notice_and_turn_summary_do_not_hide_or_join_the_answer(provider, notice):
+    pane = ECHO + notice + THOUGHT + ANSWER + WORKED + FOOTER
+    assert provider.extract_last_message_from_script(pane) == "● The value is green."
+
+
+def test_mcp_notice_between_answer_lines_does_not_truncate_the_answer(provider):
+    pane = ECHO + ANSWER + MCP_CONNECTED + "   Second line.\n" + WORKED + FOOTER
+    assert provider.extract_last_message_from_script(pane) == "● The value is green.\nSecond line."
+
+
+def test_mcp_notice_does_not_release_reasoning(provider):
+    grey = "   \x1b[38;5;244mPRIVATE\x1b[39m\n"
+    pane = ECHO + " \x1b[38;5;244m● thinking\x1b[39m\n" + MCP_CONNECTED + grey + FOOTER
+    with pytest.raises(OutputExtractionRejected):
+        provider.extract_last_message_from_script(pane)
+
+
+def test_answer_quoting_the_new_chrome_keeps_its_text(provider):
+    quoted = (
+        '   MCP server "slow" connected · 60 tools (http)\n'
+        '   MCP server "slow" failed: fetch failed\n'
+        "   Worked for 5s\n\n"
+        "   \x1b[38;5;244m│ \x1b[3mA quoted paragraph.\x1b[0m\n"
+    )
+    result = provider.extract_last_message_from_script(ECHO + THOUGHT + ANSWER + quoted + FOOTER)
+    assert result.splitlines()[1:] == [
+        'MCP server "slow" connected · 60 tools (http)',
+        'MCP server "slow" failed: fetch failed',
+        "Worked for 5s",
+        "│ A quoted paragraph.",
+    ]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        activity("Thought for 3s, read 1 file"),
+        activity("Read example.txt"),
+        activity("$ ls -la"),
+        SHIMMER,
+        SHIMMER_START,
+        "\n   \x1b[38;5;245mThought fo\x1b[38;5;244mr 1s, ran 1 command\x1b[39m\n",
+    ],
+)
+def test_activity_rows_separate_the_final_answer_and_are_never_published(provider, title):
+    preamble = " \x1b[38;5;253m● \x1b[39mI will look.\n"
+    done = ECHO + THOUGHT + preamble + title + DETAIL + "\n" + ANSWER + WORKED + FOOTER
+    assert provider.extract_last_message_from_script(done) == "● The value is green."
+    with pytest.raises(OutputExtractionRejected):
+        provider.extract_last_message_from_script(ECHO + title + DETAIL + WORKED + FOOTER)
+    with pytest.raises(OutputExtractionError):
+        provider.extract_last_message_from_script(ECHO + preamble + title + DETAIL + FOOTER)
+
+
+@pytest.mark.parametrize("above", ["", ANSWER, activity("Running 1 command") + DETAIL])
+def test_tip_above_the_composer_keeps_a_turn_processing(provider, completion_probe, above):
+    now, backend = completion_probe
+    backend.get_history.return_value = ECHO + above + WAITING + FOOTER
+    assert ready_status(provider) is TerminalStatus.PROCESSING
+    now.return_value += 600
+    assert ready_status(provider) is TerminalStatus.PROCESSING
+    backend.get_history.return_value = ECHO + ANSWER + WORKED + FOOTER
+    assert ready_status(provider) is TerminalStatus.COMPLETED
+
+
+def test_activity_after_the_last_words_does_not_lose_the_answer(provider):
+    preamble = " \x1b[38;5;253m● \x1b[39mI will look.\n"
+    body = ECHO + THOUGHT + preamble + activity("$ ls") + "\n" + ANSWER + activity("Updated todos")
+    result = provider.extract_last_message_from_script(body + DETAIL + WORKED + FOOTER)
+    assert result == "● The value is green."
+    with pytest.raises(OutputExtractionError):  # still running: more may come
+        provider.extract_last_message_from_script(body + FOOTER)
+
+
+def test_wrapped_mcp_notice_is_never_published(provider):
+    pane = ECHO + MCP_FAILED + "\n" + ANSWER + MCP_FAILED + "   Second line.\n" + WORKED + FOOTER
+    assert provider.extract_last_message_from_script(pane) == "● The value is green.\nSecond line."
+
+
+def test_answer_ending_with_the_tip_text_is_not_a_running_turn(provider, completion_probe):
+    _, backend = completion_probe
+    backend.get_history.return_value = ECHO + ANSWER + "   🌕 · Tip: use /help\n" + FOOTER
+    assert ready_status(provider) is TerminalStatus.COMPLETED
