@@ -399,7 +399,7 @@ def test_an_earlier_question_that_is_settled_does_not_make_the_next_one_uncertai
     [None, "question", "plain message", "failed", "to S", "question later", "plain message later"],
 )
 def test_a_wait_that_starts_late_says_if_the_worker_did_something_else_since(pane, other):
-    """S repeats the create of W after a server stop (#1935). W finished its task before that."""
+    """W finished its task before S's wait opened. The server stopped there; its next start starts the wait."""
     db.update_terminal_initial_delivery(W, {"state": "delivered"}, only_if_pending=False)
     pane.monitor.notify_input_sent(W)
     pane.answers("answer to the task", W)
@@ -414,7 +414,8 @@ def test_a_wait_that_starts_late_says_if_the_worker_did_something_else_since(pan
             pane.box.deliver_pending(W)
             pane.answers("answer for X", W)
             svc.evaluate_completion(W)
-    svc.settle_first_task(db.create_delegation_edge(S, W, EdgeSource.ASSIGN))
+    db.create_delegation_edge(S, W, EdgeSource.ASSIGN)
+    svc.recover_waits_after_restart()
     if other and "later" in other:
         _ask(X, "something else", receiver=W, expect_reply=other == "question later")
         assert pane.box.deliver_pending(W) == 1

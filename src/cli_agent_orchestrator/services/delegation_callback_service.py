@@ -107,8 +107,8 @@ def build_auto_forward_message(
 ) -> str:
     """The notice with a worker's last answer; ``unsure`` if it may be the answer to someone else."""
     mixed = (
-        "It was sent something else as well, and CAO cannot tell which one the text below "
-        "answers: it may belong to another question than yours.\n"
+        "It was sent something else as well, so the text below may belong to another question. "
+        "If it answers yours, use it. Ask again only if it does not.\n"
     )
     return (
         f"[CAO auto-forward] Worker {worker_id} (profile {profile or 'unknown'}) "
