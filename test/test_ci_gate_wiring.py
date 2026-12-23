@@ -585,3 +585,27 @@ def test_every_codecov_upload_names_its_report_with_files():
     for job_id, step in uploads:
         assert "file" not in step.get("with", {}), job_id
         assert step["with"]["files"] == "./coverage.xml", job_id
+
+
+def test_no_xdist_group_mark_while_unit_tests_use_worksteal():
+    """``--dist worksteal`` ignores ``xdist_group`` marks without a warning, so a
+    mark added to keep two tests off the same worker would silently not apply
+    (#1939). Fail instead, and say what to change."""
+    unit = CI_WORKFLOW.read_text(encoding="utf-8")
+    if "--dist worksteal" not in unit:
+        pytest.skip("Unit Tests no longer use --dist worksteal")
+    this_file = Path(__file__).resolve()
+    offenders = sorted(
+        str(path.relative_to(REPO_ROOT))
+        for root in ("test", "examples")
+        for path in (REPO_ROOT / root).rglob("*.py")
+        if path.resolve() != this_file
+        and "node_modules" not in path.parts
+        and "xdist_group" in path.read_text(encoding="utf-8", errors="replace")
+    )
+    assert not offenders, (
+        f"{offenders} use an xdist_group mark, which --dist worksteal ignores. "
+        "Switch the Unit Tests step in ci.yml back to --dist loadgroup (and the "
+        "comment, the cao-contributing skill row and test_must_run_gate.py's XDIST), "
+        "or isolate the shared resource instead of grouping."
+    )

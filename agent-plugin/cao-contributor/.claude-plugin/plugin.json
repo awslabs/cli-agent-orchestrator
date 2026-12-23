@@ -1,4 +1,5 @@
 {
+  "$schema": "https://www.schemastore.org/claude-code-plugin-manifest.json",
   "name": "cao-contributor",
   "version": "2.6.0",
   "description": "Skills for extending CLI Agent Orchestrator: authoring providers and event plugins, and working on the repo itself (dev loop, CI gates, dependency and lockfile rules). Development-facing; install the `cao` plugin instead to drive sessions.",

@@ -24,6 +24,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import (
+    Annotated,
     Any,
     AsyncIterator,
     Callable,
@@ -179,6 +180,7 @@ from cli_agent_orchestrator.services import (
     approval_gate,
     approval_provenance,
     approval_store,
+    cleanup_service,
     delegation_callback_service,
     ephemeral_service,
     flow_service,
@@ -371,6 +373,24 @@ async def kept_terminal_reaper_daemon(registry: PluginRegistry) -> None:
         except Exception:
             logger.exception("Kept-terminal reaper error")
         await asyncio.sleep(keep_service.REAPER_INTERVAL_SECONDS)
+
+
+async def idle_timeout_sweep_daemon(registry: PluginRegistry) -> None:
+    """Background task that closes child agents idle past ``terminal.idle_timeout`` (#89).
+
+    The same shape as ``kept_terminal_reaper_daemon``: the pass runs in a worker
+    thread and every error is logged and swallowed, so this task cannot die and break
+    the lifespan shutdown. The setting is re-read on every pass, so turning it on or
+    off takes effect within a minute without a restart. While it is off a pass is one
+    settings read.
+    """
+    logger.info("Idle-timeout sweep started")
+    while True:
+        try:
+            await asyncio.to_thread(cleanup_service.sweep_idle_terminals, registry)
+        except Exception:
+            logger.exception("Idle-timeout sweep error")
+        await asyncio.sleep(cleanup_service.IDLE_SWEEP_INTERVAL_SECONDS)
 
 
 # Response Models
@@ -688,6 +708,14 @@ class UpdateMetadataBody(BaseModel):
     @classmethod
     def validate_metadata(cls, v: Optional[Dict]) -> Optional[Dict]:
         return _check_metadata_size(v)
+
+
+class MarkInboxReadBody(BaseModel):
+    """Request body for ``POST /terminals/{id}/inbox/messages/read`` (#1904)."""
+
+    ids: List[Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]] = Field(
+        min_length=1, max_length=100
+    )
 
 
 class UpdateDescriptionBody(BaseModel):
@@ -1931,6 +1959,13 @@ async def sweep_events_daily() -> None:
             )
         except Exception:
             logger.warning("Event retention sweep failed", exc_info=True)
+        # Also with the switch off, so receipts recorded earlier still age out.
+        try:
+            from cli_agent_orchestrator.services import memory_usage_receipt
+
+            await asyncio.to_thread(memory_usage_receipt.sweep)
+        except Exception as exc:
+            logger.warning("Memory usage receipt sweep failed: %s", type(exc).__name__)
         await asyncio.sleep(86400)
 
 
@@ -2007,13 +2042,21 @@ async def lifespan(app: FastAPI):
         )
     )
     backlog_attempts = None
+    backlog_wake = None
     if backlog_mode == "effective":
         from cli_agent_orchestrator.constants import DATABASE_FILE
-        from cli_agent_orchestrator.services.backlog.migration import migrate, migrate_attempts
+        from cli_agent_orchestrator.services.backlog.migration import (
+            migrate,
+            migrate_attempts,
+            migrate_wakes,
+        )
         from cli_agent_orchestrator.services.backlog.refresh import (
             AttemptSettings,
             RefreshCoordinator,
         )
+        from cli_agent_orchestrator.services.backlog.wakes import WakeSettings
+
+        backlog_wake = WakeSettings.from_numbers(backlog_numbers)
 
         backlog_attempts = AttemptSettings(
             backlog_attempts_mode,
@@ -2026,6 +2069,8 @@ async def lifespan(app: FastAPI):
             migrate(DATABASE_FILE)
             if backlog_attempts.active:
                 migrate_attempts(DATABASE_FILE)
+            if backlog_wake.active:
+                migrate_wakes(DATABASE_FILE)
         except sqlite3.Error:
             server_lock_handle.release()
             raise RuntimeError("backlog schema migration failed") from None
@@ -2183,6 +2228,9 @@ async def lifespan(app: FastAPI):
     # #1225: report an ON or invalid keep setting once, then reap kept children.
     keep_service.log_startup_posture()
     kept_reaper_task = asyncio.create_task(kept_terminal_reaper_daemon(registry))
+    # #89: report an ON or invalid idle-timeout setting once, then sweep idle children.
+    cleanup_service.log_idle_timeout_posture()
+    idle_sweep_task = asyncio.create_task(idle_timeout_sweep_daemon(registry))
 
     # Herdr delivers inbox via its own socket events; the tmux backend uses the
     # FIFO -> EventBus pipeline (StatusMonitor / LogWriter / InboxService) started
@@ -2219,7 +2267,7 @@ async def lifespan(app: FastAPI):
         from cli_agent_orchestrator.api.backlog import serve
         from cli_agent_orchestrator.constants import DATABASE_FILE
 
-        async with serve(backlog_mode, app, DATABASE_FILE, backlog_attempts):
+        async with serve(backlog_mode, app, DATABASE_FILE, backlog_attempts, backlog_wake):
             yield
 
     # AG-UI ambient streams: backstop for launches whose shutdown reaches the
@@ -2303,6 +2351,13 @@ async def lifespan(app: FastAPI):
     kept_reaper_task.cancel()
     try:
         await kept_reaper_task
+    except asyncio.CancelledError:
+        pass
+
+    # And the idle-timeout sweep (#89).
+    idle_sweep_task.cancel()
+    try:
+        await idle_sweep_task
     except asyncio.CancelledError:
         pass
 
@@ -11574,6 +11629,29 @@ _INBOX_DELIVERY_VALUES = {
 }
 
 
+@app.post("/terminals/{terminal_id}/inbox/messages/read")
+async def mark_inbox_messages_read_endpoint(
+    request: Request,
+    terminal_id: TerminalId,
+    body: MarkInboxReadBody,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """Mark messages that are pending for this terminal as read, so they are never typed.
+
+    ``marked`` lists the ids this call marked. ``working`` is false when the
+    terminal was not in the middle of a turn: then nothing was marked, and the
+    messages are typed as usual. Repeating a call is harmless.
+    """
+    if await asyncio.to_thread(get_terminal_metadata, terminal_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Terminal '{terminal_id}' not found"
+        )
+    marked = await asyncio.to_thread(
+        inbox_service.mark_read, terminal_id, body.ids, get_plugin_registry(request)
+    )
+    return {"marked": marked or [], "working": marked is not None}
+
+
 @app.get("/terminals/{terminal_id}/inbox/messages")
 async def get_inbox_messages_endpoint(
     terminal_id: TerminalId,
@@ -11588,6 +11666,12 @@ async def get_inbox_messages_endpoint(
     sender_id: Optional[str] = Query(
         default=None, description="Return only messages from this sender"
     ),
+    after_id: Optional[int] = Query(
+        default=None,
+        ge=0,
+        le=2**63 - 1,
+        description="Return only messages with a higher id; order=asc then sorts by id",
+    ),
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> List[Dict]:
     """Get inbox messages for a terminal.
@@ -11598,9 +11682,11 @@ async def get_inbox_messages_endpoint(
         status_param: Optional filter by message status ('pending', 'delivered', 'failed')
         order: Sort by created_at, 'asc' (default, oldest first) or 'desc' (newest first)
         sender_id: Optional filter returning only messages from this sender
+        after_id: Optional cursor: only messages with a higher id, 'asc' then sorts by id
 
     Returns:
-        List of inbox messages with sender_id, message, created_at, status
+        List of inbox messages with id, sender_id, message, created_at, status and
+        is_system_notice (true for a notice CAO itself wrote)
     """
     try:
         # Convert status filter if provided
@@ -11628,6 +11714,7 @@ async def get_inbox_messages_endpoint(
             status=status_filter,
             sender_id=sender_id,
             newest_first=order == "desc",
+            after_id=after_id,
         )
 
         # Convert to response format
@@ -11641,6 +11728,7 @@ async def get_inbox_messages_endpoint(
                     "message": msg.message,
                     "status": msg.status.value,
                     "created_at": msg.created_at.isoformat() if msg.created_at else None,
+                    "is_system_notice": msg.is_system_notice,
                 }
             )
 
@@ -12647,6 +12735,7 @@ async def internal_memory_get(
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Any:
     """Read one exact memory for a remote CAO worker."""
+    from cli_agent_orchestrator.services.memory_gateway import opened_note_sink, record_opened
     from cli_agent_orchestrator.services.memory_service import (
         MemoryAmbiguousScopeError,
         MemoryDisabledError,
@@ -12654,18 +12743,21 @@ async def internal_memory_get(
     )
 
     _require_memory_enabled()
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
+    # A non-accessing read is an inspection, not an agent opening a note.
+    opened = opened_note_sink() if body.record_access else None
     try:
-        memory = await _get_memory_service().get_memory(
+        memory = await service.get_memory(
             key=body.key,
             scope=body.scope.value if body.scope else None,
             include_history=body.include_history,
             max_chars=body.max_chars,
             record_access=body.record_access,
-            terminal_context=(
-                body.terminal_context.model_dump(exclude_none=True)
-                if body.terminal_context
-                else None
-            ),
+            terminal_context=terminal_context,
+            **({} if opened is None else {"opened": opened}),
         )
     except MemoryAmbiguousScopeError as error:
         return JSONResponse(
@@ -12690,7 +12782,11 @@ async def internal_memory_get(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Memory system is disabled"
         )
-    return {"memory": memory}
+    reply = {"memory": memory}
+    if opened is not None:
+        # The terminal id is the caller's claim, so the receipt is marked remote.
+        await record_opened(service, opened, reply, terminal_context, origin="remote")
+    return reply
 
 
 @app.post("/internal/memory/related")

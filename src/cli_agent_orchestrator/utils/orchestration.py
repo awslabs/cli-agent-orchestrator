@@ -3349,8 +3349,8 @@ def _delete_terminal_impl(
             return {
                 "success": False,
                 "message": (
-                    f"Terminal {terminal_id}{location} cleanup is pending; retry "
-                    "delete_terminal after the Grok process exits."
+                    f"Terminal {terminal_id}{location} cleanup is pending. Retry "
+                    "delete_terminal after any remaining provider processes exit."
                 ),
             }
         response.raise_for_status()
@@ -3359,8 +3359,8 @@ def _delete_terminal_impl(
             return {
                 "success": False,
                 "message": (
-                    f"Terminal {terminal_id}{location} cleanup is pending; retry "
-                    "delete_terminal after the Grok process exits."
+                    f"Terminal {terminal_id}{location} cleanup is pending. Retry "
+                    "delete_terminal after any remaining provider processes exit."
                 ),
             }
         keep_note = payload.get("keep_note")
@@ -3391,8 +3391,8 @@ def _delete_terminal_impl(
             return {
                 "success": False,
                 "message": (
-                    f"Terminal {terminal_id}{location} cleanup is pending; retry "
-                    "delete_terminal after the Grok process exits."
+                    f"Terminal {terminal_id}{location} cleanup is pending. Retry "
+                    "delete_terminal after any remaining provider processes exit."
                 ),
             }
         return {"success": False, "message": f"Failed to delete terminal: {str(e)}"}

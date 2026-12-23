@@ -28,9 +28,8 @@ A single CAO server uses one backend at a time.
 - Antigravity (`antigravity_cli`) and Grok (`grok_cli`) need a provider-specific
   [launch and inbox check](#7-launch-and-check-inbox-delivery) before you rely
   on them with Herdr. Use tmux for either provider if that check fails. The
-  [Antigravity page](../antigravity-cli.md#backend-support) still calls Herdr
-  unsupported. The provider now reads Herdr's agent state or the live pane,
-  so that check decides.
+  [Antigravity page](../antigravity-cli.md#backend-support) says how that
+  provider reads status on Herdr.
 
 ## Before you start
 

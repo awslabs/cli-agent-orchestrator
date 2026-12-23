@@ -19,9 +19,11 @@ from cli_agent_orchestrator.clients.database import (
     close_edges_replied_by,
     fail_orphaned_pending_messages,
     get_pending_messages,
+    get_terminal_metadata,
     list_pending_receiver_ids_by_provider,
     list_pending_receiver_ids_older_than,
     mark_message_edges_delivered,
+    mark_messages_read,
     record_delivery_failure,
     update_message_status,
 )
@@ -46,10 +48,11 @@ from cli_agent_orchestrator.models.terminal import (
     TerminalInputBlockedReason,
     TerminalStatus,
 )
-from cli_agent_orchestrator.plugins import PluginRegistry
+from cli_agent_orchestrator.plugins import PluginRegistry, PostSendMessageEvent
 from cli_agent_orchestrator.providers.manager import provider_manager
 from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.services.event_bus import bus
+from cli_agent_orchestrator.services.plugin_dispatch import dispatch_plugin_event
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.terminal_service import TerminalRowMissingError
 from cli_agent_orchestrator.utils.event import terminal_id_from_topic
@@ -634,6 +637,58 @@ class InboxService:
             return DELIVERY_DEFERRED
         return delivered_count
 
+    def mark_read(
+        self, terminal_id: str, message_ids: List[int], registry: PluginRegistry | None = None
+    ) -> Optional[List[int]]:
+        """Mark ``terminal_id``'s own pending messages as read, so they are never typed.
+
+        Waits settle as if the messages had been typed now. Returns the ids
+        this call marked; ids that are not the terminal's or not pending are
+        ignored. Returns None, with nothing marked, unless the terminal is
+        PROCESSING: a pending message is what holds back an idle terminal's own
+        "went idle" notice, so marking it there would send the terminal's
+        previous answer to its caller.
+
+        Takes no delivery lock: a delivery and this call both change a row only
+        while it is PENDING, so exactly one of them gets it. Blocking; safe
+        from any thread.
+        """
+        if status_monitor.get_status(terminal_id) != TerminalStatus.PROCESSING:
+            return None
+        marked = mark_messages_read(terminal_id, message_ids)
+        if not marked:
+            return []
+        self._settle_reply_edges(terminal_id, marked)
+        ids = [message.id for message in marked]
+        logger.info(f"Terminal {terminal_id} marked inbox message(s) as read: {ids}")
+        from cli_agent_orchestrator.services.event_store import emit
+
+        for message in marked:
+            emit(
+                "message.read",
+                subject_type="message",
+                subject_id=str(message.id),
+                payload={"inbox_id": message.id},
+            )
+        # Typing a message tells the plugins about it; these are never typed.
+        try:
+            session = (get_terminal_metadata(terminal_id) or {}).get("tmux_session")
+            for message in marked:
+                dispatch_plugin_event(
+                    registry,
+                    "post_send_message",
+                    PostSendMessageEvent(
+                        session_id=session,
+                        sender=message.sender_id,
+                        receiver=terminal_id,
+                        message=message.message,
+                        orchestration_type=OrchestrationType.SEND_MESSAGE,
+                    ),
+                )
+        except Exception as exc:  # noqa: BLE001 - the messages are marked; the caller must hear it
+            logger.warning(f"Could not tell plugins what {terminal_id} read: {exc}")
+        return ids
+
     def deliver_pending_in_background(
         self, terminal_id: str, registry: PluginRegistry | None = None
     ) -> "Future[None]":
@@ -876,6 +931,7 @@ class InboxService:
         agent to start, so a short turn can be over before the wait begins.
         """
         deadline = time.monotonic() + INBOX_SUBMIT_CONFIRM_TIMEOUT
+        pending_generation = None
         while True:
             observation = status_monitor.status_observation(terminal_id)
             if native:
@@ -892,7 +948,19 @@ class InboxService:
                 and observation.output_generation is not None
                 and observation.output_generation > boundary
             ):
-                return True
+                if observation.status != TerminalStatus.PROCESSING:
+                    return True
+                # A draft repaint can earn PROCESSING without a submit.
+                # Read a visible draft at most once per stamp. Recovery rechecks
+                # the live composer after the usual timeout before it sends Enter.
+                if observation.output_generation != pending_generation:
+                    pending = terminal_service.inbox_draft_pending(terminal_id)
+                    if pending is False:
+                        return True
+                    # Read an unreadable box again on the next poll. A running
+                    # spinner can keep the same stamp for seconds.
+                    if pending:
+                        pending_generation = observation.output_generation
             if time.monotonic() >= deadline:
                 return False
             time.sleep(_SUBMIT_CONFIRM_POLL_INTERVAL)
@@ -917,7 +985,9 @@ class InboxService:
         is bare Enter when the text is still visible in the receiver's composer
         (only the Enter was swallowed), a full re-send when the provider read
         its composer and the text is NOT there and the provider is
-        probe-capable, and nothing at all otherwise.
+        probe-capable, and nothing at all otherwise. Providers that opt into
+        whole-draft matching (Kimi Code) allow only a bare Enter and only
+        while the entire message is still in the box.
 
         Both gates are on on purpose. ``full_resend_requires_probe``: without a
         direct status probe there is no way to tell "paste dropped" from "the

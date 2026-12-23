@@ -93,7 +93,7 @@ class TestGetInboxMessagesEndpoint:
             data = response.json()
             assert len(data) == 2
             mock_get.assert_called_once_with(
-                "abcdef12", limit=2, status=None, sender_id=None, newest_first=False
+                "abcdef12", limit=2, status=None, sender_id=None, newest_first=False, after_id=None
             )
 
     def test_get_messages_with_status_and_limit(self, client, sample_inbox_messages):
@@ -112,6 +112,7 @@ class TestGetInboxMessagesEndpoint:
                 status=MessageStatus.PENDING,
                 sender_id=None,
                 newest_first=False,
+                after_id=None,
             )
 
     def test_default_order_is_oldest_first(self, client, sample_inbox_messages):
@@ -123,7 +124,7 @@ class TestGetInboxMessagesEndpoint:
 
             assert response.status_code == 200
             mock_get.assert_called_once_with(
-                "abcdef12", limit=10, status=None, sender_id=None, newest_first=False
+                "abcdef12", limit=10, status=None, sender_id=None, newest_first=False, after_id=None
             )
 
     def test_order_desc_requests_newest_first(self, client, sample_inbox_messages):
@@ -138,7 +139,7 @@ class TestGetInboxMessagesEndpoint:
             assert len(data) == 1
             assert data[0]["id"] == 3
             mock_get.assert_called_once_with(
-                "abcdef12", limit=1, status=None, sender_id=None, newest_first=True
+                "abcdef12", limit=1, status=None, sender_id=None, newest_first=True, after_id=None
             )
 
     def test_order_asc_is_explicit_oldest_first(self, client, sample_inbox_messages):
@@ -150,7 +151,7 @@ class TestGetInboxMessagesEndpoint:
 
             assert response.status_code == 200
             mock_get.assert_called_once_with(
-                "abcdef12", limit=10, status=None, sender_id=None, newest_first=False
+                "abcdef12", limit=10, status=None, sender_id=None, newest_first=False, after_id=None
             )
 
     def test_sender_id_filter_is_forwarded(self, client, sample_inbox_messages):
@@ -167,7 +168,12 @@ class TestGetInboxMessagesEndpoint:
             assert len(data) == 1
             assert data[0]["sender_id"] == "sender1"
             mock_get.assert_called_once_with(
-                "abcdef12", limit=10, status=None, sender_id="sender1", newest_first=False
+                "abcdef12",
+                limit=10,
+                status=None,
+                sender_id="sender1",
+                newest_first=False,
+                after_id=None,
             )
 
     def test_sender_id_combines_with_status_order_and_limit(self, client, sample_inbox_messages):
@@ -189,6 +195,7 @@ class TestGetInboxMessagesEndpoint:
                 status=MessageStatus.PENDING,
                 sender_id="sender1",
                 newest_first=True,
+                after_id=None,
             )
 
     def test_invalid_order_parameter(self, client):

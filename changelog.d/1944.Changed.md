@@ -1,0 +1,1 @@
+- The `memory_store` and `store_lesson` tools now ask agents to start a lesson with what to do, in one sentence of at most 160 characters, and to put the background after it, so that short previews such as `memory_related` show the useful part.
