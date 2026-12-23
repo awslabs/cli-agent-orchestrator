@@ -11,12 +11,13 @@ from __future__ import annotations
 import asyncio
 import threading
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Literal
 from unittest.mock import patch
 
 import httpx
 import pytest
 
+from cli_agent_orchestrator.api import main as api_main
 from cli_agent_orchestrator.api.main import app
 from cli_agent_orchestrator.services import install_service
 from cli_agent_orchestrator.services.install_service import InstallResult
@@ -193,27 +194,41 @@ class TestInstallRunsOffTheEventLoop:
         assert ran_on_event_loop == [False]
 
     @pytest.mark.asyncio
-    async def test_installs_do_not_overlap(self) -> None:
+    async def test_installs_do_not_overlap(self, monkeypatch) -> None:
         """opencode.json and .env are updated without a file lock."""
-        both_installing = threading.Barrier(2)
-        overlapped = []
+        second_arrived = threading.Event()
+        counting = threading.Lock()
+        running = 0
+        most_running = 0
 
-        def meet_other_install(**_kwargs: Any) -> InstallResult:
-            try:
-                both_installing.wait(timeout=0.5)
-                overlapped.append(True)
-            except threading.BrokenBarrierError:
-                overlapped.append(False)
-            return InstallResult(success=True, message="ok", agent_name="agent")
+        class ReportingLock(asyncio.Lock):
+            async def acquire(self) -> Literal[True]:
+                if self.locked():
+                    second_arrived.set()
+                return await super().acquire()
 
+        def hold_until_second_arrives(**_kwargs: Any) -> InstallResult:
+            """The second request arrives by waiting for the lock, or by running too."""
+            nonlocal running, most_running
+            with counting:
+                running += 1
+                most_running = max(most_running, running)
+                if running == 2:
+                    second_arrived.set()
+            arrived = second_arrived.wait(timeout=30)
+            with counting:
+                running -= 1
+            return InstallResult(success=arrived, message="ok", agent_name="agent")
+
+        monkeypatch.setattr(api_main, "_profile_install_lock", ReportingLock())
+        monkeypatch.setattr(api_main, "install_agent", hold_until_second_arrives)
         body = {"source": "file_agent", "provider": "claude_code", "content": PROFILE}
         transport = httpx.ASGITransport(app=app)
-        with patch("cli_agent_orchestrator.api.main.install_agent", side_effect=meet_other_install):
-            async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
-                responses = await asyncio.gather(
-                    http.post("/agents/profiles/install", json=body),
-                    http.post("/agents/profiles/install", json=body),
-                )
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            responses = await asyncio.gather(
+                http.post("/agents/profiles/install", json=body),
+                http.post("/agents/profiles/install", json=body),
+            )
 
         assert [response.status_code for response in responses] == [200, 200]
-        assert overlapped == [False, False]
+        assert most_running == 1

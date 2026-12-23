@@ -4313,7 +4313,8 @@ async def get_agent_profile_endpoint(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
-# Serializes the installs that this server runs; see install_agent_profile_endpoint.
+# Serializes the installs of install_agent_profile_endpoint only. Plugin installs and
+# removals also reach install_agent(), when they refresh agents, and do not take it.
 _profile_install_lock = asyncio.Lock()
 
 
@@ -4336,8 +4337,9 @@ async def install_agent_profile_endpoint(
     """
     # install_agent() downloads URL sources and writes files, so it runs in a
     # thread: a slow profile host must not stall every other request. The lock
-    # keeps installs one at a time, as they were on the event loop, because the
-    # opencode.json and .env updates are unlocked read-modify-write.
+    # keeps this endpoint's installs one at a time, as they were on the event
+    # loop, because the opencode.json and .env updates are unlocked
+    # read-modify-write.
     async with _profile_install_lock:
         if request.content is not None:
             result = await asyncio.to_thread(
