@@ -111,14 +111,14 @@ class TestReadListing:
         assert TmuxClient._read_listing("list-panes", read) == "ok"
         assert read.call_count == 1
 
-    def test_raises_lookup_error_after_second_failure(self):
-        read = MagicMock(side_effect=parse_failure(times=2))
+    def test_raises_lookup_error_after_the_last_attempt(self):
+        read = MagicMock(side_effect=parse_failure(times=TmuxClient._LISTING_ATTEMPTS))
 
         with pytest.raises(TmuxLookupError) as excinfo:
             TmuxClient._read_listing("list-panes", read)
 
-        # Bounded: exactly two attempts, never an unbounded loop.
-        assert read.call_count == 2
+        # Bounded, never an endless loop.
+        assert read.call_count == TmuxClient._LISTING_ATTEMPTS
         assert ZIP_ERROR in str(excinfo.value)
         assert isinstance(excinfo.value.__cause__, ValueError)
 
@@ -149,7 +149,7 @@ class TestGetHistoryParseFailure:
         assert tmux.server.sessions.get.call_count == 2
 
     def test_persistent_parse_failure_raises_lookup_error(self, tmux):
-        tmux.server.sessions.get.side_effect = parse_failure(times=2)
+        tmux.server.sessions.get.side_effect = parse_failure(times=TmuxClient._LISTING_ATTEMPTS)
 
         with pytest.raises(TmuxLookupError):
             tmux.get_history("ses", "win")
@@ -189,7 +189,7 @@ class TestGenuineAbsenceVersusParseFailure:
         assert not isinstance(excinfo.value, TmuxLookupError)
 
     def test_parse_failure_raises_lookup_error_not_value_error(self, tmux):
-        tmux.server.sessions.get.side_effect = parse_failure(times=2)
+        tmux.server.sessions.get.side_effect = parse_failure(times=TmuxClient._LISTING_ATTEMPTS)
 
         with pytest.raises(TmuxLookupError) as excinfo:
             tmux.get_history("ses", "win")
@@ -210,7 +210,7 @@ class TestSessionExistsParseFailure:
 
     def test_falls_back_to_has_session_for_a_live_session(self, tmux):
         """The bug's worst answer: reporting a LIVE session as gone."""
-        tmux.server.sessions.get.side_effect = parse_failure(times=2)
+        tmux.server.sessions.get.side_effect = parse_failure(times=TmuxClient._LISTING_ATTEMPTS)
 
         with patch("cli_agent_orchestrator.clients.tmux.subprocess") as mock_subprocess:
             mock_subprocess.run.return_value = MagicMock(returncode=0, stderr="")
@@ -224,14 +224,14 @@ class TestSessionExistsParseFailure:
         ]
 
     def test_falls_back_to_has_session_for_a_dead_session(self, tmux):
-        tmux.server.sessions.get.side_effect = parse_failure(times=2)
+        tmux.server.sessions.get.side_effect = parse_failure(times=TmuxClient._LISTING_ATTEMPTS)
 
         with patch("cli_agent_orchestrator.clients.tmux.subprocess") as mock_subprocess:
             mock_subprocess.run.return_value = MagicMock(returncode=1, stderr="can't find session")
             assert tmux.session_exists("ses") is False
 
     def test_raises_when_neither_path_can_answer(self, tmux):
-        tmux.server.sessions.get.side_effect = parse_failure(times=2)
+        tmux.server.sessions.get.side_effect = parse_failure(times=TmuxClient._LISTING_ATTEMPTS)
 
         with patch("cli_agent_orchestrator.clients.tmux.subprocess") as mock_subprocess:
             mock_subprocess.run.side_effect = OSError("no tmux binary")
@@ -257,6 +257,7 @@ class TestCreateSessionHalfState:
         retry is blocked by "Session already exists" with a dead pane.
         """
         tmux.server.new_session.side_effect = ValueError(ZIP_ERROR)
+        tmux.server.sessions.get.side_effect = parse_failure(times=TmuxClient._LISTING_ATTEMPTS)
 
         with patch("cli_agent_orchestrator.clients.tmux.subprocess") as mock_subprocess:
             mock_subprocess.run.return_value = MagicMock(returncode=0, stderr="")
@@ -292,7 +293,8 @@ class TestCreateSessionHalfState:
         window.name = "win"
         session = MagicMock()
         windows = MagicMock()
-        windows.__getitem__.side_effect = [ValueError(ZIP_ERROR), window]
+        # One read for the anti-rename hook, then the one under test.
+        windows.__getitem__.side_effect = [window, ValueError(ZIP_ERROR), window]
         session.windows = windows
         tmux.server.new_session.return_value = session
 
@@ -319,7 +321,7 @@ class TestCreateSessionHalfState:
 
 class TestKillParseFailure:
     def test_kill_session_falls_back_to_the_cli(self, tmux):
-        tmux.server.sessions.get.side_effect = parse_failure(times=2)
+        tmux.server.sessions.get.side_effect = parse_failure(times=TmuxClient._LISTING_ATTEMPTS)
         # The CLI kill exiting 0 is not on its own a True: the verification poll
         # still has to see the session gone. Exit 0 with "cao-ses" absent from the
         # name list is that authoritative "gone" (#498).
@@ -344,7 +346,7 @@ class TestKillParseFailure:
         exits 0, kill_session must report False so teardown leaves the registry
         intact instead of dropping rows for a live session (#498).
         """
-        tmux.server.sessions.get.side_effect = parse_failure(times=2)
+        tmux.server.sessions.get.side_effect = parse_failure(times=TmuxClient._LISTING_ATTEMPTS)
         tmux.server.cmd.return_value = list_sessions_result("cao-ses")
         monkeypatch.setattr(tmux, "_KILL_SESSION_VERIFY_TIMEOUT_SECONDS", 0)
 
@@ -354,16 +356,18 @@ class TestKillParseFailure:
 
         mock_subprocess.run.assert_called_once()
 
-    def test_kill_session_reports_absence_without_calling_the_cli(self, tmux):
+    def test_kill_session_reports_absence_without_killing_through_the_cli(self, tmux):
         tmux.server.sessions.get.return_value = None
 
         with patch("cli_agent_orchestrator.clients.tmux.subprocess") as mock_subprocess:
+            mock_subprocess.run.return_value = MagicMock(returncode=1, stderr="can't find session")
             assert tmux.kill_session("cao-ses") is False
-        mock_subprocess.run.assert_not_called()
+        commands = [call.args[0][1] for call in mock_subprocess.run.call_args_list]
+        assert commands == ["has-session"]
 
     def test_kill_window_falls_back_to_the_cli(self, tmux):
         session = MagicMock()
-        session.windows.get.side_effect = parse_failure(times=2)
+        session.windows.get.side_effect = parse_failure(times=TmuxClient._LISTING_ATTEMPTS)
         tmux.server.sessions.get.return_value = session
 
         with patch("cli_agent_orchestrator.clients.tmux.subprocess") as mock_subprocess:
@@ -378,14 +382,14 @@ class TestKillParseFailure:
         ]
 
     def test_cli_fallback_reports_failure_rather_than_success(self, tmux):
-        tmux.server.sessions.get.side_effect = parse_failure(times=2)
+        tmux.server.sessions.get.side_effect = parse_failure(times=TmuxClient._LISTING_ATTEMPTS)
 
         with patch("cli_agent_orchestrator.clients.tmux.subprocess") as mock_subprocess:
             mock_subprocess.run.return_value = MagicMock(returncode=1, stderr="server not found")
             assert tmux.kill_session("cao-ses") is False
 
     def test_cli_fallback_rejects_an_invalid_name(self, tmux):
-        tmux.server.sessions.get.side_effect = parse_failure(times=2)
+        tmux.server.sessions.get.side_effect = parse_failure(times=TmuxClient._LISTING_ATTEMPTS)
 
         with patch("cli_agent_orchestrator.clients.tmux.subprocess") as mock_subprocess:
             assert tmux.kill_session("cao-bad:name") is False
