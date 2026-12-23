@@ -111,6 +111,7 @@ def _path_segment(value: str) -> str:
 #   - most calls: ``mcp_request_timeout``, 30 s by default;
 #   - ``send_message``: a 55 s inbox POST (INBOX_DELIVERY_OUTCOME_WAIT + 10), after up to five
 #     30 s GETs (0 to 3 for the caller and target checks, up to 2 for an ``@`` message);
+#   - ``read_inbox``: one mark POST, then one read GET, each ``mcp_request_timeout``: 60 s at worst;
 #   - ``workflow_events``: 10 s to connect (WORKFLOW_EVENTS_CONNECT_TIMEOUT), up to 60 s for the
 #     response to start (WORKFLOW_EVENTS_READ_TIMEOUT), a 45 s window
 #     (WORKFLOW_EVENTS_MCP_MAX_SECONDS), then one more read of up to 60 s, since the window is
@@ -1738,7 +1739,7 @@ async def read_inbox(
         ``marked`` is missing then too, repeat the call: marking twice is
         harmless.
     """
-    return _read_inbox_impl(mark_read, after_id)
+    return await asyncio.to_thread(_read_inbox_impl, mark_read, after_id)
 
 
 def _require_discovery_marker(own_terminal_id: str, action: str) -> Optional[Dict[str, Any]]:

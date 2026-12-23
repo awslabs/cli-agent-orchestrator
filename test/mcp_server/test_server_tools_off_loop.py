@@ -108,6 +108,13 @@ def _terminal_row(terminal_id: str = TERMINAL) -> Dict[str, Any]:
 
 
 _ITEM_ID = "00000000-0000-0000-0000-000000000001"  # 36 hex-and-dash characters, as backlog needs
+_INBOX_ROW = {
+    "id": 1,
+    "sender_id": CALLER,
+    "created_at": "2026-01-01T00:00:00",
+    "is_system_notice": False,
+    "message": "m",
+}
 _RUN = {"run_id": "x", "state": "completed", "steps": [], "kind": "script"}
 _SPEC = {"name": "wf", "path": "/p/wf.py", "content_hash": "h"}
 
@@ -137,6 +144,10 @@ def _answer(verb: str, url: str) -> _Resp:
         return _Resp(200, [])
     if path.endswith("/metadata"):
         return _Resp(200, {"metadata": {}})
+    if path.endswith("/inbox/messages/read"):
+        return _Resp(200, {"marked": [1], "working": True})
+    if path.endswith("/inbox/messages") and verb == "get":
+        return _Resp(200, [_INBOX_ROW])
     if path.endswith("/inbox/messages"):
         return _Resp(200, {"success": True, "delivery": "delivered"})
     if re.search(r"/terminals/[^/]+$", path):
@@ -470,6 +481,17 @@ CASES: List[Tuple[str, Dict[str, Any], _Setup, List[Tuple[str, str]]]] = [
         None,
         [("get", f"/terminals/{TERMINAL}"), ("post", f"/terminals/{CALLER}/inbox/messages")],
     ),
+    # --- read_inbox (#1921): added to the server after the issue, and calls the HTTP helpers in
+    # ``mcp_server.utils`` rather than ``requests`` itself, so no source-level guard sees it ---
+    (
+        "read_inbox",
+        {"mark_read": [1], "after_id": 0},
+        None,
+        [
+            ("post", f"/terminals/{TERMINAL}/inbox/messages/read"),
+            ("get", f"/terminals/{TERMINAL}/inbox/messages"),
+        ],
+    ),
     # --- the four backlog tools (#1895): found after the issue, same defect ---
     (
         "backlog_list",
@@ -572,8 +594,16 @@ def _backlog_answered_ok(result: Any, calls: _Calls) -> None:
     assert isinstance(result, dict) and result.get("ok") is True, result
 
 
+def _read_the_inbox(result: Any, calls: _Calls) -> None:
+    """The tool marked the message, then read the page: not a refusal half way."""
+    assert isinstance(result, dict) and result.get("success") is True, result
+    assert result.get("marked") == [1] and result.get("working") is True, result
+    assert [message["id"] for message in result.get("messages", [])] == [1], result
+
+
 #: What each named row above must also show, beyond "every call ran off the loop".
 CHECKS: Dict[str, Callable[[Any, _Calls], None]] = {
+    "read_inbox": _read_the_inbox,
     "backlog_list": _backlog_answered_ok,
     "backlog_get": _backlog_answered_ok,
     "backlog_request": _backlog_answered_ok,
