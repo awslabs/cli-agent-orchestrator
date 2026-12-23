@@ -233,6 +233,9 @@ including when the terminal omits the column (for example, `ESC [ H`).
   snapshot because a large zsh setup cost over a minute per command. `nvm use` or a project
   alias can fail in a worker and still work in your own Grok
   ([grok-cli.md](../grok-cli.md)).
+- **A `❯` on a Cursor terminal may be your own shell prompt.** CAO counts it as Cursor's only
+  when a separator line is on screen too. Before a reply starts, Cursor 2026.12 shows
+  `⠞ Working` above the input box and no `ctrl+c to stop`.
 - **Kimi reports slow MCP servers in the middle of a turn.** The `MCP server "…" connected`
   row can sit between the message and the answer. CAO skips it.
 - **A Kimi 2.10 moon `· Tip:` row means the turn is still running.** Up to 2.3 it meant idle

@@ -298,6 +298,42 @@ class TestGetStatus:
         provider = make_provider()
         assert provider.get_status("random text without any markers") == TerminalStatus.UNKNOWN
 
+    def test_shell_prompt_before_cursor_starts_is_not_idle(self):
+        # Starship and similar zsh prompts use the same "❯" as text-mode Cursor.
+        shell = "~/src/app on main\r\n\x1b[1;32m\u276f\x1b[0m \x1b[K"
+        provider = make_provider()
+        assert provider.get_status(shell) == TerminalStatus.UNKNOWN
+        launching = shell + "cursor-agent --force --approve-mcps\r\n"
+        assert provider.get_status(launching) == TerminalStatus.UNKNOWN
+        ready = (
+            launching
+            + "  Cursor Agent\r\n  v2026.12.15\r\n  \u2192 Plan, search, build anything\r\n"
+        )
+        assert provider.get_status(ready) == TerminalStatus.IDLE
+
+    def test_working_row_before_first_reply_is_processing(self):
+        # Cursor 2026.12: no "ctrl+c to stop" until the first reply starts.
+        provider = make_provider()
+        provider.mark_input_received()
+        box = "\n\n  \u2192 {}\n\n  Grok 4.7 256K High Fast   Run Everything\n"
+        working = "  Cursor Agent\n  v2026.12.15\n  Say hi\n\n \u2830\u2830 Working" + box.format(
+            "Plan, search, build anything"
+        )
+        assert provider.get_status(working) == TerminalStatus.PROCESSING
+        pasted = "  Cursor Agent\n  v2026.12.15\n\x1b[48;2;21;21;21m" + box.format("Say hi")
+        assert provider.get_status(pasted) == TerminalStatus.UNKNOWN
+        # Just after submit even that row is missing; the placeholder has not changed.
+        panel = "\x1b[48;2;21;21;21m"
+        submitted = (
+            "  Cursor Agent\n  v2026.12.15\n  Say hi"
+            + panel
+            + box.format("Plan, search, build anything")
+        )
+        assert provider.get_status(submitted) == TerminalStatus.PROCESSING
+        # The stale row stays in the stream after the turn ends.
+        done = working + "  Hi!" + box.format("Add a follow-up")
+        assert provider.get_status(done) == TerminalStatus.COMPLETED
+
     def test_idle_after_input_received_returns_completed(self):
         # Long response with multiple separators, ending at the idle prompt.
         sep = "\u2500" * 30
