@@ -6451,6 +6451,22 @@ async def _confirm_worker_started_or_resubmit(
         started, refused_earlier_evidence = await wait_for_start(boundary, earlier)
         if started:
             return True
+        # A rendered refusal takes precedence over the composer-based fallbacks.
+        if getattr(provider, "detects_task_refusal_from_screen", False) is True:
+            try:
+                screen = await asyncio.to_thread(
+                    get_backend().get_history,
+                    provider.session_name,
+                    provider.window_name,
+                    strip_escapes=True,
+                    visible_only=True,
+                )
+                error = provider.get_error_message(screen)
+            except Exception:
+                logger.debug("Could not read task refusal for %s", terminal_id, exc_info=True)
+            else:
+                if error:
+                    raise _ProviderTaskRefused(error)
         if not refused_earlier_evidence:
             return False
         in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message)
@@ -6469,21 +6485,6 @@ async def _confirm_worker_started_or_resubmit(
         return True
 
     for attempt in range(1, _DEFERRED_SUBMIT_MAX_RESUBMITS + 1):
-        if getattr(provider, "detects_task_refusal_from_screen", False) is True:
-            try:
-                screen = await asyncio.to_thread(
-                    get_backend().get_history,
-                    provider.session_name,
-                    provider.window_name,
-                    strip_escapes=True,
-                    visible_only=True,
-                )
-                error = provider.get_error_message(screen)
-            except Exception:
-                logger.debug("Could not read task refusal for %s", terminal_id, exc_info=True)
-            else:
-                if error:
-                    raise _ProviderTaskRefused(error)
         # The redelivery decision (box check + #496's direct-probe guard for
         # providers that opt in) lives in ``redeliver_dropped_message_with_boundary``
         # — shared, via its bool wrapper, with the synchronous step path (#562).

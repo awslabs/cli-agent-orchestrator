@@ -155,6 +155,50 @@ async def test_a_failed_refusal_capture_still_allows_delivery_recovery(monkeypat
     resend.assert_called_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evidence", ["earlier-status", "bare-enter", "last-resend"])
+async def test_refusal_wins_when_pickup_evidence_is_inconclusive(monkeypatch, evidence):
+    provider = dispatched_provider(screen(*BANNER))
+    refused = "\n".join(screen("› Say hello", REFUSAL))
+    backend = MagicMock()
+    backend.get_history.return_value = (
+        refused if evidence == "earlier-status" else "\n".join(screen(*BANNER))
+    )
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(
+        terminal_service, "_observe_post_dispatch_start", AsyncMock(return_value=(False, True))
+    )
+    monkeypatch.setattr(
+        terminal_service, "_wait_for_post_dispatch_start", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(terminal_service, "_message_in_composer", lambda *args: False)
+    monkeypatch.setattr(terminal_service, "_capture_current_composer_region", lambda tid: "")
+    monkeypatch.setattr(
+        terminal_service.status_monitor, "get_status", lambda tid: TerminalStatus.IDLE
+    )
+    monkeypatch.setattr(terminal_service, "_DEFERRED_SUBMIT_MAX_RESUBMITS", 1)
+
+    def recover(*args, boundary_samples, **kwargs):
+        backend.get_history.return_value = refused
+        boundary_samples.bare_enter_sent = evidence == "bare-enter"
+        return False, 3
+
+    resend = MagicMock(side_effect=recover)
+    monkeypatch.setattr(terminal_service, "redeliver_dropped_message_with_boundary", resend)
+    with pytest.raises(RuntimeError, match=REFUSAL):
+        await terminal_service._confirm_worker_started_or_resubmit(
+            provider.terminal_id,
+            "Say hello",
+            None,
+            None,
+            None,
+            provider=provider,
+            dispatch_generation=2,
+            earlier_dispatch_generation=1 if evidence == "earlier-status" else None,
+        )
+    assert resend.call_count == (0 if evidence == "earlier-status" else 1)
+
+
 class TestSeparateShortcutsBar:
     @pytest.mark.parametrize("separator", [[], [""]])
     def test_completed_turn_and_extraction(self, separator):
