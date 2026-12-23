@@ -31,6 +31,8 @@ import ast
 from pathlib import Path
 from test._support import src_ast
 
+import pytest
+
 SRC = Path(__file__).resolve().parents[1] / "src" / "cli_agent_orchestrator"
 
 VERBS = {"get", "post", "put", "patch", "delete", "head", "request"}
@@ -99,27 +101,111 @@ def _is_requests_call(node: ast.Call) -> bool:
     )
 
 
+def _is_partial(func: ast.AST) -> bool:
+    """``functools.partial`` or a bare ``partial`` (``from functools import partial``)."""
+    return (isinstance(func, ast.Name) and func.id == "partial") or (
+        isinstance(func, ast.Attribute)
+        and func.attr == "partial"
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "functools"
+    )
+
+
+def _partial_of_requests(expr: ast.AST) -> ast.Call | None:
+    """``expr`` if it is ``partial(requests.<verb>, ...)``, else ``None``."""
+    if (
+        isinstance(expr, ast.Call)
+        and _is_partial(expr.func)
+        and expr.args
+        and isinstance(expr.args[0], ast.Attribute)
+        and _is_requests_call(ast.Call(func=expr.args[0], args=[], keywords=[]))
+    ):
+        return expr
+    return None
+
+
+def _hop(node: ast.Call) -> tuple[ast.expr, list[ast.expr], list[ast.keyword]] | None:
+    """For a call that hands a callable to a worker thread: ``(callable, its args, its keywords)``.
+
+    ``to_thread(func, *args, **kwargs)`` and ``_long_to_thread`` (server.py's ``to_thread`` for the
+    dedicated long-call pool) pass the keywords on; ``loop.run_in_executor(executor, func, *args)``
+    takes none.
+    """
+    func = node.func
+    if (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
+        isinstance(func, ast.Name) and func.id in {"to_thread", "_long_to_thread"}
+    ):
+        if node.args:
+            return node.args[0], node.args[1:], node.keywords
+    if isinstance(func, ast.Attribute) and func.attr == "run_in_executor" and len(node.args) >= 2:
+        return node.args[1], node.args[2:], []
+    return None
+
+
+def _hop_partial(node: ast.AST) -> ast.Call | None:
+    """The ``partial(requests.<verb>, ...)`` a thread hop was handed, if that is what it was."""
+    hop = _hop(node) if isinstance(node, ast.Call) else None
+    return _partial_of_requests(hop[0]) if hop else None
+
+
 def _requests_call_view(node: ast.AST) -> ast.Call | None:
     """The ``requests.<verb>(...)`` call ``node`` makes, or ``None`` if it makes none.
 
     A hop handed to a worker thread, ``asyncio.to_thread(requests.get, url, ...)``, is
     viewed as the call it makes, ``requests.get(url, ...)``, with the same keywords.
     Matching only a direct call left every hop written that way unseen (#1883).
+
+    ``functools.partial(requests.get, url, headers=...)`` is viewed the same way: the arguments
+    bound in the partial, then those the hop adds, are the call's, and a keyword the hop passes
+    replaces the one bound in the partial, as it does when the partial is called. That holds
+    for a partial standing alone and for one handed to ``to_thread``, ``_long_to_thread`` or
+    ``run_in_executor``. A partial of anything but a ``requests`` verb is not a request.
     """
     if not isinstance(node, ast.Call):
         return None
     if _is_requests_call(node):
         return node
-    func = node.func
-    # ``_long_to_thread`` is server.py's ``to_thread`` for the dedicated long-call pool.
-    if (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
-        isinstance(func, ast.Name) and func.id in {"to_thread", "_long_to_thread"}
-    ):
-        if node.args and isinstance(node.args[0], ast.Attribute):
-            hop = ast.Call(func=node.args[0], args=node.args[1:], keywords=node.keywords)
-            if _is_requests_call(hop):
-                return ast.copy_location(hop, node)
-    return None
+    own = _partial_of_requests(node)
+    if own is not None:
+        view = ast.Call(func=own.args[0], args=own.args[1:], keywords=own.keywords)
+        return ast.copy_location(view, node)
+    hop = _hop(node)
+    if hop is None:
+        return None
+    target, args, keywords = hop
+    bound = _partial_of_requests(target)
+    if bound is not None:
+        # A keyword the hop passes replaces the same keyword bound in the partial.
+        passed = {keyword.arg for keyword in keywords if keyword.arg is not None}
+        kept = [keyword for keyword in bound.keywords if keyword.arg not in passed]
+        view = ast.Call(
+            func=bound.args[0], args=[*bound.args[1:], *args], keywords=[*kept, *keywords]
+        )
+    elif isinstance(target, ast.Attribute):
+        view = ast.Call(func=target, args=args, keywords=keywords)
+    else:
+        return None
+    return ast.copy_location(view, node) if _is_requests_call(view) else None
+
+
+def _requests_calls(tree: ast.AST):
+    """``(node, view)`` for every request in ``tree``, each counted once.
+
+    ``to_thread(partial(requests.get, url))`` holds two nodes that would each be viewed as the
+    request: the hop, and the partial inside it. The hop is seen first and takes the partial
+    with it, so the request is checked, and counted, once.
+    """
+    consumed: set[int] = set()
+    for node in ast.walk(tree):
+        if id(node) in consumed:
+            continue
+        view = _requests_call_view(node)
+        if view is None:
+            continue
+        inner = _hop_partial(node)
+        if inner is not None:
+            consumed.add(id(inner))
+        yield node, view
 
 
 def _url_argument(node: ast.Call):
@@ -202,10 +288,7 @@ def _tree_violations(path: Path, tree: ast.AST, rel: Path | str):
     """
     assigns = _header_sources(path, tree)
     scopes = _enclosing_scopes(tree)
-    for node in ast.walk(tree):
-        call = _requests_call_view(node)
-        if call is None:
-            continue
+    for node, call in _requests_calls(tree):
         url = _url_argument(call)
         if url is None:
             continue
@@ -277,12 +360,10 @@ def test_the_census_finds_the_sites_it_polices():
     seen = 0
     for path in sorted(SRC.rglob("*.py")):
         tree = src_ast.parse_file(path)
-        for node in ast.walk(tree):
-            call = _requests_call_view(node)
-            if call is not None:
-                url = _url_argument(call)
-                if url is not None and _base_url_name(url) is not None:
-                    seen += 1
+        for _node, call in _requests_calls(tree):
+            url = _url_argument(call)
+            if url is not None and _base_url_name(url) is not None:
+                seen += 1
     assert seen >= 50, f"census found only {seen} base-URL call sites; the walker is likely blind"
 
 
@@ -363,3 +444,141 @@ def test_the_census_catches_a_stripped_header_on_a_long_call_hop():
     assert found == [
         "snippet.py:5: request to {API_BASE_URL} sends no headers -- 401 when auth is enabled"
     ], "the census no longer sees a bearer-less _long_to_thread(requests.post, ...) hop"
+
+
+# ``functools.partial(requests.<verb>, ...)`` binds the URL and the keywords before the thread
+# runs it, so the hop's own arguments hold neither. Each shape is spelled with both import styles.
+_PARTIAL_SPELLINGS = ("functools.partial", "partial")
+_PARTIAL_HOPS = {
+    "to_thread": "await asyncio.to_thread({p})",
+    "long_to_thread": "await _long_to_thread({p})",
+    "run_in_executor": "await loop.run_in_executor(None, {p})",
+    "standing_alone": "job = {p}",
+}
+
+
+def _partial_snippet(shape: str, spelling: str, partial_args: str, hop_args: str = "") -> str:
+    """``body`` for ``_snippet_violations``: a partial, in the given hop shape, on body line 2."""
+    p = f"{spelling}(requests.get, {partial_args})"
+    if hop_args and shape != "standing_alone":
+        p += f", {hop_args}"
+    prefix = "from functools import partial\n" if spelling == "partial" else "import functools\n"
+    call = _PARTIAL_HOPS[shape].format(p=p)
+    return f"{prefix}async def f(loop):\n    {call}\n"
+
+
+@pytest.mark.parametrize("spelling", _PARTIAL_SPELLINGS)
+@pytest.mark.parametrize("shape", _PARTIAL_HOPS)
+def test_the_census_catches_a_bearer_less_partial(shape: str, spelling: str):
+    found = _snippet_violations(_partial_snippet(shape, spelling, "f'{API_BASE_URL}/x', timeout=5"))
+    assert found == [
+        "snippet.py:6: request to {API_BASE_URL} sends no headers -- 401 when auth is enabled"
+    ], f"the census no longer sees a bearer-less {spelling}(requests.get, ...) ({shape})"
+
+
+@pytest.mark.parametrize("shape", _PARTIAL_HOPS)
+def test_the_census_catches_a_non_bearer_header_in_a_partial(shape: str):
+    found = _snippet_violations(
+        _partial_snippet(shape, "partial", "f'{API_BASE_URL}/x', headers={'X-Other': '1'}")
+    )
+    assert len(found) == 1 and "do not come from a bearer helper" in found[0], found
+
+
+@pytest.mark.parametrize("spelling", _PARTIAL_SPELLINGS)
+@pytest.mark.parametrize("shape", _PARTIAL_HOPS)
+def test_the_census_accepts_a_bearer_bound_in_a_partial(shape: str, spelling: str):
+    """Control: the headers come from a bearer helper, bound in the partial."""
+    assert (
+        _snippet_violations(
+            _partial_snippet(
+                shape, spelling, "f'{API_BASE_URL}/x', headers=_auth_headers(), timeout=5"
+            )
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize("shape", ["to_thread", "long_to_thread"])
+def test_the_census_adds_what_the_hop_passes_to_what_the_partial_binds(shape: str):
+    """The call's keywords and positionals are the partial's, then the hop's."""
+    bearer_in_hop = _partial_snippet(
+        shape, "partial", "f'{API_BASE_URL}/x'", "headers=_auth_headers()"
+    )
+    assert _snippet_violations(bearer_in_hop) == []
+    url_in_hop = (
+        "from functools import partial\n"
+        "async def f():\n"
+        f"    await {'asyncio.to_thread' if shape == 'to_thread' else '_long_to_thread'}("
+        "partial(requests.get, headers=_auth_headers()), f'{API_BASE_URL}/x')\n"
+    )
+    assert _snippet_violations(url_in_hop) == []
+    bare = (
+        "from functools import partial\n"
+        "async def f():\n"
+        f"    await {'asyncio.to_thread' if shape == 'to_thread' else '_long_to_thread'}("
+        "partial(requests.get), f'{API_BASE_URL}/x')\n"
+    )
+    assert len(_snippet_violations(bare)) == 1
+
+
+def test_the_census_ignores_a_partial_that_is_not_a_request():
+    """A partial of anything but a ``requests`` verb sends nothing, whatever its arguments."""
+    assert (
+        _snippet_violations(
+            "import functools\n"
+            "from functools import partial\n"
+            "async def f(loop, send):\n"
+            "    await asyncio.to_thread(partial(send, f'{API_BASE_URL}/x'), 1)\n"
+            "    await _long_to_thread(functools.partial(print, f'{API_BASE_URL}/x'))\n"
+            "    await loop.run_in_executor(None, partial(requests.Session))\n"
+            "    job = partial(send, f'{API_BASE_URL}/x', headers=None)\n"
+        )
+        == []
+    )
+
+
+def test_the_census_catches_a_bearer_less_run_in_executor_request():
+    found = _snippet_violations(
+        "async def f(loop):\n"
+        "    await loop.run_in_executor(None, requests.get, f'{API_BASE_URL}/x')\n"
+    )
+    assert found == [
+        "snippet.py:5: request to {API_BASE_URL} sends no headers -- 401 when auth is enabled"
+    ]
+
+
+@pytest.mark.parametrize("shape", ["to_thread", "long_to_thread"])
+def test_the_census_reads_the_keyword_the_hop_passes_over_the_one_the_partial_binds(shape: str):
+    """``partial`` calls with a keyword given at call time replace the one it binds, so the hop's wins."""
+    hop = "asyncio.to_thread" if shape == "to_thread" else "_long_to_thread"
+
+    def body(partial_kw: str, hop_kw: str) -> str:
+        return (
+            "from functools import partial\n"
+            "async def f():\n"
+            f"    await {hop}(partial(requests.get, f'{{API_BASE_URL}}/x', {partial_kw}), {hop_kw})\n"
+        )
+
+    # A good header bound in the partial is replaced by none: nothing is sent.
+    found = _snippet_violations(body("headers=_auth_headers()", "headers=None"))
+    assert len(found) == 1 and "do not come from a bearer helper" in found[0], found
+    # And the reverse: a bad one bound in the partial is replaced by a good one.
+    assert _snippet_violations(body("headers={'X-Other': '1'}", "headers=_auth_headers()")) == []
+
+
+@pytest.mark.parametrize("shape", ["to_thread", "long_to_thread"])
+def test_the_census_reads_the_url_the_hop_passes_over_the_one_the_partial_binds(shape: str):
+    hop = "asyncio.to_thread" if shape == "to_thread" else "_long_to_thread"
+
+    def body(partial_url: str, hop_url: str) -> str:
+        return (
+            "from functools import partial\n"
+            "async def f():\n"
+            f"    await {hop}(partial(requests.get, url={partial_url}, headers=None), url={hop_url})\n"
+        )
+
+    # The URL that is used is the local API's, and no bearer goes with it.
+    found = _snippet_violations(body("'http://elsewhere/x'", "f'{API_BASE_URL}/x'"))
+    assert len(found) == 1 and "do not come from a bearer helper" in found[0], found
+    # The URL that is used is another host's: not this guard's case.
+    assert _snippet_violations(body("f'{API_BASE_URL}/x'", "'http://elsewhere/x'")) == []
