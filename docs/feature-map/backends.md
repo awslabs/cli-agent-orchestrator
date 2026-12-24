@@ -172,6 +172,12 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   permitted keys use `cao launch --env KEY=VALUE`; `AWS_CONFIG_FILE` and
   `AWS_SHARED_CREDENTIALS_FILE` are blocked even with `--env`
   (`utils/forwarded_env.py:94-99`, `clients/tmux.py:1379-1400`).
+- **tmux can print half a row and still exit 0.** It stops expanding a format after
+  100 ms, and libtmux asks for more than a hundred fields per row, so on a busy machine a
+  few percent of listings come back short. CAO reads such a listing up to four times and
+  confirms "no such session" with `tmux has-session` (`clients/tmux.py`,
+  `_read_listing`, `_find_session`). `tmux listing parse failed … retrying` in the log is
+  this, and is harmless on its own; `Could not read tmux listing` means every try failed.
 - **CAO raises the global tmux `history-limit` to 50000.** Your own tmux windows on the
   same server get it too ([tmux.md](../tmux.md#scrollback-depth-history-limit)).
 - **On herdr-app, a native `error` status is ignored.** Inbox delivery also waits about

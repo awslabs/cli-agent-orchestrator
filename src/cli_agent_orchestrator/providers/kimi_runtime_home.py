@@ -105,7 +105,21 @@ DEFAULT_SOURCE_HOME_DIR_NAME = ".kimi-code"
 PRESERVE_FILES: Sequence[str] = ("config.toml", "tui.toml", "AGENTS.md", "mcp.json")
 
 #: Directories that carry user semantics and are copied when present.
-PRESERVE_DIRS: Sequence[str] = ("skills", "plugins", "credentials")
+PRESERVE_DIRS: Sequence[str] = ("skills", "plugins")
+
+#: The operator's login, *shared* with every worker through a directory link.
+#: Each token refresh replaces the refresh token and invalidates the old one, so
+#: a login has exactly one valid copy. When workers had their own copy, a refresh
+#: in a worker killed the operator's token; Kimi then wiped the stored login, and
+#: the only valid one was deleted with the worker.
+#:
+#: Both directories are needed. Kimi writes tokens in ``credentials/`` by
+#: renaming a file inside it, so the directory is linked, not the files.
+#: ``oauth/`` holds the lock that makes Kimi processes refresh one at a time.
+#: Consequence: ``/login`` and ``/logout`` in a worker apply to the operator too,
+#: exactly as in a second normal Kimi window. So do OAuth logins to MCP servers,
+#: which Kimi keeps in the same directories.
+SHARED_DIRS: Sequence[str] = ("credentials", "oauth")
 
 #: Kimi Code's workspace-trust store (A4). Snapshot-copied into every worker's
 #: runtime home so a decision the operator already made in normal Kimi is
@@ -157,8 +171,8 @@ MAX_TRUST_ENTRIES = 4096
 #: tests): the link is created, the source is never written, and a source home
 #: without ``bin/`` builds fine.
 #:
-#: **Known, accepted risk (A3-7).** These entries stay links, so they are the
-#: one place where the runtime home can still *reach back* into the real home.
+#: **Known, accepted risk (A3-7).** These entries stay links, so, like the
+#: login in :data:`SHARED_DIRS`, they can *reach back* into the real home.
 #: Two consequences are accepted rather than fixed, and are recorded here so the
 #: trade-off is a decision and not an oversight:
 #:
@@ -173,7 +187,6 @@ LINK_DIRS: Sequence[str] = ("bin",)
 
 #: Files whose *contents* are secrets. Always written 0600.
 SECRET_FILE_NAMES: Sequence[str] = ("config.toml", "mcp.json")
-SECRET_DIR_NAMES: Sequence[str] = ("credentials",)
 
 #: Runtime-generated state that must stay isolated. Listed for documentation and
 #: for tests that assert it is absent from a built home; the builder never looks
@@ -226,7 +239,8 @@ class RuntimeHomeResult:
     #: decision is visible rather than incidental.
     symlinked_dirs: Dict[str, str] = field(default_factory=dict)
     #: Preserved entries that were deliberately not materialised. See
-    #: ``_resolve_preserve_dir`` for the two reasons an entry is skipped.
+    #: ``_resolve_preserve_dir`` for the two reasons an entry is skipped. Also
+    #: holds :data:`SHARED_DIRS` when the login could not be shared.
     skipped_dirs: List[str] = field(default_factory=list)
     #: A4 — the workspace-trust snapshot. ``trust_records`` holds the relative
     #: paths of the opaque Kimi trust records copied into the runtime home;
@@ -517,10 +531,12 @@ class KimiCodeRuntimeHomeBuilder:
                 if was_symlink:
                     skipped_dirs.append(name)
                 continue
-            self._copy_tree(resolved, self._home / name, secret=name in SECRET_DIR_NAMES)
+            self._copy_tree(resolved, self._home / name)
             copied_dirs.append(name)
             if was_symlink:
                 symlinked_dirs[name] = str(resolved)
+
+        (linked_dirs if self._share_login() else skipped_dirs).extend(SHARED_DIRS)
 
         # A4 — snapshot the operator's existing trust decisions. This runs after
         # the preserve loop so a future Kimi release that moves the store into a
@@ -778,6 +794,40 @@ class KimiCodeRuntimeHomeBuilder:
 
     # -- filesystem helpers ----------------------------------------------
 
+    def _share_login(self) -> bool:
+        """Link :data:`SHARED_DIRS` to the source home, all of them or none.
+
+        Tokens without the shared lock would let two Kimi processes refresh at
+        once, and the loser wipes the login. A missing source directory is
+        created, as Kimi itself does on login, so that a first login made in a
+        worker is kept. There is no fallback to a copy: a copy is what loses the
+        login.
+        """
+
+        links: List[Path] = []
+        try:
+            targets: Dict[str, Path] = {}
+            for name in SHARED_DIRS:
+                src = self._source / name
+                if not src.exists() and not src.is_symlink() and self._source.is_dir():
+                    src.mkdir(mode=0o700, exist_ok=True)
+                target, _ = self._resolve_preserve_dir(src)
+                if target is None:
+                    raise NotADirectoryError(f"{src} is not a usable directory")
+                targets[name] = target.absolute()
+            for name, target in targets.items():
+                dst = self._home / name
+                if dst.is_symlink():
+                    dst.unlink()
+                os.symlink(target, dst, target_is_directory=True)
+                links.append(dst)
+        except OSError as exc:
+            for link in links:
+                link.unlink(missing_ok=True)
+            logger.warning("Kimi worker starts without your login: %s", exc)
+            return False
+        return True
+
     def _resolve_preserve_dir(self, src: Path) -> Tuple[Optional[Path], bool]:
         """Decide what to copy for a preserved directory entry (A3-7).
 
@@ -791,9 +841,8 @@ class KimiCodeRuntimeHomeBuilder:
         * a **real directory** is copied as before;
         * a **top-level symlink** is *materialised* — its resolved target's
           contents are copied and the link itself is never reproduced, so
-          nothing can be written back through it into the real location. This
-          holds for the credential-bearing entry too, which is written 0600 like
-          a real ``credentials/`` directory;
+          nothing can be written back through it into the real location
+          (:data:`SHARED_DIRS` use only the resolved target, for their link);
         * a link whose target is not a directory, or whose target would make the
           copy unbounded (:func:`_is_unbounded_target`), is **refused**: the
           entry is skipped, logged, and recorded in ``skipped_dirs``. The
@@ -1111,8 +1160,8 @@ class KimiCodeRuntimeHomeBuilder:
         os.chmod(dst, 0o600 if secret else (source_mode & 0o700) or 0o600)
 
     @classmethod
-    def _copy_tree(cls, src: Path, dst: Path, *, secret: bool) -> None:
-        """Copy a preserved directory tree, choosing the symlink policy by kind.
+    def _copy_tree(cls, src: Path, dst: Path) -> None:
+        """Copy a preserved directory tree.
 
         For ordinary preserved trees (``skills/``, ``plugins/``) an internal
         symlink is *user semantics*: a user may legitimately link a shared skills
@@ -1130,21 +1179,7 @@ class KimiCodeRuntimeHomeBuilder:
         home and did not exist in the runtime home. Those links are rebased to
         the absolute target they named in the source home (see
         :meth:`_rebase_external_relative_links`).
-
-        For a **secret** tree (``credentials/``, see :data:`SECRET_DIR_NAMES`)
-        that policy is wrong. A reproduced link is a *writable path from the
-        disposable runtime home back into shared or source state*: a Kimi write
-        through the runtime copy would mutate the operator's real credential
-        file. Secret trees therefore use :meth:`_copy_secret_tree`, which
-        materialises ordinary regular files as real 0600 files and *skips* every
-        symlink instead of reproducing it. That is the same conservative policy
-        :meth:`_copy_trust_tree` already applies to trust state, for the same
-        reason.
         """
-
-        if secret:
-            cls._copy_secret_tree(src, dst)
-            return
 
         shutil.copytree(
             src,
@@ -1177,84 +1212,9 @@ class KimiCodeRuntimeHomeBuilder:
                 except OSError:
                     source_mode = 0o600
                 try:
-                    os.chmod(child, 0o600 if secret else (source_mode & 0o700) or 0o600)
+                    os.chmod(child, (source_mode & 0o700) or 0o600)
                 except OSError:  # pragma: no cover
                     pass
-
-    @classmethod
-    def _copy_secret_tree(cls, src: Path, dst: Path) -> None:
-        """Copy a secret-bearing tree as real files, never as symlinks (P2).
-
-        A secret directory is credential state. Reproducing an internal symlink
-        here — the ordinary :meth:`_copy_tree` policy, which is correct for
-        ``skills/`` — leaves the runtime home holding *a writable path back out
-        of the home*: a Kimi write through the runtime copy mutates whatever the
-        link points at, which may be shared state the worker does not own (the
-        reproduction linked ``credentials/token.json`` at a file outside the
-        source home). Only real files and real directories are safe here, so:
-
-        * ordinary regular files are copied by content and forced to 0600;
-        * real directories are recreated 0700 and recursed **only** as real
-          directories. ``os.walk(followlinks=False)`` plus an explicit symlink
-          filter means a directory link is neither reproduced nor descended, so
-          a cyclic or unbounded walk through links is impossible;
-        * every symlink (file or directory, relative, absolute or dangling) and
-          every non-regular entry is **skipped** with a warning.
-
-        Skipping degrades one credential entry, never the launch: the runtime
-        home still builds. Nothing under ``dst`` is ever a symlink, so a write
-        through it can only reach a file the runtime home owns. This mirrors the
-        conservative policy of :meth:`_copy_trust_tree` for the same reason.
-        """
-
-        cls._secure_dir(dst)
-        for root, dirnames, filenames in os.walk(src, followlinks=False):
-            root_path = Path(root)
-            rel = root_path.relative_to(src)
-            target_root = dst / rel if str(rel) != "." else dst
-            cls._secure_dir(target_root)
-
-            # Reassign in place: ``os.walk`` reads this list to decide descent.
-            # A symlinked directory must be neither recreated nor entered.
-            kept_dirs: List[str] = []
-            for dirname in dirnames:
-                child = root_path / dirname
-                if child.is_symlink():
-                    logger.warning("kimi_runtime_home_secret_skip reason=symlink entry=%s", child)
-                    continue
-                kept_dirs.append(dirname)
-            dirnames[:] = kept_dirs
-
-            for filename in filenames:
-                child = root_path / filename
-                if child.is_symlink():
-                    logger.warning("kimi_runtime_home_secret_skip reason=symlink entry=%s", child)
-                    continue
-                try:
-                    source_mode = os.stat(child).st_mode
-                except OSError as exc:
-                    logger.warning(
-                        "kimi_runtime_home_secret_skip reason=unreadable entry=%s err=%s",
-                        child,
-                        exc,
-                    )
-                    continue
-                if not stat.S_ISREG(source_mode):
-                    logger.warning(
-                        "kimi_runtime_home_secret_skip reason=not-a-regular-file entry=%s",
-                        child,
-                    )
-                    continue
-                dest = target_root / filename
-                try:
-                    shutil.copyfile(child, dest, follow_symlinks=False)
-                    os.chmod(dest, 0o600)
-                except OSError as exc:
-                    logger.warning(
-                        "kimi_runtime_home_secret_skip reason=copy-failed entry=%s err=%s",
-                        child,
-                        exc,
-                    )
 
     @staticmethod
     def _rebase_external_relative_links(src: Path, dst: Path) -> None:

@@ -259,6 +259,38 @@ MCP_BOOT_ROW_RE = re.compile(
     re.IGNORECASE,
 )
 
+# MCP connection notices. Servers connect in the background, so a slow one is
+# reported whenever it settles, which can be after the user's message and before
+# the answer (measured on Kimi Code 2.10.2). The notice is chrome, but unlike the
+# other boot rows it says nothing about where the turn ends.
+MCP_NOTICE_ROW_RE = re.compile(r"^\s*MCP server \"[^\"]*\" \S")
+# The renderer colours the whole notice (green, or red for a failure), and a wrapped
+# one repeats the colour. A quote of it inside an answer has no such colour.
+MCP_NOTICE_STYLED_RE = re.compile(r"^\s*\x1b\[38;5;(\d+)mMCP server \"[^\"]*\" \S")
+
+# --- Activity rows (Kimi Code 2.10) --------------------------------------
+#
+# 2.10 folds reasoning and tool use into one title row, with a dim detail row
+# below it while the work is running:
+#
+#   `   ESC[38;5;244mThought for 1s, read 1 file, ran 1 command`
+#   `   ESC[38;5;244m$ ls -la`
+#   ` ESC[2m  └ Waiting for response`
+#
+# The words vary with the tool, so the title is identified by its indent and grey.
+# While running, a lighter band moves across the text, so the first letter can be
+# lighter when another grey follows at once. A Markdown quote is the one answer
+# row in the same grey, and it starts with `│`.
+ACTIVITY_TITLE_RE = re.compile(
+    r"^ {3}\x1b\[38;5;(?:244m|(?:24[5-9]|25[0-3])m(?=[^\x1b]+\x1b\[38;5;(?:24[4-9]|25[0-3])m))"
+    r"(?![\s│•●])"
+)
+# The row that closes a finished turn: "Worked for 5s · done 8:16 AM".
+TURN_SUMMARY_ROW_RE = re.compile(
+    r"^\s*\x1b\[38;5;244mWorked for \d+(?:\.\d+)?[hms](?: \d+[ms])*(?: · done\b[^\x1b]*)?"
+    r"\s*(?:\x1b\[[0-9;]*m)*\s*$"
+)
+
 # --- Status footer -------------------------------------------------------
 #
 # A footer row is recognised by *segments*, not by a substring search. Each
@@ -587,6 +619,8 @@ class KimiLineKind(enum.Enum):
     READY_INPUT_FRAME = "ready_input_frame"
     STATUS_FOOTER = "status_footer"
     BOOT_CHROME = "boot_chrome"
+    TURN_SUMMARY = "turn_summary"
+    MCP_NOTICE = "mcp_notice"
     TRUST_DIALOG = "trust_dialog"
     APPROVAL_DIALOG = "approval_dialog"
     CONTENT = "content"
@@ -630,6 +664,8 @@ CHROME_KINDS = frozenset(
         KimiLineKind.STATUS_FOOTER,
         KimiLineKind.READY_INPUT_FRAME,
         KimiLineKind.BOOT_CHROME,
+        KimiLineKind.TURN_SUMMARY,
+        KimiLineKind.MCP_NOTICE,
         KimiLineKind.TRUST_DIALOG,
         KimiLineKind.APPROVAL_DIALOG,
         KimiLineKind.IDLE_TIP,
@@ -660,6 +696,7 @@ TOOL_BLOCK_END_KINDS = frozenset(
         KimiLineKind.USER_INPUT,
         KimiLineKind.READY_INPUT_FRAME,
         KimiLineKind.STATUS_FOOTER,
+        KimiLineKind.TURN_SUMMARY,  # matched on its own colour
         KimiLineKind.LIVE_SPINNER,
         KimiLineKind.IDLE_TIP,
         KimiLineKind.TRUST_DIALOG,
@@ -1076,7 +1113,15 @@ def is_boot_chrome_line(clean_line: str, raw_line: str = "") -> bool:
         return True
     if WELCOME_BOX_BANNER_RE.match(clean_line) or WELCOME_BANNER_RE.match(clean_line):
         return True
+    if MCP_NOTICE_STYLED_RE.match(raw_line):
+        return True
     return bool(BOOT_MESSAGE_ROW_RE.match(clean_line) or MCP_BOOT_ROW_RE.match(clean_line))
+
+
+def is_mcp_notice_line(clean_line: str) -> bool:
+    """True for an MCP connection notice, which may appear in the middle of a turn."""
+
+    return bool(MCP_NOTICE_ROW_RE.match(clean_line))
 
 
 def is_status_footer_line(clean_line: str, raw_line: str = "") -> bool:
@@ -1524,6 +1569,23 @@ def _confirm_ready_frames(
     ]
 
 
+def is_waiting_above_composer(
+    rows: Sequence[Tuple[str, str, KimiLineKind]], composer_index: int
+) -> bool:
+    """True when a moon ``· Tip:`` row sits directly above the composer.
+
+    Up to 2.3 that row meant idle. Kimi Code 2.10 shows it during a turn, while it
+    waits for the model or a command, and removes it when the turn ends.
+    """
+
+    for raw, clean, kind in reversed(rows[:composer_index]):
+        if kind is KimiLineKind.BLANK or _FRAME_EDGE_OPEN_RE.match(clean):
+            continue
+        # The grey is required: an answer can end with the same words.
+        return is_idle_tip_line(clean, raw) and bool(REASONING_GREY_RE.search(raw))
+    return False
+
+
 def find_composer_prompt(rows: Sequence[Tuple[str, str, KimiLineKind]]) -> Optional[int]:
     """Find the prompt in a confirmed composer, including multiline drafts.
 
@@ -1749,6 +1811,9 @@ def classify_line(
     # --- chrome, structurally identified ---
     if is_boot_chrome_line(clean, raw):
         return KimiLineKind.BOOT_CHROME
+
+    if TURN_SUMMARY_ROW_RE.match(raw):
+        return KimiLineKind.TURN_SUMMARY
 
     if is_status_footer_line(clean, raw):
         return KimiLineKind.STATUS_FOOTER
@@ -2159,8 +2224,36 @@ def classify_rows(
         _swarm_progress_rows(raws, cleans, quoted) if semantics is SpinnerSemantics.CODE else {}
     )
 
+    notice_color: Optional[int] = None
+
     for index, (raw, clean, kind) in enumerate(zip(raws, cleans, kinds)):
         stripped = clean.strip()
+
+        if semantics is SpinnerSemantics.CODE:
+            notice = MCP_NOTICE_STYLED_RE.match(raw)
+            if notice:
+                notice_color = int(notice.group(1))
+                kind = KimiLineKind.MCP_NOTICE
+            elif notice_color is not None and stripped:
+                if is_drawn_in_foreground(raw, notice_color):
+                    kind = KimiLineKind.MCP_NOTICE  # a wrapped notice
+                else:
+                    notice_color = None
+            else:
+                notice_color = None
+                if capture_has_sgr and "\x1b" not in raw and is_mcp_notice_line(clean):
+                    kind = KimiLineKind.CONTENT  # quoted by the answer
+            # A title needs a turn to belong to and a blank row above it. Rows of an
+            # open tool, reasoning or fenced block belong to that block.
+            if (
+                kind is KimiLineKind.CONTENT
+                and submission_indices
+                and index > submission_indices[0]
+                and not in_reasoning
+                and not cleans[index - 1].strip()
+                and ACTIVITY_TITLE_RE.match(raw)
+            ):
+                kind = KimiLineKind.TOOL_CALL
 
         # --- submitted user message: a positive submission starts the block,
         #     and only the echo's own continuation styling extends it ---
@@ -2270,6 +2363,11 @@ def classify_rows(
                 continue
             # Inside a block: blank rows continue it, everything else is payload.
             result.append(kind if kind is KimiLineKind.BLANK else KimiLineKind.TOOL_CHROME)
+            continue
+
+        # A late MCP notice does not end the block it lands in.
+        if kind is KimiLineKind.MCP_NOTICE:
+            result.append(kind)
             continue
 
         # --- reasoning: the bullet opens the block, its own styling extends it ---

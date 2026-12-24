@@ -51,7 +51,7 @@ Row-level semantics for both dialects live in
 a managed path derived from the terminal id
 (``CAO_HOME_DIR/providers/kimi_code/<sha256(terminal_id)>/kimi-home``) rather
 than in a random scratch directory, so a terminal deleted after a cao-server
-restart can still have its copied credentials removed — see the managed-location
+restart can still have its copied secrets removed — see the managed-location
 section on :class:`KimiCliProvider`.
 """
 
@@ -1029,6 +1029,8 @@ class KimiCliProvider(BaseProvider):
             # A draft in the composer does not make the previous turn busy.
             rows = kt.classify_lines(pane, kt.SpinnerSemantics.CODE)
             composer_index = kt.find_composer_prompt(rows)
+            if composer_index is not None:
+                busy = busy or kt.is_waiting_above_composer(rows, composer_index)
             ready = re.search(NEW_TUI_STATUS_PATTERN, "\n".join(clean_rows))
             dialog = False
             for _, _, kind in reversed(rows):
@@ -1182,12 +1184,12 @@ class KimiCliProvider(BaseProvider):
     # Kimi Code runtime home: deterministic managed location
     # =====================================================================
     #
-    # The runtime home holds a snapshot of the operator's credentials, MCP
+    # The runtime home holds links to the operator's login and copies of the MCP
     # configuration and Kimi state, so it must not live in a random scratch
     # directory whose path exists only in the live provider instance. After a
     # cao-server restart the provider is rebuilt from database metadata — where
     # ``provider_variant`` is the only Kimi state persisted — the old temp path
-    # is unrecoverable, ``cleanup()`` becomes a no-op, and the copied credentials
+    # is unrecoverable, ``cleanup()`` becomes a no-op, and the copied secrets
     # stay on disk forever. Naming the directory deterministically from the
     # terminal id (mirroring ``minimax_code`` and ``grok_cli``) lets cleanup
     # recover it with neither a database column nor a persisted free-form path.
@@ -1249,8 +1251,7 @@ class KimiCliProvider(BaseProvider):
         """Return whether ``home`` is this terminal's managed runtime home.
 
         The home itself is deliberately allowed to be a symlink so cleanup can
-        unlink it without following its target — the same property that keeps a
-        linked credential path from being written through.
+        unlink it without following its target.
         """
 
         return home.name == RUNTIME_HOME_DIR_NAME and self._is_managed_terminal_dir(home.parent)
@@ -1619,7 +1620,7 @@ class KimiCliProvider(BaseProvider):
           isolated. That home is the terminal's deterministic managed directory
           (``CAO_HOME_DIR/providers/kimi_code/<terminal digest>/kimi-home``), not
           a random scratch path, so a terminal deleted after a cao-server restart
-          can still have its copied credentials removed.
+          can still have its copied secrets removed.
         * ``CAO_TERMINAL_ID`` is exported for the Kimi process: Kimi Code's stdio
           MCP children inherit the parent environment, so one export reaches
           every server (including user-level ones) without per-server injection.
@@ -1675,7 +1676,7 @@ class KimiCliProvider(BaseProvider):
         if terminal_dir.exists():
             # A previous lifecycle can be interrupted between build and cleanup
             # (crash, SIGKILL, restart), leaving a home that already carries the
-            # operator's credentials, MCP configuration and trust records. The
+            # operator's MCP configuration and trust records. The
             # new worker must not inherit any of it, so the validated directory
             # is reset first. The recursive delete is restricted to exactly the
             # path validated above and never follows the link case, which
@@ -3360,6 +3361,9 @@ class KimiCliProvider(BaseProvider):
         braille indicator glyph or an SGR sequence. The other anchors are already
         confirmed structurally: a composer needs its frame, a dialog needs the
         whole dialog, and the footer is measured text.
+
+        An MCP connection notice never anchors: a slow server reports after the
+        user's message, above the answer.
         """
 
         echo_idx = -1
@@ -3379,7 +3383,10 @@ class KimiCliProvider(BaseProvider):
             kind = kinds[index]
             if kind is kt.KimiLineKind.BOOT_CHROME:
                 raw = raw_lines[index] if raw_lines and index < len(raw_lines) else ""
-                if not KimiCliProvider._boot_chrome_is_shaped(raw, kt.strip_sgr(raw)):
+                clean = kt.strip_sgr(raw)
+                if kt.is_mcp_notice_line(clean):
+                    continue
+                if not KimiCliProvider._boot_chrome_is_shaped(raw, clean):
                     continue
             elif kind not in end_anchors:
                 continue
@@ -3426,6 +3433,17 @@ class KimiCliProvider(BaseProvider):
                 last_tool_index = i
 
         publish_start = start if last_tool_index is None else last_tool_index + 1
+        # Kimi Code 2.10 can add an activity row after its last words ("Updated
+        # todos"). Once the turn is closed by its summary row, nothing more is
+        # coming, so the answer is the last segment that has one.
+        window = kinds[start:end]
+        if last_tool_index is not None and kt.KimiLineKind.TURN_SUMMARY in window:
+            finals = [i for i in range(start, end) if kinds[i] is kt.KimiLineKind.FINAL_BULLET]
+            if finals and finals[-1] < last_tool_index:
+                publish_start = 1 + max(
+                    (i for i in range(start, finals[-1]) if kinds[i] is kt.KimiLineKind.TOOL_CALL),
+                    default=start - 1,
+                )
 
         answers: List[str] = []
         region_kinds: List[kt.KimiLineKind] = []
@@ -3725,7 +3743,7 @@ class KimiCliProvider(BaseProvider):
         keeps the terminal's lifecycle metadata so a later DELETE can finish the
         removal. ``True`` is only returned after the home's absence is
         re-checked, because a success that leaves the operator's copied
-        credentials on disk is the exact leak this path closes.
+        secrets on disk is the exact leak this path closes.
         """
 
         home = self._managed_runtime_home()
@@ -3763,7 +3781,7 @@ class KimiCliProvider(BaseProvider):
         terminal.
 
         The managed-home removal is **not** gated on the dialect. Kimi Code
-        copies the operator's credentials, MCP configuration and Kimi state into
+        links the operator's login and copies MCP configuration and Kimi state into
         a deterministic managed directory, and that is exactly why the path is
         derived from the terminal id: the provider object is rebuilt from
         terminal metadata after a cao-server restart, where ``_temp_dir`` is

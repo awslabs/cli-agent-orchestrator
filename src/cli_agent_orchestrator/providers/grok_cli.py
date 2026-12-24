@@ -24,6 +24,7 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 import tempfile
 import threading
 from collections import Counter
@@ -55,6 +56,32 @@ logger = logging.getLogger(__name__)
 
 class ProviderError(Exception):
     """Exception raised for Grok CLI provider-specific errors."""
+
+
+#: Grok also runs the hooks of the user's Claude Code and Cursor setup, and while
+#: any such hook exists it asks for folder trust in every directory. A private
+#: ``GROK_HOME`` has no saved answer, so each worker would stop at that dialog.
+#: Turning the hooks off removes the reason to ask without trusting the folder:
+#: a directory with its own ``.mcp.json`` or ``.grok/`` still gets the dialog.
+_VENDOR_HOOKS_OFF = """
+[compat.claude]
+hooks = false
+
+[compat.cursor]
+hooks = false
+"""
+
+#: Grok replays a snapshot of the user's login shell before every command. With a
+#: large zsh setup that took over a minute of CPU per command (Grok 1.0.116). The
+#: worker's pane is already a login shell, so ``PATH`` and exports are inherited;
+#: only aliases and shell functions are lost.
+_SHELL_SNAPSHOT_OFF = """
+[toolset.bash]
+login_shell_capture = false
+"""
+
+#: ``grok inspect`` reads local files only; measured at 0.15 s.
+_INSPECT_TIMEOUT_SECONDS = 10.0
 
 
 #: CAO transport name → the ``type`` value Grok's TOML expects.
@@ -578,7 +605,52 @@ class GrokCliProvider(BaseProvider):
             except FileNotFoundError:
                 pass
 
-    def _prepare_grok_home(self, mcp_servers: Optional[dict[str, Any]]) -> Path:
+    @staticmethod
+    def _user_plugins_with_hooks(binary: str, home: Path) -> list[str]:
+        """Names of the user's own plugins whose hooks make Grok ask for folder trust.
+
+        ``[compat.claude] hooks`` does not cover hooks bundled in Claude Code
+        plugins, so those plugins are disabled by name. Grok is asked rather than
+        the plugin folders read, because it owns the discovery rules. ``home`` is
+        the working directory, which keeps repository plugins out of the answer.
+        On failure the list is empty and startup still reports the trust dialog.
+        """
+        try:
+            result = subprocess.run(
+                [binary, "inspect", "--json"],
+                cwd=home,
+                env={**os.environ, "GROK_HOME": str(home)},
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=_INSPECT_TIMEOUT_SECONDS,
+                check=True,
+            )
+            report = json.loads(result.stdout)
+            user_plugins = {p["name"] for p in report["plugins"] if p.get("scope") == "user"}
+            waiting = {
+                hook["source"].get("plugin_name")
+                for hook in report["hooks"]
+                if hook.get("waitsForFolderTrust") and hook["source"].get("type") == "plugin"
+            }
+            return sorted(user_plugins & waiting)
+        except (
+            OSError,
+            subprocess.SubprocessError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            logger.warning(
+                "Could not list Grok plugins with hooks (%s); Grok may ask for folder trust",
+                type(exc).__name__,
+            )
+            return []
+
+    def _prepare_grok_home(
+        self, mcp_servers: Optional[dict[str, Any]], binary: Optional[str] = None
+    ) -> Path:
         home = self._home_path()
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(home, 0o700)
@@ -591,7 +663,13 @@ class GrokCliProvider(BaseProvider):
         if auth_source.is_file() and not auth_link.exists():
             auth_link.symlink_to(auth_source)
 
-        self._atomic_write_private(home / "config.toml", self._render_mcp_config(mcp_servers))
+        config = self._render_mcp_config(mcp_servers) + _VENDOR_HOOKS_OFF + _SHELL_SNAPSHOT_OFF
+        self._atomic_write_private(home / "config.toml", config)
+        plugins = self._user_plugins_with_hooks(binary, home) if binary else []
+        if plugins:
+            names = ", ".join(_toml_string(name) for name in plugins)
+            config += f"\n[plugins]\ndisabled = [{names}]\n"
+            self._atomic_write_private(home / "config.toml", config)
         self._grok_home = home
         self._grok_home_root = home.parent
         return home
@@ -606,7 +684,7 @@ class GrokCliProvider(BaseProvider):
 
         profile = self._load_profile()
         mcp_servers = profile.mcpServers if profile is not None else None
-        home = self._prepare_grok_home(mcp_servers)
+        home = self._prepare_grok_home(mcp_servers, binary)
 
         # CAO owns child profiles, terminal accounting, callbacks, and tool
         # boundaries. ``--no-subagents`` alone only blocks spawn_subagent;

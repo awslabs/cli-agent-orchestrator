@@ -107,8 +107,12 @@ class TmuxLookupError(RuntimeError):
     trailing empty field. Any row that yields fewer than 125 values — a
     session/window/pane that disappears mid-listing, or a trailing field this
     tmux build simply omits — raises ``ValueError('zip() argument 2 is shorter
-    than argument 1')`` instead of degrading. Under load (many concurrent CAO
-    sessions polling the same tmux server) that race fires constantly.
+    than argument 1')`` instead of degrading. Newer releases, 0.70.0 included,
+    count the values first and raise ``LibTmuxException`` ("tmux output could not
+    be parsed") for the same short row. Under load (many concurrent CAO sessions
+    polling the same tmux server) that fires constantly: tmux stops expanding a
+    format after 100 ms (``FORMAT_TIME_LIMIT`` in its ``format.c``) and prints
+    what it has so far, with exit code 0.
 
     This exception exists so the failure cannot masquerade as a missing session.
     Everything else in this module signals a *genuine* absence with a plain
@@ -126,8 +130,8 @@ class TmuxLookupError(RuntimeError):
     failed, re-runnable teardown with the registry left intact (#498), the
     fail-CLOSED direction.
 
-    Treat it as transient and retryable — ``TmuxClient`` already retries the
-    read once before raising.
+    Treat it as transient and retryable — ``TmuxClient`` already repeats the
+    read (``_LISTING_ATTEMPTS``) before raising.
     """
 
 
@@ -898,19 +902,38 @@ class TmuxClient:
     # retryable, non-fatal condition instead of a raw ValueError that reads
     # like "not found" one layer up.
 
-    # Short pause before the single retry so the mid-listing race (a pane or
+    # Reads in total. tmux cuts a few percent of the rows short on a busy
+    # machine, so one retry still fails often enough to break a long run.
+    _LISTING_ATTEMPTS = 4
+
+    # Short pause before each retry so the stall or mid-listing race (a pane or
     # session vanishing between tmux's enumeration and its output) has settled.
     # Deliberately tiny: get_history() is called from the FIFO pipe-liveness
     # watchdog loop, which must not be stalled by a slow retry.
     _LISTING_RETRY_DELAY_S = 0.05
 
+    @staticmethod
+    def _is_parse_failure(error: Exception) -> bool:
+        """Whether libtmux raised ``error`` because it could not parse a row.
+
+        Older libtmux raises the ``ValueError`` of a strict ``zip``; 0.70.0
+        raises a plain ``LibTmuxException``, the type it also uses for every
+        error tmux itself reports, so only the message tells the two apart.
+        ``test_tmux_lookup_error.py`` pins that message against the installed
+        libtmux.
+        """
+        return isinstance(error, ValueError) or (
+            isinstance(error, LibTmuxException) and "could not be parsed" in str(error)
+        )
+
     @classmethod
     def _read_listing(cls, description: str, read: Callable[[], _T]) -> _T:
-        """Run one libtmux listing read, retrying ONCE on a parse failure.
+        """Run one libtmux listing read, repeating it on a parse failure.
 
         ``read`` must contain nothing but libtmux attribute access / query
-        calls. That invariant is what lets us classify *any* ``ValueError``
-        escaping it as a libtmux parse failure rather than matching on
+        calls, and may raise ``ValueError`` itself for a listing it can tell is
+        incomplete. That invariant is what lets us classify *any* ``ValueError``
+        escaping it as an unreadable listing rather than matching on
         CPython's ``zip()`` message text (which is not part of any contract).
         Callers therefore raise their own "not found" ``ValueError``s outside
         the callable, never inside it.
@@ -923,24 +946,50 @@ class TmuxClient:
             Whatever ``read`` returns.
 
         Raises:
-            TmuxLookupError: The read failed to parse twice in a row.
+            TmuxLookupError: ``_LISTING_ATTEMPTS`` reads in a row failed to parse.
         """
-        try:
-            return read()
-        except ValueError as first_error:
-            logger.warning(
-                "tmux listing parse failed (%s): %s — retrying once", description, first_error
-            )
+        attempt = 1
+        while True:
+            try:
+                return read()
+            except (ValueError, LibTmuxException) as error:
+                if not cls._is_parse_failure(error):
+                    raise
+                if attempt >= cls._LISTING_ATTEMPTS:
+                    raise TmuxLookupError(
+                        f"Could not read tmux listing ({description}): {error}. "
+                        f"The tmux server output failed to parse {attempt} times; this is "
+                        "transient and says nothing about whether the target still exists."
+                    ) from error
+                logger.warning(
+                    "tmux listing parse failed (%s): %s — retrying (%d/%d)",
+                    description,
+                    error,
+                    attempt,
+                    cls._LISTING_ATTEMPTS - 1,
+                )
+            attempt += 1
+            time.sleep(cls._LISTING_RETRY_DELAY_S)
 
-        time.sleep(cls._LISTING_RETRY_DELAY_S)
-        try:
-            return read()
-        except ValueError as second_error:
-            raise TmuxLookupError(
-                f"Could not read tmux listing ({description}): {second_error}. "
-                "The tmux server output failed to parse twice; this is transient "
-                "and says nothing about whether the target still exists."
-            ) from second_error
+    # ``Server.sessions`` catches a parse failure itself and returns an EMPTY
+    # list, so the two reads below never see the error. Both ask ``has-session``
+    # before believing an absence: it answers through its exit code, which
+    # leaves tmux no output to cut short.
+
+    def _list_all_sessions(self) -> List[Session]:
+        """Return every session on the server.
+
+        Raises:
+            TmuxLookupError: The session listing could not be read.
+        """
+
+        def read() -> List[Session]:
+            sessions = list(self.server.sessions)
+            if not sessions and self._has_session_via_cli():
+                raise ValueError("no sessions listed, but tmux has some")
+            return sessions
+
+        return self._read_listing("list-sessions", read)
 
     def _find_session(self, session_name: str) -> Optional[Session]:
         """Return the named session, or None if it is genuinely absent.
@@ -953,12 +1002,16 @@ class TmuxClient:
         ``if not session:`` checks below meaningful.
 
         Raises:
-            TmuxLookupError: The session listing could not be parsed.
+            TmuxLookupError: The session listing could not be read.
         """
-        return self._read_listing(
-            f"list-sessions for session '{session_name}'",
-            lambda: self.server.sessions.get(session_name=session_name, default=None),
-        )
+
+        def read() -> Optional[Session]:
+            session = self.server.sessions.get(session_name=session_name, default=None)
+            if session is None and self._has_session_via_cli(session_name):
+                raise ValueError("the session is not listed, but tmux has it")
+            return session
+
+        return self._read_listing(f"list-sessions for session '{session_name}'", read)
 
     def _find_window(
         self, session: Session, session_name: str, window_name: str
@@ -1120,9 +1173,13 @@ class TmuxClient:
         if session is None or self._find_window(session, session_name, terminal_name):
             return None
         pane = self._find_marked_pane(session, session_name, terminal_name)
-        if pane is None or not pane.pane_id or not pane.window.window_id:
+        if pane is None or not pane.pane_id:
             return None
-        return pane.window.window_id, pane.pane_id
+        window_id = self._read_listing(
+            f"window of the pane marked '{terminal_name}' in '{session_name}'",
+            lambda: pane.window.window_id,
+        )
+        return (window_id, pane.pane_id) if window_id else None
 
     def web_view_attach_command(self, session_name: str, terminal_name: str) -> List[str]:
         """``web_view_attach_argv`` for a terminal that may live as a pane.
@@ -1253,28 +1310,32 @@ class TmuxClient:
         return False
 
     @staticmethod
-    def _has_session_via_cli(session_name: str) -> Optional[bool]:
+    def _has_session_via_cli(session_name: Optional[str] = None) -> Optional[bool]:
         """Parse-free ``tmux has-session`` probe used when a listing won't parse.
+
+        Without a name it answers whether the server has any session at all.
 
         Returns:
             True/False when tmux answered, None when we could not even ask
             (invalid name, or the tmux binary is unavailable) — in which case
             the caller must keep reporting "unknown" rather than "gone".
         """
-        try:
-            target = f"={validate_tmux_name(session_name, 'session_name')}"
-        except ValueError as e:
-            logger.error("Cannot build tmux has-session target: %s", e)
-            return None
+        command = ["tmux", "has-session"]
+        if session_name is not None:
+            try:
+                command += ["-t", f"={validate_tmux_name(session_name, 'session_name')}"]
+            except ValueError as e:
+                logger.error("Cannot build tmux has-session target: %s", e)
+                return None
         try:
             result = subprocess.run(
-                ["tmux", "has-session", "-t", target],
+                command,
                 capture_output=True,
                 text=True,
                 check=False,
             )
         except OSError as e:
-            logger.error("Failed to run `tmux has-session -t %s`: %s", target, e)
+            logger.error("Failed to run `%s`: %s", " ".join(command), e)
             return None
         # tmux exits non-zero both for "no such session" and "no server
         # running"; both mean the session does not exist.
@@ -1494,31 +1555,45 @@ class TmuxClient:
                 # or new-session's stderr) and must never land here: that
                 # session belongs to someone else. So any of these three
                 # means "our session may exist but we cannot see it".
-                # Tear it down through the parse-free CLI: otherwise
-                # the caller's rollback never fires (it only knows the session
-                # was created once this method RETURNS) and the retry is
-                # blocked by "Session already exists" with a dead pane.
-                logger.error(
-                    f"Could not read back new tmux session {session_name}: {e}. "
-                    "Removing any session tmux created before re-raising"
-                )
-                # The kill also fails when there is nothing to kill, so ask
-                # tmux before telling the caller a retry is blocked.
-                removed = (
-                    self._kill_via_cli(session_name)
-                    or self._has_session_via_cli(session_name) is False
-                )
-                if not removed:
+                # Look it up first: tmux made it, so killing it would throw
+                # away a good session over one unreadable reply.
+                try:
+                    created = self._find_session(session_name)
+                except Exception as lookup_error:
+                    logger.warning(f"Could not look up new session {session_name}: {lookup_error}")
+                    created = None
+                if created is None:
+                    # Tear it down through the parse-free CLI: otherwise
+                    # the caller's rollback never fires (it only knows the
+                    # session was created once this method RETURNS) and the
+                    # retry is blocked by "Session already exists" with a dead
+                    # pane.
+                    logger.error(
+                        f"Could not read back new tmux session {session_name}: {e}. "
+                        "Removing any session tmux created before re-raising"
+                    )
+                    # The kill also fails when there is nothing to kill, so ask
+                    # tmux before telling the caller a retry is blocked.
+                    removed = (
+                        self._kill_via_cli(session_name)
+                        or self._has_session_via_cli(session_name) is False
+                    )
+                    if not removed:
+                        raise TmuxLookupError(
+                            f"Could not read back new tmux session '{session_name}': {e}. "
+                            "It could not be removed, so a retry with the same name may be "
+                            f"refused; run `tmux kill-session -t '={session_name}'` first."
+                        ) from e
                     raise TmuxLookupError(
                         f"Could not read back new tmux session '{session_name}': {e}. "
-                        "It could not be removed, so a retry with the same name may be "
-                        f"refused; run `tmux kill-session -t '={session_name}'` first."
+                        "Any partially created session has been removed; the launch "
+                        "can be retried with the same name."
                     ) from e
-                raise TmuxLookupError(
-                    f"Could not read back new tmux session '{session_name}': {e}. "
-                    "Any partially created session has been removed; the launch "
-                    "can be retried with the same name."
-                ) from e
+                logger.warning(
+                    f"Could not read back new tmux session {session_name}: {e}. "
+                    "Found it with a second lookup"
+                )
+                session = created
 
             # Keep mouse-wheel input inside tmux. With mouse mode disabled,
             # tmux forwards wheel events to the foreground application as
@@ -1560,11 +1635,15 @@ class TmuxClient:
             # window-renamed hook that renames it right back -- best-effort,
             # a failure here should not block getting a working session.
             try:
-                original_window_id = session.windows[0].window_id
+                hook_window = self._read_listing(
+                    f"list-windows for the anti-rename hook of '{session_name}'",
+                    lambda: session.windows[0],
+                )
+                original_window_id = hook_window.window_id
                 if original_window_id is None:
                     raise RuntimeError("new window has no window_id")
                 quoted_name = "'" + window_name.replace("'", "'\\''") + "'"
-                session.windows[0].cmd(
+                hook_window.cmd(
                     "set-hook",
                     "-t",
                     original_window_id,
@@ -1686,7 +1765,7 @@ class TmuxClient:
             if window_shell:
                 kwargs["window_shell"] = window_shell
 
-            window = session.new_window(**kwargs)
+            window = self._new_window(session, session_name, kwargs)
             # See create_session(): the window carries its terminal id so
             # teardown can prove ownership instead of trusting a reusable name.
             window.set_option(TERMINAL_ID_OPTION, terminal_id)
@@ -1725,9 +1804,40 @@ class TmuxClient:
             logger.error(f"Failed to create window in session {session_name}: {e}")
             raise
 
-    @staticmethod
+    def _new_window(self, session: Session, session_name: str, kwargs: dict) -> Window:
+        """``session.new_window``, surviving an unreadable read-back.
+
+        libtmux creates the window and then lists it to build its ``Window``.
+        If that listing does not parse, the window exists and nobody owns it, so
+        find it by the name it was given, skipping a window that already carries
+        a terminal id. Any other failure is raised as it is.
+
+        Raises:
+            TmuxLookupError: The window could not be told apart from another of
+                the same name, or its listing would not read.
+        """
+        try:
+            return session.new_window(**kwargs)
+        except (ValueError, LibTmuxException) as e:
+            if not self._is_parse_failure(e):
+                raise
+            window_name = kwargs["window_name"]
+            windows = self._read_listing(
+                f"list-windows for new window '{session_name}:{window_name}'",
+                lambda: [w for w in session.windows if w.name == window_name],
+            )
+            windows = [w for w in windows if self._read_scoped_option(w, "-w") is None]
+            if len(windows) != 1:
+                raise TmuxLookupError(
+                    f"Could not read back new tmux window '{session_name}:{window_name}': {e}. "
+                    f"{len(windows)} unclaimed windows carry that name"
+                ) from e
+            return windows[0]
+
     def _open_host_window(
+        self,
         session: Session,
+        session_name: str,
         host_window_name: str,
         working_directory: str,
         window_shell: Optional[str],
@@ -1741,9 +1851,9 @@ class TmuxClient:
         }
         if window_shell:
             kwargs["window_shell"] = window_shell
-        window = session.new_window(**kwargs)
-        TmuxClient._caption_panes(window, host_window_name)
-        return window.panes[0]
+        window = self._new_window(session, session_name, kwargs)
+        self._caption_panes(window, host_window_name)
+        return self._find_first_pane(window, session_name, host_window_name)
 
     @staticmethod
     def _window_sets_own_border(window: Window) -> bool:
@@ -1871,7 +1981,12 @@ class TmuxClient:
                 # terminal makes it, and takes its first pane — otherwise the mode
                 # would fall back to windows forever under its own defaults.
                 pane = self._open_host_window(
-                    session, host_window_name, working_directory, window_shell, pane_env
+                    session,
+                    session_name,
+                    host_window_name,
+                    working_directory,
+                    window_shell,
+                    pane_env,
                 )
             else:
                 try:
@@ -2317,9 +2432,9 @@ class TmuxClient:
                 must never look like "there are no sessions".
         """
 
-        def read() -> List[Dict[str, str]]:
+        try:
             sessions: List[Dict[str, str]] = []
-            for session in self.server.sessions:
+            for session in self._list_all_sessions():
                 # Check if session has attached clients
                 is_attached = len(getattr(session, "attached_sessions", [])) > 0
 
@@ -2332,9 +2447,6 @@ class TmuxClient:
                     }
                 )
             return sessions
-
-        try:
-            return self._read_listing("list-sessions", read)
         except TmuxLookupError:
             raise
         except Exception as e:
@@ -2525,7 +2637,7 @@ class TmuxClient:
         # the same terminal id twice and refuse the cleanup as ambiguous.
         return [
             session
-            for session in self._read_listing("list-sessions", lambda: list(self.server.sessions))
+            for session in self._list_all_sessions()
             if not is_web_view_session(session.name)
         ]
 
