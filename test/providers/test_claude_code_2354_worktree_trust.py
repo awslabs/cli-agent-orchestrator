@@ -386,3 +386,60 @@ def test_the_legacy_footer_wrapped_at_30_columns_is_read():
     assert "ate · Esc to cancel" in narrow
     assert trust_dialog_on_screen(narrow) is True
     assert trust_cursor_on_trust_row(narrow) is True
+
+
+# --- Fourth Copilot review on #1958 --------------------------------------------------------
+
+
+def _selected_dialog() -> str:
+    text = strip_terminal_escapes(_screen()).rstrip("\n")
+    return text.replace("❯ No, exit", "  No, exit").replace(
+        "   Yes, I trust this repository", " ❯ Yes, I trust this repository"
+    )
+
+
+def test_a_new_prompt_after_the_footer_is_not_a_wrapped_footer():
+    """The footer rows are joined and must make a whole footer. Text of a new prompt after
+    the footer is not part of it, so no trust Enter goes to that prompt."""
+    after = _selected_dialog() + "\nAllow network access\nYes\n"
+    assert trust_dialog_on_screen(after) is False
+    assert trust_cursor_on_trust_row(after) is False
+
+
+def test_the_footer_split_inside_words_at_16_columns_is_read():
+    text = (
+        "Trust this repository?\n"
+        "❯ 1. Yes, I trust this repository\n"
+        "  2. No, exit\n"
+        "enter to confir\nm · esc to cance\nl\n"
+    )
+    assert trust_dialog_on_screen(text) is True
+    assert trust_cursor_on_trust_row(text) is True
+
+
+_TITLELESS_MENU = (
+    "Pick one:\n"
+    "❯ 1. Yes, I trust this repository\n"
+    "  2. No, exit\n"
+    " enter to confirm · esc to cancel\n"
+)
+
+
+def test_a_menu_with_the_trust_rows_and_no_trust_title_is_not_the_trust_dialog():
+    """ "No, exit" alone does not make the trust dialog. Without a trust title the menu is a
+    question for the user: the status stays waiting, and startup sends no Enter to it."""
+    assert trust_dialog_on_screen(_TITLELESS_MENU) is False
+    assert trust_cursor_on_trust_row(_TITLELESS_MENU) is False
+
+
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_a_titleless_menu_reads_as_waiting_on_the_screen_path(mock_backend):
+    provider = _provider(mock_backend)
+    status = provider.get_status_from_screen(_TITLELESS_MENU.split("\n"))
+    assert status == TerminalStatus.WAITING_USER_ANSWER
+
+
+def test_a_titleless_capture_is_a_trust_card_but_not_a_live_trust_dialog():
+    """The raw tail can miss the title, so the card is a trust card. Its approve needs the
+    cursor check, which needs the title, so it is deny-only (see the AG-UI tests)."""
+    assert classify_reason("claude_code", _TITLELESS_MENU) == "claude-code:trust_prompt"

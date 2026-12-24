@@ -784,29 +784,49 @@ _TRUST_TITLES = tuple(
 # 2.1.351 draws the path, three rows of text and a link row between them, and a 30-column
 # pane wraps them into many rows.
 _TRUST_TITLE_ROWS_ABOVE_MAX = 40
-# The "No" label of the trust dialog since 2.1.250. With it, the dialog is known also when its
-# title is not in the text, as in the raw stream the AG-UI bridge reads (its last 1024
-# characters).
-_TRUST_NO_EXIT_LABEL = "No, exit"
-# The rows the trust dialog draws under its last option row: its own footer
-# ("enter to confirm · esc to cancel") and the rule a named session draws under a dialog.
-# The key is followed by white space, not a word boundary: "↓" is not a word character.
-_TRUST_FOOTER_ROW = re.compile(
-    r"(?i)^[ \t]*(?:enter|esc|↑/↓)(?=\s)[^\n]*\bto (?:confirm|cancel|navigate|select)\b"
+# The hints of the trust dialog's footer, by version: "enter to confirm · esc to cancel"
+# (2.1.351 and later) and "Enter to select · ↑/↓ to navigate · Esc to cancel" (older). A
+# footer is these hints joined by "·". A narrow pane wraps a footer anywhere, also inside a
+# word ("enter to confir" / "m · esc to cance" / "l" at 16 columns), so the footer rows are
+# joined and compared with all white space removed and in lower case.
+_TRUST_FOOTER_HINTS = frozenset(
+    re.sub(r"\s+", "", hint)
+    for hint in (
+        "enter to confirm",
+        "enter to select",
+        "esc to cancel",
+        "↑/↓ to navigate",
+    )
 )
-# The rest of a footer that a narrow pane wrapped, such as "to cancel" (24 columns) or
-# "ate · Esc to cancel" (the legacy footer at 30 columns): footer words, "·" and the arrow
-# keys only. A prompt box ("❯ /exit") or a rule has other characters, so it is not a tail.
-_TRUST_FOOTER_TAIL_ROW = re.compile(r"^[ \t]*[A-Za-z·↑↓][A-Za-z·↑/↓ \t]*$")
 # The end of an option row that a narrow pane wrapped: one word, such as "er" of "folder".
 _TRUST_WORD_ROW = re.compile(r"^[ \t]*[A-Za-z']+$")
-# At most this many rows of a wrapped footer follow its first row.
-_TRUST_FOOTER_TAIL_ROWS_MAX = 2
+# At most this many rows hold one footer: the 16-column footer is three rows.
+_TRUST_FOOTER_ROWS_MAX = 4
 _TRUST_RULE_ROW = re.compile(r"^[ \t]*─{8,}")
 # At most this many non-blank rows follow the trust row in a live dialog: the "No" row
-# (older versions draw it under "Yes"), the footer, a footer row that a narrow pane wrapped,
-# and a session-name rule.
-_TRUST_ROWS_BELOW_MAX = 6
+# (older versions draw it under "Yes") and the end of it that a narrow pane wrapped, the
+# footer rows, and a session-name rule.
+_TRUST_ROWS_BELOW_MAX = 7
+
+
+def _trust_footer_state(rows: List[str]) -> Optional[bool]:
+    """Whether ``rows``, joined, are a trust dialog footer.
+
+    True when they are a whole footer (``_TRUST_FOOTER_HINTS`` joined by "·"), False when
+    they are the start of one and more rows can complete it, and None when they are not a
+    footer. Any other text, such as a prompt row after the footer, gives None.
+    """
+    joined = re.sub(r"\s+", "", "".join(rows)).lower()
+    hints = joined.split("·")
+    if not hints[0]:
+        return None
+    if any(hint not in _TRUST_FOOTER_HINTS for hint in hints[:-1]):
+        return None
+    if hints[-1] in _TRUST_FOOTER_HINTS:
+        return True
+    if hints[-1] == "" or any(h.startswith(hints[-1]) for h in _TRUST_FOOTER_HINTS):
+        return False
+    return None
 
 
 def _trust_yes_row(row: str) -> bool:
@@ -841,7 +861,7 @@ def _trust_rows(text: str) -> List[str]:
     return joined
 
 
-def _live_trust_option_rows(text: str) -> Optional[List[str]]:
+def _live_trust_option_rows(text: str, require_title: bool = True) -> Optional[List[str]]:
     """The option rows of the workspace trust dialog when it is what ``text`` ends with.
 
     All of these must be true:
@@ -849,14 +869,18 @@ def _live_trust_option_rows(text: str) -> Optional[List[str]]:
     * the last trust row is an option row with the exact label (``Yes, I trust this folder``
       or ``Yes, I trust this repository``) and nothing after it;
     * a ``No...`` option row is next to it (above it since 2.1.351, below it before);
-    * only the dialog's own rows follow the options, in this order: the footer, the rest of a
-      footer that a narrow pane wrapped (``_TRUST_FOOTER_TAIL_ROWS_MAX`` rows) and a
-      session-name rule, at most ``_TRUST_ROWS_BELOW_MAX`` rows in all;
-    * the dialog's title (``_TRUST_TITLES``) is above the options, or the No row is exactly
-      ``No, exit``.
+    * only the dialog's own rows follow the options, in this order: the footer (a whole
+      ``_TRUST_FOOTER_HINTS`` footer, which a narrow pane can wrap over
+      ``_TRUST_FOOTER_ROWS_MAX`` rows) and a session-name rule, at most
+      ``_TRUST_ROWS_BELOW_MAX`` rows in all;
+    * the dialog's title (``_TRUST_TITLES``) is above the options. With ``require_title``
+      False this is not checked: only for a capture that can miss the title (see
+      ``trust_dialog_shape_in_capture``).
 
+    A footer cut at the very end of ``text`` (the capture ends inside it) still counts.
     The same words in a file preview, in agent text, in a shell banner or in another menu do not
-    have this shape. Returns ``None`` when the dialog is not there.
+    have this shape. A menu with the trust row and "No, exit" but no trust title is not the
+    trust dialog either. Returns ``None`` when the dialog is not there.
     """
     rows = _trust_rows(text)
     yes_index = next((i for i in range(len(rows) - 1, -1, -1) if _trust_yes_row(rows[i])), None)
@@ -867,10 +891,10 @@ def _live_trust_option_rows(text: str) -> Optional[List[str]]:
         return None
     options = [rows[yes_index]]
     first_option = yes_index
-    # The order of the rows under the options: 0 = options, 1 = footer, 2 = footer tail,
-    # 3 = rule. Each kind comes only after the kinds before it, and only the tail repeats.
+    # The order of the rows under the options: 0 = options, 1 = footer started (a capture
+    # can end here), 2 = footer whole, 3 = rule. Each kind comes only after the kinds before it.
     stage = 0
-    tail_rows = 0
+    footer: List[str] = []
     no_tail = False
     for row in below:
         match = _TRUST_OPTION_ROW.match(row)
@@ -878,16 +902,14 @@ def _live_trust_option_rows(text: str) -> Optional[List[str]]:
             options.append(row)
         elif stage == 0 and len(options) == 2 and not no_tail and _TRUST_WORD_ROW.match(row):
             no_tail = True  # the end of a "No, don't trust this folder" row that wrapped
-        elif stage == 0 and _TRUST_FOOTER_ROW.match(row):
-            stage = 1
         elif (
-            stage in (1, 2)
-            and tail_rows < _TRUST_FOOTER_TAIL_ROWS_MAX
-            and _TRUST_FOOTER_TAIL_ROW.match(row)
+            stage in (0, 1, 2)
+            and len(footer) < _TRUST_FOOTER_ROWS_MAX
+            and (_trust_footer_state(footer + [row]) is not None)
         ):
-            stage = 2
-            tail_rows += 1
-        elif stage in (1, 2) and _TRUST_RULE_ROW.match(row):
+            footer.append(row)
+            stage = 2 if _trust_footer_state(footer) else 1
+        elif stage == 2 and _TRUST_RULE_ROW.match(row):
             stage = 3
         else:
             return None
@@ -897,8 +919,7 @@ def _live_trust_option_rows(text: str) -> Optional[List[str]]:
             return None
         options.insert(0, rows[yes_index - 1])
         first_option = yes_index - 1
-    no_row = next(row for row in options if not _trust_yes_row(row))
-    if no_row.strip().lstrip("❯>").strip().split(". ", 1)[-1] == _TRUST_NO_EXIT_LABEL:
+    if not require_title:
         return options
     above_text = re.sub(
         r"\s+", "", "".join(rows[max(first_option - _TRUST_TITLE_ROWS_ABOVE_MAX, 0) : first_option])
@@ -911,6 +932,18 @@ def _live_trust_option_rows(text: str) -> Optional[List[str]]:
 def trust_dialog_on_screen(text: str) -> bool:
     """Whether ``text`` ends with the workspace trust dialog (see ``_live_trust_option_rows``)."""
     return _live_trust_option_rows(text) is not None
+
+
+def trust_dialog_shape_in_capture(text: str) -> bool:
+    """Whether ``text`` ends with the option rows and footer of the trust dialog, title or not.
+
+    Only for a capture that can miss the title, such as the raw tail the AG-UI bridge reads
+    (its last 1024 characters). It names a card, nothing more: the card's approve still needs
+    ``trust_cursor_on_trust_row`` on the live screen, which needs the title. The status
+    detectors and startup use ``trust_dialog_on_screen``, so a menu with the same rows and no
+    trust title stays a question for the user there.
+    """
+    return _live_trust_option_rows(text, require_title=False) is not None
 
 
 def trust_cursor_on_trust_row(text: str) -> bool:

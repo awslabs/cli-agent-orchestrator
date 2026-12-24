@@ -39,6 +39,9 @@ from cli_agent_orchestrator.providers.claude_code import (
     PLAN_APPROVE_KEEP_MODE_OPTION as CLAUDE_PLAN_KEEP_MODE_OPTION,
 )
 from cli_agent_orchestrator.providers.claude_code import (
+    TRUST_PROMPT_PATTERN as CLAUDE_TRUST_PATTERN,
+)
+from cli_agent_orchestrator.providers.claude_code import (
     WAITING_USER_ANSWER_PATTERN as CLAUDE_WAITING_PATTERN,
 )
 from cli_agent_orchestrator.providers.claude_code import (
@@ -56,6 +59,9 @@ from cli_agent_orchestrator.providers.claude_code import (
 )
 from cli_agent_orchestrator.providers.claude_code import (
     trust_dialog_on_screen as claude_trust_dialog_on_screen,
+)
+from cli_agent_orchestrator.providers.claude_code import (
+    trust_dialog_shape_in_capture as claude_trust_dialog_shape_in_capture,
 )
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN as CODEX_TRUST_PATTERN
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN_V2 as CODEX_TRUST_PATTERN_V2
@@ -162,8 +168,11 @@ def _classify_local(provider: str, raw_prompt: str) -> str:
         text = _plain_text(raw_prompt)
         # Trust prompt takes priority (it also matches WAITING pattern sometimes). The
         # dialog's shape is checked, not its words: a file preview with the words sits above
-        # a permission dialog, which must not be offered the trust approve.
-        if claude_trust_dialog_on_screen(text):
+        # a permission dialog, which must not be offered the trust approve. The raw tail can
+        # miss the title, so the option rows and footer alone also name a trust card. Its
+        # approve still needs the cursor on the trust row of a whole dialog (title included)
+        # on the live screen, so such a card is deny-only when the title is not there.
+        if claude_trust_dialog_on_screen(text) or claude_trust_dialog_shape_in_capture(text):
             return "trust_prompt"
         # The bypass-mode warning and the model-upgrade nudge are answered by CAO itself at
         # startup, and Enter on them is the wrong answer: the cursor is on "No, exit" (Claude
@@ -189,6 +198,13 @@ def _classify_local(provider: str, raw_prompt: str) -> str:
         # the plan dialog, whose own footer ("... · esc to cancel") the rule also reads.
         if claude_footer_waiting_on_screen([r for r in text.split("\n") if r.strip()][-25:]):
             return "permission_request"
+        # The trust words with no whole trust dialog: a capture that lost the title (the raw
+        # fallback passes only the last 1024 characters) or that is cut. It is a trust card, so
+        # its approve is offered and sent only when the live screen shows the cursor on the
+        # trust row of a whole trust dialog. Otherwise the card is deny-only. It comes after
+        # the permission and plan checks, so the words in a preview above them do not count.
+        if re.search(CLAUDE_TRUST_PATTERN, text):
+            return "trust_prompt"
         return "unknown_prompt"
 
     elif provider == "kiro_cli":

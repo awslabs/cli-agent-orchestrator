@@ -183,8 +183,9 @@ def test_trust_prompt_with_cursor_gaps_is_still_trust_prompt():
 
 
 def test_trust_prompt_with_a_cut_off_title_is_still_trust_prompt():
-    """The bridge passes the last 1024 characters, so the title can be cut off. The exact
-    "No, exit" row still marks the trust dialog."""
+    """The bridge passes the last 1024 characters, so the title can be cut off. The option
+    rows and the footer still name a trust card. Its approve needs the title on the live
+    screen, so it is deny-only (``test_a_titleless_trust_menu_is_deny_only``)."""
     raw = (
         "❯\x1b[1C1.\x1b[1CYes,\x1b[1CI\x1b[1Ctrust\x1b[1Cthis\x1b[1Cfolder\r\n"
         "  2.\x1b[1CNo,\x1b[1Cexit\r\n Enter to confirm · Esc"

@@ -1111,12 +1111,35 @@ def test_trust_card_keeps_approve_on_the_numbered_layout_with_the_cursor_on_the_
 
 
 def test_the_trust_words_alone_get_no_approve():
-    """The trust words with no option rows and no title are not the trust dialog, so the card is
-    not a trust card, and the trust approve (an Enter on the trust row) is not offered."""
-    _, delivery, interrupt, _ = _card("Yes, I trust this folder")
+    """The trust words with no option rows and no title are a cut capture, not a whole trust
+    dialog. The card is a trust card, so it is never an unchecked Enter: approve needs the
+    cursor on the trust row of a whole dialog, which is not there, so it is deny-only and an
+    approve is refused with no key sent."""
+    construct, delivery, interrupt, _ = _card("Yes, I trust this folder")
 
-    assert interrupt.reason == "claude-code:unknown_prompt"
+    assert interrupt.reason == "claude-code:trust_prompt"
+    assert interrupt.options == ["deny"]
+    with pytest.raises(ValueError):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
     assert delivery.sent == []
+    assert delivery.keys == []
+
+
+def test_a_titleless_trust_menu_is_deny_only():
+    """A menu with the trust rows and "No, exit" but no trust title: the card is a trust card
+    (the raw tail can miss the title), and its approve is not offered or sent."""
+    menu = (
+        "Pick one:\n❯ 1. Yes, I trust this repository\n  2. No, exit\n"
+        " enter to confirm · esc to cancel"
+    )
+    construct, delivery, interrupt, _ = _card(menu)
+
+    assert interrupt.reason == "claude-code:trust_prompt"
+    assert interrupt.options == ["deny"]
+    with pytest.raises(ValueError):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    assert delivery.sent == []
+    assert delivery.keys == []
 
 
 @pytest.mark.parametrize(
