@@ -28,6 +28,7 @@ from test.api.test_backlog_attempts import (  # noqa: F401
     rows,
     tables,
 )
+from test.fixtures.backlog_refresh import only_the_tests_own_passes  # noqa: F401
 from uuid import uuid4
 
 import click
