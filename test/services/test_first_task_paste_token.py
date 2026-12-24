@@ -11,7 +11,9 @@ The fixture screens are real captures with made-up text
 """
 
 import asyncio
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -453,20 +455,12 @@ def test_inbox_and_step_recovery_send_nothing_for_a_kimi_token(inbox):
 # ------------------------------------------------------------------ the operator is told
 
 
-@pytest.mark.parametrize(
-    "box_held_it,delete_on_failure,cao_deletes,kept",
-    [
-        (True, False, None, True),
-        (True, None, True, False),  # CAO owns teardown: no box is left to clear
-        (True, None, False, True),  # an external owner keeps the worker
-        (False, False, None, False),
-    ],
-    ids=["held-kept", "held-torn-down", "held-kept-by-owner", "empty-kept"],
-)
-@pytest.mark.asyncio
-async def test_task_not_started_says_when_its_box_still_held_something(
-    box_held_it, delete_on_failure, cao_deletes, kept
-):
+@contextmanager
+def deferred_first_task(composer, *, cao_deletes=None):
+    """A worker whose first task never starts and whose input box reads *composer*.
+
+    Yields the provider, the backend, the status monitor and the report the caller gets.
+    """
     provider = MagicMock()
     provider.initialize = AsyncMock(return_value=True)
     provider.shell_baseline = "bash"
@@ -477,9 +471,7 @@ async def test_task_not_started_says_when_its_box_still_held_something(
     provider.requires_execution_evidence = False
     provider.supports_direct_status_probe = False
     provider.execution_evidence_ambiguous = False
-    provider.extract_current_composer.return_value = (
-        ComposerPasteToken("300 lines ▸", 300, "lines") if box_held_it else ""
-    )
+    provider.extract_current_composer.return_value = composer
     metadata = {
         "tmux_session": "s",
         "tmux_window": "w",
@@ -508,14 +500,68 @@ async def test_task_not_started_says_when_its_box_still_held_something(
         backend.supports_event_inbox.return_value = False
         backend.get_history.return_value = ""
         backend.get_pane_current_command.return_value = "kiro-cli"
-        await ts._schedule_deferred_init(
-            provider, "t1", TASK, None, None, delete_on_failure=delete_on_failure
+        yield SimpleNamespace(
+            provider=provider, backend=backend, status_monitor=status_monitor, surface=surface
         )
 
-    kwargs = surface.await_args.kwargs
+
+@pytest.mark.parametrize(
+    "box_held_it,delete_on_failure,cao_deletes,kept",
+    [
+        (True, False, None, True),
+        (True, None, True, False),  # CAO owns teardown: no box is left to clear
+        (True, None, False, True),  # an external owner keeps the worker
+        (False, False, None, False),
+    ],
+    ids=["held-kept", "held-torn-down", "held-kept-by-owner", "empty-kept"],
+)
+@pytest.mark.asyncio
+async def test_task_not_started_says_when_its_box_still_held_something(
+    box_held_it, delete_on_failure, cao_deletes, kept
+):
+    composer = ComposerPasteToken("300 lines ▸", 300, "lines") if box_held_it else ""
+    with deferred_first_task(composer, cao_deletes=cao_deletes) as worker:
+        await ts._schedule_deferred_init(
+            worker.provider, "t1", TASK, None, None, delete_on_failure=delete_on_failure
+        )
+
+    kwargs = worker.surface.await_args.kwargs
     assert kwargs["kind"] == "task_not_started"
     assert ("which CAO did not paste over" in kwargs["message"]) is box_held_it
     assert ("Check and clear that box" in kwargs["message"]) is kept
+
+
+@pytest.mark.parametrize("gone", ["status-error", "back-at-the-shell"])
+@pytest.mark.parametrize(
+    "composer",
+    # A token too small for the task gets no Enter, so the refused re-send is the first step.
+    [ComposerPasteToken("9 lines ▸", 9, "lines"), "someone else's draft"],
+    ids=["token", "text"],
+)
+@pytest.mark.asyncio
+async def test_a_refused_re_send_still_reports_a_provider_that_exited(composer, gone):
+    # The task was typed once, then the provider went away. "Re-assign the task"
+    # (task_not_started) would be wrong advice: nobody knows what the task did.
+    with deferred_first_task(composer) as worker:
+        typed = worker.backend.send_keys
+        if gone == "status-error":
+            worker.status_monitor.get_status.side_effect = lambda *a, **k: (
+                TerminalStatus.ERROR if typed.called else TerminalStatus.IDLE
+            )
+        else:
+            worker.backend.get_pane_current_command.side_effect = lambda *a, **k: (
+                "bash" if typed.called else "kiro-cli"
+            )
+        await ts._schedule_deferred_init(worker.provider, "t1", TASK, None, None)
+
+    typed.assert_called_once()
+    worker.backend.send_special_key.assert_not_called()
+    worker.surface.assert_awaited_once()
+    kwargs = worker.surface.await_args.kwargs
+    assert kwargs["kind"] == "provider_exited_after_dispatch"
+    assert kwargs["exception_type"] == "ProviderExitedInputBlockedError"
+    assert "effect is unknown" in kwargs["message"]
+    assert "Re-assign the task" not in kwargs["message"]
 
 
 def test_a_step_recovery_with_a_probe_pastes_nothing_onto_other_text():
