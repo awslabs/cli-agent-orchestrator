@@ -463,6 +463,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     tags=tags,
                     terminal_context=terminal_context,
                     occurred_at=occurred_at,
+                    _background_compile=False,  # this loop ends with the save
                 )
             )
         except ValueError as e:

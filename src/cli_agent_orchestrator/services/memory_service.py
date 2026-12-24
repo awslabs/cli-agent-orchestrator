@@ -1199,6 +1199,7 @@ class MemoryService:
         receipt_source_verified: bool = True,
         _restore_expected_content: Optional[str] = None,
         _allow_provider_import: bool = False,
+        _background_compile: bool = True,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1224,6 +1225,10 @@ class MemoryService:
         the same key is reported with a version-pinned undo hint. Other keys
         are never automatically superseded.
         ``auto_supersede=False`` skips that step (``restore()`` itself).
+
+        ``_background_compile=False`` leaves out the LLM compile. A caller whose event loop
+        ends with this call (``asyncio.run``) needs it: the loop would cancel the compile
+        while its CLI is starting, and Python 3.12 then waits forever.
         """
         key, scope_id, tags = self._validate_store_request(
             content,
@@ -1581,7 +1586,12 @@ class MemoryService:
             # would only regurgitate the canonical ``# {key}`` header.
             last_compiled_at: Optional[datetime] = None
             try:
-                if is_update and compile_mode_available and compile_mode == "llm":
+                if (
+                    _background_compile
+                    and is_update
+                    and compile_mode_available
+                    and compile_mode == "llm"
+                ):
                     self._schedule_background_compile(
                         scope=scope,
                         scope_id=scope_id,
