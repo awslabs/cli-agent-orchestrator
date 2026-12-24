@@ -4250,7 +4250,7 @@ class MemoryService:
         matches = _prefer_given_key(matches, key)
         matched_scopes = list(dict.fromkeys(memory.scope for memory in matches))
         if scope is None and len(matched_scopes) > 1:
-            raise MemoryAmbiguousScopeError(sanitised, matched_scopes)
+            raise MemoryAmbiguousScopeError(matches[0].key, matched_scopes)
         memory = matches[0]
         if opened is not None:
             opened.append(memory)

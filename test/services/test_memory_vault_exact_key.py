@@ -4,9 +4,14 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from cli_agent_orchestrator.clients.database import Base
+from cli_agent_orchestrator.clients.database import Base, MemoryRelationshipModel
 from cli_agent_orchestrator.services import memory_service, settings_service
-from cli_agent_orchestrator.services.memory_service import MemoryNotFoundError, MemoryService
+from cli_agent_orchestrator.services.memory_service import (
+    MemoryAmbiguousScopeError,
+    MemoryNotFoundError,
+    MemoryService,
+    resolve_project_id,
+)
 from cli_agent_orchestrator.services.vault import reader, reconcile
 from cli_agent_orchestrator.services.vault.config import FolderMapping, VaultConfig, VaultSpec
 
@@ -14,25 +19,51 @@ LONG_NAME = "Why the brass valve must be turned before the iron one is opened"
 
 
 @pytest.fixture
-def open_vault(tmp_path, monkeypatch):
-    """Index real vault notes and return the service that reads them."""
+def engine(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'state.db'}")
+    Base.metadata.create_all(engine)
+    return engine
 
-    def build(notes: dict[str, str]) -> MemoryService:
-        folder = tmp_path / "vault" / "Notes"
-        folder.mkdir(parents=True)
-        for name, text in notes.items():
-            (folder / f"{name}.md").write_text(text, encoding="utf-8")
+
+@pytest.fixture
+def vault_edges(engine):
+    """Read the stored relationship rows as (source, target, status)."""
+
+    def read() -> set[tuple[str, str, str]]:
+        with sessionmaker(bind=engine)() as db:
+            rows = db.query(MemoryRelationshipModel).all()
+            return {(row.source_key, row.target_key, row.status) for row in rows}
+
+    return read
+
+
+@pytest.fixture
+def open_vault(tmp_path, monkeypatch, engine):
+    """Index real vault notes and return the service that reads them.
+
+    A second call replaces the notes, so one that is left out is deleted.
+    """
+
+    def build(notes: dict[str, str], project_notes: dict[str, str] | None = None) -> MemoryService:
+        for name, texts in (("Notes", notes), ("Project", project_notes or {})):
+            folder = tmp_path / "vault" / name
+            folder.mkdir(parents=True, exist_ok=True)
+            for old in folder.glob("*.md"):
+                old.unlink()
+            for title, text in texts.items():
+                (folder / f"{title}.md").write_text(text, encoding="utf-8")
         vault = VaultSpec(
             id="exact-key",
             root=str(tmp_path / "vault"),
             managed_folder="CAO",
             mappings=[
                 FolderMapping(folder="Notes", scope="global"),
+                FolderMapping(
+                    folder="Project", scope="project", scope_id=resolve_project_id(tmp_path)
+                ),
                 FolderMapping(folder="CAO", scope="agent", scope_id="writer", writable=True),
             ],
         )
-        engine = create_engine(f"sqlite:///{tmp_path / 'state.db'}")
-        Base.metadata.create_all(engine)
         session = sessionmaker(bind=engine)
         monkeypatch.setattr(reconcile, "SessionLocal", session)
         monkeypatch.setattr(reader, "SessionLocal", session)
@@ -97,3 +128,53 @@ async def test_a_key_shaped_like_a_path_opens_nothing(open_vault, key):
 
     with pytest.raises(MemoryNotFoundError):
         await service.get_memory(key, scope="global")
+
+
+DOUBLE = "---\ncao: {key: my--key}\n---\nDouble hyphen."
+SINGLE = "---\ncao: {key: my-key}\n---\nSingle hyphen."
+
+
+def test_links_from_and_to_a_double_hyphen_key_are_stored_under_that_key(open_vault, vault_edges):
+    open_vault(
+        {"Double": f"{DOUBLE} [[Other]]", "Other": "---\ncao: {key: other}\n---\nSee [[Double]]."}
+    )
+
+    assert vault_edges() == {("my--key", "other", "active"), ("other", "my--key", "active")}
+
+
+def test_deleting_a_double_hyphen_note_removes_its_links_and_no_others(
+    open_vault, vault_edges, engine
+):
+    others = {"Single": f"{SINGLE} [[Other]]", "Other": "---\ncao: {key: other}\n---\nPlain."}
+    open_vault({"Double": f"{DOUBLE} [[Other]]", **others})
+    assert vault_edges() == {("my--key", "other", "active"), ("my-key", "other", "active")}
+    with sessionmaker(bind=engine)() as db:
+        # A rejection is only kept while its row is, so a wrong purge would lose it.
+        db.query(MemoryRelationshipModel).filter_by(source_key="my-key").one().status = "rejected"
+        db.commit()
+
+    open_vault(others)
+
+    assert vault_edges() == {("my-key", "other", "rejected")}
+
+
+@pytest.mark.asyncio
+async def test_a_key_stored_as_given_wins_over_its_sanitised_form_in_another_scope(
+    open_vault, tmp_path
+):
+    service = open_vault({"Double": DOUBLE}, project_notes={"Single": SINGLE})
+    context = {"cwd": str(tmp_path)}
+
+    for key, scope in (("my--key", "global"), ("my-key", "project")):
+        note = await service.get_memory(key, terminal_context=context)
+        assert (note["key"], note["scope"]) == (key, scope)
+
+
+@pytest.mark.asyncio
+async def test_an_ambiguous_scope_names_the_key_that_matched(open_vault, tmp_path):
+    service = open_vault({"Double": DOUBLE}, project_notes={"Double": DOUBLE})
+
+    with pytest.raises(MemoryAmbiguousScopeError) as caught:
+        await service.get_memory("my--key", terminal_context={"cwd": str(tmp_path)})
+
+    assert caught.value.key == "my--key"
