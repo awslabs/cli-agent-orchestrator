@@ -20,6 +20,7 @@ a longer per-profile override -- see ``TestKimiInitTimeoutWiring`` /
 """
 
 from pathlib import Path
+from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import patch
 
 import pytest
@@ -260,7 +261,7 @@ class TestStartupPromptHandlerHonorsOuterTimeout:
             0.0,  # last_prompt_time = 0
             100.0,  # iter1 now: 100<180 (alive), gap 100<1000 -> trust prompt -> handled
             100.0,  # last_prompt_time reset to 100 — trust no longer ends the loop
-            101.0,  # iter2 now: 101<180, gap 1<1000 -> version banner -> return
+            101.0,  # iter2 now: 101<180, gap 1<1000 -> composer drawn -> return
         ]
         # Two frames, not a constant return_value: accepting trust no longer
         # returns (the model-upgrade nudge can render after it), so the loop needs
@@ -269,7 +270,7 @@ class TestStartupPromptHandlerHonorsOuterTimeout:
         # being answered a second time.
         mock_backend.get_history.side_effect = [
             "Yes, I trust this folder",
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
 
         provider = ClaudeCodeProvider("t1", "sess", "win")

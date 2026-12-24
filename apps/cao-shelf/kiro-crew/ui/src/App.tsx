@@ -6,56 +6,21 @@ import { AllHistory } from './components/AllHistory'
 import { Button } from './components/Button'
 import { RemoteControlIntro } from './components/RelayControls'
 import { RelayDialog } from './components/RelayDialog'
-import { Section } from './components/Section'
+import { Section } from 'shelf-core-ui/Section'
 import { SessionCard } from './components/SessionCard'
 import { Settings } from './components/Settings'
 import { StartDialog } from './components/StartDialog'
 import { type StopTarget, StopDialog } from './components/StopDialog'
 import { HonestLine, type TierKey, type TierVisibility, TierToggles } from './components/TierToggles'
 import { ShelfContext } from './context'
-import { ageSince, fmtAge, hours } from './format'
+import { ageSince, fmtAge, hours } from 'shelf-core-ui/format'
+import { caoProblem, groupByTier, loadTiers, TIER_KEY } from 'shelf-core-ui/logic/shelf'
 import { useShelf } from './hooks/useShelf'
-import { CSS } from './styles'
-import type { Session, ShelfResponse } from './types'
+import { CSS } from 'shelf-core-ui/styles'
+import type { Session } from 'shelf-core-ui/types'
 
-const TIER_KEY = 'cao-shelf:tiers'
-const DEFAULT_TIERS: TierVisibility = { needs_you: true, live: true, parked: true, stale: false }
-
-function loadTiers(): TierVisibility {
-  try {
-    const raw = JSON.parse(localStorage.getItem(TIER_KEY) ?? 'null') as Partial<TierVisibility> | null
-    if (raw && typeof raw === 'object') {
-      return {
-        needs_you: raw.needs_you ?? DEFAULT_TIERS.needs_you,
-        live: raw.live ?? DEFAULT_TIERS.live,
-        parked: raw.parked ?? DEFAULT_TIERS.parked,
-        stale: raw.stale ?? DEFAULT_TIERS.stale,
-      }
-    }
-  } catch {
-    /* unreadable: use defaults */
-  }
-  return DEFAULT_TIERS
-}
-
-type Problem = { kind: 'unreachable' | 'auth' | 'incompatible' | 'error' | 'address'; text: string }
-
-function caoProblem(d: ShelfResponse): Problem | null {
-  if (d.cao.reachable) return null
-  const url = d.cao.base_url
-  switch (d.cao.error?.code) {
-    case 'cao_auth_required':
-      return { kind: 'auth', text: 'CAO answered 401 or 403: it has authentication on. This version of the CAO Shelf cannot sign in to an auth-enabled CAO.' }
-    case 'cao_incompatible':
-      return { kind: 'incompatible', text: `CAO at ${url} answered in a shape this version does not understand: ${d.cao.error.message}` }
-    case 'cao_error':
-      return { kind: 'error', text: `CAO at ${url} returned an error: ${d.cao.error.message}` }
-    case 'forbidden_host':
-      return { kind: 'address', text: `The CAO address ${url} is not allowed. Only http on 127.0.0.1, localhost or ::1 works. Change it in Settings.` }
-    default:
-      return { kind: 'unreachable', text: `CAO is not reachable at ${url}.` }
-  }
-}
+const CLOCK_MS = 15000
+const REASON_ID = 'cs-reason'
 
 /** A state that holds `Date.now()` and refreshes every `ms`, so ages on screen keep moving. */
 function useClock(ms: number): number {
@@ -66,9 +31,6 @@ function useClock(ms: number): number {
   }, [ms])
   return t
 }
-
-const CLOCK_MS = 15000
-const REASON_ID = 'cs-reason'
 
 export default function App() {
   const api = useShelfApi()
@@ -116,8 +78,8 @@ export default function App() {
   const problem = data ? caoProblem(data) : null
   const noSnapshot = !!data && !data.cao.reachable && !data.stale_snapshot
   const backendDown = !!error
-  const disabledReason = backendDown ? 'The CAO Shelf backend is not reachable.' : problem ? 'CAO is not reachable.' : null
   // one banner says why actions are off; the controls it turns off point at it
+  const disabledReason = backendDown ? 'The CAO Shelf backend is not reachable.' : problem ? 'CAO is not reachable.' : null
   const problemBanner = !!problem && !!data && !noSnapshot
   const backendBanner = backendDown && !!data
   const reasonId = disabledReason && (problemBanner || backendBanner) ? REASON_ID : undefined
@@ -137,11 +99,7 @@ export default function App() {
     [api, disabledReason, reasonId, announce, refresh, now],
   )
 
-  const grouped = useMemo(() => {
-    const g: Record<TierKey, Session[]> = { needs_you: [], live: [], parked: [], stale: [] }
-    for (const s of data?.sessions ?? []) g[s.tier].push(s)
-    return g
-  }, [data])
+  const grouped = useMemo(() => groupByTier(data?.sessions ?? []), [data])
 
   const subtitle =
     data && !noSnapshot
@@ -158,13 +116,13 @@ export default function App() {
   // the dialog follows the live session while it is open, and keeps the last copy if it goes away
   const remoteSession = remote ? (data?.sessions.find((x) => x.name === remote.name) ?? remote) : null
 
+  // with zero sessions the empty state holds the one Start session
   const zeroSessions = !!data && !noSnapshot && data.sessions.length === 0
   const startButton = (
     <Button primary onClick={() => setStart(true)} disabled={!!disabledReason} title={disabledReason ?? undefined} aria-describedby={reasonId}>
       Start session
     </Button>
   )
-  // with zero sessions the empty state holds the one Start session
   const header = <PageHeader title="CAO Shelf" subtitle={subtitle} actions={zeroSessions ? undefined : startButton} />
 
   let body

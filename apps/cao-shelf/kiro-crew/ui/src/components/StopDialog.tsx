@@ -2,20 +2,12 @@ import { ErrorNotice, Modal } from '@kirocrew/app-sdk/ui'
 import { useEffect, useRef, useState } from 'react'
 import { toShelfError } from '../api'
 import { useShelfCtx } from '../context'
-import { ageWords } from '../format'
-import type { StopExecuteResponse, StopPlan } from '../types'
+import { ageWords } from 'shelf-core-ui/format'
+import { OUTCOME, type StopTarget } from 'shelf-core-ui/logic/stops'
+import type { StopExecuteResponse, StopPlan } from 'shelf-core-ui/types'
 import { Button } from './Button'
 
-export type StopTarget = { scope: 'stale' } | { scope: 'named'; name: string }
-
-const OUTCOME: Record<StopExecuteResponse['results'][number]['outcome'], string> = {
-  stopped: 'stopped',
-  skipped_changed: 'skipped, it changed since the list was made',
-  skipped_working: 'skipped, it is working or waiting',
-  skipped_not_in_plan: 'skipped, it was not in the list',
-  not_found: 'already gone',
-  failed: 'failed',
-}
+export type { StopTarget } from 'shelf-core-ui/logic/stops'
 
 /** One dialog, two entry points. Nothing is ticked at first; only ticked, listed sessions are sent.
  *  Closing it stops nothing, so Escape and a backdrop click close it, except while a stop is in flight. */

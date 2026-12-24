@@ -38,6 +38,7 @@ from cli_agent_orchestrator.providers.minimax_code import MiniMaxCodeProvider
 from cli_agent_orchestrator.providers.mock_cli import MockCliProvider
 from cli_agent_orchestrator.providers.omp import OmpProvider
 from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
+from cli_agent_orchestrator.providers.vibe_cli import VibeCliProvider
 
 
 def _make(provider_cls):
@@ -62,6 +63,7 @@ PROVIDERS = [
     pytest.param(ClaudeCodeProvider, None, id="claude_code"),
     pytest.param(GrokCliProvider, "_turns", id="grok_cli"),
     pytest.param(MiniMaxCodeProvider, "_has_received_input", id="mcode"),
+    pytest.param(VibeCliProvider, "_awaiting_turn", id="vibe"),
     pytest.param(MockCliProvider, None, id="mock_cli"),
 ]
 

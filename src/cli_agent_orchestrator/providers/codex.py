@@ -29,10 +29,12 @@ from cli_agent_orchestrator.providers.base import BaseProvider, ProviderExitedEr
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
+    CAO_AUTH_LOCAL_TOKEN_ENV,
     CAO_MCP_SERVER_COMMAND,
     CAO_TERMINAL_ID_ENV,
     forward_terminal_identity,
     is_bundled_cao_server,
+    launches_bundled_cao_server,
     resolve_mcp_server_config,
 )
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
@@ -49,6 +51,10 @@ _CAO_WORKER_MCP_ENV_VARS = (
     "CAO_MEMORY_API_URL",
     "CAO_PROJECT_ID",
     "CAO_MCP_REQUEST_TIMEOUT",
+    # The bearer CAO's MCP servers send on every API call (#1776).
+    # get_local_bearer sends it whenever it is set, in local-token and IdP mode
+    # alike. Named, not valued, so the token never appears in the launch command.
+    CAO_AUTH_LOCAL_TOKEN_ENV,
 )
 
 # Regex patterns for Codex output analysis
@@ -1694,6 +1700,7 @@ class CodexProvider(BaseProvider):
     # through StatusMonitor's pyte-composited viewport so get_status() sees only
     # the live frame rather than stale redraw history.
     supports_screen_detection = True
+    detects_task_refusal_from_screen = True
 
     # The raw stream of a working Codex turn can parse as IDLE (see the base
     # class), so the poller re-check reads the screen as well.
@@ -2185,11 +2192,19 @@ class CodexProvider(BaseProvider):
                     required_env_vars: tuple[str, ...] = (CAO_TERMINAL_ID_ENV,)
                     # Only the bare command is resolved by CAO. A name or args match
                     # may be a custom process, and later overrides can replace it.
-                    if uses_bundled_command and not any(
+                    overridden = any(
                         key in ("mcp_servers", prefix) or key.startswith(f"{prefix}.")
                         for key in codex_config
-                    ):
+                    )
+                    if uses_bundled_command and not overridden:
                         required_env_vars += _CAO_WORKER_MCP_ENV_VARS
+                    elif not overridden and launches_bundled_cao_server(cfg):
+                        # CAO's servers launched another way (an absolute path,
+                        # uvx, python -m, or cao-ops-mcp-server) still need their
+                        # bearer (#1776), by the same rule claude_code and
+                        # copilot_cli use. Only the token: the other worker
+                        # variables stay tied to the bare command.
+                        required_env_vars += (CAO_AUTH_LOCAL_TOKEN_ENV,)
                     env_vars = list(cfg.get("env_vars", []))
                     env_vars.extend(key for key in required_env_vars if key not in env_vars)
                     env_vars_toml = "[" + ", ".join(_toml_scalar(v) for v in env_vars) + "]"
@@ -2773,6 +2788,38 @@ class CodexProvider(BaseProvider):
 
     def get_status(self, output: str) -> TerminalStatus:
         return self._get_status(output, rendered=False)
+
+    def get_error_message(self, buffer: str) -> Optional[str]:
+        """Read a refusal below the latest task on a rendered pane."""
+        rows = _body_rows(buffer)
+        last_user = next(
+            (i for i in range(len(rows) - 1, -1, -1) if re.match(USER_PREFIX_PATTERN, rows[i])),
+            None,
+        )
+        if last_user is None:
+            return None
+        turn = rows[last_user + 1 :]
+        if _find_assistant_marker("\n".join(turn)) is not None:
+            return None
+        for error in reversed(turn):
+            if re.search(TUI_PROGRESS_PATTERN, error):
+                return None
+            if re.match(ERROR_CELL_PATTERN, error):
+                break
+        else:
+            return None
+        if error[1:].lstrip().casefold().startswith("conversation interrupted"):
+            return None
+        with self._dispatch_lock:
+            baseline = self._pre_dispatch_body
+        if not baseline:
+            return None
+        could_be_previous_turn = rows[last_user] in baseline or any(
+            re.match(ERROR_CELL_PATTERN, row) for row in baseline
+        )
+        if could_be_previous_turn and self._current_dispatch_echo_end(buffer) is None:
+            return None
+        return "".join(ch for ch in error if ch.isprintable())[:300]
 
     def _get_status(self, output: str, *, rendered: bool) -> TerminalStatus:
         """Detect the status of ``output``, a rendered screen or the raw stream.

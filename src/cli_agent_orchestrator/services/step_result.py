@@ -26,6 +26,8 @@ def build_envelope(
     last_message: str,
     status: str,
     terminal_id: Optional[str] = None,
+    *,
+    waited_seconds: Optional[float] = None,
 ) -> StepResultEnvelope:
     """Build the durable envelope for a settled step. TOTAL — never raises (INV-2).
 
@@ -80,20 +82,27 @@ def build_envelope(
         terminal_id=terminal_id,
         truncated=truncated,
         redacted=redacted,
+        waited_seconds=waited_seconds,
     )
 
 
 def serialise_envelope(envelope: StepResultEnvelope) -> str:
     """Serialise an envelope to the compact JSON stored in ``workflow_run_step.result_json``.
 
-    Stdlib ``json`` with compact separators (TD-2): the two ``str`` fields, the optional id
-    and the two booleans are all JSON-native, so no encoder is needed. Compact because the
-    value is a database column, not a document a human reads formatted.
+    Stdlib ``json`` with compact separators (TD-2): the two ``str`` fields, the optional id,
+    the two booleans and the optional ``waited_seconds`` float are all JSON-native, so no
+    encoder is needed. Compact because the value is a database column, not a document a
+    human reads formatted.
 
     Bounding already happened in ``build_envelope``, so the serialised string is bounded by
-    the ``last_message`` limit plus a short status, an id and two booleans.
+    the ``last_message`` limit plus a short status, an id, two booleans and, when present,
+    ``waited_seconds``. A waiting-unaware call's ``waited_seconds`` is ``None`` (the field
+    is only set by ``timeout_excludes_waiting``, #1249); the ``exclude`` below drops the
+    key entirely then, so such a body stays byte-identical to the one written before the
+    waiting policy existed.
     """
-    return json.dumps(envelope.model_dump(), separators=(",", ":"))
+    exclude = {"waited_seconds"} if envelope.waited_seconds is None else None
+    return json.dumps(envelope.model_dump(exclude=exclude), separators=(",", ":"))
 
 
 def parse_envelope(result_json: Optional[str]) -> Optional[StepResultEnvelope]:

@@ -1019,7 +1019,9 @@ async def test_a_new_session_never_persists_the_home(kiro):
     await launch(kiro, session_name="cao-fresh", new_session=True, env_vars={"MARK": "1"})
     assert kiro.seen["window_env"]["KIRO_HOME"] == str(home())
     assert session_env.get_session_env("cao-fresh") == {"MARK": "1"}
-    kiro.backend.restore_session_env.assert_called_once_with("cao-fresh", "KIRO_HOME", str(home()))
+    kiro.backend.restore_session_env.assert_any_call("cao-fresh", "KIRO_HOME", str(home()))
+    kiro.backend.restore_session_env.assert_any_call("cao-fresh", "CAO_TERMINAL_ID", CHILD)
+    assert kiro.backend.restore_session_env.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -1071,7 +1073,7 @@ def private_tmux(kiro, monkeypatch):
     monkeypatch.setenv("TMUX_TMPDIR", str(scratch / "tmux"))
     monkeypatch.setenv("HOME", str(scratch / "home"))
     monkeypatch.setenv("SHELL", "/bin/sh")
-    for name in ("TMUX", "TMUX_PANE", "KIRO_HOME"):
+    for name in ("TMUX", "TMUX_PANE", "KIRO_HOME", "CAO_TERMINAL_ID"):
         monkeypatch.delenv(name, raising=False)
     client = TmuxClient()
     client.server = libtmux.Server(config_file=str(config))
@@ -1112,9 +1114,11 @@ async def test_a_new_tmux_session_keeps_the_home_out_of_its_environment(kiro, pr
     assert terminal.id == CHILD
 
     session_env_lines = private_tmux.tmux("show-environment", "-t", "cao-fresh").splitlines()
-    # The read is real: the forwarded env and the terminal id are session state.
-    assert "MARK=1" in session_env_lines and f"CAO_TERMINAL_ID={CHILD}" in session_env_lines
-    assert not [line for line in session_env_lines if line.lstrip("-").startswith("KIRO_HOME")]
+    # The read is real: the forwarded env is session state; the first terminal's
+    # id and the helper's KIRO_HOME are not.
+    assert "MARK=1" in session_env_lines
+    for key in ("KIRO_HOME", "CAO_TERMINAL_ID"):
+        assert not [line for line in session_env_lines if line.lstrip("-").startswith(key)]
 
     first = private_tmux.pane_env(f"cao-fresh:{terminal.name}", "first")
     assert first == {"KIRO_HOME": str(home()), "CAO_TERMINAL_ID": CHILD}
@@ -1191,7 +1195,7 @@ def private_herdr(kiro, monkeypatch):
     (scratch / "probe.py").write_text(_PANE_ENV_PROBE)
     for name in [name for name in os.environ if name.startswith(("HERDR_", "XDG_"))]:
         monkeypatch.delenv(name)
-    for name in ("TMUX", "TMUX_PANE", "KIRO_HOME"):
+    for name in ("TMUX", "TMUX_PANE", "KIRO_HOME", "CAO_TERMINAL_ID"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(scratch / "home"))
     monkeypatch.setenv("SHELL", "/bin/sh")

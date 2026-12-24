@@ -18,8 +18,9 @@ credentials privately.
 **Why a runbook.** CAO auth is off by default: any local process or user that
 reaches the port can call the API, including terminal keystroke injection.
 Writing `auth.*` or `network.*` into `settings.json` has **no runtime effect**.
-A server-only token silently breaks clients, and a local token copied into
-every new agent pane can be read by any process in those panes.
+With a server-only token, every client fails with a 401 until it gets the
+same token, and a local token copied into every new agent pane can be read by
+any process in those panes.
 
 ## Before you start
 
@@ -224,6 +225,10 @@ server variable needs step 4's approved restart and step 5's checks again.
 
 ## 8. Undo
 
+Undo is a security downgrade: with auth fully off, any local process or user
+that reaches the port can call the API again. Tell the user this first and get
+their explicit consent to the downgrade before any undo action below.
+
 Only with the user's explicit OK, stop the step-5 smoke session if it is
 still running (and only if you launched it), then check that it is gone:
 
@@ -239,8 +244,8 @@ same guarded procedure in step 4. Restoring the settings backup from step 1
 is only needed if another approved change edited that file.
 
 **What you should see:** `/health` still returns `200`; with auth fully off,
-the unauthenticated `/sessions` read returns `200`, **not** `401`. That is a
-security downgrade: report it explicitly and do not undo without consent.
+the unauthenticated `/sessions` read returns `200`, **not** `401`. Report the
+downgrade explicitly.
 
 ## Symptom → fix
 

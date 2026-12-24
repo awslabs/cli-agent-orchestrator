@@ -348,6 +348,18 @@ class TestCreateSessionEnvironmentFiltering:
         # CAO_TERMINAL_ID is always overwritten
         assert env["CAO_TERMINAL_ID"] == "tid1"
 
+    def test_the_servers_own_terminal_id_is_never_forwarded(self):
+        """A cao-server run inside a CAO terminal must not hand its id to new sessions:
+        restore_session_env would write it back as the session's for later windows."""
+        from cli_agent_orchestrator.clients.tmux import TmuxClient
+
+        with patch.dict(
+            os.environ, {"CAO_TERMINAL_ID": "0badc0de", "CAO_SERVER_PORT": "9889"}, clear=True
+        ):
+            forwarded = TmuxClient._forwarded_server_env()
+        assert "CAO_TERMINAL_ID" not in forwarded
+        assert forwarded["CAO_SERVER_PORT"] == "9889"
+
     def test_histfile_points_at_dev_null_over_inherited_and_forwarded(self, tmux, tmp_path):
         """The pane shell must not write agent launch commands to the user's history."""
         mock_window = MagicMock()

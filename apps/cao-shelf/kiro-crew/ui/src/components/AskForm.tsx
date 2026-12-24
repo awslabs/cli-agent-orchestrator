@@ -2,15 +2,9 @@ import { ErrorNotice, Input } from '@kirocrew/app-sdk/ui'
 import { useEffect, useId, useRef, useState } from 'react'
 import { toShelfError } from '../api'
 import { useShelfCtx } from '../context'
-import type { Session } from '../types'
+import { deliveryText } from 'shelf-core-ui/logic/answers'
+import type { Session } from 'shelf-core-ui/types'
 import { Button } from './Button'
-
-const DELIVERY: Record<string, string> = {
-  delivered: 'Message delivered to the conductor of {name}.',
-  pending: 'Message queued: the conductor of {name} is busy and CAO will deliver it when it is idle.',
-  failed: 'CAO could not deliver the message to the conductor of {name}.',
-  unknown: 'CAO accepted the message for {name}; its delivery could not be confirmed.',
-}
 
 export function AskForm({ session, onClose }: { session: Session; onClose: () => void }) {
   const { api, disabledReason, announce, refresh } = useShelfCtx()
@@ -43,10 +37,10 @@ export function AskForm({ session, onClose }: { session: Session; onClose: () =>
       const r = await api.ask(session.name, { message, conductor_id: session.conductor.id })
       setText('')
       // say what CAO reported, not what was hoped for
-      const said = DELIVERY[r.delivery] ?? DELIVERY.unknown
+      const said = deliveryText(r.delivery, session.name)
       setSent(r.delivery === 'delivered')
-      setOutcome(said.replace('{name}', session.name))
-      announce(said.replace('{name}', session.name))
+      setOutcome(said)
+      announce(said)
       timer.current = setTimeout(() => setSent(false), 2000)
       refresh()
     } catch (err) {

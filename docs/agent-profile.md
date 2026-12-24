@@ -4,6 +4,11 @@ Agent profiles are Markdown files with YAML frontmatter. The frontmatter
 configures CAO and the provider; the Markdown body becomes the agent's system
 prompt.
 
+Run `cao profile validate path/to/agent.md` to check the frontmatter before
+installation. The CLI and `POST /agents/profiles/validate` apply the schema
+and then check the profile model used at load time. For example, write
+`kimiSwarmMaxConcurrency: 1` as an integer. The model rejects `1.0`.
+
 ## Structure
 
 ```markdown
@@ -72,6 +77,10 @@ portable and make profile listings useful.
   [examples/integrations/deed-page-publisher](../examples/integrations/deed-page-publisher/README.md); for
   a worker that provisions resources and reports back to a supervisor, see
   [examples/integrations/cohesivity-backend](../examples/integrations/cohesivity-backend/README.md).
+  A number in `mcpServers` must be finite: a profile holding `.inf`, `-.inf`,
+  `.nan` or an overflowing float such as `1.0e+400` fails to load, with an error
+  that names the key path (for example `mcpServers.foo.env.TIMEOUT`), because
+  JSON cannot hold it.
 - `tools` (array), `toolAliases` (object), and `toolsSettings` (object):
   provider tool configuration. `tools` is the provider's own tool catalog and
   is passed through to it; it is not the CAO allowlist and does not restrict
@@ -107,7 +116,7 @@ Provider support for pass-through fields differs. Use the focused guides for
 [Kiro CLI](kiro-cli.md), [Claude Code](claude-code.md),
 [Codex CLI](codex-cli.md), [Antigravity CLI](antigravity-cli.md),
 [Hermes](hermes.md), [Kimi CLI](kimi-cli.md),
-[MiniMax Code](minimax-code.md),
+[MiniMax Code](minimax-code.md), [Mistral Vibe](vibe-cli.md),
 [GitHub Copilot CLI](copilot-cli.md), [OpenCode CLI](opencode-cli.md),
 [Cursor CLI](cursor-cli.md), and [Grok Build CLI](grok-cli.md) instead of
 relying on a duplicated compatibility catalog here.

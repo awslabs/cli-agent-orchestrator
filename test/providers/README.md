@@ -123,7 +123,7 @@ The project includes multiple GitHub Actions workflows that run on pull requests
 
 ### Comprehensive Workflow (`ci.yml`)
 Runs **all tests** in `test/` (excluding provider integration tests), plus security scanning:
-- **Unit tests**: Python 3.11, 3.12 matrix with coverage (3.12 only on a PR that changes only files no unit test runs as Python, such as Markdown)
+- **Unit tests**: Python 3.11 and 3.12; coverage on 3.12 only. A PR that changes only files no unit test runs as Python, such as Markdown, runs only 3.12
 - **Code quality**: black, isort, mypy
 - **Security scan**: Trivy vulnerability scanner (CRITICAL/HIGH)
 - **Dependency review**: License and vulnerability checks on PRs
@@ -298,8 +298,11 @@ uv run pytest test/providers/test_kiro_cli_unit.py::TestKiroCliProviderHandoffSc
 
 5. **Trust Prompt Handling (6 tests)**
    - Trust prompt detected and auto-accepted via Enter key
-   - Early return when Claude starts without trust prompt (Welcome banner)
-   - Timeout handling when neither prompt nor banner appears
+   - Fresh launch returns early on the empty composer (the Welcome banner alone is not ready);
+     a resumed session returns on the banner or the composer
+   - On a fresh launch the banner starts the idle-gap clock, so a screen with no two-rail
+     composer ends after the idle gap; with neither a prompt nor the banner, the handler
+     waits out its outer cap
    - Empty output followed by trust prompt detection
    - Trust prompt NOT misdetected as `WAITING_USER_ANSWER` in `get_status()`
    - `initialize()` integration with trust prompt acceptance flow

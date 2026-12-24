@@ -21,12 +21,14 @@ import shlex
 import stat
 from pathlib import Path
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, frames
+from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
-from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
+from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider, ProviderError
 
 _CC = "cli_agent_orchestrator.providers.claude_code"
 _KEY = "skipDangerousModePermissionPrompt"
@@ -243,7 +245,7 @@ class TestAnExplicitFalseStaysFalse:
         dialog = (_FIXTURES / "claude_code_1781_bypass_dialog.txt").read_text()
         assert "Yes, I accept" in dialog and "No, exit" in dialog
         backend = MagicMock()
-        backend.get_history.side_effect = frames(dialog, "Welcome to Claude Code v2.1.352")
+        backend.get_history.side_effect = frames(dialog, READY_SCREEN)
 
         provider = ClaudeCodeProvider("t1781", "sess", "win")
         with patch("cli_agent_orchestrator.backends.registry._backend", backend):
@@ -413,6 +415,172 @@ class TestAFileItCannotUseIsNeverWritten:
 
             assert len(_warnings(caplog)) == 1
             assert _SECRET not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# 3b. Numbers that Python's json reads but cannot write back as JSON
+# ---------------------------------------------------------------------------
+
+# Python's json.load accepts these three words, which are not JSON, and a JSON
+# file that Claude Code reads fine can still hold a number Python parses to inf.
+_NON_JSON_WORDS = [
+    '{"a": NaN}',
+    '{"a": Infinity}',
+    '{"a": -Infinity}',
+    '{"env": {"x": 1}, "list": [1, {"deep": NaN}]}',
+    '{"env": {"x": 1}, "list": [1, {"deep": Infinity}]}',
+    '{"env": {"x": 1}, "list": [1, {"deep": -Infinity}]}',
+]
+_OVERFLOWING_NUMBERS = [
+    '{"a": 1e400}',
+    '{"a": -1e400}',
+    '{"a": 1E+999}',
+    '{"env": {"x": 1}, "list": [1, {"deep": 1e400}]}',
+    # A valid integer past Python's 4300-digit limit: json.load raises ValueError
+    # for it, but Claude Code reads it, so it is the same case as 1e400.
+    '{"a": ' + "9" * 5000 + "}",
+    '{"env": {"x": 1}, "list": [1, {"deep": -' + "9" * 5000 + "}]}",
+]
+
+
+class TestANumberJsonCannotWriteIsNeverRewritten:
+    @pytest.mark.parametrize("content", _NON_JSON_WORDS)
+    def test_the_words_nan_and_infinity_are_not_json_and_the_file_is_left_alone(
+        self, home, caplog, content
+    ):
+        path = _put(home, content)
+
+        with caplog.at_level(logging.WARNING, logger=_CC):
+            launch = _run_initialize()
+
+        assert launch.result is True, "the launch goes on"
+        assert path.read_text() == content
+        (warning,) = _warnings(caplog)
+        assert "not valid JSON" in warning
+        # Claude Code rejects these words too, so it shows its own settings error.
+        assert "shows its own settings error" in warning
+
+    @pytest.mark.parametrize("content", _OVERFLOWING_NUMBERS)
+    def test_a_valid_number_that_overflows_is_left_alone_and_is_not_written_as_infinity(
+        self, home, caplog, content
+    ):
+        path = _put(home, content)
+
+        with caplog.at_level(logging.WARNING, logger=_CC):
+            launch = _run_initialize()
+
+        assert launch.result is True, "the launch goes on"
+        assert path.read_text() == content
+        assert [p.name for p in path.parent.iterdir()] == ["settings.json"], "no tmp file left"
+        (warning,) = _warnings(caplog)
+        assert "number" in warning
+        # Claude Code reads this file fine, so it shows no settings error and the
+        # bypass dialog is the only consequence, which the startup handler answers.
+        assert "shows its own settings error" not in warning
+        assert "CAO answers it" in warning
+
+    def test_an_overflowing_number_in_a_file_that_already_has_the_key_is_silent(self, home, caplog):
+        content = '{"skipDangerousModePermissionPrompt": false, "a": 1e400}'
+        path = _put(home, content)
+
+        with caplog.at_level(logging.WARNING, logger=_CC):
+            _run_initialize()
+
+        assert path.read_text() == content
+        assert _warnings(caplog) == []
+
+    def test_the_warning_never_carries_the_files_content(self, home, caplog):
+        for content in (
+            f'{{"env": {{"TOKEN": "{_SECRET}"}}, "a": NaN}}',
+            f'{{"env": {{"TOKEN": "{_SECRET}"}}, "a": 1e400}}',
+        ):
+            caplog.clear()
+            _put(home, content)
+
+            with caplog.at_level(logging.WARNING, logger=_CC):
+                _run_initialize()
+
+            assert len(_warnings(caplog)) == 1
+            assert _SECRET not in caplog.text
+
+    def test_a_huge_integer_in_a_file_that_already_has_the_key_is_silent(self, home, caplog):
+        content = '{"skipDangerousModePermissionPrompt": false, "a": ' + "9" * 5000 + "}"
+        path = _put(home, content)
+
+        with caplog.at_level(logging.WARNING, logger=_CC):
+            _run_initialize()
+
+        assert path.read_text() == content
+        assert _warnings(caplog) == []
+
+    def test_an_integer_at_the_digit_limit_still_round_trips(self, home):
+        before = '{"a": ' + "9" * 4300 + "}"
+        path = _put(home, before)
+
+        launch = _run_initialize()
+
+        assert launch.result is True
+        after = json.loads(path.read_text())
+        assert after.pop(_KEY) is True
+        assert after == {"a": int("9" * 4300)}
+
+    def test_large_but_finite_numbers_still_round_trip(self, home):
+        before = (
+            '{"big": 1e308, "small": -1e308, "tiny": 5e-324, '
+            '"wide": 123456789012345678901234567890, "list": [1.5e300]}'
+        )
+        path = _put(home, before)
+
+        launch = _run_initialize()
+
+        assert launch.result is True
+        after = json.loads(path.read_text())
+        assert after.pop(_KEY) is True
+        assert after == json.loads(before)
+        assert after["wide"] == 123456789012345678901234567890
+        assert after["big"] == 1e308
+        assert "Infinity" not in path.read_text() and "NaN" not in path.read_text()
+
+    @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+    def test_a_profile_number_that_is_not_json_stops_the_mcp_config_write(
+        self, home, tmp_path, bad
+    ):
+        """The ``--mcp-config`` file is written from the profile, where YAML ``.inf`` is a float.
+
+        The error comes before CAO writes any file: neither the ``.mcp.json`` nor the
+        system-prompt file is left behind.
+
+        Since #1840, ``AgentProfile`` refuses such a number when it loads, so this
+        builds a valid profile and puts the number in afterwards with ``model_copy``,
+        which skips validation. The write-time guard stays tested on its own, as
+        defense in depth for a profile that reaches the provider some other way (#1879).
+        """
+        profile = _profile(system_prompt="You are a careful agent.").model_copy(
+            update={"mcpServers": {"srv": {"command": "x", "timeout": bad}}}
+        )
+
+        with patch(f"{_CC}.CAO_HOME_DIR", tmp_path / "cao"):
+            with pytest.raises(ProviderError, match="mcpServers"):
+                _run_initialize(profile=profile)
+            tmp_dir = tmp_path / "cao" / "tmp"
+            assert not list(tmp_dir.glob("*.mcp.json"))
+            assert not list(tmp_dir.glob("*.prompt"))
+            assert not list(tmp_dir.glob("t1781.*"))
+
+    @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+    def test_the_profile_itself_refuses_a_number_that_is_not_json(self, bad):
+        """The first line of defense (#1840): such a profile cannot be loaded at all."""
+        with pytest.raises(ValidationError, match="mcpServers"):
+            _profile(mcpServers={"srv": {"command": "x", "timeout": bad}})
+
+    def test_a_profile_with_ordinary_numbers_still_writes_the_mcp_config(self, home, tmp_path):
+        profile = _profile(mcpServers={"srv": {"command": "x", "timeout": 30, "ratio": 0.5}})
+
+        with patch(f"{_CC}.CAO_HOME_DIR", tmp_path / "cao"):
+            _run_initialize(profile=profile)
+
+        (written,) = (tmp_path / "cao" / "tmp").glob("*.mcp.json")
+        assert json.loads(written.read_text())["mcpServers"]["srv"]["timeout"] == 30
 
 
 # ---------------------------------------------------------------------------

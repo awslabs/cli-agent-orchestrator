@@ -87,6 +87,8 @@ jobs:
       github.repository == 'awslabs/cli-agent-orchestrator' &&
       needs.preflight.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    # The key lives in the release-deploy environment (policy: the main branch only).
+    environment: release-deploy
     permissions:
       contents: write
     steps:
@@ -145,7 +147,7 @@ jobs:
         run: python scripts/release_commit.py --version "$VERSION"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: v${{ steps.bump.outputs.version }}
           generate_release_notes: true

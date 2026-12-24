@@ -477,6 +477,29 @@ CAO_CALLBACK_TOOLS: frozenset[str] = frozenset(
     {"answer_user_prompt", "complete_assignment", "send_message", "workflow_return"}
 )
 
+#: The task tool a linked worker reports its status through. The tool gate adds it
+#: to the callback set only while ``tasks.enabled`` is true
+#: (:func:`cao_callback_tools`); with tasks off the tool is not registered and the
+#: set stays exactly ``CAO_CALLBACK_TOOLS``. It is not in ``CAO_CALLBACK_REFS``, so
+#: a Kiro install list and the delegation ceiling do not change. The tool keeps its
+#: own rule: only the task's current assignee may set the status.
+CAO_TASK_CALLBACK_TOOLS: frozenset[str] = frozenset({"task_report_status"})
+
+
+def cao_callback_tools(tasks_enabled: bool) -> frozenset[str]:
+    """The tools the CAO MCP gate lets every bound terminal call.
+
+    ``CAO_CALLBACK_TOOLS`` itself while tasks are off, so the gate is the same
+    object it was before task records. With tasks on, also
+    ``CAO_TASK_CALLBACK_TOOLS``: ``accept`` needs the worker's ``reported_done``,
+    which only the assignee can set, so a linked worker without
+    ``@cao-mcp-server`` could otherwise never let its task reach ``done``.
+    """
+    if not tasks_enabled:
+        return CAO_CALLBACK_TOOLS
+    return CAO_CALLBACK_TOOLS | CAO_TASK_CALLBACK_TOOLS
+
+
 #: The same tools as per-tool MCP references, ``@cao-mcp-server/<tool>``.
 CAO_CALLBACK_REFS: frozenset[str] = frozenset(
     f"@{CAO_MCP_SERVER_NAME}/{tool}" for tool in CAO_CALLBACK_TOOLS

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { vi } from 'vitest'
-import type { ShelfResponse } from '../src/types'
+import type { ShelfResponse } from 'shelf-core-ui/types'
 
 // vitest runs from ui/; the fixtures are the shared package's, in apps/cao-shelf/shelf-core.
 const fx = (p: string) => resolve(process.cwd(), '../../shelf-core/fixtures/expected', p)

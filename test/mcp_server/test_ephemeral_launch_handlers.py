@@ -875,9 +875,14 @@ async def test_real_extraction_failure_identifies_worker_and_cleanup_state(
     assert len(originals) == 1
     assert orchestration._terminal_id_from_detail(str(originals[0])) is None
     response = responses[-1]
-    assert response.status_code == 500 and isinstance(response.json()["detail"], str)
     expected = f"terminal {CHILD}: {originals[0]}"
-    assert response.json()["detail"] == expected
+    # Issue #1261 (b): the worker id is a field, not text the client scrapes.
+    assert response.status_code == 500
+    assert response.json()["detail"] == {
+        "message": expected,
+        "kind": "extraction_failed",
+        "terminal_id": CHILD,
+    }
     assert result["rule"] is None and result["terminal_id"] == CHILD
     assert result["message"] == "Handoff failed: " + expected
     monkeypatch.setattr(orchestration.requests, "post", lambda *a, **k: response)

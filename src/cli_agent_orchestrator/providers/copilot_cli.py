@@ -23,6 +23,7 @@ from cli_agent_orchestrator.providers.base import BaseProvider
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
 from cli_agent_orchestrator.utils.mcp_resolution import (
+    forward_local_token_ref,
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
@@ -279,6 +280,9 @@ class CopilotCliProvider(BaseProvider):
             **{key: f"${{{key}:-}}" for key in WORKFLOW_STEP_ENV_KEYS},
             **(cao_server.get("env") or {}),
         }
+        # Local-token mode (#1776): the bundled server's bearer, by the same
+        # ${VAR:-} reference, so the token is not written into the launch line.
+        cao_server = forward_local_token_ref(cao_server)
         merged_servers: dict = {
             # forward_terminal_identity injects this terminal's own
             # CAO_TERMINAL_ID (the key is deliberately NOT hand-written in the
@@ -320,6 +324,7 @@ class CopilotCliProvider(BaseProvider):
                 # named entry whose command IS our server reached this branch
                 # with its pinned identity intact (#1062, review 2).
                 entry = forward_terminal_identity(entry, self.terminal_id, server_name=name)
+                entry = forward_local_token_ref(entry)
                 entry.setdefault("disabled", False)
                 merged_servers[name] = entry
 

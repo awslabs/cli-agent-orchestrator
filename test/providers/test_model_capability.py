@@ -47,6 +47,7 @@ def test_every_provider_explicitly_declares_model_support() -> None:
         (ProviderType.HERMES, "worker", _profile(), "model-x", True),
         (ProviderType.GROK_CLI, "worker", _profile(), "model-x", True),
         (ProviderType.MINIMAX_CODE, "worker", _profile(), "model-x", True),
+        (ProviderType.VIBE, "worker", _profile(), "model-x", True),
         (ProviderType.COPILOT_CLI, "worker", _profile(), "model-x", True),
         (ProviderType.COPILOT_CLI, "", _profile(), "model-x", False),
         (ProviderType.COPILOT_CLI, None, None, "model-x", False),

@@ -182,6 +182,16 @@ Keep these points in mind:
   opens its reply with a brief of what happened in between.
 - **End relay** on the card stops the chat, never the CAO session.
 
+The Start dialog has an optional **Model** field. Enter a model identifier
+(letters, digits, dot, underscore, colon, slash and dash, up to 128 characters) to
+request a model for this session. Leave it empty to use the profile's model,
+or the provider's default. Not every provider applies a requested model: CAO
+records this as `model_honored` on the terminal, and the Start response
+carries it back. When CAO did not apply the model, the dialog stays open and
+tells you. The session runs with a different model. Some providers and profiles
+set their own model. When CAO did not apply the model and you chose remote
+control, the chat opens only when you select **Open chat**.
+
 To start a session and remote control it at once, tick **and remote control
 it** in the Start dialog, then tick **I accept this risk**. The full behaviour
 is in [Remote control](../examples/ui/apps/cao-shelf/kiro-crew/README.md#remote-control),
@@ -242,7 +252,7 @@ with `kirocrew config set agent.apps_allow_third_party false`.
 |---|---|
 | Enable is refused with `app_execution_denied`, or the installer exits 4 | Run the installer again with `--trust-app` or `--trust-all`. |
 | The installer exits 7 | Enable CAO Shelf in the dashboard to give the session-approval consent (install step 4). |
-| The installer exits 3 | The page's sources (`ui/src` or its build config) changed since the committed bundle was built, and Node 22.12 or later with npm is not on `PATH`. Install Node so the installer rebuilds it, or pass `--no-build` to install the committed bundle as it is. |
+| The installer exits 3 | The page's sources (`ui/src`, the shared `apps/cao-shelf/shelf-core/ui/`, or the build config) changed since the committed bundle was built, and Node 22.12 or later with npm is not on `PATH`. Install Node so the installer rebuilds it, or pass `--no-build` to install the committed bundle as it is. |
 | The installer exits 6 | Put `cao-ops-mcp-server` on `PATH`, then run it again. Nothing was installed. |
 | `app 'cao-shelf' has no reachable backend` | Restart Kiro Crew the way you normally do, and check the App's log in Kiro Crew. |
 | "CAO is not reachable at ..." | Start `cao-server`, or fix `cao_url` in Settings. |

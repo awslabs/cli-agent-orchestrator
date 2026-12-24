@@ -539,7 +539,7 @@ class TestPackagingFailuresAreNotBlamedOnThePlugin:
 
         source = build_plugin(tmp_path / "src", "demo", skills=["alpha"])
 
-        def unavailable(filename):
+        def unavailable(filename, *_rest):
             raise validation.SchemaUnavailableError(f"vendored schema {filename!r} is missing")
 
         monkeypatch.setattr(validation, "_offline_validator", unavailable)
@@ -558,7 +558,9 @@ class TestPackagingFailuresAreNotBlamedOnThePlugin:
         monkeypatch.setattr(
             validation,
             "_offline_validator",
-            lambda filename: (_ for _ in ()).throw(validation.SchemaUnavailableError("gone")),
+            lambda filename, *_rest: (_ for _ in ()).throw(
+                validation.SchemaUnavailableError("gone")
+            ),
         )
 
         body = client.post("/plugins/validate", json={"source": str(source)}).json()

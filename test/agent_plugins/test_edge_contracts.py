@@ -82,7 +82,9 @@ class TestPinnedSchemaLoading:
         # is what makes this assertion order-independent.
         load_pinned_schema.cache_clear()
         supported_schema_id.cache_clear()
-        monkeypatch.setattr(validation_mod, "load_pinned_schema", lambda _f: {"type": "object"})
+        monkeypatch.setattr(
+            validation_mod, "load_pinned_schema", lambda _f, *_v: {"type": "object"}
+        )
         try:
             with pytest.raises(SchemaUnavailableError, match="declares no \\$id"):
                 supported_schema_id(validation_mod.PLUGIN_SCHEMA_FILENAME)
@@ -99,7 +101,9 @@ class TestPinnedSchemaLoading:
         monkeypatch.setattr(
             validation_mod,
             "supported_schema_id",
-            lambda _f: (_ for _ in ()).throw(SchemaUnavailableError("vendored schema missing")),
+            lambda _f, *_v: (_ for _ in ()).throw(
+                SchemaUnavailableError("vendored schema missing")
+            ),
         )
         report = validate_plugin(plugin)
 

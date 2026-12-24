@@ -24,6 +24,7 @@ All backends and subprocesses are mocked — no Docker/Podman/tmux required.
 
 import shlex
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
+from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import patch
 
 import pytest
@@ -209,15 +210,15 @@ async def test_idle_timeout_prompt_handler(mock_backend, mock_time, mock_sleep):
         18.0,  # last_prompt_time reset to 18
         35.0,  # iter2: gap 35-18=17<20 and 35<180 -> trust handled
         35.0,  # last_prompt_time reset to 35 — trust no longer ends the loop
-        36.0,  # iter3: gap 1<20 -> version banner -> return
+        36.0,  # iter3: gap 1<20 -> composer drawn -> return
     ]
     # Third frame: accepting trust no longer returns, because the Bedrock
     # model-upgrade nudge renders AFTER the trust dialog and would otherwise sit
-    # unanswered until init timed out. The banner is what ends the loop.
+    # unanswered until init timed out. The ready screen (the empty composer) ends it.
     mock_backend.get_history.side_effect = frames(
         DIALOG,
         "Yes, I trust this folder",
-        "Welcome to Claude Code v2.1.235",
+        READY_SCREEN,
     )
 
     provider = ClaudeCodeProvider("t1", "sess", "win")

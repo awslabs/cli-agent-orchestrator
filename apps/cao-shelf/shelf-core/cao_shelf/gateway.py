@@ -1,4 +1,10 @@
-"""The calls CAO Shelf makes to its own Kiro Crew gateway, for remote-control relay chats.
+"""Chat gateway: the abstract interface and the Kiro Crew implementation.
+
+``ChatGateway`` defines the five calls ``Relays`` makes to manage relay chat slots.
+``GatewayClient`` is the Kiro Crew implementation (and adds ``available()``, which only
+its own transport uses).
+
+Kiro Crew specifics:
 
 * The gateway's address is ``KIROCREW_GATEWAY_ORIGIN`` (set by Kiro Crew) and must be ``http`` on
   127.0.0.1 or ::1 with a port. When Kiro Crew also sets ``KIROCREW_GATEWAY_ORIGIN_PROOF`` it must
@@ -17,6 +23,7 @@ The calls: create a chat slot on the ``cao-remote-control`` agent, set its trust
 
 from __future__ import annotations
 
+import abc
 import hashlib
 import hmac
 import ipaddress
@@ -70,7 +77,83 @@ def _loopback_origin(origin: str) -> Optional[str]:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-class GatewayClient:
+class ChatGateway(abc.ABC):
+    """The five calls ``Relays`` makes to manage relay chat slots."""
+
+    @abc.abstractmethod
+    def create_slot(self, name: str, title: str) -> str:
+        """Create a chat slot.  Returns its key.
+
+        Raises ``ShelfError``: ``invalid_request`` (bad name),
+        ``not_found`` (the host reports the chat, slot, or agent missing),
+        ``gateway_unavailable``, ``gateway_refused``.
+        """
+
+    @abc.abstractmethod
+    def set_mode(self, slot: str, mode: str) -> None:
+        """Set the chat's trust mode.
+
+        Raises ``ShelfError``: ``invalid_request`` (bad slot key or bad mode),
+        ``not_found`` (chat gone), ``gateway_unavailable``, ``gateway_refused``.
+        """
+
+    @abc.abstractmethod
+    def post_message(self, slot: str, text: str) -> None:
+        """Post one turn into a chat slot.
+
+        Raises ``ShelfError``: ``invalid_request`` (bad slot key),
+        ``not_found`` (chat gone; ``Relays._deliver`` branches on this),
+        ``gateway_unavailable``, ``gateway_refused``.
+        """
+
+    @abc.abstractmethod
+    def delete_slot(self, slot: str) -> bool:
+        """Delete a chat slot.  Returns ``False`` when it was already gone.
+
+        Never raises ``not_found``; a missing chat is the ``False`` return.
+        Raises ``ShelfError``: ``invalid_request`` (bad slot key),
+        ``gateway_unavailable``, ``gateway_refused``.
+        """
+
+    @abc.abstractmethod
+    def slot_rows(self, slot: str, limit: int = SLOT_ROWS_LIMIT) -> List[Dict[str, Any]]:
+        """The newest rows of a chat slot, returned oldest-first.
+
+        The window is the last ``limit`` rows in conversation order (oldest to
+        newest).  ``analyse_rows`` iterates them in that order: the last user
+        row in the list is the still-open turn and is never judged.
+
+        Each returned dict has at least ``role`` (``"user"``, ``"assistant"``,
+        ``"tool"``, ``"permission"``, ...) and ``content`` (str).
+
+        ``analyse_rows`` reads three keys from the merged meta produced by
+        ``_meta_of`` (``relays.py``).  ``_meta_of`` builds its dict from two
+        sources: a ``meta`` dict on the row, and a ``cls`` JSON string
+        (``row["cls"]``; Kiro Crew stores extra fields there as a JSON object).
+        It copies every key from both into one flat dict (``cls`` keys can
+        shadow ``meta`` keys).  The three keys ``analyse_rows`` reads:
+
+        * ``mid`` (str) — row id.
+        * ``turnActor`` (str) — ``"app"`` for host-posted turns.
+        * ``resolved`` (truthy value, permission rows) — Kiro Crew stores it
+          in ``cls`` as a string such as ``"approved"``; ``analyse_rows``
+          tests truthiness, not ``isinstance(…, bool)``.
+
+        Tool and permission rows must carry the called tool's name in
+        ``content`` or ``meta`` so that ``_names_forward_tool()``
+        (``relays.py``), which searches ``json.dumps([content, meta])``,
+        can find it.  An implementation whose host stores the tool name in
+        a separate field (not in ``content``) must copy it into
+        ``meta["name"]`` so the search blob includes it.  The planned
+        Hermes adapter does this (PROPOSAL.md §3.5).
+
+        Raises ``ShelfError``: ``invalid_request`` (bad slot key),
+        ``not_found`` (chat gone; ``Relays._check_slots`` branches on this),
+        ``gateway_unavailable``, ``gateway_refused``.
+        """
+
+
+class GatewayClient(ChatGateway):
     """Kiro Crew chat calls as this App. ``opener`` is anything with ``open(request, timeout)``."""
 
     def __init__(self, environ: Mapping[str, str], *, opener: Optional[Any] = None) -> None:

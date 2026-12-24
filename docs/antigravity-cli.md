@@ -19,9 +19,9 @@ agy models   # confirms auth + lists model strings
 
 ## Backend Support
 
-The provider currently requires the **tmux** backend (`cao-server --terminal tmux`, the default). It opts into screen-based status detection (`supports_screen_detection = True`), which is driven by the FIFO / pyte pipeline that tmux provides.
+On the **tmux** backend (`cao-server --terminal tmux`, the default), the provider opts into screen-based status detection (`supports_screen_detection = True`), which is driven by the FIFO / pyte pipeline that tmux provides.
 
-The **herdr** backend is **not yet supported**: herdr uses an event inbox and skips the FIFO pipeline for providers it has no native status integration for, so `agy`'s state is never observed and terminals time out. Generic herdr FIFO support for non-native providers is tracked as a follow-up; until then, run antigravity_cli on the tmux backend.
+On the **herdr** backend, CAO has no `agy`-specific status mapping. `get_status()` first uses herdr's own agent state for the pane (`working`, `blocked`, `done` or `idle`). When herdr has no state for the pane, CAO reads the live pane content and runs the provider's footer and prompt checks on it. No test runs `agy` on a real herdr server; the unit tests mock the backend. Before you rely on Antigravity with herdr, run the [launch and inbox check](setup/herdr.md#7-launch-and-check-inbox-delivery), and use tmux if it fails.
 
 ## Quick Start
 

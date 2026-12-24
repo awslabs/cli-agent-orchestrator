@@ -68,7 +68,7 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 3 | providers | the `ProviderType` values and `mock_cli` | [providers.md](providers.md) |
 | 4 | sessions-and-terminals | `cao launch`, `cao session`, `cao terminal`, `/sessions`, `/terminals/{id}` | to come |
 | 5 | delegation-and-inbox | handoff, assign, `send_message`, inbox delivery | to come |
-| 6 | profiles-and-install | `cao profile`, `cao install` | to come |
+| 6 | [profiles-and-install](profiles-and-install.md) | `cao profile`, `cao install` | [Drive](profiles-and-install.md#how-to-drive-it) |
 | 7 | tool-restrictions-and-security | | to come |
 | 8 | workflows | `cao workflow` | to come |
 | 9 | flows-and-schedule | `cao schedule` | to come |

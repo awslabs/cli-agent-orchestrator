@@ -894,3 +894,43 @@ def test_restore_refuses_vault_mapped_scope(service, tmp_path, monkeypatch):
     monkeypatch.setattr(settings_service, "get_vault_config", lambda: SimpleNamespace(enabled=True))
     result = run(service.restore("relay", scope="global", version="2020-01-01T00:00:00Z#0"))
     assert result["error_kind"] == "vault_mapped"
+
+
+def test_partial_restore_with_malformed_header_has_no_reverse_undo(service, monkeypatch):
+    run(service.store("A.", key="relay", scope="global", memory_type="feedback"))
+    revised = run(service.store("B.", key="relay", scope="global", memory_type="project"))
+    path = Path(revised.file_path)
+    path.write_text(path.read_text().replace(" -->\n", " --> \n", 1))
+
+    def broken_upsert(**kwargs):
+        raise RuntimeError("mirror unavailable")
+
+    monkeypatch.setattr(service, "_upsert_metadata", broken_upsert)
+    with pytest.raises(MemoryPartialWriteError) as caught:
+        run(service.restore("relay", scope="global", version=version_from(revised)))
+    assert caught.value.completed_phases == ["wiki", "index"]
+    assert caught.value.reverse_undo is None
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("shape", ["trailing_space", "id_line_after_intro"])
+def test_update_rewrites_a_non_strict_topic_header(service, monkeypatch, shape, enabled):
+    monkeypatch.setattr(settings_service, "is_memory_auto_supersede_enabled", lambda: enabled)
+    original = run(
+        service.store("A.", key="relay", scope="global", memory_type="feedback", tags="f")
+    )
+    path = Path(original.file_path)
+    if shape == "trailing_space":
+        path.write_text(path.read_text().replace(" -->\n", " --> \n", 1))
+    else:
+        path.write_text(path.read_text().replace("# relay\n", "# relay\nIntro line.\n", 1))
+    run(service.store("B.", key="relay", scope="global", memory_type="project", tags="new"))
+    text = path.read_text()
+    header = next(line for line in text.splitlines() if line.startswith("<!-- id:"))
+    assert "| type: project | tags: new -->" in header
+    assert "type: feedback" not in text
+    recalled = run(service.recall(scope="global"))[0]
+    assert (recalled.memory_type, recalled.tags) == ("project", "new")
+    with service._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="relay", scope="global").one()
+        assert (row.memory_type, row.tags) == ("project", "new")

@@ -2,7 +2,7 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class EventPayload(BaseModel):
@@ -62,6 +62,10 @@ class MessageOutcome(EventPayload):
     final: Optional[bool] = None
 
 
+class MessageRead(EventPayload):
+    inbox_id: int
+
+
 class AssignmentOpened(EventPayload):
     caller_id: str
     worker_id: str
@@ -82,6 +86,17 @@ class StorePruned(EventPayload):
     last_seq: int
 
 
+class TaskEvent(EventPayload):
+    task_id: str = Field(max_length=128)
+    kind: str = Field(max_length=48)
+    version: int
+    state: Optional[str] = Field(default=None, max_length=48)
+    status: Optional[str] = Field(default=None, max_length=48)
+    result: Optional[str] = Field(default=None, max_length=48)
+    worker_launch_id: Optional[int] = None
+    facts_summary: Optional[str] = Field(default=None, max_length=512)
+
+
 CORE_KINDS: dict[str, type[EventPayload]] = {
     "session.created": Empty,
     "session.ended": SessionEnded,
@@ -90,6 +105,7 @@ CORE_KINDS: dict[str, type[EventPayload]] = {
     "message.queued": MessageQueued,
     "message.delivered": MessageOutcome,
     "message.failed": MessageOutcome,
+    "message.read": MessageRead,
     "assignment.opened": AssignmentOpened,
     "assignment.closed": AssignmentClosed,
     "store.gap": StoreGap,

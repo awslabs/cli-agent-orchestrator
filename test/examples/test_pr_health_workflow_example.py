@@ -2153,7 +2153,50 @@ def test_readme_records_the_platform_capability_gap_without_guessing() -> None:
     assert "Platform gaps" in readme
     assert "run_step" in readme
     assert "step(" in readme
-    assert "recovery" in readme
+    assert 'recovery="idempotent"' in readme
+
+
+def test_importance_step_declares_an_idempotent_recovery_policy(
+    workflow: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The read-only reviewer step must declare its recovery policy via ``step()``."""
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    monkeypatch.setattr(
+        workflow,
+        "_fetch_snapshot",
+        lambda repo, as_of, snapshot_id, _max_prs: {
+            "schema_version": workflow.SCHEMA_VERSION,
+            "repo": repo,
+            "as_of": as_of,
+            "snapshot_id": snapshot_id,
+            "prs": [],
+        },
+    )
+    monkeypatch.setattr(
+        workflow,
+        "step",
+        lambda *args, **kwargs: calls.append(kwargs) or type("Handle", (), {"output": "ok"})(),
+    )
+    monkeypatch.setattr(workflow, "emit_output", lambda _output: None)
+
+    workflow._run_locked(
+        {
+            "repo": "owner/repo",
+            "as_of": "2026-07-31",
+            "snapshot_id": "recovery-policy",
+            "mode": "dry_run",
+            "importance_analysis": True,
+            "importance_provider": "claude_code",
+            "importance_agent": "reviewer",
+        }
+    )
+
+    assert len(calls) == 1
+    assert calls[0]["recovery"] == "idempotent"
+    assert calls[0]["step_id"] == "importance-recovery-policy"
 
 
 def _guard_payload() -> dict[str, Any]:

@@ -50,10 +50,27 @@ def clear_admission(run_id: str) -> None:
     _admission_blocks.pop(run_id, None)
 
 
+def _get_run_or_refuse(run_id: str) -> Optional[workflow_journal.RunRow]:
+    try:
+        return workflow_journal.get_run(run_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "run journal unreadable before terminal creation for run %s (%s)",
+            run_id,
+            type(exc).__name__,
+        )
+        raise MemoryChangedError(
+            "Run admission memory could not be checked: the run journal could not be read; "
+            "no terminal was created. "
+            f"Run `cao workflow resume {run_id} --decide <step_id>=rerun` to retry the step; "
+            "if it keeps failing, start a new run."
+        ) from exc
+
+
 def check_before_create(run_id: Optional[str]) -> None:
     if not run_id:
         return
-    row = workflow_journal.get_run(run_id)
+    row = _get_run_or_refuse(run_id)
     if row is None or row.memory_digest is None:
         return
     if row.manifest_json is None:
@@ -68,7 +85,7 @@ def check_before_create(run_id: Optional[str]) -> None:
         return
     if row.memory_digest == digest(""):
         return
-    latest = workflow_journal.get_run(run_id)
+    latest = _get_run_or_refuse(run_id)
     if latest is not None and latest.manifest_json != row.manifest_json:
         latest_envelope = execution_manifest.parse(latest.manifest_json)
         if latest_envelope is not None and latest_envelope.memory.source:

@@ -150,6 +150,7 @@ _TURN_EVIDENCE_SITES = {
     "_find_terminal_content_refusal": "not_a_verdict",
     "_is_transcript_marker": "not_a_verdict",
     "extract_last_message_from_script": "not_a_verdict",
+    "get_error_message": "user_anchored",
 }
 
 _SOURCE = Path(codex_module.__file__).read_text(encoding="utf-8")

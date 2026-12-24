@@ -2963,9 +2963,10 @@ test("app copy: a missing codesign, xattr, chflags or PlistBuddy stops the insta
   for (const tool of ["codesign", "xattr", "chflags", "PlistBuddy"]) {
     const w = world({ copy: true });
     rmSync(join(w.stubs, tool));
-    const r = w.install(["--local"], { PATH: `${w.stubs}:${JQ_DIR}:/usr/bin:/bin` });
     const real = onPath(tool, `${w.stubs}:${JQ_DIR}:/usr/bin:/bin`);
     if (real || tool === "PlistBuddy" && existsSync("/usr/libexec/PlistBuddy")) continue;   // the tool exists on this machine: nothing to refuse
+    // Running first could set the real macOS immutable flag on the temporary app.
+    const r = w.install(["--local"], { PATH: `${w.stubs}:${JQ_DIR}:/usr/bin:/bin` });
     assert.equal(r.status, 3, `${tool}: ${r.text}`);
     assert.match(r.err, new RegExp(tool));
     assert.match(r.err, /--no-app-copy/);

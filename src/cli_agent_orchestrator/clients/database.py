@@ -8,11 +8,13 @@ from datetime import datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
     Any,
+    Collection,
     Dict,
     List,
     NamedTuple,
     Optional,
     Sequence,
+    Set,
     Tuple,
     TypeVar,
     cast,
@@ -36,7 +38,7 @@ from sqlalchemy import (
     or_,
     text,
 )
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.orm import Session, aliased, declarative_base, sessionmaker
 from sqlalchemy.types import TypeDecorator
 
 if TYPE_CHECKING:
@@ -72,7 +74,10 @@ from cli_agent_orchestrator.models.delegation import (
 from cli_agent_orchestrator.models.flow import Flow
 from cli_agent_orchestrator.models.inbox import InboxMessage, MessageStatus
 from cli_agent_orchestrator.models.kiro_engine import canonical_kiro_engine
-from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+from cli_agent_orchestrator.utils.sqlite_connection import (
+    RollbackOnFailedCommitConnection,
+    closing_transaction,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +150,7 @@ class EphemeralAgentModel(Base):
     spec_sha256 = Column(String, nullable=False)
     profile_sha256 = Column(String, nullable=False)
     audit_path = Column(String, nullable=False)
+    memory_family = Column(String, nullable=True)
 
 
 def get_ephemeral_agent(name: str) -> Optional[Dict[str, Any]]:
@@ -348,6 +354,51 @@ class MemoryWriteEventModel(Base):
     created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
 
 
+class MemoryUsageEventModel(Base):
+    """One content-free receipt that an agent used memory, or a count of lost receipts.
+
+    Written and pruned only by ``services/memory_usage_receipt.py``, over its own
+    short-wait connection; declared here so ``create_all`` makes the table.
+    """
+
+    __tablename__ = "memory_usage_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    kind = Column(String, nullable=False)
+    terminal_id = Column(String, nullable=True)
+    origin = Column(String, nullable=False)
+    channel = Column(String, nullable=True)
+    mode = Column(String, nullable=True)
+    detail = Column(String, nullable=True)
+    query_mark = Column(String, nullable=True)
+    result_count = Column(Integer, nullable=False)
+    result_bytes = Column(Integer, nullable=True)
+    outcome = Column(String, nullable=False)
+    created_at = Column(UTCDateTime, nullable=False)
+
+    __table_args__ = (
+        Index("ix_memory_usage_events_terminal", "terminal_id", "origin", "kind"),
+        Index("ix_memory_usage_events_created_at", "created_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+
+class MemoryUsageNoteModel(Base):
+    """A note named by one ``memory_usage_events`` row. ``key`` is blank once forgotten."""
+
+    __tablename__ = "memory_usage_notes"
+
+    event_id = Column(Integer, primary_key=True)
+    position = Column(Integer, primary_key=True)
+    key = Column(String, nullable=False)
+    scope = Column(String, nullable=False)
+    scope_id = Column(String, nullable=True)
+    source_kind = Column(String, nullable=False)
+    section = Column(String, nullable=True)
+
+    __table_args__ = (Index("ix_memory_usage_notes_key", "key", "scope"),)
+
+
 class KeptTerminalModel(Base):
     """A finished child terminal CAO is keeping instead of tearing down (#1225).
 
@@ -533,6 +584,8 @@ LAUNCH_TARGET_KINDS = ("installed", "ephemeral", "workflow")
 # rollback of ANOTHER terminal's failed create: the create that made the session
 # failed and, seeing no other row in it, killed the session. A row that joined
 # it anyway (written without this process's lifecycle lock) died with it.
+# ``idle_timeout`` (#89) is a child agent closed by the idle-timeout sweep after
+# ``terminal.idle_timeout.idle_minutes`` without work.
 LAUNCH_END_REASONS = (
     "launch_failed",
     "deleted",
@@ -542,6 +595,7 @@ LAUNCH_END_REASONS = (
     "kept_expired",
     "kept_evicted",
     "creator_rollback",
+    "idle_timeout",
 )
 
 
@@ -996,9 +1050,28 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
     Herdr terminal's rows: ``status_monitor`` never sees them. Read only. Raises on a database
     fault: the caller decides what an unreadable store means.
     """
+    return get_quiet_since(terminal_ids, (status,))
+
+
+def get_quiet_since(
+    terminal_ids: List[str], quiet_statuses: Collection[str]
+) -> Dict[str, Optional[datetime]]:
+    """Roughly when each terminal's current run of QUIET status rows began (#89).
+
+    The same reading as :func:`get_waiting_since`, for a SET of statuses: the first row
+    after the newest row whose status is not in ``quiet_statuses``, taken only when the
+    newest row is itself quiet. A run of ``completed`` then ``idle`` rows is one quiet
+    stretch. A terminal whose newest row is not quiet, or that has no row in its
+    current launch (:func:`_launch_window_lower`), gets ``None``: nothing says how long
+    it has been quiet. The time is approximate for the reasons given there.
+
+    Read only. Raises on a database fault: the caller decides what an unreadable store
+    means.
+    """
+    quiet = list(quiet_statuses)
     since: Dict[str, Optional[datetime]] = {}
-    if not terminal_ids:
-        return since
+    if not terminal_ids or not quiet:
+        return {terminal_id: None for terminal_id in terminal_ids}
     with SessionLocal() as db:
         for terminal_id in terminal_ids:
             lower = _launch_window_lower(db, terminal_id)
@@ -1007,14 +1080,14 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
                 in_window.append(LaunchStatusEventModel.created_at > lower)
             last_other = (
                 db.query(func.max(LaunchStatusEventModel.id))
-                .filter(*in_window, LaunchStatusEventModel.status != status)
+                .filter(*in_window, LaunchStatusEventModel.status.notin_(quiet))
                 .scalar()
             )
             first = (
                 db.query(LaunchStatusEventModel.created_at)
                 .filter(
                     *in_window,
-                    LaunchStatusEventModel.status == status,
+                    LaunchStatusEventModel.status.in_(quiet),
                     LaunchStatusEventModel.id > (last_other or 0),
                 )
                 .order_by(LaunchStatusEventModel.id.asc())
@@ -1691,7 +1764,10 @@ def _ensure_db_dir() -> None:
 
 # Module-level singletons
 _ensure_db_dir()
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False, "factory": RollbackOnFailedCommitConnection},
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
@@ -1749,6 +1825,8 @@ def init_db() -> None:
     # Appended LAST (reply-delivery-failure). Three additive columns on inbox and
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
+    _migrate_tasks()
+    _migrate_ephemeral_memory_family()
     from cli_agent_orchestrator.services.memory_entities import configuration, ensure_tables
 
     enabled, _ = configuration()
@@ -1761,6 +1839,9 @@ def init_db() -> None:
     _migrate_add_spawn_edges()
     # Appended LAST (#1329). Nullable handoff receipt and id-fenced delegation receipts.
     _migrate_memory_receipts()
+    # Appended LAST (issue #1768, ``needs_you_record``). Runs after both plan tables so the
+    # backfill (rerun on every start, idempotent) and approval reconcile can read them.
+    _migrate_needs_you_record()
 
 
 def _migrate_memory_receipts() -> None:
@@ -1798,6 +1879,55 @@ def _migrate_memory_receipts() -> None:
             "Memory receipt migration failed (%s); delegation edge reads and receipt snapshots may fail",
             type(exc).__name__,
         )
+
+
+def _migrate_tasks() -> None:
+    """Add task records and their transactionally coupled local history."""
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    with closing_transaction(__import__("sqlite3").connect(str(DATABASE_FILE))) as conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, expected_output TEXT NOT NULL,
+                working_directory TEXT NOT NULL, owner TEXT NOT NULL, assignee TEXT,
+                state TEXT NOT NULL, worker_status TEXT, depends_on TEXT NOT NULL,
+                done_check TEXT, check_hash TEXT, approved_by TEXT, check_result TEXT,
+                check_event_id TEXT, evidence TEXT NOT NULL, correlation TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1, tenant_id TEXT, owner_id TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_events (
+                id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL,
+                actor TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, created_at);
+            CREATE TABLE IF NOT EXISTS task_assignment_acceptances (
+                task_id TEXT NOT NULL, assignment_id TEXT NOT NULL, report_id TEXT NOT NULL,
+                who TEXT NOT NULL, channel TEXT NOT NULL, trust TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, assignment_id, report_id, who)
+            );
+            CREATE TABLE IF NOT EXISTS task_baselines (
+                task_id TEXT PRIMARY KEY, assignment_id TEXT NOT NULL, check_hash TEXT NOT NULL,
+                facts TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            """)
+
+
+def _migrate_ephemeral_memory_family() -> None:
+    """Add a nullable family to existing registry rows without guessing old identities."""
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(ephemeral_agents)")}
+            if columns and "memory_family" not in columns:
+                conn.execute("ALTER TABLE ephemeral_agents ADD COLUMN memory_family VARCHAR")
+                logger.info("Migration: added memory_family column to ephemeral_agents")
+    except Exception as exc:
+        logger.warning("Migration check for ephemeral memory family failed: %s", exc)
 
 
 def _migrate_event_store() -> None:
@@ -2480,6 +2610,67 @@ def _migrate_workflow_plan_request() -> None:
         # A warning, not a debug line: without this table every ``GET /needs-you`` is a 503 and the
         # refusal write fails, and the cause must be findable. Type only, so no path or content.
         logger.warning("workflow_plan_request migration failed: %s", type(e).__name__)
+
+
+def _ensure_needs_you_record_schema(conn: Any) -> None:
+    """Create ``needs_you_record`` and its open-item partial unique index if missing."""
+    # Value lists stay in code: SQLite cannot alter CHECK without rebuild; later slices add more.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS needs_you_record ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "kind TEXT NOT NULL, "
+        "subject_id TEXT NOT NULL, "
+        "launch_id INTEGER NULL, "
+        "raised_at TEXT NOT NULL, "
+        "closed_at TEXT NULL, "
+        "outcome TEXT NULL, "
+        "closed_via TEXT NULL, "
+        "closed_by TEXT NULL, "
+        "CHECK ((closed_at IS NULL) = (outcome IS NULL)), "
+        "CHECK (closed_at IS NOT NULL OR (closed_via IS NULL AND closed_by IS NULL))"
+        ")"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_needs_you_record_open "
+        "ON needs_you_record (kind, subject_id) WHERE closed_at IS NULL"
+    )
+
+
+def _migrate_needs_you_record() -> None:
+    """Create ``needs_you_record``, backfill plan requests, and reconcile approvals (issue #1768).
+
+    Runs on every ``init_db``. Idempotent, zero-arg, self-connecting; failures are logged at
+    WARNING with the exception type only and never propagated, matching
+    ``_migrate_workflow_plan_request``. Backfill inserts at most one row per
+    ``workflow_plan_request`` that has no ``needs_you_record`` row at all (open or closed) and was
+    not already approved when first requested, then reconciles open rows against
+    ``workflow_plan_approval`` in the same transaction so approved plans land closed and reruns
+    never duplicate or reopen closed rows.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+    from cli_agent_orchestrator.services.needs_you_record import (
+        backfill_plan_records,
+        reconcile_plan_approvals,
+    )
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            _ensure_needs_you_record_schema(conn)
+            existing = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    "AND name IN ('workflow_plan_request', 'workflow_plan_approval')"
+                )
+            }
+            if "workflow_plan_request" in existing:
+                backfill_plan_records(conn, approvals_table="workflow_plan_approval" in existing)
+            if "workflow_plan_approval" in existing:
+                reconcile_plan_approvals(conn)
+    except Exception as e:  # noqa: BLE001 — never raised; only the exception type is logged
+        logger.warning("needs_you_record migration failed: %s", type(e).__name__)
 
 
 def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = False) -> None:
@@ -4406,6 +4597,36 @@ def _delete_kept_rows(db: Any, terminal_ids: List[str]) -> None:
         ).delete(synchronize_session=False)
 
 
+def _release_tasks_best_effort(terminal_ids: List[str]) -> None:
+    """Release linked tasks after the terminal deletion has committed."""
+    if not terminal_ids:
+        return
+    try:
+        from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+        if not is_tasks_enabled():
+            return
+    except Exception as exc:
+        logger.warning("Task release setting check failed: %s", type(exc).__name__)
+        return
+    for terminal_id in terminal_ids:
+        try:
+            from cli_agent_orchestrator.services.task_service import terminal_ended
+
+            terminal_ended(terminal_id)
+        except Exception as exc:
+            logger.warning(
+                "Task release failed for terminal %s: %s", terminal_id, type(exc).__name__
+            )
+    try:
+        # Best effort: a refresh hint never fails teardown. The backlog timer stays the guarantee.
+        from cli_agent_orchestrator.services.backlog import refresh as backlog_refresh
+
+        backlog_refresh.hint()
+    except Exception as exc:
+        logger.debug("Backlog refresh hint failed: %s", type(exc).__name__)
+
+
 def mark_terminal_kept(
     terminal_id: str,
     session_name: str,
@@ -4530,6 +4751,7 @@ def delete_terminal(terminal_id: str, *, end_reason: str) -> bool:
         db.commit()
     if deleted:
         _finalize_launch_records_best_effort([terminal_id], end_reason)
+        _release_tasks_best_effort([terminal_id])
         _event(
             "terminal.ended",
             subject_type="terminal",
@@ -4572,6 +4794,7 @@ def delete_terminals_by_session(tmux_session: str, *, end_reason: str) -> int:
             )
         maybe_emit_session_ended(tmux_session, existed=True)
         _finalize_launch_records_best_effort(ids, end_reason)
+        _release_tasks_best_effort(ids)
     return deleted
 
 
@@ -4650,6 +4873,7 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
             maybe_emit_session_ended(session_name, existed=True)
     if deleted_ids:
         _finalize_launch_records_best_effort(deleted_ids, end_reason)
+        _release_tasks_best_effort(deleted_ids)
     return len(deleted_ids)
 
 
@@ -4764,6 +4988,20 @@ def get_pending_inbox_counts(receiver_ids: List[str]) -> Dict[str, int]:
         return {receiver_id: int(count) for receiver_id, count in counts}
 
 
+def _inbox_message_from_row(row: InboxModel) -> InboxMessage:
+    return InboxMessage(
+        id=row.id,
+        sender_id=row.sender_id,
+        receiver_id=row.receiver_id,
+        message=row.message,
+        status=MessageStatus(row.status),
+        created_at=row.created_at,
+        delivery_attempts=row.delivery_attempts or 0,
+        last_error=row.last_error,
+        is_system_notice=bool(row.is_system_notice),
+    )
+
+
 def get_pending_messages(receiver_id: str, limit: int = 1) -> List[InboxMessage]:
     """Get pending messages ordered by created_at ASC (oldest first)."""
     return get_inbox_messages(receiver_id, limit=limit, status=MessageStatus.PENDING)
@@ -4775,6 +5013,7 @@ def get_inbox_messages(
     status: Optional[MessageStatus] = None,
     sender_id: Optional[str] = None,
     newest_first: bool = False,
+    after_id: Optional[int] = None,
 ) -> List[InboxMessage]:
     """Get inbox messages with optional status and sender filters.
 
@@ -4789,9 +5028,11 @@ def get_inbox_messages(
         sender_id: Optional filter by sender id (None = all senders)
         newest_first: When True, order by created_at descending so ``limit``
             keeps the newest messages. Defaults to False.
+        after_id: Only messages with a higher id. Oldest-first results are then
+            ordered by id, so the last id returned is a cursor that skips none.
 
     Returns:
-        List of inbox messages ordered by creation time
+        List of inbox messages ordered by creation time, or by id (see ``after_id``)
     """
     with SessionLocal() as db:
         query = db.query(InboxModel).filter(InboxModel.receiver_id == receiver_id)
@@ -4802,25 +5043,42 @@ def get_inbox_messages(
         if sender_id is not None:
             query = query.filter(InboxModel.sender_id == sender_id)
 
-        created_at_order = (
-            InboxModel.created_at.desc() if newest_first else InboxModel.created_at.asc()
-        )
-        messages = query.order_by(created_at_order).limit(limit).all()
+        order = InboxModel.created_at.desc() if newest_first else InboxModel.created_at.asc()
+        if after_id is not None:
+            query = query.filter(InboxModel.id > after_id)
+            if not newest_first:
+                order = InboxModel.id.asc()
+        messages = query.order_by(order).limit(limit).all()
 
-        return [
-            InboxMessage(
-                id=msg.id,
-                sender_id=msg.sender_id,
-                receiver_id=msg.receiver_id,
-                message=msg.message,
-                status=MessageStatus(msg.status),
-                created_at=msg.created_at,
-                delivery_attempts=msg.delivery_attempts or 0,
-                last_error=msg.last_error,
-                is_system_notice=bool(msg.is_system_notice),
+        return [_inbox_message_from_row(msg) for msg in messages]
+
+
+def mark_messages_read(receiver_id: str, message_ids: List[int]) -> List[InboxMessage]:
+    """Mark ``receiver_id``'s own PENDING messages as read; return the ones this call marked.
+
+    A marked message becomes DELIVERED, the status every settling rule looks
+    for, so no delivery types it. The update is conditional, so a message that
+    a delivery has claimed, or that is not the receiver's, is left alone. The
+    waits that the marked messages opened start in the same commit, as for a
+    typed message (``mark_message_edges_delivered``): nothing starts them later.
+    """
+    with SessionLocal() as db:
+        marked = [
+            message_id
+            for message_id in message_ids
+            if db.query(InboxModel)
+            .filter(
+                InboxModel.id == message_id,
+                InboxModel.receiver_id == receiver_id,
+                InboxModel.status == MessageStatus.PENDING.value,
             )
-            for msg in messages
+            .update({InboxModel.status: MessageStatus.DELIVERED.value}, synchronize_session=False)
         ]
+        _arm_message_edges(db, marked)
+        rows = db.query(InboxModel).filter(InboxModel.id.in_(marked)).order_by(InboxModel.id)
+        messages = [_inbox_message_from_row(row) for row in rows]
+        db.commit()
+        return messages
 
 
 def record_project_alias(project_id: str, alias: str, kind: str) -> None:
@@ -5148,20 +5406,24 @@ def mark_assign_edges_delivered(worker_id: str) -> int:
         return count
 
 
+def _arm_message_edges(db: Session, message_ids: Any) -> int:
+    return (
+        db.query(DelegationEdgeModel)
+        .filter(
+            DelegationEdgeModel.message_id.in_(message_ids),
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
+            DelegationEdgeModel.delivered_at.is_(None),
+        )
+        .update({DelegationEdgeModel.delivered_at: _utcnow()}, synchronize_session=False)
+    )
+
+
 def mark_message_edges_delivered(message_ids: List[int]) -> int:
     """Arm open send_message edges opened by any of ``message_ids``."""
     if not message_ids:
         return 0
     with SessionLocal() as db:
-        count = (
-            db.query(DelegationEdgeModel)
-            .filter(
-                DelegationEdgeModel.message_id.in_(message_ids),
-                DelegationEdgeModel.state == EdgeState.OPEN.value,
-                DelegationEdgeModel.delivered_at.is_(None),
-            )
-            .update({DelegationEdgeModel.delivered_at: _utcnow()}, synchronize_session=False)
-        )
+        count = _arm_message_edges(db, message_ids)
         db.commit()
         return count
 
@@ -5218,7 +5480,8 @@ def close_edges_replied_by(message_ids: List[int]) -> int:
     after the edge opened, is delivered, even when the mark now names a later
     reply. An edge with no reply in flight is left open: it was opened by a
     follow-up, which an older reply must not answer. An edge whose mark is
-    one of ``message_ids`` is closed too, whoever sent that message.
+    one of ``message_ids`` is closed too, whoever sent that message. A notice
+    that CAO wrote about the worker is not a message from it (#1929).
 
     Args:
         message_ids: Inbox ids of messages just delivered.
@@ -5230,7 +5493,9 @@ def close_edges_replied_by(message_ids: List[int]) -> int:
         return 0
     with SessionLocal() as db:
         marked_by_these = DelegationEdgeModel.reply_message_id.in_(message_ids)
-        delivered = db.query(InboxModel).filter(InboxModel.id.in_(message_ids)).all()
+        delivered = db.query(InboxModel).filter(
+            InboxModel.id.in_(message_ids), InboxModel.is_system_notice == 0
+        )
         answered_by_these = [
             and_(
                 DelegationEdgeModel.worker_id == message.sender_id,
@@ -5265,7 +5530,7 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
     settling was lost (a restart between the paste and the settlement). An
     edge ``caller_id -> worker`` whose mark names ``message_id`` is closed when
     some message from the worker to the caller, sent after the edge opened, is
-    DELIVERED.
+    DELIVERED. A notice that CAO wrote does not count (#1929).
 
     Returns:
         The number of edges this call closed.
@@ -5288,6 +5553,7 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
                 .filter(
                     InboxModel.sender_id == edge.worker_id,
                     InboxModel.receiver_id == caller_id,
+                    InboxModel.is_system_notice == 0,
                     InboxModel.status == MessageStatus.DELIVERED.value,
                     InboxModel.created_at >= edge.created_at,
                 )
@@ -5304,14 +5570,15 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
         return closed
 
 
-def clear_reply_in_flight(message_ids: List[int]) -> List[DelegationEdge]:
+def clear_reply_in_flight(message_ids: List[int], keep_open: bool = False) -> List[DelegationEdge]:
     """Clear the reply mark of OPEN edges carrying one of ``message_ids`` (design D7).
 
     Args:
         message_ids: Inbox ids of replies that failed for good.
 
     Returns:
-        The edges as they were before clearing, so ``reply_message_id`` still
+        The edges. One whose own message failed too is closed in this commit, unless its
+        worker is gone or ``keep_open`` is set. Its state is new, but ``reply_message_id`` still
         names the failed reply. Closed edges are neither returned nor changed.
     """
     if not message_ids:
@@ -5334,7 +5601,17 @@ def clear_reply_in_flight(message_ids: List[int]) -> List[DelegationEdge]:
             row.reply_message_id = None
             if receipts_enabled and row.source == EdgeSource.ASSIGN.value:
                 row.receipt_after_id = -1
+        # Takes the write lock: a message that fails from here on finds its edge without the mark.
+        db.flush()
+        for row, edge in zip(rows, edges):
+            asked = None if keep_open else db.get(InboxModel, edge.message_id or 0)
+            if asked and asked.status == MessageStatus.FAILED.value:
+                if db.get(TerminalModel, edge.worker_id):
+                    edge.state = EdgeState.WORKER_ENDED
+                    row.state, row.closed_at = edge.state.value, _utcnow()
         db.commit()
+        for edge in [e for e in edges if e.state != EdgeState.OPEN]:
+            _closed_event(edge.id, edge.state)
         return edges
 
 
@@ -5357,19 +5634,7 @@ def get_inbox_message(message_id: int) -> Optional[InboxMessage]:
     """The inbox message with id ``message_id``, or None when its row is gone."""
     with SessionLocal() as db:
         row = db.query(InboxModel).filter(InboxModel.id == message_id).first()
-        if row is None:
-            return None
-        return InboxMessage(
-            id=row.id,
-            sender_id=row.sender_id,
-            receiver_id=row.receiver_id,
-            message=row.message,
-            status=MessageStatus(row.status),
-            created_at=row.created_at,
-            delivery_attempts=row.delivery_attempts or 0,
-            last_error=row.last_error,
-            is_system_notice=bool(row.is_system_notice),
-        )
+        return None if row is None else _inbox_message_from_row(row)
 
 
 def record_delivery_failure(message_id: int, error: str, *, final: bool = True) -> int:
@@ -5417,9 +5682,8 @@ def list_unarmed_assign_edges(worker_id: str) -> List[DelegationEdge]:
                 DelegationEdgeModel.delivered_at.is_(None),
             )
             .order_by(DelegationEdgeModel.id)
-            .all()
         )
-        return [_edge_from_row(r) for r in rows]
+        return _read_each(rows, DelegationEdgeModel, _edge_from_row)
 
 
 def close_delegation_edge(
@@ -5460,6 +5724,7 @@ def close_delegation_edge_with_message(
     message: str,
     *,
     is_system_notice: bool = False,
+    also_close: Collection[int] = (),
 ) -> bool:
     """Close an OPEN edge and queue ``message`` for ``receiver_id`` in one commit.
 
@@ -5474,6 +5739,8 @@ def close_delegation_edge_with_message(
     answered, so no auto-forward or worker-ended notice may go out for it, even
     when the reply was marked after the caller listed the edge (design D2, D8).
     ``is_system_notice`` marks the queued message as a notice CAO wrote.
+    ``also_close`` names edges the same message covers. Those still open with no
+    reply in flight close in the same commit, so a restart cannot leave one behind.
     """
     with SessionLocal() as db:
         from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
@@ -5529,6 +5796,15 @@ def close_delegation_edge_with_message(
                 synchronize_session=False,
             )
         )
+        closed_ids = [edge_id] if count else []
+        # The update above holds the write lock, so no reply can be marked in between.
+        for other in db.query(DelegationEdgeModel).filter(
+            DelegationEdgeModel.id.in_(also_close if count else ()),
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
+            DelegationEdgeModel.reply_message_id.is_(None),
+        ):
+            other.state, other.closed_at = state.value, _utcnow()
+            closed_ids.append(other.id)
         if count and edge is not None and last_id is not None:
             edge.receipt_after_id = last_id
         queued = None
@@ -5544,11 +5820,148 @@ def close_delegation_edge_with_message(
             db.flush()
             queued_id = queued.id
         db.commit()
-        if count:
-            _closed_event(edge_id, state)
+        for closed_id in closed_ids:
+            _closed_event(closed_id, state)
         if queued is not None:
             _queued_event(queued_id, sender_id, receiver_id, message)
         return count > 0
+
+
+def _read_each(query: Any, model: Any, read: Any) -> List[Any]:
+    """``read`` the rows of ``query`` by age; a damaged one is logged by its id and skipped.
+
+    Damaged means that a value cannot be read, now or by ``read``. A database error, such as a
+    lock, says nothing about the row: it goes to the caller, who would else miss a good row.
+    """
+    damage = (ValueError, TypeError)
+    try:
+        return [read(row) for row in query.order_by(model.id)]
+    except damage:  # find the damaged row and keep the others
+        found = []
+        for (row_id,) in query.with_entities(model.id).order_by(model.id).all():
+            try:
+                row = query.filter(model.id == row_id).one_or_none()
+                if row is not None:  # else it was deleted or settled in between
+                    found.append(read(row))
+            except damage as exc:  # its text could hold a message's text
+                name = f"{model.__tablename__} row {row_id}: {type(exc).__name__}"
+                logger.warning("Skipped damaged %s", name)
+        return found
+
+
+def list_terminal_ids() -> Set[str]:
+    """The id of every terminal CAO still has a row for."""
+    with SessionLocal() as db:
+        return {row.id for row in db.query(TerminalModel.id)}
+
+
+def list_open_edges() -> List[DelegationEdge]:
+    """Every readable OPEN edge, oldest first."""
+    with SessionLocal() as db:
+        query = db.query(DelegationEdgeModel).filter_by(closed_at=None)
+        return _read_each(query, DelegationEdgeModel, _edge_from_row)
+
+
+def _readable() -> Any:
+    """That CAO knows the status and the date of a message, so that it can still settle it."""
+    known = InboxModel.status.in_([status.value for status in MessageStatus])
+    return and_(known, func.julianday(InboxModel.created_at).isnot(None))
+
+
+def list_unreadable_messages() -> List[int]:
+    """The ids of the messages that no delivery and no sweep will ever settle."""
+    with SessionLocal() as db:
+        return [row.id for row in db.query(InboxModel.id).filter(~_readable())]
+
+
+def _newest_messages(db: Session) -> Any:
+    """The newest message of each sender to each receiver, failed ones apart; no CAO notices."""
+    pair = [InboxModel.sender_id, InboxModel.receiver_id]
+    failed = (InboxModel.status == MessageStatus.FAILED.value).label("failed")
+    query = db.query(*pair, failed, func.max(InboxModel.id).label("id")).filter(_readable())
+    return query.filter(InboxModel.is_system_notice == 0).group_by(*pair, failed).subquery()
+
+
+def newest_replies() -> Dict[Tuple[int, bool], int]:
+    """The worker's newest message since each OPEN edge opened, by (edge id, whether it failed)."""
+    with SessionLocal() as db:
+        edge, newest = DelegationEdgeModel, _newest_messages(db).c
+        rows = db.query(edge.id, newest.failed, newest.id).filter(
+            edge.state == EdgeState.OPEN.value,
+            newest.sender_id == edge.worker_id,
+            newest.receiver_id == edge.caller_id,
+            InboxModel.id == newest.id,
+            InboxModel.created_at >= edge.created_at,
+        )
+        return {(edge_id, bool(failed)): reply_id for edge_id, failed, reply_id in rows}
+
+
+def arm_typed_edges() -> None:
+    """Arm each OPEN edge whose message was typed, is gone, or cannot be read."""
+    with SessionLocal() as db:
+        not_typed = InboxModel.status != MessageStatus.DELIVERED.value
+        others = db.query(InboxModel.id).filter(not_typed, _readable())
+        opener = DelegationEdgeModel.message_id
+        _arm_message_edges(db, db.query(opener).filter(opener.notin_(others)))
+        db.commit()
+
+
+def list_untracked_messages() -> List[InboxMessage]:
+    """PENDING messages to the sender's own worker that should have opened an edge but did not."""
+    with SessionLocal() as db:
+        newest = _newest_messages(db).c
+        sender, receiver = InboxModel.sender_id, InboxModel.receiver_id
+        stored, wait, both = InboxModel.created_at, aliased(DelegationEdgeModel), [sender, receiver]
+        is_open = and_(wait.closed_at.is_(None), wait.created_at <= stored)
+        # A wait of the two that ended later shows that the server ran on: nothing was cut off.
+        covering = db.query(wait).filter(
+            wait.caller_id.in_(both),
+            wait.worker_id.in_(both),
+            or_(wait.closed_at >= stored, and_(wait.caller_id == receiver, is_open)),
+        )
+        answer = and_(newest.sender_id == receiver, newest.receiver_id == sender, ~newest.failed)
+        query = (
+            db.query(InboxModel)
+            .join(TerminalModel, TerminalModel.id == receiver)
+            .outerjoin(DelegationEdgeModel, DelegationEdgeModel.message_id == InboxModel.id)
+            .outerjoin(newest.id.table, answer)
+            .filter(
+                InboxModel.status == MessageStatus.PENDING.value,
+                InboxModel.is_system_notice == 0,
+                TerminalModel.caller_id == sender,
+                DelegationEdgeModel.id.is_(None),
+                # Any later message of the worker ends the wait, also one that this message shares.
+                func.coalesce(newest.id, 0) < InboxModel.id,
+                ~covering.exists(),
+            )
+        )
+        return _read_each(query, InboxModel, _inbox_message_from_row)
+
+
+def list_failed_wait_messages() -> List[InboxMessage]:
+    """The FAILED messages that hold an OPEN edge and may not be reported yet, oldest first."""
+    with SessionLocal() as db:
+        edge, is_open = DelegationEdgeModel, DelegationEdgeModel.state == EdgeState.OPEN.value
+        ids = db.query(edge.message_id).filter(is_open, edge.delivered_at.is_(None))
+        ids = ids.union(db.query(edge.reply_message_id).filter(is_open))
+        failed = InboxModel.status == MessageStatus.FAILED.value
+        query = db.query(InboxModel).filter(failed, InboxModel.id.in_(ids))
+        return _read_each(query, InboxModel, _inbox_message_from_row)
+
+
+def has_system_notice(
+    sender_id: str, receiver_id: str, starts_with: str, *, other_than: bool = False
+) -> bool:
+    """True if CAO wrote ``receiver_id`` a notice about ``sender_id`` that starts this way.
+
+    With ``other_than``: one that starts in any other way.
+    """
+    with SessionLocal() as db:
+        notices = db.query(InboxModel.id).filter_by(
+            sender_id=sender_id, receiver_id=receiver_id, is_system_notice=1
+        )
+        start = InboxModel.message.startswith(starts_with, autoescape=True)
+        return notices.filter(~start if other_than else start).first() is not None
 
 
 def list_open_edges_into(
@@ -5568,7 +5981,7 @@ def list_open_edges_into(
             query = query.filter(DelegationEdgeModel.delivered_at.isnot(None))
         if exclude_reply_in_flight:
             query = query.filter(DelegationEdgeModel.reply_message_id.is_(None))
-        return [_edge_from_row(r) for r in query.order_by(DelegationEdgeModel.id).all()]
+        return _read_each(query, DelegationEdgeModel, _edge_from_row)
 
 
 def list_open_edges_out_of(caller_id: str) -> List[DelegationEdge]:
@@ -5587,13 +6000,17 @@ def list_open_edges_out_of(caller_id: str) -> List[DelegationEdge]:
 
 
 def count_open_edges_by_caller() -> Dict[str, int]:
-    """Open outbound edges per caller: how many terminals each caller waits on.
+    """How many terminals each caller waits on, from its open outbound edges.
 
-    A caller with no open edge is absent. This is what ``cao.waiting`` holds.
+    A worker counts once, however many edges the caller has open to it. A
+    caller with no open edge is absent. This is what ``cao.waiting`` holds.
     """
     with SessionLocal() as db:
         rows = (
-            db.query(DelegationEdgeModel.caller_id, func.count(DelegationEdgeModel.id))
+            db.query(
+                DelegationEdgeModel.caller_id,
+                func.count(DelegationEdgeModel.worker_id.distinct()),
+            )
             .filter(DelegationEdgeModel.state == EdgeState.OPEN.value)
             .group_by(DelegationEdgeModel.caller_id)
             .all()
@@ -5616,18 +6033,36 @@ def find_any_edge(caller_id: str, worker_id: str) -> Optional[DelegationEdge]:
         return _edge_from_row(row) if row else None
 
 
-def find_open_edge(caller_id: str, worker_id: str) -> Optional[DelegationEdge]:
+def find_open_edge(
+    caller_id: str,
+    worker_id: str,
+    *,
+    exclude_reply_in_flight: bool = False,
+    exclude_undelivered: bool = False,
+) -> Optional[DelegationEdge]:
+    """The oldest OPEN edge caller -> worker.
+
+    ``exclude_reply_in_flight`` skips an edge whose reply is stored but not yet
+    delivered. That reply closes it, so it cannot track a later message.
+    ``exclude_undelivered`` skips an edge opened by a message that is not yet
+    delivered. If that message fails for good, the edge closes with it.
+    """
     with SessionLocal() as db:
-        row = (
-            db.query(DelegationEdgeModel)
-            .filter(
-                DelegationEdgeModel.caller_id == caller_id,
-                DelegationEdgeModel.worker_id == worker_id,
-                DelegationEdgeModel.state == EdgeState.OPEN.value,
-            )
-            .order_by(DelegationEdgeModel.id)
-            .first()
+        query = db.query(DelegationEdgeModel).filter(
+            DelegationEdgeModel.caller_id == caller_id,
+            DelegationEdgeModel.worker_id == worker_id,
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
         )
+        if exclude_reply_in_flight:
+            query = query.filter(DelegationEdgeModel.reply_message_id.is_(None))
+        if exclude_undelivered:
+            query = query.filter(
+                or_(
+                    DelegationEdgeModel.message_id.is_(None),
+                    DelegationEdgeModel.delivered_at.isnot(None),
+                )
+            )
+        row = query.order_by(DelegationEdgeModel.id).first()
         return _edge_from_row(row) if row else None
 
 

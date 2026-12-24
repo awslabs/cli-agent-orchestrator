@@ -1,8 +1,14 @@
 """Cleanup service for old terminals, messages, and logs."""
 
 import logging
+import os
+import shutil
+import stat
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Dict, NoReturn, Optional
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -19,11 +25,14 @@ from cli_agent_orchestrator.constants import (
     RETENTION_DAYS,
     TERMINAL_LOG_DIR,
 )
-from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.manager import provider_manager
 from cli_agent_orchestrator.services.fifo_reader import fifo_manager
 from cli_agent_orchestrator.services.memory_format import parse_index_entry
 from cli_agent_orchestrator.services.status_monitor import status_monitor
+
+if TYPE_CHECKING:
+    from cli_agent_orchestrator.services.settings_service import IdleTimeoutSettings
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +89,122 @@ def stale_terminal_runtime_is_live(terminal: TerminalModel) -> bool:
     return True
 
 
+def _raise_walk_error(error: OSError) -> NoReturn:
+    """Raise an error that :func:`os.walk` reports, so a directory it cannot list stops it.
+
+    :param error: The error from listing a directory.
+    :raises OSError: Always: ``error`` itself.
+    """
+    raise error
+
+
+def _newest_mtime(root: Path) -> float:
+    """Return the newest ``lstat().st_mtime`` of ``root`` and of every path below it.
+
+    The walk does not follow symlinks.
+
+    :param root: The directory to walk.
+    :returns: The newest modification time, as a POSIX timestamp.
+    :raises OSError: A directory could not be listed, or the age of a path could not be read.
+    """
+    newest = 0.0
+    for dirpath, dirnames, filenames in os.walk(
+        root, topdown=True, onerror=_raise_walk_error, followlinks=False
+    ):
+        base = Path(dirpath)
+        for path in (base, *(base / name for name in (*dirnames, *filenames))):
+            newest = max(newest, path.lstat().st_mtime)
+    return newest
+
+
+def _make_dirs_owner_writable(root: Path) -> None:
+    """Give the owner full access to ``root`` and to every directory below it.
+
+    Vibe 3.2 keeps copies of its own plugin packages under ``sessions/plugins/packages/``
+    with the read-only modes of their pinned checkout, and :func:`shutil.rmtree` cannot
+    unlink an entry of a directory that the owner cannot write. File modes stay as they are:
+    unlinking a file needs write access on its directory only, and a file can be a hard
+    link whose mode is shared with a path outside ``root``. The walk does not follow
+    symlinks, so no directory outside ``root`` changes.
+
+    :param root: The directory about to be deleted.
+    :raises OSError: A directory could not be listed, or its mode could not be read or
+        changed.
+    """
+    for dirpath, _, _ in os.walk(root, topdown=True, onerror=_raise_walk_error, followlinks=False):
+        mode = stat.S_IMODE(os.lstat(dirpath).st_mode)
+        if (mode & stat.S_IRWXU) != stat.S_IRWXU:
+            os.chmod(dirpath, mode | stat.S_IRWXU)
+
+
+def _cleanup_old_vibe_dirs(
+    vibe_root: Path, cutoff_ts: float, terminal_service_mod: ModuleType
+) -> int:
+    """Delete the Mistral Vibe session stores of gone terminals that aged out.
+
+    ``VibeCliProvider.cleanup`` keeps ``logs/vibe/<terminal-id>/`` (the session store,
+    which is the agent's chat, and the MCP descriptor cache) when the terminal is deleted,
+    so nothing else ever removes it. A directory is deleted only when no path in it was
+    modified since ``cutoff_ts`` AND its terminal row is gone.
+
+    Fails CLOSED: a path whose age cannot be read, a subdirectory that cannot be listed, or
+    an unanswerable row lookup keeps the directory, because a wrong "gone" deletes the chat
+    for good whereas a wrong "keep" only defers the deletion to the next sweep. A row that
+    still exists keeps it too, which covers a live terminal and a retained deferred-init
+    tombstone alike. No error leaves this function, so the later steps of
+    :func:`cleanup_old_data` still run: an unreadable ``vibe_root`` skips the sweep with a
+    warning, and an entry that cannot be inspected is kept.
+
+    :param vibe_root: ``LOG_DIR / "vibe"``, with one child directory per terminal id.
+    :param cutoff_ts: POSIX timestamp; a directory with a path modified at or after it
+        is kept.
+    :param terminal_service_mod: The ``terminal_service`` module, passed in because
+        :func:`cleanup_old_data` imports it lazily.
+    :returns: The number of directories deleted.
+    """
+    try:
+        if not vibe_root.is_dir() or vibe_root.is_symlink():
+            return 0
+        # Listed in full here: iterdir() is lazy, and its error would surface in the loop.
+        entries = list(vibe_root.iterdir())
+    except OSError as exc:
+        logger.warning("Could not list %s; skipping the Vibe session sweep: %s", vibe_root, exc)
+        return 0
+    deleted = 0
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            # A directory's own st_mtime moves only when its direct entries change,
+            # while Vibe writes each turn under sessions/unified/<sid>/journal/.
+            newest_mtime = _newest_mtime(entry)
+        except OSError as exc:
+            logger.warning("Could not read the age of %s; retaining it: %s", entry, exc)
+            continue
+        if newest_mtime >= cutoff_ts:
+            continue
+        try:
+            if terminal_service_mod.get_terminal_metadata(entry.name) is not None:
+                continue
+        except Exception as exc:  # noqa: BLE001 — an unanswerable lookup fails closed
+            logger.warning(
+                "Could not look up terminal %s; retaining its Vibe session directory: %s",
+                entry.name,
+                exc,
+            )
+            continue
+        # Caught per entry: an escaping error would skip the rest of cleanup_old_data.
+        try:
+            _make_dirs_owner_writable(entry)
+            shutil.rmtree(entry)
+        except OSError as exc:
+            logger.warning("Could not delete Vibe session directory %s: %s", entry, exc)
+            continue
+        deleted += 1
+    logger.info(f"Deleted {deleted} old Vibe session directories")
+    return deleted
+
+
 def cleanup_old_data():
     """Clean up terminals, inbox messages, and log files older than RETENTION_DAYS."""
     try:
@@ -132,11 +257,13 @@ def cleanup_old_data():
             fifo_manager.stop_reader(terminal_id)
             status_monitor.clear_terminal(terminal_id)
             if (
-                terminal.provider == ProviderType.GROK_CLI.value
+                terminal.provider in terminal_service.STALE_ROW_CLEANUP_PROVIDERS
                 and provider_manager.cleanup_provider(terminal_id) is False
             ):
                 logger.warning(
-                    "Retaining stale Grok terminal %s while cleanup is deferred", terminal_id
+                    "Retaining stale %s terminal %s while cleanup is deferred",
+                    terminal.provider,
+                    terminal_id,
                 )
                 continue
 
@@ -198,6 +325,7 @@ def cleanup_old_data():
                 if log_file.stat().st_mtime < cutoff_date.timestamp():
                     log_file.unlink()
                     server_logs_deleted += 1
+            _cleanup_old_vibe_dirs(LOG_DIR / "vibe", cutoff_date.timestamp(), terminal_service)
         logger.info(f"Deleted {server_logs_deleted} old server log files")
 
         # Clean up old handoff result records (issue #447).
@@ -212,6 +340,16 @@ def cleanup_old_data():
 
     except Exception as e:
         logger.error(f"Error during cleanup: {e}")
+    finally:
+        try:
+            from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+            if is_tasks_enabled():
+                from cli_agent_orchestrator.services.task_service import release_orphans
+
+                release_orphans()
+        except Exception as exc:
+            logger.warning("Task orphan sweep failed: %s", type(exc).__name__)
 
     # Data Foundation P0: outside the shared try, so a failed sweep above cannot
     # skip it (spawn_edges has no other pruner). It never raises.
@@ -219,6 +357,166 @@ def cleanup_old_data():
 
     deleted_edges = data_foundation.prune_expired_spawn_edges()
     logger.info(f"Deleted {deleted_edges} old spawn edges")
+
+
+# =============================================================================
+# Idle-timeout sweep (#89)
+# =============================================================================
+
+# How often the sweep runs. The window is in minutes, as for the keep reaper.
+IDLE_SWEEP_INTERVAL_SECONDS = 60
+
+# Statuses that count as "not working". A terminal in any other status is never closed.
+QUIET_STATUSES = frozenset({TerminalStatus.IDLE.value, TerminalStatus.COMPLETED.value})
+
+# The last invalid-block message logged, so a typo warns once, not once a minute.
+_last_invalid_idle_setting: Optional[str] = None
+
+
+def _idle_timeout_settings() -> "Optional[IdleTimeoutSettings]":
+    """The idle-timeout setting, or None when it is off or invalid (a typo means off)."""
+    global _last_invalid_idle_setting
+    from cli_agent_orchestrator.services import settings_service
+
+    try:
+        settings = settings_service.get_idle_timeout_settings()
+    except settings_service.IdleTimeoutSettingsError as exc:
+        if str(exc) != _last_invalid_idle_setting:
+            _last_invalid_idle_setting = str(exc)
+            logger.warning("%s; closing idle agents is OFF until it is fixed", exc)
+        else:
+            logger.debug("%s; closing idle agents is still OFF", exc)
+        return None
+    _last_invalid_idle_setting = None
+    return settings if settings.enabled else None
+
+
+def log_idle_timeout_posture() -> None:
+    """Log the idle-timeout setting once at server start when it is on or invalid."""
+    from cli_agent_orchestrator.services import settings_service
+
+    try:
+        settings = settings_service.get_idle_timeout_settings()
+    except settings_service.IdleTimeoutSettingsError as exc:
+        logger.error(
+            "%s is invalid: %s. Closing idle agents stays OFF until you fix it.",
+            settings_service.IDLE_TIMEOUT_SETTING,
+            exc,
+        )
+        return
+    if settings.enabled:
+        logger.info("closing idle agents: ON (after %d idle minutes)", settings.idle_minutes)
+
+
+def _status_outcome(status: Optional[str]) -> Optional[str]:
+    """Why this status keeps a terminal open, or ``None`` when it is quiet."""
+    if status is None or status == TerminalStatus.UNKNOWN.value:
+        return "unknown"
+    return None if status in QUIET_STATUSES else "busy"
+
+
+def _why_not_idle(terminal_id: str, cutoff: datetime) -> Optional[str]:
+    """The first reason to leave this terminal open, or ``None`` to close it.
+
+    Every fact is read here, at decision time. The caller holds the terminal's inbox
+    delivery lock: a delivery marks its message DELIVERED before typing it, while the
+    status still shows the previous turn.
+    """
+    from cli_agent_orchestrator.clients import database
+
+    metadata = database.get_terminal_metadata(terminal_id)
+    if not metadata or not metadata.get("caller_id"):
+        return "not_eligible"
+    if database.get_kept_terminal(terminal_id) is not None:
+        return "kept"
+    if database.get_pending_inbox_counts([terminal_id]).get(terminal_id):
+        return "pending_inbox"
+    if database.list_open_edges_out_of(terminal_id):
+        return "waiting"
+    quiet_from = database.get_quiet_since([terminal_id], QUIET_STATUSES)[terminal_id]
+    if quiet_from is None:
+        return "no_record"
+    last_active = metadata.get("last_active")
+    if quiet_from > cutoff or (last_active is not None and last_active > cutoff):
+        return "recent"
+    # Last, and only for a terminal about to be closed: unlike the cached reading, this
+    # one sees work the provider still has running behind an idle prompt, and on Herdr it
+    # asks the backend.
+    return _status_outcome(status_monitor.get_status(terminal_id).value)
+
+
+def sweep_idle_terminals(registry: Any = None) -> Dict[str, int]:
+    """Close child agents idle longer than ``terminal.idle_timeout.idle_minutes`` (#89).
+
+    One pass; never raises; returns counts by outcome. Does nothing while the setting
+    is off or invalid. A terminal is closed only when ALL of these hold, and is
+    otherwise counted under one reason that does not:
+
+    * it is a child (its row records the agent that created it, ``caller_id``) and not
+      a deferred-init row (``not_eligible``): a root terminal is what a person drives;
+    * it is not kept by ``terminal.keep_finished`` (``kept``): the keep reaper owns it;
+    * its status is idle or completed (``busy``, or ``unknown`` when CAO cannot say, so
+      an unreadable status never counts as in use);
+    * it has no pending inbox message (``pending_inbox``) and none being delivered
+      (``busy``);
+    * it is not itself waiting for a reply from another terminal (``waiting``): a
+      supervisor that assigned work is idle until its workers answer;
+    * its quiet stretch started, by the status rows, at least the window ago, and no
+      input was delivered since (``recent``). With no status row in its current launch
+      there is no start to measure from (``no_record``).
+
+    The close goes through ``terminal_service.delete_terminal`` with
+    ``end_reason="idle_timeout"``, like any other delete (``closed``, or ``deferred``
+    when the teardown could not finish). The terminal's delivery lock is held from the
+    decision to the end of the delete, so no message can be typed into a terminal that is
+    about to be killed. The delete never takes that lock: its notice to the caller is
+    delivered in the background, under the caller's own lock.
+    """
+    counts: Counter[str] = Counter()
+    try:
+        settings = _idle_timeout_settings()
+        if settings is None:
+            return {}
+        from cli_agent_orchestrator.services import needs_you, terminal_service
+        from cli_agent_orchestrator.services.inbox_service import inbox_service
+
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=settings.idle_minutes)
+        for row in needs_you.rows_with_status():
+            terminal_id = row["id"]
+            try:
+                if (
+                    row.get("deferred_init_failure")
+                    or row.get("deferred_init_external_owner")
+                    or row.get("deferred_init_runtime_reclaimed")
+                ):
+                    counts["not_eligible"] += 1
+                    continue
+                # The cached status settles most terminals without a further read.
+                reason = _status_outcome(row.get("status"))
+                if reason is not None:
+                    counts[reason] += 1
+                    continue
+                with inbox_service.hold_delivery_if_idle(terminal_id) as held:
+                    reason = _why_not_idle(terminal_id, cutoff) if held else "busy"
+                    if reason is not None:
+                        counts[reason] += 1
+                    elif terminal_service.delete_terminal(
+                        terminal_id, registry, end_reason="idle_timeout"
+                    ):
+                        counts["closed"] += 1
+                        logger.info("Closed idle agent %s", terminal_id)
+                    else:
+                        counts["deferred"] += 1
+            except Exception as exc:  # noqa: BLE001 — one terminal must not stop the pass
+                logger.warning("idle sweep: terminal %s: %s", terminal_id, exc)
+                counts["errors"] += 1
+    except Exception as exc:  # noqa: BLE001 — a maintenance pass never raises
+        logger.warning("idle sweep pass failed: %s", exc)
+        counts["errors"] += 1
+    result = dict(counts)
+    if result.get("closed") or result.get("deferred") or result.get("errors"):
+        logger.info("idle sweep: %s", result)
+    return result
 
 
 # =============================================================================
@@ -231,7 +529,7 @@ def cleanup_old_data():
 SCOPE_RETENTION_DAYS: dict[str, int | None] = {
     "global": None,
     "agent": None,
-    "project": 90,
+    "project": None,
     "session": 14,
     "federated": None,
 }
@@ -242,7 +540,7 @@ async def cleanup_expired_memories() -> None:
     """Delete expired memories based on scope-keyed retention policy.
 
     - session scope: 14 days
-    - project scope: 90 days
+    - project scope: never expires
     - global scope:  never expires
     - agent scope:   never expires
     - memory_type ``user`` or ``feedback``: never expires (regardless of scope)

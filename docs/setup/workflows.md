@@ -66,8 +66,10 @@ cao profile show reviewer
 ```
 
 **What you should see:** `workflows` in the setup list and both profiles shown.
-The developer writes a note; the read-only reviewer **reads and returns** a
-critique, never writes a file. Stop if either profile is missing.
+The developer writes a note. The read-only reviewer has only `fs_read` and
+`fs_list`, and its profile asks it to write its output to a file; the step 3
+prompt ("...without editing files") overrides that, so it **reads and returns**
+a critique. Stop if either profile is missing.
 
 ## 2. Probe the build
 

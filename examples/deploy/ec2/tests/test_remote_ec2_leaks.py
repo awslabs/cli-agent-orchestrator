@@ -41,8 +41,21 @@ def sample_files() -> list[Path]:
     return sorted(
         p
         for p in SAMPLE_DIR.rglob("*")
-        if p.is_file() and "__pycache__" not in p.parts and p.resolve() != THIS_FILE
+        if p.is_file()
+        and not {"__pycache__", ".venv", "cdk.out"}.intersection(p.parts)
+        and p.resolve() != THIS_FILE
     )
+
+
+def test_sample_files_excludes_generated_cdk_files(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("test_remote_ec2_leaks.SAMPLE_DIR", tmp_path)
+    for directory in (".venv", "cdk.out"):
+        generated = tmp_path / "cdk" / directory / "binary"
+        generated.parent.mkdir(parents=True)
+        generated.write_bytes(b"\xff")
+    source = tmp_path / "cdk" / "app.py"
+    source.write_text("pass\n")
+    assert sample_files() == [source]
 
 
 def test_the_scan_sees_the_sample() -> None:

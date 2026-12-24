@@ -207,6 +207,17 @@ class TestAgentsValidateCommand:
         assert result.exit_code == 0
         assert "shell:aws" in result.output
 
+    def test_model_rejects_float_concurrency(self, runner: CliRunner, tmp_path: Path):
+        path = tmp_path / "agent.md"
+        path.write_text(
+            "---\nname: agent\nkimiSwarmMaxConcurrency: 1.0\n---\n",
+            encoding="utf-8",
+        )
+        result = runner.invoke(profile, ["validate", str(path)])
+        assert result.exit_code == 1
+        assert "valid integer" in result.output
+        assert "kimiSwarmMaxConcurrency" in result.output
+
     def test_validate_not_found(self, runner: CliRunner):
         result = runner.invoke(profile, ["validate", "nonexistent.md"])
         assert result.exit_code == 1

@@ -341,3 +341,17 @@ class TestQwenCliSendMessage:
     def test_send_message_to_inbox(self, require_qwen_cli):
         """Send a message to another Qwen Code terminal's inbox and verify delivery."""
         _run_send_message_test(provider="qwen_cli", agent_profile="developer")
+
+
+# ---------------------------------------------------------------------------
+# Mistral Vibe provider
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.e2e
+class TestVibeSendMessage:
+    """E2E inbox delivery test for Mistral Vibe."""
+
+    def test_send_message_to_inbox(self, require_vibe):
+        """Deliver an inbox message to an idle Vibe terminal and process it."""
+        _run_send_message_test(provider="vibe", agent_profile="developer")

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { toShelfError } from '../api'
 import { RELAY_RISK, RELAY_RISK_DETAIL, relayErrorText, useOpenChat } from '../chat'
 import { useShelfCtx } from '../context'
-import type { Session } from '../types'
+import type { Session } from 'shelf-core-ui/types'
 import { Button } from './Button'
 
 /** The stated risk: the short text, then the per-backend detail behind a disclosure. `shortId` lets a

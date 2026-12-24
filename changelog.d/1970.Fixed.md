@@ -1,0 +1,1 @@
+- `cao memory delete` and the `memory_forget` tool now take the same per-note lock as a save, so deleting a note while another agent saves it can no longer bring the deleted text back or leave the note listed without its file; a delete that waits more than 2 seconds for the lock changes nothing and reports that the note is busy. Fixes #1937

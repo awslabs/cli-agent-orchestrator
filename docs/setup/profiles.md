@@ -165,7 +165,7 @@ installed policy.
 | Provider | Ordinary installed profile restriction |
 | --- | --- |
 | `claude_code`, `kiro_cli`, `copilot_cli`, `opencode_cli`, `grok_cli` | Native: provider refuses blocked tools; Kiro and OpenCode enforce the installed policy |
-| `codex`, `kimi_cli`, `qwen_cli`, `antigravity_cli`, `omp`, `mcode` | Prompt-only: the agent is told, not prevented |
+| `codex`, `kimi_cli`, `qwen_cli`, `antigravity_cli`, `omp`, `mcode`, `vibe` | Prompt-only: the agent is told, not prevented |
 | `hermes`, `cursor_cli`, `mock_cli` | None: CAO applies no restriction |
 
 These ordinary-profile labels differ from the **ephemeral-agent** classes:

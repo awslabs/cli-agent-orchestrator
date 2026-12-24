@@ -44,7 +44,8 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
 MODE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 PROVIDERS = frozenset({"kiro_cli", "claude_code", "codex", "kimi_cli", "copilot_cli", "opencode_cli",
-                       "hermes", "cursor_cli", "antigravity_cli", "omp", "grok_cli", "mcode", "qwen_cli"})
+                       "hermes", "cursor_cli", "antigravity_cli", "omp", "grok_cli", "mcode", "qwen_cli",
+                       "vibe"})
 TOP_KEYS = frozenset({"schema", "about", "github_login", "repos", "cao_api", "dashboard_port",
                       "cao_source_checkout", "profiles", "conductor_session", "relay"})
 RELAY_KEYS = frozenset({"enabled", "checkout", "secrets_file", "state_dir", "herdr_session",

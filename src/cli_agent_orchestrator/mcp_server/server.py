@@ -1,12 +1,16 @@
 """CLI Agent Orchestrator MCP Server implementation."""
 
 import asyncio
+import contextvars
+import json
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Mapping
-from typing import Annotated, Any, Dict, List, Optional, Tuple, Union
+from concurrent.futures import ThreadPoolExecutor
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import quote
 
 import requests
@@ -32,6 +36,7 @@ from cli_agent_orchestrator.mcp_server import utils as mcp_utils
 from cli_agent_orchestrator.mcp_server.models import HandoffResult
 from cli_agent_orchestrator.mcp_server.utils import _auth_headers_for
 from cli_agent_orchestrator.models.memory import mcp_recall_wire_dict
+from cli_agent_orchestrator.models.task import WorkerStatus, validate_task_id
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.models.workflow_runtime import ReturnAck, parse_decision
 from cli_agent_orchestrator.security.mcp_tool_gate import (
@@ -45,7 +50,9 @@ from cli_agent_orchestrator.security.mcp_tool_gate import (
 )
 from cli_agent_orchestrator.services.memory_service import (
     MEMORY_DISABLED_MESSAGE,
+    MemoryAmbiguousScopeError,
     MemoryDisabledError,
+    MemoryNotFoundError,
     MemoryPartialWriteError,
 )
 from cli_agent_orchestrator.services.outcome_service import LEARNING_DISABLED_CODE
@@ -56,6 +63,10 @@ from cli_agent_orchestrator.services.prompt_answer_service import (
 from cli_agent_orchestrator.services.prompt_answer_service import (
     dispatch_prompt_answer,
     validate_answer,
+)
+from cli_agent_orchestrator.services.settings_service import (
+    is_backlog_mcp_enabled,
+    is_tasks_enabled,
 )
 from cli_agent_orchestrator.utils.caller_tools import caller_terminal_context
 from cli_agent_orchestrator.utils.ephemeral_capabilities import ephemeral_providers
@@ -73,7 +84,7 @@ from cli_agent_orchestrator.utils.orchestration import (
     _target_binding_denial,
     has_discovery_grant,
 )
-from cli_agent_orchestrator.utils.tool_mapping import CAO_CALLBACK_TOOLS
+from cli_agent_orchestrator.utils.tool_mapping import cao_callback_tools
 from cli_agent_orchestrator.utils.workflow_events import parse_sse_frames
 
 logger = logging.getLogger(__name__)
@@ -91,8 +102,90 @@ def _path_segment(value: str) -> str:
     return encoded.replace(".", "%252E") if encoded in {".", ".."} else encoded
 
 
+# The long pool is for calls that can outlive any client timeout: the workflow_run and
+# workflow_resume POSTs (WORKFLOW_RUN_REQUEST_TIMEOUT, 8820 s). A cancelled ``asyncio.to_thread``
+# keeps its thread until the call returns, and the default pool (``min(32, cpu + 4)``) also runs
+# the allowlist gate and every other tool, so enough cancelled runs there would stall them all.
+#
+# Every other threaded call in this file stays on the default pool. They are shorter, not short:
+#   - most calls: ``mcp_request_timeout``, 30 s by default;
+#   - ``send_message``: a 55 s inbox POST (INBOX_DELIVERY_OUTCOME_WAIT + 10), after up to five
+#     30 s GETs (0 to 3 for the caller and target checks, up to 2 for an ``@`` message);
+#   - ``read_inbox``: one mark POST, then one read GET, each ``mcp_request_timeout``: 60 s at worst;
+#   - ``workflow_events``: 10 s to connect (WORKFLOW_EVENTS_CONNECT_TIMEOUT), up to 60 s for the
+#     response to start (WORKFLOW_EVENTS_READ_TIMEOUT), a 45 s window
+#     (WORKFLOW_EVENTS_MCP_MAX_SECONDS), then one more read of up to 60 s, since the window is
+#     checked only when a line arrives: about 175 s at worst, 115 s when the response is prompt;
+#   - ``assign_elastic``: the broker POST reads up to 360 s; the assignment waits for the worker,
+#     120 s by default (CAO_ELASTIC_WORKER_READY_WAIT).
+# ``handoff`` and ``assign`` still run on the event loop; that is out of scope here.
+#
+# 8 threads: one MCP process per terminal serves one agent, which rarely holds more than a few
+# runs at once. When the pool is full a further call queues, with no bound beyond a worker freeing
+# up, and logs a warning naming its tool; a client that cancels while it waits drops it before it
+# starts. The threads are not daemons, so a call still running at exit delays exit.
+LONG_CALL_MAX_WORKERS = 8
+_LONG_CALL_EXECUTOR = ThreadPoolExecutor(
+    max_workers=LONG_CALL_MAX_WORKERS, thread_name_prefix="cao-mcp-long"
+)
+# Calls submitted to the pool and not yet finished, running or queued. The count is kept here,
+# not read from the executor, whose queue and thread list are private.
+_long_in_flight = 0
+_long_in_flight_lock = threading.Lock()
+
+
+def _long_in_flight_count() -> int:
+    with _long_in_flight_lock:
+        return _long_in_flight
+
+
+def _long_call_finished(_future: Any = None) -> None:
+    global _long_in_flight
+    with _long_in_flight_lock:
+        _long_in_flight -= 1
+
+
+async def _long_to_thread(func: Any, /, *args: Any, _tool: str = "unknown", **kwargs: Any) -> Any:
+    """``asyncio.to_thread`` on the dedicated long-call pool.
+
+    ``run_in_executor`` does not copy the caller's context the way ``to_thread`` does, so it is
+    copied here and the call runs inside it. Return value and exceptions are the call's own.
+
+    ``_tool`` names the calling tool for the warning logged when the pool is full; it is consumed
+    here and not passed to ``func``. The in-flight count is released when the call ends, whether
+    it ran, raised or was cancelled while still queued. A call whose client cancelled it after it
+    started keeps its thread, and its slot, until it returns.
+    """
+    global _long_in_flight
+    context = contextvars.copy_context()
+    with _long_in_flight_lock:
+        in_flight = _long_in_flight
+        _long_in_flight += 1
+    if in_flight >= LONG_CALL_MAX_WORKERS:
+        logger.warning(
+            "cao-mcp-long pool is full (tool=%s, in_flight=%d, max_workers=%d): "
+            "the call waits for a free thread",
+            _tool,
+            in_flight,
+            LONG_CALL_MAX_WORKERS,
+            extra={"tool": _tool, "in_flight": in_flight, "max_workers": LONG_CALL_MAX_WORKERS},
+        )
+    try:
+        future = _LONG_CALL_EXECUTOR.submit(context.run, func, *args, **kwargs)
+    except BaseException:
+        _long_call_finished()
+        raise
+    # Registered before the asyncio wrapper's own callback, so the count is down by the time the
+    # awaiting tool sees the result. A queued call that is cancelled runs this at once.
+    future.add_done_callback(_long_call_finished)
+    return await asyncio.wrap_future(future)
+
+
 # Environment variable to enable/disable working_directory parameter
 ENABLE_WORKING_DIRECTORY = os.getenv("CAO_ENABLE_WORKING_DIRECTORY", "false").lower() == "true"
+TASKS_ENABLED = is_tasks_enabled()
+# 2c: the four backlog tools, only with the backlog and attempts effective and the flag true.
+BACKLOG_TOOLS_ENABLED = is_backlog_mcp_enabled()
 
 # Create MCP server
 mcp = FastMCP(
@@ -642,43 +735,54 @@ _assign_message_field_desc = (
     else "The task message to send. Include callback instructions for the worker to send results back."
 )
 
-if ENABLE_WORKING_DIRECTORY:
+_assign_profile_field_desc = 'The agent profile for the worker agent (e.g., "developer", "analyst")'
+_assign_memory_field_desc = (
+    "Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled"
+)
+_assign_working_directory_field_desc = "Optional working directory where the agent should execute"
+_assign_engine_field_desc = "Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)"
+_assign_operator_description_field_desc = (
+    "Optional operator-facing description of the child responsibility "
+    "(64 Unicode code points; truncated on creation)"
+)
+_assign_worktree_field_desc = (
+    "If true, provision an isolated git worktree for this worker instead of sharing "
+    "the supervisor's working directory. At teardown (delete_terminal), the checkout's "
+    "working-tree contents are always discarded, but the branch is only deleted if it "
+    "has no unmerged commits -- commit AND merge/push results before deleting the "
+    "worker if you need them kept. Requires the {directory} to be "
+    "inside a git repository."
+)
+_assign_worktree_resolved_desc = _assign_worktree_field_desc.format(
+    directory="resolved working directory"
+)
+_assign_worktree_supervisor_desc = _assign_worktree_field_desc.format(
+    directory="supervisor's current directory"
+)
+
+if not TASKS_ENABLED and ENABLE_WORKING_DIRECTORY:
 
     @mcp.tool(description=_assign_description)
     async def assign(
-        agent_profile: str = Field(
-            description='The agent profile for the worker agent (e.g., "developer", "analyst")'
-        ),
+        agent_profile: str = Field(description=_assign_profile_field_desc),
         message: str = Field(description=_assign_message_field_desc),
         memory: Optional[Dict[str, Any]] = Field(
             default=None,
-            description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+            description=_assign_memory_field_desc,
         ),
         working_directory: Optional[str] = Field(
-            default=None, description="Optional working directory where the agent should execute"
+            default=None, description=_assign_working_directory_field_desc
         ),
         engine: Optional[str] = Field(
             default=None,
-            description="Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)",
+            description=_assign_engine_field_desc,
         ),
         model: Optional[str] = Field(default=None, description=_model_field_desc),
-        use_worktree: bool = Field(
-            default=False,
-            description=(
-                "If true, provision an isolated git worktree for this worker instead of "
-                "sharing the supervisor's working directory. At teardown (delete_terminal), "
-                "the checkout's working-tree contents are always discarded, but the branch "
-                "is only deleted if it has no unmerged commits -- commit AND merge/push "
-                "results before deleting the worker if you need them kept. Requires the "
-                "resolved working directory to be inside a git repository."
-            ),
-        ),
+        use_worktree: bool = Field(default=False, description=_assign_worktree_resolved_desc),
         target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
         description: Annotated[
             Optional[str],
-            Field(
-                description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
-            ),
+            Field(description=_assign_operator_description_field_desc),
         ] = None,
         expect_callback: bool = Field(
             default=True,
@@ -702,40 +806,26 @@ if ENABLE_WORKING_DIRECTORY:
             expect_callback=expect_callback is not False,
         )
 
-else:
+elif not TASKS_ENABLED:
 
     @mcp.tool(description=_assign_description)
     async def assign(  # type: ignore[misc]
-        agent_profile: str = Field(
-            description='The agent profile for the worker agent (e.g., "developer", "analyst")'
-        ),
+        agent_profile: str = Field(description=_assign_profile_field_desc),
         message: str = Field(description=_assign_message_field_desc),
         memory: Optional[Dict[str, Any]] = Field(
             default=None,
-            description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+            description=_assign_memory_field_desc,
         ),
         engine: Optional[str] = Field(
             default=None,
-            description="Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)",
+            description=_assign_engine_field_desc,
         ),
         model: Optional[str] = Field(default=None, description=_model_field_desc),
-        use_worktree: bool = Field(
-            default=False,
-            description=(
-                "If true, provision an isolated git worktree for this worker instead of "
-                "sharing the supervisor's working directory. At teardown (delete_terminal), "
-                "the checkout's working-tree contents are always discarded, but the branch "
-                "is only deleted if it has no unmerged commits -- commit AND merge/push "
-                "results before deleting the worker if you need them kept. Requires the "
-                "supervisor's current directory to be inside a git repository."
-            ),
-        ),
+        use_worktree: bool = Field(default=False, description=_assign_worktree_supervisor_desc),
         target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
         description: Annotated[
             Optional[str],
-            Field(
-                description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
-            ),
+            Field(description=_assign_operator_description_field_desc),
         ] = None,
         expect_callback: bool = Field(
             default=True,
@@ -800,6 +890,191 @@ def _release_elastic_worker(broker_url: str, broker_token: str, worker_id: str) 
     except requests.RequestException as exc:
         logger.warning("Failed to release elastic worker %s: %s", worker_id, exc)
         return False
+
+
+if TASKS_ENABLED:
+
+    def _task_response(response: requests.Response) -> Dict[str, Any]:
+        if response.ok:
+            return {"ok": True, "task": response.json()}
+        return {
+            "ok": False,
+            "task": None,
+            "error": _extract_error_detail(response, f"status {response.status_code}"),
+            "status_code": response.status_code,
+        }
+
+    @mcp.tool()
+    async def task_create(
+        title: str,
+        expected_output: str,
+        working_directory: str,
+        depends_on: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Create a draft task owned by the calling terminal; no check is approved here."""
+        caller = _current_terminal_id()
+        if not caller:
+            return {"ok": False, "error": "caller terminal required"}
+        try:
+            response = await asyncio.to_thread(
+                requests.post,
+                f"{API_BASE_URL}/tasks",
+                params={"caller_id": caller},
+                json={
+                    "title": title,
+                    "expected_output": expected_output,
+                    "working_directory": working_directory,
+                    "depends_on": depends_on or [],
+                },
+                headers=mcp_utils._auth_headers() or None,
+                timeout=_mcp_timeout(),
+            )
+            return _task_response(response)
+        except requests.RequestException:
+            return {"ok": False, "error": "task create unavailable"}
+
+    @mcp.tool()
+    async def task_get(task_id: str) -> Dict[str, Any]:
+        """Read one task's state and frozen check, without changing it."""
+        try:
+            validate_task_id(task_id)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        try:
+            response = await asyncio.to_thread(
+                requests.get,
+                f"{API_BASE_URL}/tasks/{quote(task_id, safe='')}",
+                headers=mcp_utils._auth_headers() or None,
+                timeout=_mcp_timeout(),
+            )
+            return _task_response(response)
+        except requests.RequestException:
+            return {"ok": False, "error": "task read unavailable"}
+
+    @mcp.tool()
+    async def task_report_status(
+        task_id: str, worker_status: WorkerStatus, evidence: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """Assignee reports working, blocked, needs_input or reported_done; only the evaluator can mark done."""
+        try:
+            validate_task_id(task_id)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        caller = _current_terminal_id()
+        if not caller:
+            return {"ok": False, "error": "caller terminal required"}
+        try:
+            response = await asyncio.to_thread(
+                requests.post,
+                f"{API_BASE_URL}/tasks/{quote(task_id, safe='')}/status",
+                params={"caller_id": caller},
+                json={"worker_status": worker_status, "evidence": evidence or []},
+                headers=mcp_utils._auth_headers() or None,
+                timeout=_mcp_timeout(),
+            )
+            return _task_response(response)
+        except requests.RequestException:
+            return {"ok": False, "error": "status report unavailable"}
+
+    if ENABLE_WORKING_DIRECTORY:
+
+        @mcp.tool(name="assign", description=_assign_description)
+        async def assign_task(  # type: ignore[misc]
+            agent_profile: str = Field(description=_assign_profile_field_desc),
+            message: str = Field(description=_assign_message_field_desc),
+            task_id: Optional[str] = Field(
+                default=None, description="Optional ready task to link to this worker."
+            ),
+            memory: Optional[Dict[str, Any]] = Field(
+                default=None,
+                description=_assign_memory_field_desc,
+            ),
+            working_directory: Optional[str] = Field(
+                default=None,
+                description=_assign_working_directory_field_desc,
+            ),
+            engine: Optional[str] = Field(
+                default=None,
+                description=_assign_engine_field_desc,
+            ),
+            model: Optional[str] = Field(default=None, description=_model_field_desc),
+            use_worktree: bool = Field(default=False, description=_assign_worktree_resolved_desc),
+            target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
+            description: Annotated[
+                Optional[str],
+                Field(description=_assign_operator_description_field_desc),
+            ] = None,
+            expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
+        ) -> Dict[str, Any]:
+            denied = _tool_denied_reason("assign")
+            if denied:
+                return {"success": False, "error": denied}
+            return _assign_impl(
+                agent_profile,
+                message,
+                working_directory,
+                engine=engine,
+                model=model,
+                use_worktree=use_worktree,
+                target_host=target_host,
+                description=description,
+                expect_callback=expect_callback is not False,
+                memory=_memory_pack_arg(memory),
+                task_id=task_id,
+            )
+
+    else:
+
+        @mcp.tool(name="assign", description=_assign_description)
+        async def assign_task(  # type: ignore[misc]
+            agent_profile: str = Field(description=_assign_profile_field_desc),
+            message: str = Field(description=_assign_message_field_desc),
+            task_id: Optional[str] = Field(
+                default=None, description="Optional ready task to link to this worker."
+            ),
+            memory: Optional[Dict[str, Any]] = Field(
+                default=None,
+                description=_assign_memory_field_desc,
+            ),
+            engine: Optional[str] = Field(
+                default=None,
+                description=_assign_engine_field_desc,
+            ),
+            model: Optional[str] = Field(default=None, description=_model_field_desc),
+            use_worktree: bool = Field(default=False, description=_assign_worktree_supervisor_desc),
+            target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
+            description: Annotated[
+                Optional[str],
+                Field(description=_assign_operator_description_field_desc),
+            ] = None,
+            expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
+        ) -> Dict[str, Any]:
+            denied = _tool_denied_reason("assign")
+            if denied:
+                return {"success": False, "error": denied}
+            return _assign_impl(
+                agent_profile,
+                message,
+                None,
+                engine=engine,
+                model=model,
+                use_worktree=use_worktree,
+                target_host=target_host,
+                description=description,
+                expect_callback=expect_callback is not False,
+                memory=_memory_pack_arg(memory),
+                task_id=task_id,
+            )
+
+
+if BACKLOG_TOOLS_ENABLED:
+    from cli_agent_orchestrator.mcp_server import backlog_tools
+
+    # Every agent with @cao-mcp-server sees these; the backlog server enforces each role.
+    backlog_list = mcp.tool()(backlog_tools.backlog_list)
+    backlog_get = mcp.tool()(backlog_tools.backlog_get)
+    backlog_request = mcp.tool()(backlog_tools.backlog_request)
+    backlog_start = mcp.tool()(backlog_tools.backlog_start)
 
 
 @mcp.tool()
@@ -977,7 +1252,9 @@ async def send_message(
     """Send a message to another terminal's inbox.
 
     The message will be delivered when the destination terminal is IDLE.
-    Messages are delivered in order (oldest first).
+    Messages are delivered in the order they reach cao-server (oldest first). Calls
+    made at the same time from one agent can reach it in either order, so send
+    one at a time when their order matters.
 
     When receiver_id is omitted, the message goes to the recorded caller —
     the terminal that created this one via handoff/assign. This is the
@@ -1020,8 +1297,8 @@ async def send_message(
     # Called directly (not through FastMCP), the unset default is the FieldInfo
     # object, which is truthy. Only an explicit True asks for a reply.
     if expect_reply is True:
-        return _send_message_impl(receiver_id, message, expect_reply=True)
-    return _send_message_impl(receiver_id, message)
+        return await asyncio.to_thread(_send_message_impl, receiver_id, message, expect_reply=True)
+    return await asyncio.to_thread(_send_message_impl, receiver_id, message)
 
 
 @mcp.tool()
@@ -1041,6 +1318,27 @@ async def complete_assignment(
     from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
     receipt_unavailable = is_memory_receipt_enabled()
+    # One thread hop for both steps. Delivery and release always ran together while this tool
+    # had no await; a client cancel between two awaits would deliver the result and skip the
+    # release, and a cancelled to_thread does not stop its thread, so one hop keeps them paired.
+    return await asyncio.to_thread(
+        _deliver_result_and_release_worker,
+        message,
+        worker_id,
+        broker_url,
+        release_token,
+        receipt_unavailable,
+    )
+
+
+def _deliver_result_and_release_worker(
+    message: str,
+    worker_id: str,
+    broker_url: str,
+    release_token: str,
+    receipt_unavailable: bool,
+) -> Dict[str, Any]:
+    """``complete_assignment``'s two blocking steps: deliver the result, then release the worker."""
     delivered = _send_message_impl(None, message)
     if delivered.get("delivery") == "uncertain":
         # The result may already be with the supervisor: releasing would end the
@@ -1112,7 +1410,8 @@ async def emit_ui(
         Dict with the emitted event id and component name.
     """
     terminal_id = os.getenv("CAO_TERMINAL_ID")
-    response = requests.post(
+    response = await asyncio.to_thread(
+        requests.post,
         f"{API_BASE_URL}/agui/v1/emit_ui",
         json={
             "component": component,
@@ -1146,7 +1445,7 @@ async def answer_user_prompt(
     Use this only when the target terminal status is WAITING_USER_ANSWER. Normal
     task delivery should use assign, handoff, or send_message instead.
     """
-    return _send_user_prompt_answer(terminal_id, answer)
+    return await asyncio.to_thread(_send_user_prompt_answer, terminal_id, answer)
 
 
 @mcp.tool(description=LOAD_SKILL_TOOL_DESCRIPTION)
@@ -1154,7 +1453,7 @@ async def load_skill(
     name: str = Field(description="Name of the skill to retrieve"),
 ) -> Any:
     """Retrieve skill content from cao-server."""
-    return _load_skill_impl(name)
+    return await asyncio.to_thread(_load_skill_impl, name)
 
 
 @mcp.tool()
@@ -1339,6 +1638,110 @@ def _own_terminal_id_or_error(action: str) -> Union[str, Dict[str, Any]]:
     return own_terminal_id
 
 
+# One read_inbox page. READ_INBOX_MAX_CHARS is a choice, not a measured limit:
+# small enough that a client is unlikely to cut the tool's result short.
+READ_INBOX_MAX_CHARS = 20_000
+READ_INBOX_MAX_MESSAGES = 100
+_READ_INBOX_FIELDS = ("id", "sender_id", "created_at", "is_system_notice", "message")
+
+
+def _inbox_request_error(action: str, exc: Exception) -> str:
+    response = getattr(exc, "response", None)
+    detail = str(exc) if response is None else _extract_error_detail(response, str(exc))
+    return f"Failed to {action}: {detail}"
+
+
+def _json_length(value: Any) -> int:
+    """How many characters ``value`` takes in a tool result, which is sent as compact JSON."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+
+def _read_inbox_impl(mark_read: Optional[List[int]], after_id: int) -> Dict[str, Any]:
+    """Implementation of read_inbox: mark first, then read one page."""
+    own_terminal_id = _own_terminal_id_or_error("read the inbox")
+    if isinstance(own_terminal_id, dict):
+        return own_terminal_id
+    if mark_read and len(mark_read) > READ_INBOX_MAX_MESSAGES:
+        return {
+            "success": False,
+            "error": f"Failed to mark messages as read: you sent {len(mark_read)} ids, and one "
+            f"call takes at most {READ_INBOX_MAX_MESSAGES}. Nothing was marked. "
+            "Split them over several calls.",
+        }
+    path = f"/terminals/{own_terminal_id}/inbox/messages"
+
+    result: Dict[str, Any] = {"success": True}
+    if mark_read:
+        try:
+            answer = mcp_utils.post_body_json(f"{path}/read", {"ids": mark_read})
+            result.update(marked=answer["marked"], working=answer["working"])
+        except Exception as e:
+            return {"success": False, "error": _inbox_request_error("mark messages as read", e)}
+
+    try:
+        rows = mcp_utils.get_json(
+            path, status="pending", limit=READ_INBOX_MAX_MESSAGES, after_id=after_id
+        )
+        messages: List[Dict[str, Any]] = []
+        # Each message adds its own JSON and a comma, except that the first has no comma.
+        size = _json_length({**result, "messages": [], "more": False}) - 1
+        for row in rows:
+            message = {field: row[field] for field in _READ_INBOX_FIELDS}
+            size += _json_length(message) + 1
+            if messages and size > READ_INBOX_MAX_CHARS:
+                break
+            messages.append(message)
+    except Exception as e:
+        return {**result, "success": False, "error": _inbox_request_error("read the inbox", e)}
+    more = len(messages) < len(rows) or len(rows) == READ_INBOX_MAX_MESSAGES
+    return {**result, "messages": messages, "more": more}
+
+
+@mcp.tool()
+async def read_inbox(
+    mark_read: Optional[List[int]] = Field(
+        default=None,
+        description=(
+            "Ids of messages you have read in full and dealt with. They are marked before "
+            "anything is read, and are never typed into your terminal. At most 100 per call."
+        ),
+    ),
+    after_id: int = Field(
+        default=0,
+        description="Return only messages with a higher id. Pass the last id of the previous page.",
+    ),
+) -> Dict[str, Any]:
+    """Read the messages waiting for you, and mark the ones you have dealt with.
+
+    A message that arrives while you work waits until you are ready, and is
+    then typed into your terminal, one per turn. Use this tool to read the
+    waiting ones now. Reading marks nothing.
+
+    1. Read every page: while ``more`` is true, call again with ``after_id``
+       set to the last id you got.
+    2. Act on the messages.
+    3. Call again with ``mark_read`` set to the ids you dealt with.
+
+    A message you don't mark is typed later. So leave out any message your
+    client cut short, and any you have not dealt with yet.
+
+    When ``working`` is false, CAO did not see you in the middle of a turn and
+    marked nothing. Those messages will be typed: don't act on them twice.
+
+    Call this in your own turn, never from a background script, and don't poll
+    it in a loop.
+
+    Returns:
+        Dict with ``success``, ``messages`` (``id``, ``sender_id``,
+        ``created_at``, ``is_system_notice``, ``message``) and ``more``. After
+        ``mark_read`` also ``marked``, the ids marked by this call, and
+        ``working``. When ``success`` is false, ``error`` says why; if
+        ``marked`` is missing then too, repeat the call: marking twice is
+        harmless.
+    """
+    return await asyncio.to_thread(_read_inbox_impl, mark_read, after_id)
+
+
 def _require_discovery_marker(own_terminal_id: str, action: str) -> Optional[Dict[str, Any]]:
     """Enforce the discovery opt-in marker (issue #432 design discussion).
 
@@ -1501,7 +1904,7 @@ async def list_siblings(
     grant this tool needs; it checks the sibling list itself, so a terminal
     that is not your sibling (or has since left the group) is refused.
     """
-    return _list_siblings_impl(depth, cross_session)
+    return await asyncio.to_thread(_list_siblings_impl, depth, cross_session)
 
 
 @mcp.tool()
@@ -1531,7 +1934,7 @@ async def update_metadata(
     sibling that can discover you -- treat it as you would any other
     inter-agent message, not as private state.
     """
-    return _update_metadata_impl(metadata)
+    return await asyncio.to_thread(_update_metadata_impl, metadata)
 
 
 # =============================================================================
@@ -1737,7 +2140,12 @@ def _tool_denied_reason(tool_name: str) -> Optional[str]:
 #: Defined once in ``utils/tool_mapping`` as ``CAO_CALLBACK_TOOLS``, because a Kiro
 #: install must also write these into the agent's ``tools`` list: Kiro hides any
 #: tool that list leaves out, whatever this gate allows.
-CALLBACK_EXEMPT_TOOLS = CAO_CALLBACK_TOOLS
+#:
+#: With ``tasks.enabled`` true the set also holds ``task_report_status``, since a
+#: linked worker cannot finish its task without reporting ``reported_done``; the
+#: tool still refuses any caller that is not the task's assignee. With tasks off it
+#: is ``CAO_CALLBACK_TOOLS`` itself.
+CALLBACK_EXEMPT_TOOLS = cao_callback_tools(TASKS_ENABLED)
 
 
 def _install_allowlist_middleware(server: Any) -> None:
@@ -1842,6 +2250,9 @@ async def create_ephemeral_agent(
     description: Annotated[
         Any, WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})
     ] = None,
+    memory_family: Annotated[
+        Any, WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})
+    ] = None,
 ) -> Dict[str, Any]:
     """Create and store a bounded agent profile for its creator to launch once.
 
@@ -1852,6 +2263,10 @@ async def create_ephemeral_agent(
     the operator's decider choose the CLI at launch, within the operator's declared
     provider sets; it falls back to your own provider. The feature defaults
     off; see docs/ephemeral-agents.md for the full honesty statement.
+    ``memory_family`` is an optional short role name (builder, fixer, reviewer,
+    publisher, researcher, probe, installer); any valid purpose-like name works.
+    When omitted, the family is ``purpose``. Family scoping requires the
+    operator setting ``memory.role_family.enabled`` (off by default).
     """
     return await _create_ephemeral_from_arguments(
         {
@@ -1862,6 +2277,7 @@ async def create_ephemeral_agent(
             "tools": tools,
             "model_tier": model_tier,
             "effort": effort,
+            **({"memory_family": memory_family} if memory_family is not None else {}),
         }
     )
 
@@ -1974,12 +2390,18 @@ _register_ephemeral_tool(mcp, _ephemeral_enabled_at_startup())
 
 @mcp.tool()
 async def memory_store(
-    content: str = Field(description="Memory content to store (markdown supported)"),
+    content: str = Field(
+        description=(
+            'Memory content to store (markdown supported). For a lesson (memory_type="feedback"), '
+            "start with what to do, in one sentence of at most 160 characters; "
+            "put the background after it."
+        )
+    ),
     scope: str = Field(
         default="project",
         description=(
             'Memory scope: "global", "project", "session", "agent", or '
-            '"federated" (machine-wide shared tier; rejects credentials)'
+            '"federated" (cross-project recall, not auto-injected; rejects credentials)'
         ),
     ),
     memory_type: str = Field(
@@ -2003,10 +2425,20 @@ async def memory_store(
 
     Use this to persist facts, decisions, user preferences, and project conventions
     that should be available across agent sessions.
+
+    Choose scope by who can recall the note: global is for facts true across
+    projects (preferences, standing rules, machine facts); project (the default)
+    is for one repository. Session is for this session, agent for this agent
+    profile, and federated for non-secret lessons ordinary agents can recall
+    across projects on this machine (not auto-injected). Startup injection selects
+    eligible notes from session, project and global; it does not show every stored note.
     """
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, store_memory
     from cli_agent_orchestrator.services.memory_service import MemoryService
-    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+    from cli_agent_orchestrator.services.settings_service import (
+        is_memory_enabled,
+        is_memory_store_scope_feedback_enabled,
+    )
 
     # Checked before the remote branch, as in memory_recall: the owner applies
     # its own switch, never this caller's (#1087).
@@ -2014,7 +2446,7 @@ async def memory_store(
         return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
 
     try:
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         if remote_memory_url():
             memory = await store_memory(
                 content=content,
@@ -2047,6 +2479,25 @@ async def memory_store(
             result["requested_key"] = key
         if memory.superseded:
             result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
+        if is_memory_store_scope_feedback_enabled():
+            try:
+                from cli_agent_orchestrator.services.memory_scope_feedback import (
+                    store_scope_feedback,
+                )
+
+                result.update(
+                    store_scope_feedback(
+                        scope=memory.scope,
+                        action=result["action"],
+                        content=content,
+                        key=memory.key,
+                        memory_type=memory_type,
+                        tags=tags,
+                        terminal_context=terminal_context,
+                    )
+                )
+            except Exception:
+                logger.warning("Memory store scope feedback unavailable")
         return result
     except MemoryPartialWriteError as e:
         partial_write: Dict[str, Any] = {
@@ -2108,6 +2559,13 @@ async def memory_recall(
             "preserves the non-expanded recall behaviour."
         ),
     ),
+    detail: Literal["full", "snippet"] = Field(
+        default="full",
+        description=(
+            'Response body detail: "full" preserves complete recalled content; '
+            '"snippet" returns a matched-term window and memory_get hint.'
+        ),
+    ),
 ) -> Dict[str, Any]:
     """Retrieve memories matching a query and optional filters.
 
@@ -2115,9 +2573,16 @@ async def memory_recall(
     recency). When no scope is specified, results follow scope precedence:
     session > project > global > agent > federated.
 
+    In a script, print only `structuredContent` (or the text if there is none),
+    not the whole reply: the reply holds the same notes twice.
+
     Use this to check if relevant knowledge already exists before asking the user.
     """
-    from cli_agent_orchestrator.services.memory_gateway import recall_memory, remote_memory_url
+    from cli_agent_orchestrator.services.memory_gateway import (
+        recall_memory,
+        record_served,
+        remote_memory_url,
+    )
     from cli_agent_orchestrator.services.memory_service import MemoryService
     from cli_agent_orchestrator.services.settings_service import is_memory_enabled
 
@@ -2130,8 +2595,11 @@ async def memory_recall(
         }
 
     try:
-        terminal_context = _get_terminal_context_from_env()
-        kwargs = {
+        detail_value: Literal["full", "snippet"] = (
+            detail if isinstance(detail, str) and detail in {"full", "snippet"} else "full"
+        )
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
+        kwargs: Dict[str, Any] = {
             "query": query,
             "scope": scope,
             "memory_type": memory_type,
@@ -2142,30 +2610,143 @@ async def memory_recall(
             "include_related": (
                 bool(include_related) if isinstance(include_related, bool) else False
             ),
+            "detail": detail_value,
         }
+        # With a remote owner there is no local service: the owner writes the usage receipt.
+        service = None if remote_memory_url() else MemoryService()
         memories = (
-            await recall_memory(**kwargs)
-            if remote_memory_url()
-            else await MemoryService().recall(**kwargs)
+            await recall_memory(**kwargs) if service is None else await service.recall(**kwargs)
         )
-        # Curated recall is inserted verbatim into another terminal's context.
-        # Keep its vault/native scope set aligned with the deterministic builder:
-        # agent-scoped memories are explicit-recall-only in this release.
+        # Defence in depth for mocked/legacy services. MemoryService owns this
+        # restriction for real local and remote reads.
         from cli_agent_orchestrator.services.vault.reader import MEMORY_MANAGER_PROFILE
 
         if (terminal_context or {}).get("agent_profile") == MEMORY_MANAGER_PROFILE:
             injectable_scopes = {"session", "project", "global"}
             memories = [memory for memory in memories if memory.scope in injectable_scopes]
+        from cli_agent_orchestrator.services.settings_service import (
+            is_memory_recall_v2_fields_enabled,
+        )
+
+        include_v2_fields = is_memory_recall_v2_fields_enabled()
+        remote = bool(remote_memory_url())
+
         # One serializer for both recall surfaces (this tool and
         # POST /internal/memory/recall); see models/memory.py.
-        return {
+        reply = {
             "success": True,
-            "memories": [mcp_recall_wire_dict(m) for m in memories],
+            "memories": [
+                mcp_recall_wire_dict(
+                    m,
+                    detail=detail_value,
+                    include_v2_fields=include_v2_fields and (not remote or m.v2_fields_present),
+                )
+                for m in memories
+            ],
         }
+        if service is not None:
+            await record_served(
+                service,
+                memories,
+                reply,
+                terminal_context,
+                origin="local",
+                query=query,
+                mode=search_mode,
+                detail=detail_value,
+            )
+        return reply
     except MemoryDisabledError as e:
         return {"success": False, "disabled": True, "error": str(e)}
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+@mcp.tool()
+async def memory_get(
+    key: str = Field(description="Exact memory key; normalized like memory_store keys."),
+    scope: Optional[str] = Field(
+        default=None,
+        description=(
+            'Scope to read: "global", "project", "session", "agent", or "federated". '
+            "Omit only when the key is unique among visible scopes."
+        ),
+    ),
+    include_history: bool = Field(
+        default=False,
+        description=(
+            "Include all available entries last-written first (reverse file order), "
+            "within max_chars."
+        ),
+    ),
+    max_chars: int = Field(
+        default=8000,
+        ge=1,
+        le=100_000,
+        description="Maximum characters for each returned memory body field.",
+    ),
+) -> Dict[str, Any]:
+    """Read one visible memory by exact key.
+
+    Returns its latest entry, lifecycle status, history count, and up to five
+    links in each direction.
+    An omitted scope that matches more than one visible note returns
+    ``ambiguous_scope`` with the matching scopes.
+    """
+    from cli_agent_orchestrator.services.memory_gateway import (
+        get_memory,
+        opened_note_sink,
+        record_opened,
+        remote_memory_url,
+    )
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    if not is_memory_enabled():
+        return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
+    if scope is not None and scope not in {"global", "project", "session", "agent", "federated"}:
+        return {
+            "success": False,
+            "error_kind": "invalid_argument",
+            "error": "scope must be one of: global, project, session, agent, federated",
+        }
+    try:
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
+        kwargs: Dict[str, Any] = {
+            "key": key,
+            "scope": scope,
+            "include_history": include_history,
+            "max_chars": max_chars,
+            "terminal_context": terminal_context,
+        }
+        if remote_memory_url():
+            # The node that owns the notes writes the receipt.
+            return {"success": True, "memory": await get_memory(**kwargs)}
+        service = MemoryService()
+        opened = opened_note_sink()
+        if opened is not None:
+            kwargs["opened"] = opened
+        reply = {"success": True, "memory": await service.get_memory(**kwargs)}
+        if opened is not None:
+            await record_opened(service, opened, reply, terminal_context, origin="local")
+        return reply
+    except MemoryAmbiguousScopeError as error:
+        return {
+            "success": False,
+            "error_kind": error.error_kind,
+            "error": f"memory key {error.key!r} exists in scopes: {', '.join(error.scopes)}",
+            "scopes": error.scopes,
+        }
+    except MemoryNotFoundError as error:
+        return {
+            "success": False,
+            "error_kind": error.error_kind,
+            "error": f"memory not found: {error.key!r}",
+        }
+    except MemoryDisabledError as error:
+        return {"success": False, "disabled": True, "error": str(error)}
+    except Exception as error:
+        return {"success": False, "error": str(error)}
 
 
 @mcp.tool()
@@ -2201,7 +2782,7 @@ async def memory_related(
     if not is_memory_enabled():
         return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
     try:
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         if remote_memory_url():
             return await related_memory(
                 key=key,
@@ -2258,7 +2839,7 @@ async def memory_map(
             entity_id=entity_id,
             kind=kind,
             limit=limit,
-            terminal_context=_get_terminal_context_from_env(),
+            terminal_context=await asyncio.to_thread(_get_terminal_context_from_env),
         )
     except ValueError:
         return {
@@ -2302,7 +2883,7 @@ async def memory_restore(
     if not is_memory_enabled():
         return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
     try:
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         if remote_memory_url():
             return await restore_memory(
                 key=key, scope=scope, terminal_context=terminal_context, version=version
@@ -2360,7 +2941,7 @@ async def memory_forget(
         return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
 
     try:
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         deleted = (
             await forget_memory(
                 key=key,
@@ -2519,7 +3100,7 @@ async def report_outcome(
     disabled payload without recording anything.
     """
     try:
-        terminal_context = _get_terminal_context_from_env()
+        terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         if not terminal_context:
             return {
                 "success": False,
@@ -2529,10 +3110,11 @@ async def report_outcome(
             # Stops a live outsider before anything is posted. POST /outcomes
             # is the authority: it re-checks against the stored launch record,
             # which also covers a torn-down target this lookup cannot see.
-            denial = _target_binding_denial(terminal_id)
+            denial = await asyncio.to_thread(_target_binding_denial, terminal_id)
             if denial:
                 return {"success": False, "error": denial}
-        payload = mcp_utils.post_body_json(
+        payload = await asyncio.to_thread(
+            mcp_utils.post_body_json,
             "/outcomes",
             {
                 "session_name": terminal_context["session_name"],
@@ -2587,7 +3169,7 @@ async def list_outcomes(
             # own session is REQUIRED. Proceeding with None would run an
             # unfiltered cross-session query, leaking other sessions'
             # friction notes on a transient context-lookup failure.
-            terminal_context = _get_terminal_context_from_env()
+            terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
             session_name = (terminal_context or {}).get("session_name")
             if not session_name:
                 return {
@@ -2599,7 +3181,8 @@ async def list_outcomes(
                     ),
                     "outcomes": [],
                 }
-        payload = mcp_utils.get_json(
+        payload = await asyncio.to_thread(
+            mcp_utils.get_json,
             "/outcomes",
             session_name=session_name,
             agent_profile=agent_profile,
@@ -2629,6 +3212,8 @@ async def store_lesson(
     content: str = Field(
         description=(
             "The lesson: 1-2 sentence conclusion ending with 'Applies when: <trigger>'. "
+            "Start with what to do, in one sentence of at most 160 characters; "
+            "put the background after it. "
             "Conclusions only — never transcripts, logs, or secrets."
         )
     ),
@@ -2681,7 +3266,8 @@ async def store_lesson(
         }
 
     try:
-        payload = mcp_utils.post_body_json(
+        payload = await asyncio.to_thread(
+            mcp_utils.post_body_json,
             "/lessons",
             {
                 "target_agent_profile": target,
@@ -2756,7 +3342,8 @@ async def workflow_return(
         payload["output_schema"] = output_schema
 
     try:
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/runs/{run_id}/steps/{step_id}/output",
             json=payload,
             headers=mcp_utils._auth_headers() or None,
@@ -2859,7 +3446,7 @@ async def workflow_run(
     # sentinel, which is not a str) — FR-1.2.
     if isinstance(run_id, str):
         payload["run_id"] = run_id
-    root = _workflow_default_root(working_directory)
+    root = await asyncio.to_thread(_workflow_default_root, working_directory)
     if root is not None:
         payload["working_directory"] = root
     auth_headers = mcp_utils._auth_headers() or None
@@ -2868,11 +3455,13 @@ async def workflow_run(
         # The server awaits the WHOLE run inline (Q1=A), so this blocks for the full
         # run duration — use the worst-case-covering run timeout, NOT the short
         # per-call _mcp_timeout() (mirrors handoff's timeout + 180.0 reasoning).
-        response = requests.post(
+        response = await _long_to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/runs",
             json=payload,
             headers=auth_headers,
             timeout=WORKFLOW_RUN_REQUEST_TIMEOUT,
+            _tool="workflow_run",
         )
     except requests.RequestException as e:
         return {"ok": False, "error": f"could not reach cao-server: {e}"}
@@ -2966,11 +3555,13 @@ async def workflow_resume(
         # delegation ceiling.
         resume_body: Dict[str, Any] = {"decisions": dict(supplied)} if supplied else {}
         _attach_workflow_caller(resume_body)
-        response = requests.post(
+        response = await _long_to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/resume",
             json=resume_body or None,
             headers=mcp_utils._auth_headers() or None,
             timeout=WORKFLOW_RUN_REQUEST_TIMEOUT,
+            _tool="workflow_resume",
         )
     except requests.RequestException as e:
         return {"ok": False, "error": f"could not reach cao-server: {e}"}
@@ -3006,7 +3597,8 @@ async def workflow_cancel(
         return {"ok": False, "error": denied}
 
     try:
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/cancel",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
@@ -3083,14 +3675,15 @@ async def workflow_start(
     # through FastMCP (Field default -> None) or called directly (FieldInfo sentinel).
     if isinstance(run_id, str):
         payload["run_id"] = run_id
-    root = _workflow_default_root(working_directory)
+    root = await asyncio.to_thread(_workflow_default_root, working_directory)
     if root is not None:
         payload["working_directory"] = root
     auth_headers = mcp_utils._auth_headers() or None
     _attach_workflow_caller(payload)
     try:
         # Async submit — the normal per-call timeout, NOT the long blocking one (TR-1).
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/runs:submit",
             json=payload,
             headers=auth_headers,
@@ -3154,7 +3747,8 @@ async def workflow_plan_approval(
     Returns a structured envelope on EVERY path — never raises into the agent loop (EV-1).
     """
     try:
-        response = requests.get(
+        response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/plan",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
@@ -3191,7 +3785,8 @@ async def workflow_status(
     structured envelope on EVERY path — never raises into the agent loop (EV-1).
     """
     try:
-        response = requests.get(
+        response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
@@ -3243,7 +3838,8 @@ async def workflow_result(
     unaffected — read them from ``steps[].output``.
     """
     try:
-        response = requests.get(
+        response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/result",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
@@ -3276,7 +3872,8 @@ async def workflow_list(
     if isinstance(state, str):
         params["state"] = state
     try:
-        response = requests.get(
+        response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/runs",
             params=params,
             headers=mcp_utils._auth_headers() or None,
@@ -3315,7 +3912,8 @@ async def workflow_wait(
     deadline = time.monotonic() + WORKFLOW_RUN_REQUEST_TIMEOUT
     while True:
         try:
-            response = requests.get(
+            response = await asyncio.to_thread(
+                requests.get,
                 f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
                 headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),
@@ -3342,7 +3940,8 @@ async def workflow_wait(
 
     # Terminal — fetch the retained result for the full envelope (MR-2).
     try:
-        result_response = requests.get(
+        result_response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/result",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
@@ -3457,6 +4056,17 @@ async def workflow_events(
     consumer). The reconnect/resume logic proper (``?after_seq`` re-open on a
     dropped socket) is the CLI follower's; the bounded MCP tool reads a single
     stream and returns what it drained.
+    """
+    return await asyncio.to_thread(_workflow_events_impl, run_id, after_seq, max_events)
+
+
+def _workflow_events_impl(
+    run_id: str, after_seq: Optional[int], max_events: Optional[int]
+) -> Dict[str, Any]:
+    """Drain ``workflow_events``' bounded window. Blocking: the tool runs it on a thread.
+
+    The stream is read line by line for up to ``WORKFLOW_EVENTS_MCP_MAX_SECONDS``, so the
+    whole body, not only the first GET, has to stay off the event loop (issue #1883).
     """
     limit = max_events if isinstance(max_events, int) else WORKFLOW_EVENTS_MCP_MAX_EVENTS
     if limit <= 0:
@@ -3721,7 +4331,8 @@ async def workflow_create(
         return refusal
     auth_headers = mcp_utils._auth_headers() or None
     try:
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows",
             json={"name": name, "source": source},
             headers=auth_headers,
@@ -3775,7 +4386,8 @@ async def workflow_update(
     encoded_name = quote(name, safe="")
     auth_headers = mcp_utils._auth_headers() or None
     try:
-        response = requests.put(
+        response = await asyncio.to_thread(
+            requests.put,
             f"{API_BASE_URL}/workflows/{encoded_name}",
             json={"source": source, "expected_hash": expected_hash},
             headers=auth_headers,
@@ -3815,7 +4427,8 @@ async def workflow_get(
     encoded_name = quote(name, safe="")
     auth_headers = mcp_utils._auth_headers() or None
     try:
-        response = requests.get(
+        response = await asyncio.to_thread(
+            requests.get,
             f"{API_BASE_URL}/workflows/{encoded_name}",
             headers=auth_headers,
             timeout=_mcp_timeout(),
@@ -3852,7 +4465,8 @@ async def workflow_validate(
     """
     auth_headers = mcp_utils._auth_headers() or None
     try:
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_BASE_URL}/workflows/validate",
             json={"source": source},
             headers=auth_headers,

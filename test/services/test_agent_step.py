@@ -1363,6 +1363,141 @@ class TestPromptDeliveryVerification:
         m_out.assert_not_called()
 
 
+class TestUserWaitingTimeout:
+    @staticmethod
+    def _wait(samples, *, timeout_excludes_waiting=False, max_waiting=None):
+        from cli_agent_orchestrator.services.agent_step import _wait_for_completion
+
+        now = 0.0
+
+        def get_status(_terminal_id):
+            nonlocal now
+            now, status = next(samples)
+            return status
+
+        with (
+            patch(f"{_MODULE}.time") as clock,
+            patch(f"{_MODULE}.status_monitor.get_status", side_effect=get_status),
+            patch(f"{_MODULE}._COMPLETION_POLL_INTERVAL", 0),
+        ):
+            clock.monotonic.side_effect = lambda: now
+            return asyncio.run(
+                _wait_for_completion(
+                    "worker",
+                    timeout=5,
+                    timeout_excludes_waiting=timeout_excludes_waiting,
+                    max_waiting=max_waiting,
+                )
+            )
+
+    def test_long_wait_is_excluded_only_when_enabled(self):
+        samples = [
+            (0, TerminalStatus.PROCESSING),
+            (1, TerminalStatus.WAITING_USER_ANSWER),
+            (7, TerminalStatus.WAITING_USER_ANSWER),
+            (8, TerminalStatus.PROCESSING),
+            (9, TerminalStatus.COMPLETED),
+        ]
+
+        assert self._wait(iter(samples), timeout_excludes_waiting=True) == 7
+        with pytest.raises(StepExecutionError, match="did not complete within 5s") as error:
+            self._wait(iter(samples))
+        assert error.value.kind == "timeout"
+
+    def test_waiting_cap_is_cumulative_across_prompts(self):
+        samples = iter(
+            [
+                (0, TerminalStatus.PROCESSING),
+                (2, TerminalStatus.WAITING_USER_ANSWER),
+                (3, TerminalStatus.PROCESSING),
+                (5, TerminalStatus.WAITING_USER_ANSWER),
+            ]
+        )
+
+        with pytest.raises(StepExecutionError, match="user-wait limit of 4s") as error:
+            self._wait(samples, timeout_excludes_waiting=True, max_waiting=4)
+        assert error.value.kind == "timeout"
+
+
+class TestWaitingPolicyReachesTheRealChain:
+    """Round-3 review (PR #1337, F1): every test above that exercises the waiting
+    policy calls ``_wait_for_completion`` DIRECTLY, so a field dropped BETWEEN the
+    route and the wait — the fingerprint preimage, the wait call itself, the
+    returned result — would pass CI while silently breaking replay matching or the
+    user-wait budget. These run the REAL ``run_agent_step`` over the faked
+    terminal layer and assert the policy arrives at all three."""
+
+    @staticmethod
+    def _run(policy_kwargs, status_sequence=None):
+        import cli_agent_orchestrator.services.agent_step as agent_step_module
+
+        if status_sequence is None:
+            status_sequence = [
+                TerminalStatus.PROCESSING,
+                TerminalStatus.WAITING_USER_ANSWER,
+                TerminalStatus.COMPLETED,
+            ]
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer(
+            status_sequence=status_sequence
+        )
+        real_compute = agent_step_module.compute
+        real_wait = agent_step_module._wait_for_completion
+        compute_fields = []
+        wait_kwargs = []
+
+        def _recording_compute(fields):
+            compute_fields.append(fields)
+            return real_compute(fields)
+
+        async def _recording_wait(*args, **kwargs):
+            wait_kwargs.append(kwargs)
+            return await real_wait(*args, **kwargs)
+
+        with (
+            create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            get_wd,
+            wait,
+            status,
+            patch(f"{_MODULE}.compute", new=_recording_compute),
+            patch(f"{_MODULE}._wait_for_completion", new=_recording_wait),
+            patch(f"{_MODULE}._COMPLETION_POLL_INTERVAL", 0),
+        ):
+            result = asyncio.run(run_agent_step("kiro_cli", "dev", "x", **policy_kwargs))
+        return result, compute_fields, wait_kwargs
+
+    def test_the_opt_in_policy_reaches_fingerprint_wait_and_result(self):
+        result, compute_fields, wait_kwargs = self._run(
+            dict(timeout_excludes_waiting=True, max_waiting=400.0)
+        )
+
+        # The fingerprint preimage carries the opt-in policy — the two components
+        # only a waiting-aware call appends (dropping either forks replay identity).
+        assert compute_fields[-1].timeout_excludes_waiting is True
+        assert compute_fields[-1].max_waiting == 400.0
+        # The completion wait is called with the same policy...
+        assert wait_kwargs[-1]["timeout_excludes_waiting"] is True
+        assert wait_kwargs[-1]["max_waiting"] == 400.0
+        # ...and the WAITING_USER_ANSWER poll it attributed lands in the result.
+        assert result.waited_seconds > 0
+
+    def test_the_default_policy_keeps_the_waiting_unaware_shape(self):
+        result, compute_fields, wait_kwargs = self._run(
+            {}, status_sequence=[TerminalStatus.PROCESSING, TerminalStatus.COMPLETED]
+        )
+
+        assert compute_fields[-1].timeout_excludes_waiting is False
+        assert compute_fields[-1].max_waiting is None
+        assert wait_kwargs[-1]["timeout_excludes_waiting"] is False
+        assert wait_kwargs[-1]["max_waiting"] is None
+        # No WAITING_USER_ANSWER poll ran, so nothing is attributed — the shape a
+        # waiting-unaware caller's envelope omits the key for.
+        assert result.waited_seconds == 0.0
+
+
 class TestInterruptibleCancel:
     """#409b: an in-flight completion wait is interruptible via cancel_event, so a
     hung step (never settling) becomes cancellable rather than boundary-only."""
@@ -1562,7 +1697,11 @@ def test_extraction_error_prefix_preserves_type_cause_and_owned_teardown(rejecte
     assert type(raised.value) is error_type
     assert str(raised.value) == "terminal abc12345: no publishable response"
     assert raised.value.__cause__ is original
+    # Issue #1261 (b): the worker id travels as a field, so the route never has to
+    # read it back out of the message text.
+    assert original.terminal_id is None
     exited.assert_called_once_with("abc12345")
+    assert raised.value.terminal_id == exited.call_args[0][0]
     deleted.assert_called_once_with("abc12345", registry=None, end_reason="deleted")
 
 

@@ -140,7 +140,7 @@ def _echo_affected(affected: List[AffectedSession]) -> None:
 # the gate's default flips; they are independent decisions.
 @click.group("plugin", hidden=True)
 def agent_plugin() -> None:
-    """Manage agent plugins (Agent Plugins 1.0.0).
+    """Manage agent plugins (Agent Plugins 1.0.0 and 1.1.0).
 
     Not to be confused with CAO's event-plugin system (see docs/plugins.md),
     which reacts to CAO lifecycle events and is managed separately.

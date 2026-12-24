@@ -1,0 +1,13 @@
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> /
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  > model [--fast|--voice|--vision|--compaction|--image] [-…  Switch the model for this session (--fast for sugg…
+    cd <path>                                                 Move this session to a new working directory
+    pr [number | url]                                         Bind a GitHub pull request to this session
+    btw                                                       Ask a quick side question without affecting the ma…
+    bug <description>                                         submit a bug report
+    ide                                                       manage IDE integration
+    mcp desc|nodesc|schema                                    Open MCP management dialog
+    vim                                                       toggle vim mode on/off
+  ▼
+  (1/85)

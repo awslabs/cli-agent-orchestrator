@@ -3,6 +3,8 @@
 import json
 import logging
 import os
+import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
@@ -13,6 +15,30 @@ from cli_agent_orchestrator.utils.paths import normalized_path
 logger = logging.getLogger(__name__)
 
 SETTINGS_FILE = CAO_HOME_DIR / "settings.json"
+TASKS_SETTING = "tasks.enabled"
+TASKS_ENABLED_DEFAULT = False
+
+
+def is_tasks_enabled() -> bool:
+    """Only the exact boolean true enables tasks; failures are off."""
+    try:
+        stat = SETTINGS_FILE.stat()
+        signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    except FileNotFoundError:
+        signature = None
+    except OSError:
+        return False
+    if signature is not None and abs(time.time_ns() - stat.st_mtime_ns) <= 2_000_000_000:
+        return _tasks_enabled_at.__wrapped__(SETTINGS_FILE, signature, _load)
+    return _tasks_enabled_at(SETTINGS_FILE, signature, _load)
+
+
+@lru_cache(maxsize=16)
+def _tasks_enabled_at(path: Path, signature: Optional[Tuple[int, ...]], loader: Callable) -> bool:
+    section, key = TASKS_SETTING.split(".", 1)
+    block = loader().get(section, {})
+    return isinstance(block, dict) and block.get(key, TASKS_ENABLED_DEFAULT) is True
+
 
 # Default agent directories per provider
 _DEFAULTS = {
@@ -150,6 +176,7 @@ def get_ephemeral_settings() -> Dict[str, Any]:
     result["_decisions"] = settings.get("decisions")
     # child_may_delegate() reads its own key from the same block.
     result["_unknown_keys"] = sorted(set(block) - set(EPHEMERAL_DEFAULTS) - {"child_may_delegate"})
+    result["_role_family_enabled"] = is_memory_role_family_enabled(settings.get("memory", {}))
     return result
 
 
@@ -193,6 +220,61 @@ def _load() -> Dict[str, Any]:
     except SettingsUnreadableError as e:
         logger.warning(f"Failed to read settings: {e}")
         return {}
+
+
+def get_backlog_mode() -> str:
+    """Read the two activation flags as one server startup snapshot."""
+    from cli_agent_orchestrator.utils.backlog_mode import configured_mode
+
+    return configured_mode(_load())
+
+
+def is_backlog_mcp_enabled() -> bool:
+    """Whether the backlog MCP tools register: one settings read, as for the task tools."""
+    from cli_agent_orchestrator.utils.backlog_mode import mcp_enabled
+
+    return mcp_enabled(_load(), True)
+
+
+def get_backlog_activation(local_installation: bool) -> tuple[str, str, int | None]:
+    """Read the backlog mode, attempts mode and external TTL from one startup settings read."""
+    mode, attempts, numbers = get_backlog_activation_settings(local_installation)
+    return mode, attempts, numbers["external_ttl_seconds"]
+
+
+def get_backlog_activation_settings(
+    local_installation: bool,
+) -> tuple[str, str, dict[str, Any]]:
+    """The backlog mode, attempts mode and every attempts and wake number, from one settings read.
+
+    ``mcp_enabled`` is 1 only when 2c's agent principals are on: attempts effective in a local
+    installation and ``backlog.mcp.enabled`` exactly true. ``wake_mode`` and ``wake_reason`` are
+    slice 3's activation; the ``wake_*`` numbers are present only when every wake key is valid.
+    """
+    from cli_agent_orchestrator.utils.backlog_mode import (
+        attempts_mode,
+        configured_mode,
+        external_ttl_seconds,
+        max_heavy,
+        mcp_enabled,
+        reservation_seconds,
+        wake_numbers,
+        wake_reason,
+        wakes_mode,
+    )
+
+    settings = _load()
+    attempts = attempts_mode(settings, local_installation)
+    numbers: dict[str, Any] = {
+        "external_ttl_seconds": external_ttl_seconds(settings),
+        "reservation_seconds": reservation_seconds(settings),
+        "max_heavy": max_heavy(settings),
+        "mcp_enabled": int(mcp_enabled(settings, local_installation)),
+    }
+    numbers["wake_mode"] = wakes_mode(settings, attempts, numbers)
+    numbers["wake_reason"] = wake_reason(settings, attempts, numbers)
+    numbers |= {f"wake_{key}": value for key, value in (wake_numbers(settings) or {}).items()}
+    return configured_mode(settings), attempts, numbers
 
 
 def settings_readable() -> bool:
@@ -796,6 +878,81 @@ def get_keep_finished_settings() -> KeepFinishedSettings:
     return parse_keep_finished_block(block)
 
 
+# Close idle child agents (#89). Machine-wide and off by default: an assigned worker is
+# addressable and long-lived, so being idle between messages is its normal state, and a
+# minutes-scale window that deletes it could lose work its supervisor still means to ask
+# for. ``idle_minutes`` defaults to the keep-finished window, and has the same bounds.
+IDLE_TIMEOUT_SETTING = "terminal.idle_timeout"
+IDLE_TIMEOUT_DEFAULTS: Dict[str, Any] = {
+    "enabled": False,
+    "idle_minutes": 60,
+}
+IDLE_TIMEOUT_MINUTES_RANGE = KEEP_FINISHED_WINDOW_RANGE
+
+
+class IdleTimeoutSettingsError(ValueError):
+    """``terminal.idle_timeout`` in settings.json holds a value CAO refuses.
+
+    Same contract as :class:`KeepFinishedSettingsError`: raised at load time with a
+    message naming the dotted key, so ``cao config set`` refuses it and writes nothing.
+    """
+
+
+class IdleTimeoutSettings(NamedTuple):
+    """The validated ``terminal.idle_timeout`` block (#89)."""
+
+    enabled: bool
+    idle_minutes: int
+
+
+def parse_idle_timeout_block(block: Any) -> IdleTimeoutSettings:
+    """Validate a ``terminal.idle_timeout`` object; absent keys take their defaults.
+
+    Raises:
+        IdleTimeoutSettingsError: the block is not an object, names an unknown key,
+            or holds a value of the wrong type or outside its range.
+    """
+    if block is None:
+        block = {}
+    if not isinstance(block, dict):
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING} must be an object with the keys "
+            f"{', '.join(IDLE_TIMEOUT_DEFAULTS)} (got {type(block).__name__})"
+        )
+    unknown = sorted(set(block) - set(IDLE_TIMEOUT_DEFAULTS))
+    if unknown:
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING} has unknown key(s) {', '.join(unknown)}; "
+            f"the known keys are {', '.join(IDLE_TIMEOUT_DEFAULTS)}"
+        )
+    merged = {**IDLE_TIMEOUT_DEFAULTS, **block}
+    enabled = merged["enabled"]
+    if not isinstance(enabled, bool):
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING}.enabled must be true or false (got {enabled!r})"
+        )
+    minutes = merged["idle_minutes"]
+    low, high = IDLE_TIMEOUT_MINUTES_RANGE
+    # bool is an int subclass and 1.5 is not a whole number of minutes: both refused.
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not low <= minutes <= high:
+        raise IdleTimeoutSettingsError(
+            f"{IDLE_TIMEOUT_SETTING}.idle_minutes must be a whole number from {low} to {high} "
+            f"(got {minutes!r})"
+        )
+    return IdleTimeoutSettings(enabled=enabled, idle_minutes=minutes)
+
+
+def get_idle_timeout_settings() -> IdleTimeoutSettings:
+    """Read ``terminal.idle_timeout`` from settings.json (no environment override).
+
+    Absent means the defaults, so off. A present but invalid block RAISES
+    :class:`IdleTimeoutSettingsError`; the sweep catches it and behaves as off.
+    """
+    terminal = _load().get("terminal", {})
+    block = terminal.get("idle_timeout") if isinstance(terminal, dict) else None
+    return parse_idle_timeout_block(block)
+
+
 def get_max_terminals() -> Optional[int]:
     """Max terminals this node will track, or None for unlimited.
 
@@ -859,16 +1016,20 @@ def get_memory_settings() -> Dict[str, Any]:
         "flush_threshold": 0.85,
         "lint_enabled": True,
         "learning_enabled": False,
+        "store_scope_feedback": {"enabled": False},
+        "usage_receipt": {"enabled": False},
         "instruction_promotion_enabled": False,
         "explain_enabled": True,
         "non_accessing_inspection": True,
         "parser": {"lenient": True},
+        "recall": {"v2_fields": False},
         "relationships": {"content_links": False},
         "supersede": {"auto": False},
         "lifecycle": {"enabled": False},
         "entities": {"enabled": False, "aliases": {}},
         "injection": dict(MEMORY_INJECTION_DEFAULTS),
         "ranking": {"default_sort": "recency"},
+        "role_family": {"enabled": False},
         "dream": {"retention_days": 7},
     }
     saved = settings.get("memory", {})
@@ -935,6 +1096,14 @@ def get_memory_settings() -> Dict[str, Any]:
     if env_inspection is not None and env_inspection.strip():
         result["non_accessing_inspection"] = env_inspection.strip().lower() in ("1", "true", "yes")
 
+    env_recall_v2 = os.environ.get("CAO_MEMORY_RECALL_V2_FIELDS")
+    if env_recall_v2 is not None and env_recall_v2.strip():
+        recall = result.get("recall", {})
+        result["recall"] = {
+            **(recall if isinstance(recall, dict) else {}),
+            "v2_fields": env_recall_v2.strip().lower() in ("1", "true", "yes"),
+        }
+
     # Env-var overlay: CAO_MEMORY_EXPLAIN_ENABLED beats settings.json.
     env_explain = os.environ.get("CAO_MEMORY_EXPLAIN_ENABLED")
     if env_explain is not None and env_explain.strip() != "":
@@ -974,6 +1143,22 @@ def get_memory_settings() -> Dict[str, Any]:
 
     result["lint_enabled"] = is_memory_lint_enabled(settings=settings)
     return result
+
+
+def is_memory_role_family_enabled(memory_settings: Optional[Dict[str, Any]] = None) -> bool:
+    """Enable local role-family identity only for a literal boolean true."""
+    memory = memory_settings if memory_settings is not None else get_memory_settings()
+    family = memory.get("role_family") if isinstance(memory, dict) else None
+    return isinstance(family, dict) and family.get("enabled") is True
+
+
+def is_memory_store_scope_feedback_enabled() -> bool:
+    """Only a literal opt-in enables additive store reply feedback."""
+    try:
+        value = get_memory_settings().get("store_scope_feedback", {})
+        return isinstance(value, dict) and value.get("enabled") is True
+    except SettingsUnreadableError:
+        return False
 
 
 def _memory_injection_flag(key: str) -> bool:
@@ -1029,6 +1214,15 @@ def is_memory_receipt_enabled() -> bool:
     try:
         receipt = get_memory_settings().get("receipt", {})
         return isinstance(receipt, dict) and receipt.get("enabled") is True
+    except Exception:
+        return False
+
+
+def is_memory_usage_receipt_enabled() -> bool:
+    """Only a literal ``true`` records what agents recall and open (no environment override)."""
+    try:
+        usage_receipt = get_memory_settings().get("usage_receipt", {})
+        return isinstance(usage_receipt, dict) and usage_receipt.get("enabled") is True
     except Exception:
         return False
 
@@ -1193,6 +1387,20 @@ def is_memory_parser_lenient() -> bool:
     except Exception:
         logger.warning("Failed to read memory.parser.lenient; defaulting to True")
         return True
+
+
+def is_memory_recall_v2_fields_enabled() -> bool:
+    """Opt-in recall-v2 fields: env > nested file value > False; errors stay off."""
+    try:
+        memory = get_memory_settings()
+        recall = memory.get("recall", {})
+        if not isinstance(recall, dict) or not isinstance(recall.get("v2_fields", False), bool):
+            logger.warning("Invalid memory.recall.v2_fields; defaulting to False")
+            return False
+        return bool(recall.get("v2_fields", False))
+    except Exception:
+        logger.warning("Failed to read memory.recall.v2_fields; defaulting to False")
+        return False
 
 
 def is_memory_content_links_enabled() -> bool:
@@ -1546,6 +1754,9 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``explain_enabled`` (bool) — on-demand CLI relevance diagnostic.
         ``lifecycle.enabled`` (bool) — opt-in supersedes lifecycle.
         ``briefing.enabled`` (bool) — opt-in worker briefing packs.
+        ``role_family.enabled`` (bool) — opt-in local role-family memory identity.
+        ``store_scope_feedback.enabled`` (bool) — opt-in store reply guidance.
+        ``usage_receipt.enabled`` (bool) — opt-in receipts of the notes agents open.
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
         ``injection.write_project_files`` (bool) — opt-in provider project-file writes.
@@ -1556,6 +1767,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``ranking.default_sort`` (str) — ``recency`` or ``bm25`` query recall default.
         ``non_accessing_inspection`` (bool) — operator reads without access bumps.
         ``parser.lenient`` (bool) — parse valid native topics without canonical timestamps.
+        ``recall.v2_fields`` (bool) — add recall dates, match reason, status, and history count.
         ``relationships.content_links`` (bool) — parse authored links into relationship edges.
         ``supersede.auto`` (bool) — report same-key replacements with a version-pinned undo hint.
         ``entities.enabled`` (bool) — opt into the native memory entity map.
@@ -1573,6 +1785,9 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             (U7; default 30, NFR-SEC-3).
         ``workflow_journal_retention_count`` (int ≥ 0) — most-recent run-count
             retention bound (U7; default 100, NFR-SEC-3).
+        ``vault`` (dict) — complete ``memory.vault`` object, validated by
+            ``VaultConfig`` and replaced wholesale; ``vault.*`` subkeys are
+            rejected so cross-field invariants are checked as one object.
     """
     # Validate BEFORE taking the file lock: a rejected value must not wait on,
     # let alone rewrite, settings.json.
@@ -1595,7 +1810,14 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"instruction_promotion_enabled must be a bool, got {type(value).__name__}"
             )
         coerced = value
-    elif key in {"lifecycle.enabled", "briefing.enabled", "receipt.enabled"}:
+    elif key in {
+        "lifecycle.enabled",
+        "briefing.enabled",
+        "role_family.enabled",
+        "receipt.enabled",
+        "store_scope_feedback.enabled",
+        "usage_receipt.enabled",
+    }:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool")
         coerced = value
@@ -1656,6 +1878,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         "explain_enabled",
         "non_accessing_inspection",
         "parser.lenient",
+        "recall.v2_fields",
         "relationships.content_links",
         "supersede.auto",
         "entities.enabled",
@@ -1680,10 +1903,45 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         if value < min_value:
             raise ValueError(f"{key} must be >= {min_value}, got {value}")
         coerced = value
-    elif key == "vault" or key.startswith("vault."):
+    elif key == "vault":
+        # Whole-object authoring only (#722): vault fields have cross-field
+        # safety invariants, so validate the complete object with the same
+        # VaultConfig rules the read path trusts before anything is persisted.
+        # Subkeys stay rejected below so the file never passes through a
+        # half-configured state.
+        if isinstance(value, str) and value.lstrip().startswith("{"):
+            # The CLI passes malformed JSON through as the raw string; name
+            # the syntax error instead of a misleading type error.
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"vault value is not valid JSON: {exc}") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"vault must be an object, got {type(value).__name__}")
+        # Import through binding, not clients.database directly: this module
+        # must stay importable by the MCP server under the HTTP-only boundary
+        # guard, which reclassifies any module opening clients.database as
+        # state (see test/test_http_only_boundary.py).
+        from cli_agent_orchestrator.services.vault import binding
+        from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+        config = VaultConfig.model_validate(value)
+        # The load path also canonicalizes project mapping ids through the
+        # alias table and refuses mappings that collapse onto one identity;
+        # run that check here too so the setter never echoes success for a
+        # config every load would refuse. Best-effort only: with no database
+        # yet (fresh home) the alias lookup is unavailable and the load path
+        # still fails closed later, so do not block authoring on it.
+        try:
+            binding.canonicalize_vault_config(config)
+        except binding.ProjectAliasLookupUnavailableError:
+            pass
+        coerced = config.model_dump(mode="json")
+    elif key.startswith("vault."):
         raise ValueError(
-            f"Edit memory.vault in {SETTINGS_FILE}, then run 'cao memory vault status' "
-            "to check the configuration."
+            "memory.vault subkeys cannot be set individually. Set the whole object with "
+            "cao config set memory.vault '<json object>', or edit memory.vault in "
+            f"{SETTINGS_FILE}, then run 'cao memory vault status' to check the configuration."
         )
     else:
         raise ValueError(f"Unknown memory setting: {key}")
@@ -1702,11 +1960,26 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(briefing, dict):
                 briefing = {}
             memory["briefing"] = {**briefing, "enabled": coerced}
+        elif key == "role_family.enabled":
+            family = memory.get("role_family", {})
+            if not isinstance(family, dict):
+                family = {}
+            memory["role_family"] = {**family, "enabled": coerced}
         elif key == "receipt.enabled":
             receipt = memory.get("receipt", {})
             if not isinstance(receipt, dict):
                 receipt = {}
             memory["receipt"] = {**receipt, "enabled": coerced}
+        elif key == "store_scope_feedback.enabled":
+            feedback = memory.get("store_scope_feedback", {})
+            if not isinstance(feedback, dict):
+                feedback = {}
+            memory["store_scope_feedback"] = {**feedback, "enabled": coerced}
+        elif key == "usage_receipt.enabled":
+            usage_receipt = memory.get("usage_receipt", {})
+            if not isinstance(usage_receipt, dict):
+                usage_receipt = {}
+            memory["usage_receipt"] = {**usage_receipt, "enabled": coerced}
         elif key == "parser.lenient":
             parser = memory.get("parser", {})
             if not isinstance(parser, dict):
@@ -1717,6 +1990,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(injection, dict):
                 injection = {}
             memory["injection"] = {**injection, key.split(".", 1)[1]: coerced}
+        elif key == "recall.v2_fields":
+            recall = memory.get("recall", {})
+            if not isinstance(recall, dict):
+                recall = {}
+            memory["recall"] = {**recall, "v2_fields": coerced}
         elif key == "relationships.content_links":
             relationships = memory.get("relationships", {})
             if not isinstance(relationships, dict):
@@ -1748,6 +2026,12 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         return True
 
     _mutate(update)
+    if key == "vault":
+        # The canonical object carries filesystem paths; keep it out of logs.
+        logger.info("Updated memory setting: vault=<redacted>")
+        # get_memory_settings() intentionally omits vault, so add the stored
+        # canonical object back for the caller's confirmation echo.
+        return {**get_memory_settings(), "vault": coerced}
     logger.info(f"Updated memory setting: {key}={coerced}")
     return get_memory_settings()
 
