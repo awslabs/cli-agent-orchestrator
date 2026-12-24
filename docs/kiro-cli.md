@@ -579,7 +579,7 @@ The provider uses a dual-path extraction strategy:
 5. Extract and clean text between them
 
 **TUI mode** (separator + Credits markers):
-1. Find the last credits line (`▸ Credits:`, or `turn N credits · session N credits` from 3.10.3), the response end marker
+1. Find the last credits line (`▸ Credits:`, or a row that starts with `turn N credits · session N credits` from 3.10.3, so a reply that quotes the footer mid-row is not taken for it), the response end marker
    - For a 2.25 footer (`▸ Credits: turn …`) or a 3.10.3 footer, the reply is the last bullet (`•`) row of the turn that is not a tool or reasoning row, up to the next bullet row or the credits line. Steps 2-4 below do not apply.
 2. Find the last separator (`────`) before Credits (response start area)
 3. Extract text between separator and Credits

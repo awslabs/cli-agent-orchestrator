@@ -87,6 +87,10 @@ REGISTRY: dict[str, tuple[str, int]] = {
     # kiro_cli
     "kiro_cli.TUI_INITIALIZING_PATTERN": ("finditer", 0),
     "kiro_cli.TUI_225_CHILD_ROW_PATTERN": ("search", 0),
+    # The extractor applies these to one capture row at a time, without
+    # re.MULTILINE, so the leading "^\s*" can only match at the row start.
+    "kiro_cli.TUI_CREDITS_ROW_PATTERN": ("search", 0),
+    "kiro_cli.TUI_225_CREDITS_PATTERN": ("search", 0),
     "kiro_cli.KiroCliProvider._COMPOSER_CHROME_RE": ("search", 0),
     "kiro_cli.KiroCliProvider._COMPOSER_PROMPT_RE": ("match", 0),
     "kiro_cli.KiroCliProvider()._new_tui_header_pattern": ("search", 0),
@@ -139,6 +143,9 @@ EXEMPT: dict[str, str] = {
     "codex.CONFIG_PROFILE_ERROR_PATTERN": (
         "The phrase template, never applied itself: _CONFIG_PROFILE_ERROR_COMPACT (registered) "
         "is built from it with a line anchor and a skip to the first lead phrase."
+    ),
+    "kiro_cli._TUI_310_CREDITS_ROW": _FRAGMENT.format(
+        "TUI_CREDITS_ROW_PATTERN and TUI_225_CREDITS_PATTERN"
     ),
     "kiro_cli.IDLE_PROMPT_PATTERN_LOG": (
         "Returned by get_idle_pattern_for_log(), which no production code calls (only unit "

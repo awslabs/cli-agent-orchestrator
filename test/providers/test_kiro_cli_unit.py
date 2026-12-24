@@ -9,7 +9,11 @@ from unittest.mock import Mock, patch
 import pytest
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.providers.kiro_cli import TUI_CREDITS_PATTERN, KiroCliProvider
+from cli_agent_orchestrator.providers.kiro_cli import (
+    TUI_CREDITS_PATTERN,
+    TUI_CREDITS_ROW_PATTERN,
+    KiroCliProvider,
+)
 from cli_agent_orchestrator.providers.kiro_identity import KiroAgentIdentityError
 
 # Test fixtures directory
@@ -2804,6 +2808,37 @@ class TestKiroCli310Footer:
     def test_310_marker_needs_the_whole_turn_and_session_shape(self, line):
         """Prose that mentions credits is not a turn boundary."""
         assert not re.search(TUI_CREDITS_PATTERN, line), line
+
+    def test_reply_that_quotes_the_footer_extracts_the_reply(self):
+        """Live kiro-cli 3.14.0 capture (V3 default): the reply row quotes the
+        footer mid-row. Unanchored, the extractor took that row as the previous
+        turn's footer and raised instead of returning the reply."""
+        provider = KiroCliProvider("test1234", "test-session", "window-0", "developer")
+        message = provider.extract_last_message_from_script(
+            load_fixture("kiro_cli_tui_3_14_0_quoted_footer_capture.txt")
+        )
+        assert message == "The footer reads: turn 0.49 credits · session 0.49 credits · 2s END42"
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "  turn 0.49 credits · session 0.49 credits · 2s",
+            "  turn 0.53 credits · session 0.53",
+        ],
+    )
+    def test_extractor_row_marker_accepts_a_footer_row(self, line):
+        assert re.search(TUI_CREDITS_ROW_PATTERN, line), line
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "• The footer reads: turn 0.49 credits · session 0.49 credits · 2s",
+            "  ›Reply with this: turn 0.49 credits · session 0.49 credits · 2s",
+        ],
+    )
+    def test_extractor_row_marker_ignores_a_quoted_footer(self, line):
+        """A reply or echoed prompt that quotes the footer mid-row is not a turn boundary."""
+        assert not re.search(TUI_CREDITS_ROW_PATTERN, line), line
 
 
 class TestKiroExitCheckInterval:

@@ -167,16 +167,24 @@ _NON_SGR_CSI = re.compile(r"\x1b\[[0-9;?]*[^m]")
 # erase-line sequence. The match stops at "session" because a narrow pane
 # (40 columns) wraps the rest of the footer onto the next row, and the
 # extractor reads one row at a time.
+#
+# The extractor does anchor the 3.10 form at the row start
+# (TUI_CREDITS_ROW_PATTERN): its capture rows start with spaces, and a reply
+# that quotes the footer mid-row ("The footer reads: turn 0.49 credits ·
+# session ...") would otherwise be read as the previous turn's footer, which
+# hides the reply row.
 _TUI_LEGACY_CREDITS = r"▸\s*Credits:\s*(?:[A-Za-z]+\s+)?[\d.]+"
 _TUI_310_CREDITS = r"turn\s+[\d.]+\s+credits\s+·\s+session\b"
+_TUI_310_CREDITS_ROW = rf"^\s*{_TUI_310_CREDITS}"
 TUI_CREDITS_PATTERN = rf"(?:{_TUI_LEGACY_CREDITS}|{_TUI_310_CREDITS})"
+TUI_CREDITS_ROW_PATTERN = rf"(?:{_TUI_LEGACY_CREDITS}|{_TUI_310_CREDITS_ROW})"
 
 # 2.25's turn/session form is adopted because that release also moved the
 # assistant text onto a bullet-prefixed line. Unlike the pre-2.25 layout, the
 # reply is not reliably separated from the echoed prompt by a blank line, so
 # extraction uses the credits anchors and the bullet line as the reply start.
 # 3.10's footer keeps that bullet layout, so it takes the same extractor.
-TUI_225_CREDITS_PATTERN = rf"(?:▸\s*Credits:\s*turn\s+[\d.]+|{_TUI_310_CREDITS})"
+TUI_225_CREDITS_PATTERN = rf"(?:▸\s*Credits:\s*turn\s+[\d.]+|{_TUI_310_CREDITS_ROW})"
 # A colored capture: bullet rows that carry a truecolor SGR.
 TUI_225_COLORED_BULLET_PATTERN = r"\x1b\[38;2;\d+;\d+;\d+m•"
 # A row at column 0 that starts with a bullet: a reply, a tool row, or a
@@ -2019,7 +2027,7 @@ class KiroCliProvider(BaseProvider):
         """
         prev_credits_idx = -1
         for i in range(credits_idx - 1, -1, -1):
-            if re.search(TUI_CREDITS_PATTERN, lines[i]):
+            if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                 prev_credits_idx = i
                 break
 
@@ -2088,7 +2096,7 @@ class KiroCliProvider(BaseProvider):
         # Find the last Credits line
         credits_idx = None
         for i in range(len(lines) - 1, -1, -1):
-            if re.search(TUI_CREDITS_PATTERN, lines[i]):
+            if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                 credits_idx = i
                 break
 
@@ -2161,7 +2169,7 @@ class KiroCliProvider(BaseProvider):
         # This ensures we find the outer TUI separator, not one inside the agent's output.
         prev_credits_idx = -1
         for i in range(credits_idx - 1, -1, -1):
-            if re.search(TUI_CREDITS_PATTERN, lines[i]):
+            if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                 prev_credits_idx = i
                 break
 
@@ -2176,7 +2184,7 @@ class KiroCliProvider(BaseProvider):
         if separator_idx is None:
             next_credits_idx = len(lines)
             for i in range(credits_idx + 1, len(lines)):
-                if re.search(TUI_CREDITS_PATTERN, lines[i]):
+                if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                     next_credits_idx = i
                     break
             for i in range(credits_idx + 1, next_credits_idx):
