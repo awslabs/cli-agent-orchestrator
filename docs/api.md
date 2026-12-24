@@ -204,7 +204,7 @@ read routes and the claim are added. Items in the list and `show` also gain `lat
 |---|---|---|
 | GET | `WPATH/wakes` | The wake ledger, newest first, with its items, an `after` cursor and `limit` (1–200) |
 | GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass or claim would pick in `would_send` |
-| POST | `WPATH/wakes/claim?caller_id=` | [Ready work for the bound conductor](backlog.md#handing-work-to-the-conductor), once: `wake_id`, `items` and `text`. `{"items": []}` for any other caller or when there is none, with `"reason": "busy"` or `"mode": "dry_run"` where that is why. Needs an `Idempotency-Key`; a repeated key gets the first answer. 400 for a bad key, 403 unless called directly from this machine |
+| POST | `WPATH/wakes/claim?caller_id=` | [Ready work for the bound conductor](backlog.md#handing-work-to-the-conductor), once: `wake_id`, `items` and `text`. `{"items": []}` for any other caller or when there is none, with `"reason": "busy"`, `"reason": "error"` (the claim failed) or `"mode": "dry_run"` where that is why. Needs an `Idempotency-Key`; a repeated key gets the first answer. 400 for a bad key, 403 unless called directly from this machine |
 | GET | `WPATH/needs-you` | [What waits for a person](backlog.md#what-needs-you) in this workplace, as `{"items": [...]}` |
 
 With attempts active, `GET /backlog/status` adds `attempts` (`effective` or

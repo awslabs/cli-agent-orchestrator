@@ -40,6 +40,11 @@ WORK = {
     "items": [{"key": "a-1", "weight": "light", "title": "One"}],
     "text": 'ready: a-1 (light) "One" [backlog demo wake aaaaaaaaaaaa, as of 14:05Z]\nMay be old.',
 }
+HOOK_MODULES = {
+    "cli_agent_orchestrator",
+    "cli_agent_orchestrator.hooks",
+    "cli_agent_orchestrator.hooks.stop_hook",
+}
 CLAIM = f"/backlog/workplaces/demo/wakes/claim?caller_id={TERMINAL}"
 
 
@@ -110,6 +115,10 @@ def run(port, *arguments, stdin=STDIN, env=None, **kwargs):
     )
 
 
+def not_standard(modules):
+    return {name for name in modules if name.split(".")[0] not in sys.stdlib_module_names}
+
+
 def silent(done):
     assert (done.returncode, done.stdout, done.stderr) == (0, b"", b"")
 
@@ -172,6 +181,7 @@ def test_both_spellings_of_the_argument_work(arguments):
         replying(WORK, 403),
         replying({"items": []}),
         replying({"items": [], "reason": "busy"}),
+        replying({"items": [], "reason": "error"}),
         replying({"items": [], "mode": "dry_run"}),
         replying({"items": [], "text": "ready: nothing"}),
         replying({"items": "a-1", "text": "ready: a-1"}),
@@ -196,6 +206,7 @@ def test_both_spellings_of_the_argument_work(arguments):
         "403",
         "empty",
         "busy",
+        "error",
         "dry_run",
         "no_items",
         "items_not_a_list",
@@ -405,14 +416,33 @@ def test_input_that_never_ends_is_given_up_within_the_budget(sent, blocked):
     assert seen == []
 
 
-def test_a_continuing_stop_costs_under_a_second():
-    """The common case for every turn end on the machine. The best of three rides out a busy one."""
-    took = []
-    for _ in range(3):
-        began = time.monotonic()
-        silent(run(1, stdin={"stop_hook_active": True}))
-        took.append(time.monotonic() - began)
-    assert min(took) < 1.0, took
+@pytest.mark.parametrize(
+    ("stdin", "env"),
+    [({"stop_hook_active": True}, {}), (STDIN, {"CAO_TERMINAL_ID": None})],
+    ids=["continuing", "not_a_cao_terminal"],
+)
+def test_a_stop_without_a_claim_costs_no_request_and_no_cao_import(stdin, env):
+    """The common cases for every turn end on the machine. This counts the work, not the seconds."""
+    program = (
+        "import os, sys\n"
+        "before, leave = set(sys.modules), os._exit\n"
+        "def report(code):\n"
+        "    print(*(set(sys.modules) - before), file=sys.stderr, flush=True)\n"
+        "    leave(code)\n"
+        "os._exit = report\n"
+        "from cli_agent_orchestrator.hooks.stop_hook import main\n"
+        "main()\n"
+    )
+    with serving(replying(WORK)) as (port, seen):
+        done = subprocess.run(
+            [sys.executable, "-c", program, "--workplace", "demo"],
+            input=json.dumps(stdin).encode(),
+            capture_output=True,
+            env=environment(port, **env),
+            timeout=20,
+        )
+    assert (done.returncode, done.stdout, seen) == (0, b"", [])
+    assert not_standard(done.stderr.decode().split()) == HOOK_MODULES
 
 
 # ------------------------------------------------------------------ the local token
@@ -504,12 +534,7 @@ def test_it_imports_the_standard_library_only():
         text=True,
         check=True,
     ).stdout.split()
-    ours = {name for name in loaded if name.split(".")[0] not in sys.stdlib_module_names}
-    assert ours == {
-        "cli_agent_orchestrator",
-        "cli_agent_orchestrator.hooks",
-        "cli_agent_orchestrator.hooks.stop_hook",
-    }
+    assert not_standard(loaded) == HOOK_MODULES
 
 
 def test_it_is_an_installed_console_script():

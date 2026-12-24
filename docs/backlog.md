@@ -909,9 +909,8 @@ and comes back starts a new episode with a count of zero.
 This works for a conductor that runs Claude Code. Other providers have no such
 hook in CAO yet.
 
-1. [Bind the conductor](#conductor) to the workplace.
-2. Set the mode and restart the server, and the MCP server too if
-   `backlog.mcp.enabled` is new:
+1. Set the mode and restart the server. This comes first, because the
+   `cao conductor` commands exist only while attempts are on:
 
    ```json
    {"backlog": {"enabled": true, "attempts": {"enabled": true},
@@ -919,7 +918,7 @@ hook in CAO yet.
     "tasks": {"enabled": true}}
    ```
 
-3. Add the hook to the Claude Code settings that the conductor reads, such as
+2. Add the hook to the Claude Code settings that the conductor reads, such as
    `.claude/settings.json` in its project, with your workplace's slug:
 
    ```json
@@ -932,6 +931,11 @@ hook in CAO yet.
    stop even where `cao-stop-hook` isn't installed. If your managed settings
    allow only managed hooks, Claude Code ignores the hook in a project file, so
    add it to the managed settings.
+
+3. Start the conductor, then [bind it](#conductor) to the workplace. If it was
+   already running and `backlog.mcp.enabled` is new, start it again first: its
+   MCP server reads that setting only when it starts. A binding names one launch,
+   so bind again each time you restart the conductor.
 
 When the conductor ends a turn and work is ready, it goes on with a note like
 this one:
@@ -958,6 +962,14 @@ The hook never keeps a conductor from stopping for long:
 - It gives up after 3 seconds, and every path of the program exits 0. When the
   server is down, slow or has nothing, the conductor stops as usual.
 
+**Known limit: a claim that finishes too late still counts.** The server doesn't
+know when the hook gives up. If a slow server finishes a claim after the hook's
+3 seconds, the conductor never sees the note, but the work counts as handed over.
+The ledger has its `stop_hook  claimed` row and `last_result` is `items`. The
+next note waits `min_interval_seconds`, and the item waits `spacing_seconds` and
+has used one of its `max_per_episode` wakes. The item stays `ready`, so
+`cao backlog list --workplace SLUG --state ready` still shows it.
+
 **An idle conductor isn't told about new work.** The hook asks only when a turn
 ends, and CAO applies a change to the list about 2 seconds after it is made.
 Work that becomes ready after the hook has asked, including work that the
@@ -977,7 +989,7 @@ conductor, so it can take the note.
 |---|---|
 | `calls_since_start` | The bound conductor's calls since the server started |
 | `last_call_at` | When the last one came (epoch ms), or null |
-| `last_result` | `items` (work handed over), `empty` (nothing was ready at that moment, or a limit held it back), `busy` (a refresh or the database was busy; the next stop asks again), `replay` (a repeated request got its first answer), `dry_run` or `error` |
+| `last_result` | `items` (work handed over), `empty` (nothing was ready at that moment, or a limit held it back), `busy` (a refresh or the database was busy; the next stop asks again), `replay` (a repeated request got its first answer), `dry_run`, or `error` (the claim failed and handed over nothing; the next stop asks again, and the server log has a line `Backlog wake claim failed` with the type of the error) |
 
 If `calls_since_start` stays 0 while the conductor ends turns, the hook isn't
 reaching the server, or its terminal isn't the bound conductor. In a dry run

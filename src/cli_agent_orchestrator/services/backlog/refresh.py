@@ -389,7 +389,8 @@ class RefreshCoordinator:
         except Exception as exc:
             busy = isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc).lower()
             logger.warning("Backlog wake claim failed (%s)", type(exc).__name__)
-            result, body = ("busy", _BUSY) if busy else ("error", {"items": []})
+            result = "busy" if busy else "error"
+            body = {"items": [], "reason": result}
         if known:
             with self._hook_calls_guard:
                 before = self._hook_calls.get(slug, {"calls_since_start": 0})

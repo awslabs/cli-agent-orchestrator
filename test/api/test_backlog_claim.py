@@ -565,7 +565,7 @@ def test_a_busy_database_answers_within_the_hooks_budget(cao, tmp_path, clock, c
 
 
 @pytest.mark.parametrize("where", ["claimant", "evaluate", "record"])
-def test_a_fault_answers_empty_rolls_back_and_logs_only_its_type(
+def test_a_fault_answers_error_rolls_back_and_logs_only_its_type(
     cao, tmp_path, clock, caplog, monkeypatch, where
 ):
     from cli_agent_orchestrator.services.backlog import history, wakes
@@ -582,10 +582,10 @@ def test_a_fault_answers_empty_rolls_back_and_logs_only_its_type(
         target = history if where == "record" else wakes
         with monkeypatch.context() as patched, caplog.at_level(logging.DEBUG):
             patched.setattr(target, where, fail)
-            assert claimed(api) == {"items": []}
+            assert claimed(api) == {"items": [], "reason": "error"}
         assert everything(database) == before
         lines = [record.getMessage() for record in caplog.records]
-        assert any("RuntimeError" in line for line in lines)
+        assert "Backlog wake claim failed (RuntimeError)" in lines
         assert not any("secret-canary" in line for line in lines)
         calls = {"last_result": "error", "calls_since_start": 1, "last_call_at": clock[0]}
         never = {"last_result": None, "calls_since_start": 0, "last_call_at": None}
