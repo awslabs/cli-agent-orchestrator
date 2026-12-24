@@ -15,11 +15,11 @@ runs:
     - name: Download, verify and install Claude Code
       shell: bash
       env:
-        CLAUDE_CODE_VERSION: "2.1.139"
-        # SHA-256 of claude-code-releases/2.1.139/linux-x64/claude, from that
-        # release's manifest.json, cross-checked on 2026-12-19 against the
-        # binary the e2e was developed with. Both agreed.
-        CLAUDE_CODE_SHA256: "c1800a0ae51b5a4c7b33be6a32d62b6169d93f6174119b2eeb6896cf0cd5d7e6"
+        CLAUDE_CODE_VERSION: "2.1.352"
+        # SHA-256 of claude-code-releases/2.1.352/linux-x64/claude (the
+        # `stable` channel on 2026-12-23), from that release's manifest.json,
+        # cross-checked the same day against a fresh download. Both agreed.
+        CLAUDE_CODE_SHA256: "8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa"
       run: |
         set -euo pipefail
 

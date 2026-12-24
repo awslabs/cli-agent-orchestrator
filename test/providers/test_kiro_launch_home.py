@@ -1099,13 +1099,19 @@ def processes(monkeypatch):
     return table
 
 
+@pytest.fixture
+def one_look(monkeypatch):
+    """These tests script the answers of a single look at the process."""
+    monkeypatch.setattr(private_home, "_LOOK_AGAIN_AFTER_SECONDS", ())
+
+
 class TestOwnerStop:
     def test_only_processes_with_this_exact_home_are_signalled(self, processes, tmp_path):
         home = tmp_path / "h"
         processes[11] = _Proc(11, "kiro-cli-chat", {"KIRO_HOME": str(home)})
         processes[12] = _Proc(12, "zsh", {"KIRO_HOME": str(home)})
         processes[13] = _Proc(13, "kiro-cli-chat", {"KIRO_HOME": str(home) + "-other"})
-        processes[14] = _Proc(14, "kiro-cli", {})  # the operator's own Kiro
+        processes[14] = _Proc(14, "kiro-cli", {"HOME": "/home/operator"})  # operator's own Kiro
         processes[15] = _Proc(15, "bun", {"KIRO_HOME": str(home)}, uid=os.geteuid() + 1)
         processes[16] = _Proc(16, "Safari", {"KIRO_HOME": str(home)})
         # v3 runs its engine under node (round 1's process tree).
@@ -1128,6 +1134,49 @@ class TestOwnerStop:
         processes[31] = _Proc(31, "python3.12", {"KIRO_HOME": str(home)}, denied=denied)
         assert k.stop_kiro_home_processes(home) is False
 
+    def test_a_candidate_unreadable_only_while_it_ends_is_not_an_owner(self, processes, tmp_path):
+        """Linux denies reading an ending process's environment just before it is gone."""
+        home = tmp_path / "h"
+        proc = processes[32] = _Proc(32, "python3.12", {})
+
+        def environ():
+            proc.alive = False
+            raise psutil.AccessDenied(proc.pid)
+
+        proc.environ = environ
+        proc.status = Mock(return_value=psutil.STATUS_SLEEPING)
+        assert k.stop_kiro_home_processes(home) is True
+        assert not proc.signals
+
+    def test_an_empty_environment_keeps_cleanup_pending(self, processes, tmp_path, caplog):
+        """A process in the middle of exec can briefly expose an empty environment."""
+        home = tmp_path / TID
+        proc = processes[40] = _Proc(40, "python3", {})
+        assert private_home.inspect_home_process(proc.pid, home, k.KIRO_HOME_OWNERS) is None
+        assert k.stop_kiro_home_processes(home) is False
+        assert not proc.signals
+        assert "environment is empty" in caplog.text
+
+    def test_a_candidate_that_exits_with_an_empty_environment_is_not_an_owner(
+        self, processes, tmp_path
+    ):
+        """Pin that an exited candidate still reads as gone after the empty-environment recheck."""
+        home = tmp_path / TID
+        proc = processes[46] = _Proc(46, "python3", {})
+        proc.status = Mock(
+            side_effect=[
+                psutil.STATUS_SLEEPING,
+                psutil.STATUS_ZOMBIE,
+                psutil.STATUS_ZOMBIE,
+                psutil.STATUS_SLEEPING,
+                psutil.STATUS_ZOMBIE,
+                psutil.STATUS_ZOMBIE,
+            ]
+        )
+        assert private_home.inspect_home_process(proc.pid, home, k.KIRO_HOME_OWNERS) is False
+        assert k.stop_kiro_home_processes(home) is True
+        assert not proc.signals
+
     @pytest.mark.parametrize("status", [psutil.STATUS_STOPPED, psutil.STATUS_DISK_SLEEP])
     def test_a_stopped_or_disk_waiting_candidate_keeps_cleanup_pending(
         self, processes, tmp_path, status
@@ -1146,6 +1195,7 @@ class TestOwnerStop:
         assert k.stop_kiro_home_processes(home) is False
         assert not proc.signals
 
+    @pytest.mark.usefixtures("one_look")
     @pytest.mark.parametrize("read", ["uids", "status", "environ", "status-retry"])
     @pytest.mark.parametrize(
         "remaining_threads, gone",
@@ -1179,6 +1229,7 @@ class TestOwnerStop:
         assert k.stop_kiro_home_processes(home) is gone
         assert not proc.signals
 
+    @pytest.mark.usefixtures("one_look")
     @pytest.mark.parametrize("threads", [0, 1])
     def test_a_thread_that_starts_a_new_program_keeps_cleanup_pending(
         self, processes, tmp_path, caplog, threads
@@ -1207,6 +1258,7 @@ class TestOwnerStop:
         assert private_home.inspect_home_process(proc.pid, home, k.KIRO_HOME_OWNERS) is False
         assert not proc.signals
 
+    @pytest.mark.usefixtures("one_look")
     @pytest.mark.parametrize(
         "retry_error, allowed",
         [

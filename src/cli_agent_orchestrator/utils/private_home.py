@@ -16,6 +16,8 @@ before signalling, so a PID reused between inspection and delivery is not hit.
 
 Uncertainty is retained, not guessed: a same-user candidate whose identity or
 environment cannot be read makes the caller keep the home for a later retry.
+A process that is just starting a new program or ending is unreadable only for
+a moment, so it is looked at again before it counts as uncertain.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import signal
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Literal, Optional, Sequence
+from typing import Callable, Literal, Optional, Sequence, TypeVar
 
 import psutil
 
@@ -37,6 +39,13 @@ Inspection = psutil.Process | Literal[False] | None
 
 # The terminal id CAO gives every window's environment.
 TERMINAL_ID_ENV = "CAO_TERMINAL_ID"
+
+# Pauses before each new look at an uncertain process. Linux shows no executable,
+# arguments or environment while a process starts a new program or ends: under 1 ms
+# when measured on an idle host.
+_LOOK_AGAIN_AFTER_SECONDS = (0.01, 0.04, 0.15)
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -123,10 +132,18 @@ def inspect_home_process(
             )
             return None
         executable = proc.exe() if owners.verified_owner is not None else ""
-        if owners.verified_owner is not None and not owners.verified_owner(
-            executable, proc.cmdline()
-        ):
-            return False
+        if owners.verified_owner is not None:
+            cmdline = proc.cmdline()
+            if not executable or not cmdline:
+                logger.warning(
+                    "Cannot inspect process %s before %s cleanup: "
+                    "its executable or command line is empty",
+                    pid,
+                    owners.label,
+                )
+                return None
+            if not owners.verified_owner(executable, cmdline):
+                return False
         environ = proc.environ()
     except (psutil.AccessDenied, psutil.ZombieProcess) as exc:
         # A candidate can exit between the status and identity or environment reads.
@@ -139,11 +156,35 @@ def inspect_home_process(
     except psutil.Error as exc:
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
         return None
+    if not environ:
+        if _zombie_is_gone(proc, known=False):
+            return False
+        # During exec a live process can briefly expose an empty environment;
+        # that is no evidence it is not an owner.
+        logger.warning(
+            "Cannot inspect process %s before %s cleanup: environment is empty", pid, owners.label
+        )
+        return None
     if environ.get(owners.env_key) != str(home):
         return False
     if terminal_id is not None and environ.get(TERMINAL_ID_ENV, terminal_id) != terminal_id:
         return False
     return proc
+
+
+def _look_until_certain(look: Callable[[], Optional[_T]]) -> Optional[_T]:
+    """Repeat ``look`` while it is uncertain (``None``), for a fifth of a second at most.
+
+    Every look judges the process anew, so this cannot rule out an owner: one that
+    only started a new program is found by the next look.
+    """
+    result = look()
+    for pause in _LOOK_AGAIN_AFTER_SECONDS:
+        if result is not None:
+            break
+        time.sleep(pause)
+        result = look()
+    return result
 
 
 def pids_using_home(
@@ -172,7 +213,7 @@ def pids_using_home(
     for pid in process_ids:
         if pid == current_pid:
             continue
-        uses_home = pid_uses_home(pid, home)
+        uses_home = _look_until_certain(lambda: pid_uses_home(pid, home))
         if uses_home is None:
             return None
         if uses_home:
@@ -200,7 +241,7 @@ def stop_home_processes(
     def stop(pids: set[int], sig: signal.Signals) -> bool:
         delivered = True
         for pid in pids:
-            inspected = inspect_home_process(pid, home)
+            inspected: Inspection = _look_until_certain(lambda: inspect_home_process(pid, home))
             if inspected is None:
                 delivered = False
                 continue

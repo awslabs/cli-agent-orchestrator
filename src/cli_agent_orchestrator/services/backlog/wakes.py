@@ -1,7 +1,7 @@
-"""Slice 3 (3a-1): the wake rule, the dry-run pass, the ledger, the preview and wake status.
+"""Slice 3 (3a-1, 3a-2): the wake rule, the dry-run pass, the ledger, late items and wake status.
 
-3a-1 never delivers. It has no inbox row, no claim route and no hook; `on` is `unavailable` in
-this binary (§10). The pass writes only the wake tables and their events, never an item,
+Neither part delivers. There is no inbox row, no claim route and no hook; `on` is `unavailable`
+in this binary (§10). The pass writes only the wake tables and their events, never an item,
 projection, attempt or request row, and never bumps ``input_revision``.
 """
 
@@ -17,7 +17,13 @@ from cli_agent_orchestrator.utils.backlog_mode import wakes_active
 
 from . import conductor, history, requests, store, tasks
 from .migration import connect
-from .models import SOURCE_TTL_MS, BindConductor, ClearConductor, SkipReason
+from .models import (
+    SOURCE_TTL_MS,
+    BindConductor,
+    ClearConductor,
+    LateReason,
+    SkipReason,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +52,7 @@ class WakeSettings:
     spacing_ms: int = 1_800_000
     min_interval_ms: int = 300_000
     max_items: int = 3
+    late_ready_ms: int = 21_600_000
 
     @property
     def active(self) -> bool:
@@ -67,6 +74,7 @@ class WakeSettings:
             numbers["wake_spacing_seconds"] * 1000,
             numbers["wake_min_interval_seconds"] * 1000,
             numbers["wake_max_items"],
+            numbers["wake_late_ready_hours"] * 3_600_000,
         )
 
 
@@ -90,6 +98,7 @@ class Candidate:
     source_key: str | None
     count: int = 0
     last: int | None = None
+    late: str | None = None
     decision: str = "not_ready"
     ready_before_counts: bool = False
 
@@ -152,7 +161,8 @@ def candidates(
         (row["item_id"], row["episode_id"]): row
         for row in connection.execute(
             """SELECT item_id, episode_id, wake_count, last_wake_at, dry_run_count,
-                      dry_run_last_at FROM backlog_wake_episodes
+                      dry_run_last_at, late_reason, dry_run_late_reason
+               FROM backlog_wake_episodes
                WHERE workplace=? AND closed_at IS NULL""",
             (slug,),
         )
@@ -183,8 +193,10 @@ def candidates(
             # Each mode reads its own columns: dry-run never touches a real count or time.
             if settings.simulated:
                 candidate.count, candidate.last = counts["dry_run_count"], counts["dry_run_last_at"]
+                candidate.late = counts["dry_run_late_reason"]
             else:
                 candidate.count, candidate.last = counts["wake_count"], counts["last_wake_at"]
+                candidate.late = counts["late_reason"]
         found.append(candidate)
     found.sort(
         key=lambda c: (
@@ -433,7 +445,7 @@ def _pass(
                 (None if gate == "live" else now, slug),
             )
             changed = True
-        _, selection = evaluate(connection, slug, settings, max_heavy, now)
+        found, selection = evaluate(connection, slug, settings, max_heavy, now)
         closed = workplace_gate(settings, gate, launch, row, now)
         if settings.simulated and closed is None and selection:
             _dry_run(
@@ -452,9 +464,68 @@ def _pass(
             # `on` with no path built writes no wake row and no skip: it keeps episodes current.
             reason = _SKIPS.get(closed or "no_wake_ready", "pass_error")
             changed = _skip(connection, slug, row, reason, now, mirror) or changed
+        changed = _mark_late(connection, slug, found, settings, now, mirror) or changed
         if changed:
             _ensure_workplace(connection, slug)
             _touch(connection, slug, now)
+
+
+def _late_reason(candidate: Candidate, settings: WakeSettings, now: int) -> LateReason | None:
+    """Why a ready item is late now, from the gates as this pass read them (§5.1).
+
+    A last wake later than now is elapsed, as for spacing. A ready time later than now is age zero:
+    the mark lasts for the episode, so a clock that steps back must not mark a fresh item.
+    """
+    if candidate.decision in ("not_ready", "attempt_live") or candidate.ready_since is None:
+        return None
+    if candidate.decision == "episode_cap" and not _within(
+        candidate.last, now, settings.spacing_ms
+    ):
+        return "woken_not_started"
+    if now - candidate.ready_since >= settings.late_ready_ms:
+        return "ready_too_long"
+    return None
+
+
+def _mark_late(
+    connection: sqlite3.Connection,
+    slug: str,
+    found: list[Candidate],
+    settings: WakeSettings,
+    now: int,
+    mirror: bool,
+) -> bool:
+    """Store late in the mode's own columns, with one event per episode, reason and mode.
+
+    A mark lasts until its episode ends and keeps its first time. Only `ready_too_long` changes, to
+    `woken_not_started`. The item's projection never moves.
+    """
+    prefix = "dry_run_" if settings.simulated else ""
+    changed = False
+    for candidate in found:
+        reason = _late_reason(candidate, settings, now)
+        if reason is None or candidate.late in (reason, "woken_not_started"):
+            continue
+        connection.execute(
+            f"""UPDATE backlog_wake_episodes SET {prefix}late_reason=?,
+                {prefix}late_at=COALESCE({prefix}late_at, ?), version=version+1
+                WHERE workplace=? AND item_id=? AND episode_id=?""",
+            (reason, now, slug, candidate.item_id, candidate.episode_id),
+        )
+        history.record(
+            connection,
+            slug,
+            now,
+            "late",
+            mirror=mirror,
+            item_id=candidate.item_id,
+            late_reason=reason,
+            episode_id=candidate.episode_id,
+            ready_since=candidate.ready_since,
+            simulated=settings.simulated,
+        )
+        changed = True
+    return changed
 
 
 def _dry_run(
@@ -667,3 +738,28 @@ def item_wake(
     if settings.simulated:
         body["simulated"] = True
     return body
+
+
+def late_items(
+    connection: sqlite3.Connection, slug: str, settings: WakeSettings
+) -> dict[str, dict[str, Any]]:
+    """Each late item's `late` field, in the current mode's columns, by item id.
+
+    Late is an overlay on `eligible`: a suspended episode keeps its mark, and shows it again once
+    its source is back.
+    """
+    prefix = "dry_run_" if settings.simulated else ""
+    return {
+        row["item_id"]: {
+            "reason": row["reason"],
+            "since": row["since"],
+            "simulated": settings.simulated,
+        }
+        for row in connection.execute(
+            f"""SELECT e.item_id, e.{prefix}late_reason AS reason, e.{prefix}late_at AS since
+                FROM backlog_wake_episodes e JOIN backlog_projection p
+                  ON p.workplace=e.workplace AND p.item_id=e.item_id AND p.episode_id=e.episode_id
+                WHERE e.workplace=? AND p.rule='eligible' AND e.{prefix}late_reason IS NOT NULL""",
+            (slug,),
+        )
+    }

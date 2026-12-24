@@ -65,6 +65,9 @@ REGISTRY_GATED_PENDING_SELECTORS = frozenset(
         "list_pending_receiver_ids_older_than",
         # The counterpart that gives those orphans a terminal state (#708).
         "fail_orphaned_pending_messages",
+        # Not a sweep: startup only, opens waits that a restart left out and changes no
+        # message. One whose receiver row is gone stays with the orphan sweep above.
+        "list_untracked_messages",
     }
 )
 

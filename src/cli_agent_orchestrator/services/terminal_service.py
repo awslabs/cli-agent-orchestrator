@@ -5836,6 +5836,10 @@ _DEFERRED_STARTED_STATUSES = {
 }
 
 
+class _ProviderTaskRefused(RuntimeError):
+    """The pane shows a provider error for the task CAO already sent."""
+
+
 def _worker_is_started_direct(
     terminal_id: str, provider, *, accept_retained_completed: bool = True
 ) -> bool:
@@ -6447,6 +6451,22 @@ async def _confirm_worker_started_or_resubmit(
         started, refused_earlier_evidence = await wait_for_start(boundary, earlier)
         if started:
             return True
+        # A rendered refusal takes precedence over the composer-based fallbacks.
+        if getattr(provider, "detects_task_refusal_from_screen", False) is True:
+            try:
+                screen = await asyncio.to_thread(
+                    get_backend().get_history,
+                    provider.session_name,
+                    provider.window_name,
+                    strip_escapes=True,
+                    tail_lines=2000,
+                )
+                error = provider.get_error_message(screen)
+            except Exception:
+                logger.debug("Could not read task refusal for %s", terminal_id, exc_info=True)
+            else:
+                if error:
+                    raise _ProviderTaskRefused(error)
         if not refused_earlier_evidence:
             return False
         in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message)
@@ -6776,6 +6796,15 @@ def _schedule_deferred_init(
                 # worker has not seen the task and must not trigger one.
                 await asyncio.to_thread(mark_assign_edges_delivered, terminal_id)
             await _clear_deferred_init_external_owner(terminal_id)
+        except _ProviderTaskRefused as e:
+            _bind_decision_launch(launch_plan, launch_status="launch_failed")
+            await _surface_deferred_init_failure(
+                terminal_id,
+                kind="provider_error_after_delivery",
+                message=f"The provider refused the first task for worker {terminal_id}. {e}",
+                registry=registry,
+                delete_on_failure=delete_on_failure,
+            )
         except ProviderExitedInputBlockedError as e:
             # Caught BEFORE the TerminalInputBlockedError branch below, whose
             # "alive, parked on a prompt, keep it" handling is wrong for this

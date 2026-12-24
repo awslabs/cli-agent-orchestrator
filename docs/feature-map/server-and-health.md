@@ -62,7 +62,9 @@ first.
   checked projections, and server-managed refresh. Startup requires both
   `backlog.enabled` and `tasks.enabled`. A local operator can file
   [GitHub facts](../backlog.md#github-checks) to complete pull-request and CI
-  checks. Inspect freshness and wanted PRs at `GET /backlog/workplaces/{workplace}/github`.
+  checks and clear waits on a pull request or issue. Fix-CI items wait while
+  CI is running or while failures are shared across the repository. Inspect
+  freshness and wanted PRs and issues at `GET /backlog/workplaces/{workplace}/github`.
 
 ## How a user reaches it
 
@@ -89,7 +91,7 @@ cao init
 ```
 ```
 memory_repair mode=apply total=0 repaired=0 unchanged=0 skipped=0 failed=0
-CLI Agent Orchestrator initialized successfully. Seeded 16 builtin skills.
+CLI Agent Orchestrator initialized successfully. Seeded 17 builtin skills.
 ```
 
 Export the scratch variables and run `cao init` as in [the scratch setup](README.md#conventions),

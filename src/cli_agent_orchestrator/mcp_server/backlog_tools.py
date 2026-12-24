@@ -10,6 +10,7 @@ No tool approves, accepts, binds, observes, closes an attempt, cancels, changes 
 anything done.
 """
 
+import asyncio
 import re
 from typing import Annotated, Any, Callable, Dict, Optional
 from uuid import uuid4
@@ -185,7 +186,7 @@ async def backlog_list(
             raise _invalid(response)
         return {"ok": True, "items": body["items"], "next_cursor": body.get("next_cursor")}
 
-    return _guarded(call)
+    return await asyncio.to_thread(_guarded, call)
 
 
 async def backlog_get(workplace: Workplace, key: ItemKey) -> Dict[str, Any]:
@@ -200,7 +201,7 @@ async def backlog_get(workplace: Workplace, key: ItemKey) -> Dict[str, Any]:
             return _error(response)
         return {"ok": True, "item": _json(response)}
 
-    return _guarded(call)
+    return await asyncio.to_thread(_guarded, call)
 
 
 async def backlog_request(
@@ -242,11 +243,16 @@ async def backlog_request(
         Optional[str], Field(description='hold: who it waits for, such as "user".')
     ] = None,
     on: Annotated[
-        Optional[str], Field(description='hold: "none", or "item:<key>" to wait on that item.')
+        Optional[str],
+        Field(
+            description='hold on "none", "item:<key>", "pr:owner/repo:N:merged|review|comment", '
+            'or "issue:owner/repo:N:closed|comment". A user hold cannot wait for a review or comment.'
+        ),
     ] = None,
     ask: Annotated[Optional[str], Field(description="hold: what is asked.")] = None,
     return_days: Annotated[
-        Optional[int], Field(description='hold with on="none": 1 to 365 days.')
+        Optional[int],
+        Field(description='hold on "none", a PR or an issue for 1 to 365 days (default 7).'),
     ] = None,
     hold_id: Annotated[
         Optional[str], Field(description="release: the hold's id, from backlog_get.")
@@ -285,7 +291,7 @@ async def backlog_request(
             return _error(response)
         return {"ok": True, "request": _json(response)}
 
-    return _guarded(call)
+    return await asyncio.to_thread(_guarded, call)
 
 
 async def backlog_start(
@@ -334,4 +340,4 @@ async def backlog_start(
             }
         return result
 
-    return _guarded(call)
+    return await asyncio.to_thread(_guarded, call)

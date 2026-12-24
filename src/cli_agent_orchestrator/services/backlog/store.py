@@ -24,10 +24,20 @@ from .models import (
     Source,
     State,
     Workplace,
+    parse_github_wait,
 )
 
 PAGE_SIZE = 100
 MAX_PAGE = 200
+# The original hold request retains its reference and filing time across refreshes.
+_HOLD_REF = "CASE WHEN json_valid(r.intent) THEN json_extract(r.intent, '$.on') END"
+_HOLD_VIEW = f"""
+    SELECT h.workplace, h.hold_id, h.item_id, h.who, h.ask, h.referenced_item_id,
+           h.created_by, h.created_at, h.returns_at, h.closed_at,
+           r.received_at AS filed_at, {_HOLD_REF} AS ref
+    FROM backlog_holds h LEFT JOIN backlog_requests r
+      ON r.workplace=h.workplace AND r.request_id=h.hold_id
+"""
 
 
 class NotFound(Exception):
@@ -209,11 +219,12 @@ def snapshot(
     ):
         result.dependencies.setdefault(item_id, set()).add(prerequisite_id)
     for row in connection.execute(
-        """SELECT hold_id,item_id,who,ask,referenced_item_id,created_by,created_at,returns_at,
-                  closed_at FROM backlog_holds WHERE workplace=? AND closed_at IS NULL""",
+        _HOLD_VIEW + "WHERE h.workplace=? AND h.closed_at IS NULL",
         (slug,),
     ):
-        result.holds[row["hold_id"]] = Hold(**dict(row))
+        fields = dict(row)
+        del fields["workplace"]
+        result.holds[row["hold_id"]] = Hold(**fields)
     result.sources = load_sources(connection, slug)
     result.pending = requests.pending(connection, slug, apply_attempts=apply_attempts)
     if attempts:
@@ -333,17 +344,20 @@ def show(
     dependencies = projection.dependency_ids[:MAX_PAGE]
     holds = projection.hold_ids[:MAX_PAGE]
     dependency_rows = _blocker_rows(connection, slug, "backlog_items", "item_id", dependencies)
-    hold_rows = _blocker_rows(connection, slug, "backlog_holds", "hold_id", holds)
+    hold_rows = _blocker_rows(connection, slug, f"({_HOLD_VIEW})", "hold_id", holds)
 
     def render_hold(hold_id: str) -> dict:
         hold = hold_rows[hold_id]
-        return {
+        body = {
             field: hold[field]
             for field in ("hold_id", "who", "ask", "referenced_item_id", "created_at", "returns_at")
         } | {"overdue": hold["returns_at"] is not None and now >= hold["returns_at"]}
+        if parse_github_wait(hold["ref"]) is not None:
+            body["ref"] = hold["ref"]
+        return body
 
     blockers: list[Rule] = []
-    if projection.rule in ("invalid_check", "source_unavailable", "github_pending"):
+    if projection.rule in ("invalid_check", "source_unavailable", "github_pending", "ci_repo_wide"):
         blockers.append(projection.rule)
     if live is not None:
         conflict = projection.rule == "attempt_conflict"
@@ -551,9 +565,25 @@ def github(connection: sqlite3.Connection, slug: str, now: int) -> dict:
                 and evaluate_facts(leaf, facts.github_observation(leaf, pr)) != "pass"
             ):
                 stuck.add((key, repo, number))
+    issues: dict[str, set[int]] = defaultdict(set)
+    for (ref,) in connection.execute(
+        f"""SELECT {_HOLD_REF} FROM backlog_projection p JOIN backlog_items i
+              ON i.workplace=p.workplace AND i.item_id=p.item_id
+            JOIN json_each(p.hold_ids) AS active
+            JOIN backlog_requests r ON r.workplace=p.workplace AND r.request_id=active.value
+            WHERE p.workplace=? AND i.approved_at IS NOT NULL
+              AND p.state NOT IN ('done','cancelled')""",
+        (slug,),
+    ):
+        if (wait := parse_github_wait(ref)) is not None:
+            kind, repo, number, _ = wait
+            (wanted if kind == "pr" else issues)[repo].add(number)
     return {
         "repos": repos,
-        "wanted": {repo: {"prs": sorted(wanted[repo]), "issues": []} for repo in sorted(wanted)},
+        "wanted": {
+            repo: {"prs": sorted(wanted[repo]), "issues": sorted(issues[repo])}
+            for repo in sorted(wanted.keys() | issues.keys())
+        },
         "stuck": [{"key": key, "repo": repo, "pr": number} for key, repo, number in sorted(stuck)],
     }
 

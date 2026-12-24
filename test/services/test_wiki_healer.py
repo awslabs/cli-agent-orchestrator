@@ -1141,3 +1141,78 @@ class TestNoteLock:
 
         assert free_at_commit.count(False) == 1  # each issue type commits; one of them is ours
         assert _lock_is_free(lock)
+
+
+# ===========================================================================
+# Forget and heal both take the note's lock: neither may wait for the other for ever
+# ===========================================================================
+
+
+class TestHealAndForget:
+    @pytest.mark.parametrize("first", ["forget", "heal"])
+    def test_forget_and_heal_never_wait_for_each_other(self, first, svc, audit_base, monkeypatch):
+        """Whichever holds the note first, the other gives up or finishes in bounded time.
+
+        Forget waits at most MEMORY_FORGET_LOCK_TIMEOUT_SECONDS for the note, then says
+        busy; heal never waits for a note. So neither can block the other for ever.
+        """
+        from cli_agent_orchestrator.services import memory_service as memory_service_module
+        from cli_agent_orchestrator.services.memory_service import MemoryNoteBusyError
+
+        monkeypatch.setattr(memory_service_module, "MEMORY_FORGET_LOCK_TIMEOUT_SECONDS", 0.3)
+        key = "shared"
+        _store(svc, key, "See src/gone.py.")
+        note = svc.get_wiki_path("global", None, key)
+        paused, release = threading.Event(), threading.Event()
+        results: dict = {}
+
+        def forget():
+            try:
+                results["forget"] = _run(forgetter.forget(key, "global")).action
+            except MemoryNoteBusyError:
+                results["forget"] = "busy"
+
+        def heal_once():
+            results["heal"] = [(a.status, a.description) for a in _apply(svc, _stale(key))]
+
+        forgetter = MemoryService(base_dir=svc.base_dir, db_engine=svc._db_engine)
+        if first == "forget":
+            real_update_index = forgetter._update_index
+
+            def pause_in_forget(*args, **kwargs):
+                paused.set()
+                assert release.wait(30)
+                return real_update_index(*args, **kwargs)
+
+            forgetter._update_index = pause_in_forget  # forget now holds the note's lock
+            holder, other = threading.Thread(target=forget, daemon=True), heal_once
+        else:
+            real_strip = wiki_healer._strip_stale_paragraph
+
+            def pause_in_heal(*args):
+                paused.set()
+                assert release.wait(30)
+                return real_strip(*args)
+
+            monkeypatch.setattr(wiki_healer, "_strip_stale_paragraph", pause_in_heal)
+            holder, other = threading.Thread(target=heal_once, daemon=True), forget
+
+        holder.start()
+        assert paused.wait(30), "the first operation never took the note's lock"
+        second = threading.Thread(target=other, daemon=True)
+        second.start()
+        second.join(timeout=10)
+        assert not second.is_alive(), "the second operation waited for the first for ever"
+        release.set()
+        holder.join(timeout=30)
+        assert not holder.is_alive(), "the first operation never finished"
+
+        if first == "forget":
+            assert results["forget"] == "deleted"
+            assert results["heal"] == [("skipped", f"{key} is being written; not healed")]
+        else:
+            assert results["forget"] == "busy"
+            assert [status for status, _ in results["heal"]] == ["applied"]
+            assert note.exists()
+            assert _run(forgetter.forget(key, "global")).action == "deleted"
+        assert _lock_is_free(_note_lock_path(note))

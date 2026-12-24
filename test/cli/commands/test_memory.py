@@ -17,6 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.cli.commands.memory import (
     clear,
+    compact_cmd,
     delete,
     heal_cmd,
     lint_cmd,
@@ -25,7 +26,7 @@ from cli_agent_orchestrator.cli.commands.memory import (
 )
 from cli_agent_orchestrator.clients.database import Base
 from cli_agent_orchestrator.models.memory import Memory
-from cli_agent_orchestrator.services import memory_service, settings_service
+from cli_agent_orchestrator.services import memory_service, settings_service, wiki_compiler
 from cli_agent_orchestrator.services.memory_service import ForgetResult, MemoryService
 from cli_agent_orchestrator.services.vault import reader
 from cli_agent_orchestrator.services.vault import reconcile as reconcile_module
@@ -598,6 +599,50 @@ class TestMemoryLint:
         assert len(payload) == 1
         assert payload[0]["key"] == "lonely"
         assert not any("lint_run_completed" in p["description"] for p in payload)
+
+
+class TestMemoryCompact:
+    """`cao memory compact` works for every scope that it offers."""
+
+    @pytest.mark.parametrize("scope", ["global", "project", "federated"])
+    def test_compacts_a_note_in_each_offered_scope(self, tmp_path, monkeypatch, scope):
+        engine = create_engine(f"sqlite:///{tmp_path / 'state.db'}")
+        Base.metadata.create_all(engine)
+        service = MemoryService(base_dir=tmp_path / "memory", db_engine=engine)
+        monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: True)
+        monkeypatch.setenv("CAO_MEMORY_COMPILE_MODE", "append")  # no compile on save
+        monkeypatch.chdir(tmp_path)
+        stored = asyncio.run(
+            service.store(
+                content="Turn the brass valve first.",
+                scope=scope,
+                memory_type="reference",
+                key="valve",
+                terminal_context={"cwd": str(tmp_path.resolve())},
+            )
+        )
+        article = Path(stored.file_path).read_text(encoding="utf-8")
+
+        async def fake_llm(client, system, user, *, timeout_s):
+            return article.replace("Turn the brass valve first.", "Brass valve first.")
+
+        monkeypatch.setattr(wiki_compiler, "_build_llm_client", lambda *args: object())
+        monkeypatch.setattr(wiki_compiler, "_llm_call", fake_llm)
+        with patch(
+            "cli_agent_orchestrator.cli.commands.memory._get_memory_service",
+            return_value=service,
+        ):
+            result = CliRunner().invoke(compact_cmd, ["--scope", scope])
+
+        assert result.exit_code == 0, result.output
+        assert "Summary: {'applied': 1}" in result.output
+        assert "Brass valve first." in Path(stored.file_path).read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("scope", ["session", "agent"])
+    def test_does_not_offer_a_scope_it_cannot_resolve(self, scope):
+        result = CliRunner().invoke(compact_cmd, ["--scope", scope])
+        assert result.exit_code == 2
+        assert "is not one of 'global', 'project', 'federated'" in result.output
 
 
 class TestMemoryHeal:

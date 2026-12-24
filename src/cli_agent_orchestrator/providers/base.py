@@ -238,6 +238,9 @@ class BaseProvider(ABC):
         """
         pass
 
+    # Opt in when get_error_message can identify this task's refusal on a rendered pane.
+    detects_task_refusal_from_screen: bool = False
+
     def get_error_message(self, buffer: str) -> Optional[str]:
         """Return a provider-owned fatal error message represented by ``buffer``.
 

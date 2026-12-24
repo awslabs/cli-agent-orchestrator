@@ -200,6 +200,12 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 ## codex
 
+- **Codex can refuse the first task and return to its prompt.** On Codex 0.155
+  or later with a recognized status bar, CAO reads the pane and its recent
+  scrollback for the refusal before trying to send the task again. Launch
+  reports the CLI's error line, such as a 429. Delivery recovery still retries
+  a paste that the pane never received.
+
 - **Codex 0.174.0 can appear stuck after finishing a task.** This release draws
   horizontal borders around the idle input area (composer). Older CAO versions
   can mistake these borders for conversation text and miss the completion footer.
@@ -241,8 +247,15 @@ including when the terminal omits the column (for example, `ESC [ H`).
 - **Private-home cleanup can stay pending.** Only ephemeral Kiro helpers
   get a private home for each launch. Kiro and Grok cleanup skips a zombie
   after verifying that no other threads remain. On Linux, a process can
-  show as a zombie while a thread still writes. If CAO cannot rule out a
-  living owner, it keeps the home for a retry. `delete_terminal` reports
+  show as a zombie while a thread still writes. A candidate whose
+  environment reads as empty, as can briefly happen during `exec`, is
+  also uncertain; a candidate whose environment stays empty (for
+  example from `env -i python3`) keeps cleanup pending until it exits.
+  For Grok, an empty executable or command line is uncertain too. CAO looks
+  at an uncertain process again for up to 0.2 s, because one that is starting
+  a program or ending is unreadable only for a moment. If CAO still
+  cannot rule out a living owner, it keeps the home for a retry.
+  `delete_terminal` reports
   "Retry delete_terminal after any remaining provider processes exit."
   Exercise this cleanup locally with
   `uv run pytest -m "not e2e" test/providers/test_kiro_launch_home.py

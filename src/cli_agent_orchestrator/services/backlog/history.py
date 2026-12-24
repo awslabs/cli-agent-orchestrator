@@ -19,6 +19,7 @@ from .models import (
     CloseReason,
     Digest,
     Health,
+    LateReason,
     Observed,
     OpenedBy,
     Principal,
@@ -80,6 +81,7 @@ class BacklogEvent(EventPayload):
     wake_count: Annotated[int, Field(ge=0, le=10)] | None = None
     skip_reason: SkipReason | None = None
     simulated: bool | None = None
+    late_reason: LateReason | None = None
 
 
 # Python serializes module imports before refresh and request threads can record.
@@ -121,6 +123,7 @@ FIELDS = {
     "wake_sent": {"wake_id", "path", "item_count", "conductor_launch_id", "simulated"},
     "wake_item": {"wake_id", "episode_id", "wake_count", "path", "simulated"},
     "wake_skipped": {"skip_reason"},
+    "late": {"late_reason", "episode_id", "ready_since", "simulated"},
 }
 
 

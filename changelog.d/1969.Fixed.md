@@ -1,0 +1,1 @@
+- `cao memory import --conflict merge` no longer hangs on Python 3.12 when a note already exists. An import no longer starts the LLM compile; a merged note is compacted at its next save, or with `cao memory compact` if its scope is `global` or `project`.
