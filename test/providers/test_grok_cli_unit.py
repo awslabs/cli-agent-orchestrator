@@ -2402,6 +2402,70 @@ def test_home_process_empty_identity_during_exec_is_uncertain(
         assert GrokCliProvider._pid_uses_home(12345, tmp_path) is None
 
 
+def _process_reading_empty(name="python3"):
+    """What Linux shows for a moment while a process starts a new program or ends."""
+    proc = MagicMock()
+    proc.uids.return_value.effective = os.geteuid()
+    proc.name.return_value = name
+    proc.exe.return_value = ""
+    proc.cmdline.return_value = []
+    proc.environ.return_value = {}
+    return proc
+
+
+def test_cleanup_removes_home_when_an_unrelated_process_is_just_ending(tmp_path):
+    """Any Python process that ended during the scan used to keep the home."""
+    provider = make_provider()
+    looks = [_process_reading_empty(), psutil.NoSuchProcess(pid=12345)]
+    with (
+        patch("cli_agent_orchestrator.providers.grok_cli.CAO_HOME_DIR", tmp_path),
+        patch("cli_agent_orchestrator.providers.grok_cli.psutil.pids", return_value=[12345]),
+        patch("cli_agent_orchestrator.providers.grok_cli.psutil.Process", side_effect=looks),
+    ):
+        home = provider._prepare_grok_home(None)
+        assert provider.cleanup() is True
+    assert not home.exists()
+
+
+def test_scan_finds_an_owner_that_was_just_starting_a_program(tmp_path):
+    """Looking again must find the live owner, not rule it out."""
+    owner = _process_reading_empty("grok")
+    owner.exe.return_value = "/usr/local/bin/grok"
+    owner.cmdline.return_value = ["grok"]
+    owner.environ.return_value = {"GROK_HOME": str(tmp_path)}
+    with (
+        patch("cli_agent_orchestrator.providers.grok_cli.psutil.pids", return_value=[12345]),
+        patch(
+            "cli_agent_orchestrator.providers.grok_cli.psutil.Process",
+            side_effect=[_process_reading_empty("grok"), owner],
+        ),
+    ):
+        assert GrokCliProvider._pids_using_home(tmp_path) == {12345}
+
+
+def test_an_owner_that_ends_just_before_the_signal_does_not_keep_the_home(tmp_path):
+    with (
+        patch.object(GrokCliProvider, "_pids_using_home", side_effect=[{12345}, set()]),
+        patch.object(GrokCliProvider, "_inspect_home_process", side_effect=[None, False]),
+    ):
+        assert GrokCliProvider._stop_home_processes(tmp_path) is True
+
+
+def test_cleanup_retains_home_while_a_process_stays_unreadable(tmp_path):
+    provider = make_provider()
+    with (
+        patch("cli_agent_orchestrator.providers.grok_cli.CAO_HOME_DIR", tmp_path),
+        patch("cli_agent_orchestrator.providers.grok_cli.psutil.pids", return_value=[12345]),
+        patch(
+            "cli_agent_orchestrator.providers.grok_cli.psutil.Process",
+            return_value=_process_reading_empty(),
+        ),
+    ):
+        home = provider._prepare_grok_home(None)
+        assert provider.cleanup() is False
+    assert home.exists()
+
+
 @pytest.mark.parametrize("blocked_attribute", ["uids", "exe", "cmdline"])
 def test_cleanup_retains_home_when_process_identity_inspection_is_protected(
     tmp_path, blocked_attribute
