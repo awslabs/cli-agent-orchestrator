@@ -980,7 +980,8 @@ def _served_recalls(store: Store) -> dict[str, Any]:
         "recalls": len(rows),
         "empty": {"recalls": empty, "share": empty / len(rows)} if rows else None,
         "result_bytes": _sizes(sizes) if sizes else None,
-        # A lower bound: a restarted agent process marks the same query differently.
+        # A lower bound: a restarted process marks the same query differently. That is the
+        # agent's CAO MCP server for a local recall and the owner's cao-server for a remote one.
         "repeats": (
             {"with_mark": len(marks), "repeated": repeated, "share": repeated / len(marks)}
             if marks
