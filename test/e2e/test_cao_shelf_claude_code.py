@@ -104,16 +104,6 @@ def _start(
     return started
 
 
-# Claude Code draws "ECHO: <marker>" with a cursor move, not a space, after the colon
-# (for example "ECHO:\x1b[9Gshelf-ask-..."), so the raw output never holds the plain text.
-_CSI_OR_SPACE = r"(?:\x1b\[[0-9;?]*[A-Za-z]|\s)*"
-
-
-def _echoed(output: str, marker: str) -> bool:
-    """Whether the raw terminal ``output`` shows the fake model's ``ECHO: <marker>`` reply."""
-    return re.search("ECHO:" + _CSI_OR_SPACE + re.escape(marker), output) is not None
-
-
 def _turns_with(fake_llm: FakeAnthropicServer, marker: str) -> List[Dict[str, Any]]:
     """Agent turns that carry ``marker``. Claude Code also sends side requests (titles and the
     like) with other models, so a test reads only the turns of its own message."""
@@ -157,7 +147,10 @@ def test_a_model_chosen_at_start_reaches_claude_code(shelf, claude_cao_server, f
             output = requests.get(
                 f"{base}/terminals/{conductor}/output", params={"mode": "full"}, timeout=10
             ).json()["output"]
-            return _echoed(output, marker), output[-400:]
+            # The raw screen, not text: 2.1.352 moves the cursor between "ECHO:" and
+            # the marker (``ECHO:\x1b[9G<marker>``) where 2.1.139 printed a space.
+            gap = r"(?:\s|\x1b\[[0-9;?]*[A-Za-z])*"
+            return bool(re.search("ECHO:" + gap + re.escape(marker), output)), output[-400:]
 
         _wait_for(echoed, name="the scripted reply on the conductor's screen")
     finally:
