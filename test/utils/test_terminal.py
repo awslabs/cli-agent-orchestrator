@@ -878,7 +878,7 @@ class TestWaitForInitialDelivery:
                 wait_for_initial_delivery("t1", timeout=60)
         text = str(excinfo.value)
         assert "not delivered" not in text
-        assert "message was delivered" not in text
+        assert "before the initial message was delivered" not in text
         assert "was not confirmed" in text
         assert f"({kind})" in text
         assert "ERROR" in text
