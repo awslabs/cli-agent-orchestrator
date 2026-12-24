@@ -1,0 +1,154 @@
+# delegation-and-inbox
+
+Supervisors delegate work with `handoff`, `assign`, and `assign_task`, and agents
+exchange messages through `send_message` and `read_inbox`. All queued messages
+converge on `InboxService.deliver_pending()`, which pastes into the target terminal
+only when its status allows.
+
+Code citations in this entry were checked against commit
+`8ab4cae9d0e71882e62451cdb754aafd9c94675b`.
+
+## What exists
+
+- **`handoff`** (`mcp_server/server.py:400, 532`; `utils/orchestration.py:2263`):
+  synchronous delegation over `POST /terminals/run-step`. Waits for the worker's
+  output and cleans up the worker unless `keep_finished_agents` is enabled.
+- **`assign` and `assign_task`** (`mcp_server/server.py:766, 812, 982, 1029`;
+  `utils/orchestration.py:2988`): asynchronous delegation. Returns immediately with
+  the worker `terminal_id`; `services/delegation_callback_service.py` tracks open
+  waits and forwards replies or idle notices back to the caller.
+- **`send_message`** (`mcp_server/server.py:1234`): queues an inbox message via
+  `POST /terminals/{receiver_id}/inbox/messages` (`api/main.py:11515`), updates
+  delegation edges, and attempts immediate delivery.
+- **`read_inbox`** (`mcp_server/server.py:1701`): reads pending messages via
+  `GET /terminals/{terminal_id}/inbox/messages` (`api/main.py:11697`) and optionally
+  marks up to 100 IDs as `delivered` via
+  `POST /terminals/{terminal_id}/inbox/messages/read` (`api/main.py:11674`) so they
+  are not typed into the pane.
+- **`InboxService`** (`services/inbox_service.py`): delivers one pending message per
+  ready terminal under a per-terminal lock from four triggers — immediate POST, status
+  events (`IDLE`/`COMPLETED` on tmux, `idle`/`done` on herdr), the OpenCode 5 s poller,
+  and the 30 s reconciliation sweep. See [inbox-delivery.md](../inbox-delivery.md).
+
+## How a user reaches it
+
+- From inside an agent: the MCP tools `handoff`, `assign`, `assign_task`,
+  `send_message`, and `read_inbox`.
+- From a CLI or operator shell: `cao session send <session> "<message>" [--terminal <id>]`.
+- Over HTTP (default `http://localhost:9889`):
+  - `POST /terminals/{receiver_id}/inbox/messages?sender_id=<id>&message=<text>[&expect_reply=true][&wait_for_outcome=true]`
+  - `GET /terminals/{terminal_id}/inbox/messages[?status=pending&limit=10&order=asc&after_id=<id>]`
+  - `POST /terminals/{terminal_id}/inbox/messages/read` with `{"ids": [...]}`
+
+## How to drive it
+
+Start a scratch server on port `19889` with `mock_cli` on `PATH` (see
+[README](README.md#conventions) and [providers](providers.md)):
+
+```bash
+export CAO_HOME_DIR="$(mktemp -d)" CAO_API_PORT=19889
+export PATH="$PWD/test/providers/fixtures/bin:$PATH"
+cao init
+cao-server --port 19889
+```
+
+In another terminal with the same `CAO_HOME_DIR` and `CAO_API_PORT`, launch two
+`mock_cli` terminals and resolve their 8-character IDs:
+
+```bash
+L1=$(cao launch --agents developer --provider mock_cli --headless "init conductor")
+S1=$(echo "$L1" | sed -n "s/^Session created: //p" | head -n1)
+T1=$(cao session status "$S1" --json | python3 -c "import sys,json; print(json.load(sys.stdin)['conductor']['id'])")
+
+L2=$(cao launch --agents developer --provider mock_cli --headless "init worker")
+S2=$(echo "$L2" | sed -n "s/^Session created: //p" | head -n1)
+T2=$(cao session status "$S2" --json | python3 -c "import sys,json; print(json.load(sys.stdin)['conductor']['id'])")
+```
+
+Send an inbox message from `T1` to `T2`, inspect `T2`'s inbox, and check `mark_read`
+while `T2` is not `PROCESSING`:
+
+```bash
+curl -s -X POST "http://127.0.0.1:19889/terminals/$T2/inbox/messages?sender_id=$T1&message=hello+from+conductor" | python3 -m json.tool
+```
+```json
+{
+    "success": true,
+    "message_id": 1,
+    "sender_id": "eb9b3206",
+    "receiver_id": "c5c3af8c",
+    "created_at": "2026-12-24T14:37:55.891954+00:00",
+    "delivery": "delivered",
+    "error": null
+}
+```
+
+```bash
+curl -s "http://127.0.0.1:19889/terminals/$T2/inbox/messages" | python3 -m json.tool
+```
+```json
+[
+    {
+        "id": 1,
+        "sender_id": "eb9b3206",
+        "receiver_id": "c5c3af8c",
+        "message": "hello from conductor",
+        "status": "delivered",
+        "created_at": "2026-12-24T14:37:55.891954+00:00",
+        "is_system_notice": false
+    }
+]
+```
+
+```bash
+curl -s -X POST "http://127.0.0.1:19889/terminals/$T2/inbox/messages/read" \
+  -H "Content-Type: application/json" -d '{"ids": [1]}' | python3 -m json.tool
+```
+```json
+{
+    "marked": [],
+    "working": false
+}
+```
+
+```bash
+cao shutdown --all
+```
+
+**Live MCP drive unverified here:** `mock_cli` prints prompts and does not invoke MCP
+tools, so `handoff`, `assign`, and `assign_task` tool calls from a live LLM terminal
+were not run in this check.
+
+## What usually lies
+
+- **Symptom:** Sender sees `"delivery": "in_progress"` on `POST /terminals/{id}/inbox/messages`
+  and retries, delivering the message twice.
+  **Cause:** The POST waits at most `INBOX_IMMEDIATE_DELIVERY_WAIT` (5 s) by default, or
+  `INBOX_DELIVERY_OUTCOME_WAIT` (45 s) with `wait_for_outcome=true`, while delivery
+  keeps running in the background (`api/main.py:11529-11536`, `11570-11583`).
+  **Fix:** Only treat `"failed"` or `"uncertain"` as a failed send; `"in_progress"` and
+  `"queued"` are already stored and handled by the server.
+- **Symptom:** `POST /terminals/{id}/inbox/messages/read` (or `read_inbox(mark_read=[...])`)
+  returns `{"marked": [], "working": false}` and the message is still typed later.
+  **Cause:** Marking is rejected whenever the terminal is not `PROCESSING`, so an idle
+  terminal's pending message is not dropped before it can suppress a stale idle notice
+  (`api/main.py:11675-11689`, [inbox-delivery.md](../inbox-delivery.md#reading-and-marking-messages)).
+  **Fix:** Only call `mark_read` while the agent is actively in a turn (`PROCESSING`).
+- **Symptom:** Calling `read_inbox` without `mark_read` still causes the same message to
+  be typed into the pane later.
+  **Cause:** Reading is non-destructive and leaves messages `PENDING`; only a second
+  `mark_read` call transitions them to `DELIVERED`
+  ([inbox-delivery.md](../inbox-delivery.md#reading-and-marking-messages)).
+  **Fix:** Pass `mark_read=[...]` with the IDs the agent handled.
+- **Symptom:** `handoff` or `assign` launches a different CLI than the caller's provider.
+  **Cause:** Neither `handoff` nor `assign` accepts a `provider` argument; the target
+  profile's `provider:` field decides (`mcp_server/server.py:400-532`, `766-812`).
+  **Fix:** Set `provider:` in the worker's agent profile (or `cao install` it there).
+- **Symptom:** Multi-line `send_message` payloads submit line-by-line instead of as one
+  paste on `tmux >= 3.7`.
+  **Cause:** On `tmux >= 3.7`, CAO uses `paste-buffer -p` instead of hand-crafted
+  `ESC [200~` / `ESC [201~` markers, and tmux only emits bracketed paste markers if the
+  TUI enabled DECSET 2004 (`clients/tmux.py:1996`, `2077-2108`,
+  [inbox-delivery.md](../inbox-delivery.md#overview)).
+  **Fix:** Collapse newlines before `send_message` when targeting a TUI that does not
+  enable DECSET 2004.
