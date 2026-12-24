@@ -17,7 +17,7 @@ from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.settings_service import get_event_settings
 from cli_agent_orchestrator.utils.backlog_mode import attempts_active
 
-from . import conductor, history, projector, requests, store, tasks, wakes
+from . import conductor, history, person_rows, projector, requests, store, tasks, wakes
 from .migration import connect
 from .models import (
     CONDUCTOR_KINDS,
@@ -323,9 +323,18 @@ class RefreshCoordinator:
                     result["wake"] = wakes.workplace_status(connection, slug, self.wakes, now)
         return result
 
+    def github(self, slug: str) -> dict:
+        with connect(self.database, "read") as connection:
+            return store.github(connection, slug, now_ms())
+
     def list_items(self, slug: str, **filters: Any) -> dict:
         with connect(self.database, "read") as connection:
-            return store.list_items(connection, slug, **filters)
+            page = store.list_items(connection, slug, **filters)
+            if self.wakes is not None:
+                late = wakes.late_items(connection, slug, self.wakes)
+                for item in page["items"]:
+                    item["late"] = late.get(item["item_id"])
+            return page
 
     def show(self, slug: str, item_id: str) -> dict:
         with connect(self.database, "read") as connection:
@@ -336,6 +345,7 @@ class RefreshCoordinator:
                 body["wake"] = wakes.item_wake(
                     connection, slug, item_id, body["episode_id"], self.wakes
                 )
+                body["late"] = wakes.late_items(connection, slug, self.wakes).get(item_id)
             return body
 
     def wake_preview(self, slug: str) -> dict:
@@ -347,6 +357,12 @@ class RefreshCoordinator:
     def wake_ledger(self, slug: str, after: int | None, limit: int) -> dict:
         with connect(self.database, "read") as connection:
             return wakes.ledger(connection, slug, after, limit)
+
+    def needs_you(self, slug: str) -> dict:
+        """Slice 3 (3a-2): what waits for a person here, in a read transaction. Writes nothing."""
+        assert self.wakes is not None
+        with connect(self.database, "read") as connection:
+            return {"items": person_rows.rows(connection, slug, self.wakes)}
 
     def item_attempts(self, slug: str, item_id: str, after: str | None, limit: int) -> dict:
         with connect(self.database, "read") as connection:

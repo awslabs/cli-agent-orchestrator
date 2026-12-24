@@ -7,6 +7,9 @@ export test file.
 """
 
 import asyncio
+import os
+import subprocess
+import sys
 from dataclasses import asdict
 from datetime import datetime, timezone
 
@@ -372,6 +375,79 @@ class TestConflictMatrix:
         assert _stored_text(svc, "clash") == before
         assert not svc.get_wiki_path("global", None, "fresh").exists()
         assert _metadata_row(svc, "fresh") is None
+
+
+_IMPORT_TWICE = """
+import shutil, sys
+from pathlib import Path
+
+assert shutil.which("claude") == sys.argv[2], "a real model CLI must never run here"
+from cli_agent_orchestrator.clients.database import init_db
+from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.services.settings_service import get_compile_mode
+
+assert get_compile_mode() == "llm"
+init_db()
+for policy in ("skip", "merge"):
+    report = MemoryService().import_memories(
+        "okf", Path(sys.argv[1]), target_scope="global", conflict_policy=policy
+    )
+print("imported", report.imported, "merged", report.merged)
+"""
+
+
+class TestMergeStartsNoCompile:
+    """``asyncio.run`` cancels a compile that is starting; Python 3.12 then waits forever."""
+
+    def test_merge_into_existing_notes_ends(self, bundle, tmp_path):
+        """The real path with a fake CLI, in a child process with a time limit."""
+        for key in ("apple", "banana"):
+            _write_topic(bundle, key, f"{key} body.")
+        fake = tmp_path / "bin" / "claude"
+        fake.parent.mkdir()
+        fake.write_text("#!/bin/sh\nexec /bin/sleep 5\n")
+        fake.chmod(0o755)
+        env = {
+            **os.environ,
+            "CAO_HOME_DIR": str(tmp_path / "cao"),
+            "CAO_MEMORY_COMPILE_MODE": "llm",
+            "HOME": str(tmp_path),
+            "PATH": str(fake.parent),
+        }
+        try:
+            done = subprocess.run(
+                [sys.executable, "-c", _IMPORT_TWICE, str(bundle), str(fake)],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            pytest.fail("the import did not end within 60 s")
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.splitlines()[-1] == "imported 0 merged 2"
+
+    def test_only_a_normal_save_starts_a_compile(self, svc, backend, bundle, monkeypatch):
+        monkeypatch.setenv("CAO_MEMORY_COMPILE_MODE", "llm")
+        compiled = []
+
+        async def compile_note(**kwargs):
+            compiled.append((kwargs["key"], kwargs["new_entry"]))
+            return "applied"
+
+        monkeypatch.setattr(svc, "_run_background_compile", compile_note)
+        _write_topic(bundle, "apple", "from the bundle")
+        backend.import_bundle(bundle, "global", "skip", False)
+        assert backend.import_bundle(bundle, "global", "merge", False).merged == 1
+        assert _stored_text(svc, "apple").count("from the bundle") == 2
+        assert compiled == []
+
+        async def save():
+            await svc.store(content="a normal save", scope="global", key="apple")
+            await asyncio.gather(*svc._compile_tasks)
+
+        _run(save())
+        assert compiled == [("apple", "a normal save")]
 
 
 class TestTraversalFixture:
@@ -771,3 +847,32 @@ class TestHeaderCommentOnlySpoofEscaped:
         memory = svc._parse_wiki_file(wiki_path, text, entry)
         assert memory is not None
         assert memory.id != "deadbeef"
+
+
+class TestBusyNoteDuringImport:
+    def test_busy_replacement_is_rejected_and_import_continues(
+        self, svc, backend, bundle, monkeypatch
+    ):
+        from cli_agent_orchestrator.services.memory_service import MemoryNoteBusyError
+
+        _write_topic(bundle, "a", "A body")
+        _write_topic(bundle, "busy-note", "B body")
+        _write_topic(bundle, "c", "C body")
+        _run(svc.store("old b", scope="global", key="busy-note"))
+        real_forget = svc.forget
+
+        async def fake_forget(key, *args, **kwargs):
+            if key == "busy-note":
+                raise MemoryNoteBusyError("Memory note 'busy-note' is busy; try again shortly.")
+            return await real_forget(key, *args, **kwargs)
+
+        monkeypatch.setattr(svc, "forget", fake_forget)
+
+        report = backend.import_bundle(bundle, "global", "replace", False)
+
+        assert report.imported == 2
+        assert report.rejected == 1
+        assert "busy-note.md" in report.errors
+        assert "busy" in report.errors["busy-note.md"]
+        assert "A body" in _stored_text(svc, "a")
+        assert "C body" in _stored_text(svc, "c")

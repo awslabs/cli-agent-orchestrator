@@ -71,6 +71,37 @@ def test_no_input_box_means_the_composer_is_unknown(provider):
     assert provider.extract_current_composer("────────────\n> system prompt text\n") is None
 
 
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "claude_code_896_herdr_named_session_focus_chat.txt",
+        "claude_code_896_herdr_named_session_page2_padded_13_rows.txt",
+    ],
+)
+def test_a_dialog_row_above_the_session_name_rule_is_not_the_composer(provider, fixture):
+    # "❯ 4. Chat about this" sits between the dialog's inner rule and the
+    # session-name rule, which is the shape of the input box (#1502).
+    pane = (FIXTURES / fixture).read_text(encoding="utf-8")
+    assert provider.extract_current_composer(pane) is None
+
+
+@pytest.mark.parametrize("top_rail", ["─" * 60, "─" * 50 + " my-session ─"])
+def test_a_draft_that_quotes_a_dialog_footer_is_still_read(provider, top_rail):
+    # The dialog check matches the quoted footer, but the box's bottom rail is
+    # plain: a named session's input box has the name on its top rail.
+    footer = "Enter to select · ↑/↓ to navigate · Esc to cancel"
+    pane = (
+        "⏺ Done.\n"
+        f"{top_rail}\n"
+        "❯\xa0Explain this footer:\n"
+        f"  {footer}\n"
+        f"{'─' * 60}\n"
+        "  ⏵⏵ auto mode on\n"
+    )
+    assert provider.shows_user_answer_dialog(pane)
+    assert provider.extract_current_composer(pane) == f"Explain this footer:\n{footer}"
+
+
 def test_transcript_prompt_echo_above_the_box_is_not_the_composer(provider):
     # An earlier message echoed in the transcript sits ABOVE the box's top rail;
     # only what is between the two rails is the live composer.

@@ -241,8 +241,13 @@ including when the terminal omits the column (for example, `ESC [ H`).
 - **Private-home cleanup can stay pending.** Only ephemeral Kiro helpers
   get a private home for each launch. Kiro and Grok cleanup skips a zombie
   after verifying that no other threads remain. On Linux, a process can
-  show as a zombie while a thread still writes. If CAO cannot rule out a
-  living owner, it keeps the home for a retry. `delete_terminal` reports
+  show as a zombie while a thread still writes. A candidate whose
+  environment reads as empty, as can briefly happen during `exec`, is
+  also uncertain; a candidate whose environment stays empty (for
+  example from `env -i python3`) keeps cleanup pending until it exits.
+  For Grok, an empty executable or command line is uncertain too. If CAO
+  cannot rule out a living owner, it keeps the home for a retry.
+  `delete_terminal` reports
   "Retry delete_terminal after any remaining provider processes exit."
   Exercise this cleanup locally with
   `uv run pytest -m "not e2e" test/providers/test_kiro_launch_home.py
@@ -275,15 +280,16 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 ## kimi_cli
 
-- A Kimi Code pane can show the same message twice, in its transcript and in
-  the editable input. [Inbox recovery](../inbox-delivery.md) reads only the
-  bottom framed prompt above the context meter. A visible draft can repaint
-  as PROCESSING before Enter lands. CAO checks again at the deadline and
-  retries only Enter, never the paste. A spinner, a collapsed paste
-  or an unsupported layout (including the legacy emoji prompt) gives no
-  reliable draft. PROCESSING then counts as pickup only after the spinner
-  has appeared since the send. Replay the captures with
-  `uv run pytest test/providers/test_kimi_cli_composer.py`.
+- **Inbox recovery can retry Enter for a matching Kimi Code draft.**
+  CAO never pastes the message a second time.
+- CAO reads only the input box above the context meter. The transcript
+  can contain an earlier copy of the same message.
+- On tmux, a draft redraw can look like `PROCESSING`. Submit confirmation
+  waits 8 seconds (`INBOX_SUBMIT_CONFIRM_TIMEOUT`) for pickup before retrying.
+- If Kimi hides the draft, CAO needs to see the spinner after the send
+  before it treats `PROCESSING` as pickup. See
+  [how to check an unconfirmed delivery](../inbox-delivery.md#unconfirmed-kimi-code-messages).
+- Replay the captures with `uv run pytest test/providers/test_kimi_cli_composer.py`.
 
 ## vibe
 

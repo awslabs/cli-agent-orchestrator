@@ -993,6 +993,45 @@ class MemoryRelationshipService:
             self._audit("soft_delete", row)
             return self._to_dto(row)
 
+    def _key_filters(
+        self,
+        scope: str,
+        scope_id: Optional[str],
+        key: str,
+        spare_origins: tuple[str, ...],
+        origins: tuple[str, ...] | None,
+    ) -> list[Any]:
+        """The rows ``purge_for_key`` removes: ``key`` at either end, origin selected."""
+        from sqlalchemy import or_
+
+        k = self._sanitize_key(key)
+        filters = [
+            MemoryRelationshipModel.scope == scope,
+            MemoryRelationshipModel.scope_id == self._to_sentinel(scope_id),
+            or_(
+                MemoryRelationshipModel.source_key == k,
+                MemoryRelationshipModel.target_key == k,
+            ),
+        ]
+        if origins is None:
+            filters.append(MemoryRelationshipModel.origin.notin_(spare_origins))
+        else:
+            filters.append(MemoryRelationshipModel.origin.in_(origins))
+        return filters
+
+    def has_rows_for_key(
+        self,
+        scope: str,
+        scope_id: Optional[str],
+        key: str,
+        *,
+        spare_origins: tuple[str, ...] = ("vault",),
+    ) -> bool:
+        """Whether ``purge_for_key`` with these arguments would remove a row. Reads only."""
+        filters = self._key_filters(scope, scope_id, key, spare_origins, None)
+        with self._session_factory() as session:
+            return session.query(MemoryRelationshipModel.id).filter(*filters).first() is not None
+
     def purge_for_key(
         self,
         scope: str,
@@ -1033,25 +1072,12 @@ class MemoryRelationshipService:
         purge. Both directions are covered: an edge INTO the forgotten key is
         just as dangling as one out of it.
         """
-        from sqlalchemy import or_
-
         k = self._sanitize_key(key)
         sentinel = self._to_sentinel(scope_id)
         owns_session = db is None
         session = self._session_factory() if owns_session else db
         try:
-            filters = [
-                MemoryRelationshipModel.scope == scope,
-                MemoryRelationshipModel.scope_id == sentinel,
-                or_(
-                    MemoryRelationshipModel.source_key == k,
-                    MemoryRelationshipModel.target_key == k,
-                ),
-            ]
-            if origins is None:
-                filters.append(MemoryRelationshipModel.origin.notin_(spare_origins))
-            else:
-                filters.append(MemoryRelationshipModel.origin.in_(origins))
+            filters = self._key_filters(scope, scope_id, key, spare_origins, origins)
             rows = session.query(MemoryRelationshipModel).filter(*filters).all()
             if not rows:
                 return 0

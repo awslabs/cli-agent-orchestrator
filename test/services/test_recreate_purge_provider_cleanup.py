@@ -61,3 +61,36 @@ def test_recreate_purge_deletes_a_grok_or_vibe_row_only_after_provider_cleanup(
     ]
     warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert len([w for w in warnings if "old-agent" in w]) == (0 if cleanup_done else 1)
+
+
+@pytest.mark.parametrize("provider", ["grok_cli", "vibe"])
+def test_recreate_purge_runs_provider_cleanup_when_the_reader_does_not_stop(monkeypatch, provider):
+    """A stuck FIFO reader keeps the row, but the private launch files still go.
+
+    :param monkeypatch: Pytest monkeypatch fixture.
+    :param provider: Provider of the stale row that has private launch files.
+    """
+    events = MagicMock()
+    events.fifo_manager.stop_reader.return_value = False
+    events.provider_manager.cleanup_provider.return_value = True
+    monkeypatch.setattr(
+        terminal_service, "list_terminals_by_session", lambda _session_name: [{"id": "old-agent"}]
+    )
+    monkeypatch.setattr(
+        terminal_service, "get_terminal_metadata", lambda _id: {"id": _id, "provider": provider}
+    )
+    monkeypatch.setattr(
+        terminal_service, "should_retain_deferred_failure_tombstone", lambda *_args: False
+    )
+    monkeypatch.setattr(terminal_service, "fifo_manager", events.fifo_manager)
+    monkeypatch.setattr(terminal_service, "provider_manager", events.provider_manager)
+    monkeypatch.setattr(terminal_service, "ephemeral_service", events.ephemeral_service)
+    monkeypatch.setattr(terminal_service, "delete_terminal_row", events.delete_terminal_row)
+
+    terminal_service._purge_stale_session_rows_for_recreate("cao-reused")
+
+    assert events.mock_calls == [
+        call.fifo_manager.stop_reader("old-agent"),
+        call.provider_manager.cleanup_provider("old-agent"),
+        call.ephemeral_service.release("old-agent", "terminal_gone"),
+    ]

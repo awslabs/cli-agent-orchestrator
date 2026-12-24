@@ -1,0 +1,268 @@
+"""Slice 3 (3a-2): what in a workplace is waiting for a person, built at read time (§5.2).
+
+Every row comes from committed rows in the caller's read transaction, and nothing is written. An
+item is listed once, under its first reason. The rows go only to the backlog's own route and leaf:
+the shared ``GET /needs-you`` doesn't read them.
+"""
+
+import json
+import re
+import shlex
+import sqlite3
+from datetime import datetime, timezone
+from typing import Any
+
+from . import facts, store, tasks, wakes
+from .models import LOCAL_OPERATOR
+
+# The listing order. An item keeps the first reason it meets.
+REASONS = (
+    "conductor_unbound",
+    "approval_required",
+    "person_accept",
+    "delivered_check_failing",
+    "user_hold",
+    "late",
+)
+
+
+# The only group names a command may hold. Any other name is text, and the row carries it apart.
+_PLAIN_GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]*")
+
+
+def command(leaf: str, slug: str, *arguments: str, group: str | None = None) -> str:
+    """A `cao backlog` line to paste, built from validated ids and never from written text.
+
+    A key may start with `-`, so it never reads as an option. A group may be any text, so one that
+    doesn't look like an id is left for the reader to fill in.
+    """
+    end = ["--"] if arguments and arguments[0].startswith("-") else []
+    line = shlex.join(["cao", "backlog", leaf, "--workplace", slug, *end, *arguments])
+    if group is None:
+        return line
+    return f"{line} --group {group if _PLAIN_GROUP.fullmatch(group) else '<group>'}"
+
+
+def _iso(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _own_leaf(leaf: dict) -> bool:
+    return bool(leaf["kind"] == "person_accepted@1" and leaf["who"] == LOCAL_OPERATOR.identity)
+
+
+def _passes_on_acceptance(check: dict) -> bool:
+    """Whether the operator's acceptance alone passes the check, whatever the other leaves say."""
+    if "any" in check:
+        return any(_passes_on_acceptance(child) for child in check["any"])
+    if "all" in check:
+        return all(_passes_on_acceptance(child) for child in check["all"])
+    return _own_leaf(check)
+
+
+def acceptance_matters(check: Any, failed: int) -> bool:
+    """Whether accepting an item with ``failed`` failing leaves can still change its outcome.
+
+    An unmet person leaf counts as failing, so the operator's own leaves are taken off first. Every
+    other leaf must then pass or be unknown, unless the acceptance passes the check by itself.
+    """
+    if not isinstance(check, dict):
+        return False
+    own = sum(_own_leaf(leaf) for leaf in facts.leaves(check))
+    return own > 0 and (failed <= own or _passes_on_acceptance(check))
+
+
+def rows(
+    connection: sqlite3.Connection, slug: str, settings: wakes.WakeSettings
+) -> list[dict[str, Any]]:
+    """The workplace's needs-you rows: by reason in ``REASONS`` order, then time, then key."""
+    store.workplace(connection, slug)
+    found: list[tuple[int, int, str, dict[str, Any]]] = []
+    listed: set[str] = set()
+
+    def add(
+        reason: str,
+        since: int,
+        action: str,
+        item: sqlite3.Row | None = None,
+        *,
+        group: str | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        subject = f"{item['item_id']}:{reason}" if item is not None else reason
+        suffix = f":{group}" if group is not None else ""
+        row = {
+            "kind": "backlog_item" if item is not None else "backlog_workplace",
+            "id": f"backlog:{slug}:{subject}{suffix}",
+            "waiting_since": _iso(since),
+            "workplace": slug,
+        }
+        if item is not None:
+            listed.add(item["item_id"])
+            row |= {"item_id": item["item_id"], "key": item["item_key"]}
+        row |= {"reason": reason, "who": "user", "action": action} | (extra or {})
+        found.append((REASONS.index(reason), since, item["item_key"] if item else "", row))
+
+    items = _items(connection, slug)
+    # The next three read different rules or checks, so no item meets two of them.
+    _approvals(items, slug, add)
+    for item in items:
+        if _acceptable(connection, slug, item):
+            delivered = item["rule"] == "attempt_delivered"
+            add(
+                "person_accept",
+                item["delivered_at"] if delivered else item["ready_since"],
+                command("accept", slug, item["item_key"]),
+                item,
+            )
+    for item in items:
+        if _failing_delivery(item):
+            add(
+                "delivered_check_failing",
+                item["delivered_at"],
+                command("close-attempt", slug, item["item_key"], item["attempt_id"]),
+                item,
+            )
+    holds = _user_holds(connection, slug)
+    for item in items:
+        # Only a hold the last projection still counts as active, oldest first.
+        active = [holds[held] for held in json.loads(item["hold_ids"]) if held in holds]
+        if item["item_id"] not in listed and active:
+            hold = active[0]
+            release = command("release", slug, item["item_key"], hold["hold_id"])
+            # An agent may have written the ask, and people paste `action` into a shell.
+            add("user_hold", hold["created_at"], release, item, extra={"ask": hold["ask"]})
+
+    late = wakes.late_items(connection, slug, settings)
+    unbound_since = _unbound_since(connection, slug)
+    if not any(item["state"] == "ready" for item in items):
+        unbound_since = None
+    folded = 0
+    for item in items:
+        mark = late.get(item["item_id"])
+        if mark is None or item["item_id"] in listed:
+            continue
+        if (
+            unbound_since is not None
+            and not settings.simulated
+            and mark["reason"] == "ready_too_long"
+        ):
+            # One cause, one row: with no conductor nothing could have been started.
+            folded += 1
+            continue
+        extra = {"simulated": True} if settings.simulated else None
+        add("late", mark["since"], command("show", slug, item["item_key"]), item, extra=extra)
+    if unbound_since is not None:
+        add(
+            "conductor_unbound",
+            unbound_since,
+            f"cao conductor backlog set --workplace {slug} <session>",
+            extra={"ready_count": folded} if folded else None,
+        )
+    found.sort(key=lambda entry: entry[:3])
+    return [row for *_, row in found]
+
+
+def _items(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
+    """Open items by key, each with when it entered its rule and when its attempt was delivered.
+
+    ``state_changed`` is recorded whenever the rule changes, so the latest one dates the current
+    rule. ``computed_at`` can't: every refresh rewrites it, so it's only the fallback.
+    """
+
+    def latest(kind: str) -> str:
+        return f"""(SELECT h.created_at FROM backlog_history h
+                    WHERE h.workplace=i.workplace AND h.item_id=i.item_id
+                      AND h.kind='backlog.{kind}' ORDER BY h.sequence DESC LIMIT 1)"""
+
+    return connection.execute(
+        f"""SELECT i.item_id, i.item_key, i.group_name, i.check_spec, i.check_hash,
+                   p.state, p.rule, p.ready_since, p.check_result, p.check_event_id, p.hold_ids,
+                   a.attempt_id,
+                   COALESCE({latest("state_changed")}, p.computed_at) AS entered_at,
+                   CASE WHEN p.rule='attempt_delivered'
+                        THEN COALESCE({latest("attempt_delivered")}, p.computed_at)
+                   END AS delivered_at
+            FROM backlog_items i
+            JOIN backlog_projection p ON p.workplace=i.workplace AND p.item_id=i.item_id
+            LEFT JOIN backlog_attempts a
+              ON a.workplace=i.workplace AND a.item_id=i.item_id AND a.closed_at IS NULL
+            WHERE i.workplace=? AND p.state NOT IN ('done','cancelled') ORDER BY i.item_key""",
+        (slug,),
+    ).fetchall()
+
+
+def _approvals(items: list[sqlite3.Row], slug: str, add: Any) -> None:
+    """One row per group, dated and named by its oldest item; an item with no group has its own."""
+    waiting = sorted(
+        (item for item in items if item["rule"] == "approval_required"),
+        key=lambda item: (item["entered_at"], item["item_key"]),
+    )
+    groups: set[str] = set()
+    for item in waiting:
+        group = item["group_name"]
+        if group is None:
+            action = command("approve", slug, item["item_key"])
+            add("approval_required", item["entered_at"], action, item)
+        elif group not in groups:
+            groups.add(group)
+            action = command("approve", slug, group=group)
+            extra = {"group": group}
+            add("approval_required", item["entered_at"], action, item, group=group, extra=extra)
+
+
+def _acceptable(connection: sqlite3.Connection, slug: str, item: sqlite3.Row) -> bool:
+    """Delivered, or ready but person-only, and the operator's acceptance can change the outcome."""
+    check = json.loads(item["check_spec"]) if item["check_spec"] is not None else None
+    if item["rule"] != "attempt_delivered" and not (
+        item["rule"] == "eligible" and tasks.derived_check(check) is None
+    ):
+        return False
+    accepted = connection.execute(
+        """SELECT 1 FROM backlog_acceptances
+           WHERE workplace=? AND item_id=? AND check_hash=? AND who=?""",
+        (slug, item["item_id"], item["check_hash"], LOCAL_OPERATOR.identity),
+    ).fetchone()
+    if accepted is not None:
+        return False
+    evaluated = connection.execute(
+        "SELECT payload FROM backlog_history WHERE workplace=? AND event_id=?",
+        (slug, item["check_event_id"]),
+    ).fetchone()
+    counts = json.loads(evaluated[0]).get("leaf_counts") if evaluated is not None else None
+    return acceptance_matters(check, (counts or {}).get("fail", 0))
+
+
+def _failing_delivery(item: sqlite3.Row) -> bool:
+    """Delivered, with a failing check that has no person leaf."""
+    return (
+        item["rule"] == "attempt_delivered"
+        and item["check_result"] == "fail"
+        and not any(
+            leaf["kind"] == "person_accepted@1"
+            for leaf in facts.leaves(json.loads(item["check_spec"]))
+        )
+    )
+
+
+def _user_holds(connection: sqlite3.Connection, slug: str) -> dict[str, sqlite3.Row]:
+    """Open holds on exactly `user`, the projector's own comparison."""
+    return {
+        row["hold_id"]: row
+        for row in connection.execute(
+            """SELECT hold_id, ask, created_at FROM backlog_holds
+               WHERE workplace=? AND closed_at IS NULL AND who='user'""",
+            (slug,),
+        )
+    }
+
+
+def _unbound_since(connection: sqlite3.Connection, slug: str) -> int | None:
+    """When a pass first found no live conductor, or None while one is live or no pass has."""
+    if wakes.conductor_gate(connection, slug)[0] == "live":
+        return None
+    row = connection.execute(
+        "SELECT unbound_since FROM backlog_wake_workplace WHERE workplace=?", (slug,)
+    ).fetchone()
+    since: int | None = row["unbound_since"] if row is not None else None
+    return since

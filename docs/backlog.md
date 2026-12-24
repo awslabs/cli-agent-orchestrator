@@ -132,6 +132,167 @@ SHA:
 
 A leaf whose item's source is unobserved, stale or degraded is `unknown` without this line.
 
+## GitHub checks
+
+Backlog items can check whether a pull request merged into a branch or whether
+CI is green on its current head.
+
+```json
+{"kind":"pr_merged@1","repo":"owner/name","pr":1889,"base":"main"}
+{"kind":"ci_green@1","repo":"owner/name","pr":1889}
+```
+
+The default `base` is `main`. Set it when the repository uses another default
+branch. For a stacked PR that lands through its parent, use an `any` check
+with `git_contains@1` or `person_accepted@1` as another way to finish. A branch
+mismatch appears under `stuck` on the GitHub read route.
+
+Your local feeder reads GitHub and files an `observe_source` request. CAO
+evaluates the filed facts and keeps completed items done even if a later
+reading changes. A wrong observation can permanently finish an item and
+unblock its dependents. Apply the same care when your feeder approves an item
+as when you approve it yourself. Both approvals are recorded as
+`local-operator` with `advisory` trust.
+
+Send compact JSON to `POST /backlog/workplaces/{workplace}/requests` with an
+`Idempotency-Key`. The 32,768-byte request limit includes whitespace.
+The server rejects unknown fields and requires strict JSON types.
+
+| Field | Value |
+|---|---|
+| `source_key` | `github:owner/name`. The repository segment is at most 110 characters and uses lower-case letters, digits, dots, underscores and hyphens with exactly one slash. The owner cannot start with a dot. The name cannot be `.` or `..` |
+| `source_generation` | Epoch milliseconds when the oldest GitHub read in this record began |
+| `source_health` | `healthy` or `degraded`. A full `facts` record requires `healthy` |
+| `facts.prs` | Up to 80 PRs. Each has a unique `pr` number from 1 through 9,999,999, a `state` of `open`, `closed` or `merged`, a `base` containing the first 16 lower-case hex digits of the SHA-256 of its target branch name, and a `head` containing the full 40-character lower-case commit SHA |
+| `facts.issues` | Up to 40 issues. Each has a unique `issue` number from 1 through 9,999,999 and a `state` of `open` or `closed` |
+| `ci` | Optional PR field for the stated head. Omit it when the outcome is unknown |
+| `review_at`, `comment_at` | Optional PR fields for the last outside review or comment, in epoch milliseconds or null. Issues only have `comment_at`. Exclude bots and the workplace's own account |
+
+Omit either list if you read none of its entries. A full record replaces both
+lists. When the contents are unchanged, send `unchanged_since` with the
+generation of the last applied full record in place of `facts`. After a
+rejection, resend the full facts.
+
+Every observation on a `github:` key needs a later generation and may be at
+most 60 seconds ahead when received. If the last stored generation is more
+than 60 seconds ahead of the current clock, a new reading can replace it.
+Facts expire after one hour, measured from the reading time or receipt time,
+whichever came first. Facts observed more than 60 seconds ahead of the current
+clock are unusable. A plain observation without either fact field leaves
+stored facts unconfirmed and returns the source to the ordinary ten-minute
+freshness limit.
+
+| `ci` | Meaning | Check result |
+|---|---|---|
+| `green` | Every required check succeeded, with no failing or running checks | `pass` |
+| `red` | At least one failing check is specific to this PR | `fail` |
+| `red_shared` | Every failing check is also failing outside the PR | `unknown` |
+| `pending` | At least one check is running and none has failed | `unknown` |
+| `incomplete` | A required check did not run and no checks are failing or running | `fail` |
+
+An open PR is undecided for `pr_merged@1`. A closed PR or a PR merged into
+another branch fails it. With a known PR reading, an approved item whose
+GitHub leaf still needs to pass and whose check has no worker artifact reads
+`waiting / github_pending` after other blockers have been evaluated. An
+`all` check can ask for your acceptance after the PR merges. If the feeder
+stops, the next refresh after expiry shows `unknown / source_unavailable`.
+The workplace status counts the source as degraded. Running attempts stay
+attached while source health blocks the item. The next healthy record
+restores evaluation. You can include `person_accepted@1` in an `any` check
+before approving the item, then use `cao backlog accept` to finish by hand.
+
+The operator files facts directly on loopback. Requests carrying `caller_id`
+get 403. Identity-provider installations allow scoped reads and refuse fact
+writes. A local process can omit `caller_id` and act as the operator. The MCP
+tool refuses `observe_source`. Keep GitHub text out of observations and use
+your own item titles.
+
+`GET /backlog/workplaces/{workplace}/github` returns three fields.
+
+- `repos` uses `owner/name` keys. Each entry shows `facts`, `source_generation`,
+  `source_health`, `facts_generation`, `confirmed_generation`, `age_ms` and
+  `usable`. Age is measured from the current confirmed observation, or the
+  original full record when unconfirmed.
+- `wanted` uses `owner/name` keys with sorted `prs` and `issues` lists. It
+  names the PRs checked by approved open items. The issue lists are empty
+  because issue records have no backlog checks in this release.
+- `stuck` lists each affected item and PR once as `{key, repo, pr}`. These
+  entries have a current reading for a PR that closed or merged and a check
+  that still needs to pass.
+
+For a CI item a worker may take, add a report leaf for the worker's own file.
+
+```json
+{"any":[{"kind":"ci_green@1","repo":"owner/name","pr":1889},{"all":[{"kind":"artifact_present@1","path":"reports/pr-1889.md"},{"kind":"ci_green@1","repo":"owner/name","pr":1889}]}]}
+```
+
+The task gets the report check. The backlog item finishes when CI is green,
+even before a report arrives. Use a separate report path for each item. When a
+feeder marks a check as shared, a PR-specific failure in that same check job
+may stay hidden until the shared failure clears. With a current reading for
+the PR, the worker item stays `ready` while checks run, when CI fails, or when
+the PR closes before CI is green. File this kind of item for a failure of the
+PR’s own checks.
+
+### File a single reading
+
+Run this example with your existing `gh` login and a local CAO server. Replace
+the repository, PR number and workplace. It reports a clear CI failure as
+`red` and otherwise leaves CI out. Each record replaces the repository’s
+previous one. To track several PRs, put them all in one `facts.prs` list and
+run one job for the repository.
+
+```bash
+observation=$(python3 - owner/name 1889 <<'PY'
+import hashlib
+import json
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+
+repo, number = sys.argv[1:]
+repo = repo.lower()
+generation = time.time_ns() // 1_000_000
+pr = json.loads(subprocess.check_output([
+    "gh", "pr", "view", number, "--repo", repo, "--json",
+    "number,state,baseRefName,headRefOid,url,statusCheckRollup",
+]))
+observation = {
+    "kind": "observe_source",
+    "source_key": f"github:{repo}",
+    "source_generation": generation,
+    "source_health": "healthy",
+}
+observed_repo = "/".join(urlsplit(pr["url"]).path.split("/")[1:3])
+if observed_repo.lower() != repo:
+    print(f"GitHub returned a different repository for {repo}", file=sys.stderr)
+    observation["source_health"] = "degraded"
+else:
+    fact = {
+        "pr": pr["number"],
+        "state": pr["state"].lower(),
+        "base": hashlib.sha256(pr["baseRefName"].encode()).hexdigest()[:16],
+        "head": pr["headRefOid"],
+    }
+    if any(
+        check.get("conclusion") == "FAILURE" or check.get("state") == "FAILURE"
+        for check in pr["statusCheckRollup"] or []
+    ):
+        fact["ci"] = "red"
+    observation["facts"] = {"prs": [fact]}
+print(json.dumps(observation, separators=(",", ":")))
+PY
+) &&
+curl --fail-with-body -sS "http://localhost:${CAO_API_PORT:-9889}/backlog/workplaces/demo/requests" \
+  -H "Idempotency-Key: $(python3 -c 'from uuid import uuid4; print(uuid4().hex)')" \
+  -H 'Content-Type: application/json' --data-binary "$observation"
+```
+
+Check the returned request ID at `GET /backlog/workplaces/demo/requests/{request_id}`
+after the next refresh. An applied record can make a matching merge check done
+during that refresh.
+
 ## Projection rules
 
 The first matching rule wins.
@@ -147,6 +308,7 @@ The first matching rule wins.
 | The item is parked | `queued` with `parked` |
 | An active structured hold exists | `waiting` on the hold |
 | An otherwise eligible item awaits approval | `waiting` for approval |
+| An approved item has a GitHub leaf that still needs to pass and its check contains no worker artifact | `waiting` with `github_pending` |
 | All eligibility blockers have cleared | `ready` |
 
 The same batch evaluates all final latches before dependencies and referenced
@@ -237,7 +399,8 @@ and wait for its applied receipt before changing markers. Validate feeder
 inputs, publish or remove contained markers atomically, then report a
 healthy generation. Use a stable relative marker path in the frozen check.
 Unobserved, stale, and degraded sources block readiness. Observations expire
-after ten minutes. Completion remains final if a source subsequently degrades.
+after ten minutes. Confirmed [GitHub facts](#github-checks) expire after one hour.
+Completion remains final if a source subsequently degrades.
 
 ### Request bodies
 
@@ -257,7 +420,7 @@ limits each JSON body to 32 KiB and derives the actor, channel and trust.
 | `park` | `key`, `reason` (up to 160 characters) | |
 | `hold` | `key`, `who`, `on` (`item:KEY` or `none`), `ask` | `return_days` (1 to 365, for `none`) |
 | `release` | `key`, `hold_id` (the hold's request ID) | |
-| `observe_source` | `source_key`, `source_generation`, `source_health` | |
+| `observe_source` | `source_key`, `source_generation`, `source_health` | `facts` or `unchanged_since` for [GitHub checks](#github-checks) |
 
 The `check` field is a versioned check object, as shown in the walkthrough.
 The `weight` CLI command sends `set_weight`, and the `hold --waiting-on`
@@ -540,7 +703,8 @@ while attempts are effective in a local installation. While it is on,
 With attempts effective and the flag off, a request or accept that carries
 `caller_id`, even an empty one, gets 403 `backlog agent requests are off` and
 writes nothing. The server never records an agent's request as yours. With
-attempts off, or read-only, `caller_id` is ignored, as before.
+attempts off or read-only, regular requests ignore `caller_id`. GitHub fact
+requests with `caller_id` get 403 in every mode.
 
 The MCP server registers the backlog tools when the backlog and attempts are
 effective and the flag is `true`. It can't tell whether the installation uses
@@ -644,7 +808,8 @@ restart the server:
 
 `GET /backlog/status` then reports `"wake": "dry_run"`. Without the block, or
 with `"mode": "off"`, status has no `wake` key, the wake routes and the
-`cao backlog wakes` command don't exist, and no wake table is created.
+`cao backlog wakes` and `cao backlog needs-you` commands don't exist, items have
+no `late` field, and no wake table is created.
 `"mode": "on"` reports `"wake": "unavailable"` with
 `"wake_reason": "no_delivery_path"`, because this release can't deliver a wake;
 with `backlog.mcp.enabled` off the reason is `mcp_off`. With attempts not
@@ -658,7 +823,7 @@ as off.
 | `backlog.wake.spacing_seconds` | 1800 | integer 60–86400 | now |
 | `backlog.wake.min_interval_seconds` | 300 | integer 60–3600 | now |
 | `backlog.wake.max_items` | 3 | integer 1–10 | now |
-| `backlog.wake.late_ready_hours` | 6 | integer 1–168 | validated only |
+| `backlog.wake.late_ready_hours` | 6 | integer 1–168 | now |
 | `backlog.wake.message` | absent = false | `true`, `false` | validated only |
 | `backlog.wake.needs_you_feed` | absent = false | `true`, `false` | validated only |
 | `backlog.max_heavy` | 2 | integer 0–16 | shared with attempts |
@@ -726,20 +891,93 @@ mode, the conductor gate, the workplace gate (null when open),
 `cao backlog show` adds the item's `wake`: its episode, wake count, last wake
 time and path, and `"simulated": true` in a dry run.
 
+### Late items
+
+A ready item is late when it should have been started by now. The wake pass
+marks it with one of two reasons:
+
+- `woken_not_started`: it has had `max_per_episode` wakes in this ready episode,
+  the last one at least `spacing_seconds` ago, and it still passes gates 1 to 6.
+- `ready_too_long`: it has been ready for `late_ready_hours` or more in the same
+  episode, even if it was never woken.
+
+When both hold, the reason is `woken_not_started`. An item marked
+`ready_too_long` can change to `woken_not_started` later and keeps its first
+time; no other change happens. The mark lasts until the episode ends. If the
+clock steps back, a last wake time later than now counts as elapsed, as with
+spacing, but a ready time later than now counts as zero hours.
+
+Late is only a mark. It never changes an item's state, rule, `ready_since` or
+episode. While the item isn't `ready / eligible`, for example during a short
+source outage, the mark is kept but not shown.
+
+`cao backlog show` and the item list (`cao backlog list --json`) add `late` to
+each item: null, or its `reason`, the time it was marked in `since`, and
+`simulated`. In a dry run `simulated` is true, because a dry run writes its
+marks to their own columns, and they never count as real ones.
+
+### What needs you
+
+```bash
+cao backlog needs-you --workplace SLUG          # a line per row, then its group or ask
+cao backlog needs-you --workplace SLUG --json
+```
+
+This lists what in the workplace waits for a person, from the last refresh. It
+writes nothing. Rows come in this order, then oldest first, then by key:
+
+| Reason | When | Suggested action |
+|---|---|---|
+| `conductor_unbound` | A wake pass found no live conductor, there is still none, and an item is ready | Bind one with `cao conductor backlog set` |
+| `approval_required` | Items wait for approval: one row per group, named after its oldest waiting item, or one per item with no group | `cao backlog approve` |
+| `person_accept` | An item is delivered, or is ready with a check only a person can pass, and your acceptance can change the outcome | `cao backlog accept` |
+| `delivered_check_failing` | An item is delivered, its check fails, and the check has no person leaf | `cao backlog close-attempt` |
+| `user_hold` | An active hold waits on exactly `user` | `cao backlog release`, once you have done what `ask` says |
+| `late` | The item is late | `cao backlog show` |
+
+An item is listed once, under the first reason it meets. For `person_accept`,
+your acceptance counts as able to change the outcome when every other leaf of the
+check passes or is unknown, or when the acceptance passes the check by itself, as
+in an `any`. The rule counts leaves and doesn't follow nesting, such as `all`
+inside `any` or `any` inside `all`, so it can miss an item your acceptance would
+finish. A delivered item whose check
+has a person leaf and fails isn't listed either when your acceptance can't change
+the outcome, for example when an artifact leaf fails too, or the person leaf is
+for someone else; `cao backlog show` still shows it.
+
+An item with no valid check can't be approved: `cao backlog approve` is refused
+with `invalid_check`, for its whole group too. Give it a check first with
+`cao backlog set-check`.
+
+Each row has `kind` (`backlog_item` or `backlog_workplace`), `id`,
+`waiting_since` (ISO 8601, UTC), `workplace`, `reason`, `who` and `action`, and
+an item's row also has `item_id` and `key`. In a dry run a `late` row has
+`"simulated": true`. `action` is a command built only from checked ids, so it is
+safe to paste. Text that a person or an agent wrote is never in it: a `user_hold`
+row has the hold's `ask`, and a group's approval row has its `group`. A group name
+goes into the command only if it starts with a letter or digit and has only
+letters, digits and `._:/-`. Any other name shows as `<group>`, for you to fill
+in. The text output prints `group` and `ask` on their own line and
+shows control characters as `?`. The rows are only here: the shared
+`GET /needs-you` doesn't list them.
+
 ### Events
 
 A dry-run pass records `wake_sent` (the wake, its path and item count, with
 `simulated: true`) and one `wake_item` per picked item, with its wake count. A
 pass that wakes nothing records `wake_skipped` with the reason, but only when
 the reason changes from the last pass. Recording a skip is best effort: a pass
-that meets a busy database only logs it. These events go to the backlog history
+that meets a busy database only logs it. Marking an item late records `late` on
+the item, with the reason, the episode, `ready_since` and `simulated`, once per
+episode, reason and mode. These events go to the backlog history
 and, with `events.enabled`, to the event journal.
 
 ### Turning wakes off
 
 Remove the `wake` block, or set `"mode": "off"`, and restart the server. The
-wake routes and the command go away, and the tables and their rows stay in
-place for a later release. The wake events stay in the backlog history too, so
-an item's history still lists its earlier `wake_item` events. Wakes never
+wake routes, the two commands and the `late` fields go away, and the tables and
+their rows stay in place for a later release. The wake events stay in the
+backlog history too, so an item's history still lists its earlier `wake_item`
+and `late` events. Wakes never
 change items, attempts, requests or the projection, so there is nothing to roll
 back.

@@ -730,6 +730,9 @@ class TestLifespanReattachWiring:
             order.append(f"ephemeral:{startup}")
             return {}
 
+        def fake_recover_waits(_registry):
+            order.append("waits")
+
         def fake_reattach():
             order.append("reattach")
             return 0
@@ -746,6 +749,11 @@ class TestLifespanReattachWiring:
                 "recover_interrupted_initial_deliveries",
                 side_effect=rec_init,
             ),
+            patch.object(
+                main.delegation_callback_service,
+                "recover_waits_after_restart",
+                side_effect=fake_recover_waits,
+            ),
             patch.object(ephemeral_service, "sweep", side_effect=fake_sweep),
             patch.object(
                 main.terminal_service,
@@ -759,6 +767,7 @@ class TestLifespanReattachWiring:
         assert order == [
             "deferred_ext",
             "initial_delivery",
+            "waits",
             "ephemeral:True",
             "reattach",
             "serving",

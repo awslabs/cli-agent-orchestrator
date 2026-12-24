@@ -194,7 +194,7 @@ def test_forget_rechecks_approved_key_after_acquiring_topic_lock(service, monkey
         result = original_flock(lock_file, operation)
         if (
             lock_file.name == str(topic.parent / f".{topic.stem}.lock")
-            and operation == memory_service.fcntl.LOCK_EX
+            and operation & memory_service.fcntl.LOCK_EX
         ):
             approved.append("deploy-review")
         return result

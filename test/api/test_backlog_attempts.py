@@ -36,6 +36,7 @@ SLICE1_PATHS = {
     "/backlog/status",
     "/backlog/workplaces",
     "/backlog/workplaces/{workplace}",
+    "/backlog/workplaces/{workplace}/github",
     "/backlog/workplaces/{workplace}/items",
     "/backlog/workplaces/{workplace}/items/{item_id}",
     "/backlog/workplaces/{workplace}/items/{item_id}/history",

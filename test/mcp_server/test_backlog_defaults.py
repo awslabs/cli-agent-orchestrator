@@ -17,8 +17,8 @@ import pytest
 # The base's MCP description hashes, by tasks on or off. Re-pin here only: test_backlog_tools.py
 # imports them.
 BASE_DESCRIPTIONS = {
-    False: "a11fcd0469222e87b6d85bd5898c0d51f9db8462c91dff1c66d836b5196fbc26",
-    True: "625541774431cab989edabb9336abf6d62732a61162e4fffeea14bc63278a6c7",
+    False: "22f769718bf2b96805b5ffb3b1312485fe7cae5fef9a89e28200107ee0c8c3c4",
+    True: "fc0edc0b8bb502e1c61318b6710c3059405cb172321542117268617d806e8260",
 }
 
 PROBE = """

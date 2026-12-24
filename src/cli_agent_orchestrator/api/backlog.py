@@ -213,6 +213,11 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         _read_access(request)
         return _call(engine.workplace, _value(SLUG_ADAPTER, workplace))
 
+    @router.get(WPATH + "/github", dependencies=[READ])
+    def github(request: Request, workplace: str):
+        _read_access(request)
+        return _call(engine.github, _value(SLUG_ADAPTER, workplace))
+
     @router.get(WPATH + "/items", dependencies=[READ])
     def items(
         request: Request,
@@ -257,7 +262,15 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
     @router.post(WPATH + "/requests", dependencies=[WRITE], status_code=202)
     async def add_request(request: Request, workplace: str):
         _read_access(request)
-        intent = _model(parse_any_intent if attempts else parse_intent, await _body(request))
+        data = await _body(request)
+        if (
+            "caller_id" in request.query_params
+            and isinstance(data, dict)
+            and data.get("kind") == "observe_source"
+            and ("facts" in data or "unchanged_since" in data)
+        ):
+            raise HTTPException(403, "advisory local operator required")
+        intent = _model(parse_any_intent if attempts else parse_intent, data)
         if agents and "caller_id" in request.query_params:
             # Roles are enforced here, before any row: a refused kind writes nothing.
             slug = _value(SLUG_ADAPTER, workplace)
@@ -387,7 +400,7 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         return JSONResponse(value, status_code=code)
 
     if engine.wakes is not None:
-        # Slice 3, part 3a-1: read routes only, mounted only while wakes are active.
+        # Slice 3, parts 3a-1 and 3a-2: read routes only, mounted only while wakes are active.
 
         @router.get(WPATH + "/wakes", dependencies=[READ])
         def wake_ledger(
@@ -408,6 +421,11 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         def wake_preview(request: Request, workplace: str):
             _read_access(request)
             return _call(engine.wake_preview, _value(SLUG_ADAPTER, workplace))
+
+        @router.get(WPATH + "/needs-you", dependencies=[READ])
+        def needs_you(request: Request, workplace: str):
+            _read_access(request)
+            return _call(engine.needs_you, _value(SLUG_ADAPTER, workplace))
 
     @router.get(WPATH + "/conductor", dependencies=[READ])
     def conductor_info(request: Request, workplace: str):
@@ -460,7 +478,10 @@ async def serve(
         RefreshLoop(RefreshCoordinator(database, attempts, wake)) if mode == "effective" else None
     )
     before = tuple(app.router.routes)
+    lifespan = app.router.lifespan_context
     app.include_router(_router(loop))
+    # include_router also wraps the app's lifespan. Undo that, or every start nests it deeper.
+    app.router.lifespan_context = lifespan
     added = tuple(app.router.routes[len(before) :])
     # A wheel's root static mount matches every path. Keep feature routes ahead of it.
     mount = next(

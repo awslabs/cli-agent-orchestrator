@@ -168,6 +168,7 @@ In this table, `WPATH` is `/backlog/workplaces/{workplace}`.
 | GET | `/backlog/status` | Activation or `?workplace=SLUG` refresh status |
 | POST | `/backlog/workplaces` | Register the supplied `slug` and `root` |
 | GET | `WPATH` | Workplace registration |
+| GET | `WPATH/github` | Stored [GitHub facts](backlog.md#github-checks), wanted PRs and stuck items |
 | GET | `WPATH/items` | Projected items, with optional `key`, `state`, `after`, and `limit` |
 | GET | `WPATH/items/{item_id}` | One item and its check receipt |
 | GET | `WPATH/items/{item_id}/history` | Item metadata events with an `after` cursor and `limit` |
@@ -195,13 +196,15 @@ Attempts also add the [conductor and start](backlog.md#conductor) routes:
 | PUT | `WPATH/conductor` | Bind by `session` or `terminal_id`: 202 pending, 409 with the terminal list |
 | DELETE | `WPATH/conductor` | Clear the binding: 202 pending |
 
-With `backlog.wake.mode` set to `"dry_run"` (see [wakes](backlog.md#wakes)), two read
-routes are added. Neither writes anything, and nothing is delivered.
+With `backlog.wake.mode` set to `"dry_run"` (see [wakes](backlog.md#wakes)), three read
+routes are added. None of them writes anything, and nothing is delivered. Items in the list
+and `show` also gain `late` (null, or `reason`, `since` and `simulated`).
 
 | Method | Path | Result |
 |---|---|---|
 | GET | `WPATH/wakes` | The wake ledger, newest first, with its items, an `after` cursor and `limit` (1–200) |
 | GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass would pick in `would_send` |
+| GET | `WPATH/needs-you` | [What waits for a person](backlog.md#what-needs-you) in this workplace, as `{"items": [...]}` |
 
 With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
 `read_only`), and workplace status adds `live_attempts` and `heavy_live`. An

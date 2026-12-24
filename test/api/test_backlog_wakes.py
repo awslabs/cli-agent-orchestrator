@@ -59,11 +59,27 @@ WAKE_TABLES = {
 WAKE_ROUTES = {
     "/backlog/workplaces/{workplace}/wakes",
     "/backlog/workplaces/{workplace}/wakes/preview",
+    "/backlog/workplaces/{workplace}/needs-you",
 }
 WORLD_KEYS = ("g-1", "h-a", "h-b", "h-live", "l-a", "l-b", "l-c", "p-1")
 DRY = {"mode": "dry_run"}
 TITLE_CANARY = "Wake title canary 4f1e"
 KEY_CANARY = "roadmap:wakecanary"
+
+
+@pytest.fixture(autouse=True)
+def only_the_tests_own_passes(monkeypatch):
+    """Keep the server's background refresh from running a wake pass between a test's steps.
+
+    Its first pass starts with the server and can run late, after the conductor's bind. It then
+    writes a skip or uses up a one-shot hook. Every test here calls the refreshes it needs.
+    """
+    from cli_agent_orchestrator.services.backlog import refresh as runtime
+
+    async def no_pass(self, workplaces=None):
+        pass
+
+    monkeypatch.setattr(runtime.RefreshLoop, "_refresh_due", no_pass)
 
 
 # ------------------------------------------------------------------ settings and the world
@@ -421,7 +437,7 @@ def test_no_wake_route_answers_unlike_an_unknown_path(cao, tmp_path, clock, wake
     with client() as api:
         small(api, tmp_path, clock, "one", bound=False)
         unknown = api.get(f"{WORKPLACE}/nothing-here")
-        for suffix in ("/wakes", "/wakes/preview"):
+        for suffix in ("/wakes", "/wakes/preview", "/needs-you"):
             response = api.get(WORKPLACE + suffix)
             assert (response.status_code, response.content) == (
                 unknown.status_code,
@@ -462,7 +478,7 @@ def test_the_wakes_leaf_hides_with_attempts_off(isolated):
         ({"mode": "off"}, 156),
         ({"mode": "bogus"}, 156),
         ({"mode": "on"}, 156),
-        (DRY, 157),
+        (DRY, 158),
     ],
 )
 def test_click_leaf_count_follows_the_wakes_predicate(isolated, wake, count):

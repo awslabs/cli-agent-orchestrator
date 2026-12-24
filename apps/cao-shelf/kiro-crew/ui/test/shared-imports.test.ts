@@ -9,6 +9,10 @@ describe('shared-imports: file scan', () => {
   it('every shelf-core/ui/ source imports only allowed specifiers', () => {
     const files = walkTs(SHARED)
     expect(files.length).toBeGreaterThan(0)
+    const rel = files.map((f) => relative(SHARED, f))
+    for (const known of ['format.ts', 'logic/shelf.ts', 'hooks/useShelf.ts']) {
+      expect(rel).toContain(known)
+    }
     const violations: Violation[] = files.flatMap((f) => checkFile(f, SHARED))
     expect(violations.map((v) => `${v.file}:${v.line}:${v.col} ${v.specifier}`)).toEqual([])
   })

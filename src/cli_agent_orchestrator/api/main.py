@@ -2146,6 +2146,10 @@ async def lifespan(app: FastAPI):
     await registry.load()
     app.state.plugin_registry = registry
 
+    # Waits that the last shutdown cut off between two commits (#1904). After the
+    # recoveries above have settled first tasks, and before the consumers and sweeps start.
+    await asyncio.to_thread(delegation_callback_service.recover_waits_after_restart, registry)
+
     # Ephemeral residue (#1079). Awaited, so this pass ends before any request is served
     # and can collect a launched row whose terminal vanished without waiting the grace.
     try:
@@ -4322,6 +4326,11 @@ async def get_agent_profile_endpoint(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
+# Serializes the installs of install_agent_profile_endpoint only. Plugin installs and
+# removals also reach install_agent(), when they refresh agents, and do not take it.
+_profile_install_lock = asyncio.Lock()
+
+
 @app.post("/agents/profiles/install")
 async def install_agent_profile_endpoint(
     request: InstallAgentProfileRequest,
@@ -4339,19 +4348,27 @@ async def install_agent_profile_endpoint(
     stem as ``source``. ``install_agent`` then takes its name branch, so a
     URL or path-shaped ``source`` is refused by the same name validator.
     """
-    if request.content is not None:
-        result = install_agent(
-            source=request.source,
-            provider=request.provider,
-            env_vars=request.env_vars,
-            profile_content=request.content,
-        )
-    else:
-        result = install_agent(
-            source=request.source,
-            provider=request.provider,
-            env_vars=request.env_vars,
-        )
+    # install_agent() downloads URL sources and writes files, so it runs in a
+    # thread: a slow profile host must not stall every other request. The lock
+    # keeps this endpoint's installs one at a time, as they were on the event
+    # loop, because the opencode.json and .env updates are unlocked
+    # read-modify-write.
+    async with _profile_install_lock:
+        if request.content is not None:
+            result = await asyncio.to_thread(
+                install_agent,
+                source=request.source,
+                provider=request.provider,
+                env_vars=request.env_vars,
+                profile_content=request.content,
+            )
+        else:
+            result = await asyncio.to_thread(
+                install_agent,
+                source=request.source,
+                provider=request.provider,
+                env_vars=request.env_vars,
+            )
     if not result.success:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.message)
 
@@ -5982,9 +5999,34 @@ async def create_terminal_in_session(
                     await asyncio.to_thread(
                         create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
                     )
-                    await asyncio.to_thread(
-                        delegation_callback_service.refresh_waiting_labels, [caller_id]
-                    )
+                    settled = False
+                    if terminal_service.last_create_was_replay():
+                        delivery = result.initial_delivery
+                        if delivery is None:
+                            metadata = await asyncio.to_thread(get_terminal_metadata, result.id)
+                            delivery = (metadata or {}).get("initial_delivery")
+                        if (
+                            isinstance(delivery, dict)
+                            and delivery.get("state") == "failed"
+                            and delivery.get("kind") == "interrupted"
+                        ):
+                            try:
+                                await asyncio.to_thread(
+                                    delegation_callback_service.handle_task_never_delivered,
+                                    result.id,
+                                    registry=get_plugin_registry(request),
+                                )
+                                settled = True
+                            except Exception:
+                                logger.warning(
+                                    "Could not settle delegation edge after interrupted init for %s",
+                                    result.id,
+                                    exc_info=True,
+                                )
+                    if not settled:
+                        await asyncio.to_thread(
+                            delegation_callback_service.refresh_waiting_labels, [caller_id]
+                        )
             _set_launch_note(response, launch_plan)
             return result
         except Exception:

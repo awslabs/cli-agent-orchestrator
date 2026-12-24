@@ -90,6 +90,32 @@ export const MAX_CHIPS = 5
 
 export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,58}$/
 
+/** The model ID rule of the Start request: the same as `StartRequest.model` in actions.schema.json
+ *  (and CAO's MODEL_ID_RE). Anchored, so `MODEL_RE.test(v)` checks the whole value. */
+export const MODEL_MAX = 128
+export const MODEL_RE = /^[A-Za-z0-9._:/-]+$/
+
+/** Why the typed model is refused, or null when it is empty (no model) or valid. */
+export function modelProblem(value: string): string | null {
+  const v = value.trim()
+  if (v === '') return null
+  if (v.length > MODEL_MAX || !MODEL_RE.test(v))
+    return 'Letters, digits, dot, underscore, colon, slash and dash only, up to 128 characters.'
+  return null
+}
+
+export function startModel(value: string): string | undefined {
+  const v = value.trim()
+  return v === '' ? undefined : v
+}
+
+/** What the Start dialog says when CAO started the session but did not apply the chosen model
+ *  (`model_honored: false`): for example a provider that pins its own model, a native-agent
+ *  profile, or a same-key retry with a changed model that sees an older session. */
+export function modelNotApplied(session: string, model: string): string {
+  return `Session ${session} started, but CAO did not apply the model "${model}", so the session runs with a different model. Some providers and profiles set their own model.`
+}
+
 export function groupByTier(sessions: Session[]): Record<TierKey, Session[]> {
   const g: Record<TierKey, Session[]> = { needs_you: [], live: [], parked: [], stale: [] }
   for (const s of sessions) g[s.tier].push(s)

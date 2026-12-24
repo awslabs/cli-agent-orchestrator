@@ -664,6 +664,10 @@ completed the forget operation, not necessarily that a vault file was removed.
 For a vault-backed memory, CAO de-indexes the note and retains its file; inspect
 the returned `path` for the retained vault location.
 
+If another process is using the same note, for example saving, healing or
+repairing it, forget waits up to 2 seconds for it, then changes nothing and fails
+with "Memory note '<key>' is busy; try again shortly."
+
 ```
 memory_forget(
   key="testing-framework",
@@ -1096,6 +1100,7 @@ cao memory lint --scope project --format json
 
 # Compact wiki topics with the LLM compiler (repair sweep)
 cao memory compact --scope global
+cao memory compact --scope federated
 cao memory compact --key testing-framework
 
 # Rebuild metadata and indexes from canonical topic files
@@ -1335,6 +1340,12 @@ topic's `timestamp` but not its `created` date, does not read `history/` files, 
 In a note with no canonical entry heading, export also does not carry the text above a
 heading that starts with a time, such as `## 2026-01-02T03:04Z`: that heading starts the
 note's entries, so the text above it is in neither the body nor `history/`.
+
+An import does not start the LLM compile, so a merged note is compacted at its next save or
+with `cao memory compact --scope global` (or `project`). A `federated` note is compacted only at
+its next save. A script of your own that saves to an existing note with
+`asyncio.run(MemoryService().store(...))` can hang on Python 3.12: set
+`CAO_MEMORY_COMPILE_MODE=append` for it.
 
 To import Claude Code auto-memory **one way**, locate the relevant project's
 `~/.claude/projects/<project>/memory/` directory. Preview its direct notes, then
