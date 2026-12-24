@@ -661,7 +661,7 @@ MAX_LINE = 600
 MAX_TITLE = 60
 _STALE_NOTE = (
     "This list may be out of date by the time you read it; "
-    "check backlog_list or `cao backlog list --state ready`."
+    "check backlog_list or `cao backlog list --state ready --workplace {slug}`."
 )
 
 
@@ -736,7 +736,7 @@ def _answer(connection: sqlite3.Connection, slug: str, wake_id: str) -> dict[str
             }
             for row in rows
         ],
-        "text": f"{_line(slug, wake_id, entries, rows[0]['created_at'])}\n{_STALE_NOTE}",
+        "text": f"{_line(slug, wake_id, entries, rows[0]['created_at'])}\n{_STALE_NOTE.format(slug=slug)}",
     }
 
 

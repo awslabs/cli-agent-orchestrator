@@ -7,6 +7,8 @@ reads standard output as the hook's answer, so that must stay empty unless work 
 import ast
 import json
 import os
+import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -621,9 +623,21 @@ def test_end_to_end_the_work_is_handed_over_once(cao, tmp_path, monkeypatch, tok
         first = run(port, env=own)
         # The same turn's input again: the work was handed over, so this stop is let through.
         silent(run(port, env=own))
+        # The command the note names works as printed, in the conductor's own terminal.
+        (command,) = re.findall("`(.+)`", json.loads(first.stdout)["reason"])
+        program, *arguments = shlex.split(command)
+        listed = subprocess.run(
+            [str(SCRIPT.with_name(program)), *arguments],
+            capture_output=True,
+            text=True,
+            env=environment(port, **own, CAO_HOME_DIR=str(tmp_path), HOME=str(tmp_path)),
+            timeout=60,
+        )
         monkeypatch.delenv("CAO_AUTH_LOCAL_TOKEN", raising=False)
         wake = call(port, "GET", "/backlog/status?workplace=demo")["wake"]
     assert (first.returncode, first.stderr) == (0, b"")
+    assert listed.returncode == 0, listed.stderr
+    assert "a-1" in listed.stdout and "Fix the sweep" in listed.stdout
     answer = json.loads(first.stdout)
     assert answer["decision"] == "block"
     assert answer["reason"].startswith('ready: a-1 (light) "Fix the sweep" [backlog demo wake ')

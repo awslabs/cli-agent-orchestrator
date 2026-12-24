@@ -67,6 +67,7 @@ from uuid import uuid4
 
 import pytest
 
+from cli_agent_orchestrator.hooks import stop_hook
 from cli_agent_orchestrator.services.backlog import wakes as wake_rules
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
@@ -253,7 +254,7 @@ def test_the_conductors_claim_hands_over_ready_work_and_counts_it(cao, tmp_path,
         'ready: a-1 (light) "Fix the \\"doctor\\" sweep"; b-1 (heavy) "Port the hook" '
         f"[backlog demo wake {body['wake_id'][:12]}, as of {stamp}]\n"
         "This list may be out of date by the time you read it; "
-        "check backlog_list or `cao backlog list --state ready`."
+        "check backlog_list or `cao backlog list --state ready --workplace demo`."
     )
     # No delivery address is stored: a claim needs none.
     assert wake_rows(database) == [
@@ -979,15 +980,44 @@ def test_an_item_that_does_not_fit_the_line_waits_for_the_next_claim(cao, tmp_pa
         assert keys(claimed(api))[0] == names[len(body["items"])]
 
 
+def test_the_longest_slug_counts_no_hidden_item_and_leaves_the_note_whole(cao, tmp_path, clock):
+    """The slug is in both lines of the note, and the hook cuts what it prints at MAX_REASON."""
+    database, settings, _ = cao
+    configure(settings, ON | {"max_items": 10}, mcp=True)
+    slug = "w" * 64
+    base = f"/backlog/workplaces/{slug}"
+    names = [f"{index:02d}-" + "k" * 100 for index in range(10)]
+    clock[0] = T0
+    with client() as api:
+        register(api, tmp_path, slug=slug)
+        terminal(CONDUCTOR, profile="cao_conductor", cwd=str(tmp_path))
+        headers = {"Idempotency-Key": uuid4().hex}
+        bound = api.put(f"{base}/conductor", json={"session": SESSION}, headers=headers)
+        assert bound.status_code == 202, bound.text
+        for name in names:
+            submit(api, "add", key=name, title="t" * 60, check=ARTIFACT, path=base)
+            submit(api, "approve", key=name, path=base)
+        assert api.post(f"{base}/refresh").status_code == 200
+        body = claimed(api, base=base)
+    first, second = body["text"].split("\n")
+    shown = [name for name in names if name in first]
+    assert 0 < len(shown) < 10 and keys(body) == shown and len(first) <= 600
+    assert [counts(database, name)[0] for name in names] == [int(name in shown) for name in names]
+    assert second.endswith(f"`cao backlog list --state ready --workplace {slug}`.")
+    # Also when the first line is full.
+    assert 600 + len(f"\n{second}{stop_hook.ASK}") <= stop_hook.MAX_REASON
+
+
+@pytest.mark.parametrize("slug", ["demo", "w" * 64])
 @pytest.mark.parametrize(("extra", "fits"), [(0, 2), (1, 1)])
-def test_the_line_holds_600_characters_and_not_one_more(extra, fits):
+def test_the_line_holds_600_characters_and_not_one_more(extra, fits, slug):
     def item(key):
         return wake_rules.Candidate(**{**blank, "key": key, "weight": "light", "title": "t"})
 
     blank = {field.name: None for field in dataclasses.fields(wake_rules.Candidate)}
-    one = len(wake_rules._line("demo", "0" * 12, [wake_rules._entry("a", "light", "t")], 0))
+    one = len(wake_rules._line(slug, "0" * 12, [wake_rules._entry("a", "light", "t")], 0))
     second = 600 - one - len('; (light) "t"') - 1 + extra
-    found = wake_rules._fitting("demo", [item("a"), item("k" * second)])
+    found = wake_rules._fitting(slug, [item("a"), item("k" * second)])
     assert len(found) == fits
 
 

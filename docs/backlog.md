@@ -942,7 +942,7 @@ this one:
 
 ```text
 ready: b-117 (light) "Fix the doctor sweep"; x-9 (heavy) "Port the hook" [backlog cao wake 3f2a9c1d0b7e, as of 14:05Z]
-This list may be out of date by the time you read it; check backlog_list or `cao backlog list --state ready`.
+This list may be out of date by the time you read it; check backlog_list or `cao backlog list --state ready --workplace cao`.
 Start one with backlog_start or say why not.
 ```
 
@@ -968,7 +968,7 @@ know when the hook gives up. If a slow server finishes a claim after the hook's
 The ledger has its `stop_hook  claimed` row and `last_result` is `items`. The
 next note waits `min_interval_seconds`, and the item waits `spacing_seconds` and
 has used one of its `max_per_episode` wakes. The item stays `ready`, so
-`cao backlog list --workplace SLUG --state ready` still shows it.
+`cao backlog list --state ready --workplace SLUG` still shows it.
 
 **An idle conductor isn't told about new work.** The hook asks only when a turn
 ends, and CAO applies a change to the list about 2 seconds after it is made.
