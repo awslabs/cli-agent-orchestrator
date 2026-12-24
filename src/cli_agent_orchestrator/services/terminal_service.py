@@ -6451,6 +6451,8 @@ async def _confirm_worker_started_or_resubmit(
     resubmit attempts. Blocking tmux/DB I/O runs off the loop via to_thread so
     concurrent deferred inits aren't frozen.
 
+    Raises ``_ProviderTaskRefused`` if the provider reports a refusal for this task.
+
     ``earlier_dispatch_generation`` is ``dispatch_input``'s first boundary
     sample (``DispatchBoundarySamples.before_preparation``), given when the
     backend took a later one at the pane write. It covers one case (#1498
