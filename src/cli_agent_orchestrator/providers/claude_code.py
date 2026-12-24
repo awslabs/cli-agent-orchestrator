@@ -764,19 +764,90 @@ _TRUST_OPTION_ROW = re.compile(
     r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]*)?(?:\d+\.[ \t]+)?"
     r"(?:(?P<yes>" + TRUST_PROMPT_PATTERN + r")|No\b)[^\n]*$"
 )
+# The rows the trust dialog draws under its last option row: its own footer
+# ("enter to confirm · esc to cancel") and the rule a named session draws under a dialog.
+_TRUST_FOOTER_ROW = re.compile(
+    r"(?i)^[ \t]*(?:enter|esc|↑/↓)\b[^\n]*\bto (?:confirm|cancel|navigate)\b"
+)
+_TRUST_RULE_ROW = re.compile(r"^[ \t]*─{8,}")
+# At most this many non-blank rows follow the trust row in a live dialog: the "No" row
+# (older versions draw it under "Yes"), the footer and a session-name rule.
+_TRUST_ROWS_BELOW_MAX = 3
+
+
+def _trust_rows(text: str) -> List[str]:
+    """The non-blank rows of ``text``, with a trust option row that a narrow pane wrapped joined.
+
+    A narrow pane can split "Yes, I trust this repository" into "Yes, I trust this" and
+    "repository". A row is joined with the next row when only the two together hold the trust
+    text and the next row is one or two words.
+    """
+    rows = [row.rstrip() for row in text.split("\n") if row.strip()]
+    joined: List[str] = []
+    index = 0
+    while index < len(rows):
+        row = rows[index]
+        if index + 1 < len(rows) and not re.search(TRUST_PROMPT_PATTERN, row):
+            tail = rows[index + 1].strip()
+            if len(tail.split()) <= 2 and re.search(TRUST_PROMPT_PATTERN, f"{row} {tail}"):
+                joined.append(f"{row} {tail}")
+                index += 2
+                continue
+        joined.append(row)
+        index += 1
+    return joined
+
+
+def _live_trust_option_rows(text: str) -> Optional[List[str]]:
+    """The option rows of the workspace trust dialog when it is what ``text`` ends with.
+
+    The trust row must be an option row (cursor, number and option text only, at the row
+    start), and only the dialog's own rows may follow it: a ``No...`` option row, the footer
+    and a session-name rule, at most ``_TRUST_ROWS_BELOW_MAX`` of them. The same words in a
+    file preview, in agent text or in a shell banner do not have this shape: a permission
+    dialog or a prompt box is drawn under them. Returns ``None`` when the dialog is not there.
+    """
+    rows = _trust_rows(text)
+    yes_index = None
+    for index in range(len(rows) - 1, -1, -1):
+        match = _TRUST_OPTION_ROW.match(rows[index])
+        if match and match.group("yes"):
+            yes_index = index
+            break
+    if yes_index is None:
+        return None
+    below = rows[yes_index + 1 :]
+    if len(below) > _TRUST_ROWS_BELOW_MAX:
+        return None
+    options = [rows[yes_index]]
+    for row in below:
+        if _TRUST_OPTION_ROW.match(row):
+            options.append(row)
+        elif not (_TRUST_FOOTER_ROW.match(row) or _TRUST_RULE_ROW.match(row)):
+            return None
+    # 2.1.351 and later draw "No, exit" above "Yes, I trust this ...".
+    if yes_index > 0 and _TRUST_OPTION_ROW.match(rows[yes_index - 1]):
+        options.insert(0, rows[yes_index - 1])
+    return options
+
+
+def trust_dialog_on_screen(text: str) -> bool:
+    """Whether ``text`` ends with the workspace trust dialog (see ``_live_trust_option_rows``)."""
+    return _live_trust_option_rows(text) is not None
 
 
 def trust_cursor_on_trust_row(text: str) -> bool:
     """Whether the cursor is seen on the trust row of the workspace trust dialog in ``text``.
 
-    True only when exactly one option row (``Yes, I trust this folder`` or a ``No...`` row)
-    carries the cursor and it is the trust row. With no cursor row on screen, or the cursor on
-    ``No, exit``, or on two rows, it is False: Enter selects the row under the cursor, and since
-    2.1.250 that is ``No, exit`` by default, which quits Claude Code.
+    True only when exactly one option row (``Yes, I trust this folder``, ``Yes, I trust this
+    repository`` or a ``No...`` row) carries the cursor and it is the trust row. With no cursor
+    row on screen, or the cursor on ``No, exit``, or on two rows, it is False: Enter selects the
+    row under the cursor, and since 2.1.250 that is ``No, exit`` by default, which quits Claude
+    Code. A trust row that a narrow pane wrapped is read as one row.
     """
     cursor_rows = []
-    for row in text.split("\n"):
-        match = _TRUST_OPTION_ROW.match(row.rstrip())
+    for row in _trust_rows(text):
+        match = _TRUST_OPTION_ROW.match(row)
         if match and match.group("cursor"):
             cursor_rows.append(match)
     return len(cursor_rows) == 1 and cursor_rows[0].group("yes") is not None
@@ -1744,24 +1815,20 @@ class ClaudeCodeProvider(BaseProvider):
             #    unanswered until init timed out. The guard is what makes the
             #    `continue` safe, since the accepted dialog's text stays in the
             #    capture buffer and would otherwise be re-answered every second.
-            if not trust_accepted and re.search(TRUST_PROMPT_PATTERN, clean_output):
+            #    The dialog must be what the screen ends with (_live_trust_option_rows),
+            #    not only the words: the same words in a shell banner drawn before the
+            #    dialog would set trust_accepted and leave the real dialog unanswered.
+            trust_options = None if trust_accepted else _live_trust_option_rows(clean_output)
+            if trust_options is not None:
                 from cli_agent_orchestrator.services.status_monitor import status_monitor
 
                 logger.info("Workspace trust prompt detected, auto-accepting")
                 # Claude Code used to preselect "Yes", but v2.1.250 changed the
-                # default to "No, exit". Inspect the latest matching option line
-                # so we remain compatible with both layouts. The prompt's prior
-                # rendering can remain in scrollback, so the last match of
-                # TRUST_PROMPT_PATTERN is used, not the first.
-                trust_pos = list(re.finditer(TRUST_PROMPT_PATTERN, clean_output))[-1].start()
-                line_start = clean_output.rfind("\n", 0, trust_pos) + 1
-                line_end = clean_output.find("\n", trust_pos)
-                if line_end == -1:
-                    line_end = len(clean_output)
-                trust_line = clean_output[line_start:line_end]
-                yes_selected = (
-                    re.search(r"[>❯]", trust_line[: trust_pos - line_start]) is not None
-                    or "No, exit" not in clean_output
+                # default to "No, exit". The option rows of the live dialog are read,
+                # so we remain compatible with both layouts. A prior rendering of the
+                # prompt in scrollback is not among them.
+                yes_selected = trust_cursor_on_trust_row("\n".join(trust_options)) or not any(
+                    "No, exit" in row for row in trust_options
                 )
                 if not yes_selected:
                     status_monitor.notify_input_sent(self.terminal_id)
@@ -2228,7 +2295,9 @@ class ClaudeCodeProvider(BaseProvider):
         dialog_window = "\n".join(dialog_rows[-_DIALOG_BOTTOM_LINES:])
 
         if (
-            not re.search(TRUST_PROMPT_PATTERN, dialog_window)
+            # The trust dialog's shape, not its words: a file preview with the words
+            # must not hide the permission dialog drawn under it.
+            not trust_dialog_on_screen(dialog_window)
             and not re.search(BYPASS_PROMPT_PATTERN, dialog_window)
             # Same reason as trust/bypass: _handle_startup_prompts declines this
             # one itself, so surfacing it as WAITING_USER_ANSWER would ask an
@@ -2815,7 +2884,7 @@ class ClaudeCodeProvider(BaseProvider):
                 # structural check the raw path and the herdr pane check run.
                 or self._review_answers_page_at_bottom(rows)
             )
-            and not re.search(TRUST_PROMPT_PATTERN, joined)
+            and not trust_dialog_on_screen(joined)
             and not re.search(BYPASS_PROMPT_PATTERN, joined)
             and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, joined)
         ):

@@ -39,9 +39,6 @@ from cli_agent_orchestrator.providers.claude_code import (
     PLAN_APPROVE_KEEP_MODE_OPTION as CLAUDE_PLAN_KEEP_MODE_OPTION,
 )
 from cli_agent_orchestrator.providers.claude_code import (
-    TRUST_PROMPT_PATTERN as CLAUDE_TRUST_PATTERN,
-)
-from cli_agent_orchestrator.providers.claude_code import (
     WAITING_USER_ANSWER_PATTERN as CLAUDE_WAITING_PATTERN,
 )
 from cli_agent_orchestrator.providers.claude_code import (
@@ -56,6 +53,9 @@ from cli_agent_orchestrator.providers.claude_code import (
 )
 from cli_agent_orchestrator.providers.claude_code import (
     trust_cursor_on_trust_row as claude_trust_cursor_on_trust_row,
+)
+from cli_agent_orchestrator.providers.claude_code import (
+    trust_dialog_on_screen as claude_trust_dialog_on_screen,
 )
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN as CODEX_TRUST_PATTERN
 from cli_agent_orchestrator.providers.codex import TRUST_PROMPT_PATTERN_V2 as CODEX_TRUST_PATTERN_V2
@@ -160,8 +160,10 @@ def _classify_local(provider: str, raw_prompt: str) -> str:
     """Determine the local_name for a given provider and prompt text."""
     if provider == "claude_code":
         text = _plain_text(raw_prompt)
-        # Trust prompt takes priority (it also matches WAITING pattern sometimes)
-        if re.search(CLAUDE_TRUST_PATTERN, text):
+        # Trust prompt takes priority (it also matches WAITING pattern sometimes). The
+        # dialog's shape is checked, not its words: a file preview with the words sits above
+        # a permission dialog, which must not be offered the trust approve.
+        if claude_trust_dialog_on_screen(text):
             return "trust_prompt"
         # The bypass-mode warning and the model-upgrade nudge are answered by CAO itself at
         # startup, and Enter on them is the wrong answer: the cursor is on "No, exit" (Claude
@@ -439,7 +441,7 @@ def _plan_cursor_on_keep_mode(screen: Optional[str]) -> bool:
 
 
 def _trust_cursor_on_trust_row(screen: Optional[str]) -> bool:
-    """Whether the cursor is seen on "Yes, I trust this folder" on this screen."""
+    """Whether the cursor is seen on the trust row ("Yes, I trust this folder|repository")."""
     return claude_trust_cursor_on_trust_row(plain_screen_text(screen or ""))
 
 
@@ -656,7 +658,7 @@ class AgentHandoffWithApproval(AguiConstruct):
         ``get_screen_fn(terminal_id)`` returns the rendered screen text now. It is needed by
         three Claude Code approves, each of which reads the row the cursor is on at the
         moment of the answer: the plan approve (a walk to "Yes, manually approve edits"), the
-        trust approve (an Enter on "Yes, I trust this folder") and the exact-"Yes" approve
+        trust approve (an Enter on the trust row) and the exact-"Yes" approve
         (an Enter on a numbered row that is exactly "Yes"). Without it none of the three is
         offered and each is refused, so those dialogs become deny only.
         """
@@ -747,7 +749,7 @@ class AgentHandoffWithApproval(AguiConstruct):
         ):
             # Approve is a bare Enter, which selects the row under the cursor. Since 2.1.250 the
             # cursor starts on "No, exit", which quits Claude Code. So approve is offered only
-            # when the cursor is seen on "Yes, I trust this folder". A screen with no cursor row
+            # when the cursor is seen on the trust row. A screen with no cursor row
             # (the raw fallback, a selection drawn in inverse video) does not show that. The
             # answer reads the screen again before its Enter, so a screen reader is needed.
             options = [o for o in options if o != ApprovalDecision.APPROVE.value]
@@ -1159,7 +1161,7 @@ class AgentHandoffWithApproval(AguiConstruct):
     async def _deliver_trust_enter(self, terminal_id: str) -> None:
         """Approve the workspace trust prompt: Enter, only if the cursor is on the trust row now.
 
-        The card offered approve because the cursor was on "Yes, I trust this folder" when the
+        The card offered approve because the cursor was on the trust row when the
         card was raised. The operator answers later, and a person may have moved the cursor
         since: Enter on "No, exit" quits Claude Code. So the screen is read again here, under
         the per-terminal lock, and no key is sent unless the cursor is seen on the trust row in
@@ -1171,7 +1173,8 @@ class AgentHandoffWithApproval(AguiConstruct):
         ):
             raise _EnterRefused(
                 "Cannot approve this trust prompt: the cursor is not on 'Yes, I trust this "
-                "folder', so Enter was not sent. Answer it in the terminal."
+                "folder' or 'Yes, I trust this repository', so Enter was not sent. Answer it "
+                "in the terminal."
             )
         await self._send_key(terminal_id, "Enter")
 

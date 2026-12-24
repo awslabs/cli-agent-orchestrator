@@ -176,7 +176,8 @@ including when the terminal omits the column (for example, `ESC [ H`).
   delivery (`CAO_EAGER_INBOX_DELIVERY=true`) skips that state
   (`services/inbox_service.py:370-384`; [claude-code.md](../claude-code.md#eager-inbox-delivery)).
 - **A slow start that "times out" may still be running.** CAO answers the bypass and
-  folder-trust dialogs and declines the Bedrock model-upgrade nudge
+  workspace-trust dialogs (the folder row, or the repository row in a git worktree)
+  and declines the Bedrock model-upgrade nudge
   (`providers/claude_code.py:1330-1364`). A dialog it doesn't know waits out
   `provider_init_timeout` (60 s). A supervisor already working when the wait ends can
   still count as started ([claude-code.md](../claude-code.md#how-cao-knows-claude-code-has-started)).
