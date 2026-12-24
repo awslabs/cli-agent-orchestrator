@@ -205,8 +205,11 @@ def github_observation(spec: dict, pr: GitHubPullRequest | None) -> dict | None:
 
 
 def pending_github(spec: dict, observed: Any) -> Iterator[tuple[str, Any]]:
+    """GitHub leaves that can still change the result: none under a node that passes."""
     children = _children(spec)
     if children is not None:
+        if evaluate_facts(spec, observed) == "pass":
+            return
         for child, fact in zip(children, observed):
             yield from pending_github(child, fact)
     elif spec["kind"] in GITHUB_KINDS and evaluate_facts(spec, observed) != "pass":

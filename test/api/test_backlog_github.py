@@ -538,6 +538,16 @@ def test_fix_ci_can_complete_without_report_or_start_with_report_only(cao, tmp_p
         assert outcome(api, "work") == ("done", "check_passed", "pass")
 
 
+@pytest.mark.parametrize("other", ["pending", "red", "red_shared"])
+def test_ci_under_a_satisfied_any_does_not_hold_a_worker_item(cao, tmp_path, clock, other):
+    either = {"any": [pr_check(5, kind="ci_green@1"), pr_check(6, kind="ci_green@1")]}
+    with client() as api:
+        conducted(api, tmp_path, "work", check={"all": [ARTIFACT, either]})
+        file(api, clock[0], facts={"prs": [pr(5, ci="green"), pr(6, ci=other)]})
+        refresh(api)
+        assert outcome(api, "work") == ("ready", "eligible", "fail")
+
+
 @pytest.mark.parametrize(
     "check",
     [
