@@ -25,6 +25,7 @@ from test.api.test_backlog_attempts import configure as configure_attempts
 from test.api.test_backlog_attempts import feed, observe, rows, tables
 from test.api.test_backlog_conductor import cao, conducted, started, task_row  # noqa: F401
 from test.api.test_backlog_wakes import configure as configure_wakes
+from test.fixtures.backlog_refresh import only_the_tests_own_passes  # noqa: F401
 from uuid import uuid4
 
 import pytest

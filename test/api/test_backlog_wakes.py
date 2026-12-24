@@ -38,6 +38,7 @@ from test.api.test_backlog_conductor import (  # noqa: F401
     end_launch,
     terminal,
 )
+from test.fixtures.backlog_refresh import only_the_tests_own_passes  # noqa: F401
 from uuid import uuid4
 
 import pytest
@@ -65,21 +66,6 @@ WORLD_KEYS = ("g-1", "h-a", "h-b", "h-live", "l-a", "l-b", "l-c", "p-1")
 DRY = {"mode": "dry_run"}
 TITLE_CANARY = "Wake title canary 4f1e"
 KEY_CANARY = "roadmap:wakecanary"
-
-
-@pytest.fixture(autouse=True)
-def only_the_tests_own_passes(monkeypatch):
-    """Keep the server's background refresh from running a wake pass between a test's steps.
-
-    Its first pass starts with the server and can run late, after the conductor's bind. It then
-    writes a skip or uses up a one-shot hook. Every test here calls the refreshes it needs.
-    """
-    from cli_agent_orchestrator.services.backlog import refresh as runtime
-
-    async def no_pass(self, workplaces=None):
-        pass
-
-    monkeypatch.setattr(runtime.RefreshLoop, "_refresh_due", no_pass)
 
 
 # ------------------------------------------------------------------ settings and the world

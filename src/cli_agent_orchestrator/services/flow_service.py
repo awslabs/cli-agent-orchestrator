@@ -532,6 +532,33 @@ def _delete_recycled_terminal_rows(terminal_ids: List[str]) -> None:
             ephemeral_service.release(terminal_id, "terminal_gone")
 
 
+def _stop_recycled_pipelines(terminals: List[Dict[str, Any]]) -> List[str]:
+    """Stop the FIFO reader and clear the status buffers of each recycled terminal.
+
+    Without this, repeated flow runs leak background reader threads and stale FIFO
+    files / status entries. Blocking (a stop can join its reader for 2 s), so call it
+    off the event loop.
+
+    :param terminals: The terminal rows of the flow's previous run.
+    :returns: The ids whose reader stopped. The row of any other terminal is the only
+        retry handle for its reader, so the caller must not delete it:
+        ``create_terminal(new_session=True)`` retries the stop.
+    """
+    stopped_ids = []
+    for terminal in terminals:
+        terminal_id = str(terminal["id"])
+        try:
+            if fifo_manager.stop_reader(terminal_id) is not False:
+                stopped_ids.append(terminal_id)
+        except Exception as e:
+            logger.warning(f"Failed to stop FIFO reader for {terminal_id}: {e}")
+        try:
+            status_monitor.clear_terminal(terminal_id)
+        except Exception as e:
+            logger.warning(f"Failed to clear status buffers for {terminal_id}: {e}")
+    return stopped_ids
+
+
 async def execute_flow(name: str) -> bool:
     """Execute flow: run script, render prompt, launch session."""
     try:
@@ -629,19 +656,7 @@ async def execute_flow(name: str) -> bool:
             if conductor and await asyncio.to_thread(_is_terminal_busy, conductor["id"]):
                 logger.info(f"Flow {name}: session {session_name} is busy, skipping")
                 return False
-            for t in terminals:
-                # Tear down the event-driven pipeline for each recycled terminal:
-                # stop the FIFO reader thread (and unlink its *.fifo file) and clear
-                # the StatusMonitor buffers. Without this, repeated flow runs leak
-                # background reader threads and stale FIFO files / status entries.
-                try:
-                    fifo_manager.stop_reader(t["id"])
-                except Exception as e:
-                    logger.warning(f"Failed to stop FIFO reader for {t['id']}: {e}")
-                try:
-                    status_monitor.clear_terminal(t["id"])
-                except Exception as e:
-                    logger.warning(f"Failed to clear status buffers for {t['id']}: {e}")
+            stopped_ids = await asyncio.to_thread(_stop_recycled_pipelines, terminals)
             backend.kill_session(session_name)
             # A provider's private state must outlive the process that owns
             # it.  Grok cleanup confirms any escaped updater has stopped
@@ -659,7 +674,7 @@ async def execute_flow(name: str) -> bool:
                     name,
                 )
                 return False
-            _delete_recycled_terminal_rows([str(t["id"]) for t in terminals])
+            _delete_recycled_terminal_rows(stopped_ids)
         elif terminals:
             # A previous recycle can have killed the backend session but safely
             # retained its terminal rows because a Grok-owned private home was
@@ -675,6 +690,9 @@ async def execute_flow(name: str) -> bool:
                     str(terminal_metadata["id"]), terminal_metadata
                 )
             ]
+            # The session is gone, but this process can still hold the reader and
+            # status buffers of its terminals: nothing else stops them.
+            stopped_ids = await asyncio.to_thread(_stop_recycled_pipelines, cleanup_rows)
             cleanup_complete = True
             for terminal_metadata in cleanup_rows:
                 if provider_manager.cleanup_provider(terminal_metadata["id"]) is False:
@@ -682,7 +700,7 @@ async def execute_flow(name: str) -> bool:
             if not cleanup_complete:
                 logger.warning("Flow %s has retained terminal cleanup; deferring next run", name)
                 return False
-            _delete_recycled_terminal_rows([str(t["id"]) for t in cleanup_rows])
+            _delete_recycled_terminal_rows(stopped_ids)
         terminal = await create_terminal(
             session_name=session_name,
             provider=flow.provider,

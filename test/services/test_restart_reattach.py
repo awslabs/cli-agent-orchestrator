@@ -912,9 +912,13 @@ class TestRealTmuxReattach:
                 ],
                 check=True,
             )
+            # Wait for the echo's output line and the prompt after it. The typed command holds
+            # the same text, and a slow shell shows it before its first prompt is drawn.
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
-                if "SURVIVOR_PRE_RESTART" in backend.get_history(sess, win):
+                lines = backend.get_history(sess, win).splitlines()
+                done = [i for i, line in enumerate(lines) if line.strip() == "SURVIVOR_PRE_RESTART"]
+                if done and any(line.strip() for line in lines[done[-1] + 1 :]):
                     break
                 time.sleep(0.05)
             time.sleep(0.2)

@@ -5480,7 +5480,8 @@ def close_edges_replied_by(message_ids: List[int]) -> int:
     after the edge opened, is delivered, even when the mark now names a later
     reply. An edge with no reply in flight is left open: it was opened by a
     follow-up, which an older reply must not answer. An edge whose mark is
-    one of ``message_ids`` is closed too, whoever sent that message.
+    one of ``message_ids`` is closed too, whoever sent that message. A notice
+    that CAO wrote about the worker is not a message from it (#1929).
 
     Args:
         message_ids: Inbox ids of messages just delivered.
@@ -5492,7 +5493,9 @@ def close_edges_replied_by(message_ids: List[int]) -> int:
         return 0
     with SessionLocal() as db:
         marked_by_these = DelegationEdgeModel.reply_message_id.in_(message_ids)
-        delivered = db.query(InboxModel).filter(InboxModel.id.in_(message_ids)).all()
+        delivered = db.query(InboxModel).filter(
+            InboxModel.id.in_(message_ids), InboxModel.is_system_notice == 0
+        )
         answered_by_these = [
             and_(
                 DelegationEdgeModel.worker_id == message.sender_id,
@@ -5527,7 +5530,7 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
     settling was lost (a restart between the paste and the settlement). An
     edge ``caller_id -> worker`` whose mark names ``message_id`` is closed when
     some message from the worker to the caller, sent after the edge opened, is
-    DELIVERED.
+    DELIVERED. A notice that CAO wrote does not count (#1929).
 
     Returns:
         The number of edges this call closed.
@@ -5550,6 +5553,7 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
                 .filter(
                     InboxModel.sender_id == edge.worker_id,
                     InboxModel.receiver_id == caller_id,
+                    InboxModel.is_system_notice == 0,
                     InboxModel.status == MessageStatus.DELIVERED.value,
                     InboxModel.created_at >= edge.created_at,
                 )

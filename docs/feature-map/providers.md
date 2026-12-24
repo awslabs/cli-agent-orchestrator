@@ -245,7 +245,9 @@ including when the terminal omits the column (for example, `ESC [ H`).
   environment reads as empty, as can briefly happen during `exec`, is
   also uncertain; a candidate whose environment stays empty (for
   example from `env -i python3`) keeps cleanup pending until it exits.
-  For Grok, an empty executable or command line is uncertain too. If CAO
+  For Grok, an empty executable or command line is uncertain too. CAO looks
+  at an uncertain process again for up to 0.2 s, because one that is starting
+  a program or ending is unreadable only for a moment. If CAO still
   cannot rule out a living owner, it keeps the home for a retry.
   `delete_terminal` reports
   "Retry delete_terminal after any remaining provider processes exit."

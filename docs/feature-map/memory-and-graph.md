@@ -34,10 +34,12 @@ If an index update or receipt insert fails after a durable note write, a failure
 marker, when it can be persisted, causes later local receipt reads to report
 unavailable rather than no writes.
 
-Opt-in `memory.usage_receipt.enabled` records which notes agents open with
-`memory_get` (`src/cli_agent_orchestrator/services/memory_usage_receipt.py`).
-`cao memory doctor --check usage` shows the count, and forgetting a note removes
-its name from the receipts. See [usage receipts](../memory.md#usage-receipts).
+Opt-in `memory.usage_receipt.enabled` records what `memory_recall` returns to
+agents and which notes they open with `memory_get`
+(`src/cli_agent_orchestrator/services/memory_usage_receipt.py`).
+`cao memory doctor` shows the figures with `--check recall` and `--check usage`,
+and forgetting a note removes its name from the receipts.
+See [usage receipts](../memory.md#usage-receipts).
 
 ## How a user reaches it
 
