@@ -99,6 +99,7 @@ async def create_session(
     spawn_primitive: str = "operator_launch",
     launched_from_terminal_id: str | None = None,
     caller_id: str | None = None,
+    stop_hook_workplace: str | None = None,
 ) -> Terminal:
     """Create a new session by creating its initial terminal.
 
@@ -144,6 +145,8 @@ async def create_session(
 
     ``spawn_primitive`` / ``launched_from_terminal_id`` (Data Foundation P0):
     forwarded to ``create_terminal`` for the launch's ``spawn_edges`` row only.
+
+    ``stop_hook_workplace`` (#1648): forwarded only when set.
     """
     if initial_message == "":
         raise ValueError("initial_message must not be empty")
@@ -166,6 +169,8 @@ async def create_session(
         launch_options["launched_from_terminal_id"] = launched_from_terminal_id
     if caller_id is not None:
         launch_options["caller_id"] = caller_id
+    if stop_hook_workplace is not None:
+        launch_options["stop_hook_workplace"] = stop_hook_workplace
     terminal = await create_terminal(
         provider=resolved_provider,
         agent_profile=agent_profile,
