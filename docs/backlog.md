@@ -222,10 +222,13 @@ your own item titles.
   original full record when unconfirmed.
 - `wanted` uses `owner/name` keys with sorted `prs` and `issues` lists. It
   names the PRs checked and the PRs and issues actively waited on by approved
-  open items.
+  open items, including refs from holds filed by a conductor or worker.
 - `stuck` lists each affected item and PR once as `{key, repo, pr}`. These
   entries have a current reading for a PR that closed or merged and a check
   that still needs to pass.
+
+A feeder should read only repositories on the operator's configured list.
+Filter `wanted` against that list before making any GitHub requests.
 
 For a CI item a worker may take, add a report leaf for the worker's own file.
 
@@ -763,7 +766,7 @@ Any other caller, an unbound workplace, or a binding that isn't `live` gets
 |---|---|---|
 | Conductor | `add`, `propose` | nothing |
 | Conductor | `set_check` | the item is a draft, and this launch created it |
-| Conductor | `depend`, `hold`, `park` | nothing: each only adds a blocker |
+| Conductor | `depend`, `hold`, `park` | no additional ownership check |
 | Conductor | `release` | its own holds only (otherwise `hold_refused`) |
 | Conductor | `undepend`, `unpark`, `prioritise` | this launch created the item |
 | Worker | `propose` | nothing |
