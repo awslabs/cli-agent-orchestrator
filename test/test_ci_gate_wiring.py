@@ -356,7 +356,7 @@ def test_the_cao_shelf_python_floors_stay_in_place(name_start: str, cov_target: 
 
 def test_the_cao_shelf_rig_runs_after_npm_ci_and_may_not_skip_for_a_missing_install():
     names = [s.get("name", "") for s in _shelf_steps()]
-    npm_ci = names.index("Install page dependencies (exact pins, install scripts off)")
+    npm_ci = names.index("Install Kiro Crew page dependencies (exact pins, install scripts off)")
     rig = names.index("Kiro Crew rig tests")
     assert npm_ci < rig
     assert _shelf_step("Kiro Crew rig tests")["env"] == {"CAO_SHELF_NO_SKIPS": "1"}
