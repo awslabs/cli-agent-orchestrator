@@ -95,7 +95,9 @@ function shelf(cao, sessions, { stale = false, lastGood = cao.reachable ? READ_A
     sessions,
     stale_snapshot: stale,
     last_good_at: lastGood,
-    counts: { by_tier: { needs_you: 0, live: sessions.length, parked: 0, stale: 0 } }
+    counts: { by_tier: { needs_you: 0, live: sessions.length, parked: 0, stale: 0 } },
+    // the backend always sends the thresholds (shelf.schema.json); the tier labels read stale_hours
+    thresholds: { stale_hours: 24 }
   }
 }
 
@@ -155,12 +157,13 @@ test('more than five helpers: five chips and "+N more" listing the rest, orphans
 })
 
 test('ask: each delivery code is shown in words', async () => {
+  // the shared sentences (shelf-core/ui/logic/answers.ts), as Kiro Crew shows them
   const words = {
-    delivered: 'delivered',
-    pending: 'queued until the conductor is idle',
-    failed: 'failed',
-    unknown: 'not confirmed',
-    something_new: 'not confirmed'
+    delivered: 'Message delivered to the conductor of pay.',
+    pending: 'Message queued: the conductor of pay is busy and CAO will deliver it when it is idle.',
+    failed: 'CAO could not deliver the message to the conductor of pay.',
+    unknown: 'CAO accepted the message for pay; its delivery could not be confirmed.',
+    something_new: 'CAO accepted the message for pay; its delivery could not be confirmed.'
   }
   for (const [delivery, said] of Object.entries(words)) {
     await mount({
@@ -170,7 +173,7 @@ test('ask: each delivery code is shown in words', async () => {
     await type(input('Ask the conductor'), 'status?')
     await click(button('Ask'))
     assert.deepEqual(sent('/sessions/pay/ask')[0].body, { message: 'status?', conductor_id: 'c-pay' })
-    assert.ok(text().includes(`pay: ${said}`), `${delivery} -> ${said}`)
+    assert.ok(text().includes(said), `${delivery} -> ${said}`)
     await act(async () => root.unmount())
     root = null
   }
@@ -456,4 +459,62 @@ test('already_answered: nothing was sent, the prompt is read again, the typed an
   assert.ok(text().includes('helper-a was answered moments ago. Nothing was sent.'))
   assert.ok(reads() > before)
   assert.equal(input('Answer').value, '')
+})
+
+// ------------------------------------------------------------------ start: model field (phase 2a)
+test('start with a model: the body includes model', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'cao-m1', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await type(input('Model (optional)'), 'claude-sonnet-4-20250514')
+  await click(button('Start'))
+  const body = sent('/sessions')[0].body
+  assert.equal(body.model, 'claude-sonnet-4-20250514')
+  assert.equal(body.working_directory, '/tmp/x')
+  assert.ok(text().includes('Started cao-m1'))
+})
+
+test('start with an empty model: no model key in the body', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'cao-m2', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await click(button('Start'))
+  const body = sent('/sessions')[0].body
+  assert.ok(!('model' in body), 'no model key when empty')
+})
+
+test('start with a bad model: Start is disabled with the shared text', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'x', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await type(input('Model (optional)'), 'bad model!')
+  assert.ok(text().includes('Letters, digits, dot, underscore, colon, slash and dash only'))
+  assert.equal(button('Start').disabled, true)
+})
+
+test('start: model_honored false keeps the dialog open with the shared notice', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'cao-m3', conductor_id: 'c1', model_honored: false })
+  })
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await type(input('Model (optional)'), 'some-model')
+  await click(button('Start'))
+  assert.ok(text().includes('did not apply the model'), 'shows the shared notice')
+  assert.ok(text().includes('some-model'), 'names the model')
+  assert.ok(button('Close'), 'dialog stays open with Close')
 })
