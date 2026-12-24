@@ -832,7 +832,7 @@ See the [route table](api.md#manual-backlog-opt-in) and
 ## Wakes
 
 A wake is a short note to the bound conductor that ready work is waiting. There
-are two modes, and both are off by default:
+are two modes, and wakes are off by default:
 
 - **`dry_run`**: CAO decides, on every refresh, which ready items it would wake
   the conductor about and records that decision. It hands over nothing.
@@ -840,7 +840,9 @@ are two modes, and both are off by default:
   for ready work and keeps the conductor going with it. See
   [Handing work to the conductor](#handing-work-to-the-conductor).
 
-No mode sends an inbox message or types into a terminal.
+With `backlog.wake.message` on as well, `on` also sends an idle conductor a
+message. See [Waking an idle conductor](#waking-an-idle-conductor). Without it,
+no mode sends an inbox message or types into a terminal.
 
 Wakes need effective attempts. Add a `wake` block to the `backlog` block and
 restart the server:
@@ -869,12 +871,12 @@ as off.
 | `backlog.wake.min_interval_seconds` | 300 | integer 60–3600 | now |
 | `backlog.wake.max_items` | 3 | integer 1–10 | now |
 | `backlog.wake.late_ready_hours` | 6 | integer 1–168 | now |
-| `backlog.wake.message` | absent = false | `true`, `false` | validated only |
+| `backlog.wake.message` | absent = false | `true`, `false` | now, in `on` |
 | `backlog.wake.needs_you_feed` | absent = false | `true`, `false` | validated only |
 | `backlog.max_heavy` | 2 | integer 0–16 | shared with attempts |
 
 With a mode of `dry_run` or `on`, every key in the table is checked, even the
-ones this release doesn't use yet. An integer must be a JSON integer, not
+one this release doesn't use yet. An integer must be a JSON integer, not
 `true` or `false`, and a boolean must be exactly `true` or `false`. A bad
 value, an unknown mode, or a `wake` value that isn't an object (such as
 `"wake": "dry_run"`) makes status report `"wake": "invalid_settings"`, and the
@@ -900,8 +902,10 @@ An item that passes every gate reads `would_wake`. CAO picks up to `max_items`
 of them, highest priority first, then longest ready, then by key. Two
 workplace gates can hold back the whole wake: `conductor_unbound` (only for
 `on`) and `conductor_spacing`, when the last wake for the workplace was less
-than `min_interval_seconds` ago. In `on` that interval counts per conductor
-launch, so a newly bound conductor doesn't wait for the last one's. A last wake time later than now, which happens
+than `min_interval_seconds` ago. [Messages](#waking-an-idle-conductor) have three
+more of their own. In `on` that interval counts per workplace and conductor
+launch, so a newly bound conductor doesn't wait for the last one's, and a conductor
+of two workplaces can get a wake from each. A last wake time later than now, which happens
 when the clock steps back, counts as elapsed for spacing and for the interval;
 the episode cap still limits the repeats.
 
@@ -974,12 +978,11 @@ next note waits `min_interval_seconds`, and the item waits `spacing_seconds` and
 has used one of its `max_per_episode` wakes. The item stays `ready`, so
 `cao backlog list --state ready --workplace SLUG` still shows it.
 
-**An idle conductor isn't told about new work.** The hook asks only when a turn
-ends, and CAO applies a change to the list about 2 seconds after it is made.
+**The hook doesn't tell an idle conductor about new work.** It asks only when a
+turn ends, and CAO applies a change to the list about 2 seconds after it is made.
 Work that becomes ready after the hook has asked, including work that the
-conductor unblocked just before it ended its turn, waits for the next turn end.
-Messages to an idle conductor are the next part of this work and aren't built
-yet.
+conductor unblocked just before it ended its turn, waits for the next turn end,
+or for a message if you switch those on.
 
 A session that isn't a CAO terminal makes no request. Any other CAO terminal,
 such as a worker's, gets an empty answer, and nothing is written. A second
@@ -1003,6 +1006,100 @@ test the setup before you turn wakes on. For the reason of a single run, set
 error. The hook uses `CAO_API_HOST`, `CAO_API_PORT` and, when set,
 `CAO_AUTH_LOCAL_TOKEN`, and calls only a server on this machine.
 
+### Waking an idle conductor
+
+With `backlog.wake.message` set to `true`, a refresh that finds ready work also
+puts a message in the bound conductor's inbox. The inbox types it as it types
+every message, once the conductor is ready for input, whatever its provider and
+with or without the hook. The [wake rule](#the-wake-rule) and its
+limits are shared with the hook.
+
+Add the key to the `wake` block and restart the server:
+
+```json
+{"backlog": {"enabled": true, "attempts": {"enabled": true},
+             "mcp": {"enabled": true}, "wake": {"mode": "on", "message": true}},
+ "tasks": {"enabled": true}}
+```
+
+The conductor then sees the first two lines of the hook's note:
+
+```text
+ready: b-117 (light) "Fix the doctor sweep" [backlog cao wake 3f2a9c1d0b7e, as of 14:05Z]
+This list may be out of date by the time you read it; check backlog_list or `cao backlog list --state ready --workplace cao`.
+```
+
+The message is a system notice, with the conductor as its own sender. It answers
+nobody: it opens and closes no delegation.
+
+**One message at a time.** While a message for this conductor launch waits or is
+being typed, no second one is sent. A conductor that is bound to several workplaces
+also has only one waiting: the other workplaces read `outstanding_message`, and one of
+them sends next once it is typed. Their hook calls aren't held back, but their messages
+are, for as long as the first one waits. In rare cases two messages can wait: when the
+inbox puts a message back that CAO already took for typed, or when storing one takes
+more than 30 seconds while another workplace sends. CAO takes a waiting message back, and a newer
+one may replace it, when:
+
+- none of its items can be started any more;
+- the hook hands over work. It takes the message back first, so no item comes both
+  ways;
+- the conductor is unbound, has ended or is another launch;
+- it has waited for `spacing_seconds`, unless messages have stopped arriving (see
+  below).
+
+A message that was taken back was never typed, so it doesn't count as a wake. It
+stays in the inbox as `failed`, with an error that says the backlog withdrew it. A
+message that is already being typed can't be taken back. The hook gets nothing
+until its outcome is known.
+
+`spacing_seconds` and `min_interval_seconds` count from when CAO saw that the
+message was typed, not from when it was sent, so they also hold for a conductor that
+was busy for hours. A message is stored and recorded in separate steps. If the
+server stops between them, the next refresh finds the message by its text, or
+records it as `lost`. It never sends that message again. The items get a new one
+after `spacing_seconds`.
+
+**When messages don't arrive,** `cao backlog needs-you` says so:
+
+- `wake_stalled`: three messages in a row were taken back because they waited for
+  `spacing_seconds`. The next message then stays in the inbox while one of its items
+  can be started. The state clears only when one is typed, so the row stays although
+  the hook hands over work. A single turn of three times `spacing_seconds` sets it too.
+- `wake_failing`: the inbox gave up on three messages in a row. CAO then sends at most
+  one message an hour for this workplace, to find out whether the conductor can be
+  reached again. That message stays in the inbox while one of its items can be
+  started. The state clears when one is typed, when the hook hands over work or when a new launch
+  is bound.
+
+Neither stops the hook.
+
+You also see one of these when the conductor's tmux session ended outside CAO. CAO
+can still show that terminal as idle and its binding as `live`, but a message to it
+is never recorded as `pasted`. Start a conductor and [bind it](#conductor). A failed
+message counts as a wake only for the launch it was sent to, so the new conductor is
+offered the same items. If you later bind the old launch again, its failed messages
+don't count for it either.
+
+An item that reached `max_per_episode` isn't sent again to the same launch, not even
+as the hourly try, because a failed message may have been typed. It stays `ready` and
+shows as [`late`](#late-items). If no ready item is below the limit, no try goes out.
+Then start the conductor again and bind the new launch, or start the items yourself.
+With `max_per_episode` below 3, or after earlier wakes, an item can reach the limit
+before the third failure, and then there is no `wake_failing` row.
+
+To take a waiting message back yourself, run this in a terminal outside CAO:
+
+```bash
+cao backlog wakes --workplace SLUG --withdraw
+```
+
+It says whether a message was waiting. The option and its route exist only while
+messages are on. The next refresh may send a new message, so to switch messages off,
+change the setting, take the message back and restart the server right away. A
+message that is still waiting when messages are switched off is delivered by the
+inbox as usual.
+
 ### Preview, ledger and status
 
 ```bash
@@ -1016,11 +1113,27 @@ such item it shows the decision, the episode, the wake count and
 `ready_before_counts`, which is true when the item passes gates 1 to 6 and only
 the episode cap or spacing can hold it back. It
 lists the items a dry-run pass, or in `on` the hook's next claim, would pick in
-`would_send`, which is empty while a workplace gate is closed. A conductor bind or clear that is still pending reads
+`would_send`, which is empty while a workplace gate is closed. With messages on it
+lists what the next message would hold. The three gates for messages are
+`outstanding_message` (one is waiting or being typed), `wake_stalled` and
+`wake_failing`. A conductor bind or clear that is still pending reads
 as `unbound` in the preview and in status, as it will in the next pass.
 
 In `on`, each claim that hands over work writes one ledger row with path
-`stop_hook` and status `claimed`; a pass writes none. In a dry run, each pass
+`stop_hook` and status `claimed`. Each message writes one with path `message`, and
+its status follows what became of it:
+
+| Status | Meaning |
+|---|---|
+| `enqueuing` | About to be stored in the inbox |
+| `queued` | In the inbox, or typed a moment ago |
+| `pasted` | Typed into the terminal, and still marked delivered 30 seconds or more later |
+| `withdrawn` | Taken back before it was typed; its wake count is given back |
+| `failed` | The inbox gave up on it. It may have been typed, so it still counts as a wake for that conductor launch |
+| `orphaned` | The conductor's terminal was gone. It doesn't count for the next launch |
+| `lost` | There is no message in the inbox: the server stopped before it was stored, storing it failed, or the inbox no longer has it |
+
+Statuses are updated by a refresh, a hook call or `--withdraw`. In a dry run, each pass
 that picks items writes one with path and status
 `dry_run`, the conductor gate, the refresh it came from and the picked items.
 The pass runs once, after a refresh succeeds, and spacing then holds back the
@@ -1030,7 +1143,9 @@ stores IDs, times and counts, never titles or other item text; the route adds ea
 
 Per workplace, `GET /backlog/status?workplace=SLUG` reports `wake` with the
 mode, the conductor gate, the workplace gate (null when open),
-`message_path` (`off`), when the state last changed, the last skip reason and
+`message_path` (`off`, or with messages on `ok`, `stalled` or `failing`), the
+wake ID of a message with no outcome yet in `outstanding`, when the state last
+changed, the last skip reason and
 [`hook`](#handing-work-to-the-conductor).
 `cao backlog show` adds the item's `wake`: its episode, wake count, last wake
 time and path, and `"simulated": true` in a dry run.
@@ -1073,6 +1188,8 @@ writes nothing. Rows come in this order, then oldest first, then by key:
 | Reason | When | Suggested action |
 |---|---|---|
 | `conductor_unbound` | A wake pass found no live conductor, there is still none, and an item is ready | Bind one with `cao conductor backlog set` |
+| `wake_failing` | The inbox gave up on three [messages](#waking-an-idle-conductor) to the conductor in a row | `cao backlog wakes`, then look at the conductor's inbox and terminal. If it can't be reached, start it again and bind the new launch |
+| `wake_stalled` | Three messages to the conductor in a row were never typed | The same |
 | `approval_required` | Items wait for approval: one row per group, named after its oldest waiting item, or one per item with no group | `cao backlog approve` |
 | `person_accept` | An item is delivered, or is ready with a check only a person can pass, and your acceptance can change the outcome | `cao backlog accept` |
 | `delivered_check_failing` | An item is delivered, its check fails, and the check has no person leaf | `cao backlog close-attempt` |
@@ -1107,15 +1224,18 @@ shows control characters as `?`. The rows are only here: the shared
 
 ### Events
 
-A dry-run pass, or a claim that hands over work, records `wake_sent` (the wake,
+A dry-run pass, a message, or a claim that hands over work, records `wake_sent` (the wake,
 its path and item count) and one `wake_item` per picked item, with its wake
-count. `simulated` is true for the dry run and false for a claim. A dry-run
-pass that wakes nothing, or a pass in `on` that finds a workplace gate closed,
+count. `simulated` is true only for the dry run. A message also records
+`wake_queued` with its inbox row number once it is stored, and `wake_delivered` with
+its outcome in `delivery`. A dry-run
+pass, or with messages on any pass, that wakes nothing, or a pass in `on` that finds a workplace gate closed,
 records `wake_skipped` with the reason, but only when
 the reason changes from the last pass. Recording a skip is best effort: a pass
 that meets a busy database only logs it. Marking an item late records `late` on
 the item, with the reason, the episode, `ready_since` and `simulated`, once per
-episode, reason and mode. These events go to the backlog history
+episode, reason and mode. If a stored number is out of range, the event leaves it out
+and the server log names the field; the wake itself goes on. These events go to the backlog history
 and, with `events.enabled`, to the event journal.
 
 ### Turning wakes off

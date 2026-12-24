@@ -37,7 +37,9 @@ workflow step (`workflow_run`). `cao launch` from a CAO terminal records
 redelivery can produce multiple delivered events for one inbox id. A failure
 records the attempt count, never the error text. A delivered event's `attempts`
 includes its successful attempt, while the inbox row counts failed attempts
-only. `message.failed` is emitted for each failed delivery attempt, with
+only. A message that the backlog [takes back](backlog.md#waking-an-idle-conductor)
+before it is typed has no later message event; the backlog's own `wake_delivered` says
+`withdrawn`. `message.failed` is emitted for each failed delivery attempt, with
 `final=false` when it will be retried and `final=true` when it will not; a
 `message.delivered` can follow a non-final failure. An orphaned pending message
 whose receiver is gone emits a final failure with `error_kind="orphaned_receiver"`.
