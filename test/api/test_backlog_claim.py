@@ -205,7 +205,7 @@ def test_without_active_wakes_the_claim_answers_as_an_unknown_path(cao, tmp_path
 
 def test_a_pass_in_on_writes_no_wake_row(cao, tmp_path, clock):
     database, settings, _ = cao
-    configure(settings, ON | {"message": True}, mcp=True)
+    configure(settings, ON, mcp=True)
     with client() as api:
         small(api, tmp_path, clock, "a-1")
         tick(api, clock, 7 * 3_600)
