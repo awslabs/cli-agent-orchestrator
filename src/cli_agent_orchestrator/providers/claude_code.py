@@ -839,30 +839,53 @@ def _trust_yes_row(row: str) -> bool:
     return match is not None and match.group("yes") is not None
 
 
+# What the raw-stream cleaner leaves of a character-set escape ("ESC ( B" loses only its ESC),
+# on a row of its own: not text the dialog draws.
+_CHARSET_LEFTOVER_ROW = re.compile(r"^[ \t]*[()][0AB][ \t]*$")
+
+
 def _trust_rows(text: str) -> List[str]:
     """The non-blank rows of ``text``, with a trust option row that a narrow pane wrapped joined.
 
     A narrow pane can split "Yes, I trust this repository" between two words ("Yes, I trust
-    this" and "repository") or inside a word ("reposi" and "tory"). A row is joined with the
-    next row when only the two together hold the trust text and the next row is one or two
-    words. The join with a space is tried first, then the join with no space.
+    this" and "repository") or inside a word ("reposi" and "tory"), and a pane of 18 columns
+    or fewer splits it over three rows ("Yes, I trust" / "this" / "repository"). A row is
+    joined with the next one or two rows when only they together hold the trust text and each
+    of them is one or two words. At each row the join with a space is tried first, then the
+    join with no space.
     """
-    rows = [row.rstrip() for row in text.split("\n") if row.strip()]
+    rows = [
+        row.rstrip()
+        for row in text.split("\n")
+        if row.strip() and not _CHARSET_LEFTOVER_ROW.match(row)
+    ]
     joined: List[str] = []
     index = 0
     while index < len(rows):
         row = rows[index]
-        if index + 1 < len(rows) and not re.search(TRUST_PROMPT_PATTERN, row):
-            tail = rows[index + 1].strip()
-            if len(tail.split()) <= 2:
-                candidates = [c for c in (f"{row} {tail}", f"{row}{tail}") if _trust_yes_row(c)]
-                if candidates:
-                    joined.append(candidates[0])
-                    index += 2
-                    continue
+        taken = 0
+        if not re.search(TRUST_PROMPT_PATTERN, row):
+            taken, row = _join_trust_row(rows, index)
         joined.append(row)
-        index += 1
+        index += 1 + taken
     return joined
+
+
+def _join_trust_row(rows: List[str], index: int) -> Tuple[int, str]:
+    """The trust row that ``rows[index]`` starts, joined from at most two more short rows, and
+    how many rows were joined. ``(0, rows[index])`` when no join makes the trust row."""
+    heads = [rows[index]]
+    for count in (1, 2):
+        if index + count >= len(rows):
+            break
+        tail = rows[index + count].strip()
+        if len(tail.split()) > 2:
+            break
+        heads = [head + glue + tail for head in heads for glue in (" ", "")]
+        for candidate in heads:
+            if _trust_yes_row(candidate):
+                return count, candidate
+    return 0, rows[index]
 
 
 def _live_trust_option_rows(text: str, whole: bool = True) -> Optional[List[str]]:
@@ -932,13 +955,49 @@ def _live_trust_option_rows(text: str, whole: bool = True) -> Optional[List[str]
     if not whole:
         return options
     title_rows: List[str] = []
-    for row in reversed(rows[max(first_option - _TRUST_TITLE_ROWS_ABOVE_MAX, 0) : first_option]):
+    labels = {_trust_option_label(row) for row in options}
+    region = rows[max(first_option - _TRUST_TITLE_ROWS_ABOVE_MAX, 0) : first_option]
+    index = len(region) - 1
+    # After an arrow key Claude Code repaints only the option rows, so the stream holds the
+    # dialog's earlier option rows and footer right above the live option rows. Those copies
+    # (option rows with this dialog's labels, and whole footers, also wrapped) are stepped past
+    # while nothing else has been read. Anything else in between ("Pick one:") ends that, so a
+    # newer menu still cannot reach the title of an older trust dialog.
+    repaint = True
+    while index >= 0:
+        row = region[index]
+        if repaint:
+            if _TRUST_OPTION_ROW.match(row) and _trust_option_label(row) in labels:
+                index -= 1
+                continue
+            footer_rows = next(
+                (
+                    count
+                    for count in range(1, _TRUST_FOOTER_ROWS_MAX + 1)
+                    if count <= index + 1
+                    and _trust_footer_state(region[index - count + 1 : index + 1]) is True
+                ),
+                0,
+            )
+            if footer_rows:
+                index -= footer_rows
+                continue
+            repaint = False
         if _trust_yes_row(row) or _trust_footer_state([row]) is True:
             break  # the end of an older dialog: its title is not this dialog's title
         title_rows.insert(0, re.sub(r"\s+", "", row))
+        index -= 1
     if not _has_trust_title(title_rows):
         return None
     return options
+
+
+def _trust_option_label(row: str) -> str:
+    """The text of a trust option row without its cursor and number."""
+    match = _TRUST_OPTION_ROW.match(row)
+    if match is None:
+        return row.strip()
+    return match.group("yes") or match.group("no") or ""
 
 
 def _has_trust_title(rows: List[str]) -> bool:

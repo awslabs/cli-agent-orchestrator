@@ -26,7 +26,7 @@ from cli_agent_orchestrator.providers.claude_code import (
     trust_dialog_on_screen,
 )
 from cli_agent_orchestrator.services.agui.handoff_approval import classify_reason
-from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+from cli_agent_orchestrator.utils.text import plain_screen_text, strip_terminal_escapes
 
 FIXTURE = Path(__file__).parent / "fixtures" / "claude_code_2354_worktree_trust_dialog.txt"
 
@@ -536,3 +536,46 @@ def test_an_older_dialog_title_is_not_borrowed_at_any_width(width):
         " enter to confirm · esc to cancel\n"
     )
     assert trust_dialog_on_screen(_narrow(stale + _TITLELESS_MENU, width)) is False
+
+
+# --- Found by a review of real 2.1.354 recordings ------------------------------------------
+
+# The raw stream after Down on the dialog: Claude Code repaints only the two option rows, after
+# the footer it drew before. The "\x1b(B" leaves "(B" on a row of its own.
+_AFTER_DOWN = (
+    " Trust this folder?\n\n /tmp/x\n\n Files here can run code without asking.\n\n"
+    " \x1b[97m❯\x1b[4GNo, exit\n\n\x1b[4GYes, I trust this folder\n\n"
+    "\x1b[2Genter to confirm · esc to cancel\n\x1b(B\n\x1b[1C\x1b[4A \x1b[4GNo, exit\n"
+    "\x1b[1C\x1b[1B❯\x1b[4GYes, I trust this folder\n\n\x1b[1C\x1b[3A"
+)
+_AFTER_UP = _AFTER_DOWN + "\x1b[4A❯\x1b[4GNo, exit\n\x1b[1B \x1b[4GYes, I trust this folder\n"
+
+
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_the_dialog_after_an_arrow_key_repaint_is_still_the_trust_dialog(mock_backend):
+    plain = plain_screen_text(_AFTER_DOWN)
+    assert trust_dialog_on_screen(plain) is True
+    assert trust_cursor_on_trust_row(plain) is True
+    assert _provider(mock_backend).get_status(_AFTER_DOWN) != TerminalStatus.WAITING_USER_ANSWER
+    back = plain_screen_text(_AFTER_UP)
+    assert trust_dialog_on_screen(back) is True
+    assert trust_cursor_on_trust_row(back) is False  # back on "No, exit"
+
+
+def test_a_repaint_does_not_let_a_newer_menu_reach_an_older_title():
+    """Only the dialog's own option rows and footers right above the live rows are stepped
+    past. "Pick one:" between them ends that, so the older title is not reached."""
+    stale = (
+        " Trust this repository?\n ❯ Yes, I trust this repository\n   No, exit\n"
+        " enter to confirm · esc to cancel\n"
+    )
+    assert trust_dialog_on_screen(stale + _TITLELESS_MENU) is False
+
+
+def test_the_trust_row_split_over_three_rows_at_16_columns_is_read():
+    text = (
+        " Trust this\n repository?\n /tmp/r\n Learn more\n ❯ No, exit\n   Yes, I trust\n"
+        "   this\n   repository\n enter to\n confirm · esc\n to cancel\n"
+    )
+    assert trust_dialog_on_screen(text) is True
+    assert trust_cursor_on_trust_row(text.replace("❯ No", "  No").replace("  Yes", "❯ Yes")) is True
