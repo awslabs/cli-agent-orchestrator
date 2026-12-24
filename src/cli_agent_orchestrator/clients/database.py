@@ -5297,6 +5297,10 @@ def update_message_status(
         message = db.query(InboxModel).filter(InboxModel.id == message_id).first()
         if message:
             message.status = status.value
+            if status == MessageStatus.PENDING:  # back in the queue: its wait has not started
+                db.query(DelegationEdgeModel).filter_by(
+                    message_id=message_id, closed_at=None
+                ).update({DelegationEdgeModel.delivered_at: None}, synchronize_session=False)
             db.commit()
             return True
         return False
@@ -5330,6 +5334,65 @@ def _edge_from_row(row: DelegationEdgeModel) -> DelegationEdge:
     )
 
 
+def _task_state(db: Session, edge: Any) -> Optional[str]:
+    """``pending``, ``delivered`` or ``failed``: the message or first task ``edge`` waits for.
+
+    None if nothing is stored about it, or if the worker was created without a task.
+    """
+    if edge.message_id is not None:
+        found = db.query(InboxModel.status).filter(InboxModel.id == edge.message_id).first()
+        return found[0] if found else None
+    row = db.query(TerminalModel.initial_delivery_json).filter_by(id=edge.worker_id).first()
+    try:
+        return (_json.loads((row and row[0]) or "null") or {}).get("state")
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _take_over(db: Session, edge: Any) -> None:
+    """Give an OPEN, unarmed ``edge`` the state that its message or first task has by now.
+
+    Call it after a write in the same transaction. That write holds the lock: a delivery
+    has stored its result before it, or stores it later and then finds the edge (#1977).
+    If the edge stays open although its worker is gone or did not start, its caller has
+    not been told yet: ``end_late_wait`` does that, or the start that failed.
+    """
+    if edge.message_id is None and edge.source != EdgeSource.ASSIGN.value:
+        return  # not known which message it is for
+    state = _task_state(db, edge)
+    lost = db.query(TerminalModel.id).filter_by(id=edge.worker_id).first() is None
+    if not lost and state not in ("delivered", "failed"):
+        return
+    since = db.query(InboxModel.id).filter(
+        InboxModel.sender_id == edge.worker_id,
+        InboxModel.receiver_id == edge.caller_id,
+        InboxModel.id > (edge.message_id or 0),
+    )
+    answers = since.filter(InboxModel.is_system_notice == 0)
+    # Only the notice about a failed start has no "[CAO ...]" in front.
+    told_of_its_end = since.filter(
+        InboxModel.is_system_notice == 1,
+        or_(
+            InboxModel.message.startswith("[CAO worker ended]", autoescape=True),
+            ~InboxModel.message.startswith("[CAO ", autoescape=True),
+        ),
+    )
+    coming = answers.filter(InboxModel.status == MessageStatus.PENDING.value)
+    newest = coming.order_by(InboxModel.id.desc()).first()
+    if state == "failed" and edge.message_id is not None:  # its sender is told on its own
+        edge.state = EdgeState.WORKER_ENDED.value
+    elif answers.filter(InboxModel.status == MessageStatus.DELIVERED.value).first():
+        edge.state = EdgeState.REPLIED.value
+    elif newest:
+        edge.reply_message_id = newest[0]
+    elif (lost or state == "failed") and told_of_its_end.first():
+        edge.state = EdgeState.WORKER_ENDED.value
+    if edge.state != EdgeState.OPEN.value:
+        edge.closed_at = _utcnow()
+    elif state == "delivered":
+        edge.delivered_at = _utcnow()
+
+
 def create_delegation_edge(
     caller_id: str,
     worker_id: str,
@@ -5337,7 +5400,10 @@ def create_delegation_edge(
     reason: EdgeReason = EdgeReason.NO_CALLBACK,
     message_id: Optional[int] = None,
 ) -> DelegationEdge:
-    """Insert an OPEN, unarmed edge caller -> worker."""
+    """Insert an edge caller -> worker: OPEN and unarmed, unless its task was faster.
+
+    What is already stored about the task or message counts (``_take_over``).
+    """
     with SessionLocal() as db:
         row = DelegationEdgeModel(
             caller_id=caller_id,
@@ -5378,6 +5444,7 @@ def create_delegation_edge(
                     db.add(row)
                     db.flush()
                     row.receipt_after_id = -1
+        _take_over(db, row)
         edge = _edge_from_row(row)
         db.commit()
         _event(
@@ -5386,6 +5453,8 @@ def create_delegation_edge(
             subject_id=str(edge.id),
             payload={"caller_id": caller_id, "worker_id": worker_id, "source": source.value},
         )
+        if edge.state != EdgeState.OPEN:
+            _closed_event(edge.id, edge.state)
         return edge
 
 
@@ -5609,6 +5678,9 @@ def clear_reply_in_flight(message_ids: List[int], keep_open: bool = False) -> Li
                 if db.get(TerminalModel, edge.worker_id):
                     edge.state = EdgeState.WORKER_ENDED
                     row.state, row.closed_at = edge.state.value, _utcnow()
+            elif row.message_id is None and _task_state(db, row) == "failed":
+                # It answered although its start failed: only its next stop can end this wait.
+                row.delivered_at = row.delivered_at or _utcnow()
         db.commit()
         for edge in [e for e in edges if e.state != EdgeState.OPEN]:
             _closed_event(edge.id, edge.state)
@@ -6022,8 +6094,8 @@ def was_asked_something_else(edge: DelegationEdge) -> bool:
     """True if the worker's last answer may not be for ``edge``, whose wait has started.
 
     Either another wait on the worker, or an older one of the worker itself, still
-    had no reply when this one started. Or this wait was opened late, after the
-    worker had its first task and then another message.
+    had no reply when this one started. Or this wait was opened or started late, after
+    the worker had its first task or message and then another message.
     """
     with SessionLocal() as db:
         other, start = DelegationEdgeModel, edge.delivered_at
@@ -6040,13 +6112,13 @@ def was_asked_something_else(edge: DelegationEdge) -> bool:
                 or_(InboxModel.id.is_(None), InboxModel.created_at > start),
             )
         )
-        since_the_task = db.query(InboxModel.id).filter(
+        since_then = db.query(InboxModel.id).filter(
             InboxModel.receiver_id == edge.worker_id,
             InboxModel.status == MessageStatus.DELIVERED.value,
-            InboxModel.created_at < edge.created_at,
+            InboxModel.created_at < (start if edge.message_id else edge.created_at),
+            InboxModel.id > (edge.message_id or 0),
         )
-        late = edge.message_id is None and since_the_task.first()
-        return bool(late or at_the_same_time.first())
+        return bool(since_then.first() or at_the_same_time.first())
 
 
 def find_any_edge(caller_id: str, worker_id: str) -> Optional[DelegationEdge]:

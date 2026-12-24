@@ -48,6 +48,8 @@ A follow-up that you send a worker while an earlier message from it still waits 
 
 A follow-up's wait starts after CAO has typed it and checked that the worker picked it up, which can take several seconds, or when the worker marks it.
 
+A task can be faster than the wait for it. So when a wait opens, it takes over what CAO has stored about its task or message by then (issue #1977). It starts if the text was typed, it ends if the worker has already answered, and if the worker no longer exists, it ends with a notice.
+
 ### After a Restart
 
 Storing a message, opening its wait, typing it and closing the wait are separate database writes, so `cao-server` can stop between any two of them. At its next start, before its regular deliveries begin, it puts the open waits right. (On herdr, the notices below can already be typed while it does this.) The first start after an upgrade also does this for waits left over from earlier restarts, so you can get one notice about an old wait. If many workers have ended, that start can take tens of seconds (up to 40 s for 500 of them in a test), and the server answers nothing until it is done.

@@ -444,10 +444,29 @@ def on_send_message(sender_id: str, receiver_id: str, message_id: int, expect_re
 
     metadata = get_terminal_metadata(receiver_id) or {}
     if metadata.get("caller_id") == sender_id or expect_reply:
-        create_delegation_edge(
-            sender_id, receiver_id, EdgeSource.SEND_MESSAGE, message_id=message_id
+        edge = try_twice(
+            lambda: create_delegation_edge(
+                sender_id, receiver_id, EdgeSource.SEND_MESSAGE, message_id=message_id
+            )
         )
+        end_late_wait(edge)
         refresh_waiting_labels([sender_id])
+
+
+def end_late_wait(edge: DelegationEdge, registry: PluginRegistry | None = None) -> None:
+    """End a wait that was opened when its worker was gone, and tell the caller once.
+
+    Nothing else would end it. A caller that knew already has no open wait by now.
+    An error is only logged: the worker or message is stored, and the next start ends it.
+    """
+    try:
+        if get_terminal_metadata(edge.worker_id) is None:
+            text = build_worker_ended_message(edge.worker_id, None, "ended", None)
+            ended = (edge, EdgeState.WORKER_ENDED, edge.worker_id, text)
+            if try_twice(lambda: _close_and_notify(*ended)):
+                _deliver(edge.caller_id, edge.worker_id, registry)
+    except Exception as exc:  # noqa: BLE001 - see above
+        logger.warning("delegation: could not end wait %s: %s", edge.id, type(exc).__name__)
 
 
 def _last_response(terminal_id: str) -> Optional[str]:
