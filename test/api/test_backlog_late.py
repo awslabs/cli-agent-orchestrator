@@ -67,6 +67,7 @@ from test.api.test_backlog_wakes import (  # noqa: F401
     tick,
     wake_events,
 )
+from test.fixtures.backlog_refresh import only_the_tests_own_passes  # noqa: F401
 from uuid import uuid4
 
 import click
@@ -75,12 +76,14 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 from cli_agent_orchestrator.cli.main import cli
+from cli_agent_orchestrator.services.backlog.refresh import RefreshLoop, active_loop
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 OFF_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "backlog_late_off"
 HOUR = 3_600
 NEEDS_YOU = f"{WORKPLACE}/needs-you"
 NEEDS_YOU_ROUTE = "/backlog/workplaces/{workplace}/needs-you"
+_REAL_REFRESH_DUE = RefreshLoop.__dict__["_refresh_due"]
 # variant: (wake block, mcp enabled, fixture)
 OFF_VARIANTS = {
     "absent": (None, False, "off"),
@@ -250,6 +253,27 @@ def test_off_invalid_and_unavailable_match_the_3a1_head(own_needs_you, tmp_path,
     assert not tables(database) & WAKE_TABLES
     assert late_events(database) == []
     assert found == json.loads((OFF_FIXTURES / f"{fixture}.json").read_text())
+
+
+def test_a_scheduled_pass_before_the_source_update_stales_the_attempt(cao, tmp_path, clock):
+    _, settings, _ = cao
+    configure(settings, DRY | {"late_ready_hours": 0})
+    with client() as api:
+        build_world(api, tmp_path, clock)
+        assert show(api, "h-live")["attempt"]["status"] == "active"
+        clock[0] += 7 * HOUR * SECOND
+        loop = active_loop()
+        assert loop is not None and api.portal is not None
+        api.portal.call(_REAL_REFRESH_DUE, loop, ["demo"])
+
+        item = show(api, "h-live")
+        assert item["computed_at"] == clock[0]
+        assert (item["state"], item["rule"]) == ("unknown", "attempt_stale")
+        assert item["attempt"]["status_reason"] == "source_unavailable"
+
+        feed(api, 3)
+        refresh(api)
+        assert show(api, "h-live")["attempt"]["status"] == "stale"
 
 
 @pytest.mark.parametrize(
