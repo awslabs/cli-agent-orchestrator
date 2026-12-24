@@ -422,8 +422,8 @@ def _request_auth_failures_in_source(
     same through server.py's ``_long_to_thread`` is recorded, and its ``headers=`` keyword is
     checked like a direct call's.
     A request is also read through the bearer census's ``_requests_call_view``, so the shapes
-    the census, the scope guard, the launch guard and the create-timeout scanner read are read
-    here too: a
+    the census, the scope guard, the launch guard (through ``_call_through_a_hop``, which the
+    view is built on) and the create-timeout scanner read are read here too: a
     ``functools.partial(requests.<verb>, ...)`` (``partial`` bare or as ``functools.partial``),
     standing alone or handed to ``to_thread``, ``_long_to_thread`` or ``loop.run_in_executor``,
     and a bare ``run_in_executor(executor, requests.<verb>, ...)``. The keywords checked are the

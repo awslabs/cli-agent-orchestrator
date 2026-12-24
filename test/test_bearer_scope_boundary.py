@@ -24,9 +24,9 @@ from test.test_bearer_call_site_census import _requests_calls
 import pytest
 
 # What a request looks like through a thread hop, ``functools.partial`` or ``run_in_executor`` is
-# read by the census's view (``_requests_calls``), which the launch guard, the workflow-auth guard
-# and the create-timeout scanner also use, so they all agree on it and a new shape is taught to
-# one place.
+# read by the census's view (``_requests_calls``), which the workflow-auth guard and the
+# create-timeout scanner also use; the launch guard reads the call that view is built on
+# (``_call_through_a_hop``). So they all agree on it, and a new shape is taught to one place.
 SRC = Path(__file__).resolve().parents[1] / "src" / "cli_agent_orchestrator"
 UNSCOPED = {"_auth_headers"}
 SCOPED = {"_auth_headers_for", "_inbox_headers"}

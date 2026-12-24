@@ -29,9 +29,10 @@ The scan is an AST walk over KNOWN SHAPES, not a behavior test. It recognises:
   any case (``requests.request("POST", ...)``, ``_request_json("post", ...)``).
   The same two rules apply through a worker thread: ``requests.<verb>`` handed to
   ``to_thread``, ``functools.partial`` or ``run_in_executor`` is read as the call it
-  makes (through the bearer census's view), and a callable whose name contains
-  ``post`` handed to one of those (``to_thread(_post_json, url, ...)``, a ``partial``
-  of it, in a hop or alone) is a POST too, whatever ``to_thread`` is imported as. A
+  makes (through the bearer census's view), and any other named callable whose name
+  contains ``post`` handed to one of those (``to_thread(_post_json, url, ...)``, a
+  ``partial`` of it, in a hop or alone) is a POST too, read as the call it makes through
+  the census's ``_call_through_a_hop``, whatever ``to_thread`` is imported as. A
   helper that hands the call on under a name without ``post`` is not seen;
 - a create route as a string or f-string whose shape (interpolations reduced to
   ``{}``, any query string dropped) ends in ``/sessions`` or
@@ -60,8 +61,7 @@ import ast
 import re
 from pathlib import Path
 from test.test_bearer_call_site_census import (
-    _hop,
-    _is_partial,
+    _call_through_a_hop,
     _requests_call_view,
     _to_thread_aliases,
 )
@@ -175,47 +175,25 @@ def _shape(node: ast.AST, module_strings: Dict[str, str]) -> str:
     return ""
 
 
-def _handed_to_a_thread(call: ast.Call, to_thread_names: FrozenSet[str] = frozenset()) -> str:
-    """The name of the helper ``call`` hands to a worker thread, or ``""`` if it hands none.
-
-    ``to_thread(f, ...)``, ``_long_to_thread(f, ...)`` (or ``to_thread`` under another name),
-    ``loop.run_in_executor(executor, f, ...)``, and a ``functools.partial(f, ...)`` standing alone.
-    The hop and partial shapes are the bearer census's, not copied. A partial handed to a hop is
-    not unwrapped here: it is a call node of its own, which the scan visits, and read as a
-    standing-alone partial. Anything of the form ``requests.<attr>`` is not a helper: the
-    census's view reads ``requests.<verb>`` as the call it makes, so it is left to the view and
-    this returns ``""``.
-    """
-    hop = _hop(call, to_thread_names)
-    handed = hop[0] if hop else None
-    if handed is None and _is_partial(call.func) and call.args:
-        handed = call.args[0]
-    if handed is None:
-        return ""
-    if (
-        isinstance(handed, ast.Attribute)
-        and isinstance(handed.value, ast.Name)
-        and handed.value.id == "requests"
-    ):
-        return ""
-    return _callee_name(handed)
-
-
 def _is_post_call(call: ast.Call, to_thread_names: FrozenSet[str] = frozenset()) -> bool:
     # A POST handed to a worker thread is the same create: ``to_thread(requests.post, url, ...)``,
     # ``functools.partial(requests.post, url, ...)`` and ``run_in_executor`` are read as the
     # ``requests.post(...)`` call they make, through the bearer census's view, which the other
     # guards over this call shape use too. ``to_thread_names`` are the names ``to_thread`` is
-    # imported under in the module (``_to_thread_aliases``). A helper handed to a hop the same way,
-    # ``to_thread(_post_json, url, ...)``, is read by its name below. Any call that is neither is
-    # read as written.
+    # imported under in the module (``_to_thread_aliases``).
     call_made = _requests_call_view(call, to_thread_names)
     if call_made is not None:
         call = call_made
-    elif "post" in _handed_to_a_thread(call, to_thread_names).lower():
-        # A helper handed to a hop the same way: ``to_thread(_post_json, url, ...)``, the same
-        # through ``functools.partial`` or ``run_in_executor``. Its name is read like a direct call's.
-        return True
+    else:
+        # A helper handed to a hop the same way, ``to_thread(_post_json, url, ...)``, is read as
+        # the call it makes, by the census's ``_call_through_a_hop`` (the one read of a hop, a
+        # ``partial`` or a ``run_in_executor`` that the launch guard uses too), and then like a
+        # direct call: by its name below. ``requests.<attr>`` is left to the view above, which
+        # owns it, so that this scan cannot go on seeing those hops if the view stops reading
+        # them. Any call that is neither is read as written.
+        handed = _call_through_a_hop(call, to_thread_names)
+        if handed is not None and not _is_requests_attribute(handed.func):
+            call = handed
     if "post" in _callee_name(call.func).lower():
         return True
     arguments: Iterable[ast.AST] = (*call.args, *(kw.value for kw in call.keywords))
@@ -224,6 +202,15 @@ def _is_post_call(call: ast.Call, to_thread_names: FrozenSet[str] = frozenset())
         and isinstance(argument.value, str)
         and argument.value.lower() == "post"
         for argument in arguments
+    )
+
+
+def _is_requests_attribute(func: ast.AST) -> bool:
+    """``requests.<anything>``: the census's view reads those, not the helper rule."""
+    return (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "requests"
     )
 
 

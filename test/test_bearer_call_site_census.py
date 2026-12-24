@@ -111,14 +111,18 @@ def _is_partial(func: ast.AST) -> bool:
     )
 
 
-def _partial_of_requests(expr: ast.AST) -> ast.Call | None:
-    """``expr`` if it is ``partial(requests.<verb>, ...)``, else ``None``."""
+def _partial_of(expr: ast.AST) -> ast.Call | None:
+    """``expr`` if it is ``partial(<name or attribute>, ...)``, else ``None``.
+
+    What it binds may be any callable that is named: ``requests.get``, ``_post_json``,
+    ``client.post``. ``partial`` of a call, a lambda or another partial is not named, and is not
+    read.
+    """
     if (
         isinstance(expr, ast.Call)
         and _is_partial(expr.func)
         and expr.args
-        and isinstance(expr.args[0], ast.Attribute)
-        and _is_requests_call(ast.Call(func=expr.args[0], args=[], keywords=[]))
+        and isinstance(expr.args[0], (ast.Name, ast.Attribute))
     ):
         return expr
     return None
@@ -129,8 +133,8 @@ def _to_thread_aliases(tree: ast.AST) -> frozenset[str]:
 
     ``from asyncio import to_thread as tt`` makes ``tt(requests.get, url)`` the same hop. A call
     has no way to know that, so every reader derives the names once from the module it has
-    already parsed, with this, and passes them to ``_requests_call_view`` and ``_hop_partial``.
-    ``_requests_calls`` does it for the readers that walk a tree through it.
+    already parsed, with this, and passes them to ``_call_through_a_hop``, ``_requests_call_view``
+    and ``_hop_partial``. ``_requests_calls`` does it for the readers that walk a tree through it.
     """
     return frozenset(
         alias.asname
@@ -165,9 +169,59 @@ def _hop(
 def _hop_partial(
     node: ast.AST, to_thread_names: frozenset[str] | set[str] = frozenset()
 ) -> ast.Call | None:
-    """The ``partial(requests.<verb>, ...)`` a thread hop was handed, if that is what it was."""
+    """The ``partial(<callable>, ...)`` a thread hop was handed, if that is what it was.
+
+    The hop and the partial inside it each read as the call they make
+    (``_call_through_a_hop``); a reader that counts calls skips the inner one, which is the
+    same request and sees only the partial's own keywords.
+    """
     hop = _hop(node, to_thread_names) if isinstance(node, ast.Call) else None
-    return _partial_of_requests(hop[0]) if hop else None
+    return _partial_of(hop[0]) if hop else None
+
+
+def _call_through_a_hop(
+    node: ast.AST, to_thread_names: frozenset[str] | set[str] = frozenset()
+) -> ast.Call | None:
+    """The call ``node`` makes by handing a named callable to a worker thread, or ``None``.
+
+    ``asyncio.to_thread(f, url, json=...)``, ``_long_to_thread`` or ``to_thread`` under another
+    name (``to_thread_names``), ``loop.run_in_executor(executor, f, url)``, and
+    ``functools.partial(f, url, json=...)`` standing alone or handed to one of those, are each
+    read as ``f(url, json=...)``: the arguments bound in the partial, then those the hop adds,
+    and a keyword the hop passes replaces the one the partial binds, as it does when the partial
+    is called. ``f`` is a name or an attribute (``_post_json``, ``requests.get``, ``client.post``),
+    whatever it is: the caller decides whether it is the call it is looking for. A direct call is
+    not a hop and gives ``None``. The result has the location of ``node``.
+
+    This is the one place that reads what a hop hands to a thread. ``_requests_call_view`` (for
+    ``requests.<verb>``) is built on it. The launch guard reads it for every launch POST,
+    ``requests`` or a helper such as ``_post_json``, and the create-timeout scanner reads it for a
+    helper, so no reader can disagree with another about a hop, a ``partial`` or a
+    ``run_in_executor``.
+    """
+    if not isinstance(node, ast.Call):
+        return None
+    own = _partial_of(node)
+    if own is not None:
+        view = ast.Call(func=own.args[0], args=own.args[1:], keywords=own.keywords)
+        return ast.copy_location(view, node)
+    hop = _hop(node, to_thread_names)
+    if hop is None:
+        return None
+    target, args, keywords = hop
+    bound = _partial_of(target)
+    if bound is not None:
+        # A keyword the hop passes replaces the same keyword bound in the partial.
+        passed = {keyword.arg for keyword in keywords if keyword.arg is not None}
+        kept = [keyword for keyword in bound.keywords if keyword.arg not in passed]
+        view = ast.Call(
+            func=bound.args[0], args=[*bound.args[1:], *args], keywords=[*kept, *keywords]
+        )
+    elif isinstance(target, (ast.Name, ast.Attribute)):
+        view = ast.Call(func=target, args=args, keywords=keywords)
+    else:
+        return None
+    return ast.copy_location(view, node)
 
 
 def _requests_call_view(
@@ -185,36 +239,21 @@ def _requests_call_view(
     for a partial standing alone and for one handed to ``to_thread``, ``_long_to_thread`` or
     ``run_in_executor``. A partial of anything but a ``requests`` verb is not a request.
 
-    This view is shared: this census, ``test_bearer_scope_boundary.py``,
-    ``test_launch_path_invariant.py``, ``test/api/test_workflow_authoring_client_auth.py`` and
-    ``test_synchronous_create_timeout_boundary.py`` all read requests through it. Teach a new
-    shape here, and add a case to each.
+    The hop and partial shapes are read by ``_call_through_a_hop``, and this keeps the ones that
+    make a ``requests.<verb>`` call. Readers: this census, ``test_bearer_scope_boundary.py``,
+    ``test/api/test_workflow_authoring_client_auth.py`` and ``test_synchronous_create_timeout_boundary.py``
+    read requests through this view; ``test_launch_path_invariant.py`` reads
+    ``_call_through_a_hop`` itself, and the create-timeout scanner reads it as well for a POST
+    helper such as ``_post_json``; ``test_orchestrated_input_guard_invariants.py`` shares only
+    ``_to_thread_aliases``. Teach a new shape in ``_call_through_a_hop``, and add a case to each
+    reader.
     """
     if not isinstance(node, ast.Call):
         return None
     if _is_requests_call(node):
         return node
-    own = _partial_of_requests(node)
-    if own is not None:
-        view = ast.Call(func=own.args[0], args=own.args[1:], keywords=own.keywords)
-        return ast.copy_location(view, node)
-    hop = _hop(node, to_thread_names)
-    if hop is None:
-        return None
-    target, args, keywords = hop
-    bound = _partial_of_requests(target)
-    if bound is not None:
-        # A keyword the hop passes replaces the same keyword bound in the partial.
-        passed = {keyword.arg for keyword in keywords if keyword.arg is not None}
-        kept = [keyword for keyword in bound.keywords if keyword.arg not in passed]
-        view = ast.Call(
-            func=bound.args[0], args=[*bound.args[1:], *args], keywords=[*kept, *keywords]
-        )
-    elif isinstance(target, ast.Attribute):
-        view = ast.Call(func=target, args=args, keywords=keywords)
-    else:
-        return None
-    return ast.copy_location(view, node) if _is_requests_call(view) else None
+    view = _call_through_a_hop(node, to_thread_names)
+    return view if view is not None and _is_requests_call(view) else None
 
 
 def _requests_calls(tree: ast.AST):
