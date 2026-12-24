@@ -53,6 +53,59 @@ pytestmark = [pytest.mark.e2e, pytest.mark.must_run("e2e-claude-fake")]
 # "opus"), so no alias mapping can hide whether the chosen value reached the request.
 MODEL = "test-vendor/shelf-e2e-model:1.0"
 
+#: What may sit between ``ECHO:`` and the marker on the RAW screen: whitespace, any
+#: ECMA-48 CSI (params 0x30-3F, intermediates 0x20-2F, final 0x40-7E) or an OSC
+#: ended by BEL or ST. 2.1.352 moves the cursor there (``ECHO:\x1b[9G<marker>``)
+#: where 2.1.139 printed a space; a later pin's styling or hyperlinks must not turn
+#: the match into a false 90s timeout.
+ECHO_GAP = r"(?:\s|\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))*"
+
+
+def _echoed_on_screen(marker: str, output: str) -> bool:
+    return re.search("ECHO:" + ECHO_GAP + re.escape(marker), output) is not None
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        " ",
+        "\x1b[9G",
+        "\x1b[38;5;248m ",
+        "\x1b]8;;https://example.invalid\x07",
+        "\x1b]8;;\x1b\\",
+        "\x1b[<5 q",
+        "\x1b[2 @",
+        "\r\n\x1b[2B",
+    ],
+    ids=[
+        "space",
+        "cursor-column",
+        "sgr",
+        "osc8-bel",
+        "osc8-st",
+        "csi-private",
+        "csi-intermediate",
+        "newline",
+    ],
+)
+def test_the_echo_match_skips_any_escape_between_echo_and_the_marker(gap):
+    assert _echoed_on_screen("shelf-ask-abc", f"ECHO:{gap}shelf-ask-abc")
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "ECHO: shelf-ask-other",
+        "ECHO:xshelf-ask-abc",
+        "ECHO:\x1b[9Gxshelf-ask-abc",
+        "ECHO:\x1b]8;;unterminated shelf-ask-abc",
+        "shelf-ask-abc",
+    ],
+    ids=["other-marker", "printable", "printable-after-csi", "unterminated-osc", "no-echo"],
+)
+def test_the_echo_match_rejects_anything_else(output):
+    assert not _echoed_on_screen("shelf-ask-abc", output)
+
 
 def _wait_for(
     predicate: Callable[[], Tuple[bool, Any]], timeout: float = 90, name: str = "condition"
@@ -147,13 +200,7 @@ def test_a_model_chosen_at_start_reaches_claude_code(shelf, claude_cao_server, f
             output = requests.get(
                 f"{base}/terminals/{conductor}/output", params={"mode": "full"}, timeout=10
             ).json()["output"]
-            # The raw screen, not text: 2.1.352 moves the cursor between "ECHO:" and
-            # the marker (``ECHO:\x1b[9G<marker>``) where 2.1.139 printed a space.
-            # Any whitespace, ECMA-48 CSI (params 0x30-3F, intermediates 0x20-2F,
-            # final 0x40-7E) or OSC (ended by BEL or ST), so a later pin's styling
-            # or hyperlinks do not turn this into a false 90s timeout.
-            gap = r"(?:\s|\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))*"
-            return bool(re.search("ECHO:" + gap + re.escape(marker), output)), output[-400:]
+            return _echoed_on_screen(marker, output), output[-400:]
 
         _wait_for(echoed, name="the scripted reply on the conductor's screen")
     finally:
