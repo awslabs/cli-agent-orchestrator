@@ -442,10 +442,23 @@ def test_a_reply_does_not_wait_for_a_busy_thread_pool(home, monkeypatch, read):
         await busy
 
     monkeypatch.setattr(memory_gateway, "_write_receipt", write_with_a_busy_pool)
+    waits = []
+    real_asyncio = memory_gateway.asyncio
+
+    async def wait(jobs, *, timeout=None, **kwargs):
+        waits.append(timeout)
+        return await real_asyncio.wait(jobs, timeout=timeout, **kwargs)
+
+    class Asyncio:
+        def __getattr__(self, name):
+            return wait if name == "wait" else getattr(real_asyncio, name)
+
+    monkeypatch.setattr(memory_gateway, "asyncio", Asyncio())
     # The end of ``asyncio.run`` lets the pool finish, so a late receipt would be there.
     assert getattr(home, read)() == expected
 
-    assert 0.2 <= written[0] < 5
+    assert waits == [0.25]  # one wait of 250 ms for a free thread; a busy machine can't change it
+    assert written[0] >= 0.2  # it did wait
     assert len(home.events()) == 1
     assert _receipts()._lost == 1
 
@@ -1895,22 +1908,23 @@ def test_recalls_that_return_nothing_to_an_agent_write_nothing(home, monkeypatch
     assert home.kinds() == ["recall_served"]
 
 
-def test_a_locked_database_still_returns_the_recall_and_leaves_a_gap(home):
+def test_a_locked_database_still_returns_the_recall_and_leaves_a_gap(home, monkeypatch):
     expected = home.recall()
     home.sql(f"delete from {NOTES}")
     home.sql(f"delete from {EVENTS}")
     blocker = sqlite3.connect(home.db, isolation_level=None)
     try:
         blocker.execute("begin immediate")
-        started = time.monotonic()
+        opened = _lock_waits(monkeypatch)
         replies = [home.recall(), home.recall()]
-        elapsed = time.monotonic() - started
     finally:
         blocker.rollback()
         blocker.close()
 
     assert replies == [expected, expected]
-    assert elapsed < 2.0
+    # One 250 ms wait for each, far from SQLite's 5 s default, and no second try.
+    assert [asked["waits"] for asked in opened] == [[0.25], [0.25]]
+    assert [asked["begins"] for asked in opened] == [["BEGIN IMMEDIATE"]] * 2
     assert home.events() == []
 
     assert home.recall() == expected
@@ -2092,15 +2106,21 @@ def test_blanking_after_a_recall_asks_for_the_lock_once(home, monkeypatch, caplo
         blocker.execute("begin immediate")
 
     _after_the_receipt(monkeypatch, forget_all_and_lock)
+    opened = _lock_waits(monkeypatch)
     try:
-        started = time.monotonic()
         assert home.recall() == expected
-        elapsed = time.monotonic() - started
     finally:
         blocker.rollback()
         blocker.close()
 
-    assert elapsed < 1.2  # six waits of 250 ms would be 1.5 s
+    # The receipt, one look and one try at the write lock for all names; six tries for six
+    # notes would be 1.5 s.
+    assert [asked["begins"] for asked in opened] == [
+        ["BEGIN IMMEDIATE"],
+        ["BEGIN"],
+        ["BEGIN IMMEDIATE"],
+    ]
+    assert all(asked["waits"][0] == 0.25 and sum(asked["waits"]) <= 0.5 for asked in opened)
     assert [m for m in caplog.messages if "usage receipt" in m] == [
         "A forgotten note's name may still be in the memory usage receipts: OperationalError"
     ]
