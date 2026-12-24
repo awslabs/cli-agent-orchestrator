@@ -25,6 +25,7 @@ Run locally (``claude`` on PATH, or ``CAO_E2E_CLAUDE_BIN``):
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 import uuid
@@ -103,6 +104,16 @@ def _start(
     return started
 
 
+# Claude Code draws "ECHO: <marker>" with a cursor move, not a space, after the colon
+# (for example "ECHO:\x1b[9Gshelf-ask-..."), so the raw output never holds the plain text.
+_CSI_OR_SPACE = r"(?:\x1b\[[0-9;?]*[A-Za-z]|\s)*"
+
+
+def _echoed(output: str, marker: str) -> bool:
+    """Whether the raw terminal ``output`` shows the fake model's ``ECHO: <marker>`` reply."""
+    return re.search("ECHO:" + _CSI_OR_SPACE + re.escape(marker), output) is not None
+
+
 def _turns_with(fake_llm: FakeAnthropicServer, marker: str) -> List[Dict[str, Any]]:
     """Agent turns that carry ``marker``. Claude Code also sends side requests (titles and the
     like) with other models, so a test reads only the turns of its own message."""
@@ -146,7 +157,7 @@ def test_a_model_chosen_at_start_reaches_claude_code(shelf, claude_cao_server, f
             output = requests.get(
                 f"{base}/terminals/{conductor}/output", params={"mode": "full"}, timeout=10
             ).json()["output"]
-            return f"ECHO: {marker}" in output, output[-400:]
+            return _echoed(output, marker), output[-400:]
 
         _wait_for(echoed, name="the scripted reply on the conductor's screen")
     finally:
