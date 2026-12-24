@@ -1527,7 +1527,7 @@ compilation and the local CLI without `--approved-rule` refuse such writes;
 forget is also refused. Vault migration with `--delete-source` fails for listed
 keys: the vault copy is already written and counted as migrated, but the attempted
 forget is refused and the item is also counted failed; both copies remain. A
-global-scope vault binding instead causes v2 to
+global-scope vault binding causes v2 to
 skip pinned native rulings; fixture quarantine and a `supersedes` relationship
 can also unpin a listed rule without changing its text. The operator can change a listed global rule through the local
 `cao memory store … --approved-rule` command. A listed ruling must fit on one

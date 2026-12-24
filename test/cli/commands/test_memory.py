@@ -5,6 +5,9 @@ CLI command tests mock MemoryService to isolate command logic.
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from test.fixtures.vault_factory import build_vault_fixture
@@ -1108,3 +1111,46 @@ class TestNonAccessingInspection:
 
     def test_default_passes_false(self, monkeypatch):
         self._assert_record_access(monkeypatch, None)
+
+
+_STORE_TWICE = """
+import shutil, sys
+
+assert shutil.which("claude") == sys.argv[1], "a real model CLI must never run here"
+from cli_agent_orchestrator.cli.commands.memory import store_note
+from cli_agent_orchestrator.clients.database import init_db
+from cli_agent_orchestrator.services.settings_service import get_compile_mode
+
+assert get_compile_mode() == "llm"
+init_db()
+for content in ("first text", "second text"):
+    store_note.main([content, "--scope", "global", "--key", "deploy-state"], standalone_mode=False)
+print("done")
+"""
+
+
+def test_store_on_an_existing_note_ends(tmp_path):
+    """``asyncio.run`` cancels a compile that is starting; Python 3.12 then waits forever."""
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\nexec /bin/sleep 5\n")
+    fake.chmod(0o755)
+    env = {
+        **os.environ,
+        "CAO_HOME_DIR": str(tmp_path / "cao"),
+        "CAO_MEMORY_COMPILE_MODE": "llm",
+        "HOME": str(tmp_path),
+        "PATH": str(fake.parent),
+    }
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _STORE_TWICE, str(fake)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("the second store did not end within 60 s")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[-1] == "done"

@@ -116,6 +116,7 @@ def store_note(
                 kind=kind,
                 terminal_context=_cwd_context(),
                 _approved_rule=approved_rule,
+                _background_compile=False,  # this loop ends with the save
             )
         )
     except MemoryPartialWriteError as error:
