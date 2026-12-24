@@ -101,9 +101,8 @@ jobs:
       # call. It covers what mock_cli cannot: CAO's real launch command, Claude's
       # startup screens, MCP wiring and the status parser on the real CLI.
       # It covers only the Claude Code version pinned in the action
-      # (CLAUDE_CODE_VERSION). No screen layout that claude_code.py handles from a
-      # later release is exercised here until the pin moves, for example 2.1.212's
-      # own-line effort footer, 2.1.310's permission footer or 2.1.352's bypass dialog.
+      # (CLAUDE_CODE_VERSION). A screen layout that claude_code.py handles from a
+      # release after the pin is not exercised here until the pin moves.
       - name: Install Claude Code
         timeout-minutes: 4
         uses: ./.github/actions/install-claude-code
