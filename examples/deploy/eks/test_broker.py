@@ -38,6 +38,7 @@ os.environ.update({
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
     "CAO_PROVIDER_INIT_TIMEOUT": "180",
     "CAO_MCP_REQUEST_TIMEOUT": "240",
+    "MCP_TIMEOUT": "120000",
     "CAO_ELASTIC_REAPER_INTERVAL": "1",
     "CAO_ELASTIC_COMPLETION_TIMEOUT": "3",
 })
@@ -251,6 +252,8 @@ check("all four model tiers pinned",
                                "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL")))
 check("both timeouts forwarded",
       env.get("CAO_PROVIDER_INIT_TIMEOUT") == "180" and env.get("CAO_MCP_REQUEST_TIMEOUT") == "240")
+check("Claude Code's MCP startup timeout forwarded",
+      env.get("MCP_TIMEOUT") == "120000", env.get("MCP_TIMEOUT"))
 check("max terminals still 1", env.get("CAO_MAX_TERMINALS") == "1")
 check("worker memory uses the authenticated broker gateway",
       env.get("CAO_MEMORY_API_URL") == "http://cao-worker-broker:9890",
