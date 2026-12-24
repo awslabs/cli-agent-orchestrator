@@ -420,6 +420,7 @@ class TestReaderLoopCoalescing:
         events on the floor.
         """
         monkeypatch.setattr("cli_agent_orchestrator.services.fifo_reader.FIFO_DIR", tmp_path)
+        monkeypatch.setattr("cli_agent_orchestrator.services.fifo_reader._COALESCE_WINDOW", 1.0)
 
         fifo_path = tmp_path / "term-coalesce.fifo"
         os.mkfifo(fifo_path)
@@ -454,13 +455,15 @@ class TestReaderLoopCoalescing:
             try:
                 for i in range(10):
                     os.write(wfd, f"frame-{i}".encode())
-                    time.sleep(0.002)  # 2ms — well below the coalesce window
+                    time.sleep(0.002)  # 2ms — well below the patched 1s coalesce window
                 # Let the reader flush.
                 time.sleep(0.2)
             finally:
                 os.close(wfd)
                 stop_flag.set()
                 reader.join(timeout=2.0)
+
+        assert not reader.is_alive()
 
         # 10 writes must NOT produce 10 publishes.
         assert len(published) < 10, (
