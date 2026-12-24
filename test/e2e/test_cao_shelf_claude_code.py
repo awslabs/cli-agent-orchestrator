@@ -149,7 +149,10 @@ def test_a_model_chosen_at_start_reaches_claude_code(shelf, claude_cao_server, f
             ).json()["output"]
             # The raw screen, not text: 2.1.352 moves the cursor between "ECHO:" and
             # the marker (``ECHO:\x1b[9G<marker>``) where 2.1.139 printed a space.
-            gap = r"(?:\s|\x1b\[[0-9;?]*[A-Za-z])*"
+            # Any whitespace, ECMA-48 CSI (params 0x30-3F, intermediates 0x20-2F,
+            # final 0x40-7E) or OSC (ended by BEL or ST), so a later pin's styling
+            # or hyperlinks do not turn this into a false 90s timeout.
+            gap = r"(?:\s|\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))*"
             return bool(re.search("ECHO:" + gap + re.escape(marker), output)), output[-400:]
 
         _wait_for(echoed, name="the scripted reply on the conductor's screen")
