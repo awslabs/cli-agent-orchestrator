@@ -5,6 +5,7 @@ episode cap, item spacing, the interval per launch) must hold for it, over a res
 and with two callers at once. The hook script itself is tested in ``test/hooks``.
 """
 
+import dataclasses
 import json
 import logging
 import re
@@ -66,6 +67,7 @@ from uuid import uuid4
 
 import pytest
 
+from cli_agent_orchestrator.services.backlog import wakes as wake_rules
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 ON = {"mode": "on"}
@@ -497,7 +499,7 @@ def test_a_claim_is_refused_with_an_identity_provider(cao, tmp_path, clock, monk
         assert everything(database) == before
 
 
-def test_a_claim_needs_the_local_token_and_its_write_scope(cao, tmp_path, clock, monkeypatch):
+def test_a_claim_needs_the_local_token_when_one_is_set(cao, tmp_path, clock, monkeypatch):
     _, settings, _ = cao
     configure(settings, ON, mcp=True)
     with client() as api:
@@ -975,6 +977,18 @@ def test_an_item_that_does_not_fit_the_line_waits_for_the_next_claim(cao, tmp_pa
             assert counts(database, name)[0] == (1 if index < len(body["items"]) else 0)
         clock[0] += 300 * SECOND
         assert keys(claimed(api))[0] == names[len(body["items"])]
+
+
+@pytest.mark.parametrize(("extra", "fits"), [(0, 2), (1, 1)])
+def test_the_line_holds_600_characters_and_not_one_more(extra, fits):
+    def item(key):
+        return wake_rules.Candidate(**{**blank, "key": key, "weight": "light", "title": "t"})
+
+    blank = {field.name: None for field in dataclasses.fields(wake_rules.Candidate)}
+    one = len(wake_rules._line("demo", "0" * 12, [wake_rules._entry("a", "light", "t")], 0))
+    second = 600 - one - len('; (light) "t"') - 1 + extra
+    found = wake_rules._fitting("demo", [item("a"), item("k" * second)])
+    assert len(found) == fits
 
 
 # ------------------------------------------------------------------ the hook's own counters
