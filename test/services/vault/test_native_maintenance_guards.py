@@ -13,6 +13,7 @@ from sqlalchemy import create_engine
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
 from cli_agent_orchestrator.services import (
     cleanup_service,
+    memory_service,
     settings_service,
     wiki_healer,
     wiki_lint,
@@ -166,13 +167,13 @@ def test_cleanup_expires_native_copy_and_preserves_vault_note(
         "resolve",
         _resolve_vault_binding,
     )
-    forget = MagicMock()
-    monkeypatch.setattr(cleanup_service, "_forget_sync", forget)
+    forget = MagicMock(return_value=memory_service.ForgetResult("absent", "native", None))
+    monkeypatch.setattr(memory_service.MemoryService, "_forget_native_memory", forget)
+    monkeypatch.setattr(memory_service.MemoryService, "_blank_usage_receipts", MagicMock())
 
     asyncio.run(cleanup_service.cleanup_expired_memories())
 
-    forget.assert_called_once()
-    assert forget.call_args.args[1:] == ("old-note", "project", "project-id", "native")
+    forget.assert_called_once_with("old-note", "project", "project-id")
     assert (
         "vault-bound memory retention preserves vault note scope=project scope_id=project-id"
         in caplog.messages
@@ -197,13 +198,13 @@ def test_cleanup_expires_only_native_copy_when_vault_config_is_unavailable(
         "get_vault_config",
         lambda: (_ for _ in ()).throw(ValueError("vault root 'missing' does not exist")),
     )
-    forget = MagicMock()
-    monkeypatch.setattr(cleanup_service, "_forget_sync", forget)
+    forget = MagicMock(return_value=memory_service.ForgetResult("absent", "native", None))
+    monkeypatch.setattr(memory_service.MemoryService, "_forget_native_memory", forget)
+    monkeypatch.setattr(memory_service.MemoryService, "_blank_usage_receipts", MagicMock())
 
     asyncio.run(cleanup_service.cleanup_expired_memories())
 
-    forget.assert_called_once()
-    assert forget.call_args.args[1:] == ("old-note", "project", "project-id", "native")
+    forget.assert_called_once_with("old-note", "project", "project-id")
     assert (
         "vault configuration unavailable; expiring native copies only: "
         "vault configuration unavailable: "

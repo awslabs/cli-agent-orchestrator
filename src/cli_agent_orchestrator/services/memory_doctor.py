@@ -822,7 +822,6 @@ def check_expiry(store: Store) -> dict[str, Any]:
     index_paths = sorted(base.glob("*/wiki/index.md")) if base.is_dir() else []
     for index_path in index_paths:
         container = index_path.parent.parent.name
-        container_id = "" if container in ("global", "federated") else container
         try:
             content = index_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -842,10 +841,8 @@ def check_expiry(store: Store) -> dict[str, Any]:
             if match is None:
                 not_parsed += 1
                 continue
-            parts = match.group("path").split("/")
-            scope_id = parts[1] if len(parts) >= 3 and parts[0] in ("session", "agent") else None
-            effective = scope_id or container_id
-            indexed.add((current, effective, match.group("key")))
+            scope_id = cleanup_service._index_scope_id(current, container, match.group("path"))
+            indexed.add((current, scope_id or "", match.group("key")))
             try:
                 datetime.strptime(match.group("updated"), "%Y-%m-%dT%H:%M:%SZ")
             except ValueError:
@@ -853,20 +850,19 @@ def check_expiry(store: Store) -> dict[str, Any]:
                     {
                         "key": match.group("key"),
                         "scope": current,
-                        "scope_id": effective or None,
+                        "scope_id": scope_id,
                         "type": match.group("type"),
                         "subject_to_expiry": retention.get(current) is not None
                         and match.group("type") not in permanent,
                     }
                 )
         for entry in cleanup_service._find_expired_entries(index_path, store.now):
-            scope_id = entry.get("scope_id") or container_id or None
             overdue[entry["scope"]] = overdue.get(entry["scope"], 0) + 1
             overdue_notes.append(
                 {
                     "key": entry["key"],
                     "scope": entry["scope"],
-                    "scope_id": scope_id,
+                    "scope_id": entry["scope_id"],
                     "type": entry["memory_type"],
                 }
             )

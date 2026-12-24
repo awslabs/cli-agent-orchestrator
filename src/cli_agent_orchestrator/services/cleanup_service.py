@@ -6,10 +6,11 @@ import os
 import shutil
 import stat
 from collections import Counter
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Dict, Literal, NoReturn, Optional
+from typing import TYPE_CHECKING, Any, Dict, NoReturn, Optional
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -589,17 +590,10 @@ async def cleanup_expired_memories() -> None:
             if not expired_entries:
                 continue
 
-            project_dir_name = index_path.parent.parent.name
-
             for entry in expired_entries:
                 try:
-                    # Even "global" is a valid project ID. Passing None to
-                    # forget() would resolve the server's current project.
-                    effective_scope_id = (
-                        project_dir_name if entry["scope"] == "project" else entry["scope_id"]
-                    )
+                    effective_scope_id = entry["scope_id"]
                     binding_key = (entry["scope"], effective_scope_id)
-                    target: Literal["native", "binding"] = "native"
                     if vault_config is not None:
                         resolved_binding = resolved_bindings.get(binding_key)
                         if resolved_binding is None:
@@ -619,15 +613,12 @@ async def cleanup_expired_memories() -> None:
                                     effective_scope_id,
                                 )
                                 refused_bindings.add(binding_key)
-                        else:
-                            target = "binding"
                     deleted = await asyncio.to_thread(
                         _forget_sync,
                         memory_service,
                         entry["key"],
                         entry["scope"],
                         effective_scope_id,
-                        target,
                         expected_line=entry["index_line"],
                     )
                     if not deleted:
@@ -654,20 +645,29 @@ def _forget_sync(
     key: str,
     scope: str,
     scope_id: str | None,
-    target: Literal["binding", "native"],
     *,
     expected_line: str,
 ) -> bool:
     """Expire an unchanged native topic in a worker thread."""
-    import asyncio
+    from cli_agent_orchestrator.services.memory_service import _is_memory_enabled
 
-    # Lock the exact file forget() will target, in the same order as store()
+    # Lock the exact native file in the same order as store()
     # (topic, then index). A busy topic can wait until the next cleanup.
-    if key != memory_service._sanitize_key(key):
+    if scope in ("session", "agent") and not scope_id:
+        return False
+    if not _is_memory_enabled() or key != memory_service._sanitize_key(key):
         return False
     wiki_path = memory_service.get_wiki_path(scope, scope_id, key)
+    index = memory_service.get_index_path(scope, scope_id)
+    relative = wiki_path.relative_to(index.parent.resolve()).as_posix()
+    prefix = f"- [{key}]({relative}) "
+    if not expected_line.startswith(prefix):
+        return False
+    # A removed session directory can still have SQLite metadata. Recreate
+    # the writer's lock location so a concurrent store cannot race the purge.
+    wiki_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = wiki_path.with_name(f".{wiki_path.stem}.lock")
-    with lock_path.open("a") as lock:
+    with ExitStack() as after_unlock, lock_path.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -675,18 +675,26 @@ def _forget_sync(
 
         # The index is atomically replaced. Require the same path, type and
         # timestamp that passed the retention policy, even for shared keys.
-        index = memory_service.get_index_path(scope, scope_id)
-        relative = wiki_path.relative_to(index.parent).as_posix()
-        prefix = f"- [{key}]({relative}) "
         with index.open(encoding="utf-8") as stream:
             matches = [line.rstrip("\n") for line in stream if line.startswith(prefix)]
         if matches != [expected_line]:
             return False
 
-        result = asyncio.run(
-            memory_service.forget(key=key, scope=scope, scope_id=scope_id, target=target)
-        )
+        # Only the scanned native copy is eligible, even if its binding changed.
+        # As in forget(), blank receipts on partial failure too, outside the lock.
+        after_unlock.callback(memory_service._blank_usage_receipts, key, scope, scope_id, "native")
+        result = memory_service._forget_native_memory(key, scope, scope_id)
         return result.action == "deleted"
+
+
+def _index_scope_id(scope: str, container: str, relative_path: str) -> str | None:
+    """Project IDs are container names, including 'global' and 'federated'."""
+    if scope == "project":
+        return container
+    parts = relative_path.split("/")
+    if scope in ("session", "agent") and len(parts) >= 3 and parts[0] == scope:
+        return parts[1]
+    return None
 
 
 def _find_expired_entries(index_path: Path, now: datetime) -> list[dict]:
@@ -721,14 +729,6 @@ def _find_expired_entries(index_path: Path, now: datetime) -> list[dict]:
         memory_type = match.group("type")
         updated_str = match.group("updated")
 
-        # Extract scope_id from nested path for session/agent scopes:
-        #   session/<scope_id>/<key>.md  →  scope_id
-        # Flat paths (project, global) leave entry_scope_id = None.
-        entry_scope_id: str | None = None
-        path_parts = relative_path.split("/")
-        if len(path_parts) >= 3 and path_parts[0] in ("session", "agent"):
-            entry_scope_id = path_parts[1]
-
         # Parse updated_at timestamp
         try:
             updated_at = datetime.strptime(updated_str, "%Y-%m-%dT%H:%M:%SZ").replace(
@@ -750,7 +750,9 @@ def _find_expired_entries(index_path: Path, now: datetime) -> list[dict]:
                 {
                     "key": key,
                     "scope": current_scope,
-                    "scope_id": entry_scope_id,
+                    "scope_id": _index_scope_id(
+                        current_scope, index_path.parent.parent.name, relative_path
+                    ),
                     "memory_type": memory_type,
                     "index_line": line,
                 }
