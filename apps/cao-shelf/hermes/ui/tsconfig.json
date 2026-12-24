@@ -13,7 +13,7 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
-    "types": ["vitest/globals", "@testing-library/jest-dom", "node"],
+    "types": ["vitest/globals", "node"],
     "baseUrl": ".",
     "paths": {
       "shelf-core-ui/*": ["../../shelf-core/ui/*"]

@@ -16,9 +16,10 @@ export default defineConfig({
     dedupe: ['react'],
   },
   test: {
-    environment: 'jsdom',
+    // The unit tests cover the host adapter and the bundle guard, which need no DOM. The page is
+    // rendered in jsdom by tests/page, against the built desktop/plugin.js.
+    environment: 'node',
     globals: true,
-    setupFiles: ['./test/setup.ts'],
     include: ['test/**/*.test.{ts,tsx}'],
     css: false,
     coverage: {
