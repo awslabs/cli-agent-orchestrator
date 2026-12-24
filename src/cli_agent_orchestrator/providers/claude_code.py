@@ -792,15 +792,21 @@ _TRUST_NO_EXIT_LABEL = "No, exit"
 # ("enter to confirm · esc to cancel") and the rule a named session draws under a dialog.
 # The key is followed by white space, not a word boundary: "↓" is not a word character.
 _TRUST_FOOTER_ROW = re.compile(
-    r"(?i)^[ \t]*(?:enter|esc|↑/↓)(?=\s)[^\n]*\bto (?:confirm|cancel|navigate)\b"
+    r"(?i)^[ \t]*(?:enter|esc|↑/↓)(?=\s)[^\n]*\bto (?:confirm|cancel|navigate|select)\b"
 )
-# The end of a footer that a narrow pane wrapped: one word, such as "cancel" or "cel".
-_TRUST_FOOTER_TAIL_ROW = re.compile(r"^[ \t]*[A-Za-z]+$")
+# The rest of a footer that a narrow pane wrapped, such as "to cancel" (24 columns) or
+# "ate · Esc to cancel" (the legacy footer at 30 columns): footer words, "·" and the arrow
+# keys only. A prompt box ("❯ /exit") or a rule has other characters, so it is not a tail.
+_TRUST_FOOTER_TAIL_ROW = re.compile(r"^[ \t]*[A-Za-z·↑↓][A-Za-z·↑/↓ \t]*$")
+# The end of an option row that a narrow pane wrapped: one word, such as "er" of "folder".
+_TRUST_WORD_ROW = re.compile(r"^[ \t]*[A-Za-z']+$")
+# At most this many rows of a wrapped footer follow its first row.
+_TRUST_FOOTER_TAIL_ROWS_MAX = 2
 _TRUST_RULE_ROW = re.compile(r"^[ \t]*─{8,}")
 # At most this many non-blank rows follow the trust row in a live dialog: the "No" row
 # (older versions draw it under "Yes"), the footer, a footer row that a narrow pane wrapped,
 # and a session-name rule.
-_TRUST_ROWS_BELOW_MAX = 4
+_TRUST_ROWS_BELOW_MAX = 6
 
 
 def _trust_yes_row(row: str) -> bool:
@@ -843,8 +849,9 @@ def _live_trust_option_rows(text: str) -> Optional[List[str]]:
     * the last trust row is an option row with the exact label (``Yes, I trust this folder``
       or ``Yes, I trust this repository``) and nothing after it;
     * a ``No...`` option row is next to it (above it since 2.1.351, below it before);
-    * only the dialog's own rows follow the options, in this order: the footer, one wrapped
-      footer word and a session-name rule, at most ``_TRUST_ROWS_BELOW_MAX`` rows in all;
+    * only the dialog's own rows follow the options, in this order: the footer, the rest of a
+      footer that a narrow pane wrapped (``_TRUST_FOOTER_TAIL_ROWS_MAX`` rows) and a
+      session-name rule, at most ``_TRUST_ROWS_BELOW_MAX`` rows in all;
     * the dialog's title (``_TRUST_TITLES``) is above the options, or the No row is exactly
       ``No, exit``.
 
@@ -861,16 +868,25 @@ def _live_trust_option_rows(text: str) -> Optional[List[str]]:
     options = [rows[yes_index]]
     first_option = yes_index
     # The order of the rows under the options: 0 = options, 1 = footer, 2 = footer tail,
-    # 3 = rule. Each kind can come once, and only after the kinds before it.
+    # 3 = rule. Each kind comes only after the kinds before it, and only the tail repeats.
     stage = 0
+    tail_rows = 0
+    no_tail = False
     for row in below:
         match = _TRUST_OPTION_ROW.match(row)
         if stage == 0 and match and match.group("no") and len(options) == 1:
             options.append(row)
+        elif stage == 0 and len(options) == 2 and not no_tail and _TRUST_WORD_ROW.match(row):
+            no_tail = True  # the end of a "No, don't trust this folder" row that wrapped
         elif stage == 0 and _TRUST_FOOTER_ROW.match(row):
             stage = 1
-        elif stage == 1 and _TRUST_FOOTER_TAIL_ROW.match(row):
+        elif (
+            stage in (1, 2)
+            and tail_rows < _TRUST_FOOTER_TAIL_ROWS_MAX
+            and _TRUST_FOOTER_TAIL_ROW.match(row)
+        ):
             stage = 2
+            tail_rows += 1
         elif stage in (1, 2) and _TRUST_RULE_ROW.match(row):
             stage = 3
         else:

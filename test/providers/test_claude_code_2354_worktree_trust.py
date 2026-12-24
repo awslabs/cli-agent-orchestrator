@@ -356,3 +356,33 @@ def test_a_cut_title_wrapped_inside_a_word_is_still_found():
         " enter to confirm · esc to cancel\n"
     )
     assert trust_dialog_on_screen(text) is True
+
+
+@pytest.mark.asyncio
+@patch("cli_agent_orchestrator.backends.registry._backend")
+async def test_startup_answers_the_dialog_in_a_24_column_pane(mock_backend):
+    """At 24 columns the footer wraps into "enter to confirm · esc" and "to cancel"."""
+    narrow = _narrow(strip_terminal_escapes(_screen()), 24)
+    assert "to cancel" in narrow.split("\n")[-1] or "to cancel" in narrow
+    assert trust_dialog_on_screen(narrow) is True
+    mock_backend.get_history.side_effect = [narrow, READY_SCREEN]
+
+    provider = ClaudeCodeProvider("test123", "test-session", "window-0")
+    await provider._handle_startup_prompts(idle_gap=5.0)
+
+    keys = [call.args[2] for call in mock_backend.send_special_key.call_args_list]
+    assert keys == ["Down", "Enter"]
+
+
+def test_the_legacy_footer_wrapped_at_30_columns_is_read():
+    """ "Enter to select · ↑/↓ to navigate · Esc to cancel" splits into two rows at 30 columns."""
+    text = (
+        "Do you trust the files in this folder?\n"
+        "❯ 1. Yes, I trust this folder\n"
+        "  2. No, don't trust this folder\n"
+        "Enter to select · ↑/↓ to navigate · Esc to cancel"
+    )
+    narrow = _narrow(text, 30)
+    assert "ate · Esc to cancel" in narrow
+    assert trust_dialog_on_screen(narrow) is True
+    assert trust_cursor_on_trust_row(narrow) is True
