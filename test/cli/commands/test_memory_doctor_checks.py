@@ -1255,7 +1255,8 @@ def test_usage_reports_opened_notes_from_the_receipts(store):
     }
     assert (
         f"opened: 7 times, 5 notes, since {_stamp(3)} (1 from remote nodes, 1 of forgotten notes, "
-        "1 notes no longer exist, at least 5 receipts lost; not counted: cao memory show, "
+        "1 notes no longer exist, at least 5 receipts of any kind lost; not counted: "
+        "cao memory show, "
         "the web page, memory_related and memory_map)" in text
     )
 

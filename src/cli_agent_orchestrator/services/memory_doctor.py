@@ -1112,7 +1112,7 @@ def _opened_text(opened: dict[str, Any]) -> str:
     return (
         f"{opened['count']} times, {opened['notes']} notes{since} "
         f"({opened['remote']} from remote nodes, {opened['forgotten']} of forgotten notes, "
-        f"{opened['missing']} notes no longer exist, at least {opened['lost']} receipts lost; "
+        f"{opened['missing']} notes no longer exist, at least {opened['lost']} receipts of any kind lost; "
         "not counted: cao memory show, the web page, memory_related and memory_map)"
     )
 
