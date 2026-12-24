@@ -4,8 +4,12 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from cli_agent_orchestrator.clients.database import Base, MemoryRelationshipModel
-from cli_agent_orchestrator.services import memory_service, settings_service
+from cli_agent_orchestrator.clients.database import Base, MemoryRelationshipModel, VaultNoteModel
+from cli_agent_orchestrator.services import (
+    memory_relationship_service,
+    memory_service,
+    settings_service,
+)
 from cli_agent_orchestrator.services.memory_service import (
     MemoryAmbiguousScopeError,
     MemoryNotFoundError,
@@ -178,3 +182,59 @@ async def test_an_ambiguous_scope_names_the_key_that_matched(open_vault, tmp_pat
         await service.get_memory("my--key", terminal_context={"cwd": str(tmp_path)})
 
     assert caught.value.key == "my--key"
+
+
+@pytest.fixture
+def excluded_keys(engine):
+    """Read the keys of the notes that were forgotten."""
+
+    def read() -> set[str]:
+        with sessionmaker(bind=engine)() as db:
+            return {row.cao_key for row in db.query(VaultNoteModel).filter_by(status="excluded")}
+
+    return read
+
+
+@pytest.mark.asyncio
+async def test_forgetting_a_double_hyphen_note_leaves_the_other_note_alone(
+    open_vault, vault_edges, excluded_keys, engine, monkeypatch
+):
+    service = open_vault(
+        {
+            "Double": f"{DOUBLE} [[Other]]",
+            "Single": f"{SINGLE} [[Other]]",
+            "Other": "---\ncao: {key: other}\n---\nPlain.",
+        }
+    )
+    monkeypatch.setattr(memory_relationship_service, "SessionLocal", sessionmaker(bind=engine))
+    with sessionmaker(bind=engine)() as db:
+        # The clean-up of a native copy removes every link that is not the vault's.
+        db.query(MemoryRelationshipModel).filter_by(source_key="my-key").one().origin = "human"
+        db.commit()
+
+    for _ in range(2):  # forgetting it again must not move on to the other note
+        result = await service.forget("my--key", scope="global")
+
+        assert (result.action, result.path) == ("deindexed", "Notes/Double.md")
+        assert excluded_keys() == {"my--key"}
+        assert vault_edges() == {("my-key", "other", "active")}
+
+
+@pytest.mark.asyncio
+async def test_forget_falls_back_to_the_sanitised_key(open_vault, excluded_keys):
+    service = open_vault({"Single": SINGLE})
+
+    result = await service.forget("my--key", scope="global")
+
+    assert (result.action, result.path) == ("deindexed", "Notes/Single.md")
+    assert excluded_keys() == {"my-key"}
+
+
+@pytest.mark.asyncio
+async def test_forgetting_a_key_no_note_has_reports_it_absent(open_vault, excluded_keys):
+    service = open_vault({"Other": "---\ncao: {key: other}\n---\nPlain."})
+
+    result = await service.forget("my--key", scope="global")
+
+    assert result.action == "absent"
+    assert excluded_keys() == set()

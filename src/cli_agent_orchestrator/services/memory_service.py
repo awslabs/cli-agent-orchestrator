@@ -1067,6 +1067,16 @@ class MemoryService:
         """
         return normalize_memory_key(key)[:60]
 
+    @classmethod
+    def _vault_keys(cls, key: str) -> list[str]:
+        """The keys a vault note may be stored under for a caller's ``key``, in lookup order.
+
+        A vault key such as ``my--key`` is valid but does not survive the
+        sanitiser, so it is tried as given first. ``is_cao_key`` admits no path.
+        """
+        sanitised = cls._sanitize_key(key)
+        return [key, sanitised] if key != sanitised and is_cao_key(key) else [sanitised]
+
     @staticmethod
     def _key_was_truncated(key: str) -> bool:
         """Return whether sanitization discarded characters past the 60-char cap."""
@@ -3719,11 +3729,7 @@ class MemoryService:
 
         given_key = key
         key = self._sanitize_key(key)
-        # A vault key such as ``my--key`` is valid but does not survive the
-        # sanitiser, so look it up as given too. ``is_cao_key`` admits no path.
-        vault_keys = [key]
-        if given_key != key and is_cao_key(given_key):
-            vault_keys.insert(0, given_key)
+        vault_keys = self._vault_keys(given_key)
         terminal_id = (terminal_context or {}).get("terminal_id")
         policy = _resolve_injection_policy(
             injection_only,
@@ -6493,6 +6499,7 @@ class MemoryService:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
 
+        vault_keys = self._vault_keys(key)
         key = self._sanitize_key(key)
         if scope_id is None:
             scope_id = self.resolve_scope_id(scope, terminal_context)
@@ -6515,17 +6522,20 @@ class MemoryService:
                 # Cancellation after dispatch means outcome unknown. The
                 # thread-confined worker still commits or fails atomically and
                 # releases the lock before it exits.
-                result = await _offload_vault_projection(
-                    vault,
-                    self._deindex_vault_memory,
-                    key,
-                    binding,
-                    vault,
-                )
-                if result.action == "absent":
-                    await asyncio.to_thread(
-                        self._blank_usage_receipts, (key, binding.scope, binding.scope_id, "vault")
+                for vault_key in vault_keys:
+                    result = await _offload_vault_projection(
+                        vault,
+                        self._deindex_vault_memory,
+                        vault_key,
+                        binding,
+                        vault,
                     )
+                    if result.action != "absent":
+                        return result
+                await asyncio.to_thread(
+                    self._blank_usage_receipts,
+                    *((name, binding.scope, binding.scope_id, "vault") for name in vault_keys),
+                )
                 return result
 
         self.get_wiki_path(scope, scope_id, key)  # refuses a bad identity before the thread
@@ -6817,11 +6827,15 @@ class MemoryService:
             if operation_error is None:
                 # Vault notes may be user-authored, so deindexing never unlinks them.
                 # Native peers are CAO-owned and must be removed to avoid leaving an
-                # invisible same-key copy after a vault-bound forget.
+                # invisible same-key copy after a vault-bound forget. A key the
+                # sanitiser changes has no native peer; its sanitised form is another note.
                 try:
-                    native = self._forget_native_memory(
-                        key, binding.scope, scope_id, _lock_held=True
-                    )
+                    if key == self._sanitize_key(key):
+                        native = self._forget_native_memory(
+                            key, binding.scope, scope_id, _lock_held=True
+                        )
+                    else:
+                        native = ForgetResult("absent", "native", None)
                 except Exception as exc:
                     operation_error = exc
                     operation_traceback = exc.__traceback__
