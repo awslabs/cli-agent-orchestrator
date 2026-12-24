@@ -328,7 +328,10 @@ def test_all_new_jobs_hold_only_the_permissions_they_need():
         ("hermes-cao-shelf-page", "npm run typecheck"),
         ("hermes-cao-shelf-page", "npm run lint"),
         ("hermes-cao-shelf-page", "npm run test:coverage"),
-        ("hermes-cao-shelf-page", "python3 ../../kiro-crew/ui/scripts/inputs_hash.py --stamp ../desktop/.inputs-sha256 --check ."),
+        (
+            "hermes-cao-shelf-page",
+            "python3 ../../kiro-crew/ui/scripts/inputs_hash.py --stamp ../desktop/.inputs-sha256 --check .",
+        ),
         ("hermes-cao-shelf-page", "npm run build"),
         ("hermes-cao-shelf-page", "git diff --exit-code -- ../desktop/"),
         ("hermes-cao-shelf-page", "npm run check:bundle"),
