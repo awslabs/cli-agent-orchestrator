@@ -55,6 +55,26 @@ class HomeOwners:
     verified_owner: Optional[Callable[[str, Sequence[str]], bool]] = None
 
 
+def _zombie_is_gone(proc: psutil.Process, *, known: bool) -> bool:
+    """Recheck a failed read without treating an unreadable status as evidence."""
+    try:
+        zombie = known or proc.status() == psutil.STATUS_ZOMBIE
+    except psutil.ZombieProcess:
+        zombie = True
+    except psutil.Error:
+        return False
+    try:
+        # On Linux another thread can start a new program between two reads. The PID then
+        # lives on with one thread, so the process must still be a zombie after the count.
+        return zombie and proc.num_threads() <= 1 and proc.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        # Collected meanwhile, or a zombie on macOS: there only an ended process is one,
+        # and psutil has no count for it. Linux can count the threads of every zombie.
+        return zombie
+    except psutil.Error:
+        return False
+
+
 def inspect_home_process(
     pid: int, home: Path, owners: HomeOwners, *, terminal_id: Optional[str] = None
 ) -> Inspection:
@@ -66,6 +86,7 @@ def inspect_home_process(
     ``home`` alone.
     """
 
+    proc: psutil.Process | None = None
     try:
         proc = psutil.Process(pid)
         # Seed psutil's pid+creation-time identity before examining the
@@ -74,47 +95,66 @@ def inspect_home_process(
         proc.create_time()
         if proc.uids().effective != os.geteuid():
             return False
-    except psutil.NoSuchProcess:
-        return False
-    except psutil.AccessDenied as exc:
+    except (psutil.AccessDenied, psutil.ZombieProcess) as exc:
+        if proc is not None and _zombie_is_gone(proc, known=isinstance(exc, psutil.ZombieProcess)):
+            return False
         # We cannot establish same-user ownership, so this can still be an
         # owner of the private home. Retain it for a later retry rather than
         # racing a live writer.
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
         return None
+    except psutil.NoSuchProcess:
+        return False
     except psutil.Error as exc:
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
-        return False
+        return None
 
     try:
         if not owners.possible_owner(proc.name().lower()):
             return False
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            if _zombie_is_gone(proc, known=True):
+                return False
+            logger.warning(
+                "Cannot rule out process %s before %s cleanup: "
+                "its main thread has ended, but other threads may still run",
+                pid,
+                owners.label,
+            )
+            return None
         executable = proc.exe() if owners.verified_owner is not None else ""
-    except psutil.NoSuchProcess:
-        return False
-    except psutil.AccessDenied as exc:
-        # Same-user, with a candidate name, but its identity cannot be fully
-        # verified. Fail closed so cleanup never removes a home a live process
-        # may recreate.
-        logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
-        return None
-    except psutil.Error as exc:
-        logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
-        return None
-
-    try:
-        if owners.verified_owner is not None and not owners.verified_owner(
-            executable, proc.cmdline()
-        ):
-            return False
+        if owners.verified_owner is not None:
+            cmdline = proc.cmdline()
+            if not executable or not cmdline:
+                logger.warning(
+                    "Cannot inspect process %s before %s cleanup: "
+                    "its executable or command line is empty",
+                    pid,
+                    owners.label,
+                )
+                return None
+            if not owners.verified_owner(executable, cmdline):
+                return False
         environ = proc.environ()
-    except psutil.NoSuchProcess:
-        return False
-    except psutil.AccessDenied as exc:
+    except (psutil.AccessDenied, psutil.ZombieProcess) as exc:
+        # A candidate can exit between the status and identity or environment reads.
+        if _zombie_is_gone(proc, known=isinstance(exc, psutil.ZombieProcess)):
+            return False
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
         return None
+    except psutil.NoSuchProcess:
+        return False
     except psutil.Error as exc:
         logger.warning("Cannot inspect process %s before %s cleanup: %s", pid, owners.label, exc)
+        return None
+    if not environ:
+        if _zombie_is_gone(proc, known=False):
+            return False
+        # During exec a live process can briefly expose an empty environment;
+        # that is no evidence it is not an owner.
+        logger.warning(
+            "Cannot inspect process %s before %s cleanup: environment is empty", pid, owners.label
+        )
         return None
     if environ.get(owners.env_key) != str(home):
         return False
@@ -151,8 +191,6 @@ def pids_using_home(
             continue
         uses_home = pid_uses_home(pid, home)
         if uses_home is None:
-            # Uncertainty only follows a same-user candidate whose environment
-            # cannot be read. Retain the home rather than race that process.
             return None
         if uses_home:
             pids.add(pid)
@@ -196,14 +234,13 @@ def stop_home_processes(
 
     def wait_gone(grace: float) -> Optional[bool]:
         deadline = time.monotonic() + grace
+        remaining: Optional[set[int]] = set()
         while time.monotonic() < deadline:
             remaining = pids_using_home(home)
-            if remaining is None:
-                return None
-            if not remaining:
+            if remaining is not None and not remaining:
                 return True
             time.sleep(0.05)
-        return False
+        return None if remaining is None else False
 
     pids = pids_using_home(home)
     if pids is None:

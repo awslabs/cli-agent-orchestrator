@@ -262,8 +262,10 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | Setting | Default | Description |
 |---------|---------|--------------|
 | `enabled` | `true` | Master switch for the memory subsystem. |
+| `role_family.enabled` | `false` | Opt into local [role-family agent scopes](memory.md#memory-scopes) for ephemeral helpers. |
 | `briefing.enabled` | `false` | Opt into [worker briefing packs](memory.md#briefing-a-worker) for local assign and handoff. Nested under `memory.briefing`; no environment override. |
 | `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
+| `usage_receipt.enabled` | `false` | Opt into [usage receipts](memory.md#usage-receipts): which notes agents open with `memory_get`. Only a literal `true` turns it on. Nested under `memory.usage_receipt`; no environment override. |
 | `store_scope_feedback.enabled` | `false` | Opt into a one-line scope reach description on successful MCP stores and an advisory two-call move (store in project, then forget global only after success) for newly created repository-specific global notes. Set with `cao config set memory.store_scope_feedback.enabled true`. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
@@ -328,8 +330,9 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 #### Obsidian vault
 
 `memory.vault` is an optional configuration for one managed Obsidian vault,
-set as one whole object with `cao config set memory.vault '<json object>'` or
-directly in `settings.json` (subkeys are not settable). It defines the vault
+built by `cao memory vault init`, set as one whole object with
+`cao config set memory.vault '<json object>'`, or edited directly in
+`settings.json` (subkeys are not settable). It defines the vault
 root, mappings from vault-relative folders to memory scopes, and the
 CAO-owned managed folder. The environment variable
 `CAO_MEMORY_VAULT_ENABLED` can only disable that configuration; it cannot

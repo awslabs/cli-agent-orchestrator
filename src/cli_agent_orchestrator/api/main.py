@@ -24,6 +24,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import (
+    Annotated,
     Any,
     AsyncIterator,
     Callable,
@@ -707,6 +708,14 @@ class UpdateMetadataBody(BaseModel):
     @classmethod
     def validate_metadata(cls, v: Optional[Dict]) -> Optional[Dict]:
         return _check_metadata_size(v)
+
+
+class MarkInboxReadBody(BaseModel):
+    """Request body for ``POST /terminals/{id}/inbox/messages/read`` (#1904)."""
+
+    ids: List[Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]] = Field(
+        min_length=1, max_length=100
+    )
 
 
 class UpdateDescriptionBody(BaseModel):
@@ -1950,6 +1959,13 @@ async def sweep_events_daily() -> None:
             )
         except Exception:
             logger.warning("Event retention sweep failed", exc_info=True)
+        # Also with the switch off, so receipts recorded earlier still age out.
+        try:
+            from cli_agent_orchestrator.services import memory_usage_receipt
+
+            await asyncio.to_thread(memory_usage_receipt.sweep)
+        except Exception as exc:
+            logger.warning("Memory usage receipt sweep failed: %s", type(exc).__name__)
         await asyncio.sleep(86400)
 
 
@@ -4306,6 +4322,11 @@ async def get_agent_profile_endpoint(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
+# Serializes the installs of install_agent_profile_endpoint only. Plugin installs and
+# removals also reach install_agent(), when they refresh agents, and do not take it.
+_profile_install_lock = asyncio.Lock()
+
+
 @app.post("/agents/profiles/install")
 async def install_agent_profile_endpoint(
     request: InstallAgentProfileRequest,
@@ -4323,19 +4344,27 @@ async def install_agent_profile_endpoint(
     stem as ``source``. ``install_agent`` then takes its name branch, so a
     URL or path-shaped ``source`` is refused by the same name validator.
     """
-    if request.content is not None:
-        result = install_agent(
-            source=request.source,
-            provider=request.provider,
-            env_vars=request.env_vars,
-            profile_content=request.content,
-        )
-    else:
-        result = install_agent(
-            source=request.source,
-            provider=request.provider,
-            env_vars=request.env_vars,
-        )
+    # install_agent() downloads URL sources and writes files, so it runs in a
+    # thread: a slow profile host must not stall every other request. The lock
+    # keeps this endpoint's installs one at a time, as they were on the event
+    # loop, because the opencode.json and .env updates are unlocked
+    # read-modify-write.
+    async with _profile_install_lock:
+        if request.content is not None:
+            result = await asyncio.to_thread(
+                install_agent,
+                source=request.source,
+                provider=request.provider,
+                env_vars=request.env_vars,
+                profile_content=request.content,
+            )
+        else:
+            result = await asyncio.to_thread(
+                install_agent,
+                source=request.source,
+                provider=request.provider,
+                env_vars=request.env_vars,
+            )
     if not result.success:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.message)
 
@@ -5966,9 +5995,34 @@ async def create_terminal_in_session(
                     await asyncio.to_thread(
                         create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
                     )
-                    await asyncio.to_thread(
-                        delegation_callback_service.refresh_waiting_labels, [caller_id]
-                    )
+                    settled = False
+                    if terminal_service.last_create_was_replay():
+                        delivery = result.initial_delivery
+                        if delivery is None:
+                            metadata = await asyncio.to_thread(get_terminal_metadata, result.id)
+                            delivery = (metadata or {}).get("initial_delivery")
+                        if (
+                            isinstance(delivery, dict)
+                            and delivery.get("state") == "failed"
+                            and delivery.get("kind") == "interrupted"
+                        ):
+                            try:
+                                await asyncio.to_thread(
+                                    delegation_callback_service.handle_task_never_delivered,
+                                    result.id,
+                                    registry=get_plugin_registry(request),
+                                )
+                                settled = True
+                            except Exception:
+                                logger.warning(
+                                    "Could not settle delegation edge after interrupted init for %s",
+                                    result.id,
+                                    exc_info=True,
+                                )
+                    if not settled:
+                        await asyncio.to_thread(
+                            delegation_callback_service.refresh_waiting_labels, [caller_id]
+                        )
             _set_launch_note(response, launch_plan)
             return result
         except Exception:
@@ -11613,6 +11667,29 @@ _INBOX_DELIVERY_VALUES = {
 }
 
 
+@app.post("/terminals/{terminal_id}/inbox/messages/read")
+async def mark_inbox_messages_read_endpoint(
+    request: Request,
+    terminal_id: TerminalId,
+    body: MarkInboxReadBody,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """Mark messages that are pending for this terminal as read, so they are never typed.
+
+    ``marked`` lists the ids this call marked. ``working`` is false when the
+    terminal was not in the middle of a turn: then nothing was marked, and the
+    messages are typed as usual. Repeating a call is harmless.
+    """
+    if await asyncio.to_thread(get_terminal_metadata, terminal_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Terminal '{terminal_id}' not found"
+        )
+    marked = await asyncio.to_thread(
+        inbox_service.mark_read, terminal_id, body.ids, get_plugin_registry(request)
+    )
+    return {"marked": marked or [], "working": marked is not None}
+
+
 @app.get("/terminals/{terminal_id}/inbox/messages")
 async def get_inbox_messages_endpoint(
     terminal_id: TerminalId,
@@ -11627,6 +11704,12 @@ async def get_inbox_messages_endpoint(
     sender_id: Optional[str] = Query(
         default=None, description="Return only messages from this sender"
     ),
+    after_id: Optional[int] = Query(
+        default=None,
+        ge=0,
+        le=2**63 - 1,
+        description="Return only messages with a higher id; order=asc then sorts by id",
+    ),
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> List[Dict]:
     """Get inbox messages for a terminal.
@@ -11637,9 +11720,11 @@ async def get_inbox_messages_endpoint(
         status_param: Optional filter by message status ('pending', 'delivered', 'failed')
         order: Sort by created_at, 'asc' (default, oldest first) or 'desc' (newest first)
         sender_id: Optional filter returning only messages from this sender
+        after_id: Optional cursor: only messages with a higher id, 'asc' then sorts by id
 
     Returns:
-        List of inbox messages with sender_id, message, created_at, status
+        List of inbox messages with id, sender_id, message, created_at, status and
+        is_system_notice (true for a notice CAO itself wrote)
     """
     try:
         # Convert status filter if provided
@@ -11667,6 +11752,7 @@ async def get_inbox_messages_endpoint(
             status=status_filter,
             sender_id=sender_id,
             newest_first=order == "desc",
+            after_id=after_id,
         )
 
         # Convert to response format
@@ -11680,6 +11766,7 @@ async def get_inbox_messages_endpoint(
                     "message": msg.message,
                     "status": msg.status.value,
                     "created_at": msg.created_at.isoformat() if msg.created_at else None,
+                    "is_system_notice": msg.is_system_notice,
                 }
             )
 
@@ -12686,6 +12773,7 @@ async def internal_memory_get(
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Any:
     """Read one exact memory for a remote CAO worker."""
+    from cli_agent_orchestrator.services.memory_gateway import opened_note_sink, record_opened
     from cli_agent_orchestrator.services.memory_service import (
         MemoryAmbiguousScopeError,
         MemoryDisabledError,
@@ -12693,18 +12781,21 @@ async def internal_memory_get(
     )
 
     _require_memory_enabled()
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
+    # A non-accessing read is an inspection, not an agent opening a note.
+    opened = opened_note_sink() if body.record_access else None
     try:
-        memory = await _get_memory_service().get_memory(
+        memory = await service.get_memory(
             key=body.key,
             scope=body.scope.value if body.scope else None,
             include_history=body.include_history,
             max_chars=body.max_chars,
             record_access=body.record_access,
-            terminal_context=(
-                body.terminal_context.model_dump(exclude_none=True)
-                if body.terminal_context
-                else None
-            ),
+            terminal_context=terminal_context,
+            **({} if opened is None else {"opened": opened}),
         )
     except MemoryAmbiguousScopeError as error:
         return JSONResponse(
@@ -12729,7 +12820,11 @@ async def internal_memory_get(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Memory system is disabled"
         )
-    return {"memory": memory}
+    reply = {"memory": memory}
+    if opened is not None:
+        # The terminal id is the caller's claim, so the receipt is marked remote.
+        await record_opened(service, opened, reply, terminal_context, origin="remote")
+    return reply
 
 
 @app.post("/internal/memory/related")

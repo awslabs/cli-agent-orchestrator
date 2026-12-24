@@ -754,6 +754,72 @@ def test_start_with_model_sends_it_as_a_query_parameter(rig: ActionsRig) -> None
     assert query["model"] == "claude-sonnet-4-6"
 
 
+def test_start_with_model_returns_model_honored(rig: ActionsRig) -> None:
+    got = rig.actions.start(
+        {
+            "idempotency_key": f"{30:032x}",
+            "name": "mh-true",
+            "agent_profile": "developer",
+            "working_directory": "/w",
+            "model": "claude-sonnet-4-6",
+        }
+    )
+    validate("actions.schema.json", got, "StartResponse")
+    assert "model_honored" in got
+    assert got["model_honored"] is True
+
+
+@pytest.mark.parametrize(
+    ("cao_says", "shelf_says"), [(False, False), ("absent", None), ("yes", None)]
+)
+def test_start_passes_on_what_cao_said_about_the_model(
+    rig: ActionsRig, cao_says, shelf_says
+) -> None:
+    """CAO's ``model_honored`` goes to the page as it is; a missing or non-bool value becomes null."""
+    rig.cao.model_honored = cao_says
+    body = {
+        "idempotency_key": f"{31:032x}",
+        "name": "mh-said",
+        "agent_profile": "developer",
+        "working_directory": "/w",
+        "model": "pinned-elsewhere",
+    }
+    got = rig.actions.start(body)
+    validate("actions.schema.json", got, "StartResponse")
+    assert got["model_honored"] is shelf_says
+    # a retry of the same Start gets the first answer, with the same model_honored, and no new launch
+    posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
+    rig.cao.model_honored = True
+    again = rig.actions.start(body)
+    assert again == got
+    assert [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"] == posts
+
+
+def test_start_without_model_omits_model_honored(rig: ActionsRig) -> None:
+    got = rig.actions.start(
+        {
+            "idempotency_key": f"{31:032x}",
+            "agent_profile": "developer",
+            "working_directory": "/w",
+        }
+    )
+    validate("actions.schema.json", got, "StartResponse")
+    assert "model_honored" not in got
+
+
+def test_start_with_null_model_omits_model_honored(rig: ActionsRig) -> None:
+    got = rig.actions.start(
+        {
+            "idempotency_key": f"{32:032x}",
+            "agent_profile": "developer",
+            "working_directory": "/w",
+            "model": None,
+        }
+    )
+    validate("actions.schema.json", got, "StartResponse")
+    assert "model_honored" not in got
+
+
 def test_start_without_model_sends_no_model_parameter(rig: ActionsRig) -> None:
     rig.actions.start(
         {
@@ -789,6 +855,7 @@ def test_start_model_too_long_is_refused(rig: ActionsRig) -> None:
     with pytest.raises(ShelfError) as exc:
         rig.actions.start(body)
     assert exc.value.code == "invalid_request"
+    assert "model" in exc.value.message and "length" in exc.value.message
     assert rig.cao.writes() == []
 
 
@@ -803,6 +870,7 @@ def test_start_model_bad_characters_refused_before_cao(rig: ActionsRig) -> None:
         with pytest.raises(ShelfError) as exc:
             rig.actions.start(body)
         assert exc.value.code == "invalid_request", bad
+        assert "model" in exc.value.message and "format" in exc.value.message, bad
     assert rig.cao.writes() == []
 
 
@@ -854,6 +922,15 @@ def test_model_pattern_matches_cao_regex() -> None:
     for sample in _MODEL_REFUSE_PATTERN:
         assert cao_re.fullmatch(sample) is None, f"CAO should refuse {sample!r}"
         assert shelf_re.fullmatch(sample) is None, f"shelf should refuse {sample!r}"
+
+
+def test_cao_model_id_re_equals_anchored_shelf_pattern() -> None:
+    """Direct string comparison: CAO's regex is `^` + shelf-core's pattern + `$`."""
+    from cao_shelf.actions import MODEL_ID_PATTERN, START
+
+    cao_pattern, cao_max_len = _cao_model_rule()
+    assert cao_pattern == f"^{MODEL_ID_PATTERN}$"
+    assert cao_max_len == START["model"].max_len
 
 
 def test_start_schema_and_python_spec_agree_on_model() -> None:

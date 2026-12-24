@@ -488,6 +488,7 @@ fn route(id: CommandId) -> Option<Route> {
         // HIDE: U11-A vault maintenance commands intentionally have no TUI route or MCP
         // equivalent. A rescan may read a curator's files, so only an operator-selected CLI
         // invocation can trigger it. U11-B may add a read-only status endpoint separately.
+        CommandId::MemoryVaultInit => None,
         CommandId::MemoryVaultMigrate => None,
         CommandId::MemoryVaultRebuild => None,
         CommandId::MemoryVaultReconcile => None,

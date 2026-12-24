@@ -35,6 +35,8 @@
 /SECURITY.md @awslabs/multiq
 # Gate implementations and their policy tests.
 /scripts/mypy_ratchet.py @awslabs/multiq
+/scripts/risk_label.py @awslabs/multiq
+/scripts/risk_label_github.py @awslabs/multiq
 /cao_mcp_apps/scripts/coverage-ratchet.mjs @awslabs/multiq
 /scripts/test-shipped-packages.mjs @awslabs/multiq
 # The recorder itself (and its interface) decides which npm packages count as shipped.
@@ -44,6 +46,12 @@
 /test/_must_run.py @awslabs/multiq
 /test/test_codeowners_risk.py @awslabs/multiq
 /test/test_http_only_boundary.py @awslabs/multiq
+# The AST guards over every HTTP call the MCP server makes: that each one carries the right bearer
+# (and not to another node), and that each launch route threads a delegation ceiling.
+/test/test_bearer_call_site_census.py @awslabs/multiq
+/test/test_bearer_scope_boundary.py @awslabs/multiq
+/test/test_launch_path_invariant.py @awslabs/multiq
+/test/api/test_workflow_authoring_client_auth.py @awslabs/multiq
 # CAO Shelf page gates that the cao-shelf-apps CI job enforces: the coverage floors, the lint
 # safety rules, the type-check settings, the bundle and type guards, and the scripts that run them.
 /apps/cao-shelf/kiro-crew/ui/vitest.config.ts @awslabs/multiq
@@ -59,6 +67,7 @@
 # colour rules scan.
 /apps/cao-shelf/kiro-crew/ui/test/shared-imports.test.ts @awslabs/multiq
 /apps/cao-shelf/kiro-crew/ui/test/check-shared-imports.ts @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/test/shared/no-host-words.test.ts @awslabs/multiq
 /apps/cao-shelf/kiro-crew/ui/test/page-sources.ts @awslabs/multiq
 # The rig gate's pytest settings (which files and functions count as tests); CI passes it with -c.
 /examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini @awslabs/multiq

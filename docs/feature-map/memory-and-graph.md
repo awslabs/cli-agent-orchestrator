@@ -1,7 +1,9 @@
 # memory-and-graph
 
 The code citations in this partial entry were checked against commit
-`ce854a8b3fb06bc8dc8ff7e7bbb11073c22df895`.
+`ce854a8b3fb06bc8dc8ff7e7bbb11073c22df895`; the `memory_service.py`, `server.py`,
+`settings_service.py` and `docs/memory.md` citations were checked against
+`fbeda2b864483a4b45ae956b1eb91dc3fe84186e`.
 Relationship editing and vault operations are not covered by this drive step.
 
 ## What exists
@@ -11,7 +13,7 @@ tree, tests typed reversible changes against recall, and never changes the sourc
 The bundled workflow that applies these changes automatically with undo is not
 yet available.
 
-`src/cli_agent_orchestrator/services/memory_service.py:1102` stores scoped wiki notes.
+`src/cli_agent_orchestrator/services/memory_service.py:1128` stores scoped wiki notes.
 At startup, `cleanup_expired_memories` skips busy notes and checks each
 expired note's index entry again under its write lock. This preserves saves
 that completed after the initial scan
@@ -28,6 +30,9 @@ alias name appears in note body text, not just its header tags or title;
 Opt-in worker briefing packs resolve keys and a query under the newly registered
 worker's identity and attach up to eight one-line reference hooks to its first
 message (`src/cli_agent_orchestrator/services/memory_briefing.py:239`).
+With `memory.role_family.enabled=true`, local ephemeral helpers sharing a
+family can recall each other's agent-scope lessons; installed profiles retain
+their own agent scopes.
 Opt-in `memory.receipt.enabled` persists content-free, per-worker write events;
 the local handoff result and the existing assign supervisor reply show
 delegation-fenced writes (`src/cli_agent_orchestrator/services/memory_write_receipt.py:36`).
@@ -35,17 +40,24 @@ Elastic and remote-owner results instead report `memory_receipt_unavailable`.
 If an index update or receipt insert fails after a durable note write, a failure
 marker, when it can be persisted, causes later local receipt reads to report
 unavailable rather than no writes.
+Opt-in `memory.usage_receipt.enabled` records which notes agents open with
+`memory_get` (`src/cli_agent_orchestrator/services/memory_usage_receipt.py`).
+`cao memory doctor --check usage` shows the count, and forgetting a note removes
+its name from the receipts. See [usage receipts](../memory.md#usage-receipts).
 Script workflows resolve root-project and global memory at admission; their run row stores a digest,
 and the first agent terminal persists the bounded, redacted manifest block before injection
 (`src/cli_agent_orchestrator/services/frozen_run_memory.py`).
 
 ## How a user reaches it
 
-To keep notes in an Obsidian vault, set the whole
-[`memory.vault`](../obsidian-vault.md#configure-a-vault) object with
-`cao config set memory.vault '<json object>'` (subkeys are rejected), or edit
-it in `settings.json`, then run `cao memory vault status` to check the
-configuration.
+To keep notes in an Obsidian vault, run `cao memory vault init ROOT
+--map 'Folder:scope' --managed FOLDER`. It builds and saves the
+[`memory.vault`](../obsidian-vault.md#configure-a-vault) object, deriving a
+project mapping's `scope_id` from the current directory or `--project-dir`.
+An already-configured vault is only replaced with `--force`. Alternatives:
+set the whole object with `cao config set memory.vault '<json object>'`
+(subkeys are rejected), or edit it in `settings.json`. After any of these,
+run `cao memory vault status` to check the configuration.
 
 Run `cao memory dream --scope global|project --dry-run`; choose a separate
 scratch directory with `--staging-root` when testing. There is no apply mode.
@@ -61,6 +73,8 @@ and `--conflict skip` only.
 For local worker delegation, first enable `memory.briefing.enabled` (default
 `false`, and `memory.enabled` must remain on), then pass a `memory` pack to
 `assign` or `handoff`.
+The role-family setting defaults to false; enable it with
+`cao config set memory.role_family.enabled true` to opt in.
 To see content-free write receipts, set `memory.receipt.enabled` to `true`
 before delegating; it defaults to `false` and does not grant memory write tools.
 
@@ -97,6 +111,10 @@ cao memory import ./provider-notes --format claude_code_auto_memory --scope glob
 Illustrative MCP call (not executed as part of the captured stdout below):
 with the briefing opt-in enabled, from a local CAO agent terminal, invoke
 `assign(agent_profile="developer", message="Fix the bug", memory={"keys": ["example-key"], "query": "database fix"})`.
+For a local role-family check, create two ephemeral agents with different
+purposes and `memory_family="builder"`, store a synthetic `scope="agent"`
+lesson from the first, then recall it from the second. A different family
+must not see that lesson.
 
 Captured stdout in an initialized isolated home with a synthetic `tip.md`:
 
@@ -124,6 +142,11 @@ version-pinned restore hint is available. With the flag off, there is no block.
 
 ## What usually lies
 
+- **Symptom:** A helper's family note is not visible to another helper.
+  **Cause:** Role families are off by default or remote memory is configured.
+  **Fix:** Set `memory.role_family.enabled=true` on the local memory owner and
+  use the same family for both helpers; remote memory resolves its own registry.
+
 - **Symptom:** A script-run terminal reads memory that its manifest does not contain. **Cause:**
   A provider can read a project file left by another terminal when the legacy
   `memory.injection.write_project_files` setting is on. **Fix:** Keep that setting off when relying
@@ -148,11 +171,11 @@ version-pinned restore hint is available. With the flag off, there is no block.
   detector, then check access history; a legacy tag without the marker is ordinary.
   **Fix:** Use MCP `memory_recall` or `POST /internal/memory/recall` to explicitly
   recall the note; CLI `cao memory list/show` do not count by default
-  (`src/cli_agent_orchestrator/mcp_server/server.py:2146`,
-  `src/cli_agent_orchestrator/services/memory_service.py:3747`,
+  (`src/cli_agent_orchestrator/mcp_server/server.py:2331`,
+  `src/cli_agent_orchestrator/services/memory_service.py:3789`,
   `src/cli_agent_orchestrator/api/main.py:12303`,
   `src/cli_agent_orchestrator/api/main.py:12220`,
-  `src/cli_agent_orchestrator/services/settings_service.py:1178`,
+  `src/cli_agent_orchestrator/services/settings_service.py:1236`,
   `src/cli_agent_orchestrator/cli/commands/memory.py:826`,
   `src/cli_agent_orchestrator/cli/commands/memory.py:891`).
 - **Symptom:** Curator recall suddenly returns no native notes.
@@ -165,8 +188,8 @@ version-pinned restore hint is available. With the flag off, there is no block.
   genuine import retains provenance. **Fix:** Choose the intended conflict policy
   rather than expecting an OKF import to reconstruct provider identity
   (`src/cli_agent_orchestrator/services/memory_archive/okf.py:338`,
-  `docs/memory.md:1067`). A successful replace starts a new note, losing access
-  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5908`).
+  `docs/memory.md:1168`). A successful replace starts a new note, losing access
+  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5950`).
 - **Symptom:** A directory with more than 500 candidate notes imports fewer than
   its file count. **Cause:** The importer limits direct candidate notes and skips
   `MEMORY.md`. **Fix:** Check the skipped-limit field and split the batch

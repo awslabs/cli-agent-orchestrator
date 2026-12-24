@@ -429,8 +429,8 @@ CAO-only MCP config without installed plugin MCP servers. Codex uses advisory
 tools with --yolo and a temporary developer-instructions file removed by provider
 cleanup; user-configured Codex MCP servers still load.
 
-Kiro (#1074 phase 5, #1167 Phase 2) runs on the v3 engine from a per-launch, CAO-owned
-`KIRO_HOME`, `$CAO_HOME_DIR/ephemeral/kiro/<terminal_id>/`. CAO creates it after bind and
+Ephemeral Kiro helpers (#1074 phase 5, #1167 Phase 2) run on the v3 engine from a
+per-launch, CAO-owned `KIRO_HOME`, `$CAO_HOME_DIR/ephemeral/kiro/<terminal_id>/`. CAO creates it after bind and
 before the terminal's window exists. It seeds the directory (`settings/cli.json`, and a
 tool-less universal default agent `cao-null`), writes one agent file, `agents/<name>.json`,
 from the hash-verified live profile as the universal file for the bounded grant, and adds two
@@ -440,10 +440,12 @@ owner-only modes, and both agent files pass CAO's v3 validator before the window
 never changes `~/.kiro`: it only stats Kiro's two copy sources and their migration markers. It
 refuses a helper whose secret store Kiro has not marked migrated, and refuses after the header
 when a placeholder changed or a marker appeared. The launch command and the pane environment
-both carry that `KIRO_HOME`. Provider cleanup stops every process whose `KIRO_HOME` is that
-directory, then removes the whole directory, Kiro's own session files included. A cleanup
-that cannot prove those processes gone keeps the directory and the terminal row for a retry,
-as Grok's private home does.
+both carry that `KIRO_HOME`. Provider cleanup stops verified living owners of that
+directory, then removes the whole directory, Kiro's own session files included.
+A zombie is safe to ignore once CAO verifies that no other threads remain.
+On Linux, a live thread can still write after the main thread becomes a zombie.
+When cleanup cannot rule out a living owner, it keeps the directory and
+terminal row for a retry. Grok's private home uses the same process check.
 
 Release removes only the exact regular &lt;name&gt;.md and &lt;name&gt;.spec.json
 inside the opened live directory, best-effort, and keeps registry identity and

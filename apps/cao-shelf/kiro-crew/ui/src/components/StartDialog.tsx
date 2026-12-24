@@ -3,31 +3,28 @@ import { useEffect, useId, useState } from 'react'
 import { toShelfError } from '../api'
 import { relayErrorText, useOpenChat } from '../chat'
 import { useShelfCtx } from '../context'
+import { modelNotApplied, modelProblem, NAME_RE, newStartKey, startModel } from 'shelf-core-ui/logic/shelf'
 import type { Profiles } from 'shelf-core-ui/types'
 import { Button } from './Button'
 import { Select } from './kit'
 import { RiskText } from './RelayDialog'
 
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,58}$/
-
-/** One key per opened dialog: a retry of the same Start sends it again, so CAO and the backend can
- *  tell the retry from a second launch. A new dialog gets a new key. */
-export function newStartKey(): string {
-  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
-  if (c?.randomUUID) return c.randomUUID()
-  return `k${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`.padEnd(20, '0')
-}
+export { newStartKey } from 'shelf-core-ui/logic/shelf'
 
 export function StartDialog({ onClose }: { onClose: () => void }) {
   const { api, announce, refresh } = useShelfCtx()
   const id = useId()
   const [profiles, setProfiles] = useState<Profiles['profiles'] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // set when the session started but CAO did not apply the chosen model: the dialog stays open to say so.
+  // slotKey and chatTitle are set when the Start also made a remote control chat.
+  const [notApplied, setNotApplied] = useState<{ text: string; slotKey?: string; chatTitle?: string } | null>(null)
   const [profile, setProfile] = useState('')
   const [provider, setProvider] = useState('')
   const [cwd, setCwd] = useState('')
   const [message, setMessage] = useState('')
   const [name, setName] = useState('')
+  const [model, setModel] = useState('')
   const [busy, setBusy] = useState(false)
   const [remote, setRemote] = useState(false)
   const [accepted, setAccepted] = useState(false)
@@ -50,11 +47,12 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
   }, [api])
 
   const nameBad = name !== '' && !NAME_RE.test(name)
+  const modelBad = modelProblem(model)
   // the host Select has no `required`: Start stays off until a profile is chosen
-  const complete = profile !== '' && cwd.trim() !== '' && !nameBad && (!remote || accepted)
+  const complete = profile !== '' && cwd.trim() !== '' && !nameBad && !modelBad && (!remote || accepted)
   const ready = complete && !busy
   // a part-filled form ignores Escape and a backdrop click; Cancel and the X still close it
-  const dirty = provider !== '' || cwd !== '' || message !== '' || name !== '' || remote
+  const dirty = provider !== '' || cwd !== '' || message !== '' || name !== '' || model !== '' || remote
   const chosen = profiles?.find((p) => p.name === profile)
 
   const submit = async (e: React.FormEvent) => {
@@ -62,24 +60,34 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
     if (!ready) return
     setBusy(true)
     setError(null)
+    const chosenModel = startModel(model)
     const fields = {
       idempotency_key: key,
       agent_profile: profile,
       working_directory: cwd.trim(),
       ...(provider.trim() ? { provider: provider.trim() } : {}),
       ...(name ? { name } : {}),
+      ...(chosenModel !== undefined ? { model: chosenModel } : {}),
     }
     if (remote) {
       // the handshake is the session's first message; the owner's first message goes through the chat
       try {
         const r = await api.relayCreate({ start: fields, acknowledge_risk: true })
+        const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null
+        refresh()
+        if (warning) {
+          // the chat does not open by itself here: opening it leaves the page before the owner reads this
+          announce(warning)
+          setNotApplied({ text: warning, slotKey: r.slot_key, chatTitle: r.title })
+          setBusy(false)
+          return
+        }
         if (openChat) {
           openChat(r.slot_key)
           announce(`Session ${r.session} started; its remote control chat is open`)
         } else {
           announce(`Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`)
         }
-        refresh()
         onClose()
       } catch (err) {
         setError(relayErrorText(toShelfError(err)))
@@ -89,9 +97,13 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
     }
     try {
       const r = await api.start({ ...fields, ...(message.trim() ? { message: message.trim() } : {}) })
-      announce(`Session ${r.session} started`)
+      const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null
+      announce(warning ?? `Session ${r.session} started`)
       refresh()
-      onClose()
+      if (warning) {
+        setNotApplied({ text: warning })
+        setBusy(false)
+      } else onClose()
     } catch (err) {
       setError(toShelfError(err).message || 'The session was not started.')
       setBusy(false)
@@ -99,7 +111,26 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
   }
 
   const formId = `${id}-f`
-  const footer = (
+  const chatKey = notApplied?.slotKey
+  const footer = notApplied ? (
+    // the session has started: nothing here can start it a second time
+    <div className="cs-actions">
+      <Button onClick={onClose} primary={!(openChat && chatKey)}>
+        Close
+      </Button>
+      {openChat && chatKey ? (
+        <Button
+          primary
+          onClick={() => {
+            openChat(chatKey)
+            onClose()
+          }}
+        >
+          Open chat
+        </Button>
+      ) : null}
+    </div>
+  ) : (
     <div className="cs-actions">
       <Button onClick={onClose}>Cancel</Button>
       <Button type="submit" form={formId} primary disabled={!complete} busy={busy}>
@@ -107,6 +138,20 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
       </Button>
     </div>
   )
+
+  if (notApplied) {
+    return (
+      <Modal open onClose={onClose} title="Start a session" maxWidth={520} footer={footer}>
+        {/* a caution, not an error: the session started; CAO did not apply the model */}
+        <div className="cs-notice" data-tone="warn" role="status">
+          {notApplied.text}
+        </div>
+        {notApplied.chatTitle && !openChat ? (
+          <p className="cs-small">Open the chat "{notApplied.chatTitle}" from the Kiro Crew sidebar.</p>
+        ) : null}
+      </Modal>
+    )
+  }
 
   return (
     <Modal open onClose={onClose} title="Start a session" maxWidth={520} guardAccidentalDismiss={dirty} dismissDisabled={busy} footer={footer}>
@@ -150,6 +195,16 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
         {nameBad ? (
           <small id={`${id}-ne`} className="cs-bad" role="alert">
             Letters, digits, dash and underscore only, starting with a letter or digit, up to 59 characters.
+          </small>
+        ) : null}
+        <label className="cs-field" htmlFor={`${id}-o`}>
+          Model (optional)
+        </label>
+        <Input id={`${id}-o`} className="cs-input" value={model} onChange={(e) => setModel(e.target.value)} aria-invalid={!!modelBad} aria-describedby={modelBad ? `${id}-oe` : undefined} />
+        <small className="cs-help">Leave empty to use the profile&apos;s model, or the provider&apos;s default.</small>
+        {modelBad ? (
+          <small id={`${id}-oe`} className="cs-bad" role="alert">
+            {modelBad}
           </small>
         ) : null}
         <label className="cs-checkrow">

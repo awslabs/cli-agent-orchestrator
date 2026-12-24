@@ -66,6 +66,21 @@ TITLE_CANARY = "Wake title canary 4f1e"
 KEY_CANARY = "roadmap:wakecanary"
 
 
+@pytest.fixture(autouse=True)
+def only_the_tests_own_passes(monkeypatch):
+    """Keep the server's background refresh from running a wake pass between a test's steps.
+
+    Its first pass starts with the server and can run late, after the conductor's bind. It then
+    writes a skip or uses up a one-shot hook. Every test here calls the refreshes it needs.
+    """
+    from cli_agent_orchestrator.services.backlog import refresh as runtime
+
+    async def no_pass(self, workplaces=None):
+        pass
+
+    monkeypatch.setattr(runtime.RefreshLoop, "_refresh_due", no_pass)
+
+
 # ------------------------------------------------------------------ settings and the world
 
 
@@ -458,11 +473,11 @@ def test_the_wakes_leaf_hides_with_attempts_off(isolated):
 @pytest.mark.parametrize(
     ("wake", "count"),
     [
-        (None, 154),
-        ({"mode": "off"}, 154),
-        ({"mode": "bogus"}, 154),
-        ({"mode": "on"}, 154),
-        (DRY, 155),
+        (None, 155),
+        ({"mode": "off"}, 155),
+        ({"mode": "bogus"}, 155),
+        ({"mode": "on"}, 155),
+        (DRY, 156),
     ],
 )
 def test_click_leaf_count_follows_the_wakes_predicate(isolated, wake, count):

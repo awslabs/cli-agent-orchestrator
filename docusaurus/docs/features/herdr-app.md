@@ -71,11 +71,11 @@ Every terminal carries `cao.managed`, `cao.terminal_id`, `cao.session`, `cao.win
 |-------|-------|--------------------|
 | `cao.profile` | The agent profile name | A terminal that CAO creates for an agent |
 | `cao.caller` | The supervisor's terminal id | A worker that `assign` or `handoff` creates from a supervisor on the same node |
-| `cao.waiting` | The number of open delegation edges | A terminal that waits for workers; absent when the count is 0 |
+| `cao.waiting` | The number of workers it waits for | A terminal that waits for workers; absent when the count is 0 |
 
 A root terminal (for example one from `cao launch`) has no `cao.caller`. Neither does a worker that a supervisor on another node places with `target_host`: `GET /terminals/{terminal_id}` returns that supervisor's id as `callback_terminal_id` instead, until cao-server restarts. A plain window that `cao terminal restore` recreates has neither `cao.profile` nor `cao.caller`, and neither do terminals created before CAO added them. For those, read `agent_profile` and `caller_id` from `GET /terminals/{terminal_id}`. The tmux and herdr TUI backends have no labels.
 
-`cao.waiting` counts one edge per `assign` with a callback (the default) and one per `send_message` that expects a reply or goes to a terminal the sender created, until a reply, an auto-forward, or the worker's end closes it. A `handoff` sets nothing. CAO updates the label when an edge opens or closes and re-checks every terminal of the server every 30 seconds. Only the `herdr-app` backend writes it, and a caller cannot set it through `extra_labels`.
+`cao.waiting` counts each worker that the terminal waits for, once. It waits for a worker after an `assign` with a callback (the default), or after a `send_message` that expects a reply or goes to a terminal the sender created, until a reply, an auto-forward, or the worker's end closes that delegation edge. A `handoff` sets nothing. CAO updates the label when an edge opens or closes and re-checks every terminal of the server every 30 seconds. Only the `herdr-app` backend writes it, and a caller cannot set it through `extra_labels`.
 
 `cao.home` identifies the cao-server: the first 16 hex digits of the SHA-256 of its resolved CAO home directory (`CAO_HOME_DIR`). Several cao-servers with different homes can share one core, and each one sees, reconciles, and kills only the terminals with its own `cao.home`.
 

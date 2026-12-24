@@ -238,6 +238,21 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 ## kiro_cli
 
+- **Private-home cleanup can stay pending.** Only ephemeral Kiro helpers
+  get a private home for each launch. Kiro and Grok cleanup skips a zombie
+  after verifying that no other threads remain. On Linux, a process can
+  show as a zombie while a thread still writes. A candidate whose
+  environment reads as empty, as can briefly happen during `exec`, is
+  also uncertain; a candidate whose environment stays empty (for
+  example from `env -i python3`) keeps cleanup pending until it exits.
+  For Grok, an empty executable or command line is uncertain too. If CAO
+  cannot rule out a living owner, it keeps the home for a retry.
+  `delete_terminal` reports
+  "Retry delete_terminal after any remaining provider processes exit."
+  Exercise this cleanup locally with
+  `uv run pytest -m "not e2e" test/providers/test_kiro_launch_home.py
+  test/providers/test_grok_cli_unit.py test/mcp_server/test_terminal_cleanup.py`.
+
 - **A Kiro terminal can show a status but refuse input.** CAO types into a `kiro_cli`
   terminal only after its identity check passes (`identity_verified: true`). Until then,
   input is refused whatever `status` says: transiently while it's still starting, and
@@ -262,6 +277,19 @@ including when the terminal omits the column (for example, `ESC [ H`).
 - **On a loaded machine, a v3 start can outlast the client's wait.** With
   `provider_init_timeout` above about 90 s, `cao launch` reports a failure while the
   server goes on to start the agent ([kiro-cli.md](../kiro-cli.md#known-limitations)).
+
+## kimi_cli
+
+- **Inbox recovery can retry Enter for a matching Kimi Code draft.**
+  CAO never pastes the message a second time.
+- CAO reads only the input box above the context meter. The transcript
+  can contain an earlier copy of the same message.
+- On tmux, a draft redraw can look like `PROCESSING`. Submit confirmation
+  waits 8 seconds (`INBOX_SUBMIT_CONFIRM_TIMEOUT`) for pickup before retrying.
+- If Kimi hides the draft, CAO needs to see the spinner after the send
+  before it treats `PROCESSING` as pickup. See
+  [how to check an unconfirmed delivery](../inbox-delivery.md#unconfirmed-kimi-code-messages).
+- Replay the captures with `uv run pytest test/providers/test_kimi_cli_composer.py`.
 
 ## vibe
 
@@ -336,5 +364,5 @@ No in-depth entries yet. Facts checked so far:
   Once CAO has seen OpenCode in front, a return to the shell fails immediately.
 - `cursor_cli`: the binary is called `agent` (see above).
 
-Entries for `kimi_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`, and
-`mcode`: to come. Start from each provider's doc page.
+Entries for `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`
+and `mcode`: to come. Start from each provider's doc page.

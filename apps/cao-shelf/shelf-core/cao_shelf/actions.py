@@ -322,6 +322,25 @@ class Actions:
             "delivery": self._delivery(writer, conductor, message_id),
         }
 
+    def model_honored_of(self, terminal_id: str, model: str) -> Optional[bool]:
+        """Whether CAO applied *model* to this terminal, read from CAO now. Reads only.
+
+        None when CAO does not say (``model_honored`` is not a bool, as from a CAO without the
+        field) or the read fails: a retry that only rebuilds a lost answer must not fail on this
+        read, and a CAO that says nothing must not give a warning. False when the terminal runs
+        another model (CAO records the model it launched): a same-key retry with a changed model
+        finds the first session, which does not run the requested model."""
+        try:
+            term = self._writer().get_terminal(terminal_id)
+        except ShelfError:
+            return None
+        got = term.get("model_honored")
+        if not isinstance(got, bool):
+            return None
+        if term.get("model") != model:
+            return False
+        return got
+
     def conductor_of_session(self, name: str) -> Optional[str]:
         """The conductor of a session read from CAO now, or None when it has none.
 
@@ -577,7 +596,10 @@ class Actions:
         )
         if not isinstance(bare, str) or not bare:
             bare = req.get("name") or ""
-        result = {"session": bare, "conductor_id": data["id"]}
+        result: Dict[str, Any] = {"session": bare, "conductor_id": data["id"]}
+        if model is not None:
+            mh = data.get("model_honored")
+            result["model_honored"] = mh if isinstance(mh, bool) else None
         with self._lock:
             if len(self._started) >= MAX_START_RESULTS:
                 del self._started[min(self._started, key=lambda k: self._started[k][0])]

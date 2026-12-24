@@ -110,6 +110,10 @@ class FakeCao:
         self.calls: List[Tuple[str, str, Dict[str, str]]] = []
         self.bodies: List[Optional[bytes]] = []
         self.mode = "ok"  # ok | down | slow | 401 | 500 | badshape
+        # what POST /sessions says in ``model_honored`` when a model was asked for: True, False,
+        # or "absent" (the field is left out, as a CAO without it does). As in CAO, a Start with
+        # no model still records a bool (``honors_model`` of claude_code is True for no model).
+        self.model_honored: Any = True
         self.profiles: List[Dict[str, Any]] = [
             {"name": "developer", "description": "writes code", "source": "built-in"},
             {"name": "supervisor", "description": "coordinates"},
@@ -267,6 +271,7 @@ class FakeCao:
                 if name in self.sessions:
                     return 409, {"detail": "exists"}
                 tid = f"{abs(hash(name)) % 0xFFFFFFFF:08x}"
+                model_val = query.get("model")
                 term = {
                     "id": tid,
                     "tmux_session": name,
@@ -277,7 +282,10 @@ class FakeCao:
                     "pending_inbox_count": 0,
                     "status": "idle",
                     "session_name": name,
+                    "model": model_val,
                 }
+                if self.model_honored != "absent":
+                    term["model_honored"] = self.model_honored if model_val else True
                 self.sessions[name] = {
                     "row": {"id": name, "name": name, "status": "detached"},
                     "terminals": [term],
