@@ -19,7 +19,7 @@ that do not come from a bearer helper.
 
 import ast
 from pathlib import Path
-from test.test_bearer_call_site_census import _requests_calls
+from test.test_bearer_call_site_census import READER_ALIAS_SOURCES, _requests_calls, alias_source
 
 import pytest
 
@@ -310,3 +310,20 @@ def test_the_guard_catches_the_wrong_scope_header_on_an_aliased_to_thread():
         assert found == [
             "snippet.py:4: unscoped bearer helper on a URL not built on API_BASE_URL"
         ], call
+
+
+@pytest.mark.parametrize("name", READER_ALIAS_SOURCES)
+def test_the_guard_reads_a_hop_alias_through_the_census(name: str):
+    """The scoped header the hop passes replaces the unscoped one the partial binds, but only if the
+    alias is a hop (``_to_thread_aliases``); otherwise the partial is the request, and is reported.
+    """
+    call = (
+        "tt(partial(requests.get, f'{base_url}/x', headers=_auth_headers()), "
+        "headers=_auth_headers_for(base_url))"
+    )
+    source, is_hop = alias_source(name, call)
+    found = list(_tree_violations(ast.parse(source), "snippet.py"))
+    if is_hop:
+        assert found == [], (name, found)
+    else:
+        assert len(found) == 1 and "unscoped bearer helper" in found[0], (name, found)

@@ -11,9 +11,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from test.conftest import mint_test_token
 from test.test_bearer_call_site_census import (
+    READER_ALIAS_SOURCES,
     _hop_partial,
+    _is_to_thread_callee,
     _requests_call_view,
     _to_thread_aliases,
+    alias_source,
 )
 from types import SimpleNamespace
 from typing import Any
@@ -418,7 +421,8 @@ def _request_auth_failures_in_source(
     This fails closed for direct ``requests`` calls in the scanned module,
     including imported aliases and module-level helpers passed by name. A hop
     handed to a worker thread counts too: ``asyncio.to_thread(requests.get, url,
-    headers=...)`` (``to_thread`` as an attribute, or imported from ``asyncio``) or the
+    headers=...)`` (``to_thread`` as an attribute of anything, by name, or under an alias imported
+    at module level from ``asyncio`` or ``asyncio.threads``, see ``_to_thread_aliases``) or the
     same through server.py's ``_long_to_thread`` is recorded, and its ``headers=`` keyword is
     checked like a direct call's.
     A request is also read through the bearer census's ``_requests_call_view``, so the shapes
@@ -458,10 +462,10 @@ def _request_auth_failures_in_source(
         if isinstance(node, ast.ImportFrom) and node.module == "requests"
         for alias in node.names
     }
-    # ``_long_to_thread`` is server.py's ``to_thread`` for the dedicated long-call pool.
-    # The names ``to_thread`` is imported under come from the census, as they do for every reader.
+    # What ``to_thread`` goes by (server.py's ``_long_to_thread``, for the dedicated long-call pool,
+    # and the import aliases ``_to_thread_aliases`` finds) comes from the census, as it does for
+    # every reader; ``_is_to_thread_callee`` is its one definition of a ``to_thread`` callee.
     to_thread_names = _to_thread_aliases(tree)
-    to_thread_calls = {"to_thread", "_long_to_thread"} | to_thread_names
     reachable = set(functions) if roots is None else set(roots)
     missing_roots = reachable - functions.keys()
     assert not missing_roots, (
@@ -515,9 +519,7 @@ def _request_auth_failures_in_source(
                 and func.value.id in request_modules
             )
             is_imported_call = isinstance(func, ast.Name) and func.id in request_functions
-            is_to_thread = (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
-                isinstance(func, ast.Name) and func.id in to_thread_calls
-            )
+            is_to_thread = _is_to_thread_callee(func, to_thread_names)
             first_arg = call.args[0] if call.args else None
             is_threaded_call = (
                 is_to_thread
@@ -971,3 +973,23 @@ def test_the_keywords_an_aliased_hop_passes_replace_the_ones_a_partial_binds_for
         "await tt(partial(requests.get, url, headers={'X-Other': '1'}), headers=_auth_headers())"
     )
     assert _aliased_snippet(restored) == ([], ["tool:5"])
+
+
+@pytest.mark.parametrize("name", READER_ALIAS_SOURCES)
+def test_a_hop_alias_is_read_through_the_census(name: str):
+    """A request handed to the alias is inspected only if the alias is a hop
+    (``_to_thread_aliases``); otherwise the call is made through ``tt``, which is no request."""
+    # ``requests.get`` is read through the census's view; ``get`` imported from ``requests`` only by
+    # this guard's own match on a ``to_thread`` callee (``_is_to_thread_callee``).
+    for imports, call in (
+        ("import requests\n", "tt(requests.get, url)"),
+        ("from requests import get\n", "tt(get, url)"),
+    ):
+        source, is_hop = alias_source(name, call)
+        failures, inspected = _request_auth_failures_in_source(imports + source)
+        assert bool(inspected) is is_hop and failures == inspected, (
+            name,
+            call,
+            failures,
+            inspected,
+        )

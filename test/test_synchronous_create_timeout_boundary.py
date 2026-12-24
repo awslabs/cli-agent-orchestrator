@@ -32,7 +32,8 @@ The scan is an AST walk over KNOWN SHAPES, not a behavior test. It recognises:
   makes (through the bearer census's view), and any other named callable whose name
   contains ``post`` handed to one of those (``to_thread(_post_json, url, ...)``, a
   ``partial`` of it, in a hop or alone) is a POST too, read as the call it makes through
-  the census's ``_call_through_a_hop``, whatever ``to_thread`` is imported as. A
+  the census's ``_call_through_a_hop``, whatever ``to_thread`` is imported under at module
+  level and bound nowhere else (``_to_thread_aliases`` states the rule). A
   helper that hands the call on under a name without ``post`` is not seen;
 - a create route as a string or f-string whose shape (interpolations reduced to
   ``{}``, any query string dropped) ends in ``/sessions`` or
@@ -61,11 +62,15 @@ import ast
 import re
 from pathlib import Path
 from test.test_bearer_call_site_census import (
+    READER_ALIAS_SOURCES,
     _call_through_a_hop,
     _requests_call_view,
     _to_thread_aliases,
+    alias_source,
 )
 from typing import Dict, FrozenSet, Iterable, Iterator, List, NamedTuple, Optional, Set
+
+import pytest
 
 import cli_agent_orchestrator
 from cli_agent_orchestrator.utils.init_allowance import init_allowance
@@ -180,7 +185,8 @@ def _is_post_call(call: ast.Call, to_thread_names: FrozenSet[str] = frozenset())
     # ``functools.partial(requests.post, url, ...)`` and ``run_in_executor`` are read as the
     # ``requests.post(...)`` call they make, through the bearer census's view, which the other
     # guards over this call shape use too. ``to_thread_names`` are the names ``to_thread`` is
-    # imported under in the module (``_to_thread_aliases``).
+    # imported under at module level and bound nowhere else (``_to_thread_aliases``, which states
+    # the rule and what it does not read).
     call_made = _requests_call_view(call, to_thread_names)
     if call_made is not None:
         call = call_made
@@ -785,3 +791,14 @@ def test_the_scanner_sees_a_post_helper_handed_to_a_worker_thread(tmp_path):
         "zz_helper_hop_sites.py::probe_partial_of_a_helper_in_a_hop",
         "zz_helper_hop_sites.py::probe_partial_of_a_helper_standing_alone",
     ]
+
+
+@pytest.mark.parametrize("name", READER_ALIAS_SOURCES)
+def test_a_create_post_through_a_hop_alias_is_read_through_the_census(tmp_path, name):
+    """A create POST handed to the alias is a create site only if the alias is a hop
+    (``_to_thread_aliases``); otherwise the call is made through ``tt``, which is no POST."""
+    call = "tt(requests.post, f'{API_BASE_URL}/sessions', params=params, timeout=30)"
+    source, is_hop = alias_source(name, call)
+    (tmp_path / "zz_alias_sites.py").write_text("import requests\n" + source)
+
+    assert bool(_unsized_sites(tmp_path)) is is_hop, name

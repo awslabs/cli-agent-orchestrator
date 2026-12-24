@@ -46,9 +46,11 @@ import re
 from pathlib import Path
 from test._support import src_ast
 from test.test_bearer_call_site_census import (
+    READER_ALIAS_SOURCES,
     _call_through_a_hop,
     _hop_partial,
     _to_thread_aliases,
+    alias_source,
 )
 from typing import Dict, FrozenSet, Optional, Set, Tuple
 
@@ -214,9 +216,10 @@ def _threaded_post_view(call: ast.Call, to_thread_names: FrozenSet[str] = frozen
     where a keyword the hop passes replaces the one the partial binds. A POST helper in
     ``HTTP_POST_HELPERS`` is read the same way: ``to_thread(_post_json, url, json=...)`` is the
     launch ``_post_json(url, json=...)`` is. ``_http_launch_url`` then decides whether the call is
-    a launch POST. ``to_thread_names`` are the names ``to_thread`` is imported under in the module
-    (``_to_thread_aliases``), which a call cannot know for itself: ``tt(requests.post, url)``
-    after ``from asyncio import to_thread as tt``.
+    a launch POST. ``to_thread_names`` are the names ``to_thread`` is imported under at module level
+    and bound nowhere else (``_to_thread_aliases``, which states the rule and what it does not
+    read), which a call cannot know for itself: ``tt(requests.post, url)`` after
+    ``from asyncio import to_thread as tt``.
     """
     return _call_through_a_hop(call, to_thread_names) or call
 
@@ -669,3 +672,15 @@ def test_a_launch_request_json_helper_handed_to_a_hop_is_seen_and_needs_a_ceilin
     assert site(_WITHOUT_CEILING)["threads"] is False
     assert site(_WITH_CEILING)["threads"] is True
     assert _snippet_sites(f"await asyncio.to_thread(_request_json, 'get', {_LAUNCH_URL})") == {}
+
+
+@pytest.mark.parametrize("name", READER_ALIAS_SOURCES)
+def test_a_launch_post_through_a_hop_alias_is_read_through_the_census(name: str):
+    """The ceiling the hop passes reaches the partial's POST only if the alias is a hop
+    (``_to_thread_aliases``); otherwise the partial is the launch, and sends none."""
+    call = f"tt(partial(requests.post, {_LAUNCH_URL}, {_WITHOUT_CEILING}), {_WITH_CEILING})"
+    source, is_hop = alias_source(name, call)
+    sites: Dict[str, dict] = {}
+    _scan_tree(ast.parse(source), "snippet.py", sites)
+    assert sites, name
+    assert all(site["threads"] is is_hop for site in sites.values()), (name, sites)
