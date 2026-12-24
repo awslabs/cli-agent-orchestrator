@@ -1,5 +1,5 @@
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Textarea } from '@hermes/plugin-sdk'
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { modelNotApplied, modelProblem, newStartKey, startModel } from 'shelf-core-ui/logic/shelf'
 import type { Profiles, StartRequest } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
@@ -20,6 +20,7 @@ export function StartDialog({ onClose, onNotice }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notApplied, setNotApplied] = useState<string | null>(null)
+  const id = useId()
 
   useEffect(() => {
     api.profiles()
@@ -118,13 +119,17 @@ export function StartDialog({ onClose, onNotice }: {
           placeholder="First message (optional)"
           onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setMessage(e.target.value)}
         />
+        <label htmlFor={`${id}-model`}>Model (optional)</label>
         <Input
+          id={`${id}-model`}
           value={model}
           placeholder="Model (optional)"
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => setModel(e.target.value)}
+          aria-invalid={!!modelBad}
+          aria-describedby={modelBad ? `${id}-model-err` : undefined}
         />
         {modelBad ? (
-          <div className="text-destructive" role="alert">{modelBad}</div>
+          <div id={`${id}-model-err`} className="text-destructive" role="alert">{modelBad}</div>
         ) : null}
         {error ? <div className="text-destructive">{error}</div> : null}
         <DialogFooter>

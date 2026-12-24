@@ -547,3 +547,35 @@ test('start: model_honored false keeps the dialog open with the shared notice', 
   assert.ok(text().includes('some-model'), 'names the model')
   assert.ok(button('Close'), 'dialog stays open with Close')
 })
+
+// ------------------------------------------------------------- start: model accessible name (item 3)
+test('model input has an accessible name via a label element', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'x', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  const label = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Model (optional)')
+  assert.ok(label, 'a label with text "Model (optional)" exists')
+  const modelInput = document.getElementById(label.htmlFor)
+  assert.ok(modelInput, 'the label points to an input via htmlFor/id')
+  assert.equal(modelInput.tagName, 'INPUT')
+})
+
+test('a bad model marks the input aria-invalid and aria-describedby points at the error', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'x', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  const modelInput = input('Model (optional)')
+  await type(modelInput, 'bad model!')
+  assert.equal(modelInput.getAttribute('aria-invalid'), 'true')
+  const describedBy = modelInput.getAttribute('aria-describedby')
+  assert.ok(describedBy, 'aria-describedby is set when invalid')
+  const errorEl = document.getElementById(describedBy)
+  assert.ok(errorEl, 'the described-by id points to an element')
+  assert.ok(errorEl.textContent.length > 0, 'the error element has text')
+})
