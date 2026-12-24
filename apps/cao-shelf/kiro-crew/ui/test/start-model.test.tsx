@@ -30,13 +30,13 @@ const relayOk = {
 }
 
 async function openStartDialog(user: ReturnType<typeof userEvent.setup>, routes: Record<string, unknown>) {
-  mockBackend({ 'GET /shelf': quiet(), 'GET /profiles': profiles, ...routes })
+  const b = mockBackend({ 'GET /shelf': quiet(), 'GET /profiles': profiles, ...routes })
   render(<App />)
   await screen.findAllByRole('article')
   await user.click(screen.getByRole('button', { name: 'Start session' }))
   const dlg = await screen.findByRole('dialog', { name: 'Start a session' })
   await within(dlg).findByRole('option', { name: /developer/ })
-  return dlg
+  return { dlg, b }
 }
 
 describe('Start dialog model field', () => {
@@ -90,16 +90,17 @@ describe('Start dialog model field', () => {
 
   it('a bad value shows the error, turns off Start, and sends nothing', async () => {
     const user = userEvent.setup()
-    const dlg = await openStartDialog(user, { 'POST /sessions': sessionOk })
+    const { dlg, b } = await openStartDialog(user, { 'POST /sessions': sessionOk })
     await user.type(within(dlg).getByLabelText('Working directory (required)'), '/work')
     await user.type(within(dlg).getByLabelText('Model (optional)'), 'bad model!')
     expect(within(dlg).getByRole('alert')).toHaveTextContent('Letters, digits, dot, underscore, colon, slash and dash only')
     expect(within(dlg).getByRole('button', { name: 'Start' })).toBeDisabled()
+    expect(b.writes()).toHaveLength(0)
   })
 
   it('a 129-character value is refused', async () => {
     const user = userEvent.setup()
-    const dlg = await openStartDialog(user, { 'POST /sessions': sessionOk })
+    const { dlg } = await openStartDialog(user, { 'POST /sessions': sessionOk })
     await user.type(within(dlg).getByLabelText('Working directory (required)'), '/work')
     await user.type(within(dlg).getByLabelText('Model (optional)'), 'a'.repeat(129))
     expect(within(dlg).getByRole('alert')).toHaveTextContent('Letters, digits, dot, underscore, colon, slash and dash only')
@@ -126,13 +127,13 @@ describe('Start dialog model field', () => {
 
   it('the model help text describes what empty means', async () => {
     const user = userEvent.setup()
-    const dlg = await openStartDialog(user, {})
+    const { dlg } = await openStartDialog(user, {})
     expect(dlg).toHaveTextContent("Leave empty to use the profile's model, or the provider's default.")
   })
 
   it('the model field has aria-describedby only when invalid', async () => {
     const user = userEvent.setup()
-    const dlg = await openStartDialog(user, {})
+    const { dlg } = await openStartDialog(user, {})
     const input = within(dlg).getByLabelText('Model (optional)')
     expect(input).not.toHaveAttribute('aria-describedby')
     await user.type(input, 'bad;value')
