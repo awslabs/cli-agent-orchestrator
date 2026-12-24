@@ -1,18 +1,11 @@
-import { hours } from '../format'
+import { tierItems, type TierKey, type TierVisibility } from 'shelf-core-ui/logic/shelf'
+import type { ShelfResponse } from 'shelf-core-ui/types'
 import { Button } from './Button'
-import type { ShelfResponse } from '../types'
 
-export type TierKey = 'needs_you' | 'live' | 'parked' | 'stale'
-export type TierVisibility = Record<TierKey, boolean>
+export type { TierKey, TierVisibility } from 'shelf-core-ui/logic/shelf'
 
 export function TierToggles({ data, visible, onToggle }: { data: ShelfResponse; visible: TierVisibility; onToggle: (k: TierKey) => void }) {
-  const t = data.counts.by_tier
-  const items: Array<[TierKey, string, number]> = [
-    ['needs_you', 'Needs you', t.needs_you],
-    ['live', 'Live', t.live],
-    ['parked', 'Parked', t.parked],
-    ['stale', `Stale, over ${hours(data.thresholds.stale_hours)} h`, t.stale],
-  ]
+  const items = tierItems(data)
   return (
     <div className="cs-tiers" role="group" aria-label="Tiers to show">
       {items.map(([k, label, n]) => (

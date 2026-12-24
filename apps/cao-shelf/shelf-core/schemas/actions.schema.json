@@ -193,6 +193,14 @@
             "null"
           ],
           "maxLength": 8000
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:/-]+$"
         }
       }
     },
@@ -209,6 +217,10 @@
         },
         "conductor_id": {
           "type": "string"
+        },
+        "model_honored": {
+          "type": ["boolean", "null"],
+          "description": "Whether the provider applied the requested model. Present only when the request included a model."
         }
       }
     },
@@ -243,6 +255,14 @@
         "working_directory": {
           "type": "string",
           "minLength": 1
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:/-]+$"
         }
       },
       "description": "The start part of POST /api/relays: the Start body without a first message. The handshake is the session's first message."

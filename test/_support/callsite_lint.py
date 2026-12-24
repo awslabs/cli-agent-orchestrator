@@ -35,6 +35,7 @@ import ast
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from test._support import src_ast
 from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import cli_agent_orchestrator
@@ -88,8 +89,9 @@ def modules(root: Optional[Path] = None) -> List[Path]:
 def parse_sources(root: Optional[Path] = None) -> Tuple[Module, ...]:
     """Parse every module under ``root`` once and cache the result.
 
-    Cached because three rule modules each want the whole tree; parsing ~280
-    files costs well under a second but there is no reason to pay it per rule.
+    Cached because three rule modules each want the whole tree. The per-file
+    parse itself comes from :mod:`test._support.src_ast`, shared with the other
+    ``src/`` walkers, so the trees are read-only.
 
     Raises:
         SyntaxError: If a module under lint does not parse. That is a real
@@ -99,12 +101,12 @@ def parse_sources(root: Optional[Path] = None) -> Tuple[Module, ...]:
     out: List[Module] = []
     anchor = (PACKAGE_ROOT if root is None else root).parent
     for path in modules(root):
-        text = path.read_text(encoding="utf-8")
+        text = src_ast.read_source(path)
         out.append(
             Module(
                 path=path,
                 relpath=path.relative_to(anchor).as_posix(),
-                tree=ast.parse(text, filename=str(path)),
+                tree=src_ast.parse_file(path),
                 lines=tuple(text.splitlines()),
             )
         )

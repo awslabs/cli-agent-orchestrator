@@ -171,10 +171,12 @@ with ThreadPoolExecutor(max_workers=3) as pool:
 
 The linter (`cao workflow validate`) does not infer concurrency or check this
 rule. It reports syntax errors, disallowed or unverifiable dynamic imports,
-imports associated with nondeterminism, and the three recovery-policy rules
+imports associated with nondeterminism, the three recovery-policy rules
 (see above: `missing-recovery-policy`, `unverifiable-recovery-policy`,
-`unenforced-recovery-policy`). Supplying stable `step_id` values for fan-out
-is the author's responsibility.
+`unenforced-recovery-policy`), `invalid-step-id`, and `duplicate-step-id`.
+The duplicate check compares only literal `step_id` values in separate
+`step()`/`run_step()` calls; computed ids are not compared. Supplying stable
+`step_id` values for fan-out is the author's responsibility.
 
 ## Declaring a recovery policy
 

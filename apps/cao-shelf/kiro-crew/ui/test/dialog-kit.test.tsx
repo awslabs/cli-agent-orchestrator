@@ -6,7 +6,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import App from '../src/App'
-import type { RelaySummary } from '../src/types'
+import type { RelaySummary } from 'shelf-core-ui/types'
 import { mockBackend, quiet } from './helpers'
 import { resetStub, withoutChatLauncher } from './sdk-stub'
 

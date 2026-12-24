@@ -1,0 +1,24 @@
+{
+  "specification": "Agent Plugins",
+  "version": "1.1.0",
+  "specification_url": "https://github.com/agentplugins/agent-plugins-spec/blob/v1.1.0/spec/1.1.0.md",
+  "specification_repository": "https://github.com/agentplugins/agent-plugins-spec",
+  "specification_commit": "3d00b03add3144cf21697ece5b233cb2af41d886",
+  "pin_policy": "Pinned to the schema bytes at the v1.1.0 tag of the specification repository, the commit recorded here, which agent-plugins.org serves for this version (the same sha256 values). CAO does not track upstream: re-vendoring is a deliberate act (`make refresh-agent-plugins-schemas`) that changes these hashes in a reviewable commit. A `make check-agent-plugins-schemas` failure therefore means the vendored bytes changed, NOT that upstream moved -- investigate the local change before updating the pin. Section 5.2 forbids retrieving a schema while loading a plugin, so these bytes are the only schemas CAO ever validates against.",
+  "source_base_url": "https://agent-plugins.org/schemas/1.1.0/",
+  "files": {
+    "plugin.schema.json": {
+      "url": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+      "schema_id": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+      "sha256": "58edf739f599ba05c7faa4d62eca1895131d12bbf95b22ada92d76a0d70968e3"
+    },
+    "mcp.schema.json": {
+      "url": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+      "schema_id": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+      "sha256": "e6df2f35a1869744fd86d48ade283d876071350ea9db940ea2c62433b7581784"
+    }
+  },
+  "not_vendored": {
+    "hooks.schema.json": "CAO does not implement hooks. A hooks.json is detected and reported as unsupported but never read, validated or run, so no code loads this schema. Vendor it in the change that implements hooks."
+  }
+}

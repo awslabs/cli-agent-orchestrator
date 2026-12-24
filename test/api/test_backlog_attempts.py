@@ -36,6 +36,7 @@ SLICE1_PATHS = {
     "/backlog/status",
     "/backlog/workplaces",
     "/backlog/workplaces/{workplace}",
+    "/backlog/workplaces/{workplace}/github",
     "/backlog/workplaces/{workplace}/items",
     "/backlog/workplaces/{workplace}/items/{item_id}",
     "/backlog/workplaces/{workplace}/items/{item_id}/history",
@@ -934,7 +935,7 @@ def test_no_attempt_ddl_on_real_startup_with_attempts_off(
 
 
 @pytest.mark.parametrize(
-    ("variant", "count"), [("absent", 150), ("false", 150), ("invalid_settings", 150), ("on", 154)]
+    ("variant", "count"), [("absent", 151), ("false", 151), ("invalid_settings", 151), ("on", 155)]
 )
 def test_click_leaf_count_follows_the_attempts_predicate(isolated, variant, count):
     from test.test_command_catalog_matches_click import _click_leaves

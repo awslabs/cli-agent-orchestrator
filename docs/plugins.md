@@ -4,7 +4,7 @@
 > unrelated plugin systems. **Event plugins** — this page — are Python packages
 > that run inside the `cao-server` process and react to CAO lifecycle events.
 > **Agent plugins** are portable packages of skills and MCP servers conforming
-> to the open [Agent Plugins 1.0.0](https://agent-plugins.org/specification)
+> to the open [Agent Plugins 1.0.0 and 1.1.0](https://agent-plugins.org/specification)
 > specification, installed with `cao plugin add`. Different formats, different
 > audiences, different code. Throughout CAO's documentation "event plugin" and
 > "agent plugin" are always written in full; bare "plugin" appears only inside a

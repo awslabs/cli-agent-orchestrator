@@ -1,8 +1,9 @@
 import { Badge, Card } from '@kirocrew/app-sdk/ui'
 import { useId, useState } from 'react'
 import { useShelfCtx } from '../context'
-import { ageWords } from '../format'
-import type { Session } from '../types'
+import { ageWords } from 'shelf-core-ui/format'
+import { MAX_CHIPS, POLL_NOTE, tagText, tagVariant, TIER_WORD } from 'shelf-core-ui/logic/shelf'
+import type { Session } from 'shelf-core-ui/types'
 import { AnswerBox, ErrorNeed } from './AnswerBox'
 import { AskForm } from './AskForm'
 import { Button } from './Button'
@@ -10,32 +11,7 @@ import { Chip, Dot, statusText } from './Chip'
 import { HistoryDrawer } from './HistoryDrawer'
 import { NO_CONDUCTOR, RelayControls } from './RelayControls'
 
-export const MAX_CHIPS = 5
-
-const POLL_NOTE: Record<Session['poll_class'], string> = { hot: ' (read every poll)', parked: ' (read about every 15 s)', stale: ' (read about every 60 s)' }
-
-const TIER_WORD: Record<Session['tier'], string> = { needs_you: 'needs you', live: 'live', parked: 'parked', stale: 'stale' }
-
-/** The tier Badge's variant: the host's text-safe colours, never a raw status hue as text. */
-function tagVariant(s: Session): 'warn' | 'err' | 'ok' | 'muted' {
-  if (s.tier === 'needs_you') return s.tier_reason === 'error' ? 'err' : 'warn'
-  return s.tier === 'live' ? 'ok' : 'muted'
-}
-
-export function tagText(s: Session, now: string): string {
-  const age = ageWords(s.last_active, now)
-  switch (s.tier) {
-    case 'needs_you':
-      return s.tier_reason === 'error' ? 'NEEDS YOU, error' : 'NEEDS YOU'
-    case 'live':
-      return 'LIVE'
-    case 'parked':
-      if (s.tier_reason === 'age_unknown') return 'PARKED, age unknown'
-      return s.warm ? `WARM, idle ${age}` : `PARKED, idle ${age}`
-    default:
-      return `STALE, idle ${age}`
-  }
-}
+export { MAX_CHIPS, tagText } from 'shelf-core-ui/logic/shelf'
 
 export function SessionCard({
   s,

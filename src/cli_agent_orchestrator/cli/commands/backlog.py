@@ -2,6 +2,7 @@
 
 import json
 import os
+from difflib import get_close_matches
 from functools import wraps
 from uuid import uuid4
 
@@ -9,7 +10,7 @@ import click
 from pydantic import ValidationError
 from requests import RequestException
 
-from cli_agent_orchestrator.cli.main import _attempts_visible, _backlog_mode
+from cli_agent_orchestrator.cli.main import _attempts_visible, _backlog_mode, _wakes_visible
 from cli_agent_orchestrator.constants import API_BASE_URL
 from cli_agent_orchestrator.services.backlog.models import DIGEST_ADAPTER, SLUG_ADAPTER
 from cli_agent_orchestrator.utils import api_http
@@ -21,6 +22,8 @@ workplace_option = click.option("--workplace", required=True, metavar="SLUG")
 json_option = click.option("--json", "as_json", is_flag=True, help="Print JSON.")
 SLICE1_STATES = ("waiting", "unknown", "queued", "ready", "done", "cancelled")
 ATTEMPT_LEAVES = frozenset({"attempts", "close-attempt"})
+# Slice 3 (3a-1, 3a-2): listed and found only while the CLI's settings show wakes active.
+WAKE_LEAVES = frozenset({"wakes", "needs-you"})
 weights = click.Choice(["light", "heavy"])
 
 
@@ -49,6 +52,8 @@ class _BacklogGroup(click.Group):
         names = super().list_commands(ctx)
         if not _attempts_visible():
             names = [name for name in names if name not in ATTEMPT_LEAVES]
+        if not _wakes_visible():
+            names = [name for name in names if name not in WAKE_LEAVES]
         return names
 
     def get_command(self, ctx, cmd_name):
@@ -56,7 +61,21 @@ class _BacklogGroup(click.Group):
             return None
         if cmd_name in ATTEMPT_LEAVES and not _attempts_visible():
             return None
+        if cmd_name in WAKE_LEAVES and not _wakes_visible():
+            return None
         return super().get_command(ctx, cmd_name)
+
+    def resolve_command(self, ctx, args):
+        try:
+            return super().resolve_command(ctx, args)
+        except click.UsageError as exc:
+            # Click 8.4 suggests from every registered name, so it would name the hidden leaf. Only
+            # its unknown-command error does; older versions have neither the class nor the hint.
+            unknown = getattr(click.exceptions, "NoSuchCommand", ())
+            if isinstance(exc, unknown) and not _wakes_visible():
+                names = [name for name in self.commands if name != "needs-you"]
+                setattr(exc, "possibilities", get_close_matches(exc.command_name, names))
+            raise
 
 
 @click.group(cls=_BacklogGroup)
@@ -459,6 +478,63 @@ def close_attempt(workplace, request_key, key, attempt_id):
     """Close a stale, unverified or external attempt on an item."""
     digest = _validated(DIGEST_ADAPTER, attempt_id, "attempt ID")
     _submit(workplace, request_key, "close_attempt", key=key, attempt_id=digest)
+
+
+@backlog.command()
+@workplace_option
+@click.option("--preview", is_flag=True, help="Show what a wake pass would do now; writes nothing.")
+@click.option("--after", type=click.IntRange(min=0), metavar="CREATED_AT")
+@json_option
+def wakes(workplace, preview, after, as_json):
+    """Show the wake ledger, or preview the next wake pass."""
+    if preview and after is not None:
+        raise click.ClickException("--after pages the ledger; it can't be used with --preview")
+    if preview:
+        value = _call("GET", _path(workplace) + "/wakes/preview")
+        if as_json:
+            _show(value, True)
+            return
+        click.echo(
+            f"mode {value['mode']}  conductor {value['conductor_gate']}"
+            f"  workplace gate {value['workplace_gate'] or 'open'}"
+        )
+        sending = set(value["would_send"])
+        for item in value["items"]:
+            mark = "  (would send)" if item["item_id"] in sending else ""
+            click.echo(f"{item['key']}  {item['decision']}  wakes {item['wake_count']}{mark}")
+        return
+    params = {"after": after} if after is not None else {}
+    value = _call("GET", _path(workplace) + "/wakes", params=params)
+    if as_json:
+        _show(value, True)
+        return
+    for wake in value["wakes"]:
+        keys = ", ".join(item["key"] for item in wake["items"])
+        click.echo(f"{wake['wake_id'][:12]}  {wake['path']}  {wake['status']}  {keys}")
+    if value["next_cursor"] is not None:
+        click.echo(f"Next cursor: {value['next_cursor']}")
+
+
+@backlog.command("needs-you")
+@workplace_option
+@json_option
+def needs_you(workplace, as_json):
+    """List what in the workplace is waiting for you, and how to act on it."""
+    value = _call("GET", _path(workplace) + "/needs-you")
+    if as_json:
+        _show(value, True)
+        return
+    for row in value["items"]:
+        mark = "  (simulated)" if row.get("simulated") else ""
+        click.echo(
+            f"{row['reason']}  {row.get('key', row['workplace'])}  since {row['waiting_since']}"
+            f"  {row['action']}{mark}"
+        )
+        for name in ("group", "ask"):
+            if name in row:
+                # Free text, apart from the command: print no control character to the terminal.
+                text = "".join(char if char.isprintable() else "?" for char in row[name])
+                click.echo(f"    {name}: {text}")
 
 
 @backlog.group()

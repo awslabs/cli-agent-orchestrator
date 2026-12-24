@@ -728,6 +728,24 @@ with TestClient(broker.app) as c:
         str(post.call_args),
     )
 
+    with patch.object(broker.requests, "post", return_value=memory_upstream) as post:
+        r = c.post(
+            "/internal/memory/get",
+            json={"key": "example", "terminal_context": {"terminal_id": "ffffffff"}},
+            headers=gateway_headers,
+        )
+    check("exact memory read is forwarded", r.status_code == 200, r.text[:200])
+    check(
+        "exact memory read uses the fixed owner route",
+        post.call_args.args[0] == "http://cao-supervisor:9889/internal/memory/get",
+        str(post.call_args),
+    )
+    check(
+        "exact memory read uses authenticated identity",
+        post.call_args.kwargs["json"]["terminal_context"]["terminal_id"] == wid,
+        str(post.call_args),
+    )
+
     restore_upstream = Mock(
         status_code=200,
         content=b'{"success":true,"restored":"previous_version"}',

@@ -5,8 +5,11 @@ import json
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal, cast
 from uuid import uuid4
+
+from cli_agent_orchestrator.services.done_checks import CI_GREEN
+from cli_agent_orchestrator.services.done_checks import git as git_facts
 
 from . import conductor, facts, history, requests, store, tasks
 from .models import (
@@ -20,12 +23,16 @@ from .models import (
     Hold,
     Item,
     ObserveSource,
+    Principal,
     Projection,
     Result,
     Rule,
     Snapshot,
     State,
 )
+
+# Principal.trust's values.
+Trust = Literal["advisory", "authenticated", "system"]
 
 
 def _available(snapshot: Snapshot, item: Item, now: int) -> bool:
@@ -35,9 +42,19 @@ def _available(snapshot: Snapshot, item: Item, now: int) -> bool:
     return source is not None and source.available(now)
 
 
-def prepare_facts(plan: requests.Plan, now: int) -> dict[str, Any]:
+def prepare_facts(
+    plan: requests.Plan, now: int, budget: git_facts.GitBudget
+) -> tuple[dict[str, Any], dict[str, set[str] | None]]:
+    """Read the facts of every open approved check. A git leaf read after ``budget`` is spent is
+    unknown.
+
+    The second mapping has every open approved item by key: the reason codes of its unknown git
+    reads, empty when none was unknown, or None when its check wasn't read.
+    """
     snapshot = plan.snapshot
     observations = {}
+    pull_requests = facts.github_prs(snapshot.sources, now)
+    git_unknown: dict[str, set[str] | None] = {}
     for item in snapshot.items.values():
         projection = snapshot.projections.get(item.item_id)
         if (
@@ -46,13 +63,18 @@ def prepare_facts(plan: requests.Plan, now: int) -> dict[str, Any]:
             or (projection is not None and projection.state in ITEM_FINAL)
         ):
             continue
+        git_unknown[item.key] = None
         if item.check is not None and facts.frozen_check_is_valid(
             item.check, item.check_hash, snapshot.workplace.root
         ):
-            observations[item.item_id] = facts.read_check(
-                item.check, snapshot.workplace, _available(snapshot, item, now)
-            )
-    return observations
+            available = _available(snapshot, item, now)
+            with git_facts.collect_unknown_reasons() as reasons:
+                observations[item.item_id] = facts.read_check(
+                    item.check, snapshot.workplace, available, budget, pull_requests=pull_requests
+                )
+            if available:
+                git_unknown[item.key] = reasons
+    return observations, git_unknown
 
 
 def _save_item(connection: sqlite3.Connection, workplace: str, item: Item) -> None:
@@ -114,7 +136,10 @@ def _save_intent(
     for hold_id, hold in snapshot.holds.items():
         if hold != original.holds.get(hold_id):
             connection.execute(
-                """INSERT INTO backlog_holds VALUES (?,?,?,?,?,?,?,?,?,?)
+                """INSERT INTO backlog_holds
+                       (workplace, hold_id, item_id, who, ask, referenced_item_id,
+                        created_by, created_at, returns_at, closed_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT (workplace,hold_id) DO UPDATE SET closed_at=excluded.closed_at""",
                 (
                     workplace,
@@ -130,12 +155,28 @@ def _save_intent(
                 ),
             )
     for key, source in snapshot.sources.items():
-        if source != original.sources.get(key):
+        previous = original.sources.get(key)
+        if source != previous:
             connection.execute(
                 """INSERT INTO backlog_sources VALUES (?,?,?,?,?)
                    ON CONFLICT (workplace,source_key) DO UPDATE SET generation=excluded.generation,
                      health=excluded.health, observed_at=excluded.observed_at""",
                 (workplace, key, source.generation, source.health, source.observed_at),
+            )
+        github = source.github
+        if github is not None and (previous is None or github != previous.github):
+            connection.execute(
+                """INSERT INTO backlog_github_facts VALUES (?,?,?,?,?)
+                   ON CONFLICT (workplace,source_key) DO UPDATE SET
+                     facts_generation=excluded.facts_generation,
+                     confirmed_generation=excluded.confirmed_generation, facts=excluded.facts""",
+                (
+                    workplace,
+                    key,
+                    github.facts_generation,
+                    github.confirmed_generation,
+                    github.facts.model_dump_json(exclude_none=True),
+                ),
             )
     for outcome in plan.outcomes:
         _save_outcome(connection, workplace, outcome, now, mirror=mirror)
@@ -182,6 +223,23 @@ def _save_outcome(
         return
     if isinstance(intent, Add):
         record("item_created", item_version=1)
+        for item in outcome.approved:
+            # Inherited: the group receipt's stored actor and trust approved it. Group approvals
+            # are the local operator's alone, so the trust is the operator approval's `advisory`.
+            trust = cast(Trust, item.approval_trust)
+            history.record(
+                connection,
+                workplace,
+                now,
+                "approved",
+                item_id=item.item_id,
+                actor=Principal(str(item.approved_by), trust, "http"),
+                mirror=mirror,
+                request_id=request.request_id,
+                check_hash=item.check_hash,
+                via="inherited",
+                trust=trust,
+            )
     elif isinstance(intent, Approve):
         if intent.group is not None:
             connection.execute(
@@ -525,6 +583,18 @@ def _unchanged_check_event(
     return prior.check_event_id
 
 
+def _github_wait_rule(check: dict, observed: Any) -> Rule | None:
+    pending = list(facts.pending_github(check, observed))
+    ci = [fact for kind, fact in pending if kind == CI_GREEN and fact is not None]
+    open_ci = {fact["ci"] for fact in ci if fact["state"] == "open"}
+    own_failure = bool(open_ci & {"red", "incomplete"})
+    if "red_shared" in open_ci and not own_failure:
+        return "ci_repo_wide"
+    if (pending and tasks.derived_check(check) is None) or (ci and not own_failure):
+        return "github_pending"
+    return None
+
+
 def project(
     connection: sqlite3.Connection,
     original: Snapshot,
@@ -536,6 +606,9 @@ def project(
 ) -> tuple[dict[State, int], bool]:
     snapshot = plan.snapshot
     workplace = snapshot.workplace.slug
+    for hold_id, hold in snapshot.holds.items():
+        if hold.closed_at is None and facts.github_wait_satisfied(hold, snapshot.sources, now):
+            snapshot.holds[hold_id] = replace(hold, closed_at=now)
     _save_intent(connection, original, plan, now, mirror=mirror)
     by_id = {item.item_id: item for item in snapshot.items.values()}
     projections = {
@@ -644,6 +717,13 @@ def project(
                 current,
                 item_id in conflicts,
             )
+            if rule == "eligible" and item.check is not None:
+                subject = facts.BacklogItemSubject(workplace, item_id, item.check_hash or "")
+                observed = facts.with_acceptances(
+                    connection, subject, item.check, observations[item_id]
+                )
+                if (waiting := _github_wait_rule(item.check, observed)) is not None:
+                    state, rule = "waiting", waiting
             if rule == "attempt_conflict" and (prior is None or prior.rule != rule):
                 live_id, closed_id, assignment_id = conflicts[item_id]
                 history.record(

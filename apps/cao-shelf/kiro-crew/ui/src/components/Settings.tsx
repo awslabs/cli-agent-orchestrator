@@ -2,7 +2,7 @@ import { Card, CardTitle, ErrorNotice, Input, Toggle } from '@kirocrew/app-sdk/u
 import { useEffect, useId, useState } from 'react'
 import { toShelfError } from '../api'
 import { useShelfCtx } from '../context'
-import type { Config } from '../types'
+import type { Config } from 'shelf-core-ui/types'
 import { Button } from './Button'
 
 const REMEMBER = 'Remember closed helpers (ids and times only, no text)'

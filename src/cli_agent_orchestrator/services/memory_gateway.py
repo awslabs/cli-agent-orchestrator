@@ -3,22 +3,30 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import os
-from typing import Any, Optional
+import threading
+from typing import Any, Literal, Optional
 
 import requests
 
 from cli_agent_orchestrator.constants import MCP_REQUEST_TIMEOUT
-from cli_agent_orchestrator.models.memory import SupersededMemory
+from cli_agent_orchestrator.models.memory import Memory, SupersededMemory
 from cli_agent_orchestrator.security.auth import get_local_bearer
 from cli_agent_orchestrator.services.elastic_worker_gateway import (
     elastic_worker_gateway_headers,
 )
 from cli_agent_orchestrator.services.memory_service import (
+    VALID_SEARCH_MODES,
     ForgetResult,
+    MemoryAmbiguousScopeError,
+    MemoryNotFoundError,
     MemoryPartialWriteError,
     MemoryService,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def remote_memory_url() -> Optional[str]:
@@ -91,6 +99,12 @@ def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
             "invalid_argument",
         }:
             return error
+        if error.get("error_kind") == MemoryAmbiguousScopeError.error_kind:
+            scopes = error.get("scopes")
+            if isinstance(scopes, list) and all(isinstance(scope, str) for scope in scopes):
+                raise MemoryAmbiguousScopeError(str(error.get("key", body.get("key", ""))), scopes)
+        if error.get("error_kind") == MemoryNotFoundError.error_kind:
+            raise MemoryNotFoundError(str(error.get("key", body.get("key", ""))))
     response.raise_for_status()
     result: dict[str, Any] = response.json()
     return result
@@ -147,7 +161,10 @@ async def recall_memory(
     search_mode: Optional[str],
     sort_by: Optional[str],
     include_related: bool,
+    detail: Literal["full", "snippet"] = "full",
 ):
+    from cli_agent_orchestrator.services.settings_service import is_memory_recall_v2_fields_enabled
+
     if not remote_memory_url():
         return await MemoryService().recall(
             query=query,
@@ -158,6 +175,7 @@ async def recall_memory(
             search_mode=search_mode,
             sort_by=sort_by,
             include_related=include_related,
+            detail=detail,
         )
     body = {
         key: value
@@ -170,6 +188,8 @@ async def recall_memory(
             "search_mode": search_mode,
             "sort_by": sort_by,
             "include_related": include_related,
+            "detail": detail if detail != "full" else None,
+            "include_v2_fields": is_memory_recall_v2_fields_enabled(),
         }.items()
         if value is not None
     }
@@ -180,7 +200,149 @@ async def recall_memory(
     )
     from cli_agent_orchestrator.models.memory import Memory
 
-    return [Memory.model_validate(item) for item in payload["memories"]]
+    memories = []
+    for item in payload["memories"]:
+        memory = Memory.model_validate(item)
+        memory.v2_fields_present = "fact_date" in item
+        memories.append(memory)
+    return memories
+
+
+async def get_memory(
+    *,
+    key: str,
+    scope: Optional[str],
+    include_history: bool,
+    max_chars: int,
+    terminal_context: Optional[dict[str, Any]],
+    record_access: bool = True,
+) -> dict[str, Any]:
+    if not remote_memory_url():
+        return await MemoryService().get_memory(
+            key=key,
+            scope=scope,
+            include_history=include_history,
+            max_chars=max_chars,
+            terminal_context=terminal_context,
+            record_access=record_access,
+        )
+    payload = await asyncio.to_thread(
+        _post,
+        "/internal/memory/get",
+        {
+            key_: value
+            for key_, value in {
+                "key": key,
+                "scope": scope,
+                "include_history": include_history,
+                "max_chars": max_chars,
+                "terminal_context": terminal_context,
+                "record_access": False if not record_access else None,
+            }.items()
+            if value is not None
+        },
+    )
+    result: dict[str, Any] = payload["memory"]
+    return result
+
+
+def opened_note_sink() -> Optional[list[Memory]]:
+    """An empty list for ``MemoryService.get_memory(opened=...)``, or ``None`` when off."""
+    from cli_agent_orchestrator.services.settings_service import is_memory_usage_receipt_enabled
+
+    return [] if is_memory_usage_receipt_enabled() else None
+
+
+async def record_opened(
+    service: MemoryService,
+    opened: list[Memory],
+    reply: dict[str, Any],
+    terminal_context: Optional[dict[str, Any]],
+    *,
+    origin: Literal["local", "remote"],
+) -> None:
+    """Record that an agent opened a note. Never raises and never changes ``reply``."""
+    await _write_receipt(service, "opened", opened, reply, terminal_context, origin)
+
+
+async def record_served(
+    service: MemoryService,
+    memories: list[Memory],
+    reply: dict[str, Any],
+    terminal_context: Optional[dict[str, Any]],
+    *,
+    origin: Literal["local", "remote"],
+    query: Optional[str],
+    mode: Optional[str],
+    detail: str,
+) -> None:
+    """Record what a recall returned, if receipts are on. Never raises or changes ``reply``.
+
+    Call it last, with the notes that are left after every filter.
+    """
+    from cli_agent_orchestrator.services.settings_service import is_memory_usage_receipt_enabled
+
+    if is_memory_usage_receipt_enabled():
+        await _write_receipt(
+            service,
+            "recall_served",
+            memories,
+            reply,
+            terminal_context,
+            origin,
+            mode=mode if mode in VALID_SEARCH_MODES else "default",
+            detail=detail,
+            query=query,
+        )
+
+
+async def _write_receipt(
+    service: MemoryService,
+    kind: str,
+    memories: list[Memory],
+    reply: dict[str, Any],
+    terminal_context: Optional[dict[str, Any]],
+    origin: str,
+    **asked: Optional[str],
+) -> None:
+    """Write one receipt off the event loop. Never raises.
+
+    A forget that ran since the notes were read found no receipt to blank, so the receipt
+    is checked again once it is written. That asks for the write lock only once, because
+    the caller is waiting for the reply. For the same reason the receipt is dropped if no
+    worker thread is free in time.
+    """
+    try:
+        from cli_agent_orchestrator.services import memory_usage_receipt
+    except Exception as exc:  # noqa: BLE001 — a receipt must not fail the read
+        logger.warning("Memory usage receipts unavailable: %s", type(exc).__name__)
+        return
+    try:
+        size = len(json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        notes = [service._identity(memory) for memory in memories]
+
+        turn = threading.Lock()  # taken by the write when it starts, or by giving up on it
+
+        def write() -> None:
+            if not turn.acquire(blocking=False):
+                return
+            memory_usage_receipt.record(
+                kind,
+                terminal_id=(terminal_context or {}).get("terminal_id"),
+                origin=origin,
+                notes=notes,
+                result_bytes=size,
+                **asked,
+            )
+            service._blank_usage_receipts(*notes, attempts=1)
+
+        job = asyncio.ensure_future(asyncio.to_thread(write))
+        done, _ = await asyncio.wait({job}, timeout=memory_usage_receipt.BUSY_TIMEOUT_MS / 1000)
+        if not done and turn.acquire(blocking=False):
+            raise TimeoutError
+        await job
+    except Exception as exc:  # noqa: BLE001 — a receipt must not fail the read
+        memory_usage_receipt.count_lost(exc)
 
 
 async def related_memory(

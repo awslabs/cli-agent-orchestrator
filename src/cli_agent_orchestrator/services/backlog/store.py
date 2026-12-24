@@ -2,15 +2,20 @@
 
 import json
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict
 from typing import cast
 
-from . import requests
+from cli_agent_orchestrator.services.done_checks import evaluate_facts
+
+from . import conductor, facts, requests
 from .models import (
+    GITHUB_SOURCE_PREFIX,
     ITEM_FINAL,
     Attempt,
     CloseAttempt,
+    GitHubFacts,
+    GitHubRecord,
     Hold,
     Item,
     Projection,
@@ -19,10 +24,20 @@ from .models import (
     Source,
     State,
     Workplace,
+    parse_github_wait,
 )
 
 PAGE_SIZE = 100
 MAX_PAGE = 200
+# The original hold request retains its reference and filing time across refreshes.
+_HOLD_REF = "CASE WHEN json_valid(r.intent) THEN json_extract(r.intent, '$.on') END"
+_HOLD_VIEW = f"""
+    SELECT h.workplace, h.hold_id, h.item_id, h.who, h.ask, h.referenced_item_id,
+           h.created_by, h.created_at, h.returns_at, h.closed_at,
+           r.received_at AS filed_at, {_HOLD_REF} AS ref
+    FROM backlog_holds h LEFT JOIN backlog_requests r
+      ON r.workplace=h.workplace AND r.request_id=h.hold_id
+"""
 
 
 class NotFound(Exception):
@@ -155,14 +170,43 @@ def _live_attempts(
     }
 
 
+def load_sources(connection: sqlite3.Connection, slug: str) -> dict[str, Source]:
+    sources = {}
+    for key, generation, health, observed_at, facts_at, confirmed_at, raw in connection.execute(
+        """SELECT s.source_key,s.generation,s.health,s.observed_at,
+                  g.facts_generation,g.confirmed_generation,g.facts
+           FROM backlog_sources s LEFT JOIN backlog_github_facts g
+             ON g.workplace=s.workplace AND g.source_key=s.source_key
+           WHERE s.workplace=?""",
+        (slug,),
+    ):
+        github = (
+            GitHubRecord(facts_at, confirmed_at, GitHubFacts.model_validate_json(raw))
+            if raw is not None
+            else None
+        )
+        sources[key] = Source(generation, health, observed_at, github)
+    return sources
+
+
 def snapshot(
     connection: sqlite3.Connection,
     slug: str,
     *,
     attempts: bool = False,
     apply_attempts: bool = False,
+    agents: bool = False,
 ) -> Snapshot:
     result = Snapshot(workplace(connection, slug))
+    if agents:
+        result.group_approvals = {
+            group: (actor, trust)
+            for group, actor, trust in connection.execute(
+                "SELECT group_name, actor, trust FROM backlog_group_approvals WHERE workplace=?",
+                (slug,),
+            )
+        }
+        result.conductor_launch = conductor.live_binding(connection, slug)
     for row in connection.execute(
         "SELECT * FROM backlog_items WHERE workplace=? ORDER BY item_key", (slug,)
     ):
@@ -175,16 +219,13 @@ def snapshot(
     ):
         result.dependencies.setdefault(item_id, set()).add(prerequisite_id)
     for row in connection.execute(
-        """SELECT hold_id,item_id,who,ask,referenced_item_id,created_by,created_at,returns_at,
-                  closed_at FROM backlog_holds WHERE workplace=? AND closed_at IS NULL""",
+        _HOLD_VIEW + "WHERE h.workplace=? AND h.closed_at IS NULL",
         (slug,),
     ):
-        result.holds[row["hold_id"]] = Hold(**dict(row))
-    for key, generation, health, at in connection.execute(
-        "SELECT source_key,generation,health,observed_at FROM backlog_sources WHERE workplace=?",
-        (slug,),
-    ):
-        result.sources[key] = Source(generation, health, at)
+        fields = dict(row)
+        del fields["workplace"]
+        result.holds[row["hold_id"]] = Hold(**fields)
+    result.sources = load_sources(connection, slug)
     result.pending = requests.pending(connection, slug, apply_attempts=apply_attempts)
     if attempts:
         closes = tuple(
@@ -303,17 +344,20 @@ def show(
     dependencies = projection.dependency_ids[:MAX_PAGE]
     holds = projection.hold_ids[:MAX_PAGE]
     dependency_rows = _blocker_rows(connection, slug, "backlog_items", "item_id", dependencies)
-    hold_rows = _blocker_rows(connection, slug, "backlog_holds", "hold_id", holds)
+    hold_rows = _blocker_rows(connection, slug, f"({_HOLD_VIEW})", "hold_id", holds)
 
     def render_hold(hold_id: str) -> dict:
         hold = hold_rows[hold_id]
-        return {
+        body = {
             field: hold[field]
             for field in ("hold_id", "who", "ask", "referenced_item_id", "created_at", "returns_at")
         } | {"overdue": hold["returns_at"] is not None and now >= hold["returns_at"]}
+        if parse_github_wait(hold["ref"]) is not None:
+            body["ref"] = hold["ref"]
+        return body
 
     blockers: list[Rule] = []
-    if projection.rule in ("invalid_check", "source_unavailable"):
+    if projection.rule in ("invalid_check", "source_unavailable", "github_pending", "ci_repo_wide"):
         blockers.append(projection.rule)
     if live is not None:
         conflict = projection.rule == "attempt_conflict"
@@ -483,6 +527,67 @@ def attempt_status(connection: sqlite3.Connection, slug: str) -> dict:
     }
 
 
+def github(connection: sqlite3.Connection, slug: str, now: int) -> dict:
+    workplace(connection, slug)
+    sources = load_sources(connection, slug)
+    pull_requests = facts.github_prs(sources, now)
+    repos = {}
+    for source_key, source in sorted(sources.items()):
+        record = source.github
+        if record is None:
+            continue
+        confirmed = source.github_confirmed
+        repos[source_key.removeprefix(GITHUB_SOURCE_PREFIX)] = {
+            "source_generation": source.generation,
+            "source_health": source.health,
+            "facts_generation": record.facts_generation,
+            "confirmed_generation": record.confirmed_generation,
+            "age_ms": now - (source.observed_at if confirmed else record.facts_generation),
+            "usable": confirmed and source.available(now),
+            "facts": record.facts.model_dump(exclude_none=True),
+        }
+    wanted: dict[str, set[int]] = defaultdict(set)
+    stuck = set()
+    for key, check in connection.execute(
+        """SELECT i.item_key,i.check_spec FROM backlog_items i JOIN backlog_projection p
+             ON p.workplace=i.workplace AND p.item_id=i.item_id
+           WHERE i.workplace=? AND i.approved_at IS NOT NULL AND i.check_spec IS NOT NULL
+             AND p.state NOT IN ('done','cancelled')""",
+        (slug,),
+    ):
+        for leaf in facts.github_leaves(json.loads(check)):
+            repo, number = leaf["repo"], leaf["pr"]
+            wanted[repo].add(number)
+            pr = pull_requests.get((repo, number))
+            if (
+                pr is not None
+                and pr.state != "open"
+                and evaluate_facts(leaf, facts.github_observation(leaf, pr)) != "pass"
+            ):
+                stuck.add((key, repo, number))
+    issues: dict[str, set[int]] = defaultdict(set)
+    for (ref,) in connection.execute(
+        f"""SELECT {_HOLD_REF} FROM backlog_projection p JOIN backlog_items i
+              ON i.workplace=p.workplace AND i.item_id=p.item_id
+            JOIN json_each(p.hold_ids) AS active
+            JOIN backlog_requests r ON r.workplace=p.workplace AND r.request_id=active.value
+            WHERE p.workplace=? AND i.approved_at IS NOT NULL
+              AND p.state NOT IN ('done','cancelled')""",
+        (slug,),
+    ):
+        if (wait := parse_github_wait(ref)) is not None:
+            kind, repo, number, _ = wait
+            (wanted if kind == "pr" else issues)[repo].add(number)
+    return {
+        "repos": repos,
+        "wanted": {
+            repo: {"prs": sorted(wanted[repo]), "issues": sorted(issues[repo])}
+            for repo in sorted(wanted.keys() | issues.keys())
+        },
+        "stuck": [{"key": key, "repo": repo, "pr": number} for key, repo, number in sorted(stuck)],
+    }
+
+
 def workplace_status(connection: sqlite3.Connection, slug: str, now: int) -> dict:
     record = workplace(connection, slug)
     counts = dict(
@@ -492,14 +597,16 @@ def workplace_status(connection: sqlite3.Connection, slug: str, now: int) -> dic
         )
     )
     source_counts: Counter[str] = Counter()
-    for generation, health, observed_at in connection.execute(
-        """SELECT s.generation,s.health,s.observed_at
-           FROM (SELECT source_key FROM backlog_sources WHERE workplace=?
-                 UNION SELECT source_key FROM backlog_items WHERE workplace=? AND source_key IS NOT NULL) k
-           LEFT JOIN backlog_sources s ON s.workplace=? AND s.source_key=k.source_key""",
-        (slug, slug, slug),
-    ):
-        source = Source(generation, health, observed_at) if generation is not None else None
+    sources = load_sources(connection, slug)
+    item_keys = {
+        key
+        for (key,) in connection.execute(
+            "SELECT DISTINCT source_key FROM backlog_items WHERE workplace=? AND source_key IS NOT NULL",
+            (slug,),
+        )
+    }
+    for key in sorted(sources.keys() | item_keys):
+        source = sources.get(key)
         source_counts[
             "healthy" if source is not None and source.available(now) else "degraded"
         ] += 1

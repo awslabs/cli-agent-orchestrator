@@ -15,8 +15,13 @@ from typing import Optional
 
 import click
 
-from cli_agent_orchestrator.constants import MEMORY_ARCHIVE_DEFAULT_FORMAT, MEMORY_BASE_DIR
+from cli_agent_orchestrator.constants import (
+    DATABASE_FILE,
+    MEMORY_ARCHIVE_DEFAULT_FORMAT,
+    MEMORY_BASE_DIR,
+)
 from cli_agent_orchestrator.models.memory import MemoryScope, MemoryType
+from cli_agent_orchestrator.services import memory_doctor
 from cli_agent_orchestrator.services.memory_service import MemoryDisabledError, MemoryService
 from cli_agent_orchestrator.services.settings_service import is_non_accessing_inspection_enabled
 
@@ -283,6 +288,24 @@ def _prepare_fixture_backup(base_dir: Path, backup: Path, findings: list[_Fixtur
         shutil.copy2(finding.path, destination, follow_symlinks=False)
 
 
+_DOCTOR_CHECK_CHOICES = (*memory_doctor.CHECK_NAMES, "all")
+
+
+def _split_words(value: str) -> tuple[str, ...]:
+    words = tuple(dict.fromkeys(w.strip().lower() for w in value.split(",") if w.strip()))
+    if not words:
+        raise click.BadParameter("give at least one word", param_hint="'--state-words'")
+    return words
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 @memory.command(name="doctor")
 @click.option(
     "--fixtures",
@@ -293,7 +316,7 @@ def _prepare_fixture_backup(base_dir: Path, backup: Path, findings: list[_Fixtur
     "--apply",
     "do_apply",
     is_flag=True,
-    help="Back up and move matching topic files into memory/.quarantine/.",
+    help="Back up and move matching topic files into memory/.quarantine/ (--fixtures only).",
 )
 @click.option(
     "--backup",
@@ -301,10 +324,128 @@ def _prepare_fixture_backup(base_dir: Path, backup: Path, findings: list[_Fixtur
     default=None,
     help="Required backup directory for --apply.",
 )
-def doctor_cmd(fixtures: bool, do_apply: bool, backup: Path | None) -> None:
-    """Inspect memory hygiene. Fixture cleanup is a dry-run by default."""
+@click.option(
+    "--check",
+    "checks",
+    multiple=True,
+    type=click.Choice(_DOCTOR_CHECK_CHOICES),
+    help=(
+        "Run a read-only check; repeat it for several, or use 'all'. state: notes that look "
+        "like working state (dry run). families: pairs of notes about the same thing. "
+        "expiry: notes the expiry sweep never reaches or has not reached. recall: recall "
+        "cost and repeats from the audit log, save counts from files and the DB. usage: "
+        "handed out vs returned vs opened. These checks never write to the memory home, "
+        "the database, the audit log or an index."
+    ),
+)
+@click.option("--json", "as_json", is_flag=True, help="Print the --check report as JSON.")
+@click.option(
+    "--state-words",
+    default=",".join(memory_doctor.DEFAULT_STATE_WORDS),
+    show_default=True,
+    help=(
+        "Comma-separated words; a note without a state tag is a state candidate when one "
+        "is a whole word of its key or title. The default lists words that name a task's "
+        "progress rather than a lasting fact. A note tagged state or kind=state is a candidate."
+    ),
+)
+@click.option(
+    "--family-threshold",
+    type=click.FloatRange(0.0, 1.0, min_open=True),
+    default=memory_doctor.DEFAULT_FAMILY_THRESHOLD,
+    show_default=True,
+    help=(
+        "Word-overlap (Jaccard) score on the title and first body lines at or above which "
+        "two notes in one scope are a family pair. Below about 0.4, short notes that only "
+        "share a topic start to pair; above it, rewordings of one note are missed."
+    ),
+)
+@click.option(
+    "--family-lines",
+    type=click.IntRange(min=1),
+    default=memory_doctor.DEFAULT_FAMILY_LINES,
+    show_default=True,
+    help="Body lines, after the title, compared for families. A note's gist is near the top.",
+)
+@click.option(
+    "--key-prefix-tokens",
+    type=click.IntRange(min=1),
+    default=memory_doctor.DEFAULT_KEY_PREFIX_TOKENS,
+    show_default=True,
+    help=(
+        "Shared leading key tokens (split on '-') that make a separate key-prefix signal. "
+        "Fewer than 3 pairs most keys that only share a product or project name."
+    ),
+)
+@click.option(
+    "--sample",
+    "sample_size",
+    type=click.IntRange(min=0),
+    default=memory_doctor.DEFAULT_SAMPLE_SIZE,
+    show_default=True,
+    help="Family pairs in the labelling sample; enough to see a false-match rate near 1 in 6.",
+)
+@click.option(
+    "--seed",
+    "sample_seed",
+    type=int,
+    default=memory_doctor.DEFAULT_SAMPLE_SEED,
+    show_default=True,
+    help="Random seed for the labelling sample, so a rerun picks the same pairs.",
+)
+@click.option(
+    "--sample-out",
+    type=click.Path(path_type=Path, dir_okay=False),
+    default=None,
+    help="Write the family labelling sample (CSV, label column empty) to this new file.",
+)
+@click.option(
+    "--labels",
+    type=click.Path(path_type=Path, exists=True, dir_okay=False),
+    default=None,
+    help="A labelled sample (label = same or different) to compute the false-match rate.",
+)
+def doctor_cmd(
+    fixtures: bool,
+    do_apply: bool,
+    backup: Path | None,
+    checks: tuple[str, ...],
+    as_json: bool,
+    state_words: str,
+    family_threshold: float,
+    family_lines: int,
+    key_prefix_tokens: int,
+    sample_size: int,
+    sample_seed: int,
+    sample_out: Path | None,
+    labels: Path | None,
+) -> None:
+    """Inspect memory hygiene. Fixture cleanup is a dry-run by default; --check only reads."""
+    if fixtures and checks:
+        raise click.UsageError("Run --fixtures and --check separately.")
+    if checks:
+        if do_apply or backup is not None:
+            raise click.UsageError("--apply and --backup work with --fixtures only.")
+        _doctor_checks(
+            checks,
+            as_json=as_json,
+            options=memory_doctor.Options(
+                state_words=_split_words(state_words),
+                family_threshold=family_threshold,
+                family_lines=family_lines,
+                key_prefix_tokens=key_prefix_tokens,
+                sample_size=sample_size,
+                sample_seed=sample_seed,
+                labels=labels,
+            ),
+            sample_out=sample_out,
+        )
+        return
     if not fixtures:
-        raise click.UsageError("Select a doctor check; currently available: --fixtures.")
+        raise click.UsageError(
+            "Select a doctor check: --fixtures, or --check "
+            f"{{{','.join(_DOCTOR_CHECK_CHOICES)}}}."
+        )
     if do_apply and backup is None:
         raise click.UsageError("--apply requires --backup PATH.")
     if backup is not None and not do_apply:
@@ -350,6 +491,8 @@ def doctor_cmd(fixtures: bool, do_apply: bool, backup: Path | None) -> None:
         shutil.move(str(finding.path), str(destination))
         if identity is not None:
             scope, scope_id, key = identity
+            # First, so a failure below can't leave the name in the usage receipts.
+            service._blank_usage_receipts((key, scope, scope_id, "native"))
             index_path = service.get_index_path(scope, scope_id)
             if index_path.exists():
                 timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -358,6 +501,47 @@ def doctor_cmd(fixtures: bool, do_apply: bool, backup: Path | None) -> None:
         moved += 1
         click.echo(f"moved {relative.as_posix()} -> {destination.relative_to(base_dir).as_posix()}")
     click.echo(f"moved={moved} backup={backup}")
+
+
+def _doctor_checks(
+    checks: tuple[str, ...],
+    *,
+    as_json: bool,
+    options: memory_doctor.Options,
+    sample_out: Path | None,
+) -> None:
+    """Run the read-only checks. The only write is the sample, outside the store."""
+    base_dir = Path(MEMORY_BASE_DIR)
+    db_path = Path(DATABASE_FILE)
+    selected = memory_doctor.CHECK_NAMES if "all" in checks else checks
+    if sample_out is not None:
+        if "families" not in selected:
+            raise click.UsageError("--sample-out needs --check families (or all).")
+        if _inside(sample_out, base_dir) or _inside(sample_out, db_path.parent):
+            raise click.UsageError(
+                "--sample-out must be outside the memory home and the database folder."
+            )
+        if sample_out.exists():
+            raise click.UsageError("--sample-out must name a new file.")
+    try:
+        report, sample = memory_doctor.run_checks(base_dir, db_path, selected, options)
+    except memory_doctor.DoctorInputError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if sample_out is not None:
+        try:
+            memory_doctor.write_sample(sample_out, sample)
+        except OSError as exc:
+            raise click.ClickException(f"cannot write the sample: {exc}") from exc
+        report["checks"]["families"]["sample"] = {
+            "path": str(sample_out),
+            "size": len(sample),
+            "seed": options.sample_seed,
+        }
+    if as_json:
+        click.echo(json.dumps(report, indent=2, sort_keys=True))
+        return
+    for line in memory_doctor.render_text(report):
+        click.echo(line)
 
 
 @memory.command(name="repair")
@@ -487,6 +671,246 @@ def _render_vault_payload(value, out_format: str) -> None:
 @memory.group(name="vault")
 def vault():
     """Inspect and maintain the configured Obsidian vault."""
+
+
+def _parse_vault_map(value: str, project_dir: Path) -> dict:
+    """Parse one ``--map 'Folder:scope'`` value into a mapping dict.
+
+    ``agent`` mappings carry their profile name as a third segment
+    (``Folder:agent:<profile>``) because, unlike a project, there is no
+    identity to derive it from. Project ``scope_id`` is derived with the
+    same resolver recall uses, so the stored mapping matches the identity
+    agents compute later.
+    """
+    folder = ""
+    scope = ""
+    scope_id: Optional[str] = None
+    # Match the scope segment case-insensitively for every scope, the same
+    # way the suffix check below does; the profile name keeps its case. A
+    # regex on the original string, not an index into value.lower():
+    # lowercasing can change length (e.g. 'İ'), which would shift the split.
+    agent_match = re.fullmatch(r"(.*):agent:(.*)", value, re.IGNORECASE | re.DOTALL)
+    if agent_match is not None:
+        folder, scope_id = agent_match.group(1), agent_match.group(2)
+        scope = "agent"
+        if not scope_id:
+            raise click.ClickException(
+                f"invalid --map {value!r}: agent mappings need a profile, "
+                "as in 'Agents/reviewer:agent:reviewer'"
+            )
+    else:
+        for candidate in ("global", "project", "agent"):
+            suffix = f":{candidate}"
+            if value.lower().endswith(suffix):
+                folder = value[: -len(suffix)]
+                scope = candidate
+                break
+        if scope == "agent":
+            raise click.ClickException(
+                f"invalid --map {value!r}: agent mappings need a profile, "
+                "as in 'Agents/reviewer:agent:reviewer'"
+            )
+        if not scope:
+            raise click.ClickException(
+                f"invalid --map {value!r}: expected 'Folder:global', "
+                "'Folder:project', or 'Folder:agent:<profile>'"
+            )
+    folder = folder.strip().strip("/")
+    if not folder:
+        raise click.ClickException(f"invalid --map {value!r}: folder must not be empty")
+    mapping: dict = {"folder": folder, "scope": scope, "writable": False}
+    if scope == "project":
+        from cli_agent_orchestrator.services.memory_service import resolve_project_id
+
+        try:
+            mapping["scope_id"] = resolve_project_id(project_dir)
+        except Exception as exc:
+            raise click.ClickException(
+                f"could not derive a project scope_id from {project_dir}: {exc}"
+            ) from exc
+    elif scope == "agent":
+        mapping["scope_id"] = scope_id
+    return mapping
+
+
+@vault.command(name="init")
+@click.argument("root", type=click.Path(path_type=Path))
+@click.option(
+    "--map",
+    "maps",
+    multiple=True,
+    required=True,
+    help=(
+        "Folder-to-scope mapping, repeatable: 'Folder:global', "
+        "'Folder:project', or 'Folder:agent:<profile>'. Folders are "
+        "vault-relative."
+    ),
+)
+@click.option(
+    "--managed",
+    required=True,
+    help="Vault-relative folder CAO may write managed notes into.",
+)
+@click.option(
+    "--id",
+    "vault_id",
+    default="knowledge-vault",
+    show_default=True,
+    help="Identifier for the configured vault.",
+)
+@click.option(
+    "--project-dir",
+    # exists=True: a mistyped path would otherwise fall back to a hash
+    # identity in resolve_project_id and silently bind the mapping to a
+    # scope_id no agent ever computes.
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "Directory whose project identity a 'project' mapping binds to. "
+        "Defaults to the current directory."
+    ),
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Replace an already-configured vault instead of refusing.",
+)
+def vault_init(root, maps, managed, vault_id, project_dir, force):
+    """Configure a vault without hand-writing the memory.vault object.
+
+    ROOT is the existing vault directory. The managed folder is created if
+    needed and must lie inside one of the --map folders; that mapping
+    becomes the single writable one. The built object is written through
+    the whole-object memory.vault setter, so validation and the safe
+    settings rewrite are the same as `cao config set memory.vault`.
+    """
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    root = root.expanduser()
+    if not root.is_dir():
+        raise click.ClickException(
+            f"vault root {root} does not exist or is not a directory; "
+            "create the vault folder first, then re-run init"
+        )
+    root = root.resolve()
+
+    # get_vault_config reads leniently (unreadable settings.json looks like
+    # no config), so check readability explicitly: refuse early, before
+    # creating anything, instead of failing in the settings rewrite after
+    # the managed folder exists. --force cannot replace an unreadable file
+    # either; the locked rewrite is fail-closed.
+    if not settings_service.settings_readable():
+        raise click.ClickException(
+            "existing settings.json is unreadable; fix or remove it, then re-run init"
+        )
+
+    try:
+        existing = settings_service.get_vault_config(canonicalize=False)
+    except Exception as exc:
+        if not force:
+            raise click.ClickException(
+                f"existing vault configuration is unreadable: {exc}; "
+                "fix it, or pass --force to replace it"
+            ) from exc
+    else:
+        if existing.vaults and not force:
+            raise click.ClickException("a vault is already configured; pass --force to replace it")
+
+    project_dir = (project_dir or Path.cwd()).expanduser().resolve()
+    mappings = [_parse_vault_map(value, project_dir) for value in maps]
+
+    managed = managed.strip().strip("/")
+    containing = [
+        mapping
+        for mapping in mappings
+        if managed == mapping["folder"] or managed.startswith(mapping["folder"] + "/")
+    ]
+    if len(containing) != 1:
+        raise click.ClickException(
+            f"--managed {managed!r} must lie inside exactly one --map folder"
+        )
+    containing[0]["writable"] = True
+
+    vault_object = {
+        "enabled": True,
+        "vaults": [
+            {
+                "id": vault_id,
+                "root": str(root),
+                "managed_folder": managed,
+                "mappings": mappings,
+            }
+        ],
+    }
+    # Validate before creating anything, so a rejected init leaves the
+    # vault and settings.json exactly as they were. The setter validates
+    # again on write; this pass only orders the side effects.
+    try:
+        VaultConfig.model_validate(vault_object)
+    except Exception as exc:
+        raise click.ClickException(f"invalid vault configuration: {exc}") from exc
+
+    # Mapping folders must already exist, like the root: creating a
+    # mistyped one would silently map an empty folder. Only the managed
+    # folder (and any missing parents inside its mapping) is created.
+    for mapping in mappings:
+        mapping_path = root / mapping["folder"]
+        if not mapping_path.is_dir():
+            raise click.ClickException(
+                f"--map folder {mapping['folder']!r} does not exist in the vault; "
+                "create it first, then re-run init"
+            )
+
+    managed_path = (root / managed).resolve()
+    if not managed_path.is_relative_to(root):
+        raise click.ClickException(f"--managed {managed!r} resolves outside the vault root")
+    if managed_path.exists() and not managed_path.is_dir():
+        raise click.ClickException(f"managed folder {managed_path} exists and is not a directory")
+    try:
+        managed_path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise click.ClickException(
+            f"could not create managed folder {managed_path}: {exc}"
+        ) from exc
+
+    try:
+        settings_service.set_memory_setting("vault", vault_object)
+    except Exception as exc:
+        raise click.ClickException(f"could not save vault configuration: {exc}") from exc
+
+    # Reload through the read path as the finishing check, the same
+    # validation `cao memory vault status` starts from, without needing
+    # the derived-state database a fresh install may not have yet.
+    try:
+        saved = settings_service.get_vault_config(canonicalize=False)
+    except Exception as exc:
+        raise click.ClickException(f"vault configuration saved but does not reload: {exc}") from exc
+    if not saved.vaults:
+        raise click.ClickException("vault configuration saved but no vault reloads")
+
+    click.echo(f"Initialized vault {vault_id!r} at {root}")
+    for mapping in mappings:
+        label = mapping["scope"]
+        if mapping.get("scope_id"):
+            label = f"{label}:{mapping['scope_id']}"
+        writable = ", writable" if mapping["writable"] else ""
+        click.echo(f"mapping: {mapping['folder']} ({label}{writable})")
+    click.echo(f"managed_folder: {managed}")
+    for mapping in mappings:
+        if not mapping["writable"]:
+            # A mapped-but-read-only scope refuses agent stores at runtime,
+            # which reads as a bug if init stays silent about it. Naming it
+            # here makes the one-writable-mapping rule an informed choice:
+            # leave the scope unmapped and its stores use native memory.
+            click.echo(
+                f"warning: mapping {mapping['folder']!r} ({mapping['scope']}) is "
+                "read-only; agent stores for this scope will be refused. "
+                "Leave it unmapped to use native memory instead."
+            )
+    if not saved.enabled:
+        click.echo("warning: CAO_MEMORY_VAULT_ENABLED disables the vault for this process")
+    click.echo("Next: cao memory vault reconcile --apply")
 
 
 @vault.command(name="status")
@@ -1097,10 +1521,14 @@ def lint_cmd(scope, out_format):
 @memory.command(name="compact")
 @click.option(
     "--scope",
-    type=click.Choice([s.value for s in MemoryScope], case_sensitive=False),
+    # As for heal, session/agent need a context that the cwd cannot provide.
+    type=click.Choice(
+        [MemoryScope.GLOBAL.value, MemoryScope.PROJECT.value, MemoryScope.FEDERATED.value],
+        case_sensitive=False,
+    ),
     default="global",
     show_default=True,
-    help="Scope to compact.",
+    help="Scope to compact (global, project or federated).",
 )
 @click.option(
     "--key",
@@ -1124,7 +1552,7 @@ def compact_cmd(scope, key):
     svc = _get_memory_service()
     ctx = _cwd_context()
     scope_id = None
-    if scope != MemoryScope.GLOBAL.value:
+    if scope == MemoryScope.PROJECT.value:  # global and federated have no scope_id
         scope_id = svc.resolve_scope_id(scope, ctx)
         if scope_id is None:
             raise click.ClickException(f"could not resolve scope_id for scope '{scope}'")

@@ -37,12 +37,14 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Iterator, List, Optional, Tuple
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -75,6 +77,263 @@ from cli_agent_orchestrator.services.workflow_service import (
     ResumeNotAllowedError,
     StepRunState,
 )
+
+
+def _fail_initial_terminal_writes(monkeypatch, failures=2):
+    original_update = workflow_journal.update_run_state
+    attempts = []
+
+    def flaky(writer):
+        def write(run_id, state, finished_at, *args):
+            attempts.append(threading.get_ident())
+            if len(attempts) <= failures:
+                raise sqlite3.OperationalError("transient journal failure")
+            return writer(run_id, state, finished_at, *args)
+
+        return write
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", flaky(original_update))
+    return attempts
+
+
+@pytest.mark.asyncio
+async def test_terminal_completion_retries_off_loop(monkeypatch, _patched_journal):
+    from cli_agent_orchestrator.api.main import get_workflow_run_endpoint
+    from cli_agent_orchestrator.services import workflow_service
+
+    run_id = "retry-script-complete"
+    _seed_script_run(run_id, generation="1")
+    record = _make_record(run_id, process=None, generation="1")
+    workflow_service.run_registry[run_id] = record
+    loop_thread = threading.get_ident()
+    attempts = _fail_initial_terminal_writes(monkeypatch)
+
+    await script_runner._finalize(record, state=RunState.COMPLETED, kind=None)
+
+    assert len(attempts) == 3
+    assert all(thread != loop_thread for thread in attempts)
+    assert workflow_journal.get_run(run_id).state == "completed"
+    assert workflow_service.get_run_status(run_id).state == RunState.COMPLETED
+    assert (await get_workflow_run_endpoint(run_id, [])).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_terminal_cancel_retries_off_loop(monkeypatch, _patched_journal):
+    from cli_agent_orchestrator.api.main import get_workflow_run_endpoint
+    from cli_agent_orchestrator.services import workflow_service
+
+    run_id = "retry-script-cancel"
+    _seed_script_run(run_id, generation="1")
+    record = _make_record(run_id, process=None, generation="1")
+    workflow_service.run_registry[run_id] = record
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", AsyncMock(return_value=None))
+    loop_thread = threading.get_ident()
+    attempts = _fail_initial_terminal_writes(monkeypatch)
+
+    await cancel_script_run(record)
+
+    assert len(attempts) == 3
+    assert all(thread != loop_thread for thread in attempts)
+    assert workflow_journal.get_run(run_id).state == "cancelled"
+    assert workflow_service.get_run_status(run_id).state == RunState.CANCELLED
+    assert (await get_workflow_run_endpoint(run_id, [])).state == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_terminal_write_exhaustion_logs_and_does_not_raise(
+    monkeypatch, caplog, _patched_journal
+):
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    run_id = "retry-exhausted"
+    _seed_script_run(run_id, generation="1")
+    attempts = _fail_initial_terminal_writes(monkeypatch, failures=3)
+    loop_thread = threading.get_ident()
+
+    await asyncio.to_thread(write_terminal_run_state, run_id, "failed", "now", script_runner.logger)
+
+    assert len(attempts) == 3
+    assert all(thread != loop_thread for thread in attempts)
+    assert workflow_journal.get_run(run_id).state == "running"
+    assert any(
+        record.levelno == logging.ERROR and run_id in record.message and "failed" in record.message
+        for record in caplog.records
+    )
+
+
+def _writer_records(caplog, levelno):
+    return [
+        record
+        for record in caplog.records
+        if record.name == script_runner.logger.name
+        and record.levelno == levelno
+        and "terminal journal write" in record.getMessage()
+    ]
+
+
+def test_terminal_write_logs_each_retried_failure(monkeypatch, caplog, _patched_journal):
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    run_id = "retry-warned"
+    _seed_script_run(run_id, generation="1")
+    attempts = _fail_initial_terminal_writes(monkeypatch, failures=2)
+    caplog.set_level(logging.DEBUG, logger=script_runner.logger.name)
+
+    write_terminal_run_state(run_id, "completed", "now", script_runner.logger)
+
+    assert len(attempts) == 3
+    assert workflow_journal.get_run(run_id).state == "completed"
+    warnings = _writer_records(caplog, logging.WARNING)
+    assert len(warnings) == 2
+    for number, record in enumerate(warnings, start=1):
+        message = record.getMessage()
+        assert f"attempt {number} of 3" in message
+        assert run_id in message and "'completed'" in message
+        assert "transient journal failure" in message
+    assert _writer_records(caplog, logging.ERROR) == []
+
+
+def test_terminal_write_exhaustion_warns_twice_then_errors_once(
+    monkeypatch, caplog, _patched_journal
+):
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    run_id = "retry-exhausted-logged"
+    _seed_script_run(run_id, generation="1")
+    attempts = _fail_initial_terminal_writes(monkeypatch, failures=3)
+    caplog.set_level(logging.DEBUG, logger=script_runner.logger.name)
+
+    write_terminal_run_state(run_id, "failed", "now", script_runner.logger)
+
+    assert len(attempts) == 3
+    assert len(_writer_records(caplog, logging.WARNING)) == 2
+    errors = _writer_records(caplog, logging.ERROR)
+    assert [record.getMessage() for record in errors] == [
+        f"terminal journal write failed for run '{run_id}' state 'failed': "
+        "transient journal failure"
+    ]
+
+
+class _FakeClock:
+    """A monotonic clock for the terminal writer: sleeps and attempts advance it, nothing waits."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def _timed_terminal_writes(monkeypatch, durations):
+    """Patch the writer's clock; attempt ``i`` takes ``durations[i]`` fake seconds and fails."""
+    from cli_agent_orchestrator.services import terminal_run_write
+
+    clock = _FakeClock()
+    monkeypatch.setattr(
+        terminal_run_write,
+        "time",
+        SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep),
+    )
+    original_update = workflow_journal.update_run_state
+    attempts = []
+
+    def timed(run_id, state, finished_at, *args):
+        attempts.append(clock.now)
+        if len(attempts) <= len(durations):
+            clock.now += durations[len(attempts) - 1]
+            raise sqlite3.OperationalError("database is locked")
+        return original_update(run_id, state, finished_at, *args)
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", timed)
+    return clock, attempts
+
+
+def test_terminal_write_stops_retrying_once_the_budget_is_spent(
+    monkeypatch, caplog, _patched_journal
+):
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    run_id = "retry-budget-spent"
+    _seed_script_run(run_id, generation="1")
+    # One attempt that waits out the 5 s busy timeout and fails leaves no budget to retry.
+    clock, attempts = _timed_terminal_writes(monkeypatch, durations=[5.0, 5.0, 5.0])
+    caplog.set_level(logging.DEBUG, logger=script_runner.logger.name)
+
+    write_terminal_run_state(run_id, "cancelled", "now", script_runner.logger)
+
+    assert len(attempts) == 1
+    assert clock.sleeps == []
+    assert workflow_journal.get_run(run_id).state == "running"
+    assert _writer_records(caplog, logging.WARNING) == []
+    assert [record.getMessage() for record in _writer_records(caplog, logging.ERROR)] == [
+        f"terminal journal write failed for run '{run_id}' state 'cancelled': database is locked"
+    ]
+
+
+def test_terminal_write_starts_no_retry_after_the_budget(monkeypatch, caplog, _patched_journal):
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    run_id = "retry-budget-second"
+    _seed_script_run(run_id, generation="1")
+    # A fast failure is retried; the retry then waits 5 s and fails, which spends the budget.
+    clock, attempts = _timed_terminal_writes(monkeypatch, durations=[0.1, 5.0, 0.1])
+    caplog.set_level(logging.DEBUG, logger=script_runner.logger.name)
+
+    write_terminal_run_state(run_id, "cancelled", "now", script_runner.logger)
+
+    assert len(attempts) == 2
+    assert clock.sleeps == [0.01]
+    assert len(_writer_records(caplog, logging.WARNING)) == 1
+    assert len(_writer_records(caplog, logging.ERROR)) == 1
+
+
+def test_terminal_write_fast_failures_keep_all_three_attempts(
+    monkeypatch, caplog, _patched_journal
+):
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    run_id = "retry-budget-fast"
+    _seed_script_run(run_id, generation="1")
+    clock, attempts = _timed_terminal_writes(monkeypatch, durations=[0.05, 0.05])
+    caplog.set_level(logging.DEBUG, logger=script_runner.logger.name)
+
+    write_terminal_run_state(run_id, "cancelled", "now", script_runner.logger)
+
+    assert len(attempts) == 3
+    assert clock.sleeps == [0.01, 0.02]
+    assert workflow_journal.get_run(run_id).state == "cancelled"
+    assert len(_writer_records(caplog, logging.WARNING)) == 2
+    assert _writer_records(caplog, logging.ERROR) == []
+
+
+@pytest.mark.asyncio
+async def test_terminal_retry_replaces_stale_settlement(monkeypatch, _patched_journal):
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    run_id = "retry-stale"
+    _seed_script_run(run_id, generation="1")
+    original_update = workflow_journal.update_run_state
+    attempts = []
+
+    def interrupted_update(*args):
+        attempts.append(args)
+        if len(attempts) == 1:
+            original_update(run_id, "cancelled", "newer")
+            raise sqlite3.OperationalError("transient journal failure")
+        return original_update(*args)
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", interrupted_update)
+    await asyncio.to_thread(
+        write_terminal_run_state, run_id, "completed", "older", script_runner.logger
+    )
+
+    assert len(attempts) == 2
+    assert workflow_journal.get_run(run_id).state == "completed"
 
 
 # ---------------------------------------------------------------------------

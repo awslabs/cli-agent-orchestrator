@@ -481,6 +481,99 @@ class TestLiteralStepIdRule:
         assert result.status == "pass"
 
 
+class TestDuplicateStepIdRule:
+    """#1749 — same literal step_id twice warns on the later call."""
+
+    def test_two_equal_literals_warn_once_on_the_second(self):
+        source = (
+            SHIM_IMPORT
+            + "step('p', 'a', 'x', step_id='build', recovery='idempotent')\n"
+            + "run_step('p', 'a', 'y', step_id='build')\n"
+        )
+        result = lint_script(source, "s.py")
+
+        findings = _findings_by_rule(result, "duplicate-step-id")
+        assert len(findings) == 1
+        assert findings[0].severity == "warning"
+        assert findings[0].line == 4
+        assert "line 3" in findings[0].message
+        # A warning never fails the script and is never mirrored to errors.
+        assert result.status == "pass"
+        assert result.errors == []
+
+    def test_different_literals_do_not_warn(self):
+        source = (
+            SHIM_IMPORT
+            + "step('p', 'a', 'x', step_id='build', recovery='idempotent')\n"
+            + "step('p', 'a', 'y', step_id='test', recovery='idempotent')\n"
+        )
+        result = lint_script(source, "s.py")
+
+        assert _findings_by_rule(result, "duplicate-step-id") == []
+        assert result.status == "pass"
+
+    def test_computed_ids_are_ignored(self):
+        source = (
+            SHIM_IMPORT
+            + "for i in range(2):\n"
+            + "    step('p', 'a', 'x', step_id=f'build-{i}', recovery='idempotent')\n"
+            + "step('p', 'a', 'y', step_id=f'build-{i}', recovery='idempotent')\n"
+        )
+        result = lint_script(source, "s.py")
+
+        assert _findings_by_rule(result, "duplicate-step-id") == []
+        assert result.status == "pass"
+
+    def test_third_use_warns_again_against_the_first(self):
+        source = (
+            SHIM_IMPORT
+            + "step('p', 'a', 'x', step_id='build', recovery='idempotent')\n"
+            + "step('p', 'a', 'y', step_id='build', recovery='idempotent')\n"
+            + "step('p', 'a', 'z', step_id='build', recovery='idempotent')\n"
+        )
+        result = lint_script(source, "s.py")
+
+        findings = _findings_by_rule(result, "duplicate-step-id")
+        assert [f.line for f in findings] == [4, 5]
+        assert all("line 3" in f.message for f in findings)
+        assert result.status == "pass"
+
+    def test_nested_first_use_is_first_in_the_file(self):
+        # ast.walk is breadth-first: the top-level call is visited before the
+        # nested one, so this pins the sort by source position.
+        source = (
+            SHIM_IMPORT
+            + "if True:\n"
+            + "    step('p', 'a', 'x', step_id='build', recovery='idempotent')\n"
+            + "step('p', 'a', 'y', step_id='build', recovery='idempotent')\n"
+        )
+        result = lint_script(source, "s.py")
+
+        findings = _findings_by_rule(result, "duplicate-step-id")
+        assert [f.line for f in findings] == [5]
+        assert "line 4" in findings[0].message
+
+    def test_unbound_calls_do_not_warn(self):
+        source = (
+            "runner.run_step('p', 'a', 'x', step_id='build')\n"
+            "runner.run_step('p', 'a', 'y', step_id='build')\n"
+        )
+        result = lint_script(source, "s.py")
+
+        assert _findings_by_rule(result, "duplicate-step-id") == []
+
+    def test_duplicate_warning_keeps_walk_order_with_other_rules(self):
+        source = (
+            "import random\n"
+            + SHIM_IMPORT
+            + "step('p', 'a', 'x', step_id='build', recovery='idempotent')\n"
+            + "step('p', 'a', 'y', step_id='build', recovery='idempotent')\n"
+        )
+        result = lint_script(source, "s.py")
+
+        assert [f.line for f in result.findings] == [1, 5]
+
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 # (file, name of the step-id helper its fan-out example defines)
 _FANOUT_EXAMPLES = [
@@ -820,6 +913,7 @@ class TestRecoveryRuleIdSeverityAndModelAdmission:
             ("unverifiable-recovery-policy", "warning"),
             ("unenforced-recovery-policy", "warning"),
             ("invalid-step-id", "error"),
+            ("duplicate-step-id", "warning"),
         ],
     )
     def test_new_rule_id_is_admitted_by_lint_finding(self, rule_id, severity):

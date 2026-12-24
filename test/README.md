@@ -92,7 +92,7 @@ test/
 ├── clients/                  # Client tests
 │   ├── test_database.py
 │   └── test_tmux_send_keys.py
-├── e2e/                      # End-to-end tests (require running CAO server)
+├── e2e/                      # End-to-end tests (fixtures start a managed CAO server)
 │   ├── conftest.py
 │   ├── test_assign.py
 │   ├── test_handoff.py

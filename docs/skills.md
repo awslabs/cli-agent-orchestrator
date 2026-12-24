@@ -138,7 +138,7 @@ Each registered directory is scanned one level deep — every immediate subfolde
 
 A third source of skills, alongside the global store and extra directories, is
 an installed **agent plugin** — a portable package conforming to the open
-[Agent Plugins 1.0.0](https://agent-plugins.org/specification) specification.
+[Agent Plugins 1.0.0 or 1.1.0](https://agent-plugins.org/specification) specification.
 See [agent-plugins.md](./agent-plugins.md) for installing and managing them.
 (Not to be confused with CAO's [event plugins](./plugins.md), which react to
 server-side events and provide no skills.)

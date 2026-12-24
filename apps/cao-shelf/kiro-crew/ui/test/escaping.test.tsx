@@ -116,11 +116,10 @@ describe('hostile strings render as text (AC3.4)', () => {
 })
 
 describe('source rules', () => {
-  it('no src file uses dangerouslySetInnerHTML, innerHTML, href or markdown rendering', async () => {
-    const { readdirSync, readFileSync, statSync } = await import('node:fs')
-    const { join, resolve } = await import('node:path')
-    const walk = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]))
-    const files = walk(resolve(process.cwd(), 'src')).filter((f) => /\.(ts|tsx)$/.test(f))
+  it('no page source file uses dangerouslySetInnerHTML, innerHTML, href or markdown rendering', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { allPageSources } = await import('./page-sources')
+    const files = allPageSources()
     expect(files.length).toBeGreaterThan(10)
     for (const f of files) {
       const t = readFileSync(f, 'utf8')

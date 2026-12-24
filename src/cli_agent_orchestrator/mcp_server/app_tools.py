@@ -668,11 +668,11 @@ def register_app_tools(mcp: Any) -> bool:
 
     async def render_dashboard() -> Dict[str, Any]:
         """Return a fleet Dashboard_Snapshot built from the Backplane (HTTP-only)."""
-        return _render_dashboard_impl()
+        return await asyncio.to_thread(_render_dashboard_impl)
 
     async def render_agent_view(terminal_id: str) -> Dict[str, Any]:
         """Return a per-agent detail snapshot for the given terminal."""
-        return _render_agent_view_impl(terminal_id)
+        return await asyncio.to_thread(_render_agent_view_impl, terminal_id)
 
     async def cao_fetch_history(
         limit: int = 500, kinds: Optional[List[str]] = None
@@ -690,11 +690,13 @@ def register_app_tools(mcp: Any) -> bool:
         provider: str, scope: Optional[str] = None, scope_id: Optional[str] = None
     ) -> Dict[str, Any]:
         """Return a GraphView wire shape for the given provider via ``GET /graph/{provider}``."""
-        return _render_graph_view_impl(provider, scope=scope, scope_id=scope_id)
+        return await asyncio.to_thread(
+            _render_graph_view_impl, provider, scope=scope, scope_id=scope_id
+        )
 
     async def submit_command(kind: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Single mutation choke point: classify, scope-check, then route (Phase III)."""
-        return _submit_command_impl(kind, payload or {})
+        return await asyncio.to_thread(_submit_command_impl, kind, payload or {})
 
     ok = True
     ok &= _register(

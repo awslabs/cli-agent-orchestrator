@@ -24,6 +24,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import (
+    Annotated,
     Any,
     AsyncIterator,
     Callable,
@@ -179,6 +180,7 @@ from cli_agent_orchestrator.services import (
     approval_gate,
     approval_provenance,
     approval_store,
+    cleanup_service,
     delegation_callback_service,
     ephemeral_service,
     flow_service,
@@ -371,6 +373,24 @@ async def kept_terminal_reaper_daemon(registry: PluginRegistry) -> None:
         except Exception:
             logger.exception("Kept-terminal reaper error")
         await asyncio.sleep(keep_service.REAPER_INTERVAL_SECONDS)
+
+
+async def idle_timeout_sweep_daemon(registry: PluginRegistry) -> None:
+    """Background task that closes child agents idle past ``terminal.idle_timeout`` (#89).
+
+    The same shape as ``kept_terminal_reaper_daemon``: the pass runs in a worker
+    thread and every error is logged and swallowed, so this task cannot die and break
+    the lifespan shutdown. The setting is re-read on every pass, so turning it on or
+    off takes effect within a minute without a restart. While it is off a pass is one
+    settings read.
+    """
+    logger.info("Idle-timeout sweep started")
+    while True:
+        try:
+            await asyncio.to_thread(cleanup_service.sweep_idle_terminals, registry)
+        except Exception:
+            logger.exception("Idle-timeout sweep error")
+        await asyncio.sleep(cleanup_service.IDLE_SWEEP_INTERVAL_SECONDS)
 
 
 # Response Models
@@ -688,6 +708,14 @@ class UpdateMetadataBody(BaseModel):
     @classmethod
     def validate_metadata(cls, v: Optional[Dict]) -> Optional[Dict]:
         return _check_metadata_size(v)
+
+
+class MarkInboxReadBody(BaseModel):
+    """Request body for ``POST /terminals/{id}/inbox/messages/read`` (#1904)."""
+
+    ids: List[Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]] = Field(
+        min_length=1, max_length=100
+    )
 
 
 class UpdateDescriptionBody(BaseModel):
@@ -1931,6 +1959,13 @@ async def sweep_events_daily() -> None:
             )
         except Exception:
             logger.warning("Event retention sweep failed", exc_info=True)
+        # Also with the switch off, so receipts recorded earlier still age out.
+        try:
+            from cli_agent_orchestrator.services import memory_usage_receipt
+
+            await asyncio.to_thread(memory_usage_receipt.sweep)
+        except Exception as exc:
+            logger.warning("Memory usage receipt sweep failed: %s", type(exc).__name__)
         await asyncio.sleep(86400)
 
 
@@ -2007,24 +2042,35 @@ async def lifespan(app: FastAPI):
         )
     )
     backlog_attempts = None
+    backlog_wake = None
     if backlog_mode == "effective":
         from cli_agent_orchestrator.constants import DATABASE_FILE
-        from cli_agent_orchestrator.services.backlog.migration import migrate, migrate_attempts
+        from cli_agent_orchestrator.services.backlog.migration import (
+            migrate,
+            migrate_attempts,
+            migrate_wakes,
+        )
         from cli_agent_orchestrator.services.backlog.refresh import (
             AttemptSettings,
             RefreshCoordinator,
         )
+        from cli_agent_orchestrator.services.backlog.wakes import WakeSettings
+
+        backlog_wake = WakeSettings.from_numbers(backlog_numbers)
 
         backlog_attempts = AttemptSettings(
             backlog_attempts_mode,
             (backlog_numbers["external_ttl_seconds"] or 0) * 1000,
             (backlog_numbers["reservation_seconds"] or 0) * 1000,
             backlog_numbers["max_heavy"] or 0,
+            backlog_numbers["mcp_enabled"] == 1,
         )
         try:
             migrate(DATABASE_FILE)
             if backlog_attempts.active:
                 migrate_attempts(DATABASE_FILE)
+            if backlog_wake.active:
+                migrate_wakes(DATABASE_FILE)
         except sqlite3.Error:
             server_lock_handle.release()
             raise RuntimeError("backlog schema migration failed") from None
@@ -2099,6 +2145,10 @@ async def lifespan(app: FastAPI):
     registry = PluginRegistry()
     await registry.load()
     app.state.plugin_registry = registry
+
+    # Waits that the last shutdown cut off between two commits (#1904). After the
+    # recoveries above have settled first tasks, and before the consumers and sweeps start.
+    await asyncio.to_thread(delegation_callback_service.recover_waits_after_restart, registry)
 
     # Ephemeral residue (#1079). Awaited, so this pass ends before any request is served
     # and can collect a launched row whose terminal vanished without waiting the grace.
@@ -2182,6 +2232,9 @@ async def lifespan(app: FastAPI):
     # #1225: report an ON or invalid keep setting once, then reap kept children.
     keep_service.log_startup_posture()
     kept_reaper_task = asyncio.create_task(kept_terminal_reaper_daemon(registry))
+    # #89: report an ON or invalid idle-timeout setting once, then sweep idle children.
+    cleanup_service.log_idle_timeout_posture()
+    idle_sweep_task = asyncio.create_task(idle_timeout_sweep_daemon(registry))
 
     # Herdr delivers inbox via its own socket events; the tmux backend uses the
     # FIFO -> EventBus pipeline (StatusMonitor / LogWriter / InboxService) started
@@ -2218,7 +2271,7 @@ async def lifespan(app: FastAPI):
         from cli_agent_orchestrator.api.backlog import serve
         from cli_agent_orchestrator.constants import DATABASE_FILE
 
-        async with serve(backlog_mode, app, DATABASE_FILE, backlog_attempts):
+        async with serve(backlog_mode, app, DATABASE_FILE, backlog_attempts, backlog_wake):
             yield
 
     # AG-UI ambient streams: backstop for launches whose shutdown reaches the
@@ -2302,6 +2355,13 @@ async def lifespan(app: FastAPI):
     kept_reaper_task.cancel()
     try:
         await kept_reaper_task
+    except asyncio.CancelledError:
+        pass
+
+    # And the idle-timeout sweep (#89).
+    idle_sweep_task.cancel()
+    try:
+        await idle_sweep_task
     except asyncio.CancelledError:
         pass
 
@@ -4266,6 +4326,11 @@ async def get_agent_profile_endpoint(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
+# Serializes the installs of install_agent_profile_endpoint only. Plugin installs and
+# removals also reach install_agent(), when they refresh agents, and do not take it.
+_profile_install_lock = asyncio.Lock()
+
+
 @app.post("/agents/profiles/install")
 async def install_agent_profile_endpoint(
     request: InstallAgentProfileRequest,
@@ -4283,19 +4348,27 @@ async def install_agent_profile_endpoint(
     stem as ``source``. ``install_agent`` then takes its name branch, so a
     URL or path-shaped ``source`` is refused by the same name validator.
     """
-    if request.content is not None:
-        result = install_agent(
-            source=request.source,
-            provider=request.provider,
-            env_vars=request.env_vars,
-            profile_content=request.content,
-        )
-    else:
-        result = install_agent(
-            source=request.source,
-            provider=request.provider,
-            env_vars=request.env_vars,
-        )
+    # install_agent() downloads URL sources and writes files, so it runs in a
+    # thread: a slow profile host must not stall every other request. The lock
+    # keeps this endpoint's installs one at a time, as they were on the event
+    # loop, because the opencode.json and .env updates are unlocked
+    # read-modify-write.
+    async with _profile_install_lock:
+        if request.content is not None:
+            result = await asyncio.to_thread(
+                install_agent,
+                source=request.source,
+                provider=request.provider,
+                env_vars=request.env_vars,
+                profile_content=request.content,
+            )
+        else:
+            result = await asyncio.to_thread(
+                install_agent,
+                source=request.source,
+                provider=request.provider,
+                env_vars=request.env_vars,
+            )
     if not result.success:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.message)
 
@@ -4729,7 +4802,7 @@ async def get_skill_content(
 
 
 # =============================================================================
-# Agent Plugins (Agent Plugins 1.0.0) — NOT the event-plugin system
+# Agent Plugins (Agent Plugins 1.0.0 and 1.1.0) — NOT the event-plugin system
 # =============================================================================
 # Added inline next to the /skills and /settings/skill-dirs handlers because
 # api/main.py is flat (no routers package). The naming is decision M1, recorded
@@ -5926,9 +5999,34 @@ async def create_terminal_in_session(
                     await asyncio.to_thread(
                         create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
                     )
-                    await asyncio.to_thread(
-                        delegation_callback_service.refresh_waiting_labels, [caller_id]
-                    )
+                    settled = False
+                    if terminal_service.last_create_was_replay():
+                        delivery = result.initial_delivery
+                        if delivery is None:
+                            metadata = await asyncio.to_thread(get_terminal_metadata, result.id)
+                            delivery = (metadata or {}).get("initial_delivery")
+                        if (
+                            isinstance(delivery, dict)
+                            and delivery.get("state") == "failed"
+                            and delivery.get("kind") == "interrupted"
+                        ):
+                            try:
+                                await asyncio.to_thread(
+                                    delegation_callback_service.handle_task_never_delivered,
+                                    result.id,
+                                    registry=get_plugin_registry(request),
+                                )
+                                settled = True
+                            except Exception:
+                                logger.warning(
+                                    "Could not settle delegation edge after interrupted init for %s",
+                                    result.id,
+                                    exc_info=True,
+                                )
+                    if not settled:
+                        await asyncio.to_thread(
+                            delegation_callback_service.refresh_waiting_labels, [caller_id]
+                        )
             _set_launch_note(response, launch_plan)
             return result
         except Exception:
@@ -11573,6 +11671,29 @@ _INBOX_DELIVERY_VALUES = {
 }
 
 
+@app.post("/terminals/{terminal_id}/inbox/messages/read")
+async def mark_inbox_messages_read_endpoint(
+    request: Request,
+    terminal_id: TerminalId,
+    body: MarkInboxReadBody,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """Mark messages that are pending for this terminal as read, so they are never typed.
+
+    ``marked`` lists the ids this call marked. ``working`` is false when the
+    terminal was not in the middle of a turn: then nothing was marked, and the
+    messages are typed as usual. Repeating a call is harmless.
+    """
+    if await asyncio.to_thread(get_terminal_metadata, terminal_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Terminal '{terminal_id}' not found"
+        )
+    marked = await asyncio.to_thread(
+        inbox_service.mark_read, terminal_id, body.ids, get_plugin_registry(request)
+    )
+    return {"marked": marked or [], "working": marked is not None}
+
+
 @app.get("/terminals/{terminal_id}/inbox/messages")
 async def get_inbox_messages_endpoint(
     terminal_id: TerminalId,
@@ -11587,6 +11708,12 @@ async def get_inbox_messages_endpoint(
     sender_id: Optional[str] = Query(
         default=None, description="Return only messages from this sender"
     ),
+    after_id: Optional[int] = Query(
+        default=None,
+        ge=0,
+        le=2**63 - 1,
+        description="Return only messages with a higher id; order=asc then sorts by id",
+    ),
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> List[Dict]:
     """Get inbox messages for a terminal.
@@ -11597,9 +11724,11 @@ async def get_inbox_messages_endpoint(
         status_param: Optional filter by message status ('pending', 'delivered', 'failed')
         order: Sort by created_at, 'asc' (default, oldest first) or 'desc' (newest first)
         sender_id: Optional filter returning only messages from this sender
+        after_id: Optional cursor: only messages with a higher id, 'asc' then sorts by id
 
     Returns:
-        List of inbox messages with sender_id, message, created_at, status
+        List of inbox messages with id, sender_id, message, created_at, status and
+        is_system_notice (true for a notice CAO itself wrote)
     """
     try:
         # Convert status filter if provided
@@ -11627,6 +11756,7 @@ async def get_inbox_messages_endpoint(
             status=status_filter,
             sender_id=sender_id,
             newest_first=order == "desc",
+            after_id=after_id,
         )
 
         # Convert to response format
@@ -11640,6 +11770,7 @@ async def get_inbox_messages_endpoint(
                     "message": msg.message,
                     "status": msg.status.value,
                     "created_at": msg.created_at.isoformat() if msg.created_at else None,
+                    "is_system_notice": msg.is_system_notice,
                 }
             )
 
@@ -12508,6 +12639,17 @@ class InternalMemoryRecallRequest(BaseModel):
     sort_by: Optional[str] = None
     include_related: bool = False
     record_access: bool = True
+    detail: Literal["full", "snippet"] = "full"
+    include_v2_fields: Optional[bool] = None
+
+
+class InternalMemoryGetRequest(BaseModel):
+    key: LenientMemoryKey
+    scope: Optional[MemoryScope] = None
+    include_history: bool = False
+    max_chars: int = Field(default=8000, ge=1, le=100_000)
+    record_access: bool = True
+    terminal_context: Optional[InternalMemoryContext] = None
 
 
 class InternalMemoryRestoreRequest(BaseModel):
@@ -12590,22 +12732,119 @@ async def internal_memory_recall(
 ) -> Dict[str, Any]:
     """Recall memory using context resolved by a remote worker node."""
     _require_memory_enabled()
-    memories = await _get_memory_service().recall(
+    from cli_agent_orchestrator.services.memory_gateway import record_served
+    from cli_agent_orchestrator.services.settings_service import (
+        is_memory_recall_v2_fields_enabled,
+    )
+
+    include_v2_fields = (
+        is_memory_recall_v2_fields_enabled()
+        if body.include_v2_fields is None
+        else body.include_v2_fields
+    )
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
+    memories = await service.recall(
         query=body.query,
         scope=body.scope.value if body.scope else None,
         memory_type=body.memory_type.value if body.memory_type else None,
         limit=body.limit,
-        terminal_context=(
-            body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
-        ),
+        terminal_context=terminal_context,
         search_mode=body.search_mode,
         sort_by=body.sort_by,
         include_related=body.include_related,
         record_access=body.record_access,
+        detail=body.detail,
+        include_v2_fields=include_v2_fields,
     )
+
     # One serializer for both recall surfaces (this route and the MCP
     # memory_recall tool); see models/memory.py.
-    return {"memories": [recall_wire_dict(memory) for memory in memories]}
+    reply = {
+        "memories": [
+            recall_wire_dict(
+                memory,
+                detail=body.detail,
+                include_v2_fields=include_v2_fields,
+            )
+            for memory in memories
+        ]
+    }
+    if body.record_access:
+        # The terminal id is the caller's claim, so the receipt is marked remote.
+        await record_served(
+            service,
+            memories,
+            reply,
+            terminal_context,
+            origin="remote",
+            query=body.query,
+            mode=body.search_mode,
+            detail=body.detail,
+        )
+    return reply
+
+
+@app.post("/internal/memory/get")
+async def internal_memory_get(
+    body: InternalMemoryGetRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Any:
+    """Read one exact memory for a remote CAO worker."""
+    from cli_agent_orchestrator.services.memory_gateway import opened_note_sink, record_opened
+    from cli_agent_orchestrator.services.memory_service import (
+        MemoryAmbiguousScopeError,
+        MemoryDisabledError,
+        MemoryNotFoundError,
+    )
+
+    _require_memory_enabled()
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
+    # A non-accessing read is an inspection, not an agent opening a note.
+    opened = opened_note_sink() if body.record_access else None
+    try:
+        memory = await service.get_memory(
+            key=body.key,
+            scope=body.scope.value if body.scope else None,
+            include_history=body.include_history,
+            max_chars=body.max_chars,
+            record_access=body.record_access,
+            terminal_context=terminal_context,
+            **({} if opened is None else {"opened": opened}),
+        )
+    except MemoryAmbiguousScopeError as error:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "error_kind": error.error_kind,
+                "error": f"memory key {error.key!r} exists in scopes: {', '.join(error.scopes)}",
+                "key": error.key,
+                "scopes": error.scopes,
+            },
+        )
+    except MemoryNotFoundError as error:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={
+                "error_kind": error.error_kind,
+                "error": f"memory not found: {error.key!r}",
+                "key": error.key,
+            },
+        )
+    except MemoryDisabledError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Memory system is disabled"
+        )
+    reply = {"memory": memory}
+    if opened is not None:
+        # The terminal id is the caller's claim, so the receipt is marked remote.
+        await record_opened(service, opened, reply, terminal_context, origin="remote")
+    return reply
 
 
 @app.post("/internal/memory/related")

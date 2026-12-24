@@ -62,6 +62,7 @@ This means supervisors should:
 - Dispatch all planned worker tasks first
 - Finish the turn after dispatching work
 - Avoid running placeholder shell commands just to wait
+- Read messages that arrive during a long turn with `read_inbox`: read every page, act on them, then call it again with `mark_read` set to the ids you dealt with. Those are never typed to you again. A message you don't mark is typed later.
 
 Do not keep the terminal busy with `sleep`, `echo`, or similar commands while waiting. A busy terminal delays inbox delivery.
 
@@ -108,12 +109,12 @@ Other providers may still emit prompts in their terminal output without reportin
 
 Some workflows pause after each Reviewer report until the user understands the slice. For this gate, assign a worker that loads the `cao-code-coach` skill, with a profile that has `role: reviewer` and no rules to use memory tools or to write output files. The built-in `reviewer` profile has both kinds of rule, which conflict with coach Hard Rules 1-2. On providers with soft enforcement, the prompt is all that keeps the worker read-only.
 
-1. Keep each slice to at most about 80-120 changed code lines, and split a larger slice into several gates. In the assign message, give the slice (a diff file, or files with line ranges), the Reviewer report, and your own terminal ID.
+1. Keep each slice to at most about 80-120 changed code lines, and split a larger slice into several gates, with each Reviewer finding in exactly one of them. In the assign message, give the slice (a diff file, or files with line ranges), the Reviewer report (in a split, only the findings of this gate), and your own terminal ID.
 2. `COACH_READY` only means that the gate opened; it is not the result. Unlike step 4 of the Practical Workflow, do not synthesize and continue: tell the user the coach terminal ID, where Question 1 waits (the `terminal_id` of the `assign` result, or the ID in the automatic `[Message from terminal <id>. ...` suffix), then end the turn and keep waiting.
 3. The delivered `COACH_READY` ends your wait for the coach's reply, so CAO sends no `[CAO worker ended]` notice if the coach terminal crashes or closes before `GATE_STATUS`. If the coach terminal has ended or is gone before `GATE_STATUS` (a check shows it, or the user tells you), treat the gate as `STOPPED_BEFORE_MASTERY` with every Reviewer finding undecided.
 4. The final report closes the gate. It starts with `GATE_STATUS`, and its status is `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL`, or `STOPPED_BEFORE_MASTERY`.
-5. On `STOPPED_BEFORE_MASTERY`, route nothing yet and do not continue as if the user were certified. Ask the user whether to waive the gate or to resume it; to resume, assign the gate again.
-6. After `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL`, or a stop that the user waived, send `ACCEPTED_EDITS` to the developer and the `REJECTED_FINDINGS` reasons to the Reviewer. Send `UNDECIDED_FINDINGS` to the user or the developer, as your workflow decides.
+5. On `STOPPED_BEFORE_MASTERY`, route nothing yet and do not continue as if the user were certified. If the reason is `slice too large`, assign each part of the user's split as its own gate, as in step 1. For any other reason, ask the user whether to waive the gate or to resume it; to resume, assign the gate again.
+6. After `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL`, or a stop that the user waived, send `ACCEPTED_EDITS` to the developer and the `REJECTED_FINDINGS` reasons to the Reviewer. Send `UNDECIDED_FINDINGS` to the user or the developer, as your workflow decides. In a split, do this only after every part is certified, skipped, or waived. The findings of a waived part without a `GATE_STATUS` report are undecided.
 
 ## Reliability Guidelines
 

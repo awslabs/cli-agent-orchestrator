@@ -34,7 +34,7 @@ from .actions import START, Actions
 from .cao import SESSION_PREFIX, validate_cao_url
 from .config import atomic_write_json, move_aside
 from .errors import TRANSPORT_CODES, ShelfError
-from .gateway import GatewayClient
+from .gateway import ChatGateway
 from .poller import Poller
 from .validation import (
     NAME_PATTERN,
@@ -334,7 +334,7 @@ class Relays:
         actions: Actions,
         poller: Poller,
         settings: Callable[[], Dict[str, Any]],
-        gateway: GatewayClient,
+        gateway: ChatGateway,
         *,
         clock: Callable[[], float] = time.time,
         ops_target: Optional[str] = None,
@@ -500,7 +500,11 @@ class Relays:
         with self._op_lock:
             prior = self._by_start_key(key)
             if prior is not None:
-                return self.summary(prior)  # a retry of a start that already has its relay
+                out = self.summary(prior)
+                model = start.get("model") or None
+                if model is not None and prior.get("conductor_id"):
+                    out["model_honored"] = self._replay_model_honored(prior, model)
+                return out
             # a relay that would be refused must not leave a started session behind
             self._check_cao_target()
             # the Start path, its validation and its idempotency memo, with the handshake first
@@ -509,13 +513,16 @@ class Relays:
             conductor = str(result["conductor_id"])
             if TERMINAL_ID_RE.fullmatch(conductor) is None:
                 raise ShelfError("cao_incompatible", "CAO did not name the new conductor")
-            return self._attach(
+            out = self._attach(
                 session,
                 label or session,
                 origin="started_by_relay",
                 conductor_id=conductor,
                 start_key=key,
             )
+            if "model_honored" in result:
+                out["model_honored"] = result["model_honored"]
+            return out
 
     def _by_start_key(self, key: str) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -523,6 +530,21 @@ class Relays:
                 if rec["start_key"] == key and rec["state"] != "attaching":
                     return rec
         return None
+
+    def _replay_model_honored(self, prior: Dict[str, Any], model: str) -> Optional[bool]:
+        """Read ``model_honored`` from CAO for a same-key retry, only when
+        the current ``cao_url`` still points at the CAO that started the session.
+
+        A change of ``cao_url`` between the first Start and the retry would read
+        from a different CAO with the first one's conductor ID. In that case, or
+        when ``cao_url`` validation fails, return None so the page shows no claim."""
+        try:
+            url = validate_cao_url(self._settings()["cao_url"])
+        except ShelfError:
+            return None
+        if not _same_cao(str(prior.get("cao_url", "")), url):
+            return None
+        return self._actions.model_honored_of(str(prior["conductor_id"]), model)
 
     def _check_cao_target(self) -> str:
         url = validate_cao_url(self._settings()["cao_url"])

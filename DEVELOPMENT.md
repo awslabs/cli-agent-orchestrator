@@ -165,11 +165,19 @@ endpoint that the test starts on 127.0.0.1 and scripts turn by turn. It needs a
 call; `$HOME` is redirected, so your own Claude login is never read:
 
 ```bash
-CAO_E2E_CLAUDE_BIN="$(command -v claude)" CAO_MUST_RUN=e2e-claude-fake env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_claude_code_fake_llm.py
+CAO_E2E_CLAUDE_BIN="$(command -v claude)" CAO_MUST_RUN=e2e-claude-fake env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_claude_code_fake_llm.py test/e2e/test_cao_shelf_claude_code.py
 ```
 
-This test starts its own private tmux server under `/tmp` and stops it when the
-module finishes.
+The first file (`test_claude_code_fake_llm`) tests handoff and MCP wiring.
+The second (`test_cao_shelf_claude_code`) drives the CAO Shelf backend
+(shelf-core `Actions`, wired as `cao_shelf/http.py` does). A model chosen at
+Start must reach CAO and the request that Claude Code sends to the model API.
+With no model, Claude Code uses its own default. A model that the provider does
+not apply (`mock_cli`) must come back as `model_honored: false`. A Shelf Ask
+must reach the agent, and a Shelf Stop must end the session. Both share the
+`fake_llm` and `claude_cao_server` fixtures from `test/e2e/conftest.py` and
+helpers from `test/e2e/claude_fake.py`. They start their own private tmux
+server under `/tmp` and stop it when the module finishes.
 
 ### Unit Tests
 
@@ -220,9 +228,21 @@ if you want the narrower, mocked-only loop.
 
 ### E2E Tests
 
-Most E2E tests require a running CAO server, authenticated CLI tools, and tmux.
-The keyless `test_mock_cli_orchestration.py` starts its own server and needs only tmux;
-use the private-socket command in [Keyless Orchestration E2E](#keyless-orchestration-e2e).
+The E2E tests share two session-scoped autouse fixtures in
+`test/e2e/conftest.py`: `require_cao_server` starts a managed CAO server, so no
+test needs a manually started `cao-server`, and `require_tmux` skips the tests
+when tmux is missing. The tests in `test/e2e/script_runner` and
+`test/e2e/examples` override both with no-ops and need no server, tmux or
+provider CLI.
+
+Most of the other tests also need authenticated CLI tools. These need no
+provider account or secrets:
+
+- `test_mock_cli_orchestration.py`: run it with the private-socket command in
+  [Keyless Orchestration E2E](#keyless-orchestration-e2e).
+- `test_claude_code_fake_llm.py`, `test_cao_shelf_claude_code.py`: need a
+  `claude` binary and start their own server.
+- `test_herdr_app_backend_e2e.py`: needs `herdr-core`.
 
 ```bash
 # Run all E2E tests
@@ -418,14 +438,30 @@ paths or changes of at least 800 non-lockfile lines or 40 non-lockfile files are
 `risk: medium`; the rest are `risk: low`. The thresholds are placeholders pending
 the sensitive-path policy and limits planned in [issue #1350](https://github.com/awslabs/cli-agent-orchestrator/issues/1350).
 The currently implemented sensitive-path list is `PATH_RULES` in `scripts/risk_label.py`;
-only `.github/CODEOWNERS` coverage raises risk to high. No workflow applies the label yet;
-running the script directly is informational, never a required check or merge blocker.
+only `.github/CODEOWNERS` coverage raises risk to high. `.github/workflows/risk-label.yml`
+runs every 15 minutes or on manual dispatch from `main`. Its read-only `classify` job
+fetches open pull requests and computes their labels using trusted scripts at the workflow's `main` commit;
+the separate `apply` job replaces only the three `risk:` labels. The repository labels
+`risk: low`, `risk: medium`, and `risk: high` must exist; `apply` fails without them.
+When `classify` or `apply` fails, times out or is cancelled, the `alert` job opens a tracking issue labelled
+`risk-label-failure` and assigned to `fanhongy`, who owns it. While that issue is open,
+later failures edit its body to link the latest failed run; no comment is added per run.
+For 300 or more files in the
+SHA-pinned compare response, an empty change, or rejected input, the `apply` job removes
+any old risk label. Per-PR API errors also remove a matching head's risk label and fail the run;
+under API budget pressure, unclassified PRs lose their risk labels and the run fails.
+Only when the budget cannot cover even those removals does the run stop without writes.
+Existing risk labels may then remain stale until the hourly budget refresh if other
+workflows exhaust the repository's shared `GITHUB_TOKEN` budget.
+A changed PR head or base is skipped until the next scheduled run. At 47 PRs, expect roughly
+100 API calls per scheduled run (about 400 hourly), plus any label changes. Maintainer edits to risk labels are overwritten on the
+next scheduled run. This is informational, never a required check or merge blocker.
 See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a local drive step.
 
 ### Comprehensive Workflow (`ci.yml`)
 
 Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:
-- **Unit tests**: Python 3.11, 3.12 matrix with coverage; provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
+- **Unit tests**: Python 3.11, 3.12 matrix; coverage and its 80% floor are measured on 3.12 only (3.11 runs the same selection with `--no-cov`; the Trivy regression runs on 3.12 only, as before); provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
 - **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls); then the real Claude Code CLI against a scripted fake model, including an MCP `send_message` round trip
 - **Code quality**: black, isort, ruff, mypy — all blocking; mypy via a per-file ratchet (see [SKILL.md](skills/cao-contributing/SKILL.md))
 - **Security scan**: Trivy filesystem scan — fails on a committed secret of any severity, or on a fixable CRITICAL, HIGH or UNKNOWN (not yet scored) vulnerability; fixable MEDIUM and LOW vulnerabilities are uploaded to the Security tab without failing (see [SECURITY.md](SECURITY.md#running-security-scans-locally))
@@ -566,7 +602,7 @@ cli-agent-orchestrator/
 │   ├── api/                       # API endpoint tests
 │   ├── cli/                       # CLI command tests
 │   ├── clients/                   # Client tests (database, tmux)
-│   ├── e2e/                       # End-to-end tests (require running CAO server)
+│   ├── e2e/                       # End-to-end tests (fixtures start a managed CAO server)
 │   ├── mcp_server/                # MCP server tests
 │   ├── models/                    # Data model tests
 │   ├── providers/                 # Provider tests (unit + integration)

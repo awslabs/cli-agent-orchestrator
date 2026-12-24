@@ -516,3 +516,96 @@ def test_the_pinned_claude_version_lives_only_in_the_install_action():
     version = action["runs"]["steps"][0]["env"]["CLAUDE_CODE_VERSION"]
     for relpath in (".github/workflows/ci.yml", "DEVELOPMENT.md"):
         assert version not in (root / relpath).read_text(), relpath
+
+
+def test_only_the_3_12_unit_leg_measures_coverage():
+    """#1726: 3.11 runs the same selection with --no-cov; 3.12 keeps the gate and the uploads."""
+    steps = _ci_jobs()["test"]["steps"]
+    run = next(step for step in steps if step.get("name") == "Run unit tests with coverage")
+    assert run["env"]["PYTEST_ADDOPTS"] == (
+        "${{ matrix.python-version == '3.11' && '--no-cov' || '' }}"
+    )
+    assert "--no-cov" not in run["run"], "3.12 must keep measuring coverage"
+    assert "--cov-fail-under=80" in run["run"]
+    for name in ("Upload coverage to Codecov", "Upload coverage ratchet report"):
+        upload = next(step for step in steps if step.get("name") == name)
+        assert upload.get("if") == "matrix.python-version == '3.12'", name
+
+
+# Bare names too: `from sys import version_info`, `platform.python_version_tuple()`.
+# Known limit: feature detection (a 3.11-only `except ImportError` fallback) reads
+# no version name, so this cannot see it.
+_READS_PYTHON_VERSION = re.compile(
+    r"\b(?:version_info|hexversion|python_version(?:_tuple)?)\b"
+    r"|\bsys\.version\b|\bsys\.implementation\.version\b"
+)
+
+
+def test_no_source_module_branches_on_the_python_version():
+    """The 3.11 leg skips coverage because it would cover the same lines as 3.12.
+    A version check in src/ would make 3.11-only lines invisible to the floor."""
+    pattern = _READS_PYTHON_VERSION
+    src = Path(__file__).resolve().parents[1] / "src"
+    hits = [
+        str(path.relative_to(src))
+        for path in sorted(src.rglob("*.py"))
+        if pattern.search(path.read_text(encoding="utf-8"))
+    ]
+    assert not hits, (
+        f"{hits} branch on the Python version: measure coverage on 3.11 again "
+        "(drop PYTEST_ADDOPTS=--no-cov in ci.yml) or keep the check out of src/"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sys\nif sys.version_info >= (3, 12): pass\n",
+        "from sys import version_info\n",
+        "import sys\nNEW = sys.hexversion > 0x030C0000\n",
+        "import platform\nV = platform.python_version_tuple()\n",
+        "from platform import python_version\n",
+        "import sys\nOLD = sys.version.startswith('3.11')\n",
+        "import sys\nNEW = sys.implementation.version >= (3, 12)\n",
+    ],
+)
+def test_the_version_guard_catches_each_way_to_read_the_python_version(source: str):
+    assert _READS_PYTHON_VERSION.search(source)
+
+
+def test_every_codecov_upload_names_its_report_with_files():
+    """codecov-action v5+ takes `files`; `file` is ignored with a warning (#1726)."""
+    uploads = [
+        (job_id, step)
+        for job_id, job in _ci_jobs().items()
+        for step in job.get("steps", [])
+        if step.get("uses", "").startswith("codecov/codecov-action@")
+    ]
+    assert uploads
+    for job_id, step in uploads:
+        assert "file" not in step.get("with", {}), job_id
+        assert step["with"]["files"] == "./coverage.xml", job_id
+
+
+def test_no_xdist_group_mark_while_unit_tests_use_worksteal():
+    """``--dist worksteal`` ignores ``xdist_group`` marks without a warning, so a
+    mark added to keep two tests off the same worker would silently not apply
+    (#1939). Fail instead, and say what to change."""
+    unit = CI_WORKFLOW.read_text(encoding="utf-8")
+    if "--dist worksteal" not in unit:
+        pytest.skip("Unit Tests no longer use --dist worksteal")
+    this_file = Path(__file__).resolve()
+    offenders = sorted(
+        str(path.relative_to(REPO_ROOT))
+        for root in ("test", "examples")
+        for path in (REPO_ROOT / root).rglob("*.py")
+        if path.resolve() != this_file
+        and "node_modules" not in path.parts
+        and "xdist_group" in path.read_text(encoding="utf-8", errors="replace")
+    )
+    assert not offenders, (
+        f"{offenders} use an xdist_group mark, which --dist worksteal ignores. "
+        "Switch the Unit Tests step in ci.yml back to --dist loadgroup (and the "
+        "comment, the cao-contributing skill row and test_must_run_gate.py's XDIST), "
+        "or isolate the shared resource instead of grouping."
+    )

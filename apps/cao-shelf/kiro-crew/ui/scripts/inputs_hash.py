@@ -5,13 +5,15 @@ A fresh clone writes files in index order, so ``ui/src`` is newer than ``ui/bund
 when the committed bundle was built from exactly those sources. The build records this hash in
 ``ui/bundle/.inputs-sha256``; ``install.sh`` recomputes it and rebuilds only when the two differ.
 
-Inputs: the source files the build reads under ``ui/src`` (an extension allowlist, ``SOURCE_SUFFIXES``;
-any path part that starts with ``.`` is skipped, so ``.DS_Store``, editor swap and lock files, and
-backups such as ``App.tsx~`` or ``App.tsx.orig`` never count), plus ``package.json``,
-``package-lock.json``, ``vite.config.ts`` and ``tsconfig.json``. It needs no git, so a copy from a
-tarball hashes the same as a clone. Each contributes ``<path relative to ui/>\\0<sha256 of its
-bytes>\\n``, in sorted path order; the hash is the sha256 of that text. Standard library only, so it
-runs with any python3 and needs no Node.
+Inputs: the source files the build reads under ``ui/src`` and the shared sources under
+``shelf-core/ui/`` (the sibling ``../../shelf-core/ui`` relative to ``ui/``), both filtered by an
+extension allowlist (``SOURCE_SUFFIXES``; any path part that starts with ``.`` is skipped, so
+``.DS_Store``, editor swap and lock files, and backups never count), plus ``package.json``,
+``package-lock.json``, ``vite.config.ts`` and ``tsconfig.json``. Shared sources are named
+``../../shelf-core/ui/<path>`` relative to ``ui/``, so they sort stably and independently of the
+filesystem location. It needs no git, so a copy from a tarball hashes the same as a clone. Each
+contributes ``<path relative to ui/>\\0<sha256 of its bytes>\\n``, in sorted path order; the hash is
+the sha256 of that text. Standard library only, so it runs with any python3 and needs no Node.
 
 Usage: inputs_hash.py [--write | --check] [UI_DIR]   (UI_DIR defaults to this script's ui/ folder)
   (no flag)  print the hash
@@ -36,12 +38,21 @@ def is_source(rel: Path) -> bool:
     return rel.suffix in SOURCE_SUFFIXES and not any(part.startswith(".") for part in rel.parts)
 
 
+SHARED_PREFIX = "../../shelf-core/ui"
+
+
 def input_files(ui: Path) -> list[str]:
     names = [
         p.relative_to(ui).as_posix()
         for p in (ui / "src").rglob("*")
         if p.is_file() and is_source(p.relative_to(ui))
     ]
+    shared = ui / SHARED_PREFIX
+    if shared.is_dir():
+        for p in shared.rglob("*"):
+            rel = p.relative_to(shared)
+            if p.is_file() and is_source(rel):
+                names.append(f"{SHARED_PREFIX}/{rel.as_posix()}")
     names += [n for n in CONFIG_FILES if (ui / n).is_file()]
     return sorted(names)
 

@@ -492,6 +492,161 @@ def test_new_session_event_precedes_first_terminal_event(real_db, runtime, monke
     assert child_event["payload"]["caller_id"] == terminal.id
 
 
+def _recreate_over_a_stale_row(runtime, name):
+    """Leave one stale row (its session is gone) and create the same name again."""
+    import asyncio
+
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    _seed(backend, name, [("t-old", "w-old")], runtime)
+    backend.kill_session(name)
+    terminal = asyncio.run(
+        terminal_service.create_terminal(
+            provider="claude_code",
+            agent_profile="developer",
+            session_name=name,
+            new_session=True,
+        )
+    )
+    return backend, terminal
+
+
+def test_recreate_stops_the_reader_of_a_stale_row_before_deleting_it(real_db, runtime):
+    """The purge of a reused session name must not leave the old reader running."""
+    name = "cao-recreate-reader"
+    _, terminal = _recreate_over_a_stale_row(runtime, name)
+
+    assert database.get_terminal_metadata("t-old") is None
+    assert runtime.fifo_readers == {terminal.id}
+
+
+@pytest.mark.parametrize("failure", ["returns-false", "raises"])
+def test_recreate_keeps_a_stale_row_whose_reader_does_not_stop(
+    real_db, runtime, monkeypatch, caplog, failure
+):
+    """The row is the retry handle for the reader. The create still succeeds, the
+    kept row is not part of the new session, and deleting it later stops the reader
+    without touching the new session."""
+    stop = terminal_service.fifo_manager.stop_reader
+
+    def _stuck(terminal_id):
+        if terminal_id != "t-old":
+            return stop(terminal_id)
+        if failure == "raises":
+            raise RuntimeError("cannot stop the reader")
+        return False
+
+    name = "cao-recreate-reader-stuck"
+    with monkeypatch.context() as patch, caplog.at_level("WARNING"):
+        patch.setattr(terminal_service.fifo_manager, "stop_reader", _stuck)
+        backend, terminal = _recreate_over_a_stale_row(runtime, name)
+
+    assert "Retaining stale terminal t-old" in caplog.text
+    assert database.get_terminal_metadata("t-old") is not None
+    assert runtime.fifo_readers == {"t-old", terminal.id}
+    current = session_service.list_current_session_terminals(name)
+    assert [row["id"] for row in current] == [terminal.id]
+
+    # The reader can stop now: a delete of the old terminal finishes the cleanup.
+    assert terminal_service.delete_terminal("t-old", end_reason="deleted") is True
+    assert database.get_terminal_metadata("t-old") is None
+    assert runtime.fifo_readers == {terminal.id}
+    assert backend.session_exists(name) is True
+    assert database.get_terminal_metadata(terminal.id) is not None
+
+
+def _run_flow_over_a_previous_run(runtime, monkeypatch, tmp_path, *, session_alive):
+    """Leave one terminal of a flow's previous run, then run the flow again."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from cli_agent_orchestrator.services import flow_service
+
+    flow = SimpleNamespace(
+        name="nightly",
+        file_path=str(tmp_path / "nightly.md"),
+        schedule="* * * * *",
+        script=None,
+        provider="claude_code",
+        agent_profile="developer",
+        engine=None,
+    )
+    monkeypatch.setattr(flow_service, "get_flow", lambda _name: flow)
+    monkeypatch.setattr(flow_service, "db_update_flow_run_times", MagicMock())
+    monkeypatch.setattr(flow_service, "_parse_flow_file", lambda _path: ({}, "inspect"))
+    monkeypatch.setattr(flow_service, "_is_terminal_busy", lambda _terminal_id: False)
+    monkeypatch.setattr(flow_service, "send_input", MagicMock())
+    session_name = "cao-flow-nightly"
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    _seed(backend, session_name, [("t-old", "w-old")], runtime)
+    if not session_alive:
+        backend.kill_session(session_name)
+
+    assert asyncio.run(flow_service.execute_flow("nightly")) is True
+
+    (terminal,) = session_service.list_current_session_terminals(session_name)
+    assert terminal["id"] != "t-old"
+    return terminal["id"]
+
+
+@pytest.mark.parametrize("session_alive", [True, False], ids=["session-alive", "session-gone"])
+def test_flow_run_dismantles_the_terminal_of_the_previous_run(
+    real_db, runtime, monkeypatch, tmp_path, session_alive
+):
+    """A flow session that ended on its own must not leave its old reader running."""
+    new_id = _run_flow_over_a_previous_run(
+        runtime, monkeypatch, tmp_path, session_alive=session_alive
+    )
+
+    assert database.get_terminal_metadata("t-old") is None
+    assert runtime.is_fully_gone("t-old")
+    assert runtime.fifo_readers == {new_id}
+
+
+@pytest.mark.parametrize("failure", ["returns-false", "raises"])
+@pytest.mark.parametrize("session_alive", [True, False], ids=["session-alive", "session-gone"])
+def test_flow_run_keeps_the_row_of_a_reader_that_does_not_stop(
+    real_db, runtime, monkeypatch, tmp_path, session_alive, failure
+):
+    """The row is the retry handle for the reader. The flow still starts, and deleting
+    the old terminal later stops the reader."""
+    import asyncio
+
+    from cli_agent_orchestrator.backends.registry import get_backend
+    from cli_agent_orchestrator.services import flow_service
+
+    stop = terminal_service.fifo_manager.stop_reader
+
+    def _stuck(terminal_id):
+        if terminal_id != "t-old":
+            return stop(terminal_id)
+        if failure == "raises":
+            raise RuntimeError("cannot stop the reader")
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(terminal_service.fifo_manager, "stop_reader", _stuck)
+        new_id = _run_flow_over_a_previous_run(
+            runtime, monkeypatch, tmp_path, session_alive=session_alive
+        )
+        # A reader that never stops, or a busy status left on its row, blocks no later run.
+        patch.setattr(flow_service, "_is_terminal_busy", lambda tid: tid == "t-old")
+        if not session_alive:
+            get_backend().kill_session("cao-flow-nightly")
+        assert asyncio.run(flow_service.execute_flow("nightly")) is True
+        first_id = new_id
+        (current,) = session_service.list_current_session_terminals("cao-flow-nightly")
+        new_id = current["id"]
+
+    assert database.get_terminal_metadata(first_id) is None
+    assert database.get_terminal_metadata("t-old") is not None
+    assert runtime.fifo_readers == {"t-old", new_id}
+    assert terminal_service.delete_terminal("t-old", end_reason="deleted") is True
+    assert runtime.fifo_readers == {new_id}
+    assert database.get_terminal_metadata(new_id) is not None
+
+
 def test_kill_session_lag_is_confirmed_before_returning_success(real_db, runtime):
     """kill_session returns before tmux reaps the session (a real race).
 

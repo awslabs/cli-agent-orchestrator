@@ -240,11 +240,14 @@ export interface StartRequest {
   provider?: string | null
   working_directory: string
   message?: string | null
+  model?: string | null
 }
 
 export interface StartResponse {
   session: string
   conductor_id: string
+  /** Whether the provider applied the requested model. Present only when the request included a model. */
+  model_honored?: boolean | null
 }
 
 export interface RelayStart {
@@ -254,6 +257,7 @@ export interface RelayStart {
   agent_profile: string
   provider?: string | null
   working_directory: string
+  model?: string | null
 }
 
 export interface StopPlanRequest {
@@ -360,6 +364,8 @@ export interface RelaySummary {
   ended_notice_pending: boolean
   /** Take over only: whether the replaced relay's chat got its relay-ended message. unreachable means Kiro Crew did not answer: that chat keeps relaying until it is told, and CAO Shelf posts the message again on every watch pass until it is. */
   replaced_chat?: "notified" | "gone" | "unreachable"
+  /** Start path only: whether the provider applied the requested model, as CAO says. Present only when the relay was started with a model. A retry with the same idempotency_key reads it from CAO again, so a lost first answer is not lost here. null when CAO does not say. */
+  model_honored?: boolean | null
 }
 
 export interface RelayList {

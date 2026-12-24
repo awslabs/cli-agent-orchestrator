@@ -12,6 +12,8 @@ from . import facts, history
 from .models import (
     APPLIED_SLICE2_KINDS,
     DAY_MS,
+    GITHUB_CLOCK_SKEW_MS,
+    GITHUB_SOURCE_PREFIX,
     ITEM_FINAL,
     LOCAL_OPERATOR,
     SLICE2_KINDS,
@@ -26,6 +28,7 @@ from .models import (
     ClearConductor,
     CloseAttempt,
     Dependency,
+    GitHubRecord,
     Hold,
     HoldIntent,
     Intent,
@@ -42,6 +45,7 @@ from .models import (
     Source,
     Start,
     Unpark,
+    agent_launch,
     parse_any_intent,
     parse_intent,
 )
@@ -278,6 +282,12 @@ def _approve(plan: Plan, request: Pending, intent: Approve, now: int) -> Applied
     hashes = [facts.validated_hash(item.check, snapshot.workplace.root) for item in targets]
     if any(check_hash is None for check_hash in hashes):
         return Applied(request, item_id, "invalid_check")
+    if intent.group is not None:
+        # A later add in this pass inherits from the receipt this approval writes.
+        snapshot.group_approvals[intent.group] = (
+            request.principal.identity,
+            request.principal.trust,
+        )
     approved = tuple(
         _replace(
             snapshot,
@@ -305,6 +315,84 @@ def _creates_cycle(dependencies: dict[str, set[str]], item_id: str, target_id: s
     return False
 
 
+def _bound_conductor(snapshot: Snapshot, request: Pending) -> bool:
+    launch = agent_launch(request.principal)
+    return launch is not None and launch == snapshot.conductor_launch
+
+
+def _inherited(snapshot: Snapshot, request: Pending, item: Item) -> Item | None:
+    """The bound conductor's own add into an approved group is approved in the same step.
+
+    It takes the group receipt's actor and trust (the user's decision 2, 2026-12-18). A
+    propose, a worker's add, or an add from a launch no longer bound stays a draft.
+    """
+    intent = request.intent
+    if not isinstance(intent, Add) or intent.kind != "add" or item.group is None:
+        return None
+    receipt = snapshot.group_approvals.get(item.group)
+    if receipt is None or not _bound_conductor(snapshot, request):
+        return None
+    check_hash = facts.validated_hash(item.check, snapshot.workplace.root)
+    if check_hash is None:
+        return None
+    actor, trust = receipt
+    return replace(
+        item,
+        approved_at=item.created_at,
+        check_hash=check_hash,
+        approved_by=actor,
+        approval_trust=trust,
+    )
+
+
+def _not_own_item(snapshot: Snapshot, request: Pending, item: Item) -> bool:
+    """2c's extra conditions for agent principals, checked at application (§2.6)."""
+    launch = agent_launch(request.principal)
+    if launch is None:
+        return False
+    intent = request.intent
+    if isinstance(intent, (ChangeCheck, Priority, Unpark)) or (
+        isinstance(intent, Dependency) and intent.kind == "undepend"
+    ):
+        # Only on items this launch created: after a relaunch, they belong to the operator.
+        return item.created_by != request.principal.identity
+    if isinstance(intent, HoldIntent) and not _bound_conductor(snapshot, request):
+        # A worker holds only the item carrying its own live attempt (D-P3-5).
+        return not any(
+            attempt.live and attempt.item_id == item.item_id and attempt.worker_launch_id == launch
+            for attempt in (snapshot.attempts or {}).values()
+        )
+    return False
+
+
+def _observe_source(snapshot: Snapshot, request: Pending, intent: ObserveSource) -> Applied:
+    # A github: generation is a reading time. A future stored reading must not block later ones.
+    key, generation, received = intent.source_key, intent.source_generation, request.received_at
+    old = snapshot.sources.get(key)
+    ceiling = received + GITHUB_CLOCK_SKEW_MS
+    github_key = key.startswith(GITHUB_SOURCE_PREFIX)
+    if github_key and generation > ceiling:
+        return Applied(request, reason="stale_generation")
+    if (
+        old is not None
+        and generation <= old.generation
+        and not (github_key and old.generation > ceiling)
+    ):
+        return Applied(request, reason="stale_generation")
+    github = old.github if old is not None else None
+    if intent.facts is not None:
+        github = GitHubRecord(generation, generation, intent.facts)
+    elif intent.unchanged_since is not None:
+        if github is None or intent.unchanged_since != github.facts_generation:
+            return Applied(request, reason="stale_generation")
+        github = replace(github, confirmed_generation=generation)
+    elif github is not None:
+        github = replace(github, confirmed_generation=None)
+    observed_at = min(generation, received) if intent.confirms_github else received
+    snapshot.sources[key] = Source(generation, intent.source_health, observed_at, github)
+    return Applied(request)
+
+
 def _apply(plan: Plan, request: Pending, now: int) -> Applied:
     snapshot = plan.snapshot
     intent = request.intent
@@ -319,7 +407,7 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
         if check is not None and facts.validated_hash(check, snapshot.workplace.root) is None:
             return Applied(request, reason="invalid_check")
         item_id = str(uuid5(NAMESPACE_URL, "cao:backlog:item:" + request.request_id))
-        snapshot.items[intent.key] = Item(
+        created = Item(
             item_id,
             intent.key,
             intent.title,
@@ -331,17 +419,13 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
             request.principal.identity,
             now,
         )
-        return Applied(request, item_id)
+        inherited = _inherited(snapshot, request, created)
+        snapshot.items[intent.key] = inherited or created
+        return Applied(request, item_id, approved=(inherited,) if inherited else ())
     if isinstance(intent, Approve):
         return _approve(plan, request, intent, now)
     if isinstance(intent, ObserveSource):
-        old = snapshot.sources.get(intent.source_key)
-        if old is not None and intent.source_generation <= old.generation:
-            return Applied(request, reason="stale_generation")
-        snapshot.sources[intent.source_key] = Source(
-            intent.source_generation, intent.source_health, request.received_at
-        )
-        return Applied(request)
+        return _observe_source(snapshot, request, intent)
     if isinstance(intent, (ObserveAttempt, CloseAttempt)):
         return _apply_attempt(plan, request, intent, now)
     if isinstance(intent, Accept):
@@ -358,6 +442,8 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
     item_id = item.item_id
     if _final(plan, item):
         return Applied(request, item_id, "item_final")
+    if _not_own_item(snapshot, request, item):
+        return Applied(request, item_id, "not_own_item")
 
     if isinstance(intent, Cancel):
         plan.cancelled.add(item_id)
@@ -393,13 +479,13 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
     elif isinstance(intent, HoldIntent):
         target_id = None
         returns_at = None
-        if intent.on == "none":
-            returns_at = now + DAY_MS * (intent.return_days or 7)
-        else:
+        if intent.on.startswith("item:"):
             target = snapshot.items.get(intent.on.removeprefix("item:"))
             if target is None or target.item_id == item_id:
                 return Applied(request, item_id, "invalid_hold_target")
             target_id = target.item_id
+        else:
+            returns_at = now + DAY_MS * (intent.return_days or 7)
         snapshot.holds[request.request_id] = Hold(
             request.request_id,
             item_id,
@@ -409,6 +495,8 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
             request.principal.identity,
             now,
             returns_at,
+            ref=intent.on if intent.on != "none" and target_id is None else None,
+            filed_at=request.received_at,
         )
     elif isinstance(intent, Release):
         hold = snapshot.holds.get(intent.hold_id)
@@ -518,6 +606,9 @@ def plan_requests(snapshot: Snapshot, now: int) -> Plan:
     for request in snapshot.pending:
         if isinstance(request.intent, (BindConductor, ClearConductor)):
             plan.bindings.append(request)
+            # reconcile applies it after the items are saved. Until then no conductor is bound
+            # for the requests after it, so a cleared or replaced launch inherits nothing.
+            plan.snapshot.conductor_launch = None
             continue
         plan.outcomes.append(_apply(plan, request, now))
     return plan

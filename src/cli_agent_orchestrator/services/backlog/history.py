@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import Field
@@ -19,12 +19,14 @@ from .models import (
     CloseReason,
     Digest,
     Health,
+    LateReason,
     Observed,
     OpenedBy,
     Principal,
     Reason,
     Result,
     Rule,
+    SkipReason,
     State,
     StatusReason,
 )
@@ -69,6 +71,17 @@ class BacklogEvent(EventPayload):
     conductor_launch_id: Annotated[int, Field(ge=1)] | None = None
     reserved_until: Counter | None = None
     observed: Observed | None = None
+    # 2c: only an approval inherited from a group receipt carries it, so operator approval
+    # payloads stay byte-identical to 2b's.
+    via: Literal["inherited"] | None = None
+    # Slice 3 (3a-1). No key, title, text, terminal id, session or caller id is ever a field.
+    wake_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
+    path: Literal["message", "stop_hook", "dry_run"] | None = None
+    item_count: Annotated[int, Field(ge=0, le=10)] | None = None
+    wake_count: Annotated[int, Field(ge=0, le=10)] | None = None
+    skip_reason: SkipReason | None = None
+    simulated: bool | None = None
+    late_reason: LateReason | None = None
 
 
 # Python serializes module imports before refresh and request threads can record.
@@ -82,7 +95,7 @@ FIELDS = {
     "request_recorded": {"request_id", "request_kind", "outcome"},
     "request_applied": {"request_id", "request_kind", "outcome"},
     "request_rejected": {"request_id", "request_kind", "outcome", "reason"},
-    "approved": {"request_id", "check_hash", "trust"},
+    "approved": {"request_id", "check_hash", "trust", "via"},
     "accepted": {"request_id", "check_hash", "trust"},
     "source_observed": {"generation", "health"},
     "state_changed": {"previous", "state", "rule", "episode_id", "ready_since"},
@@ -107,6 +120,10 @@ FIELDS = {
     "conductor_bound": {"request_id", "conductor_launch_id"},
     "conductor_cleared": {"request_id"},
     "conductor_observed": {"conductor_launch_id", "observed"},
+    "wake_sent": {"wake_id", "path", "item_count", "conductor_launch_id", "simulated"},
+    "wake_item": {"wake_id", "episode_id", "wake_count", "path", "simulated"},
+    "wake_skipped": {"skip_reason"},
+    "late": {"late_reason", "episode_id", "ready_since", "simulated"},
 }
 
 

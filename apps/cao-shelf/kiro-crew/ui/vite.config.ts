@@ -7,6 +7,7 @@ import { defineConfig } from 'vite'
 import { bundledPackagesPlugin } from '../../../../scripts/shipped-packages.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
+const shelfCoreUi = resolve(here, '../../shelf-core/ui')
 
 // Library build: one unminified ES module, host-provided packages stay external
 // (the Kiro Crew dashboard resolves them through its import map at runtime).
@@ -14,6 +15,10 @@ const here = dirname(fileURLToPath(import.meta.url))
 // .shipped/bundled-packages.kiro-crew-page.json, the shipped set the dependency gate reads:
 // npm's `dev` flag says nothing about what a bundle contains.
 export default defineConfig({
+  resolve: {
+    alias: [{ find: 'shelf-core-ui', replacement: shelfCoreUi }],
+    dedupe: ['react'],
+  },
   plugins: [
     react(),
     bundledPackagesPlugin({

@@ -450,7 +450,7 @@ def _journal_current_step(record: RunRecord) -> None:
 
 
 def _journal_run_state(record: RunRecord, state: RunState) -> None:
-    """Best-effort UPDATE of the terminal run state (logged at WARNING — gates resume).
+    """Best-effort terminal state write; called off the loop by _ajournal.
 
     ``state`` is passed explicitly rather than read off ``record`` so this write can
     land BEFORE the live record is settled: ``GET /workflows/runs/{id}`` answers from
@@ -458,16 +458,9 @@ def _journal_run_state(record: RunRecord, state: RunState) -> None:
     the status route advertise a terminal state the result route cannot answer yet
     (issue #1514).
     """
-    try:
-        workflow_journal.update_run_state(record.run_id, state.value, record.finished_at)
-    except (
-        Exception
-    ) as e:  # noqa: BLE001 — journal write is best-effort; in-memory floor still serves live reads
-        logger.warning(
-            "journal: terminal state write for '%s' failed (resumability degraded): %s",
-            record.run_id,
-            e,
-        )
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    write_terminal_run_state(record.run_id, state.value, record.finished_at, logger)
 
 
 async def _ajournal(fn: Any, *args: Any, **kwargs: Any) -> None:
@@ -1786,10 +1779,9 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
         await _journal_event(record, "run.failed", state=terminal_state.value, error_kind="error")
     else:
         await _journal_event(record, "run.completed", state=terminal_state.value)
-    # Journal the terminal run state last (§1, B4-BR-5). Still best-effort: a lost
-    # state write leaves the run non-terminal in the journal, which the F-1 guard
-    # in _follow_run_events handles — it re-reads state each poll and closes on the
-    # transition, so a follower is not pinned forever.
+    # Journal the terminal run state last (§1, B4-BR-5). Transient write failures
+    # are retried, but a persistent failure leaves the journal non-terminal and
+    # _follow_run_events waiting; a reconciler is a follow-up.
     #
     # THE LIVE RECORD IS SETTLED AFTER THIS WRITE, not before (issue #1514):
     # ``GET /workflows/runs/{id}`` answers from the record and ``/result`` from the

@@ -28,6 +28,7 @@ from test.api.test_backlog_attempts import (  # noqa: F401
     rows,
     tables,
 )
+from test.fixtures.backlog_refresh import only_the_tests_own_passes  # noqa: F401
 from uuid import uuid4
 
 import click
@@ -75,6 +76,7 @@ def cao(isolated, monkeypatch):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
+    from cli_agent_orchestrator.api import main
     from cli_agent_orchestrator.clients import database as db_client
     from cli_agent_orchestrator.services import task_service
     from cli_agent_orchestrator.services.backlog import refresh as runtime
@@ -93,6 +95,10 @@ def cao(isolated, monkeypatch):
         engines.append(self)
 
     monkeypatch.setattr(runtime.RefreshCoordinator, "__init__", capture)
+    # The lifespan runs the retention cleanup in a thread, and it ends by releasing tasks whose
+    # terminal row is gone. Tests here delete rows themselves, so a slow thread released their
+    # task mid-test. The release the lifespan runs before serving stays in place.
+    monkeypatch.setattr(main, "cleanup_old_data", lambda: None)
     configure(settings)
     try:
         yield database, settings, engines
@@ -1725,7 +1731,7 @@ def test_click_leaf_count_with_the_conductor_group(cao):
     from test.test_command_catalog_matches_click import _click_leaves
 
     leaves = _click_leaves()
-    assert len(leaves) == 154
+    assert len(leaves) == 155
     assert {"conductor backlog set", "conductor backlog clear"} <= leaves
     assert not {leaf for leaf in leaves if leaf.startswith("backlog conductor")}
     from test.test_command_catalog_matches_click import _catalog_rows

@@ -36,6 +36,8 @@ from .validation import (
     validate_object,
 )
 
+MODEL_ID_PATTERN = r"[A-Za-z0-9._:/-]+"
+
 log = logging.getLogger("cao_shelf.actions")
 
 SENDER_ID = "cao-shelf"
@@ -147,15 +149,19 @@ class CaoWriter(CaoClient):
         working_directory: str,
         initial_message: Optional[str],
         idempotency_key: str,
+        model: Optional[str] = None,
     ) -> Dict[str, Any]:
         for text in (agent_profile, working_directory, initial_message or ""):
             self._fits(text)
+        if model is not None:
+            self._fits(model)
         query = {
             "agent_profile": agent_profile,
             "provider": provider,
             "session_name": cao_session_name(session_name) if session_name else None,
             "working_directory": working_directory,
             "idempotency_key": idempotency_key,
+            "model": model,
         }
         body = {"initial_message": initial_message} if initial_message else None
         data = self._request("POST", "/sessions", query, body=body, read_timeout=START_READ_TIMEOUT)
@@ -210,6 +216,7 @@ START = {
     "provider": Field("str", nullable=True, max_len=64, pattern=r"[A-Za-z0-9_.-]*"),
     "working_directory": Field("str", required=True, min_len=1, max_len=4096),
     "message": Field("str", nullable=True, max_len=8000),
+    "model": Field("str", nullable=True, max_len=128, pattern=MODEL_ID_PATTERN),
 }
 STOP_PLAN = {
     "scope": Field("enum", required=True, choices=("stale", "named")),
@@ -314,6 +321,25 @@ class Actions:
             "message_id": message_id,
             "delivery": self._delivery(writer, conductor, message_id),
         }
+
+    def model_honored_of(self, terminal_id: str, model: str) -> Optional[bool]:
+        """Whether CAO applied *model* to this terminal, read from CAO now. Reads only.
+
+        None when CAO does not say (``model_honored`` is not a bool, as from a CAO without the
+        field) or the read fails: a retry that only rebuilds a lost answer must not fail on this
+        read, and a CAO that says nothing must not give a warning. False when the terminal runs
+        another model (CAO records the model it launched): a same-key retry with a changed model
+        finds the first session, which does not run the requested model."""
+        try:
+            term = self._writer().get_terminal(terminal_id)
+        except ShelfError:
+            return None
+        got = term.get("model_honored")
+        if not isinstance(got, bool):
+            return None
+        if term.get("model") != model:
+            return False
+        return got
 
     def conductor_of_session(self, name: str) -> Optional[str]:
         """The conductor of a session read from CAO now, or None when it has none.
@@ -519,6 +545,7 @@ class Actions:
         req = validate_object(body, START)
         _text_ok(req.get("name"), req["agent_profile"], req["working_directory"])
         provider = req.get("provider") or None
+        model = req.get("model") or None
         fingerprint = json.dumps(
             [
                 req.get("name"),
@@ -526,6 +553,7 @@ class Actions:
                 provider,
                 req["working_directory"],
                 req.get("message") or None,
+                model,
             ],
             sort_keys=True,
         )
@@ -547,6 +575,7 @@ class Actions:
                 working_directory=req["working_directory"],
                 initial_message=req.get("message") or None,
                 idempotency_key=req["idempotency_key"],
+                model=model,
             )
         except ShelfError as err:
             if err.code != "cao_error":
@@ -567,7 +596,10 @@ class Actions:
         )
         if not isinstance(bare, str) or not bare:
             bare = req.get("name") or ""
-        result = {"session": bare, "conductor_id": data["id"]}
+        result: Dict[str, Any] = {"session": bare, "conductor_id": data["id"]}
+        if model is not None:
+            mh = data.get("model_honored")
+            result["model_honored"] = mh if isinstance(mh, bool) else None
         with self._lock:
             if len(self._started) >= MAX_START_RESULTS:
                 del self._started[min(self._started, key=lambda k: self._started[k][0])]
