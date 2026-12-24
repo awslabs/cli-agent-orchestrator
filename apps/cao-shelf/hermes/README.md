@@ -60,6 +60,10 @@ From the repository root, run the Hermes route tests:
 uv run pytest -c pyproject.toml apps/cao-shelf/hermes/tests --ignore=apps/cao-shelf/hermes/tests/page -o addopts= -p no:cacheprovider -q
 ```
 
+The tests do not use your `cao-server`. You can leave it running. They point the plugin at
+a closed port on `127.0.0.1`. The shelf test checks that the response says CAO is
+unreachable and that the session list is empty.
+
 Run the shared backend tests:
 
 ```bash
@@ -81,10 +85,6 @@ leave `desktop/` unchanged:
 ```bash
 make -C apps/cao-shelf/hermes bundle-drift
 ```
-
-The tests do not use your `cao-server`. You can leave it running. They point the plugin at
-a closed port on `127.0.0.1`. The shelf test checks that the response says CAO is
-unreachable and that the session list is empty.
 
 The page tests render `desktop/plugin.js` in jsdom, with the React version of the Hermes
 desktop app, against a scripted plugin API. They need Node.js 20.6 or later.
