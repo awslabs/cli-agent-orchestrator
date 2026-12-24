@@ -573,6 +573,7 @@ def repair_cmd(do_apply, receipt_id, add_headings):
         MemoryReconciliationError,
         MemoryReconciliationService,
         MigrationReceiptNotFoundError,
+        format_repair_error,
     )
 
     service = MemoryReconciliationService()
@@ -610,7 +611,8 @@ def repair_cmd(do_apply, receipt_id, add_headings):
         ) from exc
     except Exception as exc:
         raise click.ClickException(
-            f"memory repair failed: {type(exc).__name__}; run `cao memory repair --apply`"
+            f"memory repair failed: {format_repair_error(exc)}; "
+            "run `cao memory repair --apply`"
         ) from exc
 
     render_report(report)

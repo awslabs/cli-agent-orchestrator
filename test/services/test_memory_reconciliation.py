@@ -1125,7 +1125,7 @@ engine.dispose()
     assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
-def test_repair_index_batch_skips_topic_replaced_after_lock_release(
+def test_repair_index_batch_reparses_topic_replaced_after_lock_release(
     tmp_path: Path, engine: Any
 ) -> None:
     base = tmp_path / "memory"
@@ -1138,17 +1138,90 @@ def test_repair_index_batch_skips_topic_replaced_after_lock_release(
     assert stale_fp is not None
 
     index = base / "global" / "wiki" / "index.md"
-    fresh_line = (
-        "- [raced-topic](global/raced-topic.md) — "
-        "type:reference tags:fresh ~12tok updated:2026-12-24T00:00:00Z"
-    )
-    index.write_text(f"# CAO Memory Index\n## global\n{fresh_line}\n", encoding="utf-8")
     tmp_file = topic_path.parent / ".raced-topic.tmp"
     tmp_file.write_text(topic_path.read_text(encoding="utf-8") + "\nnew\n", encoding="utf-8")
     tmp_file.replace(topic_path)
 
-    service._repair_index_batch([parsed], {parsed.identity: stale_fp})
-    assert fresh_line in index.read_text(encoding="utf-8")
+    skipped = service._repair_index_batch([parsed], {parsed.identity: stale_fp})
+    assert skipped == {}
+    index_text = index.read_text(encoding="utf-8")
+    assert "[raced-topic](global/raced-topic.md)" in index_text
+    assert "tags:one,two" in index_text
+    current = service._parse_candidate(candidate, ())
+    assert not isinstance(current, RepairRecord)
+    assert f"~{current.index_token_estimate}tok" in index_text
+
+
+def test_repair_index_batch_reports_skipped_when_replaced_topic_is_unparsable(
+    tmp_path: Path, engine: Any
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "raced-topic", body="old")
+    service = MemoryReconciliationService(base, engine)
+    candidate = service._candidate_from_record(service.plan().records[0])
+    parsed = service._parse_candidate(candidate, ())
+    assert not isinstance(parsed, RepairRecord)
+    stale_fp = service._file_fingerprint(topic_path)
+    assert stale_fp is not None
+    topic_path.write_text("# wrong-heading\n", encoding="utf-8")
+
+    skipped = service._repair_index_batch([parsed], {parsed.identity: stale_fp})
+    assert parsed.identity in skipped
+    assert skipped[parsed.identity].status == "skipped"
+    assert skipped[parsed.identity].finding is not None
+
+
+def test_apply_index_batch_reparses_compile_rewrite(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "compiled-topic", body="old")
+    service = MemoryReconciliationService(base, engine)
+    real_batch = service._repair_index_batch
+
+    def racing_batch(topics: Any, expected_fingerprints: Any = None) -> Any:
+        # Simulate a background compile replacing the topic after Phase 1
+        # released its topic lock; compile never updates index.md.
+        tmp = topic_path.parent / ".compiled-topic.tmp"
+        tmp.write_text(
+            topic_path.read_text(encoding="utf-8").replace("old", "compiled output"),
+            encoding="utf-8",
+        )
+        tmp.replace(topic_path)
+        return real_batch(topics, expected_fingerprints)
+
+    monkeypatch.setattr(service, "_repair_index_batch", racing_batch)
+    report = service.apply()
+
+    assert report.counts["failed"] == 0
+    assert report.records[0].status == "repaired"
+    index_text = (base / "global" / "wiki" / "index.md").read_text(encoding="utf-8")
+    assert "[compiled-topic](global/compiled-topic.md)" in index_text
+    current = service._parse_candidate(
+        service._candidate_from_record(report.records[0]), ()
+    )
+    assert not isinstance(current, RepairRecord)
+    assert f"~{current.index_token_estimate}tok" in index_text
+
+
+def test_apply_index_batch_reports_skipped_when_replaced_topic_is_unparsable(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "raced-topic", body="old")
+    service = MemoryReconciliationService(base, engine)
+    real_batch = service._repair_index_batch
+
+    def corrupting_batch(topics: Any, expected_fingerprints: Any = None) -> Any:
+        topic_path.write_text("# wrong-heading\n", encoding="utf-8")
+        return real_batch(topics, expected_fingerprints)
+
+    monkeypatch.setattr(service, "_repair_index_batch", corrupting_batch)
+    report = service.apply()
+
+    assert report.counts["skipped"] == 1
+    assert report.records[0].status == "skipped"
+    assert not (base / "global" / "wiki" / "index.md").exists()
 
 
 def test_startup_repair_error_logs_oserror_errno(
@@ -1321,3 +1394,130 @@ def test_phase2_failed_record_keeps_replanned_actions(
     assert RepairAction.CREATE_METADATA in y_records[0].actions
     assert y_records[0].actions[-1] == RepairAction.FAILED
     assert RepairAction.CONFLICT not in y_records[0].actions
+
+
+def test_phase2_metadata_identity_appeared_retries_replan(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_x = _write_topic(base, "global", None, "x-shared")
+    topic_y = _write_topic(base, "global", None, "y-victim", body="original")
+    _seed_duplicate_global_rows(
+        base,
+        engine,
+        "x-shared",
+        canonical_path=str(topic_x),
+        stale_paths=(str(topic_y),),
+    )
+    service = MemoryReconciliationService(base, engine)
+    real_repair_metadata = service._repair_metadata
+    injected = {"done": False}
+
+    def racing_metadata(topic: Any, action: RepairAction) -> None:
+        if (
+            topic.identity.key == "y-victim"
+            and action == RepairAction.CREATE_METADATA
+            and not injected["done"]
+        ):
+            injected["done"] = True
+            with sessionmaker(bind=engine)() as db:
+                db.add(
+                    MemoryMetadataModel(
+                        id=str(uuid.uuid4()),
+                        key="y-victim",
+                        memory_type="reference",
+                        scope="global",
+                        scope_id=None,
+                        file_path=str(topic.file_path),
+                        tags="",
+                    )
+                )
+                db.commit()
+        real_repair_metadata(topic, action)
+
+    monkeypatch.setattr(service, "_repair_metadata", racing_metadata)
+    report = service.apply()
+
+    assert injected["done"] is True
+    assert report.counts["failed"] == 0
+    y_records = [
+        r for r in report.records if r.identity and r.identity.key == "y-victim"
+    ]
+    assert len(y_records) == 1
+    assert y_records[0].status == "repaired"
+    assert {row.key for row in _rows(engine)} == {"x-shared", "y-victim"}
+
+
+def test_phase2_contended_reload_refreshes_rows(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager
+
+    base = tmp_path / "memory"
+    topic_x = _write_topic(base, "global", None, "x-shared")
+    topic_y = _write_topic(base, "global", None, "y-victim", body="original")
+    _seed_duplicate_global_rows(
+        base,
+        engine,
+        "x-shared",
+        canonical_path=str(topic_x),
+        stale_paths=(str(topic_y),),
+    )
+    service = MemoryReconciliationService(base, engine)
+    real_load_rows = service._load_rows
+    real_topic_lock = service._topic_lock
+    load_calls = 0
+    y_locks = 0
+
+    def counting_load_rows() -> list[Any]:
+        nonlocal load_calls
+        load_calls += 1
+        return real_load_rows()
+
+    @contextmanager
+    def contesting_lock(path: Path):
+        nonlocal y_locks
+        with real_topic_lock(path) as contended:
+            if path.name == "y-victim.md":
+                y_locks += 1
+                if y_locks == 2:
+                    yield True
+                    return
+            yield contended
+
+    monkeypatch.setattr(service, "_load_rows", counting_load_rows)
+    monkeypatch.setattr(service, "_topic_lock", contesting_lock)
+    report = service.apply()
+
+    assert y_locks == 2
+    assert load_calls == 4
+    assert report.counts["failed"] == 0
+    assert {row.key for row in _rows(engine)} == {"x-shared", "y-victim"}
+
+
+def test_apply_marks_records_failed_when_index_batch_raises(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    _write_topic(base, "global", None, "index-fails")
+    service = MemoryReconciliationService(base, engine)
+
+    def fail_batch(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("index lock failed")
+
+    monkeypatch.setattr(service, "_repair_index_batch", fail_batch)
+    with pytest.raises(MemoryReconciliationError) as caught:
+        service.apply()
+
+    records = [
+        r
+        for r in caught.value.report.records
+        if r.identity is not None and r.identity.key == "index-fails"
+    ]
+    assert len(records) == 1
+    assert records[0].status == "failed"
+    assert RepairAction.REBUILD_INDEX in records[0].actions
+    assert records[0].actions[-1] == RepairAction.FAILED
+    assert records[0].finding is not None
+    assert records[0].finding.kind == "unexpected_error"
+    assert "RuntimeError" in records[0].finding.message

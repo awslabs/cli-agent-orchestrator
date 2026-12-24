@@ -282,6 +282,14 @@ class _MetadataIdentityAppeared(RuntimeError):
     """Raised when CREATE_METADATA finds a row inserted before lock acquisition."""
 
 
+def format_repair_error(exc: Exception) -> str:
+    """Return an exception label, preserving errno and strerror for OSError."""
+    detail = type(exc).__name__
+    if isinstance(exc, OSError) and exc.errno is not None:
+        detail = f"{detail} (errno {exc.errno}: {exc.strerror})"
+    return detail
+
+
 class MemoryReconciliationService:
     """Plan and apply non-destructive repairs from canonical Markdown topics."""
 
@@ -1076,10 +1084,17 @@ class MemoryReconciliationService:
         self,
         topics: list[_Topic],
         expected_fingerprints: Optional[dict[MemoryIdentity, tuple[int, int, int, int]]] = None,
-    ) -> None:
-        """Replace all targeted entries in one shared-index read/write cycle."""
+    ) -> dict[MemoryIdentity, RepairRecord]:
+        """Replace all targeted entries in one shared-index read/write cycle.
+
+        When a topic changed after its lock was released, re-parse the current
+        file under the index lock so compile writers (which never update
+        index.md) do not leave a stale entry behind. Returns parse-skipped
+        replacements keyed by identity for the caller to report.
+        """
+        skipped: dict[MemoryIdentity, RepairRecord] = {}
         if not topics:
-            return
+            return skipped
         index_path = topics[0].index_path
         index_path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = index_path.parent / ".index.lock"
@@ -1087,16 +1102,29 @@ class MemoryReconciliationService:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             try:
                 if expected_fingerprints is not None:
-                    # Skip topics replaced by a concurrent store() after their
-                    # topic lock was released; that writer updates index.md itself.
-                    topics = [
-                        topic
-                        for topic in topics
-                        if self._file_fingerprint(topic.file_path)
-                        == expected_fingerprints.get(topic.identity)
-                    ]
+                    current_topics: list[_Topic] = []
+                    for topic in topics:
+                        if (
+                            self._file_fingerprint(topic.file_path)
+                            == expected_fingerprints.get(topic.identity)
+                        ):
+                            current_topics.append(topic)
+                            continue
+                        candidate = _Candidate(
+                            file_path=topic.file_path,
+                            scope=topic.identity.scope,
+                            scope_id=topic.identity.scope_id,
+                            index_path=topic.index_path,
+                            relative_path=topic.relative_path,
+                        )
+                        parsed = self._parse_candidate(candidate, ())
+                        if isinstance(parsed, RepairRecord):
+                            skipped[topic.identity] = parsed
+                        else:
+                            current_topics.append(parsed)
+                    topics = current_topics
                     if not topics:
-                        return
+                        return skipped
                 if index_path.exists():
                     lines = index_path.read_text(encoding="utf-8").splitlines()
                 else:
@@ -1163,6 +1191,7 @@ class MemoryReconciliationService:
                 os.replace(str(temporary), str(index_path))
             finally:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        return skipped
 
     def _repair_metadata(self, topic: _Topic, action: RepairAction) -> None:
         from cli_agent_orchestrator.clients.database import MemoryMetadataModel
@@ -1375,9 +1404,7 @@ class MemoryReconciliationService:
 
     @staticmethod
     def _failed_record(record: RepairRecord, exc: Exception) -> RepairRecord:
-        detail = type(exc).__name__
-        if isinstance(exc, OSError) and exc.errno is not None:
-            detail = f"{detail} (errno {exc.errno}: {exc.strerror})"
+        detail = format_repair_error(exc)
         return RepairRecord(
             identity=record.identity,
             file_path=record.file_path,
@@ -1584,10 +1611,17 @@ class MemoryReconciliationService:
 
             if rebuild_topics:
                 try:
-                    self._repair_index_batch(rebuild_topics, rebuild_fingerprints)
+                    skipped_topics = self._repair_index_batch(
+                        rebuild_topics, rebuild_fingerprints
+                    )
                 except Exception as exc:
                     for result_index in rebuild_result_indexes:
                         results[result_index] = self._failed_record(results[result_index], exc)
+                else:
+                    for result_index, topic in zip(rebuild_result_indexes, rebuild_topics):
+                        replacement = skipped_topics.get(topic.identity)
+                        if replacement is not None:
+                            results[result_index] = replacement
 
         # A dedupe above can free a dependent conflict: every plan in this
         # run was derived from the pre-mutation row snapshot, so a topic
@@ -1767,7 +1801,9 @@ class MemoryReconciliationService:
                                 identity.key,
                             )
             except Exception as exc:
-                logger.warning("Memory entity projection rebuild deferred (%s)", type(exc).__name__)
+                logger.warning(
+                    "Memory entity projection rebuild deferred (%s)", format_repair_error(exc)
+                )
                 results.append(
                     RepairRecord(
                         identity=None,
