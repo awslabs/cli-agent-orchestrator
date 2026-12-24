@@ -324,6 +324,15 @@ def test_all_new_jobs_hold_only_the_permissions_they_need():
         ("cao-shelf-apps", "python3 scripts/inputs_hash.py --check"),
         ("cao-shelf-apps", "git diff --exit-code -- bundle/"),
         ("cao-shelf-apps", "npm run check:bundle"),
+        # the Hermes page gates: deleting one of these must fail a test
+        ("hermes-cao-shelf-page", "npm run typecheck"),
+        ("hermes-cao-shelf-page", "npm run lint"),
+        ("hermes-cao-shelf-page", "npm run test:coverage"),
+        ("hermes-cao-shelf-page", "python3 ../../kiro-crew/ui/scripts/inputs_hash.py --stamp ../desktop/.inputs-sha256 --check ."),
+        ("hermes-cao-shelf-page", "npm run build"),
+        ("hermes-cao-shelf-page", "git diff --exit-code -- ../desktop/"),
+        ("hermes-cao-shelf-page", "npm run check:bundle"),
+        ("hermes-cao-shelf-page", "npm test"),
     ],
 )
 def test_moved_jobs_keep_the_filtered_test_targets(job_id: str, target: str):
