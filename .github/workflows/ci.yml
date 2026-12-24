@@ -62,9 +62,9 @@ jobs:
   e2e-mock:
     name: E2E (mock_cli)
     runs-on: ubuntu-latest
-    # Above the sum of its step timeouts (62), so a step timeout fires first and
-    # the log step below still runs.
-    timeout-minutes: 65
+    # Above the sum of its step timeouts (5 + 20 + 8 + 4 + 28 = 65), so a step timeout
+    # fires first and the log step below still runs.
+    timeout-minutes: 70
     permissions:
       contents: read
     steps:
@@ -107,10 +107,11 @@ jobs:
         timeout-minutes: 4
         uses: ./.github/actions/install-claude-code
       - name: Run real Claude Code e2e against a fake model
-        # The tests' own HTTP and polling waits add up to about 24 min (about 13 min
-        # for test_claude_code_fake_llm.py, 11 min for test_cao_shelf_claude_code.py), so a
-        # slow run fails inside pytest, with its summary, before this fires. ~2 min normally.
-        timeout-minutes: 25
+        # The worst case of the tests' own waits is about 26 min: each HTTP call at its connect
+        # and read timeouts and each poll at its limit plus one read, about 13 min for each of
+        # test_claude_code_fake_llm.py and test_cao_shelf_claude_code.py. So a slow run fails
+        # inside pytest, with its summary, before this fires. ~2 min normally.
+        timeout-minutes: 28
         env:
           CAO_MUST_RUN: e2e-claude-fake
           CAO_E2E_CLAUDE_BIN: /usr/local/bin/claude
@@ -371,7 +372,7 @@ jobs:
     if: ${{ needs.changed-paths.outputs.hermes_shelf == 'true' }}
     name: Hermes CAO Shelf page
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -385,7 +386,28 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install dependencies
+      - name: Install build dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: apps/cao-shelf/hermes/ui
+
+      - name: Type check, lint and tests (coverage floors in vitest.config.ts)
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run test:coverage
+        working-directory: apps/cao-shelf/hermes/ui
+
+      # The bundle is committed: rebuilding it must give the same bytes and the same inputs hash.
+      - name: The committed bundle is what the sources build
+        run: |
+          python3 ../../kiro-crew/ui/scripts/inputs_hash.py --stamp ../desktop/.inputs-sha256 --check .
+          npm run build
+          git diff --exit-code -- ../desktop/
+          test -z "$(git status --porcelain -- ../desktop/)"
+          npm run check:bundle
+        working-directory: apps/cao-shelf/hermes/ui
+
+      - name: Install page test dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: apps/cao-shelf/hermes/tests/page
 
@@ -441,10 +463,14 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install page dependencies (exact pins, install scripts off)
+      - name: Install Kiro Crew page dependencies (exact pins, install scripts off)
         timeout-minutes: 10
         run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: apps/cao-shelf/kiro-crew/ui
+
+      - name: Install Hermes page dependencies (exact pins, install scripts off)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: apps/cao-shelf/hermes/ui
 
       # The repo-wide Code Quality job runs ruff over examples/ and apps/, but black and isort only
       # over listed folders; these use the root pyproject.toml settings (100 columns, black profile).
@@ -526,9 +552,25 @@ jobs:
           npm run check:bundle
         working-directory: apps/cao-shelf/kiro-crew/ui
 
-      # The build above wrote the page's record for the dependency gate; its externals must bring
-      # their locked runtime dependencies. Unit Tests never builds the page, so that test skips
-      # there; here CAO_SHELF_NO_SKIPS turns the skip into a failure.
+      - name: Hermes page type check, lint and tests (coverage floors in vitest.config.ts)
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run test:coverage
+        working-directory: apps/cao-shelf/hermes/ui
+
+      - name: The committed Hermes bundle is what the sources build
+        run: |
+          python3 ../../kiro-crew/ui/scripts/inputs_hash.py --stamp ../desktop/.inputs-sha256 --check .
+          npm run build
+          git diff --exit-code -- ../desktop/
+          test -z "$(git status --porcelain -- ../desktop/)"
+          npm run check:bundle
+        working-directory: apps/cao-shelf/hermes/ui
+
+      # The builds above wrote each page's record for the dependency gate; their externals must
+      # bring their locked runtime dependencies. Unit Tests never builds the pages, so those tests
+      # skip there; here CAO_SHELF_NO_SKIPS turns the skip into a failure.
       - name: The page's shipped set includes its externals' dependencies
         run: uv run pytest -c pyproject.toml test/test_dependency_security_review.py -k kiro_page_ships -o addopts= -p no:cacheprovider -rs
         env:

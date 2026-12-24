@@ -55,6 +55,7 @@ FILTERS = {
     "hermes_shelf": (
         "apps/cao-shelf/hermes/desktop/**",
         "apps/cao-shelf/hermes/tests/page/**",
+        "apps/cao-shelf/hermes/ui/**",
     ),
     # The cao-shelf-apps job runs the apps and the Kiro Crew example's rig. It also reads the
     # cao-ops-mcp tools, including the ones plugins register (the manifest's disabledTools check),

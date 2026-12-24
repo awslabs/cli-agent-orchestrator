@@ -1253,6 +1253,10 @@ def _producers(root: Path, policy: dict | None = None) -> dict[str, tuple[str, o
             "bundled-packages.json",
             bundled("apps/cao-shelf/kiro-crew/ui"),
         ),
+        "apps/cao-shelf/hermes/ui/package-lock.json": (
+            "bundled-packages.json",
+            bundled("apps/cao-shelf/hermes/ui"),
+        ),
         HERMES_PAGE_LOCKFILE: ("plugin.js runtime imports", lambda: shipped_hermes_page_set(root)),
         PR_REVIEW_TOOL_LOCKFILE: (
             "package-lock.json non-dev packages",
