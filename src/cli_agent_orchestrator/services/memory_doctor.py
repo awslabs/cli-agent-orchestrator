@@ -154,9 +154,10 @@ class Store:
     relationships: Optional[list[dict[str, Any]]]
     briefing_records: Optional[list[tuple[str, str]]]
     write_events: Optional[dict[str, int]]
-    # Usage receipts of opened notes, grouped by note and origin, and the receipts lost.
-    # None when the tables could not be read.
+    # Usage receipts of opened notes, grouped by note and origin, those of recalls, one row
+    # each, and the receipts lost. None when the tables could not be read.
     opened_rows: Optional[list[dict[str, Any]]]
+    served_rows: Optional[list[dict[str, Any]]]
     receipts_lost: int
 
 
@@ -330,6 +331,7 @@ def load_store(base_dir: Path, db_path: Path, options: Options, now: datetime) -
     briefing: Optional[list[tuple[str, str]]] = None
     write_events: Optional[dict[str, int]] = None
     opened_rows: Optional[list[dict[str, Any]]] = None
+    served_rows: Optional[list[dict[str, Any]]] = None
     receipts_lost = 0
     if not db_path.is_file():
         db_status = "missing"
@@ -372,6 +374,13 @@ def load_store(base_dir: Path, db_path: Path, options: Options, now: datetime) -
                 )
                 if usage_rows is not None:
                     opened_rows = [dict(r) for r in usage_rows]
+                recall_rows = _query(
+                    connection,
+                    "select origin, terminal_id, query_mark, result_count, result_bytes, "
+                    "created_at from memory_usage_events where kind = 'recall_served'",
+                )
+                if recall_rows is not None:
+                    served_rows = [dict(r) for r in recall_rows]
                 lost_rows = _query(
                     connection,
                     "select sum(result_count) as n from memory_usage_events where kind = 'gap'",
@@ -396,6 +405,7 @@ def load_store(base_dir: Path, db_path: Path, options: Options, now: datetime) -
         briefing_records=briefing,
         write_events=write_events,
         opened_rows=opened_rows,
+        served_rows=served_rows,
         receipts_lost=receipts_lost,
     )
 
@@ -953,6 +963,64 @@ def _nearest_rank(values: list[int], share: float) -> int:
     return ordered[max(0, math.ceil(share * len(ordered)) - 1)]
 
 
+def _served_recalls(store: Store) -> dict[str, Any]:
+    """Recalls from usage receipts; "not measurable yet" when none were kept."""
+    from cli_agent_orchestrator.services.settings_service import is_memory_usage_receipt_enabled
+
+    rows = store.served_rows
+    if rows is None or not (rows or is_memory_usage_receipt_enabled()):
+        return {"status": NOT_MEASURABLE_YET, "recalls": None}
+    empty = sum(1 for r in rows if not r["result_count"])
+    sizes = [int(r["result_bytes"]) for r in rows if r["result_bytes"] is not None]
+    marks = [(r["origin"], r["terminal_id"], r["query_mark"]) for r in rows if r["query_mark"]]
+    repeated = len(marks) - len(set(marks))
+    first = min((str(r["created_at"]) for r in rows), default=None)
+    return {
+        "status": "measured",
+        "recalls": len(rows),
+        "empty": {"recalls": empty, "share": empty / len(rows)} if rows else None,
+        "result_bytes": _sizes(sizes) if sizes else None,
+        # A lower bound: a restarted agent process marks the same query differently.
+        "repeats": (
+            {"with_mark": len(marks), "repeated": repeated, "share": repeated / len(marks)}
+            if marks
+            else None
+        ),
+        "remote": sum(1 for r in rows if r["origin"] == "remote"),
+        "lost": store.receipts_lost,
+        "since": _iso(_parse_db_time(first)),
+    }
+
+
+def _served_text(served: dict[str, Any]) -> str:
+    if served["recalls"] is None:
+        return str(served["status"])
+    size, empty, repeats = served["result_bytes"], served["empty"], served["repeats"]
+    since = f" since {served['since']}" if served["since"] else ""
+    return (
+        f"{served['recalls']} recalls{since}; result bytes: "
+        + (f"median {size['median']:g}, p90 {size['p90']}" if size else "n/a")
+        + "; empty: "
+        + (f"{empty['share']:.0%} ({empty['recalls']} of {served['recalls']})" if empty else "n/a")
+        + "; repeats within a terminal: "
+        + (
+            f"at least {repeats['share']:.0%} ({repeats['repeated']} of {repeats['with_mark']})"
+            if repeats
+            else "n/a"
+        )
+        + f"; {served['remote']} from remote nodes; "
+        f"at least {served['lost']} receipts of any kind lost"
+    )
+
+
+def _sizes(sizes: list[int]) -> dict[str, Any]:
+    return {
+        "events_with_size": len(sizes),
+        "median": statistics.median(sizes),
+        "p90": _nearest_rank(sizes, 0.9),
+    }
+
+
 def check_recall(store: Store) -> dict[str, Any]:
     events = 0
     sizes: list[int] = []
@@ -979,11 +1047,7 @@ def check_recall(store: Store) -> dict[str, Any]:
             seen[session].add(query)
     result_bytes: Any = NOT_MEASURABLE_AUDIT
     if sizes:
-        result_bytes = {
-            "events_with_size": len(sizes),
-            "median": statistics.median(sizes),
-            "p90": _nearest_rank(sizes, 0.9),
-        }
+        result_bytes = _sizes(sizes)
     repeats: Any = NOT_MEASURABLE_AUDIT
     if with_session:
         repeats = {
@@ -1005,6 +1069,7 @@ def check_recall(store: Store) -> dict[str, Any]:
         "recall_events": events or NOT_MEASURABLE_AUDIT,
         "result_bytes": result_bytes,
         "repeats": repeats,
+        "receipts": _served_recalls(store),
         "saves": saves,
     }
 
@@ -1218,6 +1283,7 @@ def render_text(report: dict[str, Any]) -> list[str]:
         events = _fmt_measure(r["recall_events"], str)
         lines.append(f"recall: events {events}; result bytes: {size}")
         lines.append(f"recall repeats within a session: {repeats}")
+        lines.append(f"recall receipts: {_served_text(r['receipts'])}")
         lines.append(f"saves: {saves_text}")
     if "usage" in checks:
         u = checks["usage"]

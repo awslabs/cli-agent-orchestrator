@@ -2578,7 +2578,11 @@ async def memory_recall(
 
     Use this to check if relevant knowledge already exists before asking the user.
     """
-    from cli_agent_orchestrator.services.memory_gateway import recall_memory, remote_memory_url
+    from cli_agent_orchestrator.services.memory_gateway import (
+        recall_memory,
+        record_served,
+        remote_memory_url,
+    )
     from cli_agent_orchestrator.services.memory_service import MemoryService
     from cli_agent_orchestrator.services.settings_service import is_memory_enabled
 
@@ -2608,10 +2612,10 @@ async def memory_recall(
             ),
             "detail": detail_value,
         }
+        # With a remote owner there is no local service: the owner writes the usage receipt.
+        service = None if remote_memory_url() else MemoryService()
         memories = (
-            await recall_memory(**kwargs)
-            if remote_memory_url()
-            else await MemoryService().recall(**kwargs)
+            await recall_memory(**kwargs) if service is None else await service.recall(**kwargs)
         )
         # Defence in depth for mocked/legacy services. MemoryService owns this
         # restriction for real local and remote reads.
@@ -2629,7 +2633,7 @@ async def memory_recall(
 
         # One serializer for both recall surfaces (this tool and
         # POST /internal/memory/recall); see models/memory.py.
-        return {
+        reply = {
             "success": True,
             "memories": [
                 mcp_recall_wire_dict(
@@ -2640,6 +2644,18 @@ async def memory_recall(
                 for m in memories
             ],
         }
+        if service is not None:
+            await record_served(
+                service,
+                memories,
+                reply,
+                terminal_context,
+                origin="local",
+                query=query,
+                mode=search_mode,
+                detail=detail_value,
+            )
+        return reply
     except MemoryDisabledError as e:
         return {"success": False, "disabled": True, "error": str(e)}
     except Exception as e:

@@ -1,0 +1,1 @@
+- `memory.usage_receipt.enabled` (default off) now also records what each `memory_recall` returned, including recalls that found nothing, without the query or any note text; `cao memory doctor --check recall` reports the number of recalls, their sizes, repeats and empty results.
