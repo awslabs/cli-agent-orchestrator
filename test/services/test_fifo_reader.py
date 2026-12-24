@@ -797,6 +797,54 @@ class TestFrameNormalization:
         mgr2._check_pipe_liveness("t2")
         assert rearms2 == [True]
 
+    def test_reattach_seed_fallback_uses_stripped_pane_for_screen_probe(
+        self, tmp_path, monkeypatch
+    ):
+        """The pyte screen branch of the seed fallback must compare the
+        stripped pane, not the raw capture-pane text."""
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 1)
+        mgr = FifoManager()
+        seed = "old-0\nSURVIVOR\nsh-4.2$"
+        pane = {"content": seed}
+        screen = {"content": ""}
+        rearms: list[bool] = []
+        mgr._pane_probe["t1"] = lambda: pane["content"]
+        mgr._rearm["t1"] = lambda: rearms.append(True)
+        mgr._fifo_screen_probe["t1"] = lambda: screen["content"]
+        mgr._reattach_seed["t1"] = seed
+        mgr._last_data_at["t1"] = 0.0
+        mgr._check_pipe_liveness("t1")  # baseline
+        pane["content"] = (
+            "old-0\nSURVIVOR\nsh-4.2$ echo AFTER\nAFTER\nsh-4.2$"
+        )
+        screen["content"] = "echo AFTER\nAFTER\nsh-4.2$"
+        mgr._check_pipe_liveness("t1")
+        assert rearms == []
+        assert mgr._liveness["t1"][0] == pane["content"]
+
+    def test_reattach_seed_stripped_one_row_cannot_bypass_guard(
+        self, tmp_path, monkeypatch
+    ):
+        """A stripped pane with only one non-blank anchor row must not match
+        the stale FIFO side (#711 one-row guard)."""
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 1)
+        mgr = FifoManager()
+        seed = "A\nsh-4.2$"
+        pane = {"content": seed}
+        buf = {"content": "A\r\nsh-4.2$\r\n"}
+        rearms: list[bool] = []
+        mgr._pane_probe["t1"] = lambda: pane["content"]
+        mgr._rearm["t1"] = lambda: rearms.append(True)
+        mgr._fifo_buffer_probe["t1"] = lambda: buf["content"]
+        mgr._reattach_seed["t1"] = seed
+        mgr._last_data_at["t1"] = 0.0
+        mgr._check_pipe_liveness("t1")  # baseline
+        pane["content"] = "A\nsh-4.2$\nsh-4.2$"
+        mgr._check_pipe_liveness("t1")
+        assert rearms == [True]
+
     def test_create_reader_reattach_seed_probe_error_redundant_attach_and_cleanup(
         self, tmp_path, monkeypatch, caplog
     ):

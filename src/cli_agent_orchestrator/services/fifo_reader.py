@@ -175,7 +175,13 @@ def _strip_reattach_seed(seed_text: str, pane_text: str) -> str:
     return pane_text
 
 
-def _fifo_reached_frame(screen_text: Optional[str], pane_text: str, fifo_buffer: str = "") -> bool:
+def _fifo_reached_frame(
+    screen_text: Optional[str],
+    pane_text: str,
+    fifo_buffer: str = "",
+    *,
+    require_two_row_anchor: bool = False,
+) -> bool:
     """Has the FIFO side reached the live pane's current frame?
 
     Row-anchored on the pane's TRAILING rows only — the last
@@ -205,6 +211,10 @@ def _fifo_reached_frame(screen_text: Optional[str], pane_text: str, fifo_buffer:
     sits above it, and latching that frame would hide the exact stall this
     watchdog exists to catch.
 
+    When ``require_two_row_anchor`` is True (the reattach-seed-stripped fallback),
+    even a window covering the whole pane must anchor at least two non-blank
+    rows; a stripped single prompt row cannot claim the ``clear`` exemption.
+
     A False here never strikes a delivering pipe: the caller only uses it to
     decide whether a byte-arrived interval may re-baseline.
     """
@@ -229,8 +239,12 @@ def _fifo_reached_frame(screen_text: Optional[str], pane_text: str, fifo_buffer:
     k = min(len(pane_rows), len(side_rows))
     window = pane_rows[-k:]
     anchored = sum(1 for row in window if row)
-    if side_rows[-k:] == window and (k == len(pane_rows) or anchored >= 2):
+    if side_rows[-k:] == window and (
+        anchored >= 2 or (not require_two_row_anchor and k == len(pane_rows))
+    ):
         return True
+    if require_two_row_anchor and anchored < 2:
+        return False
     folded_window = _strip_ws("\n".join(window))
     if len(folded_window) < PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED:
         return False
@@ -932,13 +946,19 @@ class FifoManager:
                     frame_reached = _fifo_reached_frame(None, content, fifo_buffer)
             if frame_reached is False and reattach_seed:
                 # Check the unstripped pane first so a one-row seed never strips
-                # a prompt the FIFO already carries after `clear`.
+                # a prompt the FIFO already carries after `clear`. A stripped
+                # pane must anchor at least two non-blank rows so a repeated
+                # prompt cannot pass the #711 one-row guard.
                 frame_pane = _strip_reattach_seed(reattach_seed, content)
                 if frame_pane != content:
                     frame_reached = (
-                        _fifo_reached_frame(screen_text, frame_pane)
+                        _fifo_reached_frame(
+                            screen_text, frame_pane, require_two_row_anchor=True
+                        )
                         if screen_text is not None
-                        else _fifo_reached_frame(None, frame_pane, fifo_buffer or "")
+                        else _fifo_reached_frame(
+                            None, frame_pane, fifo_buffer or "", require_two_row_anchor=True
+                        )
                     )
 
         do_rearm = False
