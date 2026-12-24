@@ -315,3 +315,44 @@ def test_a_write_preview_with_the_trust_words_still_warns_on_an_unknown_footer(
     with caplog.at_level(logging.WARNING):
         provider.get_status_from_screen(frame)
     assert provider._warned_footers, "the unknown footer was not reported"
+
+
+# --- Third Copilot review on #1958 ---------------------------------------------------------
+
+
+def test_rows_after_the_footer_that_are_not_the_dialog_are_rejected():
+    """Only one wrapped footer word and one rule can follow the footer. A prompt box drawn
+    after a dismissed trust dialog is not the dialog, so no trust Enter goes to it."""
+    text = strip_terminal_escapes(_screen()).rstrip("\n")
+    moved = text.replace("❯ No, exit", "  No, exit").replace(
+        "   Yes, I trust this repository", " ❯ Yes, I trust this repository"
+    )
+    assert trust_cursor_on_trust_row(moved) is True
+    after = moved + "\n────────\n❯ /exit\n────────\n"
+    assert trust_dialog_on_screen(after) is False
+    assert trust_cursor_on_trust_row(after) is False
+
+
+@pytest.mark.asyncio
+@patch("cli_agent_orchestrator.backends.registry._backend")
+async def test_startup_answers_the_2351_folder_dialog_in_a_30_column_pane(mock_backend):
+    """The 2.1.351 dialog has a long body. At 30 columns its title wraps far above the rows."""
+    fixture = Path(__file__).parent / "fixtures" / "claude_code_2351_workspace_trust_dialog.txt"
+    narrow = _narrow(strip_terminal_escapes(fixture.read_text(encoding="utf-8")), 30)
+    assert "Accessing workspace:" in narrow
+    assert trust_dialog_on_screen(narrow) is True
+    mock_backend.get_history.side_effect = [narrow, READY_SCREEN]
+
+    provider = ClaudeCodeProvider("test123", "test-session", "window-0")
+    await provider._handle_startup_prompts(idle_gap=5.0)
+
+    keys = [call.args[2] for call in mock_backend.send_special_key.call_args_list]
+    assert keys == ["Down", "Enter"]
+
+
+def test_a_cut_title_wrapped_inside_a_word_is_still_found():
+    text = (
+        " Do you trust the fi\nles in this folder?\n ❯ 1. Yes, I trust this folder\n   2. No\n"
+        " enter to confirm · esc to cancel\n"
+    )
+    assert trust_dialog_on_screen(text) is True

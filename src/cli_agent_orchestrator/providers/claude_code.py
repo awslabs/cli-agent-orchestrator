@@ -763,30 +763,50 @@ class PlanDialog:
 # screen is not an option row and does not count as a cursor row.
 _TRUST_OPTION_ROW = re.compile(
     r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]*)?(?:\d+\.[ \t]+)?"
-    r"(?:(?P<yes>" + TRUST_PROMPT_PATTERN + r")|(?P<no>No\b(?:,[^\n]*)?))[ \t]*$"
+    r"(?:(?P<yes>" + TRUST_PROMPT_PATTERN + r")|(?P<no>No\b(?:,[^\n]*)?))$"
 )
-# The title the trust dialog draws above its options, by version: 2.1.354 in a git worktree
+# The titles the trust dialog draws above its options, by version: 2.1.354 in a git worktree
 # ("Trust this repository?"), 2.1.354 in a folder ("Trust this folder?"), 2.1.351
 # ("Accessing workspace:" and "Is this a project you created or one you trust?") and older
-# versions ("Do you trust the files in this folder?"). A menu with look-alike rows has none.
-_TRUST_TITLE_ROW = re.compile(
-    r"Trust this (?:folder|repository)\?|Accessing workspace:"
-    r"|Is this a project you created or one you trust\?|Do you trust the files in this folder\?"
+# versions ("Do you trust the files in this folder?"). A narrow pane wraps a title anywhere,
+# also inside a word, so titles are compared with all white space removed.
+_TRUST_TITLES = tuple(
+    re.sub(r"\s+", "", title)
+    for title in (
+        "Trust this repository?",
+        "Trust this folder?",
+        "Accessing workspace:",
+        "Is this a project you created or one you trust?",
+        "Do you trust the files in this folder?",
+    )
 )
-# The title is at most this many non-blank rows above the first option row: 2.1.351 draws the
-# path, three rows of text and a link row between them, and a narrow pane wraps them.
-_TRUST_TITLE_ROWS_ABOVE_MAX = 12
+# The title is searched in at most this many non-blank rows above the first option row:
+# 2.1.351 draws the path, three rows of text and a link row between them, and a 30-column
+# pane wraps them into many rows.
+_TRUST_TITLE_ROWS_ABOVE_MAX = 40
+# The "No" label of the trust dialog since 2.1.250. With it, the dialog is known also when its
+# title is not in the text, as in the raw stream the AG-UI bridge reads (its last 1024
+# characters).
+_TRUST_NO_EXIT_LABEL = "No, exit"
 # The rows the trust dialog draws under its last option row: its own footer
 # ("enter to confirm · esc to cancel") and the rule a named session draws under a dialog.
 # The key is followed by white space, not a word boundary: "↓" is not a word character.
 _TRUST_FOOTER_ROW = re.compile(
     r"(?i)^[ \t]*(?:enter|esc|↑/↓)(?=\s)[^\n]*\bto (?:confirm|cancel|navigate)\b"
 )
+# The end of a footer that a narrow pane wrapped: one word, such as "cancel" or "cel".
+_TRUST_FOOTER_TAIL_ROW = re.compile(r"^[ \t]*[A-Za-z]+$")
 _TRUST_RULE_ROW = re.compile(r"^[ \t]*─{8,}")
 # At most this many non-blank rows follow the trust row in a live dialog: the "No" row
 # (older versions draw it under "Yes"), the footer, a footer row that a narrow pane wrapped,
 # and a session-name rule.
 _TRUST_ROWS_BELOW_MAX = 4
+
+
+def _trust_yes_row(row: str) -> bool:
+    """Whether ``row`` is the trust option row (``_TRUST_OPTION_ROW`` with the Yes label)."""
+    match = _TRUST_OPTION_ROW.match(row)
+    return match is not None and match.group("yes") is not None
 
 
 def _trust_rows(text: str) -> List[str]:
@@ -805,17 +825,9 @@ def _trust_rows(text: str) -> List[str]:
         if index + 1 < len(rows) and not re.search(TRUST_PROMPT_PATTERN, row):
             tail = rows[index + 1].strip()
             if len(tail.split()) <= 2:
-                merged = next(
-                    (
-                        candidate
-                        for candidate in (f"{row} {tail}", f"{row}{tail}")
-                        if _TRUST_OPTION_ROW.match(candidate)
-                        and _TRUST_OPTION_ROW.match(candidate).group("yes")
-                    ),
-                    None,
-                )
-                if merged is not None:
-                    joined.append(merged)
+                candidates = [c for c in (f"{row} {tail}", f"{row}{tail}") if _trust_yes_row(c)]
+                if candidates:
+                    joined.append(candidates[0])
                     index += 2
                     continue
         joined.append(row)
@@ -831,20 +843,16 @@ def _live_trust_option_rows(text: str) -> Optional[List[str]]:
     * the last trust row is an option row with the exact label (``Yes, I trust this folder``
       or ``Yes, I trust this repository``) and nothing after it;
     * a ``No...`` option row is next to it (above it since 2.1.351, below it before);
-    * only the dialog's own rows follow the options: the footer, a wrapped footer row and a
-      session-name rule, at most ``_TRUST_ROWS_BELOW_MAX`` rows in all;
-    * the dialog's title (``_TRUST_TITLE_ROW``) is above the options.
+    * only the dialog's own rows follow the options, in this order: the footer, one wrapped
+      footer word and a session-name rule, at most ``_TRUST_ROWS_BELOW_MAX`` rows in all;
+    * the dialog's title (``_TRUST_TITLES``) is above the options, or the No row is exactly
+      ``No, exit``.
 
     The same words in a file preview, in agent text, in a shell banner or in another menu do not
     have this shape. Returns ``None`` when the dialog is not there.
     """
     rows = _trust_rows(text)
-    yes_index = None
-    for index in range(len(rows) - 1, -1, -1):
-        match = _TRUST_OPTION_ROW.match(rows[index])
-        if match and match.group("yes"):
-            yes_index = index
-            break
+    yes_index = next((i for i in range(len(rows) - 1, -1, -1) if _trust_yes_row(rows[i])), None)
     if yes_index is None:
         return None
     below = rows[yes_index + 1 :]
@@ -852,16 +860,20 @@ def _live_trust_option_rows(text: str) -> Optional[List[str]]:
         return None
     options = [rows[yes_index]]
     first_option = yes_index
-    footer_seen = False
+    # The order of the rows under the options: 0 = options, 1 = footer, 2 = footer tail,
+    # 3 = rule. Each kind can come once, and only after the kinds before it.
+    stage = 0
     for row in below:
         match = _TRUST_OPTION_ROW.match(row)
-        if match and match.group("no") and not footer_seen and len(options) == 1:
+        if stage == 0 and match and match.group("no") and len(options) == 1:
             options.append(row)
-        elif _TRUST_FOOTER_ROW.match(row) and not footer_seen:
-            footer_seen = True
-        elif footer_seen and len(row.split()) <= 2 and not match:
-            continue  # the end of a footer that a narrow pane wrapped, e.g. "cancel"
-        elif not _TRUST_RULE_ROW.match(row):
+        elif stage == 0 and _TRUST_FOOTER_ROW.match(row):
+            stage = 1
+        elif stage == 1 and _TRUST_FOOTER_TAIL_ROW.match(row):
+            stage = 2
+        elif stage in (1, 2) and _TRUST_RULE_ROW.match(row):
+            stage = 3
+        else:
             return None
     if len(options) == 1:
         above = _TRUST_OPTION_ROW.match(rows[yes_index - 1]) if yes_index > 0 else None
@@ -869,8 +881,13 @@ def _live_trust_option_rows(text: str) -> Optional[List[str]]:
             return None
         options.insert(0, rows[yes_index - 1])
         first_option = yes_index - 1
-    title_rows = rows[max(first_option - _TRUST_TITLE_ROWS_ABOVE_MAX, 0) : first_option]
-    if not any(_TRUST_TITLE_ROW.search(row) for row in title_rows):
+    no_row = next(row for row in options if not _trust_yes_row(row))
+    if no_row.strip().lstrip("❯>").strip().split(". ", 1)[-1] == _TRUST_NO_EXIT_LABEL:
+        return options
+    above_text = re.sub(
+        r"\s+", "", "".join(rows[max(first_option - _TRUST_TITLE_ROWS_ABOVE_MAX, 0) : first_option])
+    )
+    if not any(title in above_text for title in _TRUST_TITLES):
         return None
     return options
 

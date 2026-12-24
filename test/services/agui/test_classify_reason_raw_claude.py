@@ -173,5 +173,10 @@ def test_cursor_skip_over_an_unchanged_cell_is_still_a_permission_request():
 
 
 def test_trust_prompt_with_cursor_gaps_is_still_trust_prompt():
-    raw = "❯\x1b[1C1.\x1b[1CYes,\x1b[1CI\x1b[1Ctrust\x1b[1Cthis\x1b[1Cfolder\r\n Enter to confirm · Esc"
+    # The raw tail the bridge reads holds the options and the footer. The title can be cut off
+    # (the bridge passes the last 1024 characters), so the "No, exit" row marks the dialog.
+    raw = (
+        "❯\x1b[1C1.\x1b[1CYes,\x1b[1CI\x1b[1Ctrust\x1b[1Cthis\x1b[1Cfolder\r\n"
+        "  2.\x1b[1CNo,\x1b[1Cexit\r\n Enter to confirm · Esc"
+    )
     assert classify_reason("claude_code", raw) == "claude-code:trust_prompt"
