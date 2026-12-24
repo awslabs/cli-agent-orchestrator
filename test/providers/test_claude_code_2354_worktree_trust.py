@@ -443,3 +443,28 @@ def test_a_titleless_capture_is_a_trust_card_but_not_a_live_trust_dialog():
     """The raw tail can miss the title, so the card is a trust card. Its approve needs the
     cursor check, which needs the title, so it is deny-only (see the AG-UI tests)."""
     assert classify_reason("claude_code", _TITLELESS_MENU) == "claude-code:trust_prompt"
+
+
+# --- Fifth Copilot review on #1958 ---------------------------------------------------------
+
+
+def test_a_titleless_menu_cannot_use_the_title_of_an_older_trust_dialog():
+    """The title search stops at the older dialog's rows, so the newer menu has no title."""
+    stale = (
+        " Trust this repository?\n ❯ Yes, I trust this repository\n   No, exit\n"
+        " enter to confirm · esc to cancel\n"
+    )
+    assert trust_dialog_on_screen(stale) is True
+    assert trust_dialog_on_screen(stale + _TITLELESS_MENU) is False
+    assert trust_cursor_on_trust_row(stale + _TITLELESS_MENU) is False
+
+
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_the_2351_dialog_at_30_columns_is_not_waiting_on_either_caller(mock_backend):
+    """The title wraps far above the bottom window, so all rows are read for the trust dialog."""
+    fixture = Path(__file__).parent / "fixtures" / "claude_code_2351_workspace_trust_dialog.txt"
+    narrow = _narrow(strip_terminal_escapes(fixture.read_text(encoding="utf-8")), 30)
+    assert trust_dialog_on_screen(narrow) is True
+    provider = _provider(mock_backend)
+    assert provider.get_status(narrow) != TerminalStatus.WAITING_USER_ANSWER
+    assert provider.shows_user_answer_dialog(narrow) is False

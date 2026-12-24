@@ -1125,6 +1125,30 @@ def test_the_trust_words_alone_get_no_approve():
     assert delivery.keys == []
 
 
+def test_a_cut_trust_capture_with_a_legacy_footer_is_a_deny_only_trust_card():
+    """The capture lost the title and the No row. It is a trust card, not a permission card
+    with a bare Enter, so approve is not offered and no key is sent."""
+    construct, delivery, interrupt, _ = _card(
+        "  Yes, I trust this folder\n Enter to confirm · Esc to cancel"
+    )
+
+    assert interrupt.reason == "claude-code:trust_prompt"
+    assert interrupt.options == ["deny"]
+    with pytest.raises(ValueError):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    assert delivery.sent == []
+    assert delivery.keys == []
+
+
+def test_a_write_preview_with_the_trust_words_stays_a_permission_card():
+    """The words in a preview above a permission dialog do not make a trust card."""
+    _, _, interrupt, _ = _card(
+        " Write(notes.md)\n  Yes, I trust this folder\n Do you want to create notes.md?\n"
+        " ❯ 1. Yes\n   2. No\n Esc to cancel · Tab to amend"
+    )
+    assert interrupt.reason == "claude-code:permission_request"
+
+
 def test_a_titleless_trust_menu_is_deny_only():
     """A menu with the trust rows and "No, exit" but no trust title: the card is a trust card
     (the raw tail can miss the title), and its approve is not offered or sent."""

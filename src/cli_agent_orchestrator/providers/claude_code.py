@@ -861,7 +861,7 @@ def _trust_rows(text: str) -> List[str]:
     return joined
 
 
-def _live_trust_option_rows(text: str, require_title: bool = True) -> Optional[List[str]]:
+def _live_trust_option_rows(text: str, whole: bool = True) -> Optional[List[str]]:
     """The option rows of the workspace trust dialog when it is what ``text`` ends with.
 
     All of these must be true:
@@ -873,9 +873,12 @@ def _live_trust_option_rows(text: str, require_title: bool = True) -> Optional[L
       ``_TRUST_FOOTER_HINTS`` footer, which a narrow pane can wrap over
       ``_TRUST_FOOTER_ROWS_MAX`` rows) and a session-name rule, at most
       ``_TRUST_ROWS_BELOW_MAX`` rows in all;
-    * the dialog's title (``_TRUST_TITLES``) is above the options. With ``require_title``
-      False this is not checked: only for a capture that can miss the title (see
-      ``trust_dialog_shape_in_capture``).
+    * the dialog's title (``_TRUST_TITLES``) is above the options, in the same dialog: the
+      search for it stops at an earlier option row, footer or rule, so a newer menu cannot
+      use the title of an older trust dialog above it.
+
+    With ``whole`` False, the title and the No row are not needed: only for a capture that
+    can miss them (see ``trust_dialog_shape_in_capture``).
 
     A footer cut at the very end of ``text`` (the capture ends inside it) still counts.
     The same words in a file preview, in agent text, in a shell banner or in another menu do not
@@ -915,15 +918,23 @@ def _live_trust_option_rows(text: str, require_title: bool = True) -> Optional[L
             return None
     if len(options) == 1:
         above = _TRUST_OPTION_ROW.match(rows[yes_index - 1]) if yes_index > 0 else None
-        if above is None or not above.group("no"):
+        if above is not None and above.group("no"):
+            options.insert(0, rows[yes_index - 1])
+            first_option = yes_index - 1
+        elif whole:
             return None
-        options.insert(0, rows[yes_index - 1])
-        first_option = yes_index - 1
-    if not require_title:
+    if not whole:
         return options
-    above_text = re.sub(
-        r"\s+", "", "".join(rows[max(first_option - _TRUST_TITLE_ROWS_ABOVE_MAX, 0) : first_option])
-    )
+    title_rows: List[str] = []
+    for row in reversed(rows[max(first_option - _TRUST_TITLE_ROWS_ABOVE_MAX, 0) : first_option]):
+        if (
+            _TRUST_OPTION_ROW.match(row)
+            or _TRUST_RULE_ROW.match(row)
+            or _trust_footer_state([row]) is not None
+        ):
+            break  # the end of an earlier dialog: its title is not this dialog's title
+        title_rows.insert(0, row)
+    above_text = re.sub(r"\s+", "", "".join(title_rows))
     if not any(title in above_text for title in _TRUST_TITLES):
         return None
     return options
@@ -935,15 +946,15 @@ def trust_dialog_on_screen(text: str) -> bool:
 
 
 def trust_dialog_shape_in_capture(text: str) -> bool:
-    """Whether ``text`` ends with the option rows and footer of the trust dialog, title or not.
+    """Whether ``text`` ends with the trust row and the dialog's own rows, title or not.
 
-    Only for a capture that can miss the title, such as the raw tail the AG-UI bridge reads
-    (its last 1024 characters). It names a card, nothing more: the card's approve still needs
+    Only for a capture that can miss the title or the No row, such as the raw tail the AG-UI
+    bridge reads (its last 1024 characters). It names a card, nothing more: the card's approve still needs
     ``trust_cursor_on_trust_row`` on the live screen, which needs the title. The status
     detectors and startup use ``trust_dialog_on_screen``, so a menu with the same rows and no
     trust title stays a question for the user there.
     """
-    return _live_trust_option_rows(text, require_title=False) is not None
+    return _live_trust_option_rows(text, whole=False) is not None
 
 
 def trust_cursor_on_trust_row(text: str) -> bool:
@@ -2414,7 +2425,8 @@ class ClaudeCodeProvider(BaseProvider):
         if (
             # The trust dialog's shape, not its words: a file preview with the words
             # must not hide the permission dialog drawn under it.
-            not trust_dialog_on_screen(dialog_window)
+            # All rows, not the bottom window: a narrow pane can wrap the title far above.
+            not trust_dialog_on_screen("\n".join(dialog_rows))
             and not re.search(BYPASS_PROMPT_PATTERN, dialog_window)
             # Same reason as trust/bypass: _handle_startup_prompts declines this
             # one itself, so surfacing it as WAITING_USER_ANSWER would ask an
