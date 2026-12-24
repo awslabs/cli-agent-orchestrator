@@ -1,5 +1,6 @@
 """Backlog wire and projection types."""
 
+import re
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
@@ -39,6 +40,7 @@ Rule = Literal[
     "dependency_pending",
     "parked",
     "active_hold",
+    "ci_repo_wide",
     "github_pending",
     "eligible",
     "check_passed",
@@ -317,6 +319,20 @@ class ChangeWeight(Body):
     weight: Weight
 
 
+_GITHUB_WAIT = re.compile(r"(pr|issue):([^:]+):([1-9][0-9]{0,6}):([a-z]+)")
+_GITHUB_WAIT_EVENTS = {"pr": {"merged", "review", "comment"}, "issue": {"closed", "comment"}}
+
+
+def parse_github_wait(value: object) -> tuple[str, str, int, str] | None:
+    match = _GITHUB_WAIT.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    kind, repo, number, event = match.groups()
+    if event in _GITHUB_WAIT_EVENTS[kind] and valid_github_repo(repo):
+        return kind, repo, int(number), event
+    return None
+
+
 class HoldIntent(Body):
     kind: Literal["hold"]
     key: Key
@@ -327,6 +343,9 @@ class HoldIntent(Body):
 
     def model_post_init(self, __context: object) -> None:
         if self.on == "none":
+            return
+        wait = parse_github_wait(self.on)
+        if wait is not None and (self.who != "user" or wait[3] not in {"comment", "review"}):
             return
         if not self.on.startswith("item:") or self.return_days is not None:
             raise ValueError("invalid hold reference")
@@ -609,6 +628,8 @@ class Hold:
     created_at: int
     returns_at: int | None
     closed_at: int | None = None
+    ref: str | None = None
+    filed_at: int | None = None
 
 
 @dataclass(frozen=True)
