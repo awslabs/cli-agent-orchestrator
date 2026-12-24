@@ -59,6 +59,7 @@ WAKE_TABLES = {
 WAKE_ROUTES = {
     "/backlog/workplaces/{workplace}/wakes",
     "/backlog/workplaces/{workplace}/wakes/preview",
+    "/backlog/workplaces/{workplace}/needs-you",
 }
 WORLD_KEYS = ("g-1", "h-a", "h-b", "h-live", "l-a", "l-b", "l-c", "p-1")
 DRY = {"mode": "dry_run"}
@@ -436,7 +437,7 @@ def test_no_wake_route_answers_unlike_an_unknown_path(cao, tmp_path, clock, wake
     with client() as api:
         small(api, tmp_path, clock, "one", bound=False)
         unknown = api.get(f"{WORKPLACE}/nothing-here")
-        for suffix in ("/wakes", "/wakes/preview"):
+        for suffix in ("/wakes", "/wakes/preview", "/needs-you"):
             response = api.get(WORKPLACE + suffix)
             assert (response.status_code, response.content) == (
                 unknown.status_code,
@@ -477,7 +478,7 @@ def test_the_wakes_leaf_hides_with_attempts_off(isolated):
         ({"mode": "off"}, 155),
         ({"mode": "bogus"}, 155),
         ({"mode": "on"}, 155),
-        (DRY, 156),
+        (DRY, 157),
     ],
 )
 def test_click_leaf_count_follows_the_wakes_predicate(isolated, wake, count):

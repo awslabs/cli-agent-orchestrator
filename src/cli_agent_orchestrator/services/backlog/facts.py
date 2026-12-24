@@ -135,23 +135,23 @@ def _children(spec: dict) -> list[dict] | None:
     return spec.get("all", spec.get("any"))
 
 
-def _leaves(spec: dict) -> Iterator[dict]:
+def leaves(spec: dict) -> Iterator[dict]:
     children = _children(spec)
     if children is None:
         yield spec
     else:
         for child in children:
-            yield from _leaves(child)
+            yield from leaves(child)
 
 
 def github_leaves(spec: dict) -> Iterator[dict]:
-    return (leaf for leaf in _leaves(spec) if leaf["kind"] in GITHUB_KINDS)
+    return (leaf for leaf in leaves(spec) if leaf["kind"] in GITHUB_KINDS)
 
 
 def addressed_to_local_operator(check: dict | None) -> bool:
     return check is not None and any(
         leaf["kind"] == "person_accepted@1" and leaf["who"] == LOCAL_OPERATOR.identity
-        for leaf in _leaves(check)
+        for leaf in leaves(check)
     )
 
 

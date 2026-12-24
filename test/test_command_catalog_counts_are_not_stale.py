@@ -191,6 +191,7 @@ def test_the_distribution_test_name_matches_its_assertions():
         "onehundredtwelve": 112,
         "onehundredthirteen": 113,
         "onehundredfourteen": 114,
+        "onehundredfifteen": 115,
         "eightyfive": 85,
         "seventynine": 79,
         "eighty": 80,

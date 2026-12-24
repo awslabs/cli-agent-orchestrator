@@ -116,6 +116,8 @@ SkipReason = Literal[
     "conductor_spacing",
     "no_wake_ready",
 ]
+# Slice 3 (3a-2): why a ready item is late. The first wins when both hold.
+LateReason = Literal["woken_not_started", "ready_too_long"]
 # Every slice 2 kind name. `start` rows always carry their outcome, so none is ever pending.
 SLICE2_KINDS = ("observe_attempt", "close_attempt", "start", "bind_conductor", "clear_conductor")
 APPLIED_SLICE2_KINDS = frozenset(
