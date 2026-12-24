@@ -3053,12 +3053,22 @@ class ClaudeCodeProvider(BaseProvider):
         ``Try "..."`` placeholder) and None when no box is on screen -- a
         mid-turn frame has no composer to read, and guessing one from
         transcript text is exactly what ``_message_visible_in_box`` forbids.
+
+        Also None for an AskUserQuestion in a named session with the cursor on
+        "Chat about this" (#1502): the session-name rule under the dialog makes
+        that row look boxed. The dialog check alone is not enough, because it is
+        also True for a draft that quotes a dialog footer. The input box carries
+        the session name on its top rail, not on the bottom one.
         """
         rows = rendered_pane.splitlines()
         rails = [index for index, row in enumerate(rows) if self._COMPOSER_RAIL_RE.search(row)]
         if len(rails) < 2:
             return None
         top, bottom = rails[-2], rails[-1]
+        if _SESSION_NAME_RULE_PATTERN.match(rows[bottom]) and self.shows_user_answer_dialog(
+            rendered_pane
+        ):
+            return None
         body = rows[top + 1 : bottom]
         prompt_index = next((index for index, row in enumerate(body) if row.strip()), None)
         # The ❯ row must sit right under the top rail (one blank row tolerated,

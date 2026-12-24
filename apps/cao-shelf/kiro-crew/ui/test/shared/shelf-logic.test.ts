@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import {
   caoProblem,
   DEFAULT_TIERS,
   groupByTier,
   loadTiers,
   MAX_CHIPS,
+  MODEL_MAX,
+  MODEL_RE,
+  modelProblem,
   NAME_RE,
   newStartKey,
   POLL_NOTE,
+  startModel,
   statusText,
   tagText,
   tagVariant,
@@ -239,4 +245,71 @@ describe('constants', () => {
   it('POLL_NOTE covers all poll classes', () => {
     for (const k of ['hot', 'parked', 'stale'] as const) expect(POLL_NOTE[k]).toBeTruthy()
   })
+})
+
+describe('modelProblem', () => {
+  it('returns null for empty and whitespace-only', () => {
+    expect(modelProblem('')).toBeNull()
+    expect(modelProblem('  ')).toBeNull()
+  })
+
+  it('returns null for a valid model', () => {
+    expect(modelProblem('claude-sonnet-4-6')).toBeNull()
+    expect(modelProblem('vendor/model:1.0')).toBeNull()
+    expect(modelProblem('  vendor/model:1.0  ')).toBeNull()
+  })
+
+  it('returns an error for a 129-character value', () => {
+    expect(modelProblem('a'.repeat(129))).toBeTruthy()
+  })
+
+  it('returns an error for bad characters', () => {
+    expect(modelProblem('has space')).toBeTruthy()
+    expect(modelProblem('semi;colon')).toBeTruthy()
+  })
+
+  it('allows exactly 128 characters', () => {
+    expect(modelProblem('a'.repeat(128))).toBeNull()
+  })
+})
+
+describe('startModel', () => {
+  it('returns undefined for empty and whitespace', () => {
+    expect(startModel('')).toBeUndefined()
+    expect(startModel('   ')).toBeUndefined()
+  })
+
+  it('returns the trimmed value for a valid model', () => {
+    expect(startModel('  claude-sonnet-4-6  ')).toBe('claude-sonnet-4-6')
+  })
+})
+
+describe('MODEL_RE checks the whole value', () => {
+  it.each(['claude-sonnet-4-6', 'vendor/model:1.0', 'a_b', 'us.anthropic.claude-opus-4-5'])('accepts %j', (v) => {
+    expect(MODEL_RE.test(v)).toBe(true)
+    expect(modelProblem(v)).toBeNull()
+  })
+  it.each(['has space', 'tab\tin', 'semi;colon', 'quote"', 'ok-then space'])('refuses %j', (v) => {
+    expect(MODEL_RE.test(v)).toBe(false)
+    expect(modelProblem(v)).not.toBeNull()
+  })
+})
+
+describe('MODEL_RE and MODEL_MAX agree with the schema', () => {
+  const schema = JSON.parse(
+    readFileSync(resolve(process.cwd(), '../../shelf-core/schemas/actions.schema.json'), 'utf8'),
+  )
+
+  for (const defName of ['StartRequest', 'RelayStart'] as const) {
+    it(`${defName}.model pattern matches MODEL_RE`, () => {
+      const prop = schema.$defs[defName].properties.model
+      expect(prop).toBeDefined()
+      expect(prop.pattern).toBe(MODEL_RE.source)
+    })
+
+    it(`${defName}.model maxLength matches MODEL_MAX`, () => {
+      const prop = schema.$defs[defName].properties.model
+      expect(prop.maxLength).toBe(MODEL_MAX)
+    })
+  }
 })

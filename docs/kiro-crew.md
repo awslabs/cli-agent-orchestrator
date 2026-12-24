@@ -182,6 +182,16 @@ Keep these points in mind:
   opens its reply with a brief of what happened in between.
 - **End relay** on the card stops the chat, never the CAO session.
 
+The Start dialog has an optional **Model** field. Enter a model identifier
+(letters, digits, dot, underscore, colon, slash and dash, up to 128 characters) to
+request a model for this session. Leave it empty to use the profile's model,
+or the provider's default. Not every provider applies a requested model: CAO
+records this as `model_honored` on the terminal, and the Start response
+carries it back. When CAO did not apply the model, the dialog stays open and
+tells you. The session runs with a different model. Some providers and profiles
+set their own model. When CAO did not apply the model and you chose remote
+control, the chat opens only when you select **Open chat**.
+
 To start a session and remote control it at once, tick **and remote control
 it** in the Start dialog, then tick **I accept this risk**. The full behaviour
 is in [Remote control](../examples/ui/apps/cao-shelf/kiro-crew/README.md#remote-control),

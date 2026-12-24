@@ -217,6 +217,10 @@
         },
         "conductor_id": {
           "type": "string"
+        },
+        "model_honored": {
+          "type": ["boolean", "null"],
+          "description": "Whether the provider applied the requested model. Present only when the request included a model."
         }
       }
     },

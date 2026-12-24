@@ -165,11 +165,19 @@ endpoint that the test starts on 127.0.0.1 and scripts turn by turn. It needs a
 call; `$HOME` is redirected, so your own Claude login is never read:
 
 ```bash
-CAO_E2E_CLAUDE_BIN="$(command -v claude)" CAO_MUST_RUN=e2e-claude-fake env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_claude_code_fake_llm.py
+CAO_E2E_CLAUDE_BIN="$(command -v claude)" CAO_MUST_RUN=e2e-claude-fake env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_claude_code_fake_llm.py test/e2e/test_cao_shelf_claude_code.py
 ```
 
-This test starts its own private tmux server under `/tmp` and stops it when the
-module finishes.
+The first file (`test_claude_code_fake_llm`) tests handoff and MCP wiring.
+The second (`test_cao_shelf_claude_code`) drives the CAO Shelf backend
+(shelf-core `Actions`, wired as `cao_shelf/http.py` does). A model chosen at
+Start must reach CAO and the request that Claude Code sends to the model API.
+With no model, Claude Code uses its own default. A model that the provider does
+not apply (`mock_cli`) must come back as `model_honored: false`. A Shelf Ask
+must reach the agent, and a Shelf Stop must end the session. Both share the
+`fake_llm` and `claude_cao_server` fixtures from `test/e2e/conftest.py` and
+helpers from `test/e2e/claude_fake.py`. They start their own private tmux
+server under `/tmp` and stop it when the module finishes.
 
 ### Unit Tests
 
@@ -232,8 +240,8 @@ provider account or secrets:
 
 - `test_mock_cli_orchestration.py`: run it with the private-socket command in
   [Keyless Orchestration E2E](#keyless-orchestration-e2e).
-- `test_claude_code_fake_llm.py`: needs a `claude` binary and starts its own
-  server.
+- `test_claude_code_fake_llm.py`, `test_cao_shelf_claude_code.py`: need a
+  `claude` binary and start their own server.
 - `test_herdr_app_backend_e2e.py`: needs `herdr-core`.
 
 ```bash
@@ -430,8 +438,24 @@ paths or changes of at least 800 non-lockfile lines or 40 non-lockfile files are
 `risk: medium`; the rest are `risk: low`. The thresholds are placeholders pending
 the sensitive-path policy and limits planned in [issue #1350](https://github.com/awslabs/cli-agent-orchestrator/issues/1350).
 The currently implemented sensitive-path list is `PATH_RULES` in `scripts/risk_label.py`;
-only `.github/CODEOWNERS` coverage raises risk to high. No workflow applies the label yet;
-running the script directly is informational, never a required check or merge blocker.
+only `.github/CODEOWNERS` coverage raises risk to high. `.github/workflows/risk-label.yml`
+runs every 15 minutes or on manual dispatch from `main`. Its read-only `classify` job
+fetches open pull requests and computes their labels using trusted scripts at the workflow's `main` commit;
+the separate `apply` job replaces only the three `risk:` labels. The repository labels
+`risk: low`, `risk: medium`, and `risk: high` must exist; `apply` fails without them.
+When `classify` or `apply` fails, times out or is cancelled, the `alert` job opens a tracking issue labelled
+`risk-label-failure` and assigned to `fanhongy`, who owns it. While that issue is open,
+later failures edit its body to link the latest failed run; no comment is added per run.
+For 300 or more files in the
+SHA-pinned compare response, an empty change, or rejected input, the `apply` job removes
+any old risk label. Per-PR API errors also remove a matching head's risk label and fail the run;
+under API budget pressure, unclassified PRs lose their risk labels and the run fails.
+Only when the budget cannot cover even those removals does the run stop without writes.
+Existing risk labels may then remain stale until the hourly budget refresh if other
+workflows exhaust the repository's shared `GITHUB_TOKEN` budget.
+A changed PR head or base is skipped until the next scheduled run. At 47 PRs, expect roughly
+100 API calls per scheduled run (about 400 hourly), plus any label changes. Maintainer edits to risk labels are overwritten on the
+next scheduled run. This is informational, never a required check or merge blocker.
 See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a local drive step.
 
 ### Comprehensive Workflow (`ci.yml`)
