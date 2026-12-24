@@ -1117,10 +1117,11 @@ class MemoryReconciliationService:
                             relative_path=topic.relative_path,
                         )
                         parsed = self._parse_candidate(candidate, ())
-                        if isinstance(parsed, RepairRecord):
-                            skipped[topic.identity] = parsed
-                        else:
+                        if not isinstance(parsed, RepairRecord):
                             current_topics.append(parsed)
+                        elif topic.file_path.exists():
+                            skipped[topic.identity] = parsed
+                        # Otherwise forget() deleted the topic: nothing to index or report.
                     topics = current_topics
                     if not topics:
                         return skipped
@@ -1524,6 +1525,7 @@ class MemoryReconciliationService:
                             rows_by_identity, rows_by_path = self._row_maps(self._load_rows())
                             index_state = self._load_index_state(index_path, project_scope_id)
                             pre_fingerprints[candidate.file_path] = current_fp
+                        added_heading = False
                         for attempt in range(2):
                             identity_rows = (
                                 rows_by_identity.get(record.identity, ())
@@ -1534,9 +1536,9 @@ class MemoryReconciliationService:
                             if isinstance(parsed, RepairRecord):
                                 results.append(parsed)
                                 break
-                            added_heading = add_headings and parsed.used_fallback_dates
-                            if added_heading:
+                            if add_headings and parsed.used_fallback_dates:
                                 self._add_heading_backup_first(parsed)
+                                added_heading = True
                                 parsed = self._parse_candidate(candidate, identity_rows)
                                 if isinstance(parsed, RepairRecord):
                                     results.append(parsed)

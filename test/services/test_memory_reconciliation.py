@@ -26,6 +26,7 @@ from cli_agent_orchestrator.services.memory_reconciliation import (
     RepairAction,
     RepairRecord,
     RepairReport,
+    _MetadataIdentityAppeared,
 )
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
@@ -1277,6 +1278,59 @@ def test_apply_omits_topic_deleted_before_projection_reads(
     with engine.connect() as conn:
         rows = conn.execute(text("SELECT key, entity_id FROM memory_mentions")).fetchall()
     assert rows == [("kept-note", "pr:42")]
+
+
+def test_apply_does_not_report_topic_forgotten_before_index_batch_as_unreadable(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    _write_topic(base, "global", None, "kept-note")
+    forgotten_path = _write_topic(base, "global", None, "forgotten-note")
+    service = MemoryReconciliationService(base, engine)
+    real_batch = service._repair_index_batch
+
+    def forgetting_batch(topics: Any, expected_fingerprints: Any = None) -> Any:
+        forgotten_path.unlink()
+        return real_batch(topics, expected_fingerprints)
+
+    monkeypatch.setattr(service, "_repair_index_batch", forgetting_batch)
+    report = service.apply()
+
+    assert not report.has_unresolved
+    index_text = (base / "global" / "wiki" / "index.md").read_text(encoding="utf-8")
+    assert "[kept-note]" in index_text
+    assert "[forgotten-note]" not in index_text
+
+
+def test_apply_reports_added_heading_after_metadata_race_retry(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "undated-note")
+    lines = topic_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    topic_path.write_text(
+        "".join(line for line in lines if not line.startswith("## ")), encoding="utf-8"
+    )
+    service = MemoryReconciliationService(base, engine)
+    real_repair_metadata = service._repair_metadata
+    calls = 0
+
+    def racing_metadata(topic: Any, action: RepairAction) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise _MetadataIdentityAppeared("row appeared")
+        real_repair_metadata(topic, action)
+
+    monkeypatch.setattr(service, "_repair_metadata", racing_metadata)
+    report = service.apply(add_headings=True)
+
+    assert calls == 2
+    assert topic_path.with_suffix(".md.bak").exists()
+    record = report.records[0]
+    assert record.status == "repaired"
+    assert record.actions[0] == RepairAction.INDEX_WITH_FALLBACK_DATES
+    assert record.finding is not None and "backed-up heading was added" in record.finding.message
 
 
 def test_startup_repair_error_logs_oserror_errno(
