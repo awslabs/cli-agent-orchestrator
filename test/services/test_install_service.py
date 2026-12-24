@@ -125,6 +125,24 @@ class TestInstallAgent:
         assert "${API_TOKEN}" in context_text
         assert "${BASE_URL}" in context_text
 
+    def test_unresolved_vars_leave_out_escapes_and_values(
+        self, install_paths: dict[str, Path]
+    ) -> None:
+        """``$${NAME}`` is literal text, and so is ``${NAME}`` in a value."""
+        profile = install_paths["provider_dir"] / "service-agent" / "agent.md"
+        profile.parent.mkdir(parents=True, exist_ok=True)
+        text = _profile_text(name="service-agent")
+        profile.write_text(f"{text}\n$${{LITERAL}} $${{BASE_URL}} ${{MISSING}}\n", encoding="utf-8")
+
+        result = install_agent(
+            "service-agent",
+            "claude_code",
+            env_vars={"BASE_URL": "http://h/${IN_VALUE}", "API_TOKEN": "x"},
+        )
+
+        assert result.success is True
+        assert result.unresolved_vars == ["MISSING"]
+
     def test_install_from_flat_profile_in_provider_dir(
         self, install_paths: dict[str, Path]
     ) -> None:

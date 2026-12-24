@@ -108,7 +108,7 @@ unless the user asks. The full tool list is in the
 
 ## If the key is missing or wrong
 
-CAO resolves `${VAR}` with `Template.safe_substitute`, so an unset
+CAO only replaces a `${VAR}` that has a value, so an unset
 `MAGIC_HOUR_API_KEY` leaves the placeholder text in place rather than failing at
 load time, and the server receives that text as the key. The server still
 connects and lists its tools in that case, and only the tool calls fail with

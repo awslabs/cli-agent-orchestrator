@@ -216,7 +216,7 @@ Full reference: [cooperemail.com/docs](https://cooperemail.com/docs).
 
 ## If the key is missing or wrong
 
-CAO resolves `${VAR}` with `Template.safe_substitute`, so an unset
+CAO only replaces a `${VAR}` that has a value, so an unset
 `COOPER_API_KEY` leaves the placeholder text in place rather than failing at
 load time. The server is still registered and answers authenticated calls
 with `401`. The profile tells the agent to stop and report that instead of

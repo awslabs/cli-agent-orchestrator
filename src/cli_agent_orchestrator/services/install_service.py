@@ -2266,7 +2266,13 @@ def install_agent(
             # this install may proceed at all.
             write_profile(agent_name, stored_text, overwrite=True)
 
-        unresolved_vars = sorted(set(re.findall(r"\$\{(\w+)\}", resolved_content)))
+        unresolved_vars = sorted(
+            {
+                match["name"]
+                for match in PLACEHOLDER_RE.finditer(raw_content)
+                if not match["escape"] and match["name"] not in substitutions
+            }
+        )
 
         agent_file: Optional[Path] = None
         # Defence in depth. The resolved profile name is attacker-controlled, but
