@@ -15,6 +15,9 @@ CAO is a local client-server application with several entry points:
   `src/cli_agent_orchestrator/mcp_server/`.
 - `cao-ops-mcp-server` exposes external fleet-management tools from
   `src/cli_agent_orchestrator/ops_mcp_server/`.
+- `cao-stop-hook` is the Claude Code Stop hook that hands ready backlog work to
+  the conductor, in `src/cli_agent_orchestrator/hooks/`. It uses the standard
+  library only.
 - The bundled browser client is built from `web/`; MCP App views are built
   from `cao_mcp_apps/` and served through `ext_apps/` and the built-in plugin.
 
