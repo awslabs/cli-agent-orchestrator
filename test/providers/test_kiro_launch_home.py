@@ -1099,6 +1099,12 @@ def processes(monkeypatch):
     return table
 
 
+@pytest.fixture
+def one_look(monkeypatch):
+    """These tests script the answers of a single look at the process."""
+    monkeypatch.setattr(private_home, "_LOOK_AGAIN_AFTER_SECONDS", ())
+
+
 class TestOwnerStop:
     def test_only_processes_with_this_exact_home_are_signalled(self, processes, tmp_path):
         home = tmp_path / "h"
@@ -1127,6 +1133,20 @@ class TestOwnerStop:
         home = tmp_path / "h"
         processes[31] = _Proc(31, "python3.12", {"KIRO_HOME": str(home)}, denied=denied)
         assert k.stop_kiro_home_processes(home) is False
+
+    def test_a_candidate_unreadable_only_while_it_ends_is_not_an_owner(self, processes, tmp_path):
+        """Linux denies reading an ending process's environment just before it is gone."""
+        home = tmp_path / "h"
+        proc = processes[32] = _Proc(32, "python3.12", {})
+
+        def environ():
+            proc.alive = False
+            raise psutil.AccessDenied(proc.pid)
+
+        proc.environ = environ
+        proc.status = Mock(return_value=psutil.STATUS_SLEEPING)
+        assert k.stop_kiro_home_processes(home) is True
+        assert not proc.signals
 
     def test_an_empty_environment_keeps_cleanup_pending(self, processes, tmp_path, caplog):
         """A process in the middle of exec can briefly expose an empty environment."""
@@ -1175,6 +1195,7 @@ class TestOwnerStop:
         assert k.stop_kiro_home_processes(home) is False
         assert not proc.signals
 
+    @pytest.mark.usefixtures("one_look")
     @pytest.mark.parametrize("read", ["uids", "status", "environ", "status-retry"])
     @pytest.mark.parametrize(
         "remaining_threads, gone",
@@ -1208,6 +1229,7 @@ class TestOwnerStop:
         assert k.stop_kiro_home_processes(home) is gone
         assert not proc.signals
 
+    @pytest.mark.usefixtures("one_look")
     @pytest.mark.parametrize("threads", [0, 1])
     def test_a_thread_that_starts_a_new_program_keeps_cleanup_pending(
         self, processes, tmp_path, caplog, threads
@@ -1236,6 +1258,7 @@ class TestOwnerStop:
         assert private_home.inspect_home_process(proc.pid, home, k.KIRO_HOME_OWNERS) is False
         assert not proc.signals
 
+    @pytest.mark.usefixtures("one_look")
     @pytest.mark.parametrize(
         "retry_error, allowed",
         [
