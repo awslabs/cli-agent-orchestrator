@@ -5,7 +5,10 @@ import { fileURLToPath } from 'node:url'
 const MAX = 120 * 1024
 const ALLOWED = new Set(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', '@hermes/plugin-sdk'])
 
-const specifierRe = /(?:import\s+(?:[\s\S]*?\s+from\s*|)|\bexport\s+(?:\*(?:\s+as\s+\w+)?\s+from\s*|\{[\s\S]*?\}\s+from\s*))["']([^"']+)["']/g
+// Every static module specifier: `import ... from 'x'`, `import 'x'`, `export * [as n] from 'x'` and
+// `export { ... } from 'x'`, with or without spaces (minified output has none). The import clause may
+// hold only the characters of one, so a match does not run on into a later statement.
+const specifierRe = /\bimport\s*(?:[\w$*{}\s,]+?\s*from\s*)?["']([^"']+)["']|\bexport\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[\w$\s,]*\})\s*from\s*["']([^"']+)["']/g
 
 export function findProblems(src, size) {
   const problems = []
@@ -20,7 +23,7 @@ export function findProblems(src, size) {
   }
 
   for (const m of src.matchAll(specifierRe)) {
-    const specifier = m[1]
+    const specifier = m[1] ?? m[2]
     if (specifier.startsWith('.') || specifier.startsWith('/')) {
       problems.push(`relative or absolute import "${specifier}"; the bundle must be one file`)
     } else if (!ALLOWED.has(specifier)) {

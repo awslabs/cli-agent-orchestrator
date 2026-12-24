@@ -64,6 +64,24 @@ describe('findProblems', () => {
     )
   })
 
+  it.each([
+    ['import{a as b}from"lodash"'],
+    ['import"lodash"'],
+    ['export*from"lodash"'],
+    ["export*as n from'lodash'"],
+    ['export{a,b as c}from"lodash"'],
+  ])('refuses the minified form %s', (src) => {
+    expect(fail(src)).toEqual(expect.arrayContaining([expect.stringContaining('lodash')]))
+  })
+
+  it('allows the minified forms of the allowed imports', () => {
+    expect(ok('import{jsx as e}from"react/jsx-runtime";import*as R from"react";import{Button}from"@hermes/plugin-sdk"')).toEqual([])
+  })
+
+  it('does not read a later string as the source of an import-like word', () => {
+    expect(ok("const s = 'import me'; const t = x.from; f(\"lodash\"); import.meta.url")).toEqual([])
+  })
+
   it('reports size over limit', () => {
     expect(findProblems('', 200_000)).toEqual(
       expect.arrayContaining([expect.stringContaining('bytes')])
