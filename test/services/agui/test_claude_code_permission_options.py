@@ -263,6 +263,7 @@ def test_claude_code_trust_prompt_options_unchanged(construct):
 
 
 def test_claude_code_trust_prompt_without_a_cursor_row_offers_deny_only(construct):
-    interrupt = construct.on_provider_waiting("t-1", "claude_code", "Yes, I trust this folder")
+    shown = "Trust this folder?\n  Yes, I trust this folder\n  No, exit"
+    interrupt = construct.on_provider_waiting("t-1", "claude_code", shown)
     assert interrupt.reason == "claude-code:trust_prompt"
     assert interrupt.options == ["deny"]

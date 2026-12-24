@@ -2419,6 +2419,7 @@ class TestClaudeCodeProviderStartupPrompts:
     async def test_handle_startup_prompts_detected_and_accepted(self, mock_tmux):
         """An older trust prompt with Yes preselected needs only Enter."""
         mock_tmux.get_history.return_value = (
+            "Do you trust the files in this folder?\n"
             "\x1b[1m❯\x1b[0m 1. Yes, I trust this folder\n  2. No, don't trust\n"
         )
 
@@ -2502,7 +2503,7 @@ class TestClaudeCodeProviderStartupPrompts:
         # model-upgrade nudge can follow it), so the ready screen (the composer) ends it.
         mock_tmux.get_history.side_effect = [
             "",
-            "❯ 1. Yes, I trust this folder\n  2. No",
+            "Do you trust the files in this folder?\n❯ 1. Yes, I trust this folder\n  2. No",
             READY_SCREEN,
         ]
 
@@ -2536,7 +2537,7 @@ class TestClaudeCodeProviderStartupPrompts:
         # continues it, since the model-upgrade nudge may render next.
         mock_tmux.get_history.side_effect = frames(
             DIALOG,
-            "❯ 1. Yes, I trust this folder\n  2. No",
+            "Do you trust the files in this folder?\n❯ 1. Yes, I trust this folder\n  2. No",
             READY_SCREEN,
         )
 
@@ -2615,6 +2616,7 @@ class TestClaudeCodeProviderStartupPrompts:
     def test_get_status_trust_prompt_not_waiting_user_answer(self):
         """Test that trust prompt is NOT detected as WAITING_USER_ANSWER."""
         output = (
+            "Do you trust the files in this folder?\n"
             "❯ 1. Yes, I trust this folder\n"
             "  2. No, don't trust this folder\n"
             "Enter to select · ↑/↓ to navigate · Esc to cancel"
@@ -2650,7 +2652,9 @@ class TestClaudeCodeProviderStartupPrompts:
         """Test that initialize calls _handle_startup_prompts."""
         mock_wait_shell.return_value = True
         mock_wait_status.return_value = True
-        trust_output = "❯ 1. Yes, I trust this folder\n  2. No"
+        trust_output = (
+            "Do you trust the files in this folder?\n❯ 1. Yes, I trust this folder\n  2. No"
+        )
         mock_tmux.get_history.side_effect = [
             "",
             trust_output,

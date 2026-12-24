@@ -1110,11 +1110,19 @@ def test_trust_card_keeps_approve_on_the_numbered_layout_with_the_cursor_on_the_
     assert interrupt.options == ["approve", "deny"]
 
 
+def test_the_trust_words_alone_get_no_approve():
+    """The trust words with no option rows and no title are not the trust dialog, so the card is
+    not a trust card, and the trust approve (an Enter on the trust row) is not offered."""
+    _, delivery, interrupt, _ = _card("Yes, I trust this folder")
+
+    assert interrupt.reason == "claude-code:unknown_prompt"
+    assert delivery.sent == []
+
+
 @pytest.mark.parametrize(
     "shown",
     [
         "no_cursor_glyph",
-        "no_rows_at_all",
         "cursor_on_other_row_numbered",
         "quoted_trust_row_under_the_cursor_on_no",
         "two_cursors",
@@ -1126,8 +1134,9 @@ def test_trust_card_offers_no_approve_unless_the_cursor_is_seen_on_the_trust_row
     an approve, and neither must one where the trust row only looks like it carries the cursor."""
     screens = {
         "no_cursor_glyph": _ON_TRUST.replace("❯ ", "  "),
-        "no_rows_at_all": "Yes, I trust this folder",
-        "cursor_on_other_row_numbered": "❯ 1. No, exit\n  2. Yes, I trust this folder",
+        "cursor_on_other_row_numbered": (
+            "Do you trust the files in this folder?\n❯ 1. No, exit\n  2. Yes, I trust this folder"
+        ),
         "quoted_trust_row_under_the_cursor_on_no": _TRUST.replace(
             "   Yes, I trust this folder", " > Yes, I trust this folder"
         ),

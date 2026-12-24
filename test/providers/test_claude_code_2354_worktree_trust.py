@@ -203,3 +203,115 @@ async def test_the_trust_words_in_a_banner_do_not_answer_the_dialog_early(mock_b
 
     keys = [call.args[2] for call in mock_backend.send_special_key.call_args_list]
     assert keys == ["Down", "Enter"]
+
+
+# --- Second Copilot review on #1958 -------------------------------------------------------
+
+
+def test_a_stale_trust_row_above_another_dialog_has_no_trust_cursor():
+    """An old trust row with the cursor, in scrollback above a newer dialog, is not the live
+    trust dialog. The AG-UI trust approve must not send Enter to that newer dialog."""
+    stale = (
+        " Trust this repository?\n ❯ Yes, I trust this repository\n   No, exit\n"
+        " enter to confirm · esc to cancel\n"
+    )
+    plan = (
+        " Would you like to proceed?\n ❯ 1. Yes, and use auto mode\n"
+        "   2. Yes, manually approve edits\n   3. No, keep planning\n"
+        " ctrl-g to edit in Notepad\n"
+    )
+    assert trust_cursor_on_trust_row(stale) is True
+    assert trust_cursor_on_trust_row(stale + plan) is False
+    assert trust_dialog_on_screen(stale + plan) is False
+
+
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_a_menu_with_a_look_alike_row_is_not_the_trust_dialog(mock_backend):
+    """A choice menu whose row only starts with the trust words is a question for a person."""
+    menu = (
+        " Pick one:\n ❯ 1. Yes, I trust this repository and run it\n   2. No\n"
+        " enter to confirm · esc to cancel\n"
+    )
+    assert trust_dialog_on_screen(menu) is False
+    assert classify_reason("claude_code", menu) != "claude-code:trust_prompt"
+    provider = _provider(mock_backend)
+    assert provider.get_status_from_screen(menu.split("\n")) == TerminalStatus.WAITING_USER_ANSWER
+
+
+def test_the_exact_rows_without_the_title_are_not_the_trust_dialog():
+    rows = " ❯ 1. Yes, I trust this repository\n   2. No\n enter to confirm · esc to cancel\n"
+    assert trust_dialog_on_screen(rows) is False
+
+
+def test_a_row_wrapped_inside_a_word_is_read_as_one_row():
+    text = strip_terminal_escapes(_screen())
+    split = text.replace("   Yes, I trust this repository", "   Yes, I trust this reposi\n   tory")
+    assert trust_dialog_on_screen(split) is True
+    moved = split.replace("❯ No, exit", "  No, exit").replace(
+        "   Yes, I trust this reposi\n", " ❯ Yes, I trust this reposi\n"
+    )
+    assert trust_cursor_on_trust_row(moved) is True
+
+
+def test_a_banner_that_ends_with_the_trust_row_is_not_the_dialog():
+    assert trust_dialog_on_screen("Welcome!\nYes, I trust this repository\n") is False
+    assert trust_dialog_on_screen("Yes, I trust this repository") is False
+
+
+def _narrow(text: str, width: int) -> str:
+    """``text`` as a pane ``width`` columns wide draws it: each long row split in pieces."""
+    rows = []
+    for row in text.split("\n"):
+        while len(row) > width:
+            rows.append(row[:width])
+            row = row[width:]
+        rows.append(row)
+    return "\n".join(rows)
+
+
+@pytest.mark.asyncio
+@patch("cli_agent_orchestrator.backends.registry._backend")
+async def test_startup_answers_the_dialog_in_a_30_column_pane(mock_backend):
+    """The whole dialog at 30 columns: the repository row and the footer both wrap."""
+    narrow = _narrow(strip_terminal_escapes(_screen()), 30)
+    assert "reposi" in narrow and "Yes, I trust this repository" not in narrow
+    assert not narrow.rstrip().endswith("esc to cancel")  # the footer wrapped too
+    assert trust_dialog_on_screen(narrow) is True
+    mock_backend.get_history.side_effect = [narrow, READY_SCREEN]
+
+    provider = ClaudeCodeProvider("test123", "test-session", "window-0")
+    await provider._handle_startup_prompts(idle_gap=5.0)
+
+    keys = [call.args[2] for call in mock_backend.send_special_key.call_args_list]
+    assert keys == ["Down", "Enter"]
+
+
+def test_the_legacy_navigate_footer_is_a_trust_dialog_footer():
+    text = (
+        " Do you trust the files in this folder?\n ❯ 1. Yes, I trust this folder\n"
+        "   2. No, exit\n ↑/↓ to navigate · enter to select\n"
+    )
+    assert trust_dialog_on_screen(text) is True
+    assert classify_reason("claude_code", text) == "claude-code:trust_prompt"
+
+
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_a_write_preview_with_the_trust_words_still_warns_on_an_unknown_footer(
+    mock_backend, caplog
+):
+    """The trust words in a preview do not silence the unknown-footer warning."""
+    import logging
+
+    frame = [
+        " Create file",
+        " notes.md",
+        "Yes, I trust this repository",
+        " Do you want to create notes.md?",
+        " ❯ 1. Yes",
+        "   2. No",
+        " some new footer · unknown",
+    ]
+    provider = _provider(mock_backend)
+    with caplog.at_level(logging.WARNING):
+        provider.get_status_from_screen(frame)
+    assert provider._warned_footers, "the unknown footer was not reported"

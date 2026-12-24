@@ -269,7 +269,7 @@ class TestStartupPromptHandlerHonorsOuterTimeout:
         # trust_accepted guard stops the dismissed dialog's lingering text from
         # being answered a second time.
         mock_backend.get_history.side_effect = [
-            "Yes, I trust this folder",
+            "Do you trust the files in this folder?\n❯ Yes, I trust this folder\n  No, exit",
             READY_SCREEN,
         ]
 

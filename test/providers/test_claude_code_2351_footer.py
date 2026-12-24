@@ -182,16 +182,14 @@ def test_a_recognized_footer_logs_no_warning(mock_backend, caplog):
     screen is a prompt CAO already recognises. Here the workspace trust prompt: a
     warning would tell the operator to report a dialog CAO handles."""
     frame = [
-        "⏺ Workspace Trust",
+        " Trust this folder?",
+        " /work",
+        " Files here can run code without asking.",
         "",
-        " Trusting this workspace so I can help you.",
-        " Yes, I trust this folder",
+        " ❯ No, exit",
+        "   Yes, I trust this folder",
         "",
-        " Do you want to trust this folder?",
-        " ❯ 1. Yes",
-        "   2. No",
-        "",
-        " unknown footer text · something",
+        " enter to confirm · esc to cancel",
     ]
     provider = _provider(mock_backend)
     with caplog.at_level(logging.WARNING, logger=LOGGER):

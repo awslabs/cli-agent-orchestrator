@@ -758,29 +758,44 @@ class PlanDialog:
 
 # One option row of the workspace trust dialog: the cursor glyph if it carries one, an optional
 # number (2.1.351 draws the rows unnumbered, older versions "1. Yes, I trust this folder"), and
-# the option text. The text is the real option text, so a quoted ">" line elsewhere on screen is
-# not an option row and does not count as a cursor row.
+# the option text. The trust row is the exact label with nothing after it, so a menu row such as
+# "1. Yes, I trust this repository and run it" is not a trust row. A quoted ">" line elsewhere on
+# screen is not an option row and does not count as a cursor row.
 _TRUST_OPTION_ROW = re.compile(
     r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]*)?(?:\d+\.[ \t]+)?"
-    r"(?:(?P<yes>" + TRUST_PROMPT_PATTERN + r")|No\b)[^\n]*$"
+    r"(?:(?P<yes>" + TRUST_PROMPT_PATTERN + r")|(?P<no>No\b(?:,[^\n]*)?))[ \t]*$"
 )
+# The title the trust dialog draws above its options, by version: 2.1.354 in a git worktree
+# ("Trust this repository?"), 2.1.354 in a folder ("Trust this folder?"), 2.1.351
+# ("Accessing workspace:" and "Is this a project you created or one you trust?") and older
+# versions ("Do you trust the files in this folder?"). A menu with look-alike rows has none.
+_TRUST_TITLE_ROW = re.compile(
+    r"Trust this (?:folder|repository)\?|Accessing workspace:"
+    r"|Is this a project you created or one you trust\?|Do you trust the files in this folder\?"
+)
+# The title is at most this many non-blank rows above the first option row: 2.1.351 draws the
+# path, three rows of text and a link row between them, and a narrow pane wraps them.
+_TRUST_TITLE_ROWS_ABOVE_MAX = 12
 # The rows the trust dialog draws under its last option row: its own footer
 # ("enter to confirm · esc to cancel") and the rule a named session draws under a dialog.
+# The key is followed by white space, not a word boundary: "↓" is not a word character.
 _TRUST_FOOTER_ROW = re.compile(
-    r"(?i)^[ \t]*(?:enter|esc|↑/↓)\b[^\n]*\bto (?:confirm|cancel|navigate)\b"
+    r"(?i)^[ \t]*(?:enter|esc|↑/↓)(?=\s)[^\n]*\bto (?:confirm|cancel|navigate)\b"
 )
 _TRUST_RULE_ROW = re.compile(r"^[ \t]*─{8,}")
 # At most this many non-blank rows follow the trust row in a live dialog: the "No" row
-# (older versions draw it under "Yes"), the footer and a session-name rule.
-_TRUST_ROWS_BELOW_MAX = 3
+# (older versions draw it under "Yes"), the footer, a footer row that a narrow pane wrapped,
+# and a session-name rule.
+_TRUST_ROWS_BELOW_MAX = 4
 
 
 def _trust_rows(text: str) -> List[str]:
     """The non-blank rows of ``text``, with a trust option row that a narrow pane wrapped joined.
 
-    A narrow pane can split "Yes, I trust this repository" into "Yes, I trust this" and
-    "repository". A row is joined with the next row when only the two together hold the trust
-    text and the next row is one or two words.
+    A narrow pane can split "Yes, I trust this repository" between two words ("Yes, I trust
+    this" and "repository") or inside a word ("reposi" and "tory"). A row is joined with the
+    next row when only the two together hold the trust text and the next row is one or two
+    words. The join with a space is tried first, then the join with no space.
     """
     rows = [row.rstrip() for row in text.split("\n") if row.strip()]
     joined: List[str] = []
@@ -789,10 +804,20 @@ def _trust_rows(text: str) -> List[str]:
         row = rows[index]
         if index + 1 < len(rows) and not re.search(TRUST_PROMPT_PATTERN, row):
             tail = rows[index + 1].strip()
-            if len(tail.split()) <= 2 and re.search(TRUST_PROMPT_PATTERN, f"{row} {tail}"):
-                joined.append(f"{row} {tail}")
-                index += 2
-                continue
+            if len(tail.split()) <= 2:
+                merged = next(
+                    (
+                        candidate
+                        for candidate in (f"{row} {tail}", f"{row}{tail}")
+                        if _TRUST_OPTION_ROW.match(candidate)
+                        and _TRUST_OPTION_ROW.match(candidate).group("yes")
+                    ),
+                    None,
+                )
+                if merged is not None:
+                    joined.append(merged)
+                    index += 2
+                    continue
         joined.append(row)
         index += 1
     return joined
@@ -801,11 +826,17 @@ def _trust_rows(text: str) -> List[str]:
 def _live_trust_option_rows(text: str) -> Optional[List[str]]:
     """The option rows of the workspace trust dialog when it is what ``text`` ends with.
 
-    The trust row must be an option row (cursor, number and option text only, at the row
-    start), and only the dialog's own rows may follow it: a ``No...`` option row, the footer
-    and a session-name rule, at most ``_TRUST_ROWS_BELOW_MAX`` of them. The same words in a
-    file preview, in agent text or in a shell banner do not have this shape: a permission
-    dialog or a prompt box is drawn under them. Returns ``None`` when the dialog is not there.
+    All of these must be true:
+
+    * the last trust row is an option row with the exact label (``Yes, I trust this folder``
+      or ``Yes, I trust this repository``) and nothing after it;
+    * a ``No...`` option row is next to it (above it since 2.1.351, below it before);
+    * only the dialog's own rows follow the options: the footer, a wrapped footer row and a
+      session-name rule, at most ``_TRUST_ROWS_BELOW_MAX`` rows in all;
+    * the dialog's title (``_TRUST_TITLE_ROW``) is above the options.
+
+    The same words in a file preview, in agent text, in a shell banner or in another menu do not
+    have this shape. Returns ``None`` when the dialog is not there.
     """
     rows = _trust_rows(text)
     yes_index = None
@@ -820,14 +851,27 @@ def _live_trust_option_rows(text: str) -> Optional[List[str]]:
     if len(below) > _TRUST_ROWS_BELOW_MAX:
         return None
     options = [rows[yes_index]]
+    first_option = yes_index
+    footer_seen = False
     for row in below:
-        if _TRUST_OPTION_ROW.match(row):
+        match = _TRUST_OPTION_ROW.match(row)
+        if match and match.group("no") and not footer_seen and len(options) == 1:
             options.append(row)
-        elif not (_TRUST_FOOTER_ROW.match(row) or _TRUST_RULE_ROW.match(row)):
+        elif _TRUST_FOOTER_ROW.match(row) and not footer_seen:
+            footer_seen = True
+        elif footer_seen and len(row.split()) <= 2 and not match:
+            continue  # the end of a footer that a narrow pane wrapped, e.g. "cancel"
+        elif not _TRUST_RULE_ROW.match(row):
             return None
-    # 2.1.351 and later draw "No, exit" above "Yes, I trust this ...".
-    if yes_index > 0 and _TRUST_OPTION_ROW.match(rows[yes_index - 1]):
+    if len(options) == 1:
+        above = _TRUST_OPTION_ROW.match(rows[yes_index - 1]) if yes_index > 0 else None
+        if above is None or not above.group("no"):
+            return None
         options.insert(0, rows[yes_index - 1])
+        first_option = yes_index - 1
+    title_rows = rows[max(first_option - _TRUST_TITLE_ROWS_ABOVE_MAX, 0) : first_option]
+    if not any(_TRUST_TITLE_ROW.search(row) for row in title_rows):
+        return None
     return options
 
 
@@ -837,16 +881,23 @@ def trust_dialog_on_screen(text: str) -> bool:
 
 
 def trust_cursor_on_trust_row(text: str) -> bool:
-    """Whether the cursor is seen on the trust row of the workspace trust dialog in ``text``.
+    """Whether the cursor is on the trust row of the live workspace trust dialog in ``text``.
 
-    True only when exactly one option row (``Yes, I trust this folder``, ``Yes, I trust this
-    repository`` or a ``No...`` row) carries the cursor and it is the trust row. With no cursor
-    row on screen, or the cursor on ``No, exit``, or on two rows, it is False: Enter selects the
-    row under the cursor, and since 2.1.250 that is ``No, exit`` by default, which quits Claude
-    Code. A trust row that a narrow pane wrapped is read as one row.
+    Only the option rows of the dialog that ``text`` ends with are read
+    (``_live_trust_option_rows``), so a stale trust row in scrollback above another dialog does
+    not count. True only when exactly one of those rows carries the cursor and it is the trust
+    row. With no live dialog, no cursor row, the cursor on ``No, exit``, or on two rows, it is
+    False: Enter selects the row under the cursor, and since 2.1.250 that is ``No, exit`` by
+    default, which quits Claude Code.
     """
+    options = _live_trust_option_rows(text)
+    return options is not None and _cursor_on_trust_option(options)
+
+
+def _cursor_on_trust_option(options: List[str]) -> bool:
+    """Whether exactly one of the trust dialog's ``options`` rows has the cursor, the trust row."""
     cursor_rows = []
-    for row in _trust_rows(text):
+    for row in options:
         match = _TRUST_OPTION_ROW.match(row)
         if match and match.group("cursor"):
             cursor_rows.append(match)
@@ -1827,7 +1878,7 @@ class ClaudeCodeProvider(BaseProvider):
                 # default to "No, exit". The option rows of the live dialog are read,
                 # so we remain compatible with both layouts. A prior rendering of the
                 # prompt in scrollback is not among them.
-                yes_selected = trust_cursor_on_trust_row("\n".join(trust_options)) or not any(
+                yes_selected = _cursor_on_trust_option(trust_options) or not any(
                     "No, exit" in row for row in trust_options
                 )
                 if not yes_selected:
@@ -2768,13 +2819,18 @@ class ClaudeCodeProvider(BaseProvider):
         footer = footer[:_WARNED_FOOTER_CHARS]
         if footer in self._warned_footers:
             return
-        if re.search(WAITING_USER_ANSWER_PATTERN, footer) or any(
-            re.search(known, whole)
-            for known in (
-                PLAN_APPROVAL_PATTERN,
-                TRUST_PROMPT_PATTERN,
-                BYPASS_PROMPT_PATTERN,
-                MODEL_UPGRADE_PROMPT_PATTERN,
+        # The trust dialog by its shape, not its words: a file preview with the trust words
+        # must not hide the warning for an unknown permission footer under it.
+        if (
+            re.search(WAITING_USER_ANSWER_PATTERN, footer)
+            or trust_dialog_on_screen(whole)
+            or any(
+                re.search(known, whole)
+                for known in (
+                    PLAN_APPROVAL_PATTERN,
+                    BYPASS_PROMPT_PATTERN,
+                    MODEL_UPGRADE_PROMPT_PATTERN,
+                )
             )
         ):
             return

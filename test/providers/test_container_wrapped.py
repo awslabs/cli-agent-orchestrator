@@ -217,7 +217,7 @@ async def test_idle_timeout_prompt_handler(mock_backend, mock_time, mock_sleep):
     # unanswered until init timed out. The ready screen (the empty composer) ends it.
     mock_backend.get_history.side_effect = frames(
         DIALOG,
-        "Yes, I trust this folder",
+        "Do you trust the files in this folder?\n❯ Yes, I trust this folder\n  No, exit",
         READY_SCREEN,
     )
 
@@ -252,7 +252,9 @@ async def test_wrapped_provider_lifecycle(
     mock_wait_shell.return_value = True
     mock_wait_status.return_value = True
     # A workspace-trust dialog is showing at startup (handled by the prompt handler).
-    mock_backend.get_history.return_value = "Yes, I trust this folder"
+    mock_backend.get_history.return_value = (
+        "Do you trust the files in this folder?\n❯ Yes, I trust this folder\n  No, exit"
+    )
     # Wrapped exec -> native status is always unresolved; status is buffer-driven.
     mock_backend.get_native_status.return_value = None
 

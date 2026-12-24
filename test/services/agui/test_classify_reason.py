@@ -44,7 +44,7 @@ class TestClaudeCodeClassification:
         assert_valid_reason(result)
 
     def test_trust_prompt(self):
-        prompt = "Yes, I trust this folder and allow execution"
+        prompt = "Do you trust the files in this folder?\n❯ Yes, I trust this folder\n  No, exit"
         result = classify_reason("claude_code", prompt)
         assert result == "claude-code:trust_prompt"
         assert_valid_reason(result)
@@ -57,7 +57,12 @@ class TestClaudeCodeClassification:
 
     def test_trust_takes_priority_over_waiting(self):
         """Trust prompt pattern takes priority even if waiting pattern also matches."""
-        prompt = "Yes, I trust this folder \u2191/\u2193 to navigate"
+        prompt = (
+            "Do you trust the files in this folder?\n"
+            "❯ Yes, I trust this folder\n"
+            "  No, exit\n"
+            "\u2191/\u2193 to navigate"
+        )
         result = classify_reason("claude_code", prompt)
         assert result == "claude-code:trust_prompt"
 

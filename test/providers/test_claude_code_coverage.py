@@ -132,7 +132,7 @@ class TestHandleStartupPromptsBranches:
     async def test_trust_prompt_detected(self, mock_backend, mock_sleep, provider):
         """Trust prompt sends Enter to accept via backend send_special_key."""
         mock_backend.get_history.return_value = (
-            "Do you trust the files in this folder?\n" "❯ Yes, I trust this folder"
+            "Do you trust the files in this folder?\n" "❯ Yes, I trust this folder\n" "  No, exit"
         )
 
         await provider._handle_startup_prompts(idle_gap=1.0)
