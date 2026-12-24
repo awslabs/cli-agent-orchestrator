@@ -13,117 +13,15 @@ Run locally with a stock Claude Code on PATH (or ``CAO_E2E_CLAUDE_BIN``):
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import subprocess
-import tempfile
 import time
 import uuid
-from pathlib import Path
-from test.e2e.fake_llm import FakeAnthropicServer, Reply, echo_last_user_text
+from test.e2e.fake_llm import Reply, echo_last_user_text
 from test.e2e.fake_llm.server import last_user_text
-from test.fixtures.cao_server import CaoServer, _pick_free_port, _start_cao_server
-from typing import Iterator
 
 import pytest
 import requests
 
 pytestmark = [pytest.mark.e2e, pytest.mark.must_run("e2e-claude-fake")]
-
-# A fixed, obviously fake key. Claude Code asks once before it uses a custom
-# key in interactive mode; it remembers the answer by the key's last 20 chars.
-# Built at run time so no committed line looks like a key to the secret scanners.
-FAKE_KEY = "sk-" + "ant-" + "fake-e2e-key-" + "0123456789abcdef"
-
-
-def _claude_binary() -> str:
-    found = os.environ.get("CAO_E2E_CLAUDE_BIN") or shutil.which("claude")
-    if not found:
-        pytest.skip("claude CLI not installed")
-    return found
-
-
-def seed_claude_home(home: Path, base_url: str) -> None:
-    """Point Claude Code at the fake model and pre-answer its first-run screens.
-
-    CAO forwards only an allowlist of env vars into tmux panes (no
-    ``ANTHROPIC_*``), so the endpoint goes in Claude's own settings ``env``
-    block, which the CLI applies to itself at startup.
-    """
-    claude_dir = home / ".claude"
-    claude_dir.mkdir(parents=True, exist_ok=True)
-    (claude_dir / "settings.json").write_text(
-        json.dumps(
-            {
-                "env": {
-                    "ANTHROPIC_BASE_URL": base_url,
-                    "ANTHROPIC_API_KEY": FAKE_KEY,
-                    "DISABLE_TELEMETRY": "1",
-                    "DISABLE_AUTOUPDATER": "1",
-                    "DISABLE_ERROR_REPORTING": "1",
-                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-                },
-            }
-        )
-    )
-    (home / ".claude.json").write_text(
-        json.dumps(
-            {
-                "hasCompletedOnboarding": True,
-                "theme": "dark",
-                "customApiKeyResponses": {"approved": [FAKE_KEY[-20:]], "rejected": []},
-                "bypassPermissionsModeAccepted": True,
-            }
-        )
-    )
-
-
-@pytest.fixture(scope="module")
-def fake_llm() -> Iterator[FakeAnthropicServer]:
-    with FakeAnthropicServer() as server:
-        yield server
-
-
-@pytest.fixture(scope="module")
-def claude_cao_server(tmp_path_factory, fake_llm) -> Iterator[CaoServer]:
-    """A cao-server whose PATH resolves ``claude`` to the binary under test."""
-    binary = Path(_claude_binary()).resolve()
-    bin_dir = tmp_path_factory.mktemp("claude_bin")
-    (bin_dir / "claude").symlink_to(binary)
-    home = tmp_path_factory.mktemp("cao_home_claude")
-    seed_claude_home(home, fake_llm.url)
-    # Under /tmp, not pytest's basetemp: on macOS that path plus tmux-<uid>/default
-    # passes the 104-byte socket path limit and tmux cannot start (as test/conftest.py).
-    tmux_dir = tempfile.mkdtemp(prefix="cao-tmux-", dir="/tmp")
-    with pytest.MonkeyPatch.context() as env:
-        # CAO forwards CLAUDE_CODE_USE_BEDROCK/VERTEX/FOUNDRY and AWS_* into
-        # panes on purpose. A developer shell that routes Claude to Bedrock
-        # would silently bypass the fake model, so the server must not see them.
-        for key in list(os.environ):
-            if key.startswith(("ANTHROPIC_", "CLAUDE", "AWS_", "TMUX")):
-                env.delenv(key)
-        server = _start_cao_server(
-            home,
-            _pick_free_port(),
-            extra_env={
-                "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
-                # A private tmux server: panes must not inherit a developer's
-                # already-running tmux server or its environment.
-                "TMUX_TMPDIR": tmux_dir,
-            },
-        )
-    try:
-        yield server
-    finally:
-        server.stop()
-        # CAO turns exit-empty off, and the tmux daemon is not in cao-server's
-        # process group, so stop the private server explicitly.
-        socket = Path(tmux_dir) / f"tmux-{os.getuid()}" / "default"
-        env = {k: v for k, v in os.environ.items() if not k.startswith("TMUX")}
-        subprocess.run(
-            ["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True, check=False
-        )
-        shutil.rmtree(tmux_dir, ignore_errors=True)
 
 
 def _post(url: str, **kwargs):

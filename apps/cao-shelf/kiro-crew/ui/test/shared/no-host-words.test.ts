@@ -31,6 +31,12 @@ const files = walk(sharedDir)
   .filter((rel) => !EXEMPT.has(rel))
 
 describe('no host-specific words in shelf-core/ui/', () => {
+  it('scans a non-empty list that includes known shared files', () => {
+    expect(files.length).toBeGreaterThan(0)
+    for (const known of ['format.ts', 'logic/shelf.ts', 'hooks/useShelf.ts']) {
+      expect(files).toContain(known)
+    }
+  })
   for (const rel of files) {
     it(`${rel} has no host words`, () => {
       const text = readFileSync(join(sharedDir, rel), 'utf8')

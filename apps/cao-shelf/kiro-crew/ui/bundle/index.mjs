@@ -457,6 +457,22 @@ const POLL_NOTE = { hot: " (read every poll)", parked: " (read about every 15 s)
 const TIER_WORD = { needs_you: "needs you", live: "live", parked: "parked", stale: "stale" };
 const MAX_CHIPS = 5;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,58}$/;
+const MODEL_MAX = 128;
+const MODEL_RE = /^[A-Za-z0-9._:/-]+$/;
+function modelProblem(value) {
+  const v = value.trim();
+  if (v === "") return null;
+  if (v.length > MODEL_MAX || !MODEL_RE.test(v))
+    return "Letters, digits, dot, underscore, colon, slash and dash only, up to 128 characters.";
+  return null;
+}
+function startModel(value) {
+  const v = value.trim();
+  return v === "" ? void 0 : v;
+}
+function modelNotApplied(session, model) {
+  return `Session ${session} started, but CAO did not apply the model "${model}", so the session runs with a different model. Some providers and profiles set their own model.`;
+}
 function groupByTier(sessions) {
   const g = { needs_you: [], live: [], parked: [], stale: [] };
   for (const s of sessions) g[s.tier].push(s);
@@ -943,11 +959,13 @@ function StartDialog({ onClose }) {
   const id = useId();
   const [profiles, setProfiles] = useState(null);
   const [error, setError] = useState(null);
+  const [notApplied, setNotApplied] = useState(null);
   const [profile, setProfile] = useState("");
   const [provider, setProvider] = useState("");
   const [cwd, setCwd] = useState("");
   const [message, setMessage] = useState("");
   const [name, setName] = useState("");
+  const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
   const [remote, setRemote] = useState(false);
   const [accepted, setAccepted] = useState(false);
@@ -965,32 +983,42 @@ function StartDialog({ onClose }) {
     };
   }, [api]);
   const nameBad = name !== "" && !NAME_RE.test(name);
-  const complete = profile !== "" && cwd.trim() !== "" && !nameBad && (!remote || accepted);
+  const modelBad = modelProblem(model);
+  const complete = profile !== "" && cwd.trim() !== "" && !nameBad && !modelBad && (!remote || accepted);
   const ready = complete && !busy;
-  const dirty = provider !== "" || cwd !== "" || message !== "" || name !== "" || remote;
+  const dirty = provider !== "" || cwd !== "" || message !== "" || name !== "" || model !== "" || remote;
   const chosen = profiles?.find((p) => p.name === profile);
   const submit = async (e) => {
     e.preventDefault();
     if (!ready) return;
     setBusy(true);
     setError(null);
+    const chosenModel = startModel(model);
     const fields = {
       idempotency_key: key,
       agent_profile: profile,
       working_directory: cwd.trim(),
       ...provider.trim() ? { provider: provider.trim() } : {},
-      ...name ? { name } : {}
+      ...name ? { name } : {},
+      ...chosenModel !== void 0 ? { model: chosenModel } : {}
     };
     if (remote) {
       try {
         const r = await api.relayCreate({ start: fields, acknowledge_risk: true });
+        const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null;
+        refresh();
+        if (warning) {
+          announce(warning);
+          setNotApplied({ text: warning, slotKey: r.slot_key, chatTitle: r.title });
+          setBusy(false);
+          return;
+        }
         if (openChat) {
           openChat(r.slot_key);
           announce(`Session ${r.session} started; its remote control chat is open`);
         } else {
           announce(`Session ${r.session} started. Open the chat "${r.title}" from the Kiro Crew sidebar.`);
         }
-        refresh();
         onClose();
       } catch (err) {
         setError(relayErrorText(toShelfError(err)));
@@ -1000,19 +1028,50 @@ function StartDialog({ onClose }) {
     }
     try {
       const r = await api.start({ ...fields, ...message.trim() ? { message: message.trim() } : {} });
-      announce(`Session ${r.session} started`);
+      const warning = chosenModel && r.model_honored === false ? modelNotApplied(r.session, chosenModel) : null;
+      announce(warning ?? `Session ${r.session} started`);
       refresh();
-      onClose();
+      if (warning) {
+        setNotApplied({ text: warning });
+        setBusy(false);
+      } else onClose();
     } catch (err) {
       setError(toShelfError(err).message || "The session was not started.");
       setBusy(false);
     }
   };
   const formId = `${id}-f`;
-  const footer = /* @__PURE__ */ jsxs("div", { className: "cs-actions", children: [
+  const chatKey = notApplied?.slotKey;
+  const footer = notApplied ? (
+    // the session has started: nothing here can start it a second time
+    /* @__PURE__ */ jsxs("div", { className: "cs-actions", children: [
+      /* @__PURE__ */ jsx(Button, { onClick: onClose, primary: !(openChat && chatKey), children: "Close" }),
+      openChat && chatKey ? /* @__PURE__ */ jsx(
+        Button,
+        {
+          primary: true,
+          onClick: () => {
+            openChat(chatKey);
+            onClose();
+          },
+          children: "Open chat"
+        }
+      ) : null
+    ] })
+  ) : /* @__PURE__ */ jsxs("div", { className: "cs-actions", children: [
     /* @__PURE__ */ jsx(Button, { onClick: onClose, children: "Cancel" }),
     /* @__PURE__ */ jsx(Button, { type: "submit", form: formId, primary: true, disabled: !complete, busy, children: busy ? "Starting..." : "Start" })
   ] });
+  if (notApplied) {
+    return /* @__PURE__ */ jsxs(Modal, { open: true, onClose, title: "Start a session", maxWidth: 520, footer, children: [
+      /* @__PURE__ */ jsx("div", { className: "cs-notice", "data-tone": "warn", role: "status", children: notApplied.text }),
+      notApplied.chatTitle && !openChat ? /* @__PURE__ */ jsxs("p", { className: "cs-small", children: [
+        'Open the chat "',
+        notApplied.chatTitle,
+        '" from the Kiro Crew sidebar.'
+      ] }) : null
+    ] });
+  }
   return /* @__PURE__ */ jsxs(Modal, { open: true, onClose, title: "Start a session", maxWidth: 520, guardAccidentalDismiss: dirty, dismissDisabled: busy, footer, children: [
     /* @__PURE__ */ jsx("small", { className: "cs-small", children: "Nothing is sent until you press Start." }),
     /* @__PURE__ */ jsxs("form", { id: formId, onSubmit: submit, children: [
@@ -1041,6 +1100,10 @@ function StartDialog({ onClose }) {
       /* @__PURE__ */ jsx("label", { className: "cs-field", htmlFor: `${id}-n`, children: "Session name (optional)" }),
       /* @__PURE__ */ jsx(Input, { id: `${id}-n`, className: "cs-input", value: name, onChange: (e) => setName(e.target.value), "aria-invalid": nameBad, "aria-describedby": nameBad ? `${id}-ne` : void 0 }),
       nameBad ? /* @__PURE__ */ jsx("small", { id: `${id}-ne`, className: "cs-bad", role: "alert", children: "Letters, digits, dash and underscore only, starting with a letter or digit, up to 59 characters." }) : null,
+      /* @__PURE__ */ jsx("label", { className: "cs-field", htmlFor: `${id}-o`, children: "Model (optional)" }),
+      /* @__PURE__ */ jsx(Input, { id: `${id}-o`, className: "cs-input", value: model, onChange: (e) => setModel(e.target.value), "aria-invalid": !!modelBad, "aria-describedby": modelBad ? `${id}-oe` : void 0 }),
+      /* @__PURE__ */ jsx("small", { className: "cs-help", children: "Leave empty to use the profile's model, or the provider's default." }),
+      modelBad ? /* @__PURE__ */ jsx("small", { id: `${id}-oe`, className: "cs-bad", role: "alert", children: modelBad }) : null,
       /* @__PURE__ */ jsxs("label", { className: "cs-checkrow", children: [
         /* @__PURE__ */ jsx("input", { type: "checkbox", className: "cs-check", checked: remote, onChange: (e) => setRemote(e.target.checked) }),
         "and remote control it"
