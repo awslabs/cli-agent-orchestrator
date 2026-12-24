@@ -479,6 +479,28 @@ def test_renewal_extends_age_but_wrong_generation_does_not(isolated, tmp_path, c
         assert outcome(api) == ("unknown", "source_unavailable", "unknown")
 
 
+@pytest.mark.parametrize("ci", ["pending", "red_shared"])
+def test_person_acceptance_ends_the_ci_wait(isolated, tmp_path, clock, ci):
+    _, settings = isolated
+    configure(settings)
+    either = {"any": [pr_check(kind="ci_green@1"), PERSON]}
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", {"all": [ARTIFACT, either]})
+        file(api, clock[0], facts={"prs": [pr(ci=ci)]})
+        refresh(api)
+        item = show(api, "one")
+        assert item["state"] == "waiting"
+        accepted = api.post(
+            f"{WORKPLACE}/items/{item['item_id']}/accept",
+            json={"check_hash": item["check_hash"]},
+            headers={"Idempotency-Key": "accept"},
+        )
+        assert accepted.status_code == 202, accepted.text
+        refresh(api)
+        assert outcome(api) == ("ready", "eligible", "fail")
+
+
 def test_person_fallback_and_person_after_merge(isolated, tmp_path, clock):
     _, settings = isolated
     configure(settings)

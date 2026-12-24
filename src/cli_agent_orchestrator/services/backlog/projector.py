@@ -718,7 +718,11 @@ def project(
                 item_id in conflicts,
             )
             if rule == "eligible" and item.check is not None:
-                if (waiting := _github_wait_rule(item.check, observations[item_id])) is not None:
+                subject = facts.BacklogItemSubject(workplace, item_id, item.check_hash or "")
+                observed = facts.with_acceptances(
+                    connection, subject, item.check, observations[item_id]
+                )
+                if (waiting := _github_wait_rule(item.check, observed)) is not None:
                     state, rule = "waiting", waiting
             if rule == "attempt_conflict" and (prior is None or prior.rule != rule):
                 live_id, closed_id, assignment_id = conflicts[item_id]

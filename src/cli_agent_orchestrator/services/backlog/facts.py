@@ -272,6 +272,21 @@ def _acceptance(
     }
 
 
+def with_acceptances(
+    connection: sqlite3.Connection, subject: BacklogItemSubject, spec: dict, observed: Any
+) -> Any:
+    """``observed`` with each person leaf, which no source reads, filled from its acceptance."""
+    children = _children(spec)
+    if children is not None:
+        return [
+            with_acceptances(connection, subject, child, fact)
+            for child, fact in zip(children, observed)
+        ]
+    if spec["kind"] == "person_accepted@1":
+        return _acceptance(connection, subject, spec["who"])
+    return observed
+
+
 def evaluate(
     connection: sqlite3.Connection,
     subject: BacklogItemSubject,
