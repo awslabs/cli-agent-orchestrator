@@ -845,6 +845,45 @@ class TestWaitForInitialDelivery:
         assert "ERROR" in str(excinfo.value)
         assert "no binary" in str(excinfo.value)
 
+    @pytest.mark.parametrize(
+        "kind", ["task_not_started", "provider_exited_after_dispatch", "provider_init_error"]
+    )
+    @patch("cli_agent_orchestrator.utils.terminal.time.sleep")
+    def test_error_status_while_delivery_is_still_pending_reads_not_confirmed(
+        self, mock_sleep, kind
+    ):
+        """The server persists the deferred-init failure (status ERROR) before it
+        writes the initial-delivery verdict, so a poll can see ERROR while
+        delivery is still pending. The task may already have been typed, so the
+        CLI must not say it was not delivered (#882)."""
+        import click
+
+        from cli_agent_orchestrator.utils.terminal import wait_for_initial_delivery
+
+        sequence = [
+            self._resp({"status": "unknown", "initial_delivery": {"state": "pending"}}),
+            self._resp(
+                {
+                    "status": "error",
+                    "initial_delivery": {"state": "pending"},
+                    "deferred_init_failure": {
+                        "kind": kind,
+                        "message": "The message may already have reached the worker.",
+                    },
+                }
+            ),
+        ]
+        with patch("cli_agent_orchestrator.utils.terminal.api_http.get", side_effect=sequence):
+            with pytest.raises(click.ClickException) as excinfo:
+                wait_for_initial_delivery("t1", timeout=60)
+        text = str(excinfo.value)
+        assert "not delivered" not in text
+        assert "message was delivered" not in text
+        assert "was not confirmed" in text
+        assert f"({kind})" in text
+        assert "ERROR" in text
+        assert "may already have reached the worker" in text
+
     @patch("cli_agent_orchestrator.utils.terminal.time.sleep")
     def test_times_out_with_a_message_naming_the_terminal(self, mock_sleep):
         import click
