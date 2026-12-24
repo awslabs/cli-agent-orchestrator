@@ -443,6 +443,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 report.imported += 1
             return
 
+        from cli_agent_orchestrator.services.memory_service import MemoryNoteBusyError
+
         try:
             if exists and conflict_policy == "replace":
                 asyncio.run(
@@ -466,7 +468,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     _background_compile=False,  # this loop ends with the save
                 )
             )
-        except ValueError as e:
+        except (ValueError, MemoryNoteBusyError) as e:
             # store()'s own validation (incl. its federated gate) — the
             # message carries pattern names / field names only, no content.
             logger.warning("okf_import_store_rejected key=%s", key)

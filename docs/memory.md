@@ -662,6 +662,10 @@ completed the forget operation, not necessarily that a vault file was removed.
 For a vault-backed memory, CAO de-indexes the note and retains its file; inspect
 the returned `path` for the retained vault location.
 
+If another process is using the same note, for example saving, healing or
+repairing it, forget waits up to 2 seconds for it, then changes nothing and fails
+with "Memory note '<key>' is busy; try again shortly."
+
 ```
 memory_forget(
   key="testing-framework",
