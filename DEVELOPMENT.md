@@ -468,7 +468,7 @@ Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:
 - **Dependency Security**: Full locked npm, Bun, uv, and Cargo graphs, including dev dependencies and unfixed advisories, scanned; every HIGH/CRITICAL finding in the shipped set (measured from the builds) a malware advisory anywhere, a toolchain HIGH/CRITICAL with a fix that the PR adds or changes, or any scan/producer/completeness error blocks, while other toolchain-only findings are reported without blocking. Also verifies the installed dependency mitigations. The Python 3.12 unit job runs a real-Trivy dev-inventory regression; see [SECURITY.md](SECURITY.md#full-dependency-gate).
 - **Dependency review**: License and vulnerability checks on PRs
 - **CAO Shelf apps**: Backend tests (shelf-core, Kiro Crew, Hermes routes), page builds (Kiro Crew and Hermes: type check, lint, unit tests, Vite build, bundle guard, drift check), dependency security gate, and Python 3.11 re-run
-- **Hermes CAO Shelf page**: The Hermes page build pipeline (type check, lint, vitest, build, bundle guard, drift check) and the jsdom page tests, on a lighter runner without Python
+- **Hermes CAO Shelf page**: The Hermes page build pipeline (type check, lint, vitest, build, bundle guard, drift check) and the jsdom page tests. The job sets up no Python environment (no uv) and uses the runner's system `python3` for the inputs hash
 - **Filtered jobs**: On PRs, `changed-paths` selects four provider test/lint pairs, both robotics examples, and the docs build by path. Pushes to `main` and merge queue entries run all of them; `filtered-gate` checks their results before `ci-gate`. Release preflight therefore checks every filtered job on the release commit.
 
 ### Provider-Specific CI Jobs (path-selected)

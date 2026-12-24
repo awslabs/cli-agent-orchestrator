@@ -29,6 +29,9 @@ the example folder.
 
 ## Build the page
 
+Prerequisites: Node 20.19+ or 22.12+ (Vite requires it), and `python3` (the build
+writes the inputs hash).
+
 ```bash
 cd apps/cao-shelf/hermes/ui
 npm ci

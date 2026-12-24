@@ -193,14 +193,14 @@ Keep these points in mind:
   opens its reply with a brief of what happened in between.
 - **End relay** on the card stops the chat, never the CAO session.
 
-When CAO did not apply the model and you chose remote control, the chat opens
-only when you select **Open chat**.
-
 To start a session and remote control it at once, tick **and remote control
 it** in the Start dialog, then tick **I accept this risk**. The full behaviour
 is in [Remote control](../examples/ui/apps/cao-shelf/kiro-crew/README.md#remote-control),
 and the relay texts are in the
 [remote control contract](../apps/cao-shelf/shelf-core/api-contract.md#remote-control).
+
+When CAO did not apply the model and you chose remote control, the chat opens
+only when you select **Open chat**.
 
 ## Security notes
 
