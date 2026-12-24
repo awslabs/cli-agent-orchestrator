@@ -117,8 +117,12 @@ def _path_segment(value: str) -> str:
 #     (WORKFLOW_EVENTS_MCP_MAX_SECONDS), then one more read of up to 60 s, since the window is
 #     checked only when a line arrives: about 175 s at worst, 115 s when the response is prompt;
 #   - ``assign_elastic``: the broker POST reads up to 360 s; the assignment waits for the worker,
-#     120 s by default (CAO_ELASTIC_WORKER_READY_WAIT).
-# ``handoff`` and ``assign`` still run on the event loop; that is out of scope here.
+#     120 s by default (CAO_ELASTIC_WORKER_READY_WAIT);
+#   - ``handoff``: the run-step POST reads up to ``timeout + 180`` s, 780 s by default and
+#     3780 s at the tool's timeout cap, in one ``to_thread`` hop with the claim and context
+#     resolution before it (issue #1898);
+#   - ``assign``: creating the worker waits out provider readiness server-side, bounded by
+#     the synchronous-create timeout.
 #
 # 8 threads: one MCP process per terminal serves one agent, which rarely holds more than a few
 # runs at once. When the pool is full a further call queues, with no bound beyond a worker freeing
@@ -510,7 +514,7 @@ if ENABLE_WORKING_DIRECTORY:
         Returns:
             HandoffResult with success status, message, and agent output
         """
-        denied = _tool_denied_reason("handoff")
+        denied = await asyncio.to_thread(_tool_denied_reason, "handoff")
         if denied:
             return HandoffResult(success=False, message=denied, output=None, terminal_id=None)
         return await _handoff_impl(
@@ -625,7 +629,7 @@ else:
         Returns:
             HandoffResult with success status, message, and agent output
         """
-        denied = _tool_denied_reason("handoff")
+        denied = await asyncio.to_thread(_tool_denied_reason, "handoff")
         if denied:
             return HandoffResult(success=False, message=denied, output=None, terminal_id=None)
         return await _handoff_impl(
@@ -789,10 +793,11 @@ if not TASKS_ENABLED and ENABLE_WORKING_DIRECTORY:
             description=_expect_callback_field_desc,
         ),
     ) -> Dict[str, Any]:
-        denied = _tool_denied_reason("assign")
+        denied = await asyncio.to_thread(_tool_denied_reason, "assign")
         if denied:
             return {"success": False, "error": denied}
-        return _assign_impl(
+        return await asyncio.to_thread(
+            _assign_impl,
             agent_profile,
             message,
             working_directory,
@@ -832,10 +837,11 @@ elif not TASKS_ENABLED:
             description=_expect_callback_field_desc,
         ),
     ) -> Dict[str, Any]:
-        denied = _tool_denied_reason("assign")
+        denied = await asyncio.to_thread(_tool_denied_reason, "assign")
         if denied:
             return {"success": False, "error": denied}
-        return _assign_impl(
+        return await asyncio.to_thread(
+            _assign_impl,
             agent_profile,
             message,
             None,
@@ -1006,10 +1012,11 @@ if TASKS_ENABLED:
             ] = None,
             expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:
-            denied = _tool_denied_reason("assign")
+            denied = await asyncio.to_thread(_tool_denied_reason, "assign")
             if denied:
                 return {"success": False, "error": denied}
-            return _assign_impl(
+            return await asyncio.to_thread(
+                _assign_impl,
                 agent_profile,
                 message,
                 working_directory,
@@ -1049,10 +1056,11 @@ if TASKS_ENABLED:
             ] = None,
             expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:
-            denied = _tool_denied_reason("assign")
+            denied = await asyncio.to_thread(_tool_denied_reason, "assign")
             if denied:
                 return {"success": False, "error": denied}
-            return _assign_impl(
+            return await asyncio.to_thread(
+                _assign_impl,
                 agent_profile,
                 message,
                 None,

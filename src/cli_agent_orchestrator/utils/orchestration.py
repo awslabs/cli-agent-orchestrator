@@ -22,6 +22,7 @@ FastMCP server construction and tool registration (a side-effecting, heavier
 import a short-lived CLI process has no reason to pay for).
 """
 
+import asyncio
 import logging
 import os
 import re
@@ -1780,7 +1781,7 @@ def _extract_error_detail(response: requests.Response, fallback: str) -> str:
 _CLIENT_TIMEOUT_HEADROOM = 180
 
 
-async def _run_step_and_build_result(
+def _run_step_and_build_result_sync(
     payload: Dict[str, Any],
     agent_profile: str,
     provider: Optional[str],
@@ -2018,6 +2019,42 @@ async def _run_step_and_build_result(
         memory_written=data.get("memory_written"),
         memory_receipt_error=data.get("memory_receipt_error"),
         terminal_id=terminal_id,
+    )
+
+
+async def _run_step_and_build_result(
+    payload: Dict[str, Any],
+    agent_profile: str,
+    provider: Optional[str],
+    timeout: int,
+    start_time: float,
+    base_url: str = API_BASE_URL,
+    target_host: Optional[str] = None,
+    *,
+    response_sink: Optional[Callable[[requests.Response], None]] = None,
+    caller_deletes_terminal: bool = False,
+) -> HandoffResult:
+    """``_run_step_and_build_result_sync`` off the event loop (issue #1898).
+
+    The sync body holds the ``requests.post`` to ``/terminals/run-step`` for up
+    to ``timeout + _CLIENT_TIMEOUT_HEADROOM`` (780 s by default), plus the
+    remote-cleanup DELETE on its failure paths. Running the whole body in one
+    thread hop keeps every ``except`` branch and returned ``HandoffResult`` --
+    including the ``requests.Timeout`` to ``job_id`` recovery path -- exactly
+    as the sync code builds it, while the loop stays free to serve other tool
+    calls from the same agent.
+    """
+    return await asyncio.to_thread(
+        _run_step_and_build_result_sync,
+        payload,
+        agent_profile,
+        provider,
+        timeout,
+        start_time,
+        base_url=base_url,
+        target_host=target_host,
+        response_sink=response_sink,
+        caller_deletes_terminal=caller_deletes_terminal,
     )
 
 
@@ -2260,7 +2297,7 @@ def _notify_terminal_id(on_terminal_id: Optional[Callable[[str], None]], termina
         )
 
 
-async def _handoff_impl(
+def _handoff_impl_sync(
     agent_profile: str,
     message: str,
     timeout: int = 600,
@@ -2522,7 +2559,7 @@ async def _handoff_impl(
                 payload["engine"] = engine
             if model and model.strip():
                 payload["model"] = model
-            result = await _run_step_and_build_result(
+            result = _run_step_and_build_result_sync(
                 payload,
                 agent_profile,
                 None if auto else provider,
@@ -2663,7 +2700,7 @@ async def _handoff_impl(
         }
         if provider == ProviderType.KIRO_CLI.value and engine is not None:
             payload["engine"] = engine
-        result = await _run_step_and_build_result(
+        result = _run_step_and_build_result_sync(
             payload,
             agent_profile,
             provider,
@@ -2761,6 +2798,50 @@ async def _handoff_impl(
         return HandoffResult(
             success=False, message=f"Handoff failed: {str(e)}", output=None, terminal_id=terminal_id
         )
+
+
+async def _handoff_impl(
+    agent_profile: str,
+    message: str,
+    timeout: int = 600,
+    working_directory: Optional[str] = None,
+    engine: Optional[str] = None,
+    model: Optional[str] = None,
+    use_worktree: bool = False,
+    on_terminal_id: Optional[Callable[[str], None]] = None,
+    wait: bool = True,
+    idempotency_key: Optional[str] = None,
+    target_host: Optional[str] = None,
+    description: Optional[str] = None,
+    memory: Optional[Dict[str, Any]] = None,
+) -> HandoffResult:
+    """``_handoff_impl_sync`` off the event loop (issue #1898).
+
+    The whole implementation is synchronous HTTP: the ephemeral claim, the
+    provider/context resolution, the run-step POST (up to ``timeout +
+    _CLIENT_TIMEOUT_HEADROOM``), and on the early-terminal-id path the create,
+    briefing read and teardown delete. Threading only the run-step POST would
+    leave those shorter calls on the MCP server's loop, so the body runs in
+    one thread hop and the loop stays free for other tool calls from the same
+    agent. ``on_terminal_id`` therefore fires on that worker thread. Results
+    and error messages are the sync body's own, unchanged.
+    """
+    return await asyncio.to_thread(
+        _handoff_impl_sync,
+        agent_profile,
+        message,
+        timeout,
+        working_directory,
+        engine=engine,
+        model=model,
+        use_worktree=use_worktree,
+        on_terminal_id=on_terminal_id,
+        wait=wait,
+        idempotency_key=idempotency_key,
+        target_host=target_host,
+        description=description,
+        memory=memory,
+    )
 
 
 def _assign_remote(

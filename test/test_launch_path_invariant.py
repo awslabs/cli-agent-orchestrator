@@ -101,7 +101,7 @@ OPERATOR_PATHS: Dict[str, str] = {
         "declared ceiling like POST /sessions; the sibling route keeps requiring "
         "caller_id (test_delegation_api.py pins both)"
     ),
-    "cli_agent_orchestrator/utils/orchestration.py::_run_step_and_build_result": (
+    "cli_agent_orchestrator/utils/orchestration.py::_run_step_and_build_result_sync": (
         "posts the payload _handoff_impl builds, which carries caller_id locally "
         "and caller_ceiling for target_host (test_handoff.py, test_remote_target.py, "
         "test_delegation_remote.py pin both)"

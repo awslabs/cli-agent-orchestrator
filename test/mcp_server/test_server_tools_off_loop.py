@@ -1,4 +1,4 @@
-"""The cao-mcp-server tools must not run their HTTP calls on the event loop (issue #1883).
+"""The cao-mcp-server tools must not run their HTTP calls on the event loop (#1883, #1898).
 
 Every tool in ``mcp_server/server.py`` is a coroutine served by one FastMCP event loop. A
 blocking ``requests`` call made straight from a coroutine stops that loop, so while one tool
@@ -16,6 +16,12 @@ hold the main server's tools to the same rule, with the same two checks:
 case: it fails on any ``async def`` in ``server.py`` that calls ``requests.<verb>`` outside a
 thread hop (``asyncio.to_thread`` or ``_long_to_thread``), including for a tool this file has no
 case for yet.
+
+``test_every_registered_async_tool_has_an_off_loop_case`` audits the table itself: a
+registered ``async def`` tool in ``server.py`` with no ``CASES`` row and no named exception
+fails, so a tool added tomorrow cannot skip the probe the way ``read_inbox`` did. The plain
+``def`` tools are probed through FastMCP dispatch instead of exempted, so the threadpool hop
+FastMCP gives them today is tested rather than assumed.
 
 The task tools exist only when ``tasks.enabled`` is true at import. The case table reaches
 them through the ``task_server`` fixture, a second copy of ``server.py`` run in this process
@@ -150,8 +156,24 @@ def _answer(verb: str, url: str) -> _Resp:
         return _Resp(200, [_INBOX_ROW])
     if path.endswith("/inbox/messages"):
         return _Resp(200, {"success": True, "delivery": "delivered"})
+    if path == "/terminals/run-step":
+        return _Resp(200, {"terminal_id": WORKER, "last_message": "done", "torn_down": True})
     if re.search(r"/terminals/[^/]+$", path):
         return _Resp(200, _terminal_row(path.rsplit("/", 1)[-1]))
+    if path == "/ephemeral-agents" and verb == "post":
+        return _Resp(201, {"success": True, "name": "eph-1"})
+    if path.startswith("/handoff-results/"):
+        return _Resp(
+            200,
+            {
+                "state": "completed",
+                "terminal_id": WORKER,
+                "last_message": "done",
+                "error_message": None,
+            },
+        )
+    if verb == "post" and path.startswith("/sessions/") and path.endswith("/terminals"):
+        return _Resp(200, _terminal_row(WORKER))
     if path == "/outcomes":
         if verb == "post":
             return _Resp(200, {"outcome": {"id": 7}, "launch_linked": False})
@@ -537,6 +559,74 @@ CASES: List[Tuple[str, Dict[str, Any], _Setup, List[Tuple[str, str]]]] = [
         None,
         [("get", "/backlog/workplaces/w/items"), ("post", f"/items/{_ITEM_ID}/start")],
     ),
+    # --- the delegation tools (#1898): the allowlist gate, then the whole sync body ---
+    (
+        "handoff",
+        {
+            "agent_profile": "developer",
+            "message": "m",
+            "memory": None,
+            "timeout": 60,
+            "engine": None,
+            "model": None,
+            "use_worktree": False,
+            "target_host": None,
+            "description": None,
+        },
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("post", "/terminals/run-step")],
+    ),
+    (
+        "assign",
+        {
+            "agent_profile": "developer",
+            "message": "m",
+            "memory": None,
+            "engine": None,
+            "model": None,
+            "use_worktree": False,
+            "target_host": None,
+            "description": None,
+            "expect_callback": True,
+        },
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("post", "/sessions/cao-session/terminals")],
+    ),
+    # ``assign_task`` is the tasks-enabled registration of the ``assign`` tool; it lives in
+    # the ``task_server`` copy, like the task tools above.
+    (
+        "assign_task",
+        {
+            "agent_profile": "developer",
+            "message": "m",
+            "task_id": None,
+            "memory": None,
+            "engine": None,
+            "model": None,
+            "use_worktree": False,
+            "target_host": None,
+            "description": None,
+            "expect_callback": True,
+        },
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("post", "/sessions/cao-session/terminals")],
+    ),
+    # Registered through a custom Tool subclass, not ``@mcp.tool()``; already threaded.
+    (
+        "create_ephemeral_agent",
+        {
+            "purpose": "reviewer",
+            "brief": "b",
+            "tools": None,
+            "provider": None,
+            "model_tier": None,
+            "effort": None,
+            "description": None,
+            "memory_family": None,
+        },
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("post", "/ephemeral-agents")],
+    ),
     # --- branches the rows above do not reach, each named so CHECKS can say what it proves ---
     pytest.param(
         "report_outcome",
@@ -594,6 +684,19 @@ def _backlog_answered_ok(result: Any, calls: _Calls) -> None:
     assert isinstance(result, dict) and result.get("ok") is True, result
 
 
+def _handoff_succeeded(result: Any, calls: _Calls) -> None:
+    assert result.success is True and result.output == "done", result
+    assert result.terminal_id == WORKER, result
+
+
+def _assigned(result: Any, calls: _Calls) -> None:
+    assert result.get("success") is True and result.get("terminal_id") == WORKER, result
+
+
+def _ephemeral_created(result: Any, calls: _Calls) -> None:
+    assert result == {"success": True, "name": "eph-1"}, result
+
+
 def _read_the_inbox(result: Any, calls: _Calls) -> None:
     """The tool marked the message, then read the page: not a refusal half way."""
     assert isinstance(result, dict) and result.get("success") is True, result
@@ -603,6 +706,10 @@ def _read_the_inbox(result: Any, calls: _Calls) -> None:
 
 #: What each named row above must also show, beyond "every call ran off the loop".
 CHECKS: Dict[str, Callable[[Any, _Calls], None]] = {
+    "handoff": _handoff_succeeded,
+    "assign": _assigned,
+    "assign_task": _assigned,
+    "create_ephemeral_agent": _ephemeral_created,
     "read_inbox": _read_the_inbox,
     "backlog_list": _backlog_answered_ok,
     "backlog_get": _backlog_answered_ok,
@@ -638,7 +745,7 @@ async def test_tool_http_calls_run_off_the_event_loop(
     """
     if setup is not None:
         setup(monkeypatch)
-    if tool_name.startswith("task_"):
+    if tool_name.startswith("task_") or tool_name == "assign_task":
         owner = request.getfixturevalue("task_server")
     elif tool_name.startswith("backlog_"):
         owner = backlog_tools
@@ -693,6 +800,196 @@ async def test_two_tools_run_concurrently(monkeypatch: pytest.MonkeyPatch, calls
 
     assert status["ok"] is True and status["run_id"] == "x"
     assert created["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_long_handoff_does_not_block_another_tool(
+    monkeypatch: pytest.MonkeyPatch, calls: _Calls
+) -> None:
+    """A handoff held in its run-step POST leaves the loop free for another tool (#1898).
+
+    The patched POST reports that it has started, then holds until the test releases it.
+    ``workflow_status`` must complete while the handoff is still held; on the loop thread
+    it could not even start. Events order every step, so there are no sleeps to race.
+    """
+    entered = threading.Event()
+    release = threading.Event()
+    recorded_post = calls.hook("post")
+
+    def _held_post(url: str, *args: Any, **kwargs: Any) -> _Resp:
+        if "/terminals/run-step" not in url:
+            return recorded_post(url, *args, **kwargs)
+        calls.calls.append(("post", url, threading.get_ident()))
+        entered.set()
+        assert release.wait(10), "the test never released the handoff"
+        return _answer("post", url)
+
+    monkeypatch.setattr(server.requests, "post", _held_post)
+    loop_thread = threading.get_ident()
+    handoff = asyncio.create_task(
+        server.handoff(
+            agent_profile="developer",
+            message="m",
+            memory=None,
+            timeout=60,
+            engine=None,
+            model=None,
+            use_worktree=False,
+            target_host=None,
+            description=None,
+        )
+    )
+    try:
+        assert await asyncio.wait_for(asyncio.to_thread(entered.wait, 10), 15)
+        status = await asyncio.wait_for(server.workflow_status(run_id="x"), 10)
+        assert status["ok"] is True and status["run_id"] == "x"
+        assert not handoff.done(), "the handoff finished before it was released"
+    finally:
+        release.set()
+    result = await asyncio.wait_for(handoff, 10)
+    assert result.success is True and result.output == "done", result
+    on_loop = [(verb, url) for verb, url, thread in calls.calls if thread == loop_thread]
+    assert not on_loop, f"requests ran on the event loop thread: {on_loop}"
+
+
+#: The plain ``def`` tools, with the HTTP calls each must make. ``find_profiles`` makes
+#: none -- it searches the local profile store -- so its row proves the search itself ran
+#: off the loop, recorded by the patched ``search_profiles`` in the test below.
+SYNC_CASES: List[Tuple[str, Dict[str, Any], List[Tuple[str, str]]]] = [
+    (
+        "delete_terminal",
+        {"terminal_id": WORKER},
+        [("get", f"/terminals/{WORKER}"), ("delete", f"/terminals/{WORKER}")],
+    ),
+    ("get_handoff_result", {"job_id": "job1"}, [("get", "/handoff-results/job1")]),
+    ("find_profiles", {"query": "dev", "limit": 5}, []),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_name, kwargs, expected", SYNC_CASES, ids=[case[0] for case in SYNC_CASES]
+)
+async def test_sync_tools_run_off_the_event_loop_through_fastmcp(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: _Calls,
+    tool_name: str,
+    kwargs: Dict[str, Any],
+    expected: List[Tuple[str, str]],
+) -> None:
+    """Plain ``def`` tools run in FastMCP's thread pool, probed rather than assumed.
+
+    Called directly, a sync tool runs on the caller's thread and proves nothing: the
+    threadpool hop is FastMCP's dispatch, so these go through an in-memory ``Client``.
+    If a FastMCP change (or a conversion to ``async def`` without ``to_thread``) put one
+    back on the loop, its HTTP calls -- or, for ``find_profiles``, its search -- would
+    record the loop thread here.
+    """
+    from cli_agent_orchestrator.services import profile_search
+
+    searched_on: List[int] = []
+
+    def _search(query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        searched_on.append(threading.get_ident())
+        return []
+
+    monkeypatch.setattr(profile_search, "search_profiles", _search)
+    loop_thread = threading.get_ident()
+    async with Client(server.mcp) as client:
+        await client.call_tool(tool_name, kwargs)
+
+    for verb, fragment in expected:
+        assert calls.seen(verb, fragment), (
+            f"{tool_name} made no requests.{verb} call to {fragment}; "
+            f"saw {[(v, u) for v, u, _ in calls.calls]}"
+        )
+    on_loop = [(verb, url) for verb, url, thread in calls.calls if thread == loop_thread]
+    assert not on_loop, f"{tool_name}: requests ran on the event loop thread: {on_loop}"
+    if tool_name == "find_profiles":
+        assert searched_on and loop_thread not in searched_on, searched_on
+
+
+#: Registered async tools with no ``CASES`` row, and why each is still probed. Keep this
+#: short: a row in ``CASES`` is the default, and an entry here must name the test that
+#: covers the tool instead.
+_OFF_LOOP_CASE_EXCEPTIONS: Dict[str, str] = {
+    "assign_elastic": "probed by test_assign_elastic_keeps_its_two_steps_on_the_default_pool",
+}
+
+
+def _registered_tools() -> Tuple[set, set]:
+    """(async, sync) tool names registered in ``server.py``, read from its source.
+
+    Registration shapes in that file: ``@mcp.tool(...)`` (with a ``name=`` override --
+    ``assign_task`` registers as ``assign``), ``@_register_*`` helpers, and
+    ``create_ephemeral_agent``, advertised through ``Tool.from_function`` and run by a
+    custom ``Tool`` subclass. Conditional branches register the same names more than
+    once; the sets collapse them. The backlog tools are defined in ``backlog_tools.py``
+    and registered by assignment, so they are outside this enumeration; their ``CASES``
+    rows are asserted separately below.
+    """
+    tree = ast.parse(Path(server.__file__).read_text())
+    async_names: set = set()
+    sync_names: set = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("Tool.from_function"):
+            if node.args and isinstance(node.args[0], ast.Name):
+                async_names.add(node.args[0].id)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in node.decorator_list:
+            # ``@_register_memory_map`` / ``@_register_memory_restore`` register the
+            # function they wrap, conditionally on the memory-entities configuration.
+            if isinstance(decorator, ast.Name) and decorator.id.startswith("_register_"):
+                target = async_names if isinstance(node, ast.AsyncFunctionDef) else sync_names
+                target.add(node.name)
+                continue
+            if not isinstance(decorator, ast.Call):
+                continue
+            if ast.unparse(decorator.func) != "mcp.tool":
+                continue
+            name = node.name
+            for keyword in decorator.keywords:
+                if keyword.arg == "name" and isinstance(keyword.value, ast.Constant):
+                    name = str(keyword.value.value)
+            target = async_names if isinstance(node, ast.AsyncFunctionDef) else sync_names
+            target.add(name)
+    return async_names, sync_names
+
+
+def test_every_registered_async_tool_has_an_off_loop_case() -> None:
+    """No registered async tool may skip the off-loop probe unnoticed.
+
+    ``CASES`` is maintained by hand, and ``read_inbox`` was added to the server while
+    #1892 was open and missed until review. A tool added tomorrow now fails here until
+    it gets a ``CASES`` row or a named exception. The exceptions are audited too: one
+    for a tool that no longer exists, or that gained a row, is stale and fails.
+    """
+    async_names, sync_names = _registered_tools()
+    assert async_names and sync_names, "no tools enumerated from server.py"
+    # ``pytest.param`` rows carry their values under ``.values``; plain rows are tuples.
+    case_names = {getattr(case, "values", case)[0] for case in CASES}
+    # ``assign_task`` is a function name, not a registered name: it registers as
+    # ``assign`` when tasks are enabled, and its row probes that registration.
+    case_names.discard("assign_task")
+    backlog_names = {"backlog_list", "backlog_get", "backlog_request", "backlog_start"}
+    assert backlog_names <= case_names, "a backlog tool lost its off-loop case"
+
+    missing = async_names - case_names - set(_OFF_LOOP_CASE_EXCEPTIONS)
+    assert not missing, (
+        f"registered async tools with no off-loop case: {sorted(missing)}; "
+        "add a CASES row or a named exception with the covering test"
+    )
+    stale = set(_OFF_LOOP_CASE_EXCEPTIONS) - async_names
+    assert not stale, f"off-loop exceptions for tools that no longer exist: {sorted(stale)}"
+    covered = set(_OFF_LOOP_CASE_EXCEPTIONS) & case_names
+    assert not covered, f"off-loop exceptions that now have a CASES row: {sorted(covered)}"
+    unknown = case_names - async_names - backlog_names
+    assert not unknown, f"CASES rows for tools server.py does not register: {sorted(unknown)}"
+    assert {case[0] for case in SYNC_CASES} == sync_names, (
+        "the sync-tool probe must cover every plain def tool server.py registers: "
+        f"registered {sorted(sync_names)}, probed {sorted(case[0] for case in SYNC_CASES)}"
+    )
 
 
 @pytest.mark.asyncio
