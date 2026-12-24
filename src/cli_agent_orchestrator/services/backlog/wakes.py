@@ -1,15 +1,17 @@
-"""Slice 3 (3a-1, 3a-2, 3c): the wake rule, the pass, the claim, the ledger, late items and status.
+"""Slice 3: the wake rule, the pass, the claim, the message, the ledger, late items and status.
 
-The claim is the one path that delivers here: the conductor's Stop hook asks for ready work when a
-turn ends (§4). There is no inbox message yet (3b). The pass and the claim write only the wake
-tables and their events, never an item, projection, attempt or request row, and never bump
-``input_revision``.
+Two paths deliver. The conductor's Stop hook asks for ready work when a turn ends (§4), and with
+``backlog.wake.message`` on, a pass stores one inbox message for an idle conductor (§3). The pass
+and the claim write only the wake tables and their events, never an item, projection, attempt or
+request row, and never bump ``input_revision``. The inbox's rows are written only by its own
+functions, with no transaction open here: they use their own session on the same file.
 """
 
 import json
 import logging
 import sqlite3
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +47,15 @@ STATUSES = (
 PATHS = ("message", "stop_hook", "dry_run")
 # The claim's waits, for the workplace lock and for the database, fit the hook's 3 s together.
 CLAIM_WAIT_SECONDS = 0.5
+# The inbox marks a message delivered before it types it, and may put it back.
+PASTE_SETTLE_MS = 30_000
+MAX_STALE_WITHDRAWALS = 3
+MAX_FAILURES = 3
+# While `failing`, one message this often finds out whether the conductor can be reached again.
+PROBE_MS = 3_600_000
+# Kept in the inbox row, so a crash after a withdrawal still reads as one.
+WITHDRAWN = "withdrawn by the backlog"
+WITHDRAWN_STALE = "withdrawn by the backlog: not typed in time"
 
 
 @dataclass(frozen=True)
@@ -58,6 +69,12 @@ class WakeSettings:
     min_interval_ms: int = 300_000
     max_items: int = 3
     late_ready_ms: int = 21_600_000
+    message: bool = False
+
+    @property
+    def sends(self) -> bool:
+        """Whether a pass stores messages. Without it nothing below reads or writes the inbox."""
+        return self.mode == "on" and self.message
 
     @property
     def active(self) -> bool:
@@ -80,6 +97,7 @@ class WakeSettings:
             numbers["wake_min_interval_seconds"] * 1000,
             numbers["wake_max_items"],
             numbers["wake_late_ready_hours"] * 3_600_000,
+            numbers.get("wake_message") is True,
         )
 
 
@@ -152,6 +170,8 @@ def _workplace_row(connection: sqlite3.Connection, slug: str) -> dict[str, Any]:
         "last_skip_reason": None,
         "last_change_at": None,
         "message_path": "ok",
+        "consecutive_failures": 0,
+        "stale_withdrawals": 0,
     }
 
 
@@ -280,7 +300,7 @@ def evaluate(
 def workplace_gate(
     settings: WakeSettings, gate: str, launch: int | None, row: dict[str, Any], now: int
 ) -> str | None:
-    """The first closed workplace gate, or None. 3b adds the message path's own three."""
+    """The first closed workplace gate that both paths share, or None."""
     if not settings.active:
         return "mode_off"
     if settings.mode == "on" and gate != "live":
@@ -294,6 +314,34 @@ def workplace_gate(
     ):
         return "conductor_spacing"
     return None
+
+
+def _closed(
+    connection: sqlite3.Connection,
+    slug: str,
+    settings: WakeSettings,
+    gate: str,
+    launch: int | None,
+    row: dict[str, Any],
+    now: int,
+) -> str | None:
+    """The first closed gate for a pass. The message path's own gates never close the claim."""
+    closed = workplace_gate(settings, gate, launch, row, now)
+    if closed is not None or not settings.sends:
+        return closed
+    path = row["message_path"]
+    if path == "failing":
+        # A try that was taken back counts as well. One in the future would hide the newer ones.
+        (tried,) = connection.execute(
+            """SELECT MAX(created_at) FROM backlog_wakes
+               WHERE workplace=? AND conductor_launch_id=? AND path='message' AND created_at<=?""",
+            (slug, launch, now),
+        ).fetchone()
+        if any(_within(at, now, PROBE_MS) for at in (tried, row["last_real_wake_at"])):
+            return "wake_failing"
+    if not _on_its_way(connection, slug, launch):
+        return "outstanding_message" if _waits_elsewhere(connection, slug, launch, now) else None
+    return "outstanding_message" if path == "ok" else f"wake_{path}"
 
 
 def _within(last: int | None, now: int, limit_ms: int) -> bool:
@@ -312,6 +360,9 @@ _SKIPS: dict[str, SkipReason] = {
     "conductor_unbound": "conductor_unbound",
     "conductor_spacing": "conductor_spacing",
     "no_wake_ready": "no_wake_ready",
+    "outstanding_message": "outstanding_message",
+    "wake_failing": "wake_failing",
+    "wake_stalled": "wake_stalled",
 }
 
 
@@ -326,10 +377,14 @@ def after_refresh(
     server_instance_id: str,
     mirror: bool,
     now: int,
-) -> None:
-    """The wake pass after a successful refresh, under its lock. It never raises into refresh."""
+    sending: Collection[str] = (),
+) -> "Send | None":
+    """The wake pass after a successful refresh, under its lock. It never raises into refresh.
+
+    It returns the message to send once the lock is released, if there is one.
+    """
     try:
-        _pass(
+        return _pass(
             database,
             slug,
             settings,
@@ -339,18 +394,20 @@ def after_refresh(
             server_instance_id=server_instance_id,
             mirror=mirror,
             now=now,
+            sending=sending,
         )
     except sqlite3.OperationalError as exc:
         if "locked" in str(exc).lower() or "busy" in str(exc).lower():
             # Best effort: the refresh holds the workplace lock, so it doesn't wait for the database
             # again just to record the skip. The next pass decides afresh.
             logger.warning("Backlog wake pass skipped (db_busy)")
-            return
+            return None
         logger.warning("Backlog wake pass skipped (%s)", type(exc).__name__)
         _skip_safely(database, slug, "pass_error", now, mirror)
     except Exception as exc:
         logger.warning("Backlog wake pass failed (%s)", type(exc).__name__)
         _skip_safely(database, slug, "pass_error", now, mirror)
+    return None
 
 
 def _skip_safely(database: Path, slug: str, reason: SkipReason, now: int, mirror: bool) -> None:
@@ -440,15 +497,20 @@ def _pass(
     server_instance_id: str,
     mirror: bool,
     now: int,
-) -> None:
+    sending: Collection[str],
+) -> "Send | None":
     """W1: one write transaction. Nothing is written when nothing changed (§2.2)."""
+    if settings.sends:
+        _take_back(database, slug, settings, max_heavy, sending, now)
     with connect(database, "write") as connection:
+        if settings.sends:
+            _sync(connection, slug, sending, now, mirror)
         row = _workplace_row(connection, slug)
         if store.workplace(connection, slug).input_revision != committed:
             # Something wrote after the refresh this pass follows; its hint brings the next pass.
             if _skip(connection, slug, row, "projection_moved", now, mirror):
                 _touch(connection, slug, now)
-            return
+            return None
         gate, launch = conductor_gate(connection, slug)
         changed = _episodes(connection, slug, now)
         if (gate == "live") == (row["unbound_since"] is not None):
@@ -459,8 +521,22 @@ def _pass(
             )
             changed = True
         found, selection = evaluate(connection, slug, settings, max_heavy, now)
-        closed = workplace_gate(settings, gate, launch, row, now)
-        if settings.simulated and closed is None and selection:
+        closed = _closed(connection, slug, settings, gate, launch, row, now)
+        outgoing = None
+        if settings.sends and closed is None and launch is not None:
+            outgoing = _message(
+                connection,
+                slug,
+                _fitting(slug, selection),
+                launch=launch,
+                refresh_id=refresh_id,
+                server_instance_id=server_instance_id,
+                mirror=mirror,
+                now=now,
+            )
+        if outgoing is not None:
+            changed = True
+        elif settings.simulated and closed is None and selection:
             _dry_run(
                 connection,
                 slug,
@@ -473,15 +549,16 @@ def _pass(
                 now=now,
             )
             changed = True
-        elif settings.simulated or closed is not None:
-            # In `on` an open pass writes no wake row and no skip: it keeps episodes and late
-            # current for the claim, which is what delivers.
+        elif settings.simulated or settings.sends or closed is not None:
+            # In `on` without messages an open pass writes no wake row and no skip: it keeps
+            # episodes and late current for the claim, which is what delivers.
             reason = _SKIPS.get(closed or "no_wake_ready", "pass_error")
             changed = _skip(connection, slug, row, reason, now, mirror) or changed
         changed = _mark_late(connection, slug, found, settings, now, mirror) or changed
         if changed:
             _ensure_workplace(connection, slug)
             _touch(connection, slug, now)
+        return outgoing
 
 
 def _late_reason(candidate: Candidate, settings: WakeSettings, now: int) -> LateReason | None:
@@ -582,7 +659,7 @@ def _record_wake(
     slug: str,
     selection: list[Candidate],
     *,
-    path: Literal["dry_run", "stop_hook"],
+    path: Literal["dry_run", "stop_hook", "message"],
     status: str,
     gate: str,
     launch: int | None,
@@ -591,21 +668,37 @@ def _record_wake(
     server_instance_id: str,
     mirror: bool,
     now: int,
+    terminal_id: str | None = None,
 ) -> str:
-    """One final ledger row with its items, counts and events. Each path counts in its own columns."""
+    """One ledger row with its items, counts and events. Dry-run counts in its own columns.
+
+    Every row but a message's is final. ``terminal_id`` is a message's address.
+    """
     wake_id = uuid4().hex
     simulated = path == "dry_run"
     connection.execute(
         """INSERT INTO backlog_wakes
            (workplace,wake_id,path,status,conductor_launch_id,conductor_gate,refresh_id,
-            idempotency_key,created_at,server_instance_id)
-           VALUES (?,?,?,?,?,?,?,?,?,?)""",
-        (slug, wake_id, path, status, launch, gate, refresh_id, key, now, server_instance_id),
+            idempotency_key,created_at,server_instance_id,conductor_terminal_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            slug,
+            wake_id,
+            path,
+            status,
+            launch,
+            gate,
+            refresh_id,
+            key,
+            now,
+            server_instance_id,
+            terminal_id,
+        ),
     )
     counted = (
         "dry_run_count=dry_run_count+1, dry_run_last_at=?"
         if simulated
-        else "wake_count=wake_count+1, last_path='stop_hook', last_wake_at=?"
+        else f"wake_count=wake_count+1, last_path='{path}', last_wake_at=?"
     )
     items: list[dict[str, Any]] = []
     for position, candidate in enumerate(selection, start=1):
@@ -705,18 +798,23 @@ def replay(connection: sqlite3.Connection, slug: str, key: str) -> dict[str, Any
     return _answer(connection, slug, row["wake_id"]) if row is not None else None
 
 
+# A wake that failed for one launch says nothing to the next one, so it doesn't count there.
+_COUNTED = """v.path!='dry_run' AND v.status!='withdrawn'
+    AND NOT (v.status IN ('failed','orphaned','lost') AND v.conductor_launch_id!={launch})"""
+
+
 def _answer(connection: sqlite3.Connection, slug: str, wake_id: str) -> dict[str, Any]:
     """What a claim hands over, built from its stored rows, so a replay says the same.
 
     An item's count is its episode's real wakes up to this one.
     """
     rows = connection.execute(
-        """SELECT i.item_key, t.weight, i.title, t.episode_id, w.created_at,
+        f"""SELECT i.item_key, t.weight, i.title, t.episode_id, w.created_at,
                   (SELECT COUNT(*) FROM backlog_wake_items o JOIN backlog_wakes v
                      ON v.workplace=o.workplace AND v.wake_id=o.wake_id
                    WHERE o.workplace=t.workplace AND o.item_id=t.item_id
                      AND o.episode_id=t.episode_id AND v.rowid<=w.rowid
-                     AND v.path!='dry_run' AND v.status!='withdrawn') AS wake_count
+                     AND {_COUNTED.format(launch='w.conductor_launch_id')}) AS wake_count
            FROM backlog_wakes w
            JOIN backlog_wake_items t ON t.workplace=w.workplace AND t.wake_id=w.wake_id
            JOIN backlog_items i ON i.workplace=t.workplace AND i.item_id=t.item_id
@@ -768,6 +866,7 @@ def claim(
     server_instance_id: str,
     mirror: bool,
     clock: Callable[[], int],
+    sending: Collection[str] = (),
 ) -> tuple[str, dict[str, Any]]:
     """Pick and record the conductor's work in one write transaction, under the workplace lock.
 
@@ -783,6 +882,11 @@ def claim(
         stored = replay(connection, slug, key)
         if stored is not None:
             return "replay", stored
+        if settings.sends:
+            _sync(connection, slug, sending, now, mirror)
+            if _on_its_way(connection, slug, launch):
+                # Being stored or typed: the conductor is getting that one.
+                return "empty", nothing
         row = _workplace_row(connection, slug)
         if workplace_gate(settings, "live", launch, row, now) is not None:
             return "empty", nothing
@@ -819,6 +923,470 @@ def claim(
         return "items", _answer(connection, slug, wake_id)
 
 
+# ------------------------------------------------------------------ the message (§3)
+
+
+@dataclass(frozen=True)
+class Send:
+    """A message whose wake is recorded and which isn't stored yet."""
+
+    wake_id: str
+    launch: int
+    terminal_id: str
+    text: str
+
+
+def _on_its_way(connection: sqlite3.Connection, slug: str, launch: int | None) -> bool:
+    """Whether this launch has a message whose outcome isn't known yet."""
+    row = connection.execute(
+        """SELECT 1 FROM backlog_wakes WHERE workplace=? AND conductor_launch_id=?
+           AND path='message' AND status IN ('enqueuing','queued')""",
+        (slug, launch),
+    ).fetchone()
+    return row is not None
+
+
+def _waits_elsewhere(
+    connection: sqlite3.Connection, slug: str, launch: int | None, now: int
+) -> bool:
+    """Whether a message of another workplace with this conductor waits, or is being stored.
+
+    The inbox row decides, not the ledger: only that workplace's own refresh records an outcome,
+    and it may never have one again. Only sending asks this. The hook hands over other items.
+    """
+    others = connection.execute(
+        """SELECT DISTINCT workplace FROM backlog_wakes
+           WHERE workplace!=? AND status IN ('enqueuing','queued')""",
+        (slug,),
+    ).fetchall()
+    return any(
+        row["conductor_launch_id"] == launch
+        and (row["message_status"] == "pending" or abs(now - row["created_at"]) < PASTE_SETTLE_MS)
+        for (other,) in others
+        for row in _outstanding(connection, other)
+    )
+
+
+def _outstanding(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
+    """Every message wake with no outcome, each with its inbox row, found by the text's token.
+
+    The token is looked for even when the id is known: SQLite may give a deleted row's id again.
+    """
+    found: list[sqlite3.Row] = connection.execute(
+        """SELECT w.*, m.id AS message_id, m.status AS message_status, m.last_error AS note,
+                  EXISTS (SELECT 1 FROM terminals t WHERE t.id=w.conductor_terminal_id) AS receiver
+           FROM backlog_wakes w LEFT JOIN inbox m
+             ON m.receiver_id=w.conductor_terminal_id AND m.sender_id=w.conductor_terminal_id
+            AND m.is_system_notice=1 AND m.id=COALESCE(w.inbox_id, m.id)
+            AND instr(m.message, '[backlog ' || w.workplace || ' wake '
+                                 || substr(w.wake_id, 1, 12) || ',') > 0
+           WHERE w.workplace=? AND w.path='message' AND w.status IN ('enqueuing','queued')
+           ORDER BY w.rowid""",
+        (slug,),
+    ).fetchall()
+    return found
+
+
+def _waiting(
+    connection: sqlite3.Connection, slug: str, sending: Collection[str]
+) -> list[sqlite3.Row]:
+    """The messages that can still be taken back. One this server is storing now isn't."""
+    return [
+        row
+        for row in _outstanding(connection, slug)
+        if row["message_status"] == "pending" and row["wake_id"] not in sending
+    ]
+
+
+def _withdraw(message_id: int, note: str) -> bool:
+    # The database module imports much of the server, so it is loaded only when it's needed.
+    from cli_agent_orchestrator.clients import database as inbox
+
+    return inbox.withdraw_pending_message(message_id, note)
+
+
+def _take_back(
+    database: Path,
+    slug: str,
+    settings: WakeSettings,
+    max_heavy: int,
+    sending: Collection[str],
+    now: int,
+) -> None:
+    """R0 and C0: withdraw a waiting message that is out of date. ``_sync`` records it.
+
+    A failure only means that the message stays, so it is logged and the pass goes on.
+    """
+    try:
+        with connect(database, "read") as connection:
+            waiting = _waiting(connection, slug, sending)
+            if not waiting:
+                return
+            _, launch = conductor_gate(connection, slug)
+            stays = _workplace_row(connection, slug)["message_path"] != "ok"
+            found, _ = evaluate(connection, slug, settings, max_heavy, now)
+            # An item handed over since then has a later wake, so its message isn't needed for it.
+            ready = {(c.item_id, c.episode_id, c.last) for c in found if c.ready_before_counts}
+            due = []
+            for row in waiting:
+                items = _wake_items(connection, slug, row["wake_id"])
+                if row["conductor_launch_id"] != launch or not any(
+                    (item["item_id"], item["episode_id"], row["created_at"]) in ready
+                    for item in items
+                ):
+                    due.append((row["message_id"], WITHDRAWN))
+                elif not stays and not _within(row["created_at"], now, settings.spacing_ms):
+                    due.append((row["message_id"], WITHDRAWN_STALE))
+        for message_id, note in due:
+            _withdraw(message_id, note)
+    except Exception as exc:
+        logger.warning("Backlog wake message not taken back (%s)", type(exc).__name__)
+
+
+def _wake_items(connection: sqlite3.Connection, slug: str, wake_id: str) -> list[sqlite3.Row]:
+    query = "SELECT * FROM backlog_wake_items WHERE workplace=? AND wake_id=?"
+    return connection.execute(query, (slug, wake_id)).fetchall()
+
+
+def _sync(
+    connection: sqlite3.Connection, slug: str, sending: Collection[str], now: int, mirror: bool
+) -> None:
+    """Record what became of each message, from its inbox row (§3.3, §3.4).
+
+    A row this server is storing now is left alone. Any other `enqueuing` row is from a crash or a
+    failed store: the message is found and followed, or it is `lost` and never stored again.
+    """
+    _, launch = conductor_gate(connection, slug)
+    changed = False
+    for row in _outstanding(connection, slug):
+        if row["wake_id"] in sending:
+            continue
+        state, seen = row["message_status"], row["delivered_seen_at"]
+        if row["status"] == "enqueuing" and state is not None:
+            _queued(connection, slug, row["wake_id"], row["message_id"], now, mirror)
+            changed = True
+        outcome = None
+        if state is None:
+            outcome = "lost"
+        elif state == "failed":
+            outcome = "failed" if row["receiver"] else "orphaned"
+            if row["note"] in (WITHDRAWN, WITHDRAWN_STALE):
+                outcome = "withdrawn"
+        elif state == "delivered" and seen is not None:
+            if _within(seen, now, PASTE_SETTLE_MS):
+                continue
+            outcome = "pasted"
+        if outcome is not None:
+            _finish(connection, slug, row, outcome, launch, now, mirror)
+        elif state == "pending" and seen is None:
+            continue
+        else:
+            connection.execute(
+                """UPDATE backlog_wakes SET delivered_seen_at=?, version=version+1
+                   WHERE workplace=? AND wake_id=?""",
+                (now if state == "delivered" else None, slug, row["wake_id"]),
+            )
+        changed = True
+    if _follow_launch(connection, slug, launch) or changed:
+        _touch(connection, slug, now)
+
+
+def _follow_launch(connection: sqlite3.Connection, slug: str, launch: int | None) -> bool:
+    """A new launch starts with a clean message path, and with the wakes the last one never got."""
+    if launch is None:
+        return False
+    path = connection.execute(
+        """UPDATE backlog_wake_workplace
+           SET message_path='ok', consecutive_failures=0, stale_withdrawals=0
+           WHERE workplace=? AND (message_path!='ok' OR consecutive_failures OR stale_withdrawals)
+             AND ?!=(SELECT conductor_launch_id FROM backlog_wakes
+                     WHERE workplace=? AND path='message' ORDER BY rowid DESC LIMIT 1)""",
+        (slug, launch, slug),
+    )
+    counted = f"""(SELECT COUNT(*) FROM backlog_wake_items i JOIN backlog_wakes v
+                    ON v.workplace=i.workplace AND v.wake_id=i.wake_id
+                  WHERE i.workplace=e.workplace AND i.item_id=e.item_id
+                    AND i.episode_id=e.episode_id AND {_COUNTED.format(launch="?")})"""
+    given_back = connection.execute(
+        f"""UPDATE backlog_wake_episodes AS e SET wake_count={counted}, version=version+1
+            WHERE workplace=? AND closed_at IS NULL AND (item_id, episode_id) IN
+              (SELECT o.item_id, o.episode_id FROM backlog_wakes w JOIN backlog_wake_items o
+                 ON o.workplace=w.workplace AND o.wake_id=w.wake_id
+               WHERE w.workplace=? AND w.status IN ('failed','orphaned','lost')
+                 AND w.conductor_launch_id!=?)
+              AND wake_count>{counted}""",
+        (launch, slug, slug, launch, launch),
+    )
+    return path.rowcount + given_back.rowcount > 0
+
+
+def _finish(
+    connection: sqlite3.Connection,
+    slug: str,
+    row: sqlite3.Row,
+    outcome: str,
+    launch: int | None,
+    now: int,
+    mirror: bool,
+) -> None:
+    """The final outcome of a message, with what it changes in the counts, limits and path."""
+    wake_id = row["wake_id"]
+    connection.execute(
+        """UPDATE backlog_wakes SET status=?, outcome_at=?, version=version+1
+           WHERE workplace=? AND wake_id=?""",
+        (outcome, now, slug, wake_id),
+    )
+    history.record(
+        connection, slug, now, "wake_delivered", mirror=mirror, wake_id=wake_id, delivery=outcome
+    )
+    # Only the bound launch's messages say anything about its path and its interval.
+    mine = row["conductor_launch_id"] == launch
+    if outcome == "withdrawn":
+        _give_back(connection, slug, row)
+        if mine and row["note"] == WITHDRAWN_STALE:
+            _count_stale(connection, slug, now, mirror)
+        return
+    if outcome == "orphaned" or (outcome == "lost" and row["inbox_id"] is None):
+        # Nobody was shown it, and it says nothing about the inbox.
+        return
+    # The limits count from when it was typed. A failed one may have been typed as well.
+    pasted = outcome == "pasted"
+    seen = min(row["delivered_seen_at"], now) if pasted else now
+    connection.execute(
+        """UPDATE backlog_wake_episodes SET last_wake_at=?, version=version+1
+           WHERE workplace=? AND last_wake_at=? AND (item_id, episode_id) IN
+             (SELECT item_id, episode_id FROM backlog_wake_items WHERE workplace=? AND wake_id=?)""",
+        (seen, slug, row["created_at"], slug, wake_id),
+    )
+    if mine:
+        path = (
+            "message_path='ok', consecutive_failures=0, stale_withdrawals=0"
+            if pasted
+            else f"""consecutive_failures=consecutive_failures+1, message_path=CASE
+                 WHEN consecutive_failures+1>={MAX_FAILURES} THEN 'failing' ELSE message_path END"""
+        )
+        connection.execute(
+            f"""UPDATE backlog_wake_workplace SET last_real_wake_at=?, last_real_wake_launch_id=?,
+                {path} WHERE workplace=?""",
+            (seen, launch, slug),
+        )
+
+
+def _count_stale(connection: sqlite3.Connection, slug: str, now: int, mirror: bool) -> None:
+    """Messages in a row that nobody was shown, up to `stalled`: then the next one stays."""
+    row = _workplace_row(connection, slug)
+    count, path = row["stale_withdrawals"] + 1, row["message_path"]
+    if path == "ok" and count >= MAX_STALE_WITHDRAWALS:
+        path, reason = "stalled", "wake_stalled"
+        history.record(connection, slug, now, "wake_skipped", mirror=mirror, skip_reason=reason)
+    changes = (
+        "UPDATE backlog_wake_workplace SET stale_withdrawals=?, message_path=? WHERE workplace=?"
+    )
+    connection.execute(changes, (count, path, slug))
+
+
+def _give_back(connection: sqlite3.Connection, slug: str, row: sqlite3.Row) -> None:
+    """Undo a withdrawn message's count and time: the inbox proved that nobody saw it."""
+    for item in _wake_items(connection, slug, row["wake_id"]):
+        episode = (slug, item["item_id"], item["episode_id"])
+        connection.execute(
+            """UPDATE backlog_wake_episodes SET wake_count=MAX(wake_count-1, 0),
+               last_wake_at=CASE WHEN last_wake_at=? THEN ? ELSE last_wake_at END,
+               last_path=(SELECT w.path FROM backlog_wake_items i JOIN backlog_wakes w
+                            ON w.workplace=i.workplace AND w.wake_id=i.wake_id
+                          WHERE i.workplace=? AND i.item_id=? AND i.episode_id=?
+                            AND w.path!='dry_run' AND w.status!='withdrawn'
+                          ORDER BY w.rowid DESC LIMIT 1), version=version+1
+               WHERE workplace=? AND item_id=? AND episode_id=?""",
+            (row["created_at"], item["prior_last_wake_at"], *episode, *episode),
+        )
+
+
+def _message(
+    connection: sqlite3.Connection,
+    slug: str,
+    selection: list[Candidate],
+    *,
+    launch: int,
+    refresh_id: str,
+    server_instance_id: str,
+    mirror: bool,
+    now: int,
+) -> Send | None:
+    """Record one message wake as `enqueuing`. The caller sends it after the commit."""
+    row = conductor.binding_row(connection, slug)
+    if row is None or not selection:
+        return None
+    wake_id = _record_wake(
+        connection,
+        slug,
+        selection,
+        path="message",
+        status="enqueuing",
+        gate="live",
+        launch=launch,
+        refresh_id=refresh_id,
+        key=None,
+        server_instance_id=server_instance_id,
+        mirror=mirror,
+        now=now,
+        terminal_id=row["terminal_id"],
+    )
+    _ensure_workplace(connection, slug)
+    connection.execute(
+        "UPDATE backlog_wake_workplace SET last_skip_reason=NULL WHERE workplace=?", (slug,)
+    )
+    return Send(wake_id, launch, row["terminal_id"], _answer(connection, slug, wake_id)["text"])
+
+
+def _queued(
+    connection: sqlite3.Connection,
+    slug: str,
+    wake_id: str,
+    inbox_id: int,
+    now: int,
+    mirror: bool,
+) -> bool:
+    """W2: the message is stored. False when its wake has ended, so nobody would follow it."""
+    stored = connection.execute(
+        """UPDATE backlog_wakes SET status='queued', inbox_id=?, version=version+1
+           WHERE workplace=? AND wake_id=? AND status='enqueuing'""",
+        (inbox_id, slug, wake_id),
+    )
+    if stored.rowcount == 1:
+        history.record(
+            connection, slug, now, "wake_queued", mirror=mirror, wake_id=wake_id, inbox_id=inbox_id
+        )
+    # A pass that found the message first has written this already.
+    known = connection.execute(
+        "SELECT 1 FROM backlog_wakes WHERE workplace=? AND wake_id=? AND inbox_id=?",
+        (slug, wake_id, inbox_id),
+    )
+    return known.fetchone() is not None
+
+
+def send(
+    database: Path, slug: str, outgoing: Send, *, mirror: bool, clock: Callable[[], int]
+) -> None:
+    """Store the message and ask for its delivery, with no lock and no transaction. Never raises.
+
+    The conductor is both ends: it is the one address CAO knows, and the system notice flag keeps
+    it from counting as anyone's answer. A fault leaves the row for ``_sync``, which never stores
+    a second message.
+    """
+    from cli_agent_orchestrator.clients import database as inbox
+    from cli_agent_orchestrator.services.inbox_service import inbox_service
+
+    address = outgoing.terminal_id
+    try:
+        with connect(database, "read") as connection:
+            live = conductor_gate(connection, slug)[1] == outgoing.launch
+        message, outcome = None, "withdrawn"
+        if live:
+            try:
+                message = inbox.create_inbox_message(
+                    address, address, outgoing.text, is_system_notice=True
+                )
+            except ValueError:
+                outcome = "orphaned"
+        if message is None:
+            with connect(database, "write") as connection:
+                for row in _outstanding(connection, slug):
+                    if row["wake_id"] == outgoing.wake_id:
+                        _finish(connection, slug, row, outcome, outgoing.launch, clock(), mirror)
+                _touch(connection, slug, clock())
+            return
+        try:
+            with connect(database, "write") as connection:
+                followed = _queued(connection, slug, outgoing.wake_id, message.id, clock(), mirror)
+            if not followed:
+                # Another server, starting while this one stops, has called the wake lost.
+                _withdraw(message.id, WITHDRAWN)
+        finally:
+            inbox_service.deliver_pending_in_background(address)
+    except Exception as exc:
+        logger.warning("Backlog wake message not sent (%s)", type(exc).__name__)
+
+
+def make_way(
+    database: Path,
+    slug: str,
+    settings: WakeSettings,
+    *,
+    caller_id: str,
+    max_heavy: int,
+    sending: Collection[str],
+    now: int,
+) -> bool:
+    """Take the waiting message back before a claim that would hand something over.
+
+    First, so that no item can reach the conductor both ways: if the inbox is already typing it,
+    the withdrawal fails and the claim finds the message on its way. False when that took so long
+    that the hook has given up; the next pass then sends again.
+    """
+    started = time.monotonic()
+    with connect(database, "read", timeout=CLAIM_WAIT_SECONDS) as connection:
+        launch = claimant(connection, slug, caller_id)
+        waiting = [
+            row["message_id"]
+            for row in _waiting(connection, slug, sending)
+            if row["conductor_launch_id"] == launch
+        ]
+        if launch is None or not waiting:
+            return True
+        unseen = _unseen(connection, slug, launch)
+        if not evaluate(connection, slug, settings, max_heavy, now, unseen)[1]:
+            return True
+    for message_id in waiting:
+        _withdraw(message_id, WITHDRAWN)
+    return time.monotonic() - started < 2 * CLAIM_WAIT_SECONDS
+
+
+def withdraw(
+    database: Path, slug: str, sending: Collection[str], now: int, mirror: bool
+) -> dict[str, Any]:
+    """The operator takes the waiting message back, whatever its launch."""
+    with connect(database, "read") as connection:
+        store.workplace(connection, slug)
+        waiting = _waiting(connection, slug, sending)
+    taken = [row["wake_id"] for row in waiting if _withdraw(row["message_id"], WITHDRAWN)]
+    with connect(database, "write") as connection:
+        _sync(connection, slug, sending, now, mirror)
+    return {"withdrawn": bool(taken), "wake_id": taken[-1] if taken else None}
+
+
+def paused(
+    connection: sqlite3.Connection, slug: str, settings: WakeSettings
+) -> tuple[str, int] | None:
+    """Why messages to the bound conductor don't arrive, and since when, for needs-you (§5.2)."""
+    gate, launch = conductor_gate(connection, slug)
+    row = _workplace_row(connection, slug)
+    if not settings.sends or gate != "live" or row["message_path"] == "ok":
+        return None
+    if row["message_path"] == "failing":
+        # The first failure after the last wake that arrived.
+        (since,) = connection.execute(
+            """SELECT MIN(outcome_at) FROM backlog_wakes
+               WHERE workplace=? AND path='message' AND conductor_launch_id=? AND inbox_id NOT NULL
+                 AND status IN ('failed','lost') AND rowid>COALESCE(
+                   (SELECT MAX(rowid) FROM backlog_wakes
+                    WHERE workplace=? AND status IN ('pasted','claimed')), 0)""",
+            (slug, launch, slug),
+        ).fetchone()
+    else:
+        (since,) = connection.execute(
+            """SELECT MIN(created_at) FROM backlog_history
+               WHERE workplace=? AND kind='backlog.wake_skipped'
+                 AND json_extract(payload, '$.skip_reason')='wake_stalled'
+                 AND created_at>=(SELECT MIN(created_at) FROM backlog_wakes
+                   WHERE workplace=? AND path='message' AND conductor_launch_id=?
+                     AND rowid>COALESCE((SELECT MAX(rowid) FROM backlog_wakes
+                       WHERE workplace=? AND path='message' AND status='pasted'), 0))""",
+            (slug, slug, launch, slug),
+        ).fetchone()
+    return f"wake_{row['message_path']}", since if since is not None else row["last_change_at"]
+
+
 # ------------------------------------------------------------------ reads (§2.4, §5.3, §6.1)
 
 
@@ -843,7 +1411,7 @@ def preview(
     max_heavy: int,
     now: int,
 ) -> dict[str, Any]:
-    """What a dry-run pass, or in `on` a claim, would pick now from the last committed projection.
+    """What a pass, or in `on` without messages a claim, would pick now from the last projection.
 
     It runs in the caller's read transaction and writes nothing in any mode.
     """
@@ -852,7 +1420,8 @@ def preview(
     found, selection = evaluate(connection, slug, settings, max_heavy, now)
     if not settings.simulated:
         selection = _fitting(slug, selection)
-    closed = workplace_gate(settings, gate, launch, _workplace_row(connection, slug), now)
+    row = _workplace_row(connection, slug)
+    closed = _closed(connection, slug, settings, gate, launch, row, now)
     return {
         "mode": settings.mode,
         "as_of": now,
@@ -907,9 +1476,8 @@ def workplace_status(
     return {
         "mode": settings.mode,
         "conductor_gate": gate,
-        "workplace_gate": workplace_gate(settings, gate, launch, row, now),
-        # The message path is 3b's, behind `backlog.wake.message`; this binary has no path.
-        "message_path": "off",
+        "workplace_gate": _closed(connection, slug, settings, gate, launch, row, now),
+        "message_path": row["message_path"] if settings.sends else "off",
         "last_change_at": row["last_change_at"],
         "last_skip_reason": row["last_skip_reason"],
         "outstanding": outstanding[0] if outstanding is not None else None,

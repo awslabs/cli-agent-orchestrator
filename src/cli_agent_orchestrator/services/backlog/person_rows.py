@@ -18,6 +18,8 @@ from .models import LOCAL_OPERATOR
 # The listing order. An item keeps the first reason it meets.
 REASONS = (
     "conductor_unbound",
+    "wake_failing",
+    "wake_stalled",
     "approval_required",
     "person_accept",
     "delivered_check_failing",
@@ -159,6 +161,9 @@ def rows(
             f"cao conductor backlog set --workplace {slug} <session>",
             extra={"ready_count": folded} if folded else None,
         )
+    paused = wakes.paused(connection, slug, settings)
+    if paused is not None:
+        add(*paused, command("wakes", slug))
     found.sort(key=lambda entry: entry[:3])
     return [row for *_, row in found]
 

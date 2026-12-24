@@ -5306,6 +5306,31 @@ def update_message_status(
         return False
 
 
+def withdraw_pending_message(message_id: int, note: str) -> bool:
+    """Take back a system notice that no delivery has claimed yet: FAILED, with ``note``.
+
+    For the server code that queued the notice and no longer wants it typed. It is one
+    compare-and-set, as in :func:`update_message_status`. True means that the text was never
+    typed and never will be. False means that a delivery came first, or that the row is not a
+    pending system notice.
+    """
+    with SessionLocal() as db:
+        changed = (
+            db.query(InboxModel)
+            .filter(
+                InboxModel.id == message_id,
+                InboxModel.status == MessageStatus.PENDING.value,
+                InboxModel.is_system_notice == 1,
+            )
+            .update(
+                {InboxModel.status: MessageStatus.FAILED.value, InboxModel.last_error: note},
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        return bool(changed == 1)
+
+
 # Delegation edge functions (assign-callback-guarantee)
 
 

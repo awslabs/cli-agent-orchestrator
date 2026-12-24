@@ -204,6 +204,8 @@ class RefreshCoordinator:
         # Slice 3 (3c): per workplace, the bound conductor's claims since this server started.
         self._hook_calls: dict[str, dict[str, Any]] = {}
         self._hook_calls_guard = Lock()
+        # Slice 3 (3b): the wakes whose message this server is storing now.
+        self._sending: set[str] = set()
 
     def register(
         self, slug: str, root: str, actor: Principal = LOCAL_OPERATOR
@@ -408,6 +410,16 @@ class RefreshCoordinator:
         if not lock.acquire(timeout=wakes.CLAIM_WAIT_SECONDS):
             return "busy", _BUSY
         try:
+            if self.wakes.sends and not wakes.make_way(
+                self.database,
+                slug,
+                self.wakes,
+                caller_id=caller_id,
+                max_heavy=self.attempts.max_heavy,
+                sending=self._sending,
+                now=now_ms(),
+            ):
+                return "busy", _BUSY
             return wakes.claim(
                 self.database,
                 slug,
@@ -418,7 +430,18 @@ class RefreshCoordinator:
                 server_instance_id=self.server_instance_id,
                 mirror=_mirror_enabled(),
                 clock=now_ms,
+                sending=self._sending,
             )
+        finally:
+            lock.release()
+
+    def wake_withdraw(self, slug: str) -> dict:
+        """Slice 3 (3b): the operator takes a waiting message back."""
+        lock = self._lock(slug)
+        if not lock.acquire(timeout=REFRESH_WAIT_SECONDS):
+            raise RefreshConflict
+        try:
+            return wakes.withdraw(self.database, slug, self._sending, now_ms(), _mirror_enabled())
         finally:
             lock.release()
 
@@ -546,6 +569,7 @@ class RefreshCoordinator:
         lock = self._lock(slug)
         if not lock.acquire(timeout=REFRESH_WAIT_SECONDS if wait else 0):
             raise RefreshConflict
+        outgoing = None
         try:
             # One git budget for the whole call, so a retry can't hold the lock for a second one.
             git_budget = git_facts.GitBudget(git_facts.GIT_REFRESH_BUDGET_SECONDS)
@@ -561,20 +585,29 @@ class RefreshCoordinator:
                     if attempt == retries:
                         raise RefreshConflict from exc
                 else:
-                    self._wake_pass(slug, receipt)
+                    outgoing = self._wake_pass(slug, receipt)
                     return receipt
         finally:
             lock.release()
+            if outgoing is not None:
+                self._send(slug, outgoing)
         raise RuntimeError("refresh had no attempts")
 
-    def _wake_pass(self, slug: str, receipt: dict) -> None:
+    def _send(self, slug: str, outgoing: wakes.Send) -> None:
+        """Slice 3 (3b): store the pass's message, after the lock: the inbox has its own session."""
+        try:
+            wakes.send(self.database, slug, outgoing, mirror=_mirror_enabled(), clock=now_ms)
+        finally:
+            self._sending.discard(outgoing.wake_id)
+
+    def _wake_pass(self, slug: str, receipt: dict) -> wakes.Send | None:
         """Slice 3: the wake pass after a refresh, still under its lock. Never after start's
         pre-pass, which calls `_refresh` directly. Its own failures never fail the refresh."""
         if self.wakes is None or self.attempts is None:
-            return
+            return None
         if self.pause_before_wake is not None:
             self.pause_before_wake(slug)
-        wakes.after_refresh(
+        outgoing = wakes.after_refresh(
             self.database,
             slug,
             self.wakes,
@@ -584,7 +617,11 @@ class RefreshCoordinator:
             server_instance_id=self.server_instance_id,
             mirror=_mirror_enabled(),
             now=now_ms(),
+            sending=self._sending,
         )
+        if outgoing is not None:
+            self._sending.add(outgoing.wake_id)
+        return outgoing
 
     # ------------------------------------------------------------- conductor binding (2b)
 
