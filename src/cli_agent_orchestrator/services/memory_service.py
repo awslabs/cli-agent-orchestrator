@@ -12,7 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from itertools import islice
+from itertools import islice, product
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -51,6 +51,7 @@ from cli_agent_orchestrator.services.memory_format import (
 )
 from cli_agent_orchestrator.services.memory_injection import render_memory_block
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
+from cli_agent_orchestrator.services.vault.identity import is_cao_key
 from cli_agent_orchestrator.services.vault.reader import (
     MEMORY_MANAGER_PROFILE,
     NO_REQUESTER_IDENTITY,
@@ -320,6 +321,11 @@ class MemoryNotFoundError(LookupError):
     def __init__(self, key: str) -> None:
         self.key = key
         super().__init__(f"memory not found: {key!r}")
+
+
+def _prefer_given_key(memories: list[Memory], key: str) -> list[Memory]:
+    """Keep the notes stored under ``key`` itself, or all of them if there are none."""
+    return [memory for memory in memories if memory.key == key] or memories
 
 
 class MemoryAmbiguousScopeError(LookupError):
@@ -3662,7 +3668,13 @@ class MemoryService:
         if not _is_memory_enabled():
             return None
 
+        given_key = key
         key = self._sanitize_key(key)
+        # A vault key such as ``my--key`` is valid but does not survive the
+        # sanitiser, so look it up as given too. ``is_cao_key`` admits no path.
+        vault_keys = [key]
+        if given_key != key and is_cao_key(given_key):
+            vault_keys.insert(0, given_key)
         terminal_id = (terminal_context or {}).get("terminal_id")
         policy = _resolve_injection_policy(
             injection_only,
@@ -3759,14 +3771,14 @@ class MemoryService:
                 if memory is not None:
                     results.append(memory)
 
-        for binding in vault_bindings:
+        for binding, vault_key in product(vault_bindings, vault_keys):
             if scope is not None and binding.scope != scope:
                 continue
             if selected_scope_id is not None and binding.scope_id != selected_scope_id:
                 continue
             if injection_only:
                 memory = self._load_related_vault_memory(
-                    key,
+                    vault_key,
                     scope=binding.scope,
                     scope_id=binding.scope_id,
                     require_injectable=True,
@@ -3776,7 +3788,7 @@ class MemoryService:
                 )
             else:
                 memory = self._load_related_vault_memory(
-                    key,
+                    vault_key,
                     scope=binding.scope,
                     scope_id=binding.scope_id,
                     require_injectable=False,
@@ -3794,6 +3806,7 @@ class MemoryService:
             ):
                 results.append(memory)
 
+        results = _prefer_given_key(results, given_key)
         results.sort(key=lambda memory: memory.updated_at, reverse=True)
         if not scope:
             precedence = {
@@ -4177,7 +4190,7 @@ class MemoryService:
         record_access: bool = True,
         opened: Optional[list[Memory]] = None,
     ) -> dict[str, Any]:
-        """Read one visible note by exact sanitised key.
+        """Read one visible note by its key as given, else by the sanitised key.
 
         Candidate discovery uses the exact-key recall primitive so unrelated
         topic files are not parsed. The census itself does not count as access;
@@ -4221,7 +4234,7 @@ class MemoryService:
         matches = []
         for candidate_scope in scopes:
             memory = await self.read_exact_key(
-                sanitised,
+                key,
                 scope=candidate_scope,
                 terminal_context=terminal_context,
                 record_access=False,
@@ -4234,6 +4247,7 @@ class MemoryService:
                 matches.append(memory)
         if not matches:
             raise MemoryNotFoundError(sanitised)
+        matches = _prefer_given_key(matches, key)
         matched_scopes = list(dict.fromkeys(memory.scope for memory in matches))
         if scope is None and len(matched_scopes) > 1:
             raise MemoryAmbiguousScopeError(sanitised, matched_scopes)

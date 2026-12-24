@@ -49,6 +49,7 @@ from cli_agent_orchestrator.models.relationship import (
     VALID_TYPES,
 )
 from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.services.vault.identity import is_cao_key
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +291,12 @@ class MemoryRelationshipService:
                 f"attributes exceed {MAX_ATTRIBUTES_BYTES} bytes ({encoded_bytes} bytes)"
             )
         return encoded
+
+    def _endpoint_key(self, key: str, source_kind: str) -> str:
+        """Keep a valid vault key as stored; the sanitiser would change ``my--key``."""
+        if source_kind == "vault" and is_cao_key(key):
+            return key
+        return self._sanitize_key(key)
 
     def _sanitize_endpoints(self, source_key: str, target_key: str) -> tuple:
         """Sanitise both endpoint keys; reject a self-link. Returns (src, tgt)."""
@@ -534,7 +541,7 @@ class MemoryRelationshipService:
         self._validate_origin(origin)
         if len(edges) > MAX_EDGES_PER_MUTATION:
             raise ValueError(f"replace_set exceeds {MAX_EDGES_PER_MUTATION} edges: {len(edges)}")
-        src = self._sanitize_key(source_key)
+        src = self._endpoint_key(source_key, source_kind)
         sentinel = self._to_sentinel(scope_id)
         report = ReplaceReport()
         owns_session = db is None
@@ -545,7 +552,7 @@ class MemoryRelationshipService:
         with self._session_factory() if owns_session else nullcontext(db) as db:
             for edge in edges:
                 try:
-                    tgt = self._sanitize_key(edge.target_key)
+                    tgt = self._endpoint_key(edge.target_key, source_kind)
                 except ValueError:
                     report.rejected.append({"target": edge.target_key, "reason": "unsanitised"})
                     continue
