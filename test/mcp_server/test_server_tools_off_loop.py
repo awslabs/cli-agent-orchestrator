@@ -1225,51 +1225,22 @@ def test_task_tools_http_calls_run_off_the_event_loop(tmp_path: Path) -> None:
 def _requests_calls_on_the_loop(function: ast.AST) -> List[str]:
     """``requests.<verb>(...)`` calls in a coroutine that run on the event loop.
 
-    A call handed to a thread hop (``asyncio.to_thread`` or ``_long_to_thread``) runs off the
-    loop, but only the callable itself: ``to_thread(requests.get, url)``, a lambda, and a
-    ``functools.partial`` of a reference are the thread's work. The other arguments are
-    evaluated first, here, so ``to_thread(f, requests.get(url))`` makes the request on the
-    loop, and the walker still looks inside them.
+    The walker does not name a thread hop (``asyncio.to_thread``, ``_long_to_thread``, an alias of
+    either, ``run_in_executor``). It walks every node of the coroutine, including the receiver of
+    a ``.to_thread(...)`` or ``.partial(...)`` call, except two things: the body of a nested
+    ``def`` or lambda, which runs where it is called, and a nested ``def``'s annotations, which it
+    does not read (only its decorators and defaults are walked). What a hop is handed to run in the thread is
+    a reference (``requests.get``), a lambda or a ``functools.partial`` of a reference, and none
+    of those is a ``requests.<verb>(...)`` call node, so the walk finds nothing in them. Whatever
+    is evaluated before the hop runs is a call node, and is found: ``to_thread(f, requests.get(url))``
+    makes the request on the loop, as does a request in a lambda's defaults.
     """
     found: List[str] = []
-
-    def is_hop(callee: ast.AST) -> bool:
-        return (isinstance(callee, ast.Attribute) and callee.attr == "to_thread") or (
-            isinstance(callee, ast.Name) and callee.id == "_long_to_thread"
-        )
 
     def is_partial(callee: ast.AST) -> bool:
         return (isinstance(callee, ast.Attribute) and callee.attr == "partial") or (
             isinstance(callee, ast.Name) and callee.id == "partial"
         )
-
-    def visit_hop(call: ast.Call) -> None:
-        if call.args:
-            visit_callable(call.args[0])
-            for argument in call.args[1:]:
-                visit(argument)
-        for keyword in call.keywords:
-            visit(keyword.value)
-
-    def visit_callable(node: ast.AST) -> None:
-        """The first argument of a hop: what the thread will run."""
-        if isinstance(node, ast.Lambda):
-            visit(node)  # the body runs in the thread; ``visit`` walks the defaults, run here
-        elif isinstance(node, ast.Name):
-            return
-        elif isinstance(node, ast.Attribute):
-            visit(node.value)  # ``requests.get`` is a reference; ``make().get`` calls make() here
-        elif isinstance(node, ast.Call) and is_partial(node.func):
-            # ``partial`` only binds: its own first argument is the callable, the rest are
-            # evaluated here.
-            if node.args:
-                visit_callable(node.args[0])
-                for argument in node.args[1:]:
-                    visit(argument)
-            for keyword in node.keywords:
-                visit(keyword.value)
-        else:
-            visit(node)  # e.g. ``to_thread(requests.get(url))``: a call, evaluated on the loop
 
     def visit(node: ast.AST) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -1283,9 +1254,6 @@ def _requests_calls_on_the_loop(function: ast.AST) -> List[str]:
             return
         if isinstance(node, ast.Call):
             callee = node.func
-            if is_hop(callee):
-                visit_hop(node)
-                return
             if (
                 isinstance(callee, ast.Attribute)
                 and isinstance(callee.value, ast.Name)
@@ -1464,11 +1432,12 @@ def test_the_backstop_reads_an_aliased_to_thread_like_to_thread(
 ) -> None:
     """``from asyncio import to_thread as tt`` is read like ``asyncio.to_thread``.
 
-    The walker names the hop to decide what a hop's first argument is (a reference or a lambda
-    body runs in the thread), but what is evaluated where the hop is called does not depend on
-    the hop's name: a request in an argument, and in a lambda's defaults, runs on the loop under
-    any callee, so ``visit`` walks both itself. The snippet has the real import, so a walker that
-    stopped walking a lambda's defaults for a callee it does not know as a hop fails here.
+    The walker does not name the hop, so an alias changes nothing, and this pins that: a request
+    evaluated where the hop is called (an argument, a keyword, a lambda's defaults, a partial
+    called on the loop) is found under ``tt`` as under ``asyncio.to_thread``, and what only runs
+    in the thread (a reference, a lambda body, a partial of a reference) is not. The snippet has
+    the real import. If the walker ever starts keying on the hop's name, it has to handle the
+    alias or these cases fail.
     """
 
     def found(callee: str) -> List[str]:
@@ -1539,6 +1508,32 @@ def test_the_backstop_reads_what_a_nested_def_evaluates_where_it_is_defined(
     body runs where the function is called."""
     found = _on_the_loop(f"async def tool():\n    {definition}\n    return inner\n")
     assert len(found) == (1 if flagged else 0), found
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param("make_runner(requests.get('http://x')).to_thread(f)", id="to_thread-receiver"),
+        pytest.param("requests.get('http://x').to_thread(f)", id="to_thread-receiver-is-a-request"),
+        pytest.param(
+            "partial(requests.get, 'http://x')().to_thread(f)",
+            id="to_thread-receiver-partial-called",
+        ),
+        pytest.param(
+            "asyncio.to_thread(binder(requests.get('http://x')).partial(f))", id="partial-receiver"
+        ),
+        pytest.param(
+            "asyncio.to_thread(requests.get('http://x').partial(f))",
+            id="partial-receiver-is-a-request",
+        ),
+    ],
+)
+def test_the_backstop_flags_a_request_in_the_receiver_of_a_hop_or_partial_call(call: str) -> None:
+    """``make(requests.get(url)).to_thread(f)`` and ``binder(requests.get(url)).partial(f)`` evaluate
+    the receiver on the loop before the hop or the partial is called. The walker once skipped the
+    receiver of both, because its hop branches did not visit the callee; it reads every node now."""
+    found = _on_the_loop(f"{_ALIASED_PRELUDE}async def tool():\n    return await {call}\n")
+    assert len(found) == 1 and found[0].endswith("at line 5"), found
 
 
 def test_no_async_tool_calls_requests_on_the_loop() -> None:
