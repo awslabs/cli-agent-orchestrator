@@ -1149,6 +1149,22 @@ def test_a_write_preview_with_the_trust_words_stays_a_permission_card():
     assert interrupt.reason == "claude-code:permission_request"
 
 
+def test_a_trust_dialog_the_shape_check_misses_gets_no_bare_enter():
+    """A trust dialog with a stray prompt row after it fails the shape check and is read as a
+    permission dialog with a legacy footer. The trust words are on screen, so its approve is
+    not a bare Enter: it needs the cursor on a row that is exactly "Yes", which is not there."""
+    construct, delivery, interrupt, _ = _card(
+        "Accessing workspace:\n❯ No, exit\n Yes, I trust this folder\n"
+        "Enter to confirm · Esc to cancel\n❯"
+    )
+
+    assert "approve" not in interrupt.options
+    with pytest.raises(ValueError):
+        _resume(construct, interrupt, ApprovalDecision.APPROVE)
+    assert delivery.sent == []
+    assert delivery.keys == []
+
+
 def test_a_titleless_trust_menu_is_deny_only():
     """A menu with the trust rows and "No, exit" but no trust title: the card is a trust card
     (the raw tail can miss the title), and its approve is not offered or sent."""

@@ -468,3 +468,71 @@ def test_the_2351_dialog_at_30_columns_is_not_waiting_on_either_caller(mock_back
     provider = _provider(mock_backend)
     assert provider.get_status(narrow) != TerminalStatus.WAITING_USER_ANSWER
     assert provider.shows_user_answer_dialog(narrow) is False
+
+
+# --- Sixth Copilot review on #1958: every pane width ---------------------------------------
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+_DIALOG_FIXTURES = (
+    "claude_code_2354_worktree_trust_dialog.txt",
+    "claude_code_2351_workspace_trust_dialog.txt",
+    "claude_code_1277_resume_trust_dialog.txt",
+)
+
+
+def _on_trust_row(text: str) -> str:
+    """``text`` with the cursor moved from "No, exit" to the trust row."""
+    out = []
+    for row in text.split("\n"):
+        if "❯ No, exit" in row:
+            row = row.replace("❯ No, exit", "  No, exit")
+        elif row.strip().startswith("Yes, I trust this"):
+            row = row.replace("  Yes, I trust", "❯ Yes, I trust", 1)
+        out.append(row)
+    return "\n".join(out)
+
+
+@pytest.mark.parametrize("name", _DIALOG_FIXTURES)
+@pytest.mark.parametrize("width", range(16, 121))
+@patch("cli_agent_orchestrator.backends.registry._backend")
+def test_every_trust_fixture_is_the_trust_dialog_at_every_width(mock_backend, name, width):
+    """The real dialogs at every pane width from 16 to 120 columns: each is the trust dialog,
+    the cursor check reads it, and the status does not ask the user to answer it. This covers
+    wrapped titles, wrapped body words ("e" of "guide") and wrapped footers."""
+    text = strip_terminal_escapes((_FIXTURES / name).read_text(encoding="utf-8")).rstrip("\n")
+    narrow = _narrow(text, width)
+    assert trust_dialog_on_screen(narrow) is True
+    assert trust_cursor_on_trust_row(narrow) is False  # the cursor starts on "No, exit"
+    assert trust_cursor_on_trust_row(_narrow(_on_trust_row(text), width)) is True
+    provider = _provider(mock_backend)
+    assert provider.get_status(narrow) != TerminalStatus.WAITING_USER_ANSWER
+    assert provider.shows_user_answer_dialog(narrow) is False
+
+
+def test_a_body_row_that_looks_like_an_option_does_not_hide_the_title():
+    """A path that wraps its last "No" onto a row of its own is body text, not an option."""
+    text = (
+        " Trust this folder?\n /" + "a" * 28 + "\nNo\n"
+        " ❯ No, exit\n   Yes, I trust this folder\n enter to confirm · esc to cancel\n"
+    )
+    assert trust_dialog_on_screen(text) is True
+
+
+@pytest.mark.parametrize("width", [30, 60, 80, 120])
+def test_a_title_inside_another_question_is_not_a_trust_title(width):
+    text = (
+        " Deploy the project described as Trust this repository?\n"
+        " ❯ 1. Yes, I trust this repository\n   2. No, exit\n"
+        " enter to confirm · esc to cancel\n"
+    )
+    assert trust_dialog_on_screen(_narrow(text, width)) is False
+    assert trust_cursor_on_trust_row(_narrow(text, width)) is False
+
+
+@pytest.mark.parametrize("width", [24, 30, 60, 80, 120])
+def test_an_older_dialog_title_is_not_borrowed_at_any_width(width):
+    stale = (
+        " Trust this repository?\n ❯ Yes, I trust this repository\n   No, exit\n"
+        " enter to confirm · esc to cancel\n"
+    )
+    assert trust_dialog_on_screen(_narrow(stale + _TITLELESS_MENU, width)) is False

@@ -765,21 +765,25 @@ _TRUST_OPTION_ROW = re.compile(
     r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]*)?(?:\d+\.[ \t]+)?"
     r"(?:(?P<yes>" + TRUST_PROMPT_PATTERN + r")|(?P<no>No\b(?:,[^\n]*)?))$"
 )
-# The titles the trust dialog draws above its options, by version: 2.1.354 in a git worktree
-# ("Trust this repository?"), 2.1.354 in a folder ("Trust this folder?"), 2.1.351
-# ("Accessing workspace:" and "Is this a project you created or one you trust?") and older
-# versions ("Do you trust the files in this folder?"). A narrow pane wraps a title anywhere,
-# also inside a word, so titles are compared with all white space removed.
-_TRUST_TITLES = tuple(
+# The titles the trust dialog draws above its options, each at the start of a row, by version:
+# 2.1.354 in a git worktree ("Trust this repository?"), 2.1.354 in a folder ("Trust this
+# folder?"), 2.1.351 ("Accessing workspace:" and "Quick safety check: Is this a project you
+# created or one you trust?") and older versions ("Do you trust the files in this folder?").
+# A title must start a row; a narrow pane can wrap it over more rows (also inside a word), so
+# the rows are compared with all white space removed. The same words inside another row
+# ("Deploy ... Trust this repository?") are not a title. Known limit: text drawn to look like the dialog row by row (its title on a row of
+# its own, the exact option rows and footer) cannot be told apart from the dialog on screen.
+_TRUST_TITLES = frozenset(
     re.sub(r"\s+", "", title)
     for title in (
         "Trust this repository?",
         "Trust this folder?",
         "Accessing workspace:",
-        "Is this a project you created or one you trust?",
+        "Quick safety check: Is this a project you created or one you trust?",
         "Do you trust the files in this folder?",
     )
 )
+_TRUST_TITLE_CHARS_MAX = max(len(title) for title in _TRUST_TITLES)
 # The title is searched in at most this many non-blank rows above the first option row:
 # 2.1.351 draws the path, three rows of text and a link row between them, and a 30-column
 # pane wraps them into many rows.
@@ -873,9 +877,11 @@ def _live_trust_option_rows(text: str, whole: bool = True) -> Optional[List[str]
       ``_TRUST_FOOTER_HINTS`` footer, which a narrow pane can wrap over
       ``_TRUST_FOOTER_ROWS_MAX`` rows) and a session-name rule, at most
       ``_TRUST_ROWS_BELOW_MAX`` rows in all;
-    * the dialog's title (``_TRUST_TITLES``) is above the options, in the same dialog: the
-      search for it stops at an earlier option row, footer or rule, so a newer menu cannot
-      use the title of an older trust dialog above it.
+    * the dialog's title (``_TRUST_TITLES``, a whole row or the rows a narrow pane wrapped it
+      into) is above the options, in the same dialog: the search for it stops at an older
+      trust row or a whole footer row, so a newer menu cannot use the title of an older
+      trust dialog above it. Body rows that only look like an option ("No" of a wrapped
+      path) or the start of a footer ("e" of a wrapped word) do not stop it.
 
     With ``whole`` False, the title and the No row are not needed: only for a capture that
     can miss them (see ``trust_dialog_shape_in_capture``).
@@ -927,17 +933,26 @@ def _live_trust_option_rows(text: str, whole: bool = True) -> Optional[List[str]
         return options
     title_rows: List[str] = []
     for row in reversed(rows[max(first_option - _TRUST_TITLE_ROWS_ABOVE_MAX, 0) : first_option]):
-        if (
-            _TRUST_OPTION_ROW.match(row)
-            or _TRUST_RULE_ROW.match(row)
-            or _trust_footer_state([row]) is not None
-        ):
-            break  # the end of an earlier dialog: its title is not this dialog's title
-        title_rows.insert(0, row)
-    above_text = re.sub(r"\s+", "", "".join(title_rows))
-    if not any(title in above_text for title in _TRUST_TITLES):
+        if _trust_yes_row(row) or _trust_footer_state([row]) is True:
+            break  # the end of an older dialog: its title is not this dialog's title
+        title_rows.insert(0, re.sub(r"\s+", "", row))
+    if not _has_trust_title(title_rows):
         return None
     return options
+
+
+def _has_trust_title(rows: List[str]) -> bool:
+    """Whether a trust title starts one of ``rows`` (white space removed), also when a narrow
+    pane wrapped the title over the rows after it."""
+    for start in range(len(rows)):
+        joined = ""
+        for row in rows[start:]:
+            joined += row
+            if any(joined.startswith(title) for title in _TRUST_TITLES):
+                return True
+            if len(joined) >= _TRUST_TITLE_CHARS_MAX:
+                break
+    return False
 
 
 def trust_dialog_on_screen(text: str) -> bool:

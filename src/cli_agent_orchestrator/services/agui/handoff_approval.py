@@ -437,7 +437,14 @@ def _claude_approve_needs_yes_row(provider: str, reason: str, shown: str) -> boo
     """
     if provider != "claude_code" or reason != _CLAUDE_PERMISSION_REASON:
         return False
-    return not claude_footer_matches_legacy_pattern(plain_screen_text(shown))
+    text = plain_screen_text(shown)
+    # The trust words on screen: this can be a trust dialog that the shape check missed, with
+    # the cursor on "No, exit". A bare Enter there quits Claude Code, so the legacy footer
+    # gets no bare Enter. A real permission dialog (a preview with the words above it) still
+    # gets its approve on the row that is exactly "Yes".
+    if re.search(CLAUDE_TRUST_PATTERN, text):
+        return True
+    return not claude_footer_matches_legacy_pattern(text)
 
 
 def _cursor_on_yes(screen: Optional[str]) -> bool:
