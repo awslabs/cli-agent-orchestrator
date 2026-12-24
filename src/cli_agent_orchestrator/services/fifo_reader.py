@@ -151,9 +151,10 @@ def _strip_reattach_seed(seed_text: str, pane_text: str) -> str:
     boundary = seed_rows[-1]
     for offset in range(len(context) + 1):
         prefix = context[offset:]
-        # Require either the full pre-reattach context or at least one exact
-        # scrollback context row after top scroll-off so a lone matching prompt
-        # after `clear` cannot strip new output.
+        # When pre-reattach context exists, require at least one exact context
+        # row after top scroll-off so a lone matching prompt cannot strip new
+        # output; for a one-row seed (offset == 0), callers check the full pane
+        # first before falling back to stripping.
         if offset > 0 and not prefix:
             continue
         prefix_len = len(prefix)
@@ -162,11 +163,15 @@ def _strip_reattach_seed(seed_text: str, pane_text: str) -> str:
         row = pane_rows[prefix_len]
         tail = pane_rows[prefix_len + 1 :]
         if row == boundary:
-            return "\n".join(tail)
-        if row.startswith(boundary):
+            remaining = tail
+        elif row.startswith(boundary):
             remainder = row[len(boundary) :].lstrip()
-            return "\n".join([remainder, *tail] if remainder else tail)
-        return "\n".join(pane_rows[prefix_len:])
+            remaining = [remainder, *tail] if remainder else tail
+        else:
+            remaining = pane_rows[prefix_len:]
+        # Never collapse a pane that still equals the seed to empty, or
+        # _fifo_reached_frame would return True for any stale FIFO side.
+        return "\n".join(remaining) if remaining else pane_text
     return pane_text
 
 
@@ -418,6 +423,11 @@ class FifoManager:
             try:
                 reattach_seed = pane_probe()
             except Exception:
+                logger.debug(
+                    "reattach seed probe for %s failed; skipping seed capture",
+                    terminal_id,
+                    exc_info=True,
+                )
                 reattach_seed = None
 
         with self._lock:
@@ -896,7 +906,6 @@ class FifoManager:
         screen_text = None
         fifo_buffer: Optional[str] = None
         if need_frame_evidence:
-            frame_pane = _strip_reattach_seed(reattach_seed, content) if reattach_seed else content
             if fifo_screen_probe is not None:
                 try:
                     screen_text = fifo_screen_probe()
@@ -908,7 +917,7 @@ class FifoManager:
                     )
                     screen_text = None
             if screen_text is not None:
-                frame_reached = _fifo_reached_frame(screen_text, frame_pane)
+                frame_reached = _fifo_reached_frame(screen_text, content)
             elif fifo_buffer_probe is not None:
                 try:
                     fifo_buffer = fifo_buffer_probe()
@@ -920,7 +929,17 @@ class FifoManager:
                     )
                     fifo_buffer = None
                 if fifo_buffer is not None:
-                    frame_reached = _fifo_reached_frame(None, frame_pane, fifo_buffer)
+                    frame_reached = _fifo_reached_frame(None, content, fifo_buffer)
+            if frame_reached is False and reattach_seed:
+                # Check the unstripped pane first so a one-row seed never strips
+                # a prompt the FIFO already carries after `clear`.
+                frame_pane = _strip_reattach_seed(reattach_seed, content)
+                if frame_pane != content:
+                    frame_reached = (
+                        _fifo_reached_frame(screen_text, frame_pane)
+                        if screen_text is not None
+                        else _fifo_reached_frame(None, frame_pane, fifo_buffer or "")
+                    )
 
         do_rearm = False
         cold_start = False

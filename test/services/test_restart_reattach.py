@@ -840,7 +840,7 @@ class TestIdleSurvivorWatchdog:
                 assert published == []
                 backend.stop_pipe_pane.assert_not_called()
                 backend.pipe_pane.assert_not_called()
-                assert caplog.records == []
+                assert [r for r in caplog.records if r.name == fifo_reader.__name__] == []
                 assert "term-idle" in fresh_fifo._pane_probe
 
                 # Now simulate a real stall: pane changes while FIFO delivers nothing.
@@ -891,6 +891,12 @@ class TestIdleSurvivorWatchdog:
         try:
             with caplog.at_level(logging.WARNING, logger=fifo_reader.__name__):
                 ts.attach_output_pipeline("term-surv", "cao-s", "win-surv", replace_existing=True)
+                sm.seed_from_viewport("term-surv", "cao-s", "win-surv")
+                assert ts._prime_status_from_pane("term-surv", "cao-s", "win-surv") is True
+                assert len(published) == 1 and published[0].get("replay") is True
+                with patch("cli_agent_orchestrator.services.status_monitor.provider_manager") as pm:
+                    pm.get_provider.return_value = None
+                    sm._process_chunk("term-surv", published.pop()["data"])
                 backend.stop_pipe_pane.reset_mock()
                 backend.pipe_pane.reset_mock()
 
@@ -920,7 +926,7 @@ class TestIdleSurvivorWatchdog:
                 assert published == []
                 backend.stop_pipe_pane.assert_not_called()
                 backend.pipe_pane.assert_not_called()
-                assert caplog.records == []
+                assert [r for r in caplog.records if r.name == fifo_reader.__name__] == []
 
                 # A real stall after the survivor resumed still triggers re-arm.
                 pane_content += "STALLED_LINE\nsh-4.2$\n"
