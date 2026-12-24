@@ -28,7 +28,7 @@ The plugin has two halves: a Python backend (`dashboard/plugin_api.py`) and a pa
 ```
  Hermes desktop app
    │
-   └── plugin.js (page, plain JavaScript)
+   └── plugin.js (page, built from apps/cao-shelf/hermes/ui)
           │
           └── pluginCtx.rest(/api/plugins/cao-shelf/*) ──► Hermes server
                                                     │
@@ -54,7 +54,9 @@ The plugin has two halves: a Python backend (`dashboard/plugin_api.py`) and a pa
 6. If the prompt matches, it sends `POST /terminals/{id}/input` to `cao-server`.
 7. The response flows back through Hermes to the page.
 
-**Polling cadence.** The page requests the shelf every 5 seconds. If no request arrives
+**Polling cadence.** The page requests the shelf again after the `interval_seconds` of the
+last response (the `poll_seconds` setting, 5 by default). After an error, it waits two times
+longer each time, up to 60 seconds. If no request arrives
 for 30 seconds, the plugin stops its requests to CAO.
 
 This version does not have remote control (no chat forwarding to a conductor).

@@ -23,6 +23,8 @@ export default defineConfig({
     css: false,
     coverage: {
       provider: 'v8',
+      // Only the host adapter modules. The page components are tested in tests/page, which
+      // renders the built desktop/plugin.js in jsdom (Node's test runner, no coverage).
       include: ['src/api.ts', 'src/ctx.ts'],
       reporter: ['text-summary', 'json-summary'],
       thresholds: { statements: 71, branches: 90, functions: 60, lines: 69 },
