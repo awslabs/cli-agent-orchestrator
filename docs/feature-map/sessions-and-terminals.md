@@ -1,0 +1,156 @@
+# sessions-and-terminals
+
+A session is a named container (a tmux session, herdr workspace, or herdr-core session)
+that holds one or more terminals. Each terminal runs one agent CLI (or a restored shell)
+and has an 8-character hex ID, a window name, and a live status.
+
+Code citations in this entry were checked against commit
+`8ab4cae9d0e71882e62451cdb754aafd9c94675b`.
+
+## What exists
+
+- **`cao launch`** (`cli/commands/launch.py:239`): starts a new session and its first
+  terminal, or attaches interactively unless `--headless` is passed.
+- **`cao session`** (`cli/commands/session.py:76`): `list`, `status`, and `send`
+  subcommands for inspecting sessions and sending follow-up messages.
+- **`cao terminal`** (`cli/commands/terminal.py:15`): `restore <terminal_id>` recreates
+  a plain shell window with saved scrollback inside an existing session.
+- **`cao shutdown`** (`cli/commands/shutdown.py:47`): tears down one session
+  (`--session <name>`) or all sessions (`--all`), snapshotting terminals first.
+- **Session and terminal API** (`api/main.py:5189-5655`, `6248-6910`, `11444`):
+  `POST /sessions`, `GET /sessions`, `GET /sessions/{session_name}`,
+  `DELETE /sessions/{session_name}`, `GET /sessions/{session_name}/terminals`,
+  `GET /terminals/{terminal_id}`, `GET /terminals/{terminal_id}/output`,
+  `POST /terminals/{terminal_id}/input`, `POST /terminals/{terminal_id}/exit`, and
+  `DELETE /terminals/{terminal_id}`.
+- **Terminal lifecycle and snapshots** ([terminal-lifecycle.md](../terminal-lifecycle.md)):
+  clean deletion writes `<terminal_id>.scrollback` and `<terminal_id>.snapshot.json`
+  under `$CAO_HOME_DIR/logs/terminal/` before killing the pane.
+
+## How a user reaches it
+
+- Launch headless with an initial prompt:
+  `cao launch --agents <profile> --provider <name> --headless "<message>"`
+- List or inspect sessions:
+  `cao session list [--json]` and `cao session status <session> [--terminal <id>] [--workers] [--json]`
+- Send a follow-up message:
+  `cao session send <session> "<message>" [--terminal <id>] [--async]`
+- Tear down a session:
+  `cao shutdown --session <session>` or `cao shutdown --all`
+- Restore a deleted terminal into an existing session:
+  `cao terminal restore <terminal_id>`
+- HTTP API (default `http://localhost:9889`): `/sessions`, `/sessions/{session_name}/terminals`,
+  `/terminals/{terminal_id}`, `/terminals/{terminal_id}/output`. See [api.md](../api.md).
+
+## How to drive it
+
+Start a scratch server on port `19889` with `mock_cli` on `PATH` (see
+[README](README.md#conventions) and [providers](providers.md)):
+
+```bash
+export CAO_HOME_DIR="$(mktemp -d)" CAO_API_PORT=19889
+export PATH="$PWD/test/providers/fixtures/bin:$PATH"
+cao init
+cao-server --port 19889
+```
+
+In another terminal with the same `CAO_HOME_DIR` and `CAO_API_PORT`:
+
+```bash
+cao launch --agents developer --provider mock_cli --headless "hello map"
+```
+```
+Session created: cao-71da26a0
+Terminal created: developer-6eb5
+hello map
+```
+
+Inspect the session and resolve the 8-character `terminal_id`:
+
+```bash
+cao session list
+```
+```
+SESSION                   CONDUCTOR    STATUS          TERMINALS 
+-----------------------------------------------------------------
+cao-71da26a0              b6ae9fc2     completed       1         
+```
+
+```bash
+cao session status cao-71da26a0 --json
+```
+```json
+{
+  "session": "cao-71da26a0",
+  "conductor": {
+    "id": "b6ae9fc2",
+    "agent_profile": "developer",
+    "provider": "mock_cli",
+    "model": null,
+    "model_honored": false,
+    "status": "completed",
+    "ephemeral": false,
+    "last_output": "hello map"
+  }
+}
+```
+
+Query the terminal and its output over HTTP using that `id`, send a follow-up, and shut
+down:
+
+```bash
+curl -s "http://127.0.0.1:19889/terminals/b6ae9fc2/output?mode=last" | python3 -m json.tool
+```
+```json
+{
+    "output": "hello map",
+    "mode": "last"
+}
+```
+
+```bash
+cao session send cao-71da26a0 "follow up"
+cao shutdown --session cao-71da26a0
+ls -la "$CAO_HOME_DIR/logs/terminal/"
+```
+```
+follow up
+✓ Shutdown session 'cao-71da26a0'
+-rw------- 1 … b6ae9fc2.log
+-rw------- 1 … b6ae9fc2.scrollback
+-rw------- 1 … b6ae9fc2.snapshot.json
+```
+
+## What usually lies
+
+- **Symptom:** `GET /terminals/developer-6eb5` (using the `Terminal created:` value from
+  `cao launch`) fails with HTTP 422 `String should match pattern '^[a-f0-9]{8}$'`.
+  **Cause:** `cao launch` prints `terminal['name']` (the tmux window name,
+  `cli/commands/launch.py:591`), whereas `/terminals/{terminal_id}` requires the
+  8-character hex `TerminalId` (`models/terminal.py:11`).
+  **Fix:** Read `id` from `cao session list --json`, `cao session status <session> --json`,
+  or `GET /sessions/{session}/terminals`.
+- **Symptom:** `cao session status --json` scripts break when `--terminal <id>` is added.
+  **Cause:** Without `--terminal`, the JSON payload nests the target under `"conductor"`;
+  with `--terminal`, it nests it under `"terminal"` (`cli/commands/session.py:181-190`).
+  **Fix:** Key off `"terminal"` when passing `--terminal`, or read
+  `GET /terminals/{terminal_id}` directly.
+- **Symptom:** After the conductor terminal is deleted, `cao session status` reports a
+  worker as the conductor.
+  **Cause:** `GET /sessions/{session_name}/terminals` orders terminals oldest-first and
+  `cao session status` / `cao session list` treat index 0 as the conductor
+  (`api/main.py:6255-6265`, `cli/commands/session.py:45-56`).
+  **Fix:** Pass `--terminal <id>` when targeting a specific surviving terminal.
+- **Symptom:** `GET /sessions` shows `"status": "detached"` even while an agent is
+  running or completed.
+  **Cause:** `GET /sessions` returns the backend session attachment state from the
+  database, not the agent's status.
+  **Fix:** Read live agent status from `GET /sessions/{session_name}/terminals`
+  (`api/main.py:6276-6280`) or `GET /terminals/{terminal_id}` (`api/main.py:6287-6297`).
+- **Symptom:** `cao terminal restore <id>` fails after `cao shutdown --session <name>`
+  even though `<id>.snapshot.json` exists.
+  **Cause:** `restore` creates a plain shell window inside the original session and
+  rejects missing sessions (`cli/commands/terminal.py:51-65`).
+  **Fix:** Only use `cao terminal restore` when a terminal was deleted inside a still-live
+  session; after session shutdown, read `$CAO_HOME_DIR/logs/terminal/<id>.scrollback`
+  directly.
