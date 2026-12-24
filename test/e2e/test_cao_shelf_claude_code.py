@@ -54,19 +54,6 @@ pytestmark = [pytest.mark.e2e, pytest.mark.must_run("e2e-claude-fake")]
 MODEL = "test-vendor/shelf-e2e-model:1.0"
 
 
-# A terminal escape sequence (CSI, for example a cursor move to a column) or an OSC title.
-_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-
-
-def _screen_text(raw: str) -> str:
-    """The text of a raw terminal screen, with each escape sequence read as a space.
-
-    On a redraw, Claude Code does not write cells that did not change. It writes "ECHO:", moves
-    the cursor to the column of the marker and writes the marker, so the space between them is
-    not in the output."""
-    return " ".join(_ESCAPE.sub(" ", raw).split())
-
-
 def _wait_for(
     predicate: Callable[[], Tuple[bool, Any]], timeout: float = 90, name: str = "condition"
 ) -> Any:
@@ -160,7 +147,10 @@ def test_a_model_chosen_at_start_reaches_claude_code(shelf, claude_cao_server, f
             output = requests.get(
                 f"{base}/terminals/{conductor}/output", params={"mode": "full"}, timeout=10
             ).json()["output"]
-            return f"ECHO: {marker}" in _screen_text(output), output[-400:]
+            # The raw screen, not text: 2.1.352 moves the cursor between "ECHO:" and
+            # the marker (``ECHO:\x1b[9G<marker>``) where 2.1.139 printed a space.
+            gap = r"(?:\s|\x1b\[[0-9;?]*[A-Za-z])*"
+            return bool(re.search("ECHO:" + gap + re.escape(marker), output)), output[-400:]
 
         _wait_for(echoed, name="the scripted reply on the conductor's screen")
     finally:
