@@ -506,9 +506,8 @@ at the source. Like an item key, it is 1 to 128 characters from `A-Z`, `a-z`,
 slashes. Any other value gets 422. The request applies only when the
 source's current generation equals `source_generation` (otherwise
 `stale_generation`). That generation must also be healthy (otherwise
-`source_degraded`). For confirmed GitHub facts, this source health check
-uses the one-hour freshness limit. The attempt itself still expires according
-to `external_ttl_seconds`.
+`source_degraded`). This check reads the recorded health only, not the age of
+the observation.
 
 - `open` renews the item's live attempt for the same source and reference.
   Renewing sets `expires_at` to the time received plus the TTL. If the item has
@@ -521,12 +520,13 @@ to `external_ttl_seconds`.
 
 An active attempt turns `stale` when its TTL passes or its source becomes
 unavailable. A source becomes unavailable 10 minutes after its last
-`observe_source`, so an attempt also goes stale then, whatever
-`external_ttl_seconds` says. A source is also unavailable while its latest
-observation is `degraded`, so reporting `degraded` makes its active attempts
-stale at the next refresh. A TTL above 600 seconds lasts only while the
-feeder keeps posting new source generations. Once stale, an attempt changes
-only through a renewal or a close. Derive the
+`observe_source` (one hour for a source with confirmed GitHub facts), so an
+attempt also goes stale then, whatever `external_ttl_seconds` says. A source
+is also unavailable while its latest observation is `degraded`, so reporting
+`degraded` makes its active attempts stale at the next refresh. A TTL longer
+than the source's limit lasts only while the feeder keeps posting new source
+generations. Once stale, an attempt changes only through a renewal or a
+close. Derive the
 `Idempotency-Key` from `["observe_attempt", source_key, external_ref,
 source_generation, observation]`, so a retry never appends twice. The list
 itself is not a valid header value, so send a digest of it, such as its
