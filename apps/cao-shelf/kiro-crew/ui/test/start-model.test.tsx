@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import App from '../src/App'
@@ -95,7 +95,14 @@ describe('Start dialog model field', () => {
     await user.type(within(dlg).getByLabelText('Model (optional)'), 'bad model!')
     expect(within(dlg).getByRole('alert')).toHaveTextContent('Letters, digits, dot, underscore, colon, slash and dash only')
     expect(within(dlg).getByRole('button', { name: 'Start' })).toBeDisabled()
+    // a submit that does not come from Start (a script or a host shortcut) must be refused too;
+    // Enter would not do here, as a disabled default button blocks implicit submission
+    const form = dlg.querySelector('form')
+    expect(form).not.toBeNull()
+    fireEvent.submit(form as HTMLFormElement)
+    await new Promise((r) => setTimeout(r, 50))
     expect(b.writes()).toHaveLength(0)
+    expect(screen.getByRole('dialog', { name: 'Start a session' })).toBeTruthy()
   })
 
   it('a 129-character value is refused', async () => {
