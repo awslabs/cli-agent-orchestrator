@@ -1552,6 +1552,27 @@ def test_recall_reports_the_receipts_beside_the_audit_log(store):
     )
 
 
+def test_a_large_median_size_prints_as_plain_digits(store):
+    """Both recall lines: the receipts and the audit log. ``:g`` printed 1.23457e+06."""
+    _switch_usage_receipts(True)
+    for size in (1_234_567, 1_234_568):
+        _usage_event(store, "recall_served", terminal="ab12cd34", origin="local", size=size)
+    store.audit(
+        "2026-01-02",
+        [
+            f"- 2026-01-02T00:00:0{i}Z [memory_recalled] query=q result_bytes={size} "
+            "session_id=s1 — `r`"
+            for i, size in enumerate((2_345_678, 2_345_679))
+        ],
+    )
+
+    text = _text("--check", "recall")
+
+    assert "result bytes: median 1234567.5, p90 1234568;" in text  # receipts
+    assert "median 2345678.5, p90 2345679" in text  # audit log
+    assert "e+0" not in text
+
+
 def test_recall_receipts_are_measured_only_when_there_can_be_some(store):
     unmeasured = {"status": "not measurable yet", "recalls": None}
     assert _run("--check", "recall")["checks"]["recall"]["receipts"] == unmeasured
