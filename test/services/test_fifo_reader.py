@@ -815,25 +815,26 @@ class TestFrameNormalization:
         mgr._reattach_seed["t1"] = seed
         mgr._last_data_at["t1"] = 0.0
         mgr._check_pipe_liveness("t1")  # baseline
-        pane["content"] = (
-            "old-0\nSURVIVOR\nsh-4.2$ echo AFTER\nAFTER\nsh-4.2$"
-        )
+        pane["content"] = "old-0\nSURVIVOR\nsh-4.2$ echo AFTER\nAFTER\nsh-4.2$"
         screen["content"] = "echo AFTER\nAFTER\nsh-4.2$"
         mgr._check_pipe_liveness("t1")
         assert rearms == []
         assert mgr._liveness["t1"][0] == pane["content"]
 
+    # The long prompt exceeds PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED, so only the
+    # two-row check stops its folded match.
+    @pytest.mark.parametrize("prompt", ["sh-4.2$", "user@host:/a/long/working/directory/path$"])
     def test_reattach_seed_stripped_one_row_cannot_bypass_guard(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, prompt
     ):
         """A stripped pane with only one non-blank anchor row must not match
         the stale FIFO side (#711 one-row guard)."""
         monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
         monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 1)
         mgr = FifoManager()
-        seed = "A\nsh-4.2$"
+        seed = f"A\n{prompt}"
         pane = {"content": seed}
-        buf = {"content": "A\r\nsh-4.2$\r\n"}
+        buf = {"content": f"A\r\n{prompt}\r\n"}
         rearms: list[bool] = []
         mgr._pane_probe["t1"] = lambda: pane["content"]
         mgr._rearm["t1"] = lambda: rearms.append(True)
@@ -841,7 +842,7 @@ class TestFrameNormalization:
         mgr._reattach_seed["t1"] = seed
         mgr._last_data_at["t1"] = 0.0
         mgr._check_pipe_liveness("t1")  # baseline
-        pane["content"] = "A\nsh-4.2$\nsh-4.2$"
+        pane["content"] = f"A\n{prompt}\n{prompt}"
         mgr._check_pipe_liveness("t1")
         assert rearms == [True]
 

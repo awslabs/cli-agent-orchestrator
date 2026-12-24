@@ -876,7 +876,11 @@ class TestIdleSurvivorWatchdog:
 
         pane_content = "sh-4.2$ echo SURVIVOR_PRE_RESTART\nSURVIVOR_PRE_RESTART\nsh-4.2$\n"
         backend = _make_pipe_backend(live_ids={"term-surv"})
-        backend.get_history.side_effect = lambda *a, **k: pane_content
+        # The watchdog's tail probe also returns scrollback above the viewport.
+        scrollback = "old-1\nold-2\n"
+        backend.get_history.side_effect = lambda *a, **k: (
+            scrollback + pane_content if k.get("tail_lines") else pane_content
+        )
         monkeypatch.setattr(ts, "get_backend", lambda: backend)
 
         published: list[dict] = []

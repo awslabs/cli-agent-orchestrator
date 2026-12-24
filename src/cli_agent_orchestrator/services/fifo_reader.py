@@ -952,9 +952,7 @@ class FifoManager:
                 frame_pane = _strip_reattach_seed(reattach_seed, content)
                 if frame_pane != content:
                     frame_reached = (
-                        _fifo_reached_frame(
-                            screen_text, frame_pane, require_two_row_anchor=True
-                        )
+                        _fifo_reached_frame(screen_text, frame_pane, require_two_row_anchor=True)
                         if screen_text is not None
                         else _fifo_reached_frame(
                             None, frame_pane, fifo_buffer or "", require_two_row_anchor=True
