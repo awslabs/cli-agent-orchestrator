@@ -874,7 +874,7 @@ def test_foreign_path_duplicate_clears_in_one_repair_run(tmp_path: Path, engine:
 def test_replanned_topic_lock_blocks_concurrent_store(
     tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A replanned topic's lock is held from the initial acquisition (review P2-1).
+    """Each phase holds one topic lock at a time, and Phase 2 re-acquires it.
 
     Topic X's stale duplicate row sits on topic Y's canonical path, so Y
     plans a row-state conflict and is repaired only by the second-pass
@@ -1170,3 +1170,154 @@ def test_startup_repair_error_logs_oserror_errno(
 
     assert f"errno {errno.EMFILE}" in caplog.text
     assert os.strerror(errno.EMFILE) in caplog.text
+
+
+def test_failed_record_includes_oserror_errno() -> None:
+    import errno
+    import os
+
+    record = RepairRecord(
+        identity=MemoryIdentity("alpha", "global"),
+        file_path="/tmp/alpha.md",
+        actions=(RepairAction.UPDATE_METADATA,),
+        status="planned",
+    )
+    failed = MemoryReconciliationService._failed_record(
+        record, OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+    )
+    assert failed.actions == (RepairAction.UPDATE_METADATA, RepairAction.FAILED)
+    assert failed.status == "failed"
+    assert failed.finding is not None
+    assert f"errno {errno.EMFILE}" in failed.finding.message
+    assert os.strerror(errno.EMFILE) in failed.finding.message
+
+
+@pytest.mark.parametrize("trigger", ["contended", "fingerprint", "row_appeared"])
+def test_apply_reloads_rows_under_topic_lock_for_all_race_triggers(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch, trigger: str
+) -> None:
+    from contextlib import contextmanager
+
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "raced-topic", body="v1")
+    service = MemoryReconciliationService(base, engine)
+    real_load_rows = service._load_rows
+    real_topic_lock = service._topic_lock
+    real_fp = service._file_fingerprint
+    load_calls = 0
+    fp_calls = 0
+
+    def counting_load_rows() -> list[Any]:
+        nonlocal load_calls
+        load_calls += 1
+        return real_load_rows()
+
+    def insert_row_mid_race() -> None:
+        with sessionmaker(bind=engine)() as db:
+            db.add(
+                MemoryMetadataModel(
+                    id=str(uuid.uuid4()),
+                    key="raced-topic",
+                    memory_type="reference",
+                    scope="global",
+                    scope_id=None,
+                    file_path=str(topic_path),
+                    tags="",
+                )
+            )
+            db.commit()
+
+    @contextmanager
+    def maybe_contended_lock(path: Path):
+        with real_topic_lock(path) as contended:
+            if trigger == "row_appeared":
+                insert_row_mid_race()
+            yield True if trigger == "contended" else contended
+
+    def maybe_changed_fp(path: Path):
+        nonlocal fp_calls
+        fp_calls += 1
+        fp = real_fp(path)
+        if trigger == "fingerprint" and fp_calls == 2 and fp is not None:
+            return (fp[0], fp[1], fp[2] + 1, fp[3])
+        return fp
+
+    monkeypatch.setattr(service, "_load_rows", counting_load_rows)
+    monkeypatch.setattr(service, "_topic_lock", maybe_contended_lock)
+    monkeypatch.setattr(service, "_file_fingerprint", maybe_changed_fp)
+
+    report = service.apply()
+    # plan() + apply() initial load + one reload under the topic lock.
+    assert load_calls == 3
+    assert report.counts["failed"] == 0
+
+
+def test_apply_resyncs_mentions_changed_or_deleted_during_entity_rebuild(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import text
+
+    from cli_agent_orchestrator.services import memory_entities
+
+    monkeypatch.setenv("CAO_MEMORY_ENTITIES", "1")
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (True, {}))
+    base = tmp_path / "memory"
+    updated_path = _write_topic(base, "global", None, "updated-note", body="plain text")
+    deleted_path = _write_topic(base, "global", None, "deleted-note", body="PR #42")
+    service = MemoryReconciliationService(base, engine)
+    real_rebuild = memory_entities.rebuild
+
+    def racing_rebuild(db_engine: Any, topics: Any, preserved: Any = None) -> None:
+        # Simulate concurrent store() updating updated-note and forget() removing
+        # deleted-note between Phase 3 reads and rebuild()'s DELETE+INSERT.
+        updated_tmp = updated_path.parent / ".updated-note.tmp"
+        updated_tmp.write_text(
+            updated_path.read_text(encoding="utf-8").replace("plain text", "PR #42"),
+            encoding="utf-8",
+        )
+        updated_tmp.replace(updated_path)
+        deleted_path.unlink()
+        real_rebuild(db_engine, topics, preserved=preserved)
+
+    monkeypatch.setattr(memory_entities, "rebuild", racing_rebuild)
+    service.apply()
+
+    with engine.connect() as conn:
+        rows = set(
+            conn.execute(text("SELECT key, entity_id FROM memory_mentions")).fetchall()
+        )
+    assert rows == {("updated-note", "pr:42")}
+
+
+def test_phase2_failed_record_keeps_replanned_actions(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_x = _write_topic(base, "global", None, "x-shared")
+    topic_y = _write_topic(base, "global", None, "y-victim", body="original")
+    _seed_duplicate_global_rows(
+        base,
+        engine,
+        "x-shared",
+        canonical_path=str(topic_x),
+        stale_paths=(str(topic_y),),
+    )
+    service = MemoryReconciliationService(base, engine)
+    real_repair_metadata = service._repair_metadata
+
+    def selective_boom(topic: Any, action: Any) -> None:
+        if topic.identity.key == "y-victim":
+            raise RuntimeError("metadata write failed")
+        real_repair_metadata(topic, action)
+
+    monkeypatch.setattr(service, "_repair_metadata", selective_boom)
+    with pytest.raises(MemoryReconciliationError) as caught:
+        service.apply()
+
+    y_records = [
+        r for r in caught.value.report.records if r.identity and r.identity.key == "y-victim"
+    ]
+    assert len(y_records) == 1
+    assert RepairAction.CREATE_METADATA in y_records[0].actions
+    assert y_records[0].actions[-1] == RepairAction.FAILED
+    assert RepairAction.CONFLICT not in y_records[0].actions

@@ -278,6 +278,10 @@ def discover_canonical_scope_dirs(base_dir: Path) -> tuple[tuple[str, Optional[s
     return tuple(sorted(discovered, key=lambda item: (item[0], item[1] or "", str(item[2]))))
 
 
+class _MetadataIdentityAppeared(RuntimeError):
+    """Raised when CREATE_METADATA finds a row inserted before lock acquisition."""
+
+
 class MemoryReconciliationService:
     """Plan and apply non-destructive repairs from canonical Markdown topics."""
 
@@ -1177,7 +1181,9 @@ class MemoryReconciliationService:
             rows = query.all()
             if action == RepairAction.CREATE_METADATA:
                 if rows:
-                    raise RuntimeError("metadata identity appeared while repair lock was held")
+                    raise _MetadataIdentityAppeared(
+                        "metadata identity appeared while repair lock was held"
+                    )
                 from cli_agent_orchestrator.services.memory_provider_import_policy import (
                     is_provider_import,
                 )
@@ -1423,11 +1429,10 @@ class MemoryReconciliationService:
                 and record.finding is not None
                 and record.finding.kind in row_state_conflicts
             ):
-                # This conflict may be re-planned and repaired in the second
-                # pass once another identity's dedupe frees its path, so its
-                # topic lock must be held from this initial ordered
-                # acquisition — never picked up lazily mid-run — keeping the
-                # single (index_path, file_path) lock order global.
+                # This conflict may be re-planned and repaired in Phase 2 once
+                # another identity's dedupe frees its path; each phase holds at
+                # most one topic lock at a time, and Phase 2 acquires this
+                # topic's lock again before re-planning.
                 candidate = self._candidate_from_record(record)
                 groups.setdefault(candidate.index_path, []).append((record, candidate))
                 continue
@@ -1485,6 +1490,7 @@ class MemoryReconciliationService:
             rebuild_result_indexes: list[int] = []
 
             for record, candidate in group:
+                attempt_record = record
                 try:
                     with self._topic_lock(candidate.file_path) as contended:
                         current_fp = self._file_fingerprint(candidate.file_path)
@@ -1492,72 +1498,89 @@ class MemoryReconciliationService:
                             rows_by_identity, rows_by_path = self._row_maps(self._load_rows())
                             index_state = self._load_index_state(index_path, project_scope_id)
                             pre_fingerprints[candidate.file_path] = current_fp
-                        identity_rows = (
-                            rows_by_identity.get(record.identity, ())
-                            if record.identity is not None
-                            else ()
-                        )
-                        parsed = self._parse_candidate(candidate, identity_rows)
-                        if isinstance(parsed, RepairRecord):
-                            results.append(parsed)
-                            continue
-                        added_heading = add_headings and parsed.used_fallback_dates
-                        if added_heading:
-                            self._add_heading_backup_first(parsed)
+                        for attempt in range(2):
+                            identity_rows = (
+                                rows_by_identity.get(record.identity, ())
+                                if record.identity is not None
+                                else ()
+                            )
                             parsed = self._parse_candidate(candidate, identity_rows)
                             if isinstance(parsed, RepairRecord):
                                 results.append(parsed)
-                                continue
-                        current = self._plan_topic(
-                            parsed,
-                            rows_by_identity=rows_by_identity,
-                            rows_by_path=rows_by_path,
-                            index_state=index_state,
-                        )
-                        if added_heading:
-                            current = replace(
-                                current,
-                                actions=(
-                                    RepairAction.INDEX_WITH_FALLBACK_DATES,
-                                    *current.actions,
-                                ),
-                                finding=RepairFinding(
-                                    kind="fallback_dates",
-                                    message=(
-                                        "topic had no canonical entry timestamp; "
-                                        "a backed-up heading was added"
+                                break
+                            added_heading = add_headings and parsed.used_fallback_dates
+                            if added_heading:
+                                self._add_heading_backup_first(parsed)
+                                parsed = self._parse_candidate(candidate, identity_rows)
+                                if isinstance(parsed, RepairRecord):
+                                    results.append(parsed)
+                                    break
+                            current = self._plan_topic(
+                                parsed,
+                                rows_by_identity=rows_by_identity,
+                                rows_by_path=rows_by_path,
+                                index_state=index_state,
+                            )
+                            if added_heading:
+                                current = replace(
+                                    current,
+                                    actions=(
+                                        RepairAction.INDEX_WITH_FALLBACK_DATES,
+                                        *current.actions,
                                     ),
+                                    finding=RepairFinding(
+                                        kind="fallback_dates",
+                                        message=(
+                                            "topic had no canonical entry timestamp; "
+                                            "a backed-up heading was added"
+                                        ),
+                                    ),
+                                )
+                            if current.status == "skipped":
+                                results.append(current)
+                                break
+                            attempt_record = current
+                            if RepairAction.DEDUPE_METADATA in current.actions:
+                                self._dedupe_metadata(parsed)
+                            try:
+                                for metadata_action in (
+                                    RepairAction.CREATE_METADATA,
+                                    RepairAction.UPDATE_METADATA,
+                                ):
+                                    if metadata_action in current.actions:
+                                        self._repair_metadata(parsed, metadata_action)
+                            except _MetadataIdentityAppeared:
+                                # store() replaced the file before pre_fingerprints,
+                                # committed SQLite after _load_rows(), and released
+                                # the lock before we entered it; re-plan once.
+                                if attempt == 1:
+                                    raise
+                                rows_by_identity, rows_by_path = self._row_maps(self._load_rows())
+                                index_state = self._load_index_state(index_path, project_scope_id)
+                                pre_fingerprints[candidate.file_path] = self._file_fingerprint(
+                                    candidate.file_path
+                                )
+                                attempt_record = record
+                                continue
+                            content_topics[parsed.identity] = parsed
+                            outcome = replace(
+                                current,
+                                status=(
+                                    "unchanged"
+                                    if current.actions == (RepairAction.UNCHANGED,)
+                                    else "repaired"
                                 ),
                             )
-                        if current.status == "skipped":
-                            results.append(current)
-                            continue
-                        if RepairAction.DEDUPE_METADATA in current.actions:
-                            self._dedupe_metadata(parsed)
-                        for metadata_action in (
-                            RepairAction.CREATE_METADATA,
-                            RepairAction.UPDATE_METADATA,
-                        ):
-                            if metadata_action in current.actions:
-                                self._repair_metadata(parsed, metadata_action)
-                        content_topics[parsed.identity] = parsed
-                        outcome = replace(
-                            current,
-                            status=(
-                                "unchanged"
-                                if current.actions == (RepairAction.UNCHANGED,)
-                                else "repaired"
-                            ),
-                        )
-                        results.append(outcome)
-                        if RepairAction.REBUILD_INDEX in current.actions:
-                            fingerprint = self._file_fingerprint(parsed.file_path)
-                            if fingerprint is not None:
-                                rebuild_topics.append(parsed)
-                                rebuild_fingerprints[parsed.identity] = fingerprint
-                                rebuild_result_indexes.append(len(results) - 1)
+                            results.append(outcome)
+                            if RepairAction.REBUILD_INDEX in current.actions:
+                                fingerprint = self._file_fingerprint(parsed.file_path)
+                                if fingerprint is not None:
+                                    rebuild_topics.append(parsed)
+                                    rebuild_fingerprints[parsed.identity] = fingerprint
+                                    rebuild_result_indexes.append(len(results) - 1)
+                            break
                 except Exception as exc:
-                    results.append(self._failed_record(record, exc))
+                    results.append(self._failed_record(attempt_record, exc))
 
             if rebuild_topics:
                 try:
@@ -1604,6 +1627,7 @@ class MemoryReconciliationService:
                     if identity is None:
                         continue
                     candidate = self._candidate_from_record(record)
+                    attempt_record = record
                     try:
                         with self._topic_lock(candidate.file_path) as contended:
                             current_fp = self._file_fingerprint(candidate.file_path)
@@ -1612,70 +1636,98 @@ class MemoryReconciliationService:
                             ):
                                 fresh_by_identity, fresh_by_path = self._row_maps(self._load_rows())
                                 fresh_fingerprints[candidate.file_path] = current_fp
-                            parsed = self._parse_candidate(
-                                candidate,
-                                fresh_by_identity.get(identity, ()),
-                            )
-                            if isinstance(parsed, RepairRecord):
-                                continue
-                            if add_headings and parsed.used_fallback_dates:
-                                self._add_heading_backup_first(parsed)
+                            for attempt in range(2):
                                 parsed = self._parse_candidate(
                                     candidate,
                                     fresh_by_identity.get(identity, ()),
                                 )
                                 if isinstance(parsed, RepairRecord):
+                                    break
+                                if add_headings and parsed.used_fallback_dates:
+                                    self._add_heading_backup_first(parsed)
+                                    parsed = self._parse_candidate(
+                                        candidate,
+                                        fresh_by_identity.get(identity, ()),
+                                    )
+                                    if isinstance(parsed, RepairRecord):
+                                        break
+                                replanned = self._plan_topic(
+                                    parsed,
+                                    rows_by_identity=fresh_by_identity,
+                                    rows_by_path=fresh_by_path,
+                                )
+                                if replanned.status == "skipped":
+                                    results[index] = replanned
+                                    break
+                                attempt_record = replanned
+                                if RepairAction.DEDUPE_METADATA in replanned.actions:
+                                    self._dedupe_metadata(parsed)
+                                try:
+                                    for metadata_action in (
+                                        RepairAction.CREATE_METADATA,
+                                        RepairAction.UPDATE_METADATA,
+                                    ):
+                                        if metadata_action in replanned.actions:
+                                            self._repair_metadata(parsed, metadata_action)
+                                except _MetadataIdentityAppeared:
+                                    if attempt == 1:
+                                        raise
+                                    fresh_by_identity, fresh_by_path = self._row_maps(
+                                        self._load_rows()
+                                    )
+                                    fresh_fingerprints[candidate.file_path] = (
+                                        self._file_fingerprint(candidate.file_path)
+                                    )
+                                    attempt_record = record
                                     continue
-                            replanned = self._plan_topic(
-                                parsed,
-                                rows_by_identity=fresh_by_identity,
-                                rows_by_path=fresh_by_path,
-                            )
-                            if replanned.status == "skipped":
-                                results[index] = replanned
-                                continue
-                            if RepairAction.DEDUPE_METADATA in replanned.actions:
-                                self._dedupe_metadata(parsed)
-                            for metadata_action in (
-                                RepairAction.CREATE_METADATA,
-                                RepairAction.UPDATE_METADATA,
-                            ):
-                                if metadata_action in replanned.actions:
-                                    self._repair_metadata(parsed, metadata_action)
-                            content_topics[parsed.identity] = parsed
-                            if RepairAction.REBUILD_INDEX in replanned.actions:
-                                self._repair_index_batch([parsed])
-                            results[index] = replace(
-                                replanned,
-                                status=(
-                                    "unchanged"
-                                    if replanned.actions == (RepairAction.UNCHANGED,)
-                                    else "repaired"
-                                ),
-                            )
+                                content_topics[parsed.identity] = parsed
+                                if RepairAction.REBUILD_INDEX in replanned.actions:
+                                    self._repair_index_batch([parsed])
+                                results[index] = replace(
+                                    replanned,
+                                    status=(
+                                        "unchanged"
+                                        if replanned.actions == (RepairAction.UNCHANGED,)
+                                        else "repaired"
+                                    ),
+                                )
+                                break
                     except Exception as exc:
-                        results[index] = self._failed_record(record, exc)
+                        results[index] = self._failed_record(attempt_record, exc)
 
         from cli_agent_orchestrator.clients.database import engine as default_engine
-        from cli_agent_orchestrator.services.memory_entities import configuration, rebuild
+        from cli_agent_orchestrator.services.memory_entities import (
+            configuration,
+            forget_topic,
+            rebuild,
+            sync_topic,
+        )
 
         if not any(result.status == "failed" for result in results):
             try:
                 if configuration()[0]:
+                    entity_engine = self._db_engine or default_engine
                     entity_inputs: list[tuple[str, Optional[str], str, str]] = []
+                    entity_fingerprints: dict[
+                        MemoryIdentity, Optional[tuple[int, int, int, int]]
+                    ] = {}
                     for identity, topic in content_topics.items():
                         try:
                             with self._topic_lock(topic.file_path):
+                                entity_fingerprints[identity] = self._file_fingerprint(
+                                    topic.file_path
+                                )
                                 text = topic.file_path.read_text(encoding="utf-8")
                         except FileNotFoundError:
                             # Topic deleted after Phase 1 lock release; omit it
                             # so remaining topics still rebuild cleanly.
+                            entity_fingerprints[identity] = None
                             continue
                         entity_inputs.append(
                             (identity.scope, identity.scope_id, identity.key, text)
                         )
                     rebuild(
-                        self._db_engine or default_engine,
+                        entity_engine,
                         entity_inputs,
                         preserved={
                             (
@@ -1689,6 +1741,31 @@ class MemoryReconciliationService:
                             and Path(record.file_path).is_file()
                         },
                     )
+                    # Re-sync any topic that changed or was deleted between the
+                    # Phase 3 read and rebuild()'s DELETE+INSERT so concurrent
+                    # store()/forget() mentions are not overwritten.
+                    for identity, topic in content_topics.items():
+                        if self._file_fingerprint(topic.file_path) == entity_fingerprints.get(
+                            identity
+                        ):
+                            continue
+                        try:
+                            with self._topic_lock(topic.file_path):
+                                text = topic.file_path.read_text(encoding="utf-8")
+                                sync_topic(
+                                    entity_engine,
+                                    identity.scope,
+                                    identity.scope_id,
+                                    identity.key,
+                                    text,
+                                )
+                        except FileNotFoundError:
+                            forget_topic(
+                                entity_engine,
+                                identity.scope,
+                                identity.scope_id,
+                                identity.key,
+                            )
             except Exception as exc:
                 logger.warning("Memory entity projection rebuild deferred (%s)", type(exc).__name__)
                 results.append(
