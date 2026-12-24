@@ -1583,6 +1583,12 @@ class MemoryReconciliationService:
             and record.identity is not None
         ]
         if conflicted_indexes:
+            fresh_fingerprints: dict[Path, Optional[tuple[int, int, int, int]]] = {
+                Path(results[index].file_path): self._file_fingerprint(
+                    Path(results[index].file_path)
+                )
+                for index in conflicted_indexes
+            }
             fresh_maps: Optional[
                 tuple[dict[MemoryIdentity, list[_Row]], dict[Path, list[_Row]]]
             ] = None
@@ -1599,7 +1605,13 @@ class MemoryReconciliationService:
                         continue
                     candidate = self._candidate_from_record(record)
                     try:
-                        with self._topic_lock(candidate.file_path):
+                        with self._topic_lock(candidate.file_path) as contended:
+                            current_fp = self._file_fingerprint(candidate.file_path)
+                            if contended or current_fp != fresh_fingerprints.get(
+                                candidate.file_path
+                            ):
+                                fresh_by_identity, fresh_by_path = self._row_maps(self._load_rows())
+                                fresh_fingerprints[candidate.file_path] = current_fp
                             parsed = self._parse_candidate(
                                 candidate,
                                 fresh_by_identity.get(identity, ()),
@@ -1652,8 +1664,13 @@ class MemoryReconciliationService:
                 if configuration()[0]:
                     entity_inputs: list[tuple[str, Optional[str], str, str]] = []
                     for identity, topic in content_topics.items():
-                        with self._topic_lock(topic.file_path):
-                            text = topic.file_path.read_text(encoding="utf-8")
+                        try:
+                            with self._topic_lock(topic.file_path):
+                                text = topic.file_path.read_text(encoding="utf-8")
+                        except FileNotFoundError:
+                            # Topic deleted after Phase 1 lock release; omit it
+                            # so remaining topics still rebuild cleanly.
+                            continue
                         entity_inputs.append(
                             (identity.scope, identity.scope_id, identity.key, text)
                         )
@@ -1708,10 +1725,12 @@ class MemoryReconciliationService:
             for identity, topic in content_topics.items():
                 try:
                     with self._topic_lock(topic.file_path):
+                        try:
+                            text = topic.file_path.read_text(encoding="utf-8")
+                        except FileNotFoundError:
+                            continue
                         targets = extract_content_link_targets(
-                            MemoryService._strip_generated_see_also(
-                                topic.file_path.read_text(encoding="utf-8")
-                            ),
+                            MemoryService._strip_generated_see_also(text),
                             MemoryService._sanitize_key,
                             topic.identity.scope,
                             scope_id=topic.identity.scope_id,
