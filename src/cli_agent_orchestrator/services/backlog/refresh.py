@@ -42,6 +42,7 @@ DEBOUNCE_SECONDS = 2
 HEARTBEAT_MS = 3_600_000
 REFRESH_WAIT_SECONDS = 5.0
 GUARD_WAIT_SECONDS = 10.0
+_BUSY = {"items": [], "reason": "busy"}
 
 
 class RefreshConflict(Exception):
@@ -200,6 +201,9 @@ class RefreshCoordinator:
         self.pause_after_unlock: Callable[[str], None] | None = None
         # Slice 3: after a refresh commits and before its wake pass, under the workplace lock.
         self.pause_before_wake: Callable[[str], None] | None = None
+        # Slice 3 (3c): per workplace, the bound conductor's claims since this server started.
+        self._hook_calls: dict[str, dict[str, Any]] = {}
+        self._hook_calls_guard = Lock()
 
     def register(
         self, slug: str, root: str, actor: Principal = LOCAL_OPERATOR
@@ -321,6 +325,14 @@ class RefreshCoordinator:
                 if self.wakes is not None:
                     # Per workplace, `wake` is the detail; it carries the mode as `wake.mode`.
                     result["wake"] = wakes.workplace_status(connection, slug, self.wakes, now)
+                    calls = self._hook_calls.get(slug)
+                    # In a dry run it appears with the first call: the hook is optional there.
+                    if calls is not None or not self.wakes.simulated:
+                        result["wake"]["hook"] = calls or {
+                            "last_call_at": None,
+                            "last_result": None,
+                            "calls_since_start": 0,
+                        }
         return result
 
     def github(self, slug: str) -> dict:
@@ -353,6 +365,61 @@ class RefreshCoordinator:
         assert self.wakes is not None and self.attempts is not None
         with connect(self.database, "read") as connection:
             return wakes.preview(connection, slug, self.wakes, self.attempts.max_heavy, now_ms())
+
+    def wake_claim(self, slug: str, key: str, caller_id: str) -> dict:
+        """Slice 3 (3c): ready work for the bound conductor's Stop hook. It never raises.
+
+        Anyone else is answered from a plain read, with no lock, no write and no count.
+        """
+        assert self.wakes is not None
+        body: dict[str, Any] = {"items": []}
+        known = False
+        try:
+            with connect(self.database, "read", timeout=wakes.CLAIM_WAIT_SECONDS) as connection:
+                if wakes.claimant(connection, slug, caller_id) is None:
+                    return body
+                known = True
+                stored = None if self.wakes.simulated else wakes.replay(connection, slug, key)
+            if self.wakes.simulated:
+                result, body = "dry_run", {"items": [], "mode": "dry_run"}
+            elif stored is not None:
+                result, body = "replay", stored
+            else:
+                result, body = self._claim(slug, key, caller_id)
+        except Exception as exc:
+            busy = isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc).lower()
+            logger.warning("Backlog wake claim failed (%s)", type(exc).__name__)
+            result, body = ("busy", _BUSY) if busy else ("error", {"items": []})
+        if known:
+            with self._hook_calls_guard:
+                before = self._hook_calls.get(slug, {"calls_since_start": 0})
+                self._hook_calls[slug] = {
+                    "last_call_at": now_ms(),
+                    "last_result": result,
+                    "calls_since_start": before["calls_since_start"] + 1,
+                }
+        return body
+
+    def _claim(self, slug: str, key: str, caller_id: str) -> tuple[str, dict]:
+        assert self.wakes is not None and self.attempts is not None
+        lock = self._lock(slug)
+        # A refresh may hold it for long, and the hook has 3 s. It asks again after the next turn.
+        if not lock.acquire(timeout=wakes.CLAIM_WAIT_SECONDS):
+            return "busy", _BUSY
+        try:
+            return wakes.claim(
+                self.database,
+                slug,
+                self.wakes,
+                caller_id=caller_id,
+                key=key,
+                max_heavy=self.attempts.max_heavy,
+                server_instance_id=self.server_instance_id,
+                mirror=_mirror_enabled(),
+                clock=now_ms,
+            )
+        finally:
+            lock.release()
 
     def wake_ledger(self, slug: str, after: int | None, limit: int) -> dict:
         with connect(self.database, "read") as connection:

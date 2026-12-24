@@ -1,16 +1,19 @@
-"""Slice 3 (3a-1, 3a-2): the wake rule, the dry-run pass, the ledger, late items and wake status.
+"""Slice 3 (3a-1, 3a-2, 3c): the wake rule, the pass, the claim, the ledger, late items and status.
 
-Neither part delivers. There is no inbox row, no claim route and no hook; `on` is `unavailable`
-in this binary (§10). The pass writes only the wake tables and their events, never an item,
-projection, attempt or request row, and never bumps ``input_revision``.
+The claim is the one path that delivers here: the conductor's Stop hook asks for ready work when a
+turn ends (§4). There is no inbox message yet (3b). The pass and the claim write only the wake
+tables and their events, never an item, projection, attempt or request row, and never bump
+``input_revision``.
 """
 
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from cli_agent_orchestrator.utils.backlog_mode import wakes_active
@@ -40,6 +43,8 @@ STATUSES = (
     "lost",
 )
 PATHS = ("message", "stop_hook", "dry_run")
+# The claim's waits, for the workplace lock and for the database, fit the hook's 3 s together.
+CLAIM_WAIT_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
@@ -96,6 +101,7 @@ class Candidate:
     computed_at: int
     check: Any
     source_key: str | None
+    title: str
     count: int = 0
     last: int | None = None
     late: str | None = None
@@ -169,7 +175,7 @@ def candidates(
     }
     for row in connection.execute(
         """SELECT p.item_id, p.state, p.rule, p.priority, p.ready_since, p.episode_id,
-                  p.computed_at, i.item_key, i.weight, i.check_spec, i.source_key
+                  p.computed_at, i.item_key, i.weight, i.check_spec, i.source_key, i.title
            FROM backlog_projection p JOIN backlog_items i
              ON i.workplace=p.workplace AND i.item_id=p.item_id
            WHERE p.workplace=? AND (p.episode_id IS NOT NULL OR p.hold_ids!='[]')""",
@@ -187,6 +193,7 @@ def candidates(
             computed_at=row["computed_at"],
             check=json.loads(row["check_spec"]) if row["check_spec"] is not None else None,
             source_key=row["source_key"],
+            title=row["title"],
         )
         counts = episodes.get((candidate.item_id, candidate.episode_id))
         if counts is not None:
@@ -214,11 +221,13 @@ def evaluate(
     settings: WakeSettings,
     max_heavy: int,
     now: int,
+    unseen: frozenset[tuple[str, int]] = frozenset(),
 ) -> tuple[list[Candidate], list[Candidate]]:
     """Gates 1-8 in order for every candidate, and the selection a pass would take now.
 
     Gates 1-6 are "ready before counts". Attempts and sources are read here, in the caller's
     transaction, so an attempt reserved or a source gone stale since the refresh is seen.
+    ``unseen`` holds (item, last wake time) pairs that spacing doesn't count, for the claim.
     """
     found = candidates(connection, slug, settings)
     live = {
@@ -254,7 +263,11 @@ def evaluate(
         candidate.ready_before_counts = reason is None
         if reason is None and candidate.count >= settings.max_per_episode:
             reason = "episode_cap"
-        elif reason is None and _within(candidate.last, now, settings.spacing_ms):
+        elif (
+            reason is None
+            and (candidate.item_id, candidate.last) not in unseen
+            and _within(candidate.last, now, settings.spacing_ms)
+        ):
             reason = "spacing"
         candidate.decision = reason or "would_wake"
         if reason is None and len(selection) < settings.max_items:
@@ -461,7 +474,8 @@ def _pass(
             )
             changed = True
         elif settings.simulated or closed is not None:
-            # `on` with no path built writes no wake row and no skip: it keeps episodes current.
+            # In `on` an open pass writes no wake row and no skip: it keeps episodes and late
+            # current for the claim, which is what delivers.
             reason = _SKIPS.get(closed or "no_wake_ready", "pass_error")
             changed = _skip(connection, slug, row, reason, now, mirror) or changed
         changed = _mark_late(connection, slug, found, settings, now, mirror) or changed
@@ -541,13 +555,57 @@ def _dry_run(
     now: int,
 ) -> None:
     """One final `dry_run` ledger row; only the dry-run columns move (P1-3)."""
+    _record_wake(
+        connection,
+        slug,
+        selection,
+        path="dry_run",
+        status="dry_run",
+        gate=gate,
+        launch=launch,
+        refresh_id=refresh_id,
+        key=None,
+        server_instance_id=server_instance_id,
+        mirror=mirror,
+        now=now,
+    )
+    _ensure_workplace(connection, slug)
+    connection.execute(
+        """UPDATE backlog_wake_workplace SET dry_run_last_wake_at=?, last_skip_reason=NULL
+           WHERE workplace=?""",
+        (now, slug),
+    )
+
+
+def _record_wake(
+    connection: sqlite3.Connection,
+    slug: str,
+    selection: list[Candidate],
+    *,
+    path: Literal["dry_run", "stop_hook"],
+    status: str,
+    gate: str,
+    launch: int | None,
+    refresh_id: str | None,
+    key: str | None,
+    server_instance_id: str,
+    mirror: bool,
+    now: int,
+) -> str:
+    """One final ledger row with its items, counts and events. Each path counts in its own columns."""
     wake_id = uuid4().hex
+    simulated = path == "dry_run"
     connection.execute(
         """INSERT INTO backlog_wakes
            (workplace,wake_id,path,status,conductor_launch_id,conductor_gate,refresh_id,
-            created_at,server_instance_id)
-           VALUES (?,?,'dry_run','dry_run',?,?,?,?,?)""",
-        (slug, wake_id, launch, gate, refresh_id, now, server_instance_id),
+            idempotency_key,created_at,server_instance_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        (slug, wake_id, path, status, launch, gate, refresh_id, key, now, server_instance_id),
+    )
+    counted = (
+        "dry_run_count=dry_run_count+1, dry_run_last_at=?"
+        if simulated
+        else "wake_count=wake_count+1, last_path='stop_hook', last_wake_at=?"
     )
     items: list[dict[str, Any]] = []
     for position, candidate in enumerate(selection, start=1):
@@ -566,9 +624,8 @@ def _dry_run(
             ),
         )
         connection.execute(
-            """UPDATE backlog_wake_episodes SET dry_run_count=dry_run_count+1,
-               dry_run_last_at=?, version=version+1
-               WHERE workplace=? AND item_id=? AND episode_id=?""",
+            f"""UPDATE backlog_wake_episodes SET {counted}, version=version+1
+                WHERE workplace=? AND item_id=? AND episode_id=?""",
             (now, slug, candidate.item_id, candidate.episode_id),
         )
         items.append(
@@ -577,8 +634,8 @@ def _dry_run(
                 wake_id=wake_id,
                 episode_id=candidate.episode_id,
                 wake_count=candidate.count + 1,
-                path="dry_run",
-                simulated=True,
+                path=path,
+                simulated=simulated,
             )
         )
     history.record(
@@ -588,19 +645,178 @@ def _dry_run(
         "wake_sent",
         mirror=mirror,
         wake_id=wake_id,
-        path="dry_run",
+        path=path,
         item_count=len(selection),
-        simulated=True,
+        simulated=simulated,
         conductor_launch_id=launch,
     )
     for item in items:
         history.record(connection, slug, now, "wake_item", mirror=mirror, **item)
-    _ensure_workplace(connection, slug)
-    connection.execute(
-        """UPDATE backlog_wake_workplace SET dry_run_last_wake_at=?, last_skip_reason=NULL
-           WHERE workplace=?""",
-        (now, slug),
+    return wake_id
+
+
+# ------------------------------------------------------------------ the text (§3.1)
+
+MAX_LINE = 600
+MAX_TITLE = 60
+_STALE_NOTE = (
+    "This list may be out of date by the time you read it; "
+    "check backlog_list or `cao backlog list --state ready`."
+)
+
+
+def _entry(key: str, weight: str, title: str) -> str:
+    """One item of the text. A title is quoted data on one line: no control or format character."""
+    clean = "".join(char if char.isprintable() else " " for char in title)[:MAX_TITLE]
+    return f"{key} ({weight}) {json.dumps(clean, ensure_ascii=False)}"
+
+
+def _line(slug: str, wake_id: str, entries: list[str], at: int) -> str:
+    stamp = datetime.fromtimestamp(at / 1000, timezone.utc).strftime("%H:%MZ")
+    return f"ready: {'; '.join(entries)} [backlog {slug} wake {wake_id[:12]}, as of {stamp}]"
+
+
+def _fitting(slug: str, selection: list[Candidate]) -> list[Candidate]:
+    """The first items whose text fits the line. The rest are neither shown nor counted."""
+    entries = [_entry(item.key, item.weight, item.title) for item in selection]
+    while entries and len(_line(slug, "0" * 12, entries, 0)) > MAX_LINE:
+        entries.pop()
+    return selection[: len(entries)]
+
+
+# ------------------------------------------------------------------ the claim (§4.3)
+
+
+def claimant(connection: sqlite3.Connection, slug: str, caller_id: str) -> int | None:
+    """The bound, live launch when ``caller_id`` is its terminal, else None. It writes nothing.
+
+    Advisory, as for `start`, until agents have their own identity (#1674).
+    """
+    _, launch = conductor_gate(connection, slug)
+    row = conductor.binding_row(connection, slug)
+    return launch if row is not None and row["terminal_id"] == caller_id else None
+
+
+def replay(connection: sqlite3.Connection, slug: str, key: str) -> dict[str, Any] | None:
+    """The answer already given for ``key``, or None. It writes nothing."""
+    row = connection.execute(
+        "SELECT wake_id FROM backlog_wakes WHERE workplace=? AND idempotency_key=?", (slug, key)
+    ).fetchone()
+    return _answer(connection, slug, row["wake_id"]) if row is not None else None
+
+
+def _answer(connection: sqlite3.Connection, slug: str, wake_id: str) -> dict[str, Any]:
+    """What a claim hands over, built from its stored rows, so a replay says the same.
+
+    An item's count is its episode's real wakes up to this one.
+    """
+    rows = connection.execute(
+        """SELECT i.item_key, t.weight, i.title, t.episode_id, w.created_at,
+                  (SELECT COUNT(*) FROM backlog_wake_items o JOIN backlog_wakes v
+                     ON v.workplace=o.workplace AND v.wake_id=o.wake_id
+                   WHERE o.workplace=t.workplace AND o.item_id=t.item_id
+                     AND o.episode_id=t.episode_id AND v.rowid<=w.rowid
+                     AND v.path!='dry_run' AND v.status!='withdrawn') AS wake_count
+           FROM backlog_wakes w
+           JOIN backlog_wake_items t ON t.workplace=w.workplace AND t.wake_id=w.wake_id
+           JOIN backlog_items i ON i.workplace=t.workplace AND i.item_id=t.item_id
+           WHERE w.workplace=? AND w.wake_id=? ORDER BY t.position""",
+        (slug, wake_id),
+    ).fetchall()
+    entries = [_entry(row["item_key"], row["weight"], row["title"]) for row in rows]
+    return {
+        "wake_id": wake_id,
+        "items": [
+            {
+                "key": row["item_key"],
+                "weight": row["weight"],
+                "title": row["title"],
+                "episode_id": row["episode_id"],
+                "wake_count": row["wake_count"],
+            }
+            for row in rows
+        ],
+        "text": f"{_line(slug, wake_id, entries, rows[0]['created_at'])}\n{_STALE_NOTE}",
+    }
+
+
+def _unseen(connection: sqlite3.Connection, slug: str, launch: int) -> frozenset[tuple[str, int]]:
+    """The items of a message this launch hasn't been given yet, each with that wake's time.
+
+    Spacing counts from what the conductor saw, so the claim is such an item's first real view.
+    """
+    return frozenset(
+        (row["item_id"], row["created_at"])
+        for row in connection.execute(
+            """SELECT i.item_id, w.created_at FROM backlog_wakes w JOIN backlog_wake_items i
+                 ON i.workplace=w.workplace AND i.wake_id=w.wake_id
+               WHERE w.workplace=? AND w.conductor_launch_id=? AND w.path='message'
+                 AND w.status IN ('enqueuing','queued')""",
+            (slug, launch),
+        )
     )
+
+
+def claim(
+    database: Path,
+    slug: str,
+    settings: WakeSettings,
+    *,
+    caller_id: str,
+    key: str,
+    max_heavy: int,
+    server_instance_id: str,
+    mirror: bool,
+    clock: Callable[[], int],
+) -> tuple[str, dict[str, Any]]:
+    """Pick and record the conductor's work in one write transaction, under the workplace lock.
+
+    Everything is read again here, the time included: a time read before the locks could be earlier
+    than another claim's wake, and a wake later than now counts as elapsed.
+    """
+    nothing: dict[str, Any] = {"items": []}
+    with connect(database, "write", timeout=CLAIM_WAIT_SECONDS) as connection:
+        now = clock()
+        launch = claimant(connection, slug, caller_id)
+        if launch is None:
+            return "empty", nothing
+        stored = replay(connection, slug, key)
+        if stored is not None:
+            return "replay", stored
+        row = _workplace_row(connection, slug)
+        if workplace_gate(settings, "live", launch, row, now) is not None:
+            return "empty", nothing
+        unseen = _unseen(connection, slug, launch)
+        _, selection = evaluate(connection, slug, settings, max_heavy, now, unseen)
+        selection = _fitting(slug, selection)
+        if not selection:
+            return "empty", nothing
+        # The item may have become ready in a refresh that no pass has followed yet.
+        _episodes(connection, slug, now)
+        wake_id = _record_wake(
+            connection,
+            slug,
+            selection,
+            path="stop_hook",
+            status="claimed",
+            gate="live",
+            launch=launch,
+            refresh_id=None,
+            key=key,
+            server_instance_id=server_instance_id,
+            mirror=mirror,
+            now=now,
+        )
+        _ensure_workplace(connection, slug)
+        connection.execute(
+            """UPDATE backlog_wake_workplace SET last_real_wake_at=?, last_real_wake_launch_id=?,
+               last_skip_reason=NULL, consecutive_failures=0,
+               message_path=CASE message_path WHEN 'failing' THEN 'ok' ELSE message_path END
+               WHERE workplace=?""",
+            (now, launch, slug),
+        )
+        _touch(connection, slug, now)
+        return "items", _answer(connection, slug, wake_id)
 
 
 # ------------------------------------------------------------------ reads (§2.4, §5.3, §6.1)
@@ -627,13 +843,15 @@ def preview(
     max_heavy: int,
     now: int,
 ) -> dict[str, Any]:
-    """What a pass would do now, from the last committed projection and the current counts.
+    """What a dry-run pass, or in `on` a claim, would pick now from the last committed projection.
 
     It runs in the caller's read transaction and writes nothing in any mode.
     """
     store.workplace(connection, slug)
     gate, launch = conductor_gate(connection, slug)
     found, selection = evaluate(connection, slug, settings, max_heavy, now)
+    if not settings.simulated:
+        selection = _fitting(slug, selection)
     closed = workplace_gate(settings, gate, launch, _workplace_row(connection, slug), now)
     return {
         "mode": settings.mode,
