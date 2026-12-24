@@ -579,3 +579,22 @@ def test_the_trust_row_split_over_three_rows_at_16_columns_is_read():
     )
     assert trust_dialog_on_screen(text) is True
     assert trust_cursor_on_trust_row(text.replace("❯ No", "  No").replace("  Yes", "❯ Yes")) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # a permission dialog between the older title and the trust rows
+        " Trust this folder?\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n esc to cancel\n"
+        " ❯ No, exit\n   Yes, I trust this folder\n esc to cancel\n",
+        # an older trust dialog, then a menu with another No label
+        " Trust this folder?\n ❯ No, exit\n   Yes, I trust this folder\n"
+        " enter to confirm · esc to cancel\n ❯ 1. No, cancel\n   2. Yes, I trust this folder\n"
+        " enter to confirm · esc to cancel\n",
+        # a bypass dialog between the older title and the trust rows
+        " Trust this folder?\n ❯ No, exit\n   Yes, I accept\n enter to confirm · esc to cancel\n"
+        " ❯ No, exit\n   Yes, I trust this folder\n enter to confirm · esc to cancel\n",
+    ],
+)
+def test_the_repaint_skip_steps_past_only_this_dialogs_own_rows(text):
+    assert trust_dialog_on_screen(text) is False

@@ -980,7 +980,16 @@ def _live_trust_option_rows(text: str, whole: bool = True) -> Optional[List[str]
                 0,
             )
             if footer_rows:
-                index -= footer_rows
+                # A footer is stepped past only together with this dialog's own option rows
+                # right above it (both labels). Any other footer ends an older dialog.
+                start = index - footer_rows
+                copy = set()
+                while start >= 0 and _TRUST_OPTION_ROW.match(region[start]):
+                    copy.add(_trust_option_label(region[start]))
+                    start -= 1
+                if copy != labels:
+                    break
+                index = start
                 continue
             repaint = False
         if _trust_yes_row(row) or _trust_footer_state([row]) is True:
