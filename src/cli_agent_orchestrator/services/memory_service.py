@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from itertools import islice
@@ -19,6 +20,7 @@ from typing import (
     Any,
     Callable,
     Iterable,
+    Iterator,
     Literal,
     Optional,
     Sequence,
@@ -74,6 +76,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 MEMORY_GET_LINK_CANDIDATE_LIMIT = 64
+MEMORY_FORGET_LOCK_TIMEOUT_SECONDS = 2.0
+_TOPIC_LOCK_POLL_INTERVAL_SECONDS = 0.05
 
 VALID_SEARCH_MODES = ("metadata", "bm25", "hybrid")
 
@@ -300,6 +304,47 @@ async def _offload_vault_projection(
         # Content-free by design: never log the memory key, body, or arguments.
         logger.warning("vault_projection_offload_cancelled vault=%s", vault.id)
         raise
+
+
+def _index_relative_path(scope: str, scope_id: Optional[str], key: str) -> str:
+    """A note's path in index.md. Session and agent scopes nest scope_id into it,
+    so different sessions or agents do not collide on the same key."""
+    if scope in (MemoryScope.SESSION.value, MemoryScope.AGENT.value) and scope_id:
+        return f"{scope}/{scope_id}/{key}.md"
+    return f"{scope}/{key}.md"
+
+
+def _index_line_names(line: str, scope: str, scope_id: Optional[str], key: str) -> bool:
+    """Whether an index.md line is the note's entry."""
+    return f"[{key}](" in line and _index_relative_path(scope, scope_id, key) in line
+
+
+class MemoryNoteBusyError(RuntimeError):
+    pass
+
+
+@contextmanager
+def _topic_lock(wiki_path: Path) -> Iterator[None]:
+    wiki_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_fd = open(wiki_path.parent / f".{wiki_path.stem}.lock", "w")
+    try:
+        deadline = time.monotonic() + MEMORY_FORGET_LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise MemoryNoteBusyError(
+                        f"Memory note {wiki_path.stem!r} is busy; try again shortly."
+                    ) from None
+                time.sleep(_TOPIC_LOCK_POLL_INTERVAL_SECONDS)
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            lock_fd.close()
 
 
 class MemoryDisabledError(RuntimeError):
@@ -874,6 +919,12 @@ class MemoryService:
 
         if scope == MemoryScope.AGENT.value:
             raw = ctx.get("agent_profile")
+            if raw:
+                from cli_agent_orchestrator.services.memory_role_family import role_family_scope_id
+
+                family_id = role_family_scope_id(raw)
+                if family_id is not None:
+                    return family_id or None
             return self._sanitize_scope_id(raw) if raw else None
 
         return None
@@ -1157,6 +1208,14 @@ class MemoryService:
                 "or 'session' set."
             )
         if scope == MemoryScope.AGENT.value and scope_id is None:
+            raw_profile = (terminal_context or {}).get("agent_profile")
+            if raw_profile:
+                from cli_agent_orchestrator.services.memory_role_family import role_family_scope_id
+
+                if role_family_scope_id(raw_profile) == "":
+                    raise ValueError(
+                        "Cannot store agent-scoped memory: the agent's role-family identity could not be read"
+                    )
             raise ValueError(
                 "Cannot store agent-scoped memory without an agent "
                 "profile. Pass terminal_context with 'agent_profile' set."
@@ -1185,6 +1244,7 @@ class MemoryService:
         receipt_source_verified: bool = True,
         _restore_expected_content: Optional[str] = None,
         _allow_provider_import: bool = False,
+        _background_compile: bool = True,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1210,6 +1270,10 @@ class MemoryService:
         the same key is reported with a version-pinned undo hint. Other keys
         are never automatically superseded.
         ``auto_supersede=False`` skips that step (``restore()`` itself).
+
+        ``_background_compile=False`` leaves out the LLM compile. A caller whose event loop
+        ends with this call (``asyncio.run``) needs it: the loop would cancel the compile
+        while its CLI is starting, and Python 3.12 then waits forever.
         """
         key, scope_id, tags = self._validate_store_request(
             content,
@@ -1567,7 +1631,12 @@ class MemoryService:
             # would only regurgitate the canonical ``# {key}`` header.
             last_compiled_at: Optional[datetime] = None
             try:
-                if is_update and compile_mode_available and compile_mode == "llm":
+                if (
+                    _background_compile
+                    and is_update
+                    and compile_mode_available
+                    and compile_mode == "llm"
+                ):
                     self._schedule_background_compile(
                         scope=scope,
                         scope_id=scope_id,
@@ -3548,13 +3617,7 @@ class MemoryService:
 
             est_tokens = int(len(content.split()) * 1.3)
 
-            # Build the new entry line. Session and agent scopes nest
-            # scope_id into the path so different sessions/agents do
-            # not collide on the same key.
-            if scope in (MemoryScope.SESSION.value, MemoryScope.AGENT.value) and scope_id:
-                relative_path = f"{scope}/{scope_id}/{key}.md"
-            else:
-                relative_path = f"{scope}/{key}.md"
+            relative_path = _index_relative_path(scope, scope_id, key)
             entry_line = (
                 f"- [{key}]({relative_path}) — "
                 f"type:{memory_type} tags:{tags} ~{est_tokens}tok updated:{timestamp}"
@@ -3591,10 +3654,10 @@ class MemoryService:
 
             if action == "remove":
                 # Remove existing entry for this key
-                lines = [ln for ln in lines if not (f"[{key}](" in ln and f"{relative_path}" in ln)]
+                lines = [ln for ln in lines if not _index_line_names(ln, scope, scope_id, key)]
             else:
                 # Remove existing entry for this key if present (for update)
-                lines = [ln for ln in lines if not (f"[{key}](" in ln and f"{relative_path}" in ln)]
+                lines = [ln for ln in lines if not _index_line_names(ln, scope, scope_id, key)]
                 # Re-find section after removal
                 section_idx = None
                 for i, line in enumerate(lines):
@@ -6451,12 +6514,17 @@ class MemoryService:
                     )
                 return result
 
-        self.get_wiki_path(scope, scope_id, key)  # refuses a bad identity before the ``try``
-        try:
-            return self._forget_native_memory(key, scope, scope_id)
-        finally:
-            # Also when a step after the file's removal failed.
-            await asyncio.to_thread(self._blank_usage_receipts, (key, scope, scope_id, "native"))
+        self.get_wiki_path(scope, scope_id, key)  # refuses a bad identity before the thread
+
+        def forget_and_blank() -> ForgetResult:
+            # One thread for both, so a cancelled caller cannot blank before the delete.
+            try:
+                return self._forget_native_memory(key, scope, scope_id)
+            finally:
+                # Also when a step after the file's removal failed.
+                self._blank_usage_receipts((key, scope, scope_id, "native"))
+
+        return await asyncio.to_thread(forget_and_blank)
 
     def _usage_note_exists(
         self, key: str, scope: str, scope_id: Optional[str], source_kind: str
@@ -6526,13 +6594,68 @@ class MemoryService:
                 type(exc).__name__,
             )
 
-    def _forget_native_memory(self, key: str, scope: str, scope_id: Optional[str]) -> ForgetResult:
+    def _forget_native_memory(
+        self, key: str, scope: str, scope_id: Optional[str], *, _lock_held: bool = False
+    ) -> ForgetResult:
         """Remove only CAO-owned native state, without binding resolution.
 
         The caller blanks the usage receipts afterwards: that can wait for the database.
         """
         wiki_path = self.get_wiki_path(scope, scope_id, key)
+        if _lock_held:
+            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
+        if not wiki_path.parent.exists() and not self._native_note_is_named(key, scope, scope_id):
+            # Nothing to remove, so no lock: it would create the folder. A save that
+            # starts now comes after this forget.
+            return ForgetResult("absent", "native", str(wiki_path))
+        # The lock creates the folder if a hand-removed one left the note named.
+        with _topic_lock(wiki_path):
+            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
+
+    def _native_note_is_named(self, key: str, scope: str, scope_id: Optional[str]) -> bool:
+        """Whether an index line or a row forget removes still names the note. Reads only.
+
+        True when a check fails, so that forget takes the lock and cleans up as usual.
+        """
+        from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+        from cli_agent_orchestrator.clients.database import engine as default_engine
+        from cli_agent_orchestrator.services.memory_entities import topic_has_mentions
+        from cli_agent_orchestrator.services.memory_relationship_service import (
+            MemoryRelationshipService,
+        )
+
+        try:
+            index_path = self.get_index_path(scope, scope_id)
+            if index_path.exists():
+                lines = index_path.read_text(encoding="utf-8").splitlines()
+                if any(_index_line_names(line, scope, scope_id, key) for line in lines):
+                    return True
+            with self._get_db_session() as db:
+                # The native row that _delete_metadata removes.
+                row = db.query(MemoryMetadataModel.id).filter(
+                    MemoryMetadataModel.key == key,
+                    MemoryMetadataModel.scope == scope,
+                    MemoryMetadataModel.source_kind == "native",
+                    MemoryMetadataModel.scope_id == scope_id,  # None becomes IS NULL
+                )
+                if row.first() is not None:
+                    return True
+            if MemoryRelationshipService().has_rows_for_key(scope, scope_id, key):
+                return True
+            return topic_has_mentions(self._db_engine or default_engine, scope, scope_id, key)
+        except Exception as exc:  # noqa: BLE001 — the locked clean-up handles errors
+            logger.warning(
+                "Memory forget check failed, taking the note lock: %s", type(exc).__name__
+            )
+            return True
+
+    def _forget_native_memory_locked(
+        self, wiki_path: Path, key: str, scope: str, scope_id: Optional[str]
+    ) -> ForgetResult:
         if not wiki_path.exists():
+            if self.get_index_path(scope, scope_id).exists():
+                now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self._update_index(scope, scope_id, key, "", "", "", now_ts, "remove")
             # Drop any stale SQLite row so metadata stays consistent
             # with the wiki even when the file vanished out-of-band.
             try:
@@ -6608,9 +6731,14 @@ class MemoryService:
         native: Optional[ForgetResult] = None
         operation_error: Optional[Exception] = None
         operation_traceback: Any = None
-        with vault_projection_lock(
-            vault,
-            timeout=VAULT_PROJECTION_LOCK_INTERACTIVE_TIMEOUT_S,
+        with (
+            vault_projection_lock(
+                vault,
+                timeout=VAULT_PROJECTION_LOCK_INTERACTIVE_TIMEOUT_S,
+            ),
+            _topic_lock(
+                self.get_wiki_path(binding.scope, scope_id, key),
+            ),
         ):
             try:
                 with self._get_db_session() as db:
@@ -6677,7 +6805,9 @@ class MemoryService:
                 # Native peers are CAO-owned and must be removed to avoid leaving an
                 # invisible same-key copy after a vault-bound forget.
                 try:
-                    native = self._forget_native_memory(key, binding.scope, scope_id)
+                    native = self._forget_native_memory(
+                        key, binding.scope, scope_id, _lock_held=True
+                    )
                 except Exception as exc:
                     operation_error = exc
                     operation_traceback = exc.__traceback__

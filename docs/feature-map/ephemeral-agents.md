@@ -19,6 +19,11 @@ own recorded child for a requester.
 name; `POST /ephemeral-agents/{name}/claim` claims it. The creator launches it with
 `assign` or `handoff`. The operator setting `ephemeral.allow_runtime_in_workflows`
 defaults to false.
+The optional `memory_family` on create shares agent-scope notes among helpers
+in the same local family only when `memory.role_family.enabled=true` (default
+false); otherwise it is stored but inert. See [memory scopes](../memory.md#memory-scopes).
+Collected helpers retain their resolved family in the registry so later lessons
+still reach that family; pre-existing rows without it need a verified live spec.
 
 ## How to drive it
 
@@ -32,6 +37,10 @@ cao init
 # Set ephemeral.enabled to true in this scratch home's settings.json.
 cao-server --port 19889
 ```
+
+For family sharing, enable `memory.role_family.enabled` in the same isolated
+home and pass `memory_family="builder"` to two helper creates. An agent-scope
+lesson written by one is recallable by the other, not by another family.
 
 In another terminal with the same scratch `CAO_HOME_DIR` and `CAO_API_PORT`,
 create a script workflow whose step calls the MCP tool (the operator must approve
@@ -84,6 +93,13 @@ test/api/test_ephemeral_script_step.py test/services/test_ephemeral_script_claim
 ```
 
 ## What usually lies
+
+- **Symptom:** The helper prompt omits family-sharing guidance. **Cause:**
+  Memory or role families are disabled, or `CAO_MEMORY_API_URL` points at a
+  remote memory owner, so this server cannot promise local family sharing.
+  **Fix:** Enable memory and role families for local guidance; with remote
+  memory, check the memory owner's registry and setting instead of assuming
+  the local helper spec controls remote scope.
 
 - **Symptom:** a delegated child can create despite the default. **Cause:** only its
   own terminal ID is checked against the live run registry, not inherited environment

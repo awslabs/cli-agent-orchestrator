@@ -1521,10 +1521,14 @@ def lint_cmd(scope, out_format):
 @memory.command(name="compact")
 @click.option(
     "--scope",
-    type=click.Choice([s.value for s in MemoryScope], case_sensitive=False),
+    # As for heal, session/agent need a context that the cwd cannot provide.
+    type=click.Choice(
+        [MemoryScope.GLOBAL.value, MemoryScope.PROJECT.value, MemoryScope.FEDERATED.value],
+        case_sensitive=False,
+    ),
     default="global",
     show_default=True,
-    help="Scope to compact.",
+    help="Scope to compact (global, project or federated).",
 )
 @click.option(
     "--key",
@@ -1548,7 +1552,7 @@ def compact_cmd(scope, key):
     svc = _get_memory_service()
     ctx = _cwd_context()
     scope_id = None
-    if scope != MemoryScope.GLOBAL.value:
+    if scope == MemoryScope.PROJECT.value:  # global and federated have no scope_id
         scope_id = svc.resolve_scope_id(scope, ctx)
         if scope_id is None:
             raise click.ClickException(f"could not resolve scope_id for scope '{scope}'")

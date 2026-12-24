@@ -20,6 +20,7 @@ from cao_shelf_support import (
     SENTINEL,
     RelayRig,
     contract_texts,
+    validate,
 )
 
 ACK = {"acknowledge_risk": True}
@@ -407,6 +408,167 @@ def test_start_and_attach_refuses_a_first_message(rig: RelayRig) -> None:
         )
     assert err.value.code == "invalid_request"
     assert not any(c[1] == "/sessions" and c[0] == "POST" for c in rig.cao.calls)
+
+
+def test_relay_start_model_too_long_is_refused(rig: RelayRig) -> None:
+    body = {
+        "acknowledge_risk": True,
+        "start": dict(start_body("toolong"), model="a" * 129),
+    }
+    with pytest.raises(ShelfError) as exc:
+        rig.relays.create(body)
+    assert exc.value.code == "invalid_request"
+    assert "model" in exc.value.message and "length" in exc.value.message
+    assert not any(c[1] == "/sessions" and c[0] == "POST" for c in rig.cao.calls)
+
+
+def test_relay_start_model_bad_characters_is_refused(rig: RelayRig) -> None:
+    body = {
+        "acknowledge_risk": True,
+        "start": dict(start_body("badchar"), model="has space"),
+    }
+    with pytest.raises(ShelfError) as exc:
+        rig.relays.create(body)
+    assert exc.value.code == "invalid_request"
+    assert "model" in exc.value.message and "format" in exc.value.message
+    assert not any(c[1] == "/sessions" and c[0] == "POST" for c in rig.cao.calls)
+
+
+def test_relay_start_and_attach_with_model_sends_model_to_cao(rig: RelayRig) -> None:
+    out = rig.relays.create(
+        {
+            "acknowledge_risk": True,
+            "start": dict(start_body("withmodel"), model="claude-sonnet-4-6"),
+        }
+    )
+    assert out["session"] == "withmodel"
+    assert out.get("model_honored") is True
+    posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
+    assert len(posts) == 1
+    _, _, query = posts[0]
+    assert query["model"] == "claude-sonnet-4-6"
+
+
+@pytest.mark.parametrize(
+    ("cao_says", "shelf_says"), [(False, False), (True, True), ("absent", None)]
+)
+def test_relay_start_retry_reads_model_honored_from_cao_again(
+    rig: RelayRig, cao_says, shelf_says
+) -> None:
+    """A lost first answer is rebuilt on a same-key retry: CAO says again whether it applied the
+    model, and no second session starts."""
+    rig.cao.model_honored = cao_says
+    req = {
+        "acknowledge_risk": True,
+        "start": dict(start_body("lostanswer"), model="pinned-elsewhere"),
+    }
+    first = rig.relays.create(req)
+    assert first["model_honored"] is shelf_says
+    posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
+    again = rig.relays.create(req)
+    assert again["model_honored"] is shelf_says
+    assert again["relay_id"] == first["relay_id"]
+    assert [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"] == posts
+    validate("relays.schema.json", again, "RelaySummary")
+
+
+def test_relay_start_retry_gives_null_when_cao_cannot_say(rig: RelayRig) -> None:
+    """The read on a retry only rebuilds an answer: when CAO is down, the retry still answers."""
+    rig.cao.model_honored = False
+    req = {"acknowledge_risk": True, "start": dict(start_body("caodown"), model="pinned-elsewhere")}
+    first = rig.relays.create(req)
+    rig.cao.mode = "down"
+    again = rig.relays.create(req)
+    assert again["relay_id"] == first["relay_id"]
+    assert again["model_honored"] is None
+
+
+def test_relay_start_retry_without_model_omits_model_honored(rig: RelayRig) -> None:
+    req = {"acknowledge_risk": True, "start": start_body("retrynomodel")}
+    rig.relays.create(req)
+    assert "model_honored" not in rig.relays.create(req)
+
+
+def test_relay_start_retry_with_changed_model_no_model_first(rig: RelayRig) -> None:
+    """First Start has no model; retry with the same key asks for 'pinned-elsewhere'. CAO says
+    model_honored True for that first session, but it runs another model, so the answer is False."""
+    req_no_model = {"acknowledge_risk": True, "start": start_body("nomod-first")}
+    first = rig.relays.create(req_no_model)
+    assert "model_honored" not in first
+    posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
+    assert len(posts) == 1
+    req_with_model = {
+        "acknowledge_risk": True,
+        "start": dict(start_body("nomod-first"), model="pinned-elsewhere"),
+    }
+    again = rig.relays.create(req_with_model)
+    assert again["model_honored"] is False
+    assert again["relay_id"] == first["relay_id"]
+    assert [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"] == posts
+
+
+def test_relay_start_retry_with_different_model(rig: RelayRig) -> None:
+    """First Start has model 'a'; retry asks for 'b': the terminal's model differs, so
+    model_honored is False."""
+    req_a = {"acknowledge_risk": True, "start": dict(start_body("mod-a"), model="a")}
+    first = rig.relays.create(req_a)
+    assert first.get("model_honored") is True
+    posts = [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"]
+    req_b = {"acknowledge_risk": True, "start": dict(start_body("mod-a"), model="b")}
+    again = rig.relays.create(req_b)
+    assert again["model_honored"] is False
+    assert again["relay_id"] == first["relay_id"]
+    assert [c for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions"] == posts
+
+
+def test_relay_start_retry_with_changed_model_and_a_cao_that_says_nothing_gives_none(
+    rig: RelayRig,
+) -> None:
+    """A CAO without ``model_honored`` makes no claim, so a changed-model retry gives null, not
+    a warning: the bool check comes before the model check."""
+    rig.cao.model_honored = "absent"
+    first = rig.relays.create({"acknowledge_risk": True, "start": start_body("saysnothing")})
+    again = rig.relays.create(
+        {
+            "acknowledge_risk": True,
+            "start": dict(start_body("saysnothing"), model="pinned-elsewhere"),
+        }
+    )
+    assert again["relay_id"] == first["relay_id"]
+    assert again["model_honored"] is None
+
+
+def test_relay_start_retry_cao_url_changed_gives_none_and_no_terminal_read(
+    rig: RelayRig,
+) -> None:
+    """cao_url changes between the first Start and the retry: model_honored is None, and no
+    GET /terminals/... call is made for the retry."""
+    req = {
+        "acknowledge_risk": True,
+        "start": dict(start_body("urlchange"), model="pinned-elsewhere"),
+    }
+    first = rig.relays.create(req)
+    assert first.get("model_honored") is not None
+    calls_before = list(rig.cao.calls)
+    rig.settings["cao_url"] = "http://127.0.0.1:9990"
+    again = rig.relays.create(req)
+    assert again["model_honored"] is None
+    assert again["relay_id"] == first["relay_id"]
+    terminal_reads = [
+        c for c in rig.cao.calls[len(calls_before) :] if c[0] == "GET" and "/terminals/" in c[1]
+    ]
+    assert terminal_reads == []
+
+
+def test_relay_start_without_model_omits_model_honored(rig: RelayRig) -> None:
+    out = rig.relays.create(
+        {
+            "acknowledge_risk": True,
+            "start": start_body("nomodel"),
+        }
+    )
+    assert out["session"] == "nomodel"
+    assert "model_honored" not in out
 
 
 def test_backend_handshake_and_templates_equal_the_contract() -> None:

@@ -168,6 +168,7 @@ In this table, `WPATH` is `/backlog/workplaces/{workplace}`.
 | GET | `/backlog/status` | Activation or `?workplace=SLUG` refresh status |
 | POST | `/backlog/workplaces` | Register the supplied `slug` and `root` |
 | GET | `WPATH` | Workplace registration |
+| GET | `WPATH/github` | Stored [GitHub facts](backlog.md#github-checks), wanted PRs and stuck items |
 | GET | `WPATH/items` | Projected items, with optional `key`, `state`, `after`, and `limit` |
 | GET | `WPATH/items/{item_id}` | One item and its check receipt |
 | GET | `WPATH/items/{item_id}/history` | Item metadata events with an `after` cursor and `limit` |
@@ -762,7 +763,17 @@ and `RunStepRequest` (`POST /terminals/run-step`).
 ### Inbox
 
 - `/terminals/{terminal_id}/inbox/messages` sends and reads terminal inbox
-  messages.
+  messages. A read accepts `after_id`: it returns only messages with a higher
+  id, and `order=asc` then sorts by id, so the last id is a safe cursor. Each
+  row has `is_system_notice`, true for a notice that CAO wrote itself.
+- `POST /terminals/{terminal_id}/inbox/messages/read` marks messages
+  that are pending for this terminal as read, so they are never typed; requires `cao:write` or
+  `cao:admin`. The body is `{"ids": [...]}`, 1 to 100 message ids. It returns
+  `{"marked": [...], "working": true}`. `working` is false when the terminal was
+  not `processing`; then nothing was marked. Ids that are not pending, or not
+  this terminal's, are ignored. An unknown terminal returns `404`. Mark only
+  messages the agent has read: see
+  [Reading and Marking Messages](inbox-delivery.md#reading-and-marking-messages).
 
 Agents normally use the in-session
 [supervisor protocols](../skills/cao-supervisor-protocols/SKILL.md) rather

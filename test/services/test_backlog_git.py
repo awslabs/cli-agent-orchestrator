@@ -129,7 +129,7 @@ def test_the_backlog_accepts_the_leaf_and_tasks_keep_the_core_kinds(tmp_path):
     )
 
     assert CORE_KINDS == frozenset({"artifact_present@1", "person_accepted@1"})
-    assert BACKLOG_KINDS == CORE_KINDS | {"git_contains@1"}
+    assert BACKLOG_KINDS == CORE_KINDS | {"git_contains@1", "pr_merged@1", "ci_green@1"}
     assert facts.validated_hash(leaf(MISSING), str(tmp_path)) is not None
     with pytest.raises(ValueError, match="unsupported check kind"):
         validate_check(leaf(MISSING), tmp_path)

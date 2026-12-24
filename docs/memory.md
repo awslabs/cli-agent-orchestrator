@@ -318,7 +318,7 @@ the reply is unchanged.
 | `global` | `memory/global/wiki/global/` | none (`None`) | Cross-project facts: user preferences, coding standards |
 | `project` | `memory/{project_id}/wiki/project/` | `project_id` (override / git remote / cwd hash) | Project-specific: architecture decisions, conventions |
 | `session` | `memory/global/wiki/session/{session_name}/` | `session_name` | Ephemeral: notes for current session only |
-| `agent` | `memory/global/wiki/agent/{agent_profile}/` | `agent_profile` | Role-specific: patterns available to this agent profile by recall |
+| `agent` | `memory/global/wiki/agent/{scope_id}/` | `agent_profile` (the installed profile name), or ephemeral `role.<family>` / `role.<purpose>` (when `memory.role_family.enabled`) | Role-specific: patterns available to this agent profile by recall |
 | `federated` | `memory/federated/wiki/federated/` | none (`None`) | Machine-wide shared tier: facts shared across all projects on this host |
 
 `project` is the default scope. Project identity resolves via a precedence chain — a
@@ -328,9 +328,30 @@ and moves.
 
 **scope_id resolution.** `global` and `federated` need no id (`scope_id=None`). Every
 other scope requires a resolvable id, taken from the terminal's context — `project` from
-`realpath(cwd)`, `session` from `session_name`, `agent` from `agent_profile`. If a
-non-`global`/non-`federated` store can't resolve an id, it raises `ValueError` rather
+`realpath(cwd)`, `session` from `session_name`, `agent` from `agent_profile`
+(or `role.<family>` when `memory.role_family.enabled` for ephemeral helpers).
+If a non-`global`/non-`federated` store can't resolve an id, it raises `ValueError` rather
 than writing to the wrong place.
+
+Run `cao config set memory.role_family.enabled true` to opt in; it is **off by
+default**. Local ephemeral helpers then use `role.<memory_family>` for agent
+scope, or `role.<purpose>` when `memory_family` is omitted. Installed profiles
+always retain their own agent scope, even when a helper uses the same family name.
+
+- Family notes are only as private as any agent that may create helpers on this
+  CAO home: a creator can choose any family, read its agent-scope lessons, and
+  store lessons that may be injected into later helpers in that family.
+- Family names follow the same 3–32-character lowercase/underscore grammar as
+  ephemeral purposes. No installed-profile name can normalize to a `role.` family scope ID.
+- A corrupt live ephemeral spec has no agent scope; a collected helper keeps its
+  family on its registry row after its spec is removed. Family sharing stays within one
+  CAO home: remote memory requests use the memory owner's local registry, not
+  the remote helper's spec. Helper prompt guidance is omitted when a remote
+  memory owner is configured.
+- `cao memory promote <profile>` does not see ephemeral family lessons for an
+  installed profile. Session-scope isolation is unchanged. Turning the setting
+  off restores old scope IDs without deleting notes. A `memory_family` supplied
+  while off stays in the spec but changes neither scope nor first-message prompt.
 
 > **Note:** `session` and `agent` scopes are stored *under* the `global` container,
 > nested by their `scope_id`. Only `project` and `federated` get their own top-level
@@ -411,7 +432,7 @@ memory_store(
   key="auth-decision",
 )
 
-# agent — scope_id = agent_profile, from the terminal context
+# agent — scope_id = agent_profile, or role.<family> when memory.role_family.enabled
 memory_store(
   content="As the reviewer, always check for missing error handling first",
   scope="agent",
@@ -436,7 +457,7 @@ memory_store(
 | `federated` | nothing |
 | `project` | `cwd` → hashed to `project_id` (or `CAO_PROJECT_ID` / git remote override) |
 | `session` | `session_name` |
-| `agent` | `agent_profile` |
+| `agent` | `agent_profile` (or `role.<family>` when `memory.role_family.enabled`) |
 
 ### `memory_recall`
 
@@ -663,6 +684,10 @@ The result's `action` is authoritative. The legacy `deleted` boolean means CAO
 completed the forget operation, not necessarily that a vault file was removed.
 For a vault-backed memory, CAO de-indexes the note and retains its file; inspect
 the returned `path` for the retained vault location.
+
+If another process is using the same note, for example saving, healing or
+repairing it, forget waits up to 2 seconds for it, then changes nothing and fails
+with "Memory note '<key>' is busy; try again shortly."
 
 ```
 memory_forget(
@@ -1082,6 +1107,7 @@ cao memory lint --scope project --format json
 
 # Compact wiki topics with the LLM compiler (repair sweep)
 cao memory compact --scope global
+cao memory compact --scope federated
 cao memory compact --key testing-framework
 
 # Rebuild metadata and indexes from canonical topic files
@@ -1322,6 +1348,12 @@ In a note with no canonical entry heading, export also does not carry the text a
 heading that starts with a time, such as `## 2026-01-02T03:04Z`: that heading starts the
 note's entries, so the text above it is in neither the body nor `history/`.
 
+An import does not start the LLM compile, so a merged note is compacted at its next save or
+with `cao memory compact --scope global` (or `project`). A `federated` note is compacted only at
+its next save. A script of your own that saves to an existing note with
+`asyncio.run(MemoryService().store(...))` can hang on Python 3.12: set
+`CAO_MEMORY_COMPILE_MODE=append` for it.
+
 To import Claude Code auto-memory **one way**, locate the relevant project's
 `~/.claude/projects/<project>/memory/` directory. Preview its direct notes, then
 run the same command without `--dry-run`:
@@ -1549,7 +1581,7 @@ surfaces stored memories back into later sessions automatically.
 │       │   └── {session_name}/
 │       │       └── {key}.md
 │       └── agent/
-│           └── {agent_profile}/
+│           └── {agent_profile or role.<family> when memory.role_family.enabled}/
 │               └── {key}.md
 ├── {project_id}/                 # e.g. 14ae6bda7bac (sha256(realpath(cwd))[:12])
 │   └── wiki/

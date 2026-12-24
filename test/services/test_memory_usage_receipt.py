@@ -1193,6 +1193,83 @@ def test_a_forget_that_fails_blanks_only_when_the_file_is_gone(home, monkeypatch
     assert [n["key"] for n in home.notes()] == ["", "project-fact"]
 
 
+def test_a_cancelled_forget_still_blanks_the_name(home):
+    """The caller gives up while forget waits for a busy note; the note goes later.
+
+    The name must go with it, not stay in the receipts until they age out.
+    """
+    import fcntl
+
+    home.open()
+    path = MemoryService().get_wiki_path("global", None, "cobalt-rule")
+    holder = open(path.parent / f".{path.stem}.lock", "w")
+    fcntl.flock(holder, fcntl.LOCK_EX)  # another writer holds the note
+
+    async def scenario() -> None:
+        task = asyncio.create_task(MemoryService().forget("cobalt-rule", scope="global"))
+        await asyncio.sleep(0.2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        holder.close()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (path.exists() or home.notes()[0]["key"]):
+            await asyncio.sleep(0.05)
+
+    asyncio.run(scenario())
+
+    assert not path.exists()
+    assert [n["key"] for n in home.notes()] == [""]
+
+
+def test_a_forget_during_a_save_waits_and_still_blanks_the_name(home, monkeypatch):
+    """#1970 and #1971 at once: the delete waits for the save, then the note and its name go."""
+    home.open()
+    assert [n["key"] for n in home.notes()] == ["cobalt-rule"]
+    monkeypatch.setattr(memory_service, "MEMORY_FORGET_LOCK_TIMEOUT_SECONDS", 30.0)
+    service = MemoryService()
+    path = service.get_wiki_path("global", None, "cobalt-rule")
+    saving, go_on = threading.Event(), threading.Event()
+    original = MemoryService._update_index
+
+    def paused_update_index(self, *args, **kwargs):
+        if args[-1] != "remove" and not saving.is_set():
+            saving.set()  # the save holds the note's lock and has written the file
+            assert go_on.wait(20)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(MemoryService, "_update_index", paused_update_index)
+    save = threading.Thread(
+        target=lambda: asyncio.run(
+            service.store(
+                content="Text saved while the note was being deleted.",
+                scope="global",
+                memory_type="feedback",
+                key="cobalt-rule",
+            )
+        )
+    )
+    save.start()
+    assert saving.wait(20)
+    result = {}
+    forget = threading.Thread(target=lambda: result.update(forgot=_forget("cobalt-rule", "global")))
+    forget.start()
+    forget.join(0.5)
+    waited = forget.is_alive()
+    names_while_waiting = [n["key"] for n in home.notes()]
+    go_on.set()
+    save.join(20)
+    forget.join(20)
+
+    assert waited and names_while_waiting == ["cobalt-rule"]  # nothing went before the save ended
+    assert result["forgot"].action == "deleted"
+    assert not path.exists()  # the text saved meanwhile went with the note
+    index = service.get_index_path("global", None).read_text(encoding="utf-8")
+    assert "[cobalt-rule](" not in index
+    assert [n["key"] for n in home.notes()] == [""]
+
+
 async def _longest_gap(work):
     """The result of ``work`` and the longest time the event loop stood still for it."""
     longest, last = 0.0, time.monotonic()

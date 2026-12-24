@@ -11,8 +11,8 @@ import pytest
 # The base's MCP description hashes, by tasks on or off. Re-pin here only: test_backlog_tools.py
 # imports them.
 BASE_DESCRIPTIONS = {
-    False: "e37a82415910452efefd196e0d10b05c7df0afff22e53de82c8c4ec2687eb150",
-    True: "2e830bfe44e20e562f740d9f7330bbdab95310ffc066ff5cf361177d2a81e1d3",
+    False: "22f769718bf2b96805b5ffb3b1312485fe7cae5fef9a89e28200107ee0c8c3c4",
+    True: "fc0edc0b8bb502e1c61318b6710c3059405cb172321542117268617d806e8260",
 }
 
 PROBE = """
@@ -87,9 +87,10 @@ def disabled_output(tmp_path_factory, request):
 
 def test_disabled_config_output_is_byte_identical_to_base(disabled_output):
     _, output = disabled_output
+    # Re-pinned by PR #1657, which adds `memory.role_family.enabled = false` to `cao config list`.
     assert (
         hashlib.sha256(bytes.fromhex(output["config"])).hexdigest()
-        == "61826c249001e041f7d75fbb654268a987db01fcb18f4fdab398ad71cea52844"
+        == "c44e4828ac7cb83030c0463d5eb5831f5fc33a2bacc3785e56ef35b826fc7007"
     )
 
 

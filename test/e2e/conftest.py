@@ -19,9 +19,18 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
-from test.fixtures.cao_server import CaoServer, _patch_api_base_url_for_e2e
+from test.e2e.claude_fake import claude_binary, seed_claude_home
+from test.e2e.fake_llm import FakeAnthropicServer
+from test.fixtures.cao_server import (
+    CaoServer,
+    _patch_api_base_url_for_e2e,
+    _pick_free_port,
+    _start_cao_server,
+)
+from typing import Iterator
 
 import pytest
 import requests
@@ -444,6 +453,54 @@ def require_qwen_cli(require_cao_server: CaoServer):
         dest = store / f"{name}.md"
         if not dest.exists():
             shutil.copy2(repo / "examples" / "basics" / "assign" / f"{name}.md", dest)
+
+
+@pytest.fixture(scope="module")
+def fake_llm() -> Iterator[FakeAnthropicServer]:
+    with FakeAnthropicServer() as server:
+        yield server
+
+
+@pytest.fixture(scope="module")
+def claude_cao_server(tmp_path_factory, fake_llm) -> Iterator[CaoServer]:
+    """A cao-server whose PATH resolves ``claude`` to the binary under test."""
+    binary = Path(claude_binary()).resolve()
+    bin_dir = tmp_path_factory.mktemp("claude_bin")
+    (bin_dir / "claude").symlink_to(binary)
+    home = tmp_path_factory.mktemp("cao_home_claude")
+    seed_claude_home(home, fake_llm.url)
+    # Under /tmp, not pytest's basetemp: on macOS that path plus tmux-<uid>/default
+    # passes the 104-byte socket path limit and tmux cannot start (as test/conftest.py).
+    tmux_dir = tempfile.mkdtemp(prefix="cao-tmux-", dir="/tmp")
+    with pytest.MonkeyPatch.context() as env:
+        # CAO forwards CLAUDE_CODE_USE_BEDROCK/VERTEX/FOUNDRY and AWS_* into
+        # panes on purpose. A developer shell that routes Claude to Bedrock
+        # would silently bypass the fake model, so the server must not see them.
+        for key in list(os.environ):
+            if key.startswith(("ANTHROPIC_", "CLAUDE", "AWS_", "TMUX")):
+                env.delenv(key)
+        server = _start_cao_server(
+            home,
+            _pick_free_port(),
+            extra_env={
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                # A private tmux server: panes must not inherit a developer's
+                # already-running tmux server or its environment.
+                "TMUX_TMPDIR": tmux_dir,
+            },
+        )
+    try:
+        yield server
+    finally:
+        server.stop()
+        # CAO turns exit-empty off, and the tmux daemon is not in cao-server's
+        # process group, so stop the private server explicitly.
+        socket = Path(tmux_dir) / f"tmux-{os.getuid()}" / "default"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TMUX")}
+        subprocess.run(
+            ["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True, check=False
+        )
+        shutil.rmtree(tmux_dir, ignore_errors=True)
 
 
 #: Files of a Vibe home that a CAO-started Vibe needs: its settings, its API key or login

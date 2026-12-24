@@ -225,6 +225,7 @@ _READ_ONLY = "read-only: returns state the caller can already see, mints nothing
 _CAO_MCP_EXEMPT: Dict[str, str] = {
     # Messaging / callback: speaks as the caller, to terminals it already knows.
     "send_message": _IDENTITY_LOCAL,
+    "read_inbox": _IDENTITY_LOCAL,
     "complete_assignment": _IDENTITY_LOCAL,
     "answer_user_prompt": _IDENTITY_LOCAL,
     "emit_ui": _IDENTITY_LOCAL,

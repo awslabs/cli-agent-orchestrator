@@ -323,6 +323,10 @@ class RefreshCoordinator:
                     result["wake"] = wakes.workplace_status(connection, slug, self.wakes, now)
         return result
 
+    def github(self, slug: str) -> dict:
+        with connect(self.database, "read") as connection:
+            return store.github(connection, slug, now_ms())
+
     def list_items(self, slug: str, **filters: Any) -> dict:
         with connect(self.database, "read") as connection:
             return store.list_items(connection, slug, **filters)

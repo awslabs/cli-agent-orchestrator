@@ -262,6 +262,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | Setting | Default | Description |
 |---------|---------|--------------|
 | `enabled` | `true` | Master switch for the memory subsystem. |
+| `role_family.enabled` | `false` | Opt into local [role-family agent scopes](memory.md#memory-scopes) for ephemeral helpers. |
 | `briefing.enabled` | `false` | Opt into [worker briefing packs](memory.md#briefing-a-worker) for local assign and handoff. Nested under `memory.briefing`; no environment override. |
 | `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
 | `usage_receipt.enabled` | `false` | Opt into [usage receipts](memory.md#usage-receipts): what `memory_recall` returns to agents and which notes they open with `memory_get`. Only a literal `true` turns it on. Nested under `memory.usage_receipt`; no environment override. |

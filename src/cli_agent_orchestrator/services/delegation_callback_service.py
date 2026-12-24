@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Callable, Collection, Iterable, List, Mapping, Optional, Set
+from typing import Callable, Collection, Dict, Iterable, List, Mapping, Optional, Set
 
 from cli_agent_orchestrator.backends.base import TerminalBackend
 from cli_agent_orchestrator.backends.registry import peek_backend
@@ -296,7 +296,10 @@ class _WaitingLabelPublisher:
                 self._busy = True
             try:
                 self._write(
-                    lambda: {c: len(list_open_edges_out_of(c)) for c in caller_ids},
+                    lambda: {
+                        c: len({edge.worker_id for edge in list_open_edges_out_of(c)})
+                        for c in caller_ids
+                    },
                     complete=False,
                 )
             finally:
@@ -362,7 +365,10 @@ def on_send_message(sender_id: str, receiver_id: str, message_id: int, expect_re
     Rules, first match wins: a reply to a terminal that is waiting on the
     sender marks that edge's reply in flight, and the edge closes as replied
     once the reply is delivered; a message to a terminal this sender created opens
-    an edge; ``expect_reply`` opens an edge for any other terminal. The caller
+    an edge; ``expect_reply`` opens an edge for any other terminal. An edge
+    already open for the pair is reused, unless it can close without regard to
+    the new message: its reply is in flight, or its own message is not
+    delivered yet and can still fail. The caller
     whose edge opened or closed has its ``cao.waiting`` label refreshed; marking
     a reply changes no count, so only a reply already delivered refreshes it.
     """
@@ -378,7 +384,10 @@ def on_send_message(sender_id: str, receiver_id: str, message_id: int, expect_re
         _settle_reply_mark(receiver_id, message_id, None, delivered_only=True)
         return
 
-    if find_open_edge(sender_id, receiver_id) is not None:
+    reusable = find_open_edge(
+        sender_id, receiver_id, exclude_reply_in_flight=True, exclude_undelivered=True
+    )
+    if reusable is not None:
         return
 
     metadata = get_terminal_metadata(receiver_id) or {}
@@ -397,6 +406,12 @@ def _last_response(terminal_id: str) -> Optional[str]:
         return None
 
 
+def _opening_status(edge: DelegationEdge) -> Optional[MessageStatus]:
+    """The status of the message that opened ``edge``; None for an assign edge."""
+    message = get_inbox_message(edge.message_id) if edge.message_id is not None else None
+    return message.status if message else None
+
+
 def _close_and_notify(edge: DelegationEdge, state: EdgeState, sender_id: str, text: str) -> bool:
     """Claim ``edge`` and queue ``text`` for its caller in one commit. True if claimed.
 
@@ -409,6 +424,31 @@ def _close_and_notify(edge: DelegationEdge, state: EdgeState, sender_id: str, te
     return close_delegation_edge_with_message(
         edge.id, state, sender_id, edge.caller_id, text, is_system_notice=True
     )
+
+
+def _close_and_notify_once(
+    edges: List[DelegationEdge],
+    state: EdgeState,
+    sender_id: str,
+    text: Callable[[DelegationEdge], str],
+) -> List[DelegationEdge]:
+    """Close ``edges`` into one worker, with one notice per caller; return the notified ones.
+
+    A caller can have two edges open to the same worker (see
+    ``on_send_message``). Its first edge carries the notice and the rest close
+    quietly. When the first cannot be claimed, the worker has just replied or
+    another evaluator has it, so the caller's other edges are left alone.
+    """
+    claimed: Dict[str, bool] = {}
+    notified = []
+    for edge in edges:
+        if edge.caller_id not in claimed:
+            claimed[edge.caller_id] = _close_and_notify(edge, state, sender_id, text(edge))
+            if claimed[edge.caller_id]:
+                notified.append(edge)
+        elif claimed[edge.caller_id]:
+            close_delegation_edge(edge.id, state, exclude_reply_in_flight=True)
+    return notified
 
 
 def _deliver(receiver_id: str, sender_id: str, registry: PluginRegistry | None) -> None:
@@ -490,7 +530,7 @@ def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None
     check. Each edge is claimed before it is forwarded, so concurrent
     evaluators never forward the same edge twice.
 
-    Returns the number of edges forwarded.
+    Returns the number of callers told.
 
     Thread Safety:
         Safe to call concurrently for the same terminal from the status-event
@@ -534,11 +574,20 @@ def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None
                 return build_auto_forward_message(terminal_id, profile, edge.reason, last)
             return build_pickup_timeout_message(terminal_id, profile, waited, last)
 
-        forwarded = [
+        # A restart right after a message was typed leaves its edge unarmed for
+        # good: no delivery runs while the lock is held. The caller's notice
+        # covers that message too, so the edge closes with it.
+        callers = {edge.caller_id for edge in inbound}
+        never_armed = [
             edge
-            for edge in inbound
-            if _close_and_notify(edge, EdgeState.AUTO_FORWARDED, terminal_id, text(edge))
+            for edge in list_open_edges_into(terminal_id)
+            if edge.caller_id in callers
+            and edge.delivered_at is None
+            and _opening_status(edge) == MessageStatus.DELIVERED
         ]
+        forwarded = _close_and_notify_once(
+            [*inbound, *never_armed], EdgeState.AUTO_FORWARDED, terminal_id, text
+        )
     # Started after the worker's lock is released, and not waited for: the
     # delivery takes the caller's lock and can wait out a submit confirmation.
     for edge in forwarded:
@@ -570,9 +619,9 @@ def handle_worker_ended(
         text = build_worker_ended_message(
             terminal_id, profile, how, last, may_be_running=may_be_running
         )
-        notified = [
-            e for e in inbound if _close_and_notify(e, EdgeState.WORKER_ENDED, terminal_id, text)
-        ]
+        notified = _close_and_notify_once(
+            inbound, EdgeState.WORKER_ENDED, terminal_id, lambda _edge: text
+        )
     # Outbound edges, and any inbound edge opened since the listing, close
     # without a notice: their replies have no live receiver.
     closed_silently = close_open_edges_for_terminal(terminal_id, EdgeState.WORKER_ENDED)
@@ -591,7 +640,7 @@ def handle_delivery_failed(
     registry: PluginRegistry | None = None,
     *,
     uncertain: bool = False,
-) -> None:
+) -> Set[int]:
     """Close the edges of messages whose delivery failed for good, and tell each caller.
 
     A FAILED message is never retried, so its edges would never be armed: left
@@ -600,11 +649,15 @@ def handle_delivery_failed(
     as worker_ended in the same commit that queues the caller's
     ``[CAO delivery failed]`` notice, so the caller hears back, as it would
     for a worker that ended. The notice names the message that opened the
-    edge and, when ``uncertain``, says its text may have arrived.
+    edge and, when ``uncertain``, says its text may have arrived. An edge with
+    a reply in flight is left open, and its caller is not told here: the
+    worker wrote again, and that reply settles the edge.
+
+    Returns the ids of the messages whose sender was told.
     """
     edges = list_open_message_edges(message_ids)
     if not edges:
-        return
+        return set()
     profile = (get_terminal_metadata(worker_id) or {}).get("agent_profile")
     notified = [
         e
@@ -621,6 +674,7 @@ def handle_delivery_failed(
     for edge in notified:
         _deliver(edge.caller_id, worker_id, registry)
     refresh_waiting_labels(edge.caller_id for edge in notified)
+    return {edge.message_id for edge in notified if edge.message_id is not None}
 
 
 def handle_messages_failed(
@@ -638,7 +692,8 @@ def handle_messages_failed(
     own send_message (design D5); nobody else is told about them, and an edge
     such a message opened is closed without a notice. For the rest: an edge a
     message opened is closed and its caller, the sender, told once
-    (``handle_delivery_failed``); a reply a message carried is no longer in
+    (``handle_delivery_failed``), or told as any other sender when a reply in
+    flight keeps the edge open; a reply a message carried is no longer in
     flight, so its caller waits on the worker again (D7), and is told with the
     stored reply only when the worker has ended; and any other sender gets
     ``[CAO delivery failed]`` (D6). A failed CAO notice never causes another
@@ -657,9 +712,7 @@ def handle_messages_failed(
     reported = set(reported_ids)
     ids = [m.id for m in messages]
     unreported = [i for i in ids if i not in reported]
-    told = {e.message_id for e in list_open_message_edges(unreported)}
-    if unreported:
-        handle_delivery_failed(receiver_id, unreported, reason, registry, uncertain=uncertain)
+    told = handle_delivery_failed(receiver_id, unreported, reason, registry, uncertain=uncertain)
     closed_quietly = [
         edge
         for edge in list_open_message_edges([i for i in ids if i in reported])
@@ -704,13 +757,21 @@ def _tell_caller_if_replier_ended(
     """For a reply mark just cleared: if its sender has ended, close the edge and tell the caller.
 
     A live worker can resend, so its caller waits on it again and is told
-    nothing (design D7). An ended worker never will, so the caller gets the
-    stored reply text instead of a wait that cannot end.
+    nothing (design D7). But if the message that opened the edge failed, there
+    is nothing left to answer, and the edge closes. An ended worker never will,
+    so the caller gets the stored reply text instead of a wait that cannot end.
+    That one notice also ends any other wait of this caller on the ended worker.
     """
     if get_terminal_metadata(edge.worker_id) is not None:
+        if _opening_status(edge) == MessageStatus.FAILED:
+            if close_delegation_edge(edge.id, EdgeState.WORKER_ENDED, exclude_reply_in_flight=True):
+                refresh_waiting_labels([edge.caller_id])
         return
     text = build_reply_lost_message(edge.worker_id, reason, reply, uncertain=uncertain)
     if _close_and_notify(edge, EdgeState.WORKER_ENDED, edge.worker_id, text):
+        for other in list_open_edges_into(edge.worker_id, exclude_reply_in_flight=True):
+            if other.caller_id == edge.caller_id:
+                close_delegation_edge(other.id, EdgeState.WORKER_ENDED)
         _deliver(edge.caller_id, edge.worker_id, registry)
         refresh_waiting_labels([edge.caller_id])
 
@@ -774,15 +835,16 @@ def settle_stale_reply_marks(registry: PluginRegistry | None = None) -> None:
             logger.debug("delegation: could not settle reply mark of edge %d: %s", edge.id, exc)
 
 
-def handle_task_never_delivered(worker_id: str) -> int:
+def handle_task_never_delivered(worker_id: str, *, registry: PluginRegistry | None = None) -> int:
     """Close the unarmed assign edges of a worker whose task can no longer be delivered.
 
     For the restart recovery: the task was accepted but cao-server restarted
     before it was delivered, so its edges would never be armed. Each caller is
     sent a ``[CAO delivery failed]`` notice, queued in the commit that closes
-    its edge. The notice is not delivered here: this runs at startup, before
-    the plugin registry and the status consumers exist, so the inbox
-    reconciliation sweep delivers it, with the registry, once it is due.
+    its edge. At startup ``registry`` is omitted because the plugin registry and
+    status consumers do not exist yet, so the inbox reconciliation sweep delivers
+    it later. When called from a live route (e.g. a keyed replay after restart
+    recovery), passing ``registry`` starts delivery immediately.
 
     Returns the number of callers told.
     """
@@ -793,6 +855,9 @@ def handle_task_never_delivered(worker_id: str) -> int:
     text = build_task_not_delivered_message(worker_id, profile)
     told = [e for e in edges if _close_and_notify(e, EdgeState.WORKER_ENDED, worker_id, text)]
     refresh_waiting_labels(edge.caller_id for edge in told)
+    if registry is not None:
+        for edge in told:
+            _deliver(edge.caller_id, worker_id, registry)
     return len(told)
 
 
