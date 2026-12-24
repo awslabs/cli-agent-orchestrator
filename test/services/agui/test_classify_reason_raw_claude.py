@@ -173,21 +173,5 @@ def test_cursor_skip_over_an_unchanged_cell_is_still_a_permission_request():
 
 
 def test_trust_prompt_with_cursor_gaps_is_still_trust_prompt():
-    # The title, the options and the footer, with the cursor gaps of the raw stream.
-    raw = (
-        "Do\x1b[1Cyou\x1b[1Ctrust\x1b[1Cthe\x1b[1Cfiles\x1b[1Cin\x1b[1Cthis\x1b[1Cfolder?\r\n"
-        "❯\x1b[1C1.\x1b[1CYes,\x1b[1CI\x1b[1Ctrust\x1b[1Cthis\x1b[1Cfolder\r\n"
-        "  2.\x1b[1CNo,\x1b[1Cexit\r\n Enter to confirm · Esc"
-    )
-    assert classify_reason("claude_code", raw) == "claude-code:trust_prompt"
-
-
-def test_trust_prompt_with_a_cut_off_title_is_still_trust_prompt():
-    """The bridge passes the last 1024 characters, so the title can be cut off. The option
-    rows and the footer still name a trust card. Its approve needs the title on the live
-    screen, so it is deny-only (``test_a_titleless_trust_menu_is_deny_only``)."""
-    raw = (
-        "❯\x1b[1C1.\x1b[1CYes,\x1b[1CI\x1b[1Ctrust\x1b[1Cthis\x1b[1Cfolder\r\n"
-        "  2.\x1b[1CNo,\x1b[1Cexit\r\n Enter to confirm · Esc"
-    )
+    raw = "❯\x1b[1C1.\x1b[1CYes,\x1b[1CI\x1b[1Ctrust\x1b[1Cthis\x1b[1Cfolder\r\n Enter to confirm · Esc"
     assert classify_reason("claude_code", raw) == "claude-code:trust_prompt"

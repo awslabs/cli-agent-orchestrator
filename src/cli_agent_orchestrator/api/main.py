@@ -2208,7 +2208,7 @@ async def lifespan(app: FastAPI):
             answer_delivery=TerminalServiceAnswerDelivery(),
             # The rendered screen now. Three Claude Code approves read the row the cursor
             # is on when the operator answers: the plan walk to "Yes, manually approve
-            # edits", the trust Enter on the trust row and the Enter on a
+            # edits", the trust Enter on "Yes, I trust this folder" and the Enter on a
             # row that is exactly "Yes". Without it those dialogs are deny only.
             get_screen_fn=status_monitor.get_screen_text,
         )

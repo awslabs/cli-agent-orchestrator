@@ -182,14 +182,16 @@ def test_a_recognized_footer_logs_no_warning(mock_backend, caplog):
     screen is a prompt CAO already recognises. Here the workspace trust prompt: a
     warning would tell the operator to report a dialog CAO handles."""
     frame = [
-        " Trust this folder?",
-        " /work",
-        " Files here can run code without asking.",
+        "⏺ Workspace Trust",
         "",
-        " ❯ No, exit",
-        "   Yes, I trust this folder",
+        " Trusting this workspace so I can help you.",
+        " Yes, I trust this folder",
         "",
-        " enter to confirm · esc to cancel",
+        " Do you want to trust this folder?",
+        " ❯ 1. Yes",
+        "   2. No",
+        "",
+        " unknown footer text · something",
     ]
     provider = _provider(mock_backend)
     with caplog.at_level(logging.WARNING, logger=LOGGER):
@@ -481,6 +483,7 @@ def test_a_numbered_brief_echoed_above_an_idle_box_is_not_a_dialog(mock_backend)
 def test_the_three_exclusion_patterns_are_unchanged():
     from cli_agent_orchestrator.providers import claude_code as mod
 
+    # #1958 added the repository row (2.1.354 in a git worktree); nothing else changed.
     assert mod.TRUST_PROMPT_PATTERN == r"Yes, I trust this (?:folder|repository)"
     assert mod.BYPASS_PROMPT_PATTERN == r"Yes, I accept"
     assert mod.MODEL_UPGRADE_PROMPT_PATTERN == r"Newer \S+ model available"

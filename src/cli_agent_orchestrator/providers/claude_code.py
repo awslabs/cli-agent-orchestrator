@@ -339,7 +339,7 @@ _REVIEW_ANSWERS_CHOICES_BOTTOM_ROWS = 6
 # (claude_code_896_herdr_named_session_*.txt). A plain rule has no text in it.
 _SESSION_NAME_RULE_PATTERN = re.compile(r"^[ \t]*─{8,}[ \t]+\S(?:.*\S)?[ \t]+─+[ \t]*$")
 # Workspace trust dialog. Claude Code 2.1.354 says "repository" instead of "folder" when it
-# starts inside a git worktree ("Trust this repository?", "Opened from <worktree>").
+# starts in a git worktree.
 TRUST_PROMPT_PATTERN = r"Yes, I trust this (?:folder|repository)"
 BYPASS_PROMPT_PATTERN = r"Yes, I accept"  # Bypass permissions confirmation dialog
 # Claude Code's startup banner. A resumed session is ready on it; on a fresh launch it
@@ -758,307 +758,25 @@ class PlanDialog:
 
 # One option row of the workspace trust dialog: the cursor glyph if it carries one, an optional
 # number (2.1.351 draws the rows unnumbered, older versions "1. Yes, I trust this folder"), and
-# the option text. The trust row is the exact label with nothing after it, so a menu row such as
-# "1. Yes, I trust this repository and run it" is not a trust row. A quoted ">" line elsewhere on
-# screen is not an option row and does not count as a cursor row.
+# the option text. The text is the real option text, so a quoted ">" line elsewhere on screen is
+# not an option row and does not count as a cursor row.
 _TRUST_OPTION_ROW = re.compile(
     r"^[ \t]*(?:(?P<cursor>[❯>])[ \t]*)?(?:\d+\.[ \t]+)?"
-    r"(?:(?P<yes>" + TRUST_PROMPT_PATTERN + r")|(?P<no>No\b(?:,[^\n]*)?))$"
+    r"(?:(?P<yes>" + TRUST_PROMPT_PATTERN + r")|No\b)[^\n]*$"
 )
-# The titles the trust dialog draws above its options, each at the start of a row, by version:
-# 2.1.354 in a git worktree ("Trust this repository?"), 2.1.354 in a folder ("Trust this
-# folder?"), 2.1.351 ("Accessing workspace:" and "Quick safety check: Is this a project you
-# created or one you trust?") and older versions ("Do you trust the files in this folder?").
-# A title must start a row; a narrow pane can wrap it over more rows (also inside a word), so
-# the rows are compared with all white space removed. The same words inside another row
-# ("Deploy ... Trust this repository?") are not a title. Known limit: text drawn to look like the dialog row by row (its title on a row of
-# its own, the exact option rows and footer) cannot be told apart from the dialog on screen.
-_TRUST_TITLES = frozenset(
-    re.sub(r"\s+", "", title)
-    for title in (
-        "Trust this repository?",
-        "Trust this folder?",
-        "Accessing workspace:",
-        "Quick safety check: Is this a project you created or one you trust?",
-        "Do you trust the files in this folder?",
-    )
-)
-_TRUST_TITLE_CHARS_MAX = max(len(title) for title in _TRUST_TITLES)
-# The title is searched in at most this many non-blank rows above the first option row:
-# 2.1.351 draws the path, three rows of text and a link row between them, and a 30-column
-# pane wraps them into many rows.
-_TRUST_TITLE_ROWS_ABOVE_MAX = 40
-# The hints of the trust dialog's footer, by version: "enter to confirm · esc to cancel"
-# (2.1.351 and later) and "Enter to select · ↑/↓ to navigate · Esc to cancel" (older). A
-# footer is these hints joined by "·". A narrow pane wraps a footer anywhere, also inside a
-# word ("enter to confir" / "m · esc to cance" / "l" at 16 columns), so the footer rows are
-# joined and compared with all white space removed and in lower case.
-_TRUST_FOOTER_HINTS = frozenset(
-    re.sub(r"\s+", "", hint)
-    for hint in (
-        "enter to confirm",
-        "enter to select",
-        "esc to cancel",
-        "↑/↓ to navigate",
-    )
-)
-# The end of an option row that a narrow pane wrapped: one word, such as "er" of "folder".
-_TRUST_WORD_ROW = re.compile(r"^[ \t]*[A-Za-z']+$")
-# At most this many rows hold one footer: the 16-column footer is three rows.
-_TRUST_FOOTER_ROWS_MAX = 4
-_TRUST_RULE_ROW = re.compile(r"^[ \t]*─{8,}")
-# At most this many non-blank rows follow the trust row in a live dialog: the "No" row
-# (older versions draw it under "Yes") and the end of it that a narrow pane wrapped, the
-# footer rows, and a session-name rule.
-_TRUST_ROWS_BELOW_MAX = 7
-
-
-def _trust_footer_state(rows: List[str]) -> Optional[bool]:
-    """Whether ``rows``, joined, are a trust dialog footer.
-
-    True when they are a whole footer (``_TRUST_FOOTER_HINTS`` joined by "·"), False when
-    they are the start of one and more rows can complete it, and None when they are not a
-    footer. Any other text, such as a prompt row after the footer, gives None.
-    """
-    joined = re.sub(r"\s+", "", "".join(rows)).lower()
-    hints = joined.split("·")
-    if not hints[0]:
-        return None
-    if any(hint not in _TRUST_FOOTER_HINTS for hint in hints[:-1]):
-        return None
-    if hints[-1] in _TRUST_FOOTER_HINTS:
-        return True
-    if hints[-1] == "" or any(h.startswith(hints[-1]) for h in _TRUST_FOOTER_HINTS):
-        return False
-    return None
-
-
-def _trust_yes_row(row: str) -> bool:
-    """Whether ``row`` is the trust option row (``_TRUST_OPTION_ROW`` with the Yes label)."""
-    match = _TRUST_OPTION_ROW.match(row)
-    return match is not None and match.group("yes") is not None
-
-
-# What the raw-stream cleaner leaves of a character-set escape ("ESC ( B" loses only its ESC),
-# on a row of its own: not text the dialog draws.
-_CHARSET_LEFTOVER_ROW = re.compile(r"^[ \t]*[()][0AB][ \t]*$")
-
-
-def _trust_rows(text: str) -> List[str]:
-    """The non-blank rows of ``text``, with a trust option row that a narrow pane wrapped joined.
-
-    A narrow pane can split "Yes, I trust this repository" between two words ("Yes, I trust
-    this" and "repository") or inside a word ("reposi" and "tory"), and a pane of 18 columns
-    or fewer splits it over three rows ("Yes, I trust" / "this" / "repository"). A row is
-    joined with the next one or two rows when only they together hold the trust text and each
-    of them is one or two words. At each row the join with a space is tried first, then the
-    join with no space.
-    """
-    rows = [
-        row.rstrip()
-        for row in text.split("\n")
-        if row.strip() and not _CHARSET_LEFTOVER_ROW.match(row)
-    ]
-    joined: List[str] = []
-    index = 0
-    while index < len(rows):
-        row = rows[index]
-        taken = 0
-        if not re.search(TRUST_PROMPT_PATTERN, row):
-            taken, row = _join_trust_row(rows, index)
-        joined.append(row)
-        index += 1 + taken
-    return joined
-
-
-def _join_trust_row(rows: List[str], index: int) -> Tuple[int, str]:
-    """The trust row that ``rows[index]`` starts, joined from at most two more short rows, and
-    how many rows were joined. ``(0, rows[index])`` when no join makes the trust row."""
-    heads = [rows[index]]
-    for count in (1, 2):
-        if index + count >= len(rows):
-            break
-        tail = rows[index + count].strip()
-        if len(tail.split()) > 2:
-            break
-        heads = [head + glue + tail for head in heads for glue in (" ", "")]
-        for candidate in heads:
-            if _trust_yes_row(candidate):
-                return count, candidate
-    return 0, rows[index]
-
-
-def _live_trust_option_rows(text: str, whole: bool = True) -> Optional[List[str]]:
-    """The option rows of the workspace trust dialog when it is what ``text`` ends with.
-
-    All of these must be true:
-
-    * the last trust row is an option row with the exact label (``Yes, I trust this folder``
-      or ``Yes, I trust this repository``) and nothing after it;
-    * a ``No...`` option row is next to it (above it since 2.1.351, below it before);
-    * only the dialog's own rows follow the options, in this order: the footer (a whole
-      ``_TRUST_FOOTER_HINTS`` footer, which a narrow pane can wrap over
-      ``_TRUST_FOOTER_ROWS_MAX`` rows) and a session-name rule, at most
-      ``_TRUST_ROWS_BELOW_MAX`` rows in all;
-    * the dialog's title (``_TRUST_TITLES``, a whole row or the rows a narrow pane wrapped it
-      into) is above the options, in the same dialog: the search for it stops at an older
-      trust row or a whole footer row, so a newer menu cannot use the title of an older
-      trust dialog above it. Body rows that only look like an option ("No" of a wrapped
-      path) or the start of a footer ("e" of a wrapped word) do not stop it.
-
-    With ``whole`` False, the title and the No row are not needed: only for a capture that
-    can miss them (see ``trust_dialog_shape_in_capture``).
-
-    A footer cut at the very end of ``text`` (the capture ends inside it) still counts.
-    The same words in a file preview, in agent text, in a shell banner or in another menu do not
-    have this shape. A menu with the trust row and "No, exit" but no trust title is not the
-    trust dialog either. Returns ``None`` when the dialog is not there.
-    """
-    rows = _trust_rows(text)
-    yes_index = next((i for i in range(len(rows) - 1, -1, -1) if _trust_yes_row(rows[i])), None)
-    if yes_index is None:
-        return None
-    below = rows[yes_index + 1 :]
-    if len(below) > _TRUST_ROWS_BELOW_MAX:
-        return None
-    options = [rows[yes_index]]
-    first_option = yes_index
-    # The order of the rows under the options: 0 = options, 1 = footer started (a capture
-    # can end here), 2 = footer whole, 3 = rule. Each kind comes only after the kinds before it.
-    stage = 0
-    footer: List[str] = []
-    no_tail = False
-    for row in below:
-        match = _TRUST_OPTION_ROW.match(row)
-        if stage == 0 and match and match.group("no") and len(options) == 1:
-            options.append(row)
-        elif stage == 0 and len(options) == 2 and not no_tail and _TRUST_WORD_ROW.match(row):
-            no_tail = True  # the end of a "No, don't trust this folder" row that wrapped
-        elif (
-            stage in (0, 1, 2)
-            and len(footer) < _TRUST_FOOTER_ROWS_MAX
-            and (_trust_footer_state(footer + [row]) is not None)
-        ):
-            footer.append(row)
-            stage = 2 if _trust_footer_state(footer) else 1
-        elif stage == 2 and _TRUST_RULE_ROW.match(row):
-            stage = 3
-        else:
-            return None
-    if len(options) == 1:
-        above = _TRUST_OPTION_ROW.match(rows[yes_index - 1]) if yes_index > 0 else None
-        if above is not None and above.group("no"):
-            options.insert(0, rows[yes_index - 1])
-            first_option = yes_index - 1
-        elif whole:
-            return None
-    if not whole:
-        return options
-    title_rows: List[str] = []
-    labels = {_trust_option_label(row) for row in options}
-    region = rows[max(first_option - _TRUST_TITLE_ROWS_ABOVE_MAX, 0) : first_option]
-    index = len(region) - 1
-    # After an arrow key Claude Code repaints only the option rows, so the stream holds the
-    # dialog's earlier option rows and footer right above the live option rows. Those copies
-    # (option rows with this dialog's labels, and whole footers, also wrapped) are stepped past
-    # while nothing else has been read. Anything else in between ("Pick one:") ends that, so a
-    # newer menu still cannot reach the title of an older trust dialog.
-    repaint = True
-    while index >= 0:
-        row = region[index]
-        if repaint:
-            if _TRUST_OPTION_ROW.match(row) and _trust_option_label(row) in labels:
-                index -= 1
-                continue
-            footer_rows = next(
-                (
-                    count
-                    for count in range(1, _TRUST_FOOTER_ROWS_MAX + 1)
-                    if count <= index + 1
-                    and _trust_footer_state(region[index - count + 1 : index + 1]) is True
-                ),
-                0,
-            )
-            if footer_rows:
-                # A footer is stepped past only together with this dialog's own option rows
-                # right above it (both labels). Any other footer ends an older dialog.
-                start = index - footer_rows
-                copy = set()
-                while start >= 0 and _TRUST_OPTION_ROW.match(region[start]):
-                    copy.add(_trust_option_label(region[start]))
-                    start -= 1
-                if copy != labels:
-                    break
-                index = start
-                continue
-            repaint = False
-        if _trust_yes_row(row) or _trust_footer_state([row]) is True:
-            break  # the end of an older dialog: its title is not this dialog's title
-        title_rows.insert(0, re.sub(r"\s+", "", row))
-        index -= 1
-    if not _has_trust_title(title_rows):
-        return None
-    return options
-
-
-def _trust_option_label(row: str) -> str:
-    """The text of a trust option row without its cursor and number."""
-    match = _TRUST_OPTION_ROW.match(row)
-    if match is None:
-        return row.strip()
-    return match.group("yes") or match.group("no") or ""
-
-
-def _has_trust_title(rows: List[str]) -> bool:
-    """Whether a trust title starts one of ``rows`` (white space removed), also when a narrow
-    pane wrapped the title over the rows after it."""
-    for start in range(len(rows)):
-        joined = ""
-        for row in rows[start:]:
-            joined += row
-            if any(joined.startswith(title) for title in _TRUST_TITLES):
-                return True
-            if len(joined) >= _TRUST_TITLE_CHARS_MAX:
-                break
-    return False
-
-
-def trust_dialog_on_screen(text: str) -> bool:
-    """Whether ``text`` ends with the workspace trust dialog (see ``_live_trust_option_rows``)."""
-    return _live_trust_option_rows(text) is not None
-
-
-def trust_dialog_shape_in_capture(text: str) -> bool:
-    """Whether ``text`` ends with the trust row and the dialog's own rows, title or not.
-
-    Only for a capture that can miss the title or the No row, such as the raw tail the AG-UI
-    bridge reads (its last 1024 characters). It names a card, nothing more: the card's approve still needs
-    ``trust_cursor_on_trust_row`` on the live screen, which needs the title. The status
-    detectors and startup use ``trust_dialog_on_screen``, so a menu with the same rows and no
-    trust title stays a question for the user there.
-    """
-    return _live_trust_option_rows(text, whole=False) is not None
 
 
 def trust_cursor_on_trust_row(text: str) -> bool:
-    """Whether the cursor is on the trust row of the live workspace trust dialog in ``text``.
+    """Whether the cursor is seen on the trust row of the workspace trust dialog in ``text``.
 
-    Only the option rows of the dialog that ``text`` ends with are read
-    (``_live_trust_option_rows``), so a stale trust row in scrollback above another dialog does
-    not count. True only when exactly one of those rows carries the cursor and it is the trust
-    row. With no live dialog, no cursor row, the cursor on ``No, exit``, or on two rows, it is
-    False: Enter selects the row under the cursor, and since 2.1.250 that is ``No, exit`` by
-    default, which quits Claude Code.
+    True only when exactly one option row (``Yes, I trust this folder`` or a ``No...`` row)
+    carries the cursor and it is the trust row. With no cursor row on screen, or the cursor on
+    ``No, exit``, or on two rows, it is False: Enter selects the row under the cursor, and since
+    2.1.250 that is ``No, exit`` by default, which quits Claude Code.
     """
-    options = _live_trust_option_rows(text)
-    return options is not None and _cursor_on_trust_option(options)
-
-
-def _cursor_on_trust_option(options: List[str]) -> bool:
-    """Whether exactly one of the trust dialog's ``options`` rows has the cursor, the trust row."""
     cursor_rows = []
-    for row in options:
-        match = _TRUST_OPTION_ROW.match(row)
+    for row in text.split("\n"):
+        match = _TRUST_OPTION_ROW.match(row.rstrip())
         if match and match.group("cursor"):
             cursor_rows.append(match)
     return len(cursor_rows) == 1 and cursor_rows[0].group("yes") is not None
@@ -1848,8 +1566,8 @@ class ClaudeCodeProvider(BaseProvider):
            ``--permission-mode bypassPermissions``) and the dialog is on the
            visible screen now (:meth:`_bypass_dialog_on_screen`); the phrase in
            scrollback, a file preview or a shell banner is not the dialog.
-        2. **Workspace trust dialog** – shows "Yes, I trust this folder" (or "... this
-           repository" when Claude Code starts in a git worktree).
+        2. **Workspace trust dialog** – shows "Yes, I trust this folder" (or "Yes, I trust this
+           repository" in a git worktree).
            Older releases preselect "Yes"; v2.1.250 preselects "No, exit".
            The handler moves to "Yes" only when needed, then presses ``Enter``.
         3. **Bedrock model-upgrade nudge** – offers to repoint a pinned
@@ -2026,20 +1744,25 @@ class ClaudeCodeProvider(BaseProvider):
             #    unanswered until init timed out. The guard is what makes the
             #    `continue` safe, since the accepted dialog's text stays in the
             #    capture buffer and would otherwise be re-answered every second.
-            #    The dialog must be what the screen ends with (_live_trust_option_rows),
-            #    not only the words: the same words in a shell banner drawn before the
-            #    dialog would set trust_accepted and leave the real dialog unanswered.
-            trust_options = None if trust_accepted else _live_trust_option_rows(clean_output)
-            if trust_options is not None:
+            if not trust_accepted and re.search(TRUST_PROMPT_PATTERN, clean_output):
                 from cli_agent_orchestrator.services.status_monitor import status_monitor
 
                 logger.info("Workspace trust prompt detected, auto-accepting")
                 # Claude Code used to preselect "Yes", but v2.1.250 changed the
-                # default to "No, exit". The option rows of the live dialog are read,
-                # so we remain compatible with both layouts. A prior rendering of the
-                # prompt in scrollback is not among them.
-                yes_selected = _cursor_on_trust_option(trust_options) or not any(
-                    "No, exit" in row for row in trust_options
+                # default to "No, exit". Inspect the latest matching option line
+                # so we remain compatible with both layouts. The prompt's prior
+                # rendering can remain in scrollback, hence rfind rather than
+                # examining the first occurrence. Both labels count: the folder row and the
+                # repository row (2.1.354 in a git worktree).
+                trust_pos = [m.start() for m in re.finditer(TRUST_PROMPT_PATTERN, clean_output)][-1]
+                line_start = clean_output.rfind("\n", 0, trust_pos) + 1
+                line_end = clean_output.find("\n", trust_pos)
+                if line_end == -1:
+                    line_end = len(clean_output)
+                trust_line = clean_output[line_start:line_end]
+                yes_selected = (
+                    re.search(r"[>❯]", trust_line[: trust_pos - line_start]) is not None
+                    or "No, exit" not in clean_output
                 )
                 if not yes_selected:
                     status_monitor.notify_input_sent(self.terminal_id)
@@ -2506,10 +2229,7 @@ class ClaudeCodeProvider(BaseProvider):
         dialog_window = "\n".join(dialog_rows[-_DIALOG_BOTTOM_LINES:])
 
         if (
-            # The trust dialog's shape, not its words: a file preview with the words
-            # must not hide the permission dialog drawn under it.
-            # All rows, not the bottom window: a narrow pane can wrap the title far above.
-            not trust_dialog_on_screen("\n".join(dialog_rows))
+            not re.search(TRUST_PROMPT_PATTERN, dialog_window)
             and not re.search(BYPASS_PROMPT_PATTERN, dialog_window)
             # Same reason as trust/bypass: _handle_startup_prompts declines this
             # one itself, so surfacing it as WAITING_USER_ANSWER would ask an
@@ -2980,18 +2700,13 @@ class ClaudeCodeProvider(BaseProvider):
         footer = footer[:_WARNED_FOOTER_CHARS]
         if footer in self._warned_footers:
             return
-        # The trust dialog by its shape, not its words: a file preview with the trust words
-        # must not hide the warning for an unknown permission footer under it.
-        if (
-            re.search(WAITING_USER_ANSWER_PATTERN, footer)
-            or trust_dialog_on_screen(whole)
-            or any(
-                re.search(known, whole)
-                for known in (
-                    PLAN_APPROVAL_PATTERN,
-                    BYPASS_PROMPT_PATTERN,
-                    MODEL_UPGRADE_PROMPT_PATTERN,
-                )
+        if re.search(WAITING_USER_ANSWER_PATTERN, footer) or any(
+            re.search(known, whole)
+            for known in (
+                PLAN_APPROVAL_PATTERN,
+                TRUST_PROMPT_PATTERN,
+                BYPASS_PROMPT_PATTERN,
+                MODEL_UPGRADE_PROMPT_PATTERN,
             )
         ):
             return
@@ -3101,7 +2816,7 @@ class ClaudeCodeProvider(BaseProvider):
                 # structural check the raw path and the herdr pane check run.
                 or self._review_answers_page_at_bottom(rows)
             )
-            and not trust_dialog_on_screen(joined)
+            and not re.search(TRUST_PROMPT_PATTERN, joined)
             and not re.search(BYPASS_PROMPT_PATTERN, joined)
             and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, joined)
         ):

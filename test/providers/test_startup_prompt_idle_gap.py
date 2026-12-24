@@ -84,7 +84,7 @@ class TestClaudeCodeIdleGap:
         # polling until it sees the empty composer. Live startups do exactly this.
         mock_backend.get_history.side_effect = frames(
             DIALOG,
-            "Do you trust the files in this folder?\n❯ Yes, I trust this folder\n  No, exit",
+            "Yes, I trust this folder",
             READY_SCREEN,
         )
 
@@ -156,7 +156,7 @@ class TestClaudeCodeIdleGap:
         # (a model-upgrade nudge can follow it), so the loop needs a second frame
         # that ends it. A constant return_value would spin until the idle gap.
         mock_backend.get_history.side_effect = [
-            "Do you trust the files in this folder?\n❯ Yes, I trust this folder\n  No, exit",
+            "Yes, I trust this folder",
             READY_SCREEN,
         ]
 
@@ -216,7 +216,7 @@ class TestClaudeCodeIdleGap:
         ]
         mock_backend.get_history.side_effect = frames(
             DIALOG,
-            "Do you trust the files in this folder?\n❯ Yes, I trust this folder\n  No, exit",
+            "Yes, I trust this folder",
             READY_SCREEN,
         )
 
@@ -249,7 +249,7 @@ class TestClaudeCodeIdleGap:
         ]
         mock_backend.get_history.side_effect = frames(
             DIALOG,
-            "Do you trust the files in this folder?\n❯ Yes, I trust this folder\n  No, exit",
+            "Yes, I trust this folder",
             READY_SCREEN,
         )
 

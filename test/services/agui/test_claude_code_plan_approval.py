@@ -1110,82 +1110,11 @@ def test_trust_card_keeps_approve_on_the_numbered_layout_with_the_cursor_on_the_
     assert interrupt.options == ["approve", "deny"]
 
 
-def test_the_trust_words_alone_get_no_approve():
-    """The trust words with no option rows and no title are a cut capture, not a whole trust
-    dialog. The card is a trust card, so it is never an unchecked Enter: approve needs the
-    cursor on the trust row of a whole dialog, which is not there, so it is deny-only and an
-    approve is refused with no key sent."""
-    construct, delivery, interrupt, _ = _card("Yes, I trust this folder")
-
-    assert interrupt.reason == "claude-code:trust_prompt"
-    assert interrupt.options == ["deny"]
-    with pytest.raises(ValueError):
-        _resume(construct, interrupt, ApprovalDecision.APPROVE)
-    assert delivery.sent == []
-    assert delivery.keys == []
-
-
-def test_a_cut_trust_capture_with_a_legacy_footer_is_a_deny_only_trust_card():
-    """The capture lost the title and the No row. It is a trust card, not a permission card
-    with a bare Enter, so approve is not offered and no key is sent."""
-    construct, delivery, interrupt, _ = _card(
-        "  Yes, I trust this folder\n Enter to confirm · Esc to cancel"
-    )
-
-    assert interrupt.reason == "claude-code:trust_prompt"
-    assert interrupt.options == ["deny"]
-    with pytest.raises(ValueError):
-        _resume(construct, interrupt, ApprovalDecision.APPROVE)
-    assert delivery.sent == []
-    assert delivery.keys == []
-
-
-def test_a_write_preview_with_the_trust_words_stays_a_permission_card():
-    """The words in a preview above a permission dialog do not make a trust card."""
-    _, _, interrupt, _ = _card(
-        " Write(notes.md)\n  Yes, I trust this folder\n Do you want to create notes.md?\n"
-        " ❯ 1. Yes\n   2. No\n Esc to cancel · Tab to amend"
-    )
-    assert interrupt.reason == "claude-code:permission_request"
-
-
-def test_a_trust_dialog_the_shape_check_misses_gets_no_bare_enter():
-    """A trust dialog with a stray prompt row after it fails the shape check and is read as a
-    permission dialog with a legacy footer. The trust words are on screen, so its approve is
-    not a bare Enter: it needs the cursor on a row that is exactly "Yes", which is not there."""
-    construct, delivery, interrupt, _ = _card(
-        "Accessing workspace:\n❯ No, exit\n Yes, I trust this folder\n"
-        "Enter to confirm · Esc to cancel\n❯"
-    )
-
-    assert "approve" not in interrupt.options
-    with pytest.raises(ValueError):
-        _resume(construct, interrupt, ApprovalDecision.APPROVE)
-    assert delivery.sent == []
-    assert delivery.keys == []
-
-
-def test_a_titleless_trust_menu_is_deny_only():
-    """A menu with the trust rows and "No, exit" but no trust title: the card is a trust card
-    (the raw tail can miss the title), and its approve is not offered or sent."""
-    menu = (
-        "Pick one:\n❯ 1. Yes, I trust this repository\n  2. No, exit\n"
-        " enter to confirm · esc to cancel"
-    )
-    construct, delivery, interrupt, _ = _card(menu)
-
-    assert interrupt.reason == "claude-code:trust_prompt"
-    assert interrupt.options == ["deny"]
-    with pytest.raises(ValueError):
-        _resume(construct, interrupt, ApprovalDecision.APPROVE)
-    assert delivery.sent == []
-    assert delivery.keys == []
-
-
 @pytest.mark.parametrize(
     "shown",
     [
         "no_cursor_glyph",
+        "no_rows_at_all",
         "cursor_on_other_row_numbered",
         "quoted_trust_row_under_the_cursor_on_no",
         "two_cursors",
@@ -1197,9 +1126,8 @@ def test_trust_card_offers_no_approve_unless_the_cursor_is_seen_on_the_trust_row
     an approve, and neither must one where the trust row only looks like it carries the cursor."""
     screens = {
         "no_cursor_glyph": _ON_TRUST.replace("❯ ", "  "),
-        "cursor_on_other_row_numbered": (
-            "Do you trust the files in this folder?\n❯ 1. No, exit\n  2. Yes, I trust this folder"
-        ),
+        "no_rows_at_all": "Yes, I trust this folder",
+        "cursor_on_other_row_numbered": "❯ 1. No, exit\n  2. Yes, I trust this folder",
         "quoted_trust_row_under_the_cursor_on_no": _TRUST.replace(
             "   Yes, I trust this folder", " > Yes, I trust this folder"
         ),
