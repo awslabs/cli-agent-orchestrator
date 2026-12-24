@@ -200,6 +200,12 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 ## codex
 
+- **Codex can refuse the first task and return to its prompt.** On Codex 0.155
+  or later with a recognized status bar, CAO reads the pane and its recent
+  scrollback for the refusal before trying to send the task again. Launch
+  reports the CLI's error line, such as a 429. Delivery recovery still retries
+  a paste that the pane never received.
+
 - **Codex 0.174.0 can appear stuck after finishing a task.** This release draws
   horizontal borders around the idle input area (composer). Older CAO versions
   can mistake these borders for conversation text and miss the completion footer.
