@@ -611,8 +611,7 @@ def repair_cmd(do_apply, receipt_id, add_headings):
         ) from exc
     except Exception as exc:
         raise click.ClickException(
-            f"memory repair failed: {format_repair_error(exc)}; "
-            "run `cao memory repair --apply`"
+            f"memory repair failed: {format_repair_error(exc)}; run `cao memory repair --apply`"
         ) from exc
 
     render_report(report)

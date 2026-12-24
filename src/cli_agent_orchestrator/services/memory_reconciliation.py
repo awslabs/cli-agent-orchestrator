@@ -1104,9 +1104,8 @@ class MemoryReconciliationService:
                 if expected_fingerprints is not None:
                     current_topics: list[_Topic] = []
                     for topic in topics:
-                        if (
-                            self._file_fingerprint(topic.file_path)
-                            == expected_fingerprints.get(topic.identity)
+                        if self._file_fingerprint(topic.file_path) == expected_fingerprints.get(
+                            topic.identity
                         ):
                             current_topics.append(topic)
                             continue
@@ -1611,9 +1610,7 @@ class MemoryReconciliationService:
 
             if rebuild_topics:
                 try:
-                    skipped_topics = self._repair_index_batch(
-                        rebuild_topics, rebuild_fingerprints
-                    )
+                    skipped_topics = self._repair_index_batch(rebuild_topics, rebuild_fingerprints)
                 except Exception as exc:
                     for result_index in rebuild_result_indexes:
                         results[result_index] = self._failed_record(results[result_index], exc)
@@ -1622,6 +1619,7 @@ class MemoryReconciliationService:
                         replacement = skipped_topics.get(topic.identity)
                         if replacement is not None:
                             results[result_index] = replacement
+                            content_topics.pop(topic.identity, None)
 
         # A dedupe above can free a dependent conflict: every plan in this
         # run was derived from the pre-mutation row snapshot, so a topic

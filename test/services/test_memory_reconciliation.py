@@ -1197,9 +1197,7 @@ def test_apply_index_batch_reparses_compile_rewrite(
     assert report.records[0].status == "repaired"
     index_text = (base / "global" / "wiki" / "index.md").read_text(encoding="utf-8")
     assert "[compiled-topic](global/compiled-topic.md)" in index_text
-    current = service._parse_candidate(
-        service._candidate_from_record(report.records[0]), ()
-    )
+    current = service._parse_candidate(service._candidate_from_record(report.records[0]), ())
     assert not isinstance(current, RepairRecord)
     assert f"~{current.index_token_estimate}tok" in index_text
 
@@ -1222,6 +1220,63 @@ def test_apply_index_batch_reports_skipped_when_replaced_topic_is_unparsable(
     assert report.counts["skipped"] == 1
     assert report.records[0].status == "skipped"
     assert not (base / "global" / "wiki" / "index.md").exists()
+
+
+def test_apply_keeps_projection_of_topic_that_becomes_unparsable_during_index_batch(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import text
+
+    from cli_agent_orchestrator.services import memory_entities
+
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (True, {}))
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "raced-topic", body="PR #42")
+    service = MemoryReconciliationService(base, engine)
+    service.apply()
+    (base / "global" / "wiki" / "index.md").unlink()
+    real_batch = service._repair_index_batch
+
+    def corrupting_batch(topics: Any, expected_fingerprints: Any = None) -> Any:
+        topic_path.write_text("# wrong-heading\nPR #42\n", encoding="utf-8")
+        return real_batch(topics, expected_fingerprints)
+
+    monkeypatch.setattr(service, "_repair_index_batch", corrupting_batch)
+    report = service.apply()
+
+    assert [record.status for record in report.records] == ["skipped"]
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT key, entity_id FROM memory_mentions")).fetchall()
+    assert rows == [("raced-topic", "pr:42")]
+
+
+def test_apply_omits_topic_deleted_before_projection_reads(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import text
+
+    from cli_agent_orchestrator.services import memory_entities, settings_service
+
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (True, {}))
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: True)
+    base = tmp_path / "memory"
+    _write_topic(base, "global", None, "kept-note", body="PR #42")
+    deleted_path = _write_topic(base, "global", None, "deleted-note", body="PR #7")
+    service = MemoryReconciliationService(base, engine)
+    real_batch = service._repair_index_batch
+
+    def deleting_batch(topics: Any, expected_fingerprints: Any = None) -> Any:
+        skipped = real_batch(topics, expected_fingerprints)
+        deleted_path.unlink()
+        return skipped
+
+    monkeypatch.setattr(service, "_repair_index_batch", deleting_batch)
+    report = service.apply()
+
+    assert report.counts["failed"] == 0
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT key, entity_id FROM memory_mentions")).fetchall()
+    assert rows == [("kept-note", "pr:42")]
 
 
 def test_startup_repair_error_logs_oserror_errno(
@@ -1356,9 +1411,7 @@ def test_apply_resyncs_mentions_changed_or_deleted_during_entity_rebuild(
     service.apply()
 
     with engine.connect() as conn:
-        rows = set(
-            conn.execute(text("SELECT key, entity_id FROM memory_mentions")).fetchall()
-        )
+        rows = set(conn.execute(text("SELECT key, entity_id FROM memory_mentions")).fetchall())
     assert rows == {("updated-note", "pr:42")}
 
 
@@ -1440,9 +1493,7 @@ def test_phase2_metadata_identity_appeared_retries_replan(
 
     assert injected["done"] is True
     assert report.counts["failed"] == 0
-    y_records = [
-        r for r in report.records if r.identity and r.identity.key == "y-victim"
-    ]
+    y_records = [r for r in report.records if r.identity and r.identity.key == "y-victim"]
     assert len(y_records) == 1
     assert y_records[0].status == "repaired"
     assert {row.key for row in _rows(engine)} == {"x-shared", "y-victim"}
