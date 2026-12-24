@@ -46,8 +46,9 @@ async function mount(routes) {
       }
     },
     setInterval: (fn, ms) => {
-      ticks.push({ fn, ms })
-      return () => {}
+      const entry = { fn, ms, stops: 0 }
+      ticks.push(entry)
+      return () => { entry.stops++ }
     },
     register: contribution => {
       if (contribution.render) page = contribution.render
@@ -154,6 +155,12 @@ test('more than five helpers: five chips and "+N more" listing the rest, orphans
   const more = [...document.querySelectorAll('span')].find(s => s.textContent === '+2 more')
   assert.ok(more)
   assert.ok(more.title.includes('helper-5 idle') && more.title.includes('orphan helper-6'))
+})
+
+test('a helper with an empty label shows "helper <first 4 of id>"', async () => {
+  const helpers = [{ id: 'abcdef99', label: '', status: 'idle', orphan: false }]
+  await mount({ 'GET /shelf': () => shelf(UP, [session('pay', { helpers })]) })
+  assert.ok(text().includes('helper abcd'), 'empty label falls back to id prefix')
 })
 
 test('ask: each delivery code is shown in words', async () => {
@@ -459,6 +466,28 @@ test('already_answered: nothing was sent, the prompt is read again, the typed an
   assert.ok(text().includes('helper-a was answered moments ago. Nothing was sent.'))
   assert.ok(reads() > before)
   assert.equal(input('Answer').value, '')
+})
+
+// -------------------------------------------------------------------- host timer and count line
+test('after unmount, every interval the page started has been stopped', async () => {
+  await mount({ 'GET /shelf': () => shelf(UP, [session('a')]) })
+  assert.ok(ticks.length > 0, 'the page started at least one interval')
+  await act(async () => root.unmount())
+  root = null
+  for (const t of ticks) {
+    assert.ok(t.stops >= 1, `interval (ms=${t.ms}) was stopped at least once`)
+  }
+})
+
+test('the header count line shows the tier counts and the stale threshold', async () => {
+  const data = shelf(UP, [session('a')])
+  data.counts.by_tier = { needs_you: 1, live: 2, parked: 3, stale: 0 }
+  data.thresholds.stale_hours = 24
+  await mount({ 'GET /shelf': () => data })
+  assert.ok(text().includes('Needs you: 1'), 'needs_you count')
+  assert.ok(text().includes('Live: 2'), 'live count')
+  assert.ok(text().includes('Parked: 3'), 'parked count')
+  assert.ok(text().includes('Stale, over 24 h: 0'), 'stale label with threshold')
 })
 
 // ------------------------------------------------------------------ start: model field (phase 2a)

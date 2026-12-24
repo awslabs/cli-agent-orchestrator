@@ -86,7 +86,7 @@ function ageWords(iso, now) {
 }
 const hours = (h) => Number.isInteger(h) ? String(h) : String(Math.round(h * 100) / 100);
 function helperName(label, id) {
-  return label ?? `helper ${id.slice(0, 4)}`;
+  return label?.trim() || `helper ${id.slice(0, 4)}`;
 }
 function AllHistory() {
   const { api, now } = useShelfCtx();

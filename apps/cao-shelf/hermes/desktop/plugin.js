@@ -92,7 +92,7 @@ function useShelfCore(opts) {
 }
 const hours = (h) => Number.isInteger(h) ? String(h) : String(Math.round(h * 100) / 100);
 function helperName(label, id) {
-  return label ?? `helper ${id.slice(0, 4)}`;
+  return label?.trim() || `helper ${id.slice(0, 4)}`;
 }
 const MAX_CHIPS = 5;
 const MODEL_MAX = 128;
