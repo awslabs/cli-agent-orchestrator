@@ -1288,8 +1288,15 @@ function pollMs(intervalSeconds) {
   return Math.min(MAX_POLL_MS, Math.max(MIN_POLL_MS, intervalSeconds * 1e3));
 }
 const isUnchanged = (r) => r.unchanged === true;
+const browserTimer = {
+  set(fn, ms) {
+    const t = setTimeout(fn, ms);
+    return () => clearTimeout(t);
+  }
+};
 function useShelfCore(opts) {
   const { apiFn, toError, enabled } = opts;
+  const pollTimer = opts.timer ?? browserTimer;
   const [data, setData] = useState(null);
   const [receivedAt, setReceivedAt] = useState(0);
   const [error, setError] = useState(null);
@@ -1297,7 +1304,7 @@ function useShelfCore(opts) {
   const revision = useRef(null);
   const failures = useRef(0);
   const interval = useRef(POLL_MS);
-  const timer = useRef(null);
+  const cancel = useRef(null);
   const ctrl = useRef(null);
   const loop = useRef(null);
   useEffect(() => {
@@ -1308,11 +1315,11 @@ function useShelfCore(opts) {
       if (dead || !visible()) return;
       const every = interval.current;
       const wait = failures.current === 0 ? every : Math.min(MAX_BACKOFF_MS, every * 2 ** failures.current);
-      timer.current = setTimeout(run, wait);
+      cancel.current = pollTimer.set(run, wait);
     };
     const run = async () => {
       if (dead || !visible()) return;
-      if (timer.current) clearTimeout(timer.current);
+      cancel.current?.();
       ctrl.current?.abort();
       const c = new AbortController();
       ctrl.current = c;
@@ -1340,7 +1347,7 @@ function useShelfCore(opts) {
     const onVisibility = () => {
       if (visible()) run();
       else {
-        if (timer.current) clearTimeout(timer.current);
+        cancel.current?.();
         ctrl.current?.abort();
       }
     };
@@ -1350,10 +1357,10 @@ function useShelfCore(opts) {
       dead = true;
       loop.current = null;
       document.removeEventListener("visibilitychange", onVisibility);
-      if (timer.current) clearTimeout(timer.current);
+      cancel.current?.();
       ctrl.current?.abort();
     };
-  }, [apiFn, toError, enabled]);
+  }, [apiFn, toError, enabled, pollTimer]);
   const refresh = useCallback(() => {
     revision.current = null;
     loop.current?.();
