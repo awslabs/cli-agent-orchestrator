@@ -226,7 +226,9 @@ none of the other characters Python's `str.splitlines()` splits on, such as
 U+2028.
 
 CAO resolves `${VAR}` placeholders in the whole profile before it reads the
-frontmatter, so do not write `${` inside the `params` block.
+frontmatter, so do not write `${` inside the `params` block. Only the form with
+braces is a placeholder: `$VAR` and `$$` stay as written, so shell code in the
+prompt is not changed. Write `$${VAR}` for a literal `${VAR}`.
 
 A step's values are journaled in plaintext with the run's spec snapshot, so a
 param never holds a secret. Pass the name of a profile or a secret instead.

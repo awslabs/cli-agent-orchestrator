@@ -8,7 +8,6 @@ import re
 import secrets
 import stat
 from pathlib import Path
-from string import Template
 from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -53,7 +52,12 @@ from cli_agent_orchestrator.utils.agent_profiles import (
     parse_agent_profile_text,
 )
 from cli_agent_orchestrator.utils.atomic_file import locked_atomic_write
-from cli_agent_orchestrator.utils.env import load_env_vars, set_env_var
+from cli_agent_orchestrator.utils.env import (
+    PLACEHOLDER_RE,
+    load_env_vars,
+    set_env_var,
+    substitute_placeholders,
+)
 from cli_agent_orchestrator.utils.opencode_config import (
     OpenCodeAgentIdCollisionError,
     disable_mcp_server,
@@ -643,13 +647,8 @@ def _content_with_recorded_provider(raw_content: str, provider: str) -> str:
     with equally wide plain scalars for locating YAML nodes, never persisting
     this view or resolving secrets. Node offsets still address the raw source.
     """
-    masked = Template.pattern.sub(
-        lambda match: (
-            "x" * len(match.group(0))
-            if match.group("named") or match.group("braced")
-            else match.group(0)
-        ),
-        raw_content,
+    masked = PLACEHOLDER_RE.sub(
+        lambda match: match[0] if match["escape"] else "x" * len(match[0]), raw_content
     )
     lines = raw_content.splitlines(keepends=True)
     masked_lines = masked.splitlines(keepends=True)
@@ -751,7 +750,7 @@ def _verified_provider_record(
 
     def matches(candidate: str) -> bool:
         try:
-            actual = frontmatter.loads(Template(candidate).safe_substitute(substitutions))
+            actual = frontmatter.loads(substitute_placeholders(candidate, substitutions))
         except (yaml.YAMLError, ValueError):
             # Resolved YAML exceptions can contain secrets; never surface them.
             return False
@@ -2096,7 +2095,7 @@ def install_agent(
         # install (below), so a refused install leaves no env side effect
         # behind either (round-7 review of #493).
         substitutions = {**load_env_vars(), **(env_vars or {})}
-        resolved_content = Template(raw_content).safe_substitute(substitutions)
+        resolved_content = substitute_placeholders(raw_content, substitutions)
         try:
             profile = parse_agent_profile_text(resolved_content, agent_name)
         except yaml.YAMLError as exc:
