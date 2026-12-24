@@ -134,6 +134,42 @@ def _frame_rows(text: str) -> List[str]:
     return rows
 
 
+def _strip_reattach_seed(seed_text: str, pane_text: str) -> str:
+    """Drop the pane rows already visible when a surviving pipe re-attached.
+
+    A re-attached pipe-pane never carried pre-restart lines, so comparing the
+    full pane tail against the new FIFO stream rejects a working pipe after
+    even one new line (issue #1997). Only exact leading context rows (plus the
+    matching prefix of the boundary row) are stripped; every post-reattach row
+    remains subject to ``_fifo_reached_frame``'s stall checks.
+    """
+    seed_rows = _frame_rows(seed_text)
+    pane_rows = _frame_rows(pane_text)
+    if not seed_rows or not pane_rows:
+        return pane_text
+    context = seed_rows[:-1]
+    boundary = seed_rows[-1]
+    for offset in range(len(context) + 1):
+        prefix = context[offset:]
+        # Require either the full pre-reattach context or at least one exact
+        # scrollback context row after top scroll-off so a lone matching prompt
+        # after `clear` cannot strip new output.
+        if offset > 0 and not prefix:
+            continue
+        prefix_len = len(prefix)
+        if prefix_len >= len(pane_rows) or pane_rows[:prefix_len] != prefix:
+            continue
+        row = pane_rows[prefix_len]
+        tail = pane_rows[prefix_len + 1 :]
+        if row == boundary:
+            return "\n".join(tail)
+        if row.startswith(boundary):
+            remainder = row[len(boundary) :].lstrip()
+            return "\n".join([remainder, *tail] if remainder else tail)
+        return "\n".join(pane_rows[prefix_len:])
+    return pane_text
+
+
 def _fifo_reached_frame(screen_text: Optional[str], pane_text: str, fifo_buffer: str = "") -> bool:
     """Has the FIFO side reached the live pane's current frame?
 
@@ -314,6 +350,10 @@ class FifoManager:
         self._rearm: Dict[str, RearmPipe] = {}
         self._fifo_buffer_probe: Dict[str, FifoBufferProbe] = {}
         self._fifo_screen_probe: Dict[str, FifoScreenProbe] = {}
+        # Pre-reattach pane snapshot for survivors (cold_start_check=False) so
+        # lines printed before restart are excluded from _fifo_reached_frame
+        # comparisons (issue #1997).
+        self._reattach_seed: Dict[str, str] = {}
         # Per-terminal watchdog bookkeeping: (last_pane_content, last_check_monotonic,
         # consecutive_diverging_checks). The full tail string (not a hash) is
         # stored so an accidental hash collision can never mask a real stall.
@@ -355,8 +395,9 @@ class FifoManager:
         When ``cold_start_check=False`` (e.g., re-attaching a surviving pane
         after a server restart), ``_ever_delivered`` is seeded ``True`` so an
         idle pane with pre-existing content does not trigger cold-start tail
-        replays or get dropped from the watchdog; the divergence check still
-        protects against real stalls.
+        replays or get dropped from the watchdog, and the current pane snapshot
+        is recorded so pre-restart rows are excluded from frame-reach checks
+        (issue #1997); the divergence check still protects against real stalls.
 
         Returns ``True`` if a new reader was created, or ``False`` if a reader
         already existed for ``terminal_id``.
@@ -364,6 +405,20 @@ class FifoManager:
         fifo_path = FIFO_DIR / f"{terminal_id}.fifo"
 
         enroll = pane_probe is not None and rearm is not None
+
+        with self._lock:
+            if terminal_id in self._readers:
+                return False
+
+        # Capture the pre-reattach pane outside self._lock before starting the
+        # reader so a redundant attach never probes and slow tmux calls never
+        # block other terminals.
+        reattach_seed: Optional[str] = None
+        if not cold_start_check and pane_probe is not None:
+            try:
+                reattach_seed = pane_probe()
+            except Exception:
+                reattach_seed = None
 
         with self._lock:
             if terminal_id in self._readers:
@@ -393,6 +448,8 @@ class FifoManager:
                 self._fifo_buffer_probe[terminal_id] = fifo_buffer_probe
             if fifo_screen_probe is not None:
                 self._fifo_screen_probe[terminal_id] = fifo_screen_probe
+            if reattach_seed:
+                self._reattach_seed[terminal_id] = reattach_seed
             thread.start()
 
         if enroll:
@@ -429,6 +486,7 @@ class FifoManager:
             self._rearm.pop(terminal_id, None)
             self._fifo_buffer_probe.pop(terminal_id, None)
             self._fifo_screen_probe.pop(terminal_id, None)
+            self._reattach_seed.pop(terminal_id, None)
             self._liveness.pop(terminal_id, None)
             self._last_data_at.pop(terminal_id, None)
             self._rearm_failures.pop(terminal_id, None)
@@ -762,6 +820,7 @@ class FifoManager:
                     self._rearm.pop(terminal_id, None)
                     self._fifo_buffer_probe.pop(terminal_id, None)
                     self._fifo_screen_probe.pop(terminal_id, None)
+                    self._reattach_seed.pop(terminal_id, None)
                     self._liveness.pop(terminal_id, None)
                     self._rearm_failures.pop(terminal_id, None)
                     self._registered_at.pop(terminal_id, None)
@@ -812,6 +871,7 @@ class FifoManager:
             prev = self._liveness.get(terminal_id)
             ever_delivered = self._ever_delivered.get(terminal_id, True)
             registered_at = self._registered_at.get(terminal_id)
+            reattach_seed = self._reattach_seed.get(terminal_id)
             baseline_content: Optional[str] = None
             last_check_at = 0.0
             strikes = 0
@@ -836,6 +896,7 @@ class FifoManager:
         screen_text = None
         fifo_buffer: Optional[str] = None
         if need_frame_evidence:
+            frame_pane = _strip_reattach_seed(reattach_seed, content) if reattach_seed else content
             if fifo_screen_probe is not None:
                 try:
                     screen_text = fifo_screen_probe()
@@ -847,7 +908,7 @@ class FifoManager:
                     )
                     screen_text = None
             if screen_text is not None:
-                frame_reached = _fifo_reached_frame(screen_text, content)
+                frame_reached = _fifo_reached_frame(screen_text, frame_pane)
             elif fifo_buffer_probe is not None:
                 try:
                     fifo_buffer = fifo_buffer_probe()
@@ -859,7 +920,7 @@ class FifoManager:
                     )
                     fifo_buffer = None
                 if fifo_buffer is not None:
-                    frame_reached = _fifo_reached_frame(None, content, fifo_buffer)
+                    frame_reached = _fifo_reached_frame(None, frame_pane, fifo_buffer)
 
         do_rearm = False
         cold_start = False
@@ -907,6 +968,7 @@ class FifoManager:
                     self._rearm.pop(terminal_id, None)
                     self._fifo_buffer_probe.pop(terminal_id, None)
                     self._fifo_screen_probe.pop(terminal_id, None)
+                    self._reattach_seed.pop(terminal_id, None)
                     self._liveness.pop(terminal_id, None)
                     self._rearm_failures.pop(terminal_id, None)
                     self._registered_at.pop(terminal_id, None)
@@ -1078,6 +1140,7 @@ class FifoManager:
                     self._rearm.pop(terminal_id, None)
                     self._fifo_buffer_probe.pop(terminal_id, None)
                     self._fifo_screen_probe.pop(terminal_id, None)
+                    self._reattach_seed.pop(terminal_id, None)
                     self._liveness.pop(terminal_id, None)
                     self._rearm_failures.pop(terminal_id, None)
                     self._registered_at.pop(terminal_id, None)

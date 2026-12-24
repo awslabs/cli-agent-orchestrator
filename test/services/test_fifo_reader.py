@@ -23,6 +23,7 @@ from cli_agent_orchestrator.services.fifo_reader import (
     _frame_rows,
     _normalize_stream_text,
     _open_fifo,
+    _strip_reattach_seed,
     _strip_ws,
 )
 
@@ -738,6 +739,18 @@ class TestFrameNormalization:
         assert _fifo_reached_frame(None, "") is True  # nothing to reach
         assert _fifo_reached_frame(None, "prompt", "") is False
         assert _fifo_reached_frame(None, "prompt", "  \r\n") is False
+
+    def test_strip_reattach_seed_handles_prompt_continuation_scroll_and_clear(self):
+        seed = "old-0\nSURVIVOR_PRE_RESTART\nsh-4.2$"
+        # Command typed onto pre-restart prompt leaves only post-restart text.
+        pane = "old-0\nSURVIVOR_PRE_RESTART\nsh-4.2$ echo AFTER\nAFTER\nsh-4.2$"
+        assert _strip_reattach_seed(seed, pane) == "echo AFTER\nAFTER\nsh-4.2$"
+        # Top line scrolled off: remaining context row still anchors stripping.
+        scrolled = "SURVIVOR_PRE_RESTART\nsh-4.2$ echo AFTER\nAFTER\nsh-4.2$"
+        assert _strip_reattach_seed(seed, scrolled) == "echo AFTER\nAFTER\nsh-4.2$"
+        # After clear + new unpiped burst, full pane stays intact for stall checks.
+        cleared = "sh-4.2$ cmd\nOUT-1\nOUT-2\nsh-4.2$"
+        assert _strip_reattach_seed(seed, cleared) == cleared
 
 
 class TestPipeLivenessWatchdog:
