@@ -611,6 +611,11 @@ def test_flow_run_keeps_the_row_of_a_reader_that_does_not_stop(
 ):
     """The row is the retry handle for the reader. The flow still starts, and deleting
     the old terminal later stops the reader."""
+    import asyncio
+
+    from cli_agent_orchestrator.backends.registry import get_backend
+    from cli_agent_orchestrator.services import flow_service
+
     stop = terminal_service.fifo_manager.stop_reader
 
     def _stuck(terminal_id):
@@ -625,7 +630,16 @@ def test_flow_run_keeps_the_row_of_a_reader_that_does_not_stop(
         new_id = _run_flow_over_a_previous_run(
             runtime, monkeypatch, tmp_path, session_alive=session_alive
         )
+        # A reader that never stops, or a busy status left on its row, blocks no later run.
+        patch.setattr(flow_service, "_is_terminal_busy", lambda tid: tid == "t-old")
+        if not session_alive:
+            get_backend().kill_session("cao-flow-nightly")
+        assert asyncio.run(flow_service.execute_flow("nightly")) is True
+        first_id = new_id
+        (current,) = session_service.list_current_session_terminals("cao-flow-nightly")
+        new_id = current["id"]
 
+    assert database.get_terminal_metadata(first_id) is None
     assert database.get_terminal_metadata("t-old") is not None
     assert runtime.fifo_readers == {"t-old", new_id}
     assert terminal_service.delete_terminal("t-old", end_reason="deleted") is True
