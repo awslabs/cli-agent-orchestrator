@@ -2573,6 +2573,9 @@ async def memory_recall(
     recency). When no scope is specified, results follow scope precedence:
     session > project > global > agent > federated.
 
+    In a script, print only `structuredContent` (or the text if there is none),
+    not the whole reply: the reply holds the same notes twice.
+
     Use this to check if relevant knowledge already exists before asking the user.
     """
     from cli_agent_orchestrator.services.memory_gateway import recall_memory, remote_memory_url
