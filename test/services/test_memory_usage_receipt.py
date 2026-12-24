@@ -2096,6 +2096,36 @@ def test_fifty_notes_forgotten_during_a_recall_go_in_one_write(home, monkeypatch
     assert writes == [True, False, True]  # the receipt, one look, one write for all names
 
 
+def test_a_recall_checks_only_the_notes_its_receipt_names(home, monkeypatch):
+    """A receipt names at most NOTES_PER_EVENT notes; checking the rest would only add time."""
+    service = MemoryService()
+    path = service.get_wiki_path("global", None, "cobalt-rule")
+    keys = [f"cobalt-{n:02}" for n in range(60)]
+    found = asyncio.run(service.recall(query=None, scope="global", terminal_context=dict(CONTEXT)))
+    [note] = [memory for memory in found if memory.key == "cobalt-rule"]
+    for key in keys:
+        path.with_name(f"{key}.md").write_text("# a note\n")
+    many = [note.model_copy(update={"key": key}) for key in keys]
+
+    async def recall(self, **_kwargs):
+        return many
+
+    checked = []
+    exists = MemoryService._usage_note_exists
+
+    def counted(self, key, *args, **kwargs):
+        checked.append(key)
+        return exists(self, key, *args, **kwargs)
+
+    monkeypatch.setattr(MemoryService, "recall", recall)
+    monkeypatch.setattr(MemoryService, "_usage_note_exists", counted)
+    home.recall(limit=60)
+
+    assert _receipts().NOTES_PER_EVENT == 50
+    assert checked == keys[:50]
+    assert [n["key"] for n in home.notes()] == keys[:50]
+
+
 def test_blanking_after_a_recall_asks_for_the_lock_once(home, monkeypatch, caplog):
     """Each forgotten note could ask for the lock, so a busy database is asked only once."""
     expected = home.recall()
