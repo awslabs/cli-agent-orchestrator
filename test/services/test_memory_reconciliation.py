@@ -432,7 +432,7 @@ def test_in_base_project_parent_symlink_is_unsafe_and_apply_does_not_relock(
 
     def track_flock(lock_fd: Any, operation: int) -> None:
         lock_path = Path(lock_fd.name).resolve()
-        if operation == fcntl.LOCK_EX:
+        if operation & fcntl.LOCK_EX:
             assert lock_path not in held_locks
             held_locks.add(lock_path)
         elif operation == fcntl.LOCK_UN:
@@ -1078,3 +1078,95 @@ def test_concurrent_store_and_repair_converge_without_duplicate_identity(
     assert "concurrent append" in topic.read_text(encoding="utf-8")
     index = base / "global" / "wiki" / "index.md"
     assert index.read_text(encoding="utf-8").count("[concurrent]") == 1
+
+
+def test_apply_handles_more_notes_than_rlimit_nofile(tmp_path: Path) -> None:
+    """Repair succeeds when note count exceeds the process soft NOFILE limit (#1996)."""
+    import subprocess
+    import sys
+
+    script = """
+import resource, sys, uuid
+from pathlib import Path
+from sqlalchemy import create_engine
+from cli_agent_orchestrator.clients.database import Base
+from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+base = Path(sys.argv[1]) / "memory"
+db_path = Path(sys.argv[1]) / "metadata.db"
+engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+Base.metadata.create_all(engine)
+
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+target_soft = 128
+resource.setrlimit(resource.RLIMIT_NOFILE, (target_soft, hard))
+topic_dir = base / "global" / "wiki" / "global"
+topic_dir.mkdir(parents=True, exist_ok=True)
+count = target_soft + 32
+for i in range(count):
+    (topic_dir / f"note-{i:04d}.md").write_text(
+        f"# note-{i:04d}\\n"
+        f"<!-- id: {uuid.uuid4()} | scope: global | type: reference | tags: bulk -->\\n\\n"
+        f"## 2026-07-15T01:00:00Z\\nBody {i}\\n",
+        encoding="utf-8",
+    )
+
+report = MemoryReconciliationService(base, engine).apply()
+assert report.counts["repaired"] == count, report.summary_text()
+assert report.counts["failed"] == 0, report.summary_text()
+engine.dispose()
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_repair_index_batch_skips_topic_replaced_after_lock_release(
+    tmp_path: Path, engine: Any
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "raced-topic", body="old")
+    service = MemoryReconciliationService(base, engine)
+    candidate = service._candidate_from_record(service.plan().records[0])
+    parsed = service._parse_candidate(candidate, ())
+    assert not isinstance(parsed, RepairRecord)
+    stale_fp = service._file_fingerprint(topic_path)
+    assert stale_fp is not None
+
+    index = base / "global" / "wiki" / "index.md"
+    fresh_line = (
+        "- [raced-topic](global/raced-topic.md) — "
+        "type:reference tags:fresh ~12tok updated:2026-12-24T00:00:00Z"
+    )
+    index.write_text(f"# CAO Memory Index\n## global\n{fresh_line}\n", encoding="utf-8")
+    tmp_file = topic_path.parent / ".raced-topic.tmp"
+    tmp_file.write_text(topic_path.read_text(encoding="utf-8") + "\nnew\n", encoding="utf-8")
+    tmp_file.replace(topic_path)
+
+    service._repair_index_batch([parsed], {parsed.identity: stale_fp})
+    assert fresh_line in index.read_text(encoding="utf-8")
+
+
+def test_startup_repair_error_logs_oserror_errno(
+    monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    import errno
+    import logging
+    import os
+
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import memory_reconciliation
+
+    def fail_emfile() -> None:
+        raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+
+    monkeypatch.setattr(memory_reconciliation, "reconcile_memory_startup", fail_emfile)
+    with caplog.at_level(logging.ERROR):
+        api_main._reconcile_memory_at_startup()
+
+    assert f"errno {errno.EMFILE}" in caplog.text
+    assert os.strerror(errno.EMFILE) in caplog.text

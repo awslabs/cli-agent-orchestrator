@@ -1876,9 +1876,12 @@ def _reconcile_memory_at_startup() -> None:
                 report.summary_text(),
             )
         else:
+            detail = type(exc).__name__
+            if isinstance(exc, OSError) and exc.errno is not None:
+                detail = f"{detail} (errno {exc.errno}: {exc.strerror})"
             logger.error(
                 "automatic memory repair failed (%s); run `cao memory repair --apply`",
-                type(exc).__name__,
+                detail,
             )
 
 
