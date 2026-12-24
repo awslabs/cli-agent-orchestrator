@@ -50,6 +50,8 @@ A follow-up's wait starts after CAO has typed it and checked that the worker pic
 
 A task can be faster than the wait for it. So when a wait opens, it takes over what CAO has stored about its task or message by then (issue #1977). It starts if the text was typed, it ends if the worker has already answered, and if the worker no longer exists, it ends with a notice.
 
+If you create a worker without a first task, your wait is for the first message that you send it. If typing it fails for good, the wait is for the next one. Until you send one, you count as waiting: an agent that waits for you is not told that you went idle, until that worker ends.
+
 ### After a Restart
 
 Storing a message, opening its wait, typing it and closing the wait are separate database writes, so `cao-server` can stop between any two of them. At its next start, before its regular deliveries begin, it puts the open waits right. (On herdr, the notices below can already be typed while it does this.) The first start after an upgrade also does this for waits left over from earlier restarts, so you can get one notice about an old wait. If many workers have ended, that start can take tens of seconds (up to 40 s for 500 of them in a test), and the server answers nothing until it is done.

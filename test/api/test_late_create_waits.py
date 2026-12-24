@@ -201,6 +201,22 @@ def test_a_repeated_create_finds_the_answer_that_came_before(client, provider, s
     assert db.list_open_edges_out_of(CALLER) == []
 
 
+def test_a_create_without_a_task_waits_for_the_first_message(client, provider):
+    worker = _create(client, task=None, defer_init="false")
+    assert _heard(worker) == []
+    (wait,) = db.list_open_edges_out_of(CALLER)
+
+    sent = db.create_inbox_message(CALLER, worker, TASK).id
+    svc.on_send_message(CALLER, worker, sent, expect_reply=False)
+    db.update_message_status(sent, MessageStatus.DELIVERED)
+    db.mark_message_edges_delivered([sent])
+
+    (notice,) = _heard(worker)
+    assert notice.startswith("[CAO auto-forward]")
+    assert db.list_open_edges_out_of(CALLER) == []
+    assert db.find_any_edge(CALLER, worker).id == wait.id
+
+
 def test_the_create_survives_a_database_that_is_locked_once(client, provider, monkeypatch):
     create, tries = db.create_delegation_edge, []
 

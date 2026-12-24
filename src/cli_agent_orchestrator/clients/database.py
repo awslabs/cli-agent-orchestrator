@@ -5380,6 +5380,9 @@ def _take_over(db: Session, edge: Any) -> None:
     coming = answers.filter(InboxModel.status == MessageStatus.PENDING.value)
     newest = coming.order_by(InboxModel.id.desc()).first()
     if state == "failed" and edge.message_id is not None:  # its sender is told on its own
+        if edge.source == EdgeSource.ASSIGN.value:
+            edge.message_id = None  # see give_waits_back
+            return
         edge.state = EdgeState.WORKER_ENDED.value
     elif answers.filter(InboxModel.status == MessageStatus.DELIVERED.value).first():
         edge.state = EdgeState.REPLIED.value
@@ -5391,6 +5394,43 @@ def _take_over(db: Session, edge: Any) -> None:
         edge.closed_at = _utcnow()
     elif state == "delivered":
         edge.delivered_at = _utcnow()
+
+
+def take_over_state(edge_id: int, message_id: Optional[int] = None) -> Optional[EdgeState]:
+    """``_take_over`` for an edge that is open already; with ``message_id``, it waits for that.
+
+    Only an edge without a message, whose worker had no first task, gets one. Returns
+    its state after that, or None if it was closed, started, or had a message or a reply for it.
+    """
+    with SessionLocal() as db:
+        found = db.query(DelegationEdgeModel).filter_by(
+            id=edge_id, state=EdgeState.OPEN.value, delivered_at=None, message_id=None
+        )
+        if message_id is not None:
+            found = found.filter_by(reply_message_id=None)  # that reply is about to end it
+        if not found.update({DelegationEdgeModel.message_id: message_id}):
+            return None
+        edge = db.query(DelegationEdgeModel).filter_by(id=edge_id).one()
+        _take_over(db, edge)
+        state = EdgeState(edge.state)
+        db.commit()
+        if state != EdgeState.OPEN:
+            _closed_event(edge_id, state)
+        return state
+
+
+def give_waits_back(message_ids: List[int]) -> None:
+    """Let the open waits that these failed messages took over wait for the next message.
+
+    Only a wait on a worker created without a task has a message and the source ``assign``.
+    """
+    with SessionLocal() as db:
+        db.query(DelegationEdgeModel).filter(
+            DelegationEdgeModel.message_id.in_(message_ids),
+            DelegationEdgeModel.source == EdgeSource.ASSIGN.value,
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
+        ).update({"message_id": None, "delivered_at": None}, synchronize_session=False)
+        db.commit()
 
 
 def create_delegation_edge(
@@ -5674,7 +5714,8 @@ def clear_reply_in_flight(message_ids: List[int], keep_open: bool = False) -> Li
         db.flush()
         for row, edge in zip(rows, edges):
             asked = None if keep_open else db.get(InboxModel, edge.message_id or 0)
-            if asked and asked.status == MessageStatus.FAILED.value:
+            taken_over = edge.source == EdgeSource.ASSIGN  # see give_waits_back
+            if asked and asked.status == MessageStatus.FAILED.value and not taken_over:
                 if db.get(TerminalModel, edge.worker_id):
                     edge.state = EdgeState.WORKER_ENDED
                     row.state, row.closed_at = edge.state.value, _utcnow()

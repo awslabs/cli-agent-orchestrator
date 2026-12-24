@@ -285,8 +285,13 @@ def test_a_message_that_stays_delivered_keeps_its_wait_started(pane):  # noqa: F
     assert started.delivered_at and _waits() == [started]
 
 
-def test_a_message_put_back_in_the_queue_has_not_started_its_wait(pane, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("own_task", [True, False])
+def test_a_message_put_back_in_the_queue_has_not_started_its_wait(  # noqa: F811
+    pane, monkeypatch, own_task
+):
     """It is marked DELIVERED just before it is typed. The wait opens then, and a dialog refuses it."""
+    if own_task:
+        _open()  # a create without a task: the message takes this wait over
     pane.monitor.notify_input_sent(W)
     pane.answers("the answer to something older", W)
     sent = db.create_inbox_message(S, W, "one more thing").id
@@ -323,6 +328,216 @@ def test_an_answer_after_other_questions_is_marked_as_uncertain(pane):  # noqa: 
     assert MAYBE in notice
 
 
+@pytest.mark.parametrize("asks", ["and waits", "without waiting"])
+@pytest.mark.parametrize("taken_over", ["by the message"])
+def test_an_answer_to_another_agent_since_the_task_is_marked_too(  # noqa: F811
+    pane, taken_over, asks
+):
+    """The wait is older than both questions here: S created W without a task."""
+    _open()
+    sent = db.create_inbox_message(S, W, "the task").id
+    assert pane.box.deliver_pending(W) == 1
+    pane.answers("answer for S", W)
+    _ask(X, "something else", W, expect_reply=asks == "and waits")
+    assert pane.box.deliver_pending(W) == 1
+    pane.answers("answer for X", W)
+    svc.evaluate_completion(W)
+    if taken_over == "by the message":
+        svc.on_send_message(S, W, sent, expect_reply=False)
+    else:
+        svc.recover_waits_after_restart()
+    svc.evaluate_completion(W)
+    (notice,) = _received(S)
+    assert "answer for X" in notice and MAYBE in notice
+
+
+# 5: a worker created without a task
+
+
+@pytest.mark.parametrize("first", ["typing", "wait"])
+def test_the_first_message_takes_the_wait_over(pane, first):  # noqa: F811
+    _open()
+    (wait,) = _waits()
+    sent = db.create_inbox_message(S, W, "the task").id
+    if first == "wait":
+        svc.on_send_message(S, W, sent, expect_reply=False)
+    assert pane.box.deliver_pending(W) == 1
+    if first == "typing":
+        svc.on_send_message(S, W, sent, expect_reply=False)
+    (after,) = _waits()
+    assert (after.id, after.message_id) == (wait.id, sent)
+    assert _went_idle(_tells(pane))
+    assert _waits() == []
+
+
+def test_a_second_message_gets_a_wait_of_its_own(pane):  # noqa: F811
+    _open()
+    first, second = (_ask(S, text, W, expect_reply=False) for text in ("the task", "and this"))
+    assert [wait.message_id for wait in _waits()] == [first, second]
+
+
+def test_a_message_that_lost_the_wait_to_another_gets_its_own(pane, monkeypatch):  # noqa: F811
+    """Two messages of S at the same moment both find the wait without a task."""
+    _open()
+    first, second = (db.create_inbox_message(S, W, text).id for text in ("the task", "and this"))
+    take_over = svc.take_over_state
+
+    def slower(edge_id, message_id):
+        monkeypatch.setattr(svc, "take_over_state", take_over)
+        svc.on_send_message(S, W, first, expect_reply=False)
+        return take_over(edge_id, message_id)
+
+    monkeypatch.setattr(svc, "take_over_state", slower)
+    svc.on_send_message(S, W, second, expect_reply=False)
+    assert sorted(wait.message_id for wait in _waits()) == [first, second]
+
+
+@pytest.mark.parametrize("meanwhile", ["closed", "started", "a note is on its way"])
+def test_a_wait_that_changed_meanwhile_is_not_taken_over(pane, meanwhile):  # noqa: F811
+    _open()
+    (wait,) = _waits()
+    if meanwhile == "closed":
+        db.close_delegation_edge(wait.id, EdgeState.WORKER_ENDED)
+    elif meanwhile == "started":
+        db.mark_assign_edges_delivered(W)
+    else:  # it ends this wait
+        _ask(W, "ready", receiver=S, expect_reply=False)
+    before = db.find_any_edge(S, W)
+    sent = db.create_inbox_message(S, W, "the task").id
+    assert db.take_over_state(wait.id, sent) is None
+    assert db.find_any_edge(S, W) == before
+
+
+def _fails(message, receiver=W, reported=False):
+    """Typing ``message`` failed for good. ``reported``: its sender's own call has returned that."""
+    db.update_message_status(message, MessageStatus.FAILED)
+    stored = [db.get_inbox_message(message)]
+    svc.handle_messages_failed(receiver, stored, "no", reported_ids=[message] if reported else [])
+
+
+def _is_for_the_next_message():
+    (wait,) = _waits()
+    return wait.message_id is None and wait.delivered_at is None and wait.reply_message_id is None
+
+
+@pytest.mark.parametrize("then", ["another message", "W is deleted"])
+@pytest.mark.parametrize("known", ["reported", "not reported", "failed before the wait took it"])
+def test_a_failed_message_gives_the_wait_back(pane, known, then):  # noqa: F811
+    _open()
+    if known == "failed before the wait took it":
+        sent = db.create_inbox_message(S, W, "the task").id
+        db.update_message_status(sent, MessageStatus.FAILED)
+        svc.on_send_message(S, W, sent, expect_reply=False)
+    else:
+        sent = _ask(S, "the task", W, expect_reply=False)
+    _fails(sent, reported=known == "reported")
+    told = _received(S)
+    assert len(told) == (known != "reported")
+    assert all(t.startswith("[CAO delivery failed]") and f"message {sent} " in t for t in told)
+    assert _tells(pane) == told and _is_for_the_next_message()
+
+    if then == "another message":
+        _ask(S, "the task again", W, expect_reply=False)
+        assert pane.box.deliver_pending(W) == 1
+        assert _went_idle([text for text in _tells(pane) if text not in told])
+    else:
+        svc.handle_worker_ended(W, "was deleted")
+        (notice,) = [text for text in _received(S) if text not in told]
+        assert notice.startswith("[CAO worker ended]")
+    assert _waits() == []
+
+
+def test_a_message_that_failed_and_was_reported_does_not_take_the_wait(pane):  # noqa: F811
+    _open()
+    sent = db.create_inbox_message(S, W, "the task").id
+    _fails(sent)
+    svc.on_send_message(S, W, sent, expect_reply=False)
+    assert _is_for_the_next_message()
+
+
+def test_a_wait_that_has_ended_keeps_its_message(pane):  # noqa: F811
+    _open()
+    sent = _ask(S, "the task", W, expect_reply=False)
+    svc.handle_worker_ended(W, "was deleted")
+    ended = db.find_any_edge(S, W)
+    _fails(sent)
+    assert db.find_any_edge(S, W) == ended and ended.message_id == sent
+
+
+@pytest.mark.parametrize("reported", [False, True])
+@pytest.mark.parametrize("nth", range(1, 7))
+def test_a_server_stop_while_a_failed_message_gives_the_wait_back(  # noqa: F811
+    pane, nth, reported
+):
+    """``reported``: S's own send_message has returned the failure."""
+    _open()
+    sent = _ask(S, "the task", W, expect_reply=False)
+    db.update_message_status(sent, MessageStatus.FAILED)
+    commits = []
+
+    def committed(_session):
+        commits.append(1)
+        if len(commits) == nth:
+            raise ServerStopped
+
+    event.listen(Session, "after_commit", committed)
+    try:
+        stored = [db.get_inbox_message(sent)]
+        svc.handle_messages_failed(W, stored, "no", reported_ids=[sent] if reported else [])
+    except ServerStopped:
+        pass
+    finally:
+        event.remove(Session, "after_commit", committed)
+    svc.recover_waits_after_restart()
+    svc.recover_waits_after_restart()
+    notices = _tells(pane)
+    # The restart doesn't know what S's own call returned, so S can hear of the failure again.
+    assert len(notices) <= 1 if reported else len(notices) == 1
+    assert all(notice.startswith("[CAO delivery failed]") for notice in notices)
+    assert _is_for_the_next_message()
+
+
+@pytest.mark.parametrize("first", ["message", "answer", "answer, after the message was marked"])
+def test_a_failed_message_and_a_failed_answer_give_the_wait_back(pane, first):  # noqa: F811
+    _open()
+    sent = _ask(S, "the task", W, expect_reply=False)
+    answer = _ask(W, "a note", receiver=S, expect_reply=False)
+    if first == "answer, after the message was marked":
+        db.update_message_status(sent, MessageStatus.FAILED)
+    for message, receiver in sorted([(sent, W), (answer, S)], reverse=first != "message"):
+        _fails(message, receiver)
+    assert _is_for_the_next_message()
+
+
+def test_the_caller_still_hears_that_a_worker_without_a_task_ended(pane):  # noqa: F811
+    _open()
+    svc.handle_worker_ended(W, "was deleted")
+    (notice,) = [text for text in _received(S)]
+    assert notice.startswith("[CAO worker ended]")
+    assert _waits() == []
+
+
+def test_a_note_that_fails_does_not_start_a_wait_without_a_task(pane):  # noqa: F811
+    """S has not asked for anything yet, so W going idle is no news."""
+    _open()
+    note = _ask(W, "ready", receiver=S, expect_reply=False)
+    db.update_message_status(note, MessageStatus.FAILED)
+    svc.handle_messages_failed(S, [db.get_inbox_message(note)], "pane is gone")
+    for message in db.get_pending_messages(W, limit=9):
+        db.update_message_status(message.id, MessageStatus.DELIVERED)
+    assert _tells(pane) == []
+    (wait,) = _waits()
+    assert wait.delivered_at is None and wait.reply_message_id is None
+
+
+def test_a_follow_up_leaves_the_wait_for_a_first_task_alone(pane):  # noqa: F811
+    _first_task("pending")
+    _open()
+    _ask(S, "one more thing", W, expect_reply=False)
+    (wait,) = _waits()
+    assert wait.message_id is None and wait.delivered_at is None
+
+
 # A locked database, and a server stop
 
 
@@ -334,12 +549,16 @@ def _case(pane, name):  # noqa: F811
     if name == "worker gone":
         db.delete_terminal(W, end_reason="deleted")
         return _open
+    if name == "no task":
+        db.create_delegation_edge(S, W, EdgeSource.ASSIGN)
     sent = db.create_inbox_message(S, W, "one more thing").id
     assert pane.box.deliver_pending(W) == 1
     return lambda: svc.on_send_message(S, W, sent, expect_reply=False)
 
 
-CASES = pytest.mark.parametrize("name", ["task was faster", "worker gone", "follow-up was faster"])
+CASES = pytest.mark.parametrize(
+    "name", ["task was faster", "worker gone", "follow-up was faster", "no task"]
+)
 
 
 def _told_once(pane, name, unsure=False):  # noqa: F811
@@ -355,9 +574,9 @@ def _told_once(pane, name, unsure=False):  # noqa: F811
 @CASES
 @pytest.mark.parametrize("nth", range(1, 7))
 def test_a_database_that_fails_once_while_the_wait_opens(pane, name, nth):  # noqa: F811
-    """The step of the database that opens the wait."""
+    """The step of the database that opens the wait, or lets a message take it over."""
     step = _case(pane, name)
-    wrapped = {n: getattr(db, n) for n in ("create_delegation_edge",)}
+    wrapped = {n: getattr(db, n) for n in ("create_delegation_edge", "take_over_state")}
     seen = []
 
     def failing(real):
@@ -431,7 +650,7 @@ def test_ending_a_late_wait_is_tried_twice(pane, monkeypatch):  # noqa: F811
     assert notice.startswith("[CAO worker ended]")
 
 
-@pytest.mark.parametrize("own_task", [True])
+@pytest.mark.parametrize("own_task", [True, False])
 def test_a_wait_that_ends_while_it_opens_is_recorded(pane, monkeypatch, own_task):  # noqa: F811
     """The event log gets its end, and S no longer counts as waiting."""
     events, labels = [], []

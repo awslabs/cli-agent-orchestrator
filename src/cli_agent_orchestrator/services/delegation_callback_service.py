@@ -47,6 +47,7 @@ from cli_agent_orchestrator.clients.database import (
     get_inbox_messages,
     get_pending_messages,
     get_terminal_metadata,
+    give_waits_back,
     has_system_notice,
     list_armed_worker_ids,
     list_failed_wait_messages,
@@ -63,6 +64,7 @@ from cli_agent_orchestrator.clients.database import (
     mark_message_edges_delivered,
     mark_reply_in_flight,
     newest_replies,
+    take_over_state,
     was_asked_something_else,
 )
 from cli_agent_orchestrator.constants import DELEGATION_PICKUP_TIMEOUT_SECONDS
@@ -439,10 +441,17 @@ def on_send_message(sender_id: str, receiver_id: str, message_id: int, expect_re
     reusable = find_open_edge(
         sender_id, receiver_id, exclude_reply_in_flight=True, exclude_undelivered=True
     )
-    if reusable is not None:
-        return
-
     metadata = get_terminal_metadata(receiver_id) or {}
+    if reusable is not None:
+        if reusable.message_id or reusable.delivered_at or metadata.get("initial_delivery"):
+            return
+        # Without a task of its own, the wait is now for this message (#1977).
+        state = try_twice(lambda: take_over_state(reusable.id, message_id))
+        if state is not None:
+            if state != EdgeState.OPEN:
+                refresh_waiting_labels([sender_id])
+            return
+
     if metadata.get("caller_id") == sender_id or expect_reply:
         edge = try_twice(
             lambda: create_delegation_edge(
@@ -751,11 +760,12 @@ def handle_delivery_failed(
     for a worker that ended. The notice names the message that opened the
     edge and, when ``uncertain``, says its text may have arrived. An edge with
     a reply in flight is left open, and its caller is not told here: the
-    worker wrote again, and that reply settles the edge.
+    worker wrote again, and that reply settles the edge. So is an edge that the
+    message took over (``give_waits_back``).
 
     Returns the ids of the messages whose sender was told.
     """
-    edges = list_open_message_edges(message_ids)
+    edges = [e for e in list_open_message_edges(message_ids) if e.source != EdgeSource.ASSIGN]
     if not edges:
         return set()
     profile = (get_terminal_metadata(worker_id) or {}).get("agent_profile")
@@ -816,9 +826,11 @@ def handle_messages_failed(
     closed_quietly = [
         edge
         for edge in list_open_message_edges([i for i in ids if i in reported])
-        if close_delegation_edge(edge.id, EdgeState.WORKER_ENDED, exclude_reply_in_flight=True)
+        if edge.source != EdgeSource.ASSIGN
+        and close_delegation_edge(edge.id, EdgeState.WORKER_ENDED, exclude_reply_in_flight=True)
     ]
     refresh_waiting_labels(edge.caller_id for edge in closed_quietly)
+    give_waits_back(list(reported))  # first: the next line would start them
     # A reply in flight can keep such a wait: a restart must not report it again.
     mark_message_edges_delivered(list(reported))
 
@@ -842,6 +854,7 @@ def handle_messages_failed(
             continue  # the sender's row went away in between
         _deliver(message.sender_id, receiver_id, registry)
 
+    give_waits_back(ids)  # after the notice: until then, a restart still finds what to report
     for edge in clear_reply_in_flight(ids):
         reply = by_id.get(edge.reply_message_id) if edge.reply_message_id is not None else None
         _tell_caller_if_replier_ended(
@@ -1038,6 +1051,7 @@ def _report_failures(registry: PluginRegistry | None) -> None:
             if has_system_notice(receiver, sender, told):
                 # The reply was reported, but the wait it answered can still be marked.
                 _settle_reply_mark(receiver, message.id, registry)
+                give_waits_back([message.id])
                 if any(not e.reply_message_id for e in list_open_message_edges([message.id])):
                     mark_message_edges_delivered([message.id])
                 continue
