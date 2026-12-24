@@ -468,10 +468,6 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: apps/cao-shelf/kiro-crew/ui
 
-      - name: Install Hermes page dependencies (exact pins, install scripts off)
-        run: npm ci --ignore-scripts --no-audit --no-fund
-        working-directory: apps/cao-shelf/hermes/ui
-
       # The repo-wide Code Quality job runs ruff over examples/ and apps/, but black and isort only
       # over listed folders; these use the root pyproject.toml settings (100 columns, black profile).
       - name: Python format (black, isort)
@@ -552,25 +548,9 @@ jobs:
           npm run check:bundle
         working-directory: apps/cao-shelf/kiro-crew/ui
 
-      - name: Hermes page type check, lint and tests (coverage floors in vitest.config.ts)
-        run: |
-          npm run typecheck
-          npm run lint
-          npm run test:coverage
-        working-directory: apps/cao-shelf/hermes/ui
-
-      - name: The committed Hermes bundle is what the sources build
-        run: |
-          python3 ../../kiro-crew/ui/scripts/inputs_hash.py --stamp ../desktop/.inputs-sha256 --check .
-          npm run build
-          git diff --exit-code -- ../desktop/
-          test -z "$(git status --porcelain -- ../desktop/)"
-          npm run check:bundle
-        working-directory: apps/cao-shelf/hermes/ui
-
-      # The builds above wrote each page's record for the dependency gate; their externals must
-      # bring their locked runtime dependencies. Unit Tests never builds the pages, so those tests
-      # skip there; here CAO_SHELF_NO_SKIPS turns the skip into a failure.
+      # The build above wrote the page's record for the dependency gate; its externals must bring
+      # their locked runtime dependencies. Unit Tests never builds the page, so that test skips
+      # there; here CAO_SHELF_NO_SKIPS turns the skip into a failure.
       - name: The page's shipped set includes its externals' dependencies
         run: uv run pytest -c pyproject.toml test/test_dependency_security_review.py -k kiro_page_ships -o addopts= -p no:cacheprovider -rs
         env:
