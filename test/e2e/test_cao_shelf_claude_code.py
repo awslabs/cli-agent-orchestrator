@@ -25,6 +25,7 @@ Run locally (``claude`` on PATH, or ``CAO_E2E_CLAUDE_BIN``):
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 import uuid
@@ -146,7 +147,10 @@ def test_a_model_chosen_at_start_reaches_claude_code(shelf, claude_cao_server, f
             output = requests.get(
                 f"{base}/terminals/{conductor}/output", params={"mode": "full"}, timeout=10
             ).json()["output"]
-            return f"ECHO: {marker}" in output, output[-400:]
+            # The raw screen, not text: 2.1.352 moves the cursor between "ECHO:" and
+            # the marker (``ECHO:\x1b[9G<marker>``) where 2.1.139 printed a space.
+            gap = r"(?:\s|\x1b\[[0-9;?]*[A-Za-z])*"
+            return bool(re.search("ECHO:" + gap + re.escape(marker), output)), output[-400:]
 
         _wait_for(echoed, name="the scripted reply on the conductor's screen")
     finally:
