@@ -921,7 +921,7 @@ there is no agent-side tool that grants approval.
 **Nothing in this section applies to YAML workflows.** Script-tier approval enforcement is active by
 default.
 
-For a working directory inside a Git repository, the baseline is the commit and the uncommitted and untracked files of the whole repository, also when the run starts in a subdirectory.
+For a working directory inside a Git repository, the plan identifier records the commit and the uncommitted and untracked files of the whole repository, also when the run starts in a subdirectory.
 
 For a working directory outside any Git repository, the plan identifier records the directory's canonical path and the filesystem's own identity for that directory (its device and inode), and nothing about its contents.
 
