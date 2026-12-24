@@ -23,10 +23,33 @@ the example folder.
 | `plugin.yaml` | Plugin manifest (name, version, description) |
 | `dashboard/manifest.json` | Dashboard plugin metadata (tab path, entry point, API file) |
 | `dashboard/plugin_api.py` | FastAPI routes. Imports `cao_shelf` from `../shelf-core/`. |
-| `desktop/plugin.js` | The page. Plain JavaScript with `jsx()` calls. No build step. |
-| `tests/` | Route tests and plugin-loader isolation test |
+| `desktop/plugin.js` | The page. **Build output** from `ui/src/`. Do not edit by hand. |
+| `ui/` | TSX sources, Vite build config, vitest unit tests, build scripts |
+| `tests/` | Route tests, plugin-loader isolation test and page tests (jsdom) |
+
+## Build the page
+
+```bash
+cd apps/cao-shelf/hermes/ui
+npm ci
+npm run build          # writes ../desktop/plugin.js and ../desktop/.inputs-sha256
+npm run check:bundle   # size limit, import allowlist, no injection sinks
+```
+
+The build imports shared modules from `shelf-core/ui/` through the `shelf-core-ui`
+alias. `desktop/plugin.js` is committed. Rebuild it after every source change and
+commit the result.
 
 ## Develop and test
+
+Type check, lint and run the vitest unit tests:
+
+```bash
+cd apps/cao-shelf/hermes/ui
+npm run typecheck
+npm run lint
+npm run test:coverage   # coverage floors in vitest.config.ts
+```
 
 From the repository root, run the Hermes route tests:
 
@@ -48,8 +71,17 @@ npm ci
 npm test
 ```
 
-The tests do not use your `cao-server`. You can leave it running. They point the plugin at a closed port on `127.0.0.1`. The shelf test checks that the
-response says CAO is unreachable and that the session list is empty.
+Check that the committed bundle matches the sources (drift check). The check runs the Kiro Crew
+hasher with this page's stamp file: the committed inputs hash must be current, and a rebuild must
+leave `desktop/` unchanged:
+
+```bash
+make -C apps/cao-shelf/hermes bundle-drift
+```
+
+The tests do not use your `cao-server`. You can leave it running. They point the plugin at
+a closed port on `127.0.0.1`. The shelf test checks that the response says CAO is
+unreachable and that the session list is empty.
 
 The page tests render `desktop/plugin.js` in jsdom, with the React version of the Hermes
 desktop app, against a scripted plugin API. They need Node.js 20.6 or later.
@@ -57,5 +89,6 @@ desktop app, against a scripted plugin API. They need Node.js 20.6 or later.
 CI runs the route tests in the **CAO Shelf apps** job on Python 3.12. The coverage floor is
 94% (line and branch coverage combined). CI runs the tests again without the floor on
 Python 3.11.
-It runs the page tests in the **Hermes CAO Shelf page** job when the page or its tests
-change.
+The **Hermes CAO Shelf page** job runs the full build pipeline (type check, lint, unit
+tests, build, bundle guard, drift check) and then the page tests when the page, its
+sources or its tests change.
