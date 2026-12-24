@@ -403,8 +403,10 @@ class InboxService:
             from cli_agent_orchestrator.services import delegation_callback_service
 
             try:
-                delegation_callback_service.evaluate_completion(
-                    terminal_id, registry, delivery_lock_held=True
+                delegation_callback_service.try_twice(
+                    lambda: delegation_callback_service.evaluate_completion(
+                        terminal_id, registry, delivery_lock_held=True
+                    )
                 )
             except Exception as exc:  # noqa: BLE001 - the callers are told after the next turn
                 logger.warning(

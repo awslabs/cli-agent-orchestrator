@@ -9,6 +9,7 @@ the pane is simulated: a test says when S shows work and what is on its screen.
 
 import asyncio
 import threading
+from test.services.test_restart_waits import _fails_once
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -441,6 +442,49 @@ def test_a_check_that_fails_does_not_stop_the_delivery(pane, monkeypatch, caplog
     svc.evaluate_completion(S)
     for caller in (C, X):
         assert MAYBE in _received(caller)[0]
+
+
+@pytest.mark.parametrize("callers", [(C, X), (C, X, C), (C, C, X)])
+def test_a_check_that_fails_once_costs_nobody_their_answer(pane, monkeypatch, callers):
+    """The database is locked for a moment, at each step of the check before the second question."""
+    questions = [f"question {n}" for n, _ in enumerate(callers)]
+    check = svc.evaluate_completion
+    for nth in range(1, 40):
+        steps = []
+
+        def first_one_fails(*args, **kwargs):
+            if steps:
+                return check(*args, **kwargs)
+            with _fails_once(nth) as seen:
+                try:
+                    return check(*args, **kwargs)
+                finally:
+                    steps.extend(seen)
+
+        for caller, question in zip(callers, questions):
+            _ask(caller, question)
+        pane.box.deliver_pending(S)
+        pane.answers("answer to question 0")
+        with monkeypatch.context() as patch:
+            patch.setattr(svc, "evaluate_completion", first_one_fails)
+            assert pane.box.deliver_pending(S) == 1
+        for question in questions[1:]:
+            assert pane.typed[-1] == (S, question)
+            pane.answers(f"answer to {question}")
+            _deliver_then_check(pane)
+        for caller in (C, X):
+            assert _answers_to(caller) == [
+                f"answer to {q}" for who, q in zip(callers, questions) if who == caller
+            ], (nth, steps[-1])
+            assert not any(MAYBE in text for text in _received(caller))
+        assert db.list_open_edges_into(S) == []
+        if len(steps) < nth:
+            break
+        with db.SessionLocal() as session:
+            session.query(db.InboxModel).delete()
+            session.query(db.DelegationEdgeModel).delete()
+            session.commit()
+    assert nth > 10
 
 
 def test_a_question_that_can_never_be_typed_does_not_change_the_answer_before_it(pane):

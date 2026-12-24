@@ -398,11 +398,11 @@ def _repair_waiting_labels() -> None:
     _publisher.repair()
 
 
-def _try_twice(step: Callable[[], _T]) -> _T:
+def try_twice(step: Callable[[], _T]) -> _T:
     """Run ``step`` again if the database fails, for example because it is locked.
 
     Only for a step that is safe to repeat and has no later try: without it, a caller
-    would miss its notice or get a false one.
+    would miss its answer or notice, or get a false one.
     """
     try:
         return step()
@@ -423,7 +423,7 @@ def on_send_message(sender_id: str, receiver_id: str, message_id: int, expect_re
     whose edge opened or closed has its ``cao.waiting`` label refreshed; marking
     a reply changes no count, so only a reply already delivered refreshes it.
     """
-    inbound = _try_twice(lambda: list_open_edges_into(sender_id))
+    inbound = try_twice(lambda: list_open_edges_into(sender_id))
     owed = [e for e in inbound if e.caller_id == receiver_id]
     if owed:
         # The reply ends the wait once it is delivered, not when it is stored
@@ -686,7 +686,7 @@ def handle_worker_ended(
     """
     # Deletion goes on after an error here, and closes the waits without a notice. A second
     # try finds only the waits that the first one has not closed, so nobody is told twice.
-    _try_twice(lambda: _end_waits_on(terminal_id, how, registry, may_be_running))
+    try_twice(lambda: _end_waits_on(terminal_id, how, registry, may_be_running))
 
 
 def _end_waits_on(
@@ -957,7 +957,7 @@ def recover_waits_after_restart(registry: PluginRegistry | None = None) -> None:
     """
     for step in (_resume_waits, _open_missing_waits, _report_failures, _end_lost_waits):
         with _keep_going(step.__name__):
-            _try_twice(lambda: step(registry))
+            try_twice(lambda: step(registry))
 
 
 @contextmanager
