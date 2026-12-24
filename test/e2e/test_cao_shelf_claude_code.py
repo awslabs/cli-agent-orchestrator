@@ -25,6 +25,7 @@ Run locally (``claude`` on PATH, or ``CAO_E2E_CLAUDE_BIN``):
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 import uuid
@@ -51,6 +52,19 @@ pytestmark = [pytest.mark.e2e, pytest.mark.must_run("e2e-claude-fake")]
 # A full model ID in CAO's MODEL_ID_RE alphabet, and not a Claude Code alias ("sonnet",
 # "opus"), so no alias mapping can hide whether the chosen value reached the request.
 MODEL = "test-vendor/shelf-e2e-model:1.0"
+
+
+# A terminal escape sequence (CSI, for example a cursor move to a column) or an OSC title.
+_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def _screen_text(raw: str) -> str:
+    """The text of a raw terminal screen, with each escape sequence read as a space.
+
+    On a redraw, Claude Code does not write cells that did not change. It writes "ECHO:", moves
+    the cursor to the column of the marker and writes the marker, so the space between them is
+    not in the output."""
+    return " ".join(_ESCAPE.sub(" ", raw).split())
 
 
 def _wait_for(
@@ -146,7 +160,7 @@ def test_a_model_chosen_at_start_reaches_claude_code(shelf, claude_cao_server, f
             output = requests.get(
                 f"{base}/terminals/{conductor}/output", params={"mode": "full"}, timeout=10
             ).json()["output"]
-            return f"ECHO: {marker}" in output, output[-400:]
+            return f"ECHO: {marker}" in _screen_text(output), output[-400:]
 
         _wait_for(echoed, name="the scripted reply on the conductor's screen")
     finally:
