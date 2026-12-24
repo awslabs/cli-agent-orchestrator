@@ -88,7 +88,7 @@ def _echoed_on_screen(marker: str, output: str) -> bool:
         "newline",
     ],
 )
-def test_the_echo_match_skips_any_escape_between_echo_and_the_marker(gap):
+def test_the_echo_match_skips_csi_and_osc_between_echo_and_the_marker(gap):
     assert _echoed_on_screen("shelf-ask-abc", f"ECHO:{gap}shelf-ask-abc")
 
 
