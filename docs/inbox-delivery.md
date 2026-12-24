@@ -74,6 +74,25 @@ The refusal differs from the WAITING_USER_ANSWER one in its remedy. The terminal
 
 A hold lasts until the screen changes. If the detection is wrong about a dialog (an agent reply that ends by quoting a dialog's footer can do it), an idle agent's screen does not change by itself, so the message and the ones queued behind it wait until someone types into that terminal, and those log lines are the only trace.
 
+## Late Messages
+
+A message that waited 10 minutes or longer (`INBOX_LATE_MESSAGE_SECONDS`) is typed with a note in front that says when it was sent (issue #1904):
+
+```text
+[Late message: sent 2026-03-04 05:06 UTC, 3 h 12 min ago] The tests on the parser branch pass now.
+```
+
+A message that waited less is typed exactly as it was stored. Waiting for the receiver to finish its current turn is normal, and 10 minutes is CAO's default time limit for one whole handoff.
+
+- **The time** is when CAO stored the message, in UTC, like `created_at` in `read_inbox`. The age is counted when CAO is about to type the message, on the same machine's clock, and rounded down.
+- **The note is never stored.** CAO makes it each time it types the message, so a retry or a server restart gives one note with the new age. The database, `read_inbox`, the inbox routes and the `post_send_message` event keep the stored text. Submit confirmation compares the input box with the text that was typed.
+- **It adds no line break.** Claude Code replaces a paste with more than two line breaks, or more than 800 characters, with a token such as `[Pasted text #1 +3 lines]`. CAO cannot read the message behind the token, so it does not press Enter again if the first Enter was lost. The note adds about 60 characters, so it can still take a message that is just under 800 characters over that limit.
+- **Every queued message can get it**, on every backend and delivery path, CAO's own notices too. The notice then follows the note on the same line. When several messages are typed together, each late one has its own note.
+- **A message that starts with `/`, `!` or `@` does not get it** (spaces before that character do not count). With a note in front, the agent's CLI would read a command such as `/compact` as ordinary text. This also leaves out a message that starts with an absolute file path. A command without such a character, such as a bare `exit`, does get the note when it is late, and is then read as text.
+- **It is not one of CAO's notices**, which start with `[CAO `, and it says nothing about the text after it except its time. CAO does not change a message whose own text starts with a similar note. To check a time, use `created_at`.
+
+The first task of an `assign` and the message of a `handoff` do not go through the inbox, so they never get the note.
+
 ## Submit Confirmation
 
 A delivery is a bracketed paste, a fixed per-provider delay, then Enter. The delay only guesses when the TUI is ready; when it guesses wrong the TUI swallows the Enter and the message sits unsubmitted in the composer while the terminal still reads IDLE (issue #78). Nothing raises, and the message is already DELIVERED, so without a check the sender waits forever and the next message is pasted on top of the first.

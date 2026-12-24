@@ -6058,6 +6058,7 @@ def redeliver_dropped_message_with_boundary(
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
     boundary_samples: "DispatchBoundarySamples | None" = None,
+    typed_text: Optional[str] = None,
 ) -> tuple[bool, Optional[int]]:
     """Re-deliver a message the TUI never accepted and report the new dispatch boundary.
 
@@ -6138,7 +6139,11 @@ def redeliver_dropped_message_with_boundary(
     ``dispatch_input`` and receives both of its samples. The bare Enter takes one
     sample, so it only sets ``bare_enter_sent`` there. It is left untouched when
     nothing is sent.
+
+    ``typed_text`` is what the first dispatch typed when that was not ``message``
+    (see ``dispatch_input``); the composer is compared with it.
     """
+    in_box_text = message if typed_text is None else typed_text
     if provider is None:
         try:
             provider = provider_manager.get_provider(terminal_id)
@@ -6158,9 +6163,9 @@ def redeliver_dropped_message_with_boundary(
         full_resend_requires_composer_evidence
         and getattr(provider, "requires_whole_draft_for_inbox", False) is True
     ):
-        in_composer = _message_in_composer(terminal_id, message, require_whole_draft=True)
+        in_composer = _message_in_composer(terminal_id, in_box_text, require_whole_draft=True)
     else:
-        in_composer = _message_in_composer(terminal_id, message)
+        in_composer = _message_in_composer(terminal_id, in_box_text)
     if in_composer is True:
         # The bare Enter is machine-originated input too, and it is the ONE
         # recovery that does not go through ``dispatch_input`` -- so #896's
@@ -6246,6 +6251,7 @@ def redeliver_dropped_message_with_boundary(
         orchestration_type=orchestration_type,
         redelivery=True,
         boundary_samples=boundary_samples,
+        typed_text=typed_text,
     )
     return False, boundary
 
@@ -7549,6 +7555,7 @@ def dispatch_input(
     frozen_memory: str | None = None,
     boundary_samples: DispatchBoundarySamples | None = None,
     refuse_if_waiting: bool = False,
+    typed_text: str | None = None,
 ) -> int:
     """Send input to terminal via tmux paste buffer and return its dispatch boundary.
 
@@ -7587,6 +7594,10 @@ def dispatch_input(
     not logged. It is last and defaulted so existing positional callers (notably
     ``agent_step.run_agent_step``, which passes exactly two arguments) are
     unaffected.
+
+    ``typed_text``, when given, is typed instead of ``message``, below any memory
+    block. ``message`` stays what the memory lookup and the plugins see. The
+    inbox uses it for a late message, which it types with a note in front.
 
     Raises:
         TerminalRowMissingError: The terminal has no metadata row. It is both
@@ -7706,6 +7717,9 @@ def dispatch_input(
         # internal <cao-memory> block that we paste into the TUI.
         original_message = message
         message = inject_memory_context(message, terminal_id, frozen_memory)
+        if typed_text is not None:
+            # The injection only prepends, so what it added is all but the message.
+            message = message[: len(message) - len(original_message)] + typed_text
 
         # THE LAST CHECK BEFORE TYPING (#1018). The status read above is now
         # one memory-service call old, and it was only ever the monitor's
