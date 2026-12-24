@@ -45,8 +45,12 @@ import ast
 import re
 from pathlib import Path
 from test._support import src_ast
-from test.test_bearer_call_site_census import _hop_partial, _requests_call_view
-from typing import Dict, Optional, Set, Tuple
+from test.test_bearer_call_site_census import (
+    _hop_partial,
+    _requests_call_view,
+    _to_thread_aliases,
+)
+from typing import Dict, FrozenSet, Optional, Set, Tuple
 
 import pytest
 
@@ -196,19 +200,22 @@ def _is_launch_call(call: ast.Call) -> bool:
     return not NOT_A_LAUNCHER.search(text)
 
 
-def _threaded_post_view(call: ast.Call) -> ast.Call:
+def _threaded_post_view(call: ast.Call, to_thread_names: FrozenSet[str] = frozenset()) -> ast.Call:
     """The ``requests.<verb>(...)`` request ``call`` makes, or ``call`` itself if it makes none.
 
     A post handed to a worker thread is the same launch as a direct one. Without this
     the walker cannot see a launch route written that way (#1883). The shapes are the ones the
     bearer census reads, and its ``_requests_call_view`` is reused, not copied, so this guard, the
-    census and the scope guard cannot drift apart on what a hop, a ``functools.partial`` or a
-    ``run_in_executor`` looks like: ``asyncio.to_thread(requests.post, url, json=...)`` and the
-    same through ``_long_to_thread``, ``loop.run_in_executor(executor, requests.post, url)``, and
+    census, the scope guard, the workflow-auth guard and the create-timeout scanner cannot drift
+    apart on what a hop, a ``functools.partial`` or a ``run_in_executor`` looks like:
+    ``asyncio.to_thread(requests.post, url, json=...)`` and the same through ``_long_to_thread``,
+    ``loop.run_in_executor(executor, requests.post, url)``, and
     ``functools.partial(requests.post, url, json=...)`` standing alone or handed to any of those,
-    where a keyword the hop passes replaces the one the partial binds.
+    where a keyword the hop passes replaces the one the partial binds. ``to_thread_names`` are the
+    names ``to_thread`` is imported under in the module (``_to_thread_aliases``), which a call
+    cannot know for itself: ``tt(requests.post, url)`` after ``from asyncio import to_thread as tt``.
     """
-    return _requests_call_view(call) or call
+    return _requests_call_view(call, to_thread_names) or call
 
 
 def _http_launch_url(call: ast.Call, consts: Dict[str, object]) -> Optional[str]:
@@ -357,10 +364,13 @@ def _scan_tree(tree: ast.Module, rel: str, sites: Dict[str, dict]) -> None:
     # collecting the suite, repeated on every xdist worker (#1726).
     scopes: Dict[str, Dict[str, object]] = {}
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    aliases = _to_thread_aliases(tree)
     # ``to_thread(partial(requests.post, ...))`` holds two calls that each view as the post: the
     # hop, which sees the partial's keywords and the hop's together, and the partial inside it,
     # which sees only its own. The hop is the request; the partial it took is not a second one.
-    taken = {id(inner) for inner in map(_hop_partial, calls) if inner is not None}
+    taken = {
+        id(inner) for inner in (_hop_partial(call, aliases) for call in calls) if inner is not None
+    }
     for call in calls:
         if id(call) in taken:
             continue
@@ -375,7 +385,7 @@ def _scan_tree(tree: ast.Module, rel: str, sites: Dict[str, dict]) -> None:
         if _is_launch_call(call):
             kind, detail = "call", _callee(call)[0]
         else:
-            post = _threaded_post_view(call)
+            post = _threaded_post_view(call, aliases)
             url = _http_launch_url(post, scope)
             if url:
                 kind, detail = "http", url
@@ -532,3 +542,36 @@ def test_a_partial_that_is_not_a_launch_post_is_ignored():
         _snippet_sites("await asyncio.to_thread(partial(requests.get, f'{base_url}/sessions'))")
         == {}
     )
+
+
+def test_a_launch_post_through_an_aliased_to_thread_is_seen_and_needs_a_ceiling():
+    """``from asyncio import to_thread as tt``: the hop is read like ``to_thread`` itself."""
+    prelude = (
+        "from asyncio import to_thread as tt\nfrom functools import partial\nimport requests\n"
+    )
+
+    def sites(call: str) -> Dict[str, dict]:
+        found: Dict[str, dict] = {}
+        body = f"async def f(base_url, ceiling):\n    {call}\n"
+        _scan_tree(ast.parse(prelude + body), "snippet.py", found)
+        return found
+
+    for call, threads in (
+        (f"await tt(requests.post, {_LAUNCH_URL}, {_WITHOUT_CEILING})", False),
+        (f"await tt(requests.post, {_LAUNCH_URL}, {_WITH_CEILING})", True),
+        (f"await tt(partial(requests.post, {_LAUNCH_URL}, {_WITHOUT_CEILING}))", False),
+        (f"await tt(partial(requests.post, {_LAUNCH_URL}, {_WITH_CEILING}))", True),
+        # The keywords the hop passes replace the ones the partial binds.
+        (
+            f"await tt(partial(requests.post, {_LAUNCH_URL}, {_WITH_CEILING}), {_WITHOUT_CEILING})",
+            False,
+        ),
+        (
+            f"await tt(partial(requests.post, {_LAUNCH_URL}, {_WITHOUT_CEILING}), {_WITH_CEILING})",
+            True,
+        ),
+    ):
+        found = sites(call)
+        assert list(found) == ["snippet.py::f"], (call, found)
+        assert found["snippet.py::f"]["kinds"] == {"http"}, (call, found)
+        assert found["snippet.py::f"]["threads"] is threads, (call, found)

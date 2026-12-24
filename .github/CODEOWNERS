@@ -52,6 +52,8 @@
 /test/test_bearer_scope_boundary.py @awslabs/multiq
 /test/test_launch_path_invariant.py @awslabs/multiq
 /test/api/test_workflow_authoring_client_auth.py @awslabs/multiq
+# The shared parse the census and launch guards read ``src/`` through: a change here can blind both.
+/test/_support/src_ast.py @awslabs/multiq
 # CAO Shelf page gates that the cao-shelf-apps CI job enforces: the coverage floors, the lint
 # safety rules, the type-check settings, the bundle and type guards, and the scripts that run them.
 /apps/cao-shelf/kiro-crew/ui/vitest.config.ts @awslabs/multiq

@@ -24,8 +24,9 @@ from test.test_bearer_call_site_census import _requests_calls
 import pytest
 
 # What a request looks like through a thread hop, ``functools.partial`` or ``run_in_executor`` is
-# read by the census's view (``_requests_calls``), which the launch guard also uses, so the three
-# guards agree on it and a new shape is taught to one place.
+# read by the census's view (``_requests_calls``), which the launch guard, the workflow-auth guard
+# and the create-timeout scanner also use, so they all agree on it and a new shape is taught to
+# one place.
 SRC = Path(__file__).resolve().parents[1] / "src" / "cli_agent_orchestrator"
 UNSCOPED = {"_auth_headers"}
 SCOPED = {"_auth_headers_for", "_inbox_headers"}
@@ -290,3 +291,22 @@ def test_the_guard_reads_the_url_the_hop_passes_over_the_one_the_partial_binds(s
     ], found
     # The URL that is used is the local API's.
     assert _snippet_violations(body("f'{base_url}/x'", "f'{API_BASE_URL}/x'")) == []
+
+
+def test_the_guard_catches_the_wrong_scope_header_on_an_aliased_to_thread():
+    """``from asyncio import to_thread as tt`` is the same hop, bare or around a partial."""
+    prelude = "from asyncio import to_thread as tt\nfrom functools import partial\n"
+    for call in (
+        "tt(requests.get, f'{base_url}/x', headers=_auth_headers() or None, timeout=5)",
+        "tt(partial(requests.get, f'{base_url}/x', headers=_auth_headers() or None))",
+        "tt(partial(requests.get, f'{base_url}/x'), headers=_auth_headers() or None)",
+    ):
+        found = list(
+            _tree_violations(
+                ast.parse(f"{prelude}async def f(base_url):\n    return await {call}\n"),
+                "snippet.py",
+            )
+        )
+        assert found == [
+            "snippet.py:4: unscoped bearer helper on a URL not built on API_BASE_URL"
+        ], call

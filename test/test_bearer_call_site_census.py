@@ -124,16 +124,36 @@ def _partial_of_requests(expr: ast.AST) -> ast.Call | None:
     return None
 
 
-def _hop(node: ast.Call) -> tuple[ast.expr, list[ast.expr], list[ast.keyword]] | None:
+def _to_thread_aliases(tree: ast.AST) -> frozenset[str]:
+    """The names ``asyncio.to_thread`` is imported under, other than ``to_thread`` itself.
+
+    ``from asyncio import to_thread as tt`` makes ``tt(requests.get, url)`` the same hop. A call
+    has no way to know that, so every reader derives the names once from the module it has
+    already parsed, with this, and passes them to ``_requests_call_view`` and ``_hop_partial``.
+    ``_requests_calls`` does it for the readers that walk a tree through it.
+    """
+    return frozenset(
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module in {"asyncio", "asyncio.threads"}
+        for alias in node.names
+        if alias.name == "to_thread" and alias.asname
+    )
+
+
+def _hop(
+    node: ast.Call, to_thread_names: frozenset[str] | set[str] = frozenset()
+) -> tuple[ast.expr, list[ast.expr], list[ast.keyword]] | None:
     """For a call that hands a callable to a worker thread: ``(callable, its args, its keywords)``.
 
     ``to_thread(func, *args, **kwargs)`` and ``_long_to_thread`` (server.py's ``to_thread`` for the
-    dedicated long-call pool) pass the keywords on; ``loop.run_in_executor(executor, func, *args)``
-    takes none.
+    dedicated long-call pool) pass the keywords on, as does ``to_thread`` under any name in
+    ``to_thread_names`` (see ``_to_thread_aliases``); ``loop.run_in_executor(executor, func,
+    *args)`` takes none.
     """
     func = node.func
     if (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
-        isinstance(func, ast.Name) and func.id in {"to_thread", "_long_to_thread"}
+        isinstance(func, ast.Name) and func.id in {"to_thread", "_long_to_thread", *to_thread_names}
     ):
         if node.args:
             return node.args[0], node.args[1:], node.keywords
@@ -142,13 +162,17 @@ def _hop(node: ast.Call) -> tuple[ast.expr, list[ast.expr], list[ast.keyword]] |
     return None
 
 
-def _hop_partial(node: ast.AST) -> ast.Call | None:
+def _hop_partial(
+    node: ast.AST, to_thread_names: frozenset[str] | set[str] = frozenset()
+) -> ast.Call | None:
     """The ``partial(requests.<verb>, ...)`` a thread hop was handed, if that is what it was."""
-    hop = _hop(node) if isinstance(node, ast.Call) else None
+    hop = _hop(node, to_thread_names) if isinstance(node, ast.Call) else None
     return _partial_of_requests(hop[0]) if hop else None
 
 
-def _requests_call_view(node: ast.AST) -> ast.Call | None:
+def _requests_call_view(
+    node: ast.AST, to_thread_names: frozenset[str] | set[str] = frozenset()
+) -> ast.Call | None:
     """The ``requests.<verb>(...)`` call ``node`` makes, or ``None`` if it makes none.
 
     A hop handed to a worker thread, ``asyncio.to_thread(requests.get, url, ...)``, is
@@ -160,6 +184,11 @@ def _requests_call_view(node: ast.AST) -> ast.Call | None:
     replaces the one bound in the partial, as it does when the partial is called. That holds
     for a partial standing alone and for one handed to ``to_thread``, ``_long_to_thread`` or
     ``run_in_executor``. A partial of anything but a ``requests`` verb is not a request.
+
+    This view is shared: this census, ``test_bearer_scope_boundary.py``,
+    ``test_launch_path_invariant.py``, ``test/api/test_workflow_authoring_client_auth.py`` and
+    ``test_synchronous_create_timeout_boundary.py`` all read requests through it. Teach a new
+    shape here, and add a case to each.
     """
     if not isinstance(node, ast.Call):
         return None
@@ -169,7 +198,7 @@ def _requests_call_view(node: ast.AST) -> ast.Call | None:
     if own is not None:
         view = ast.Call(func=own.args[0], args=own.args[1:], keywords=own.keywords)
         return ast.copy_location(view, node)
-    hop = _hop(node)
+    hop = _hop(node, to_thread_names)
     if hop is None:
         return None
     target, args, keywords = hop
@@ -196,13 +225,14 @@ def _requests_calls(tree: ast.AST):
     with it, so the request is checked, and counted, once.
     """
     consumed: set[int] = set()
+    aliases = _to_thread_aliases(tree)
     for node in ast.walk(tree):
         if id(node) in consumed:
             continue
-        view = _requests_call_view(node)
+        view = _requests_call_view(node, aliases)
         if view is None:
             continue
-        inner = _hop_partial(node)
+        inner = _hop_partial(node, aliases)
         if inner is not None:
             consumed.add(id(inner))
         yield node, view
@@ -586,3 +616,31 @@ def test_the_census_reads_the_url_the_hop_passes_over_the_one_the_partial_binds(
     assert len(found) == 1 and "do not come from a bearer helper" in found[0], found
     # The URL that is used is another host's: not this guard's case.
     assert _snippet_violations(body("f'{API_BASE_URL}/x'", "'http://elsewhere/x'")) == []
+
+
+def test_the_census_reads_a_hop_through_an_aliased_to_thread():
+    """``from asyncio import to_thread as tt`` is the same hop, bare or around a partial."""
+    prelude = "from asyncio import to_thread as tt\nfrom functools import partial\n"
+    bare = (
+        f"{prelude}async def f():\n    await tt(requests.get, f'{{API_BASE_URL}}/x', timeout=5)\n"
+    )
+    wrapped = (
+        f"{prelude}async def f():\n    await tt(partial(requests.get, f'{{API_BASE_URL}}/x'))\n"
+    )
+    for snippet in (bare, wrapped):
+        assert _snippet_violations(snippet) == [
+            "snippet.py:7: request to {API_BASE_URL} sends no headers -- 401 when auth is enabled"
+        ], snippet
+    # A bearer the alias's hop passes is the bearer the partial's request sends.
+    hop_bearer = (
+        f"{prelude}async def f():\n"
+        "    await tt(partial(requests.get, f'{API_BASE_URL}/x'), headers=_auth_headers())\n"
+    )
+    assert _snippet_violations(hop_bearer) == []
+    # An alias for anything but ``to_thread`` is not a hop.
+    other = (
+        "from asyncio import sleep as tt\n"
+        "async def f():\n"
+        "    await tt(requests.get, f'{API_BASE_URL}/x')\n"
+    )
+    assert _snippet_violations(other) == []

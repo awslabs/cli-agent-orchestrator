@@ -1254,10 +1254,7 @@ def _requests_calls_on_the_loop(function: ast.AST) -> List[str]:
     def visit_callable(node: ast.AST) -> None:
         """The first argument of a hop: what the thread will run."""
         if isinstance(node, ast.Lambda):
-            # The body runs in the thread; the defaults are evaluated here.
-            for default in [*node.args.defaults, *node.args.kw_defaults]:
-                if default is not None:
-                    visit(default)
+            visit(node)  # the body runs in the thread; ``visit`` walks the defaults, run here
         elif isinstance(node, ast.Name):
             return
         elif isinstance(node, ast.Attribute):
@@ -1276,7 +1273,14 @@ def _requests_calls_on_the_loop(function: ast.AST) -> List[str]:
 
     def visit(node: ast.AST) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            return  # a nested sync def or lambda only runs where it is called
+            # The body of a nested def or lambda only runs where it is called. Its defaults and
+            # decorators are evaluated here, where it is created, whatever hop it is handed to.
+            for decorator in getattr(node, "decorator_list", []):
+                visit(decorator)
+            for default in [*node.args.defaults, *node.args.kw_defaults]:
+                if default is not None:
+                    visit(default)
+            return
         if isinstance(node, ast.Call):
             callee = node.func
             if is_hop(callee):
@@ -1289,6 +1293,16 @@ def _requests_calls_on_the_loop(function: ast.AST) -> List[str]:
                 and callee.attr in _EVERY_REQUESTS_FUNCTION
             ):
                 found.append(f"requests.{callee.attr} at line {node.lineno}")
+            elif isinstance(callee, ast.Call) and is_partial(callee.func) and callee.args:
+                # ``partial(requests.get, url)()``: the partial only binds, but it is called here.
+                bound = callee.args[0]
+                if (
+                    isinstance(bound, ast.Attribute)
+                    and isinstance(bound.value, ast.Name)
+                    and bound.value.id == "requests"
+                    and bound.attr in _EVERY_REQUESTS_FUNCTION
+                ):
+                    found.append(f"requests.{bound.attr} (through a partial) at line {node.lineno}")
         for child in ast.iter_child_nodes(node):
             visit(child)
 
@@ -1298,8 +1312,12 @@ def _requests_calls_on_the_loop(function: ast.AST) -> List[str]:
 
 
 def _on_the_loop(source: str) -> List[str]:
-    """Run the backstop's own walker on the first function in ``source``."""
-    return _requests_calls_on_the_loop(ast.parse(source).body[0])
+    """Run the backstop's own walker on the first function defined in ``source``."""
+    tree = ast.parse(source)
+    function = next(
+        node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    )
+    return _requests_calls_on_the_loop(function)
 
 
 @pytest.mark.parametrize("function", _EVERY_REQUESTS_FUNCTION)
@@ -1378,12 +1396,160 @@ def test_the_backstop_accepts_what_only_binds_or_runs_in_the_thread(
     assert _on_the_loop(f"async def tool():\n    return await {hop}({arguments})\n") == []
 
 
+@pytest.mark.parametrize("spelling", ["partial", "functools.partial"])
+def test_the_backstop_flags_a_partial_of_a_request_that_is_called_on_the_loop(
+    spelling: str,
+) -> None:
+    """``partial(requests.get, url)()`` only binds in the partial, but the call is made here."""
+    found = _on_the_loop(
+        f"async def tool():\n    return {spelling}(requests.get, 'http://x', timeout=5)()\n"
+    )
+    assert found == ["requests.get (through a partial) at line 2"], found
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param("loop.run_in_executor(None, requests.get, 'http://x')", id="a-reference"),
+        pytest.param(
+            "loop.run_in_executor(None, functools.partial(requests.get, 'http://x', timeout=5))",
+            id="a-partial-of-a-reference",
+        ),
+    ],
+)
+def test_the_backstop_accepts_a_request_run_by_run_in_executor(call: str) -> None:
+    """``run_in_executor`` is a thread hop: a reference or a partial of one is the thread's work."""
+    assert _on_the_loop(f"async def tool(loop):\n    return await {call}\n") == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param("loop.run_in_executor(None, requests.get('http://x'))", id="called-as-func"),
+        pytest.param("loop.run_in_executor(None, f, requests.get('http://x'))", id="as-argument"),
+    ],
+)
+def test_the_backstop_flags_a_request_evaluated_before_run_in_executor(call: str) -> None:
+    """The arguments of ``run_in_executor`` are evaluated on the loop, like a ``to_thread``'s."""
+    found = _on_the_loop(f"async def tool(loop):\n    return await {call}\n")
+    assert len(found) == 1 and found[0].endswith("at line 2"), found
+
+
+_ALIASED_PRELUDE = (
+    "from asyncio import to_thread as tt\nfrom functools import partial\nimport requests\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "on_the_loop"),
+    [
+        pytest.param("requests.get, 'http://x'", 0, id="bare-reference"),
+        pytest.param("partial(requests.get, 'http://x')", 0, id="partial-of-a-reference"),
+        pytest.param("lambda: requests.get('http://x')", 0, id="lambda-body"),
+        pytest.param("requests.get('http://x')", 1, id="as-the-callable"),
+        pytest.param("f, requests.get('http://x')", 1, id="argument"),
+        pytest.param("partial(requests.get, 'http://x')()", 1, id="partial-called-on-the-loop"),
+        pytest.param(
+            "partial(requests.get, 'http://x'), timeout=requests.get('http://x')",
+            1,
+            id="keyword",
+        ),
+        pytest.param("lambda u=requests.get('http://x'): u", 1, id="lambda-default"),
+        pytest.param("lambda *, u=requests.get('http://x'): u", 1, id="lambda-keyword-default"),
+        pytest.param("partial(lambda u=requests.get('http://x'): u)", 1, id="partial-of-a-lambda"),
+    ],
+)
+def test_the_backstop_reads_an_aliased_to_thread_like_to_thread(
+    arguments: str, on_the_loop: int
+) -> None:
+    """``from asyncio import to_thread as tt`` is read like ``asyncio.to_thread``.
+
+    The walker names the hop to decide what a hop's first argument is (a reference or a lambda
+    body runs in the thread), but what is evaluated where the hop is called does not depend on
+    the hop's name: a request in an argument, and in a lambda's defaults, runs on the loop under
+    any callee, so ``visit`` walks both itself. The snippet has the real import, so a walker that
+    stopped walking a lambda's defaults for a callee it does not know as a hop fails here.
+    """
+
+    def found(callee: str) -> List[str]:
+        return _on_the_loop(
+            f"{_ALIASED_PRELUDE}async def tool():\n    return await {callee}({arguments})\n"
+        )
+
+    aliased = found("tt")
+    assert len(aliased) == on_the_loop, aliased
+    assert aliased == found("asyncio.to_thread"), (aliased, found("asyncio.to_thread"))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param("asyncio.to_thread({d})", id="asyncio.to_thread"),
+        pytest.param("_long_to_thread({d})", id="_long_to_thread"),
+        pytest.param("to_thread({d})", id="bare-to_thread"),
+        pytest.param("tt({d})", id="aliased-to_thread"),
+        pytest.param("loop.run_in_executor(None, {d})", id="run_in_executor"),
+        pytest.param("tt(partial({d}))", id="partial-in-a-hop"),
+        pytest.param("({d})", id="standing-alone"),
+    ],
+)
+def test_the_backstop_flags_a_request_in_a_lambda_default_whatever_the_hop_is_called(
+    call: str,
+) -> None:
+    """A lambda's defaults are evaluated where the lambda is created, on the loop."""
+    lambda_default = "lambda u=requests.get('http://x'): u"
+    found = _on_the_loop(
+        f"{_ALIASED_PRELUDE}async def tool(loop):\n    return await "
+        + call.format(d=lambda_default)
+        + "\n"
+    )
+    assert found == ["requests.get at line 5"], found
+
+
+@pytest.mark.parametrize(
+    ("definition", "flagged"),
+    [
+        pytest.param(
+            "def inner(u=requests.get('http://x')):\n        return u", True, id="default"
+        ),
+        pytest.param(
+            "def inner(*, u=requests.get('http://x')):\n        return u",
+            True,
+            id="keyword-default",
+        ),
+        pytest.param(
+            "async def inner(u=requests.get('http://x')):\n        return u",
+            True,
+            id="async-default",
+        ),
+        pytest.param(
+            "@deco(requests.get('http://x'))\n    def inner():\n        return 1",
+            True,
+            id="decorator",
+        ),
+        pytest.param(
+            "def inner():\n        return requests.get('http://x')", False, id="body-runs-elsewhere"
+        ),
+    ],
+)
+def test_the_backstop_reads_what_a_nested_def_evaluates_where_it_is_defined(
+    definition: str, flagged: bool
+) -> None:
+    """Defaults and decorators run when the ``def`` statement does, which is on the loop; the
+    body runs where the function is called."""
+    found = _on_the_loop(f"async def tool():\n    {definition}\n    return inner\n")
+    assert len(found) == (1 if flagged else 0), found
+
+
 def test_no_async_tool_calls_requests_on_the_loop() -> None:
     """No ``async def`` in ``server.py`` calls ``requests.<verb>`` outside ``to_thread`` or
     ``_long_to_thread``.
 
     A direct-call backstop only: it cannot see a call made through a helper, which
-    ``test_tool_http_calls_run_off_the_event_loop`` covers for the tools it lists.
+    ``test_tool_http_calls_run_off_the_event_loop`` covers for the tools it lists. It does not
+    read requests through the bearer census's view, because it asks a different question: which
+    part of a coroutine runs on the loop. The view merges a hop and its arguments into one
+    request and cannot say that ``to_thread(f, requests.get(url))`` makes the request here.
     """
     tree = ast.parse(Path(server.__file__).read_text())
     offenders = {

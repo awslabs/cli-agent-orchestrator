@@ -47,6 +47,7 @@ import ast
 import textwrap
 from pathlib import Path
 from test._support import callsite_lint as cl
+from test.test_bearer_call_site_census import _to_thread_aliases
 from typing import Dict, List, Optional, Tuple
 from unittest.mock import patch
 
@@ -199,9 +200,10 @@ class _SeamNames:
         return None
 
 
-def _is_to_thread(func: ast.expr) -> bool:
+def _is_to_thread(func: ast.expr, aliases: frozenset[str] = frozenset()) -> bool:
+    """``to_thread``, or the name it is imported under in this module (``_to_thread_aliases``)."""
     name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-    return name == "to_thread"
+    return name == "to_thread" or (isinstance(func, ast.Name) and func.id in aliases)
 
 
 def _input_call_sites(root: Optional[Path] = None) -> List[Tuple[cl.Site, bool]]:
@@ -218,13 +220,14 @@ def _input_call_sites(root: Optional[Path] = None) -> List[Tuple[cl.Site, bool]]
     unanalysable: List[str] = []
     for module in cl.parse_sources(root):
         names = _SeamNames(module.tree)
+        aliases = _to_thread_aliases(module.tree)
         seen: set = set()
         for node in ast.walk(module.tree):
             if not isinstance(node, ast.Call):
                 continue
             target: ast.AST = node.func
             seam = names.seam_function(node.func)
-            if seam is None and _is_to_thread(node.func) and node.args:
+            if seam is None and _is_to_thread(node.func, aliases) and node.args:
                 target = node.args[0]
                 seam = names.seam_function(target)
             if seam is None:
@@ -341,6 +344,27 @@ def test_census_resolves_module_and_function_aliases(tmp_path: Path) -> None:
         ("pkg/aliased.py", "send_input"),
         ("pkg/aliased.py", "dispatch_input"),
     }
+
+
+def test_census_reads_a_hop_through_an_aliased_to_thread(tmp_path: Path) -> None:
+    """``from asyncio import to_thread as tt`` is the same hop as ``asyncio.to_thread``."""
+    root = _package(
+        tmp_path,
+        hopped="""
+        from asyncio import to_thread as tt
+        from cli_agent_orchestrator.services import terminal_service as ts
+
+
+        async def a(t):
+            await tt(ts.send_input, t, "x")
+
+
+        async def b(t):
+            await tt(ts.send_input, t, "x", orchestration_type="assign")
+        """,
+    )
+    sites = _input_call_sites(root)
+    assert [tagged for _, tagged in sorted(sites, key=lambda s: s[0].line)] == [False, True]
 
 
 def test_census_flags_a_laundered_alias(tmp_path: Path) -> None:
