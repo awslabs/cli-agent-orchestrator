@@ -6,10 +6,17 @@ tree itself, so collection paid for the same ~360 parses four or five times per
 xdist worker (about 2.7 s each time, measured locally). Routing them through
 :func:`parse_file` makes that one parse per file per process.
 
-``test/test_http_only_boundary.py`` does not use this: it is owned in
-``.github/CODEOWNERS``, and routing its input through an unowned helper would
-let an edit here weaken that gate without the owners' review. Keep owned gates
-parsing inline.
+This helper is owned in ``.github/CODEOWNERS`` (``@awslabs/multiq``), so an edit
+here gets the owners' review. Of the tests that read it, ``test_bearer_call_site_census.py``
+and ``test_launch_path_invariant.py`` are owned too; ``test_mcp_identity_writers.py``
+and ``callsite_lint.py`` (which ``test_callsite_lint_rules.py`` runs) are not.
+
+``test/test_http_only_boundary.py`` is owned and still parses inline, from its own
+``_parse``. It could use :func:`parse_file`: its walkers only read the trees, and the
+one test that writes files to disk (``test_derivation_finds_exactly_the_modules_that_name_a_client``,
+under ``tmp_path``) would get a fresh parse, because ``_load`` serves from the cache
+only files under ``CACHE_ROOT``. It has not been moved, and moving it is a separate
+change. Until then an edit here cannot change what that gate sees.
 
 The trees are shared between callers, so treat them as read-only. Nothing that
 uses this module mutates a node; a walker that needs to (``.parent`` links,
