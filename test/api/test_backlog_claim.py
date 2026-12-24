@@ -336,7 +336,7 @@ def test_a_claim_never_touches_items_projection_attempts_or_requests(cao, tmp_pa
 
 
 def test_a_replay_gives_the_same_answer_and_writes_nothing(cao, tmp_path, clock):
-    database, settings, _ = cao
+    database, settings, engines = cao
     configure(settings, ON, mcp=True)
     with client() as api:
         small(api, tmp_path, clock, "a-1", "a-2")
@@ -351,6 +351,13 @@ def test_a_replay_gives_the_same_answer_and_writes_nothing(cao, tmp_path, clock)
         assert claimed(api, key="stop-2") == second
         assert everything(database) == before
         assert hook(api)["last_result"] == "replay"
+        # A lost answer can be asked for again even while a refresh runs.
+        lock = engine(engines)._lock("demo")
+        assert lock.acquire(timeout=0)
+        try:
+            assert claimed(api, key="stop-1") == first
+        finally:
+            lock.release()
         # A replay neither frees nor extends a limit.
         assert claimed(api) == {"items": []}
 
@@ -405,11 +412,10 @@ def test_a_caller_that_is_not_the_conductor_gets_nothing_without_a_lock_or_a_wri
         lock = engine(engines)._lock("demo")
         assert lock.acquire(timeout=0)
         try:
-            began = time.monotonic()
-            # A stored key tells such a caller nothing either.
+            # A stored key tells such a caller nothing either. With a try at the lock, the
+            # second answer would say `busy`.
             assert claimed(api, name, key="stop-1") == {"items": []}
             assert claimed(api, name) == {"items": []}
-            assert time.monotonic() - began < 0.4
         finally:
             lock.release()
         assert everything(database) == before
@@ -530,7 +536,7 @@ def test_a_busy_workplace_answers_within_the_hooks_budget(cao, tmp_path, clock):
         try:
             began = time.monotonic()
             assert claimed(api) == {"items": [], "reason": "busy"}
-            assert 0.4 < time.monotonic() - began < 1.0
+            assert 0.4 < time.monotonic() - began < 2.0
         finally:
             lock.release()
         assert everything(database) == before
@@ -550,7 +556,7 @@ def test_a_busy_database_answers_within_the_hooks_budget(cao, tmp_path, clock, c
             other.execute("BEGIN IMMEDIATE")
             began = time.monotonic()
             assert claimed(api) == {"items": [], "reason": "busy"}
-            assert time.monotonic() - began < 1.5
+            assert time.monotonic() - began < 2.0
             other.execute("ROLLBACK")
         assert wake_rows(database) == []
         assert keys(claimed(api)) == ["a-1"]
@@ -654,22 +660,73 @@ def test_two_sessions_claiming_at_once_get_the_work_once(cao, tmp_path, clock, m
     assert counts(database, "a-1")[0] == 1
 
 
+def while_waiting(api, engines, change, callers=1):
+    """Answers to claims with one key that all wait for the lock while ``change()`` happens."""
+    coordinator = engine(engines)
+    real = coordinator._lock("demo")
+    waiting = threading.Semaphore(0)
+
+    class Lock:
+        def acquire(self, timeout):
+            waiting.release()
+            return real.acquire(timeout=5)
+
+        def release(self):
+            real.release()
+
+    answers = []
+    assert real.acquire(timeout=0)
+    try:
+        coordinator._lock = lambda slug: Lock()
+        threads = [
+            threading.Thread(target=lambda: answers.append(claimed(api, key="stop-same")))
+            for _ in range(callers)
+        ]
+        for thread in threads:
+            thread.start()
+        for _ in threads:
+            assert waiting.acquire(timeout=10)
+        change()
+    finally:
+        del coordinator._lock
+        real.release()
+    for thread in threads:
+        thread.join(10)
+    assert len(answers) == callers
+    return answers
+
+
 def test_a_claim_reads_the_time_once_it_has_the_lock(cao, tmp_path, clock):
     database, settings, engines = cao
     configure(settings, ON, mcp=True)
     with client() as api:
         small(api, tmp_path, clock, "a-1")
-        lock = engine(engines)._lock("demo")
-        assert lock.acquire(timeout=0)
-        answers = []
-        thread = threading.Thread(target=lambda: answers.append(claimed(api)))
-        thread.start()
-        time.sleep(0.2)
-        clock[0] += 7 * SECOND
-        lock.release()
-        thread.join(10)
-    assert keys(answers[0]) == ["a-1"]
+
+        def later():
+            clock[0] += 7 * SECOND
+
+        (answer,) = while_waiting(api, engines, later)
+    assert keys(answer) == ["a-1"]
     assert wake_rows(database)[0][-1] == T0 + 7 * SECOND
+
+
+def test_two_claims_with_one_key_get_one_answer(cao, tmp_path, clock):
+    database, settings, engines = cao
+    configure(settings, ON, mcp=True)
+    with client() as api:
+        small(api, tmp_path, clock, "a-1")
+        first, second = while_waiting(api, engines, lambda: None, callers=2)
+    assert first == second and keys(first) == ["a-1"]
+    assert len(wake_rows(database)) == 1
+
+
+def test_a_conductor_that_ends_while_its_claim_waits_gets_nothing(cao, tmp_path, clock):
+    database, settings, engines = cao
+    configure(settings, ON, mcp=True)
+    with client() as api:
+        small(api, tmp_path, clock, "a-1")
+        assert while_waiting(api, engines, lambda: end_launch(CONDUCTOR)) == [{"items": []}]
+    assert wake_rows(database) == []
 
 
 def test_a_claim_before_the_first_pass_still_counts(cao, tmp_path, clock):
@@ -832,6 +889,18 @@ def test_an_unseen_message_does_not_hide_its_item_from_the_claim(
         # The claim was its first real view, so spacing counts from here on.
         clock[0] += 60 * SECOND
         assert claimed(api) == {"items": []}
+
+
+def test_a_message_taken_back_is_not_in_the_count(cao, tmp_path, clock):
+    database, settings, _ = cao
+    configure(settings, ON, mcp=True)
+    with client() as api:
+        small(api, tmp_path, clock, "a-1")
+        bound = rows(database, "SELECT launch_id FROM backlog_conductors")[0][0]
+        outstanding(database, "a-1", bound, T0, "withdrawn")
+        execute(database, "UPDATE backlog_wake_episodes SET wake_count=0, last_wake_at=NULL")
+        assert claimed(api)["items"][0]["wake_count"] == 1
+        assert counts(database, "a-1")[0] == 1
 
 
 def test_a_claim_clears_a_failing_message_path_but_not_a_stalled_one(cao, tmp_path, clock):

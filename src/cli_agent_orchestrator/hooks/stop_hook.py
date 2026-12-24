@@ -41,7 +41,7 @@ def main() -> None:
 
 
 def _debug(outcome: str) -> None:
-    if os.environ.get("CAO_HOOK_DEBUG") == "1" and sys.stderr is not None:
+    if os.environ.get("CAO_HOOK_DEBUG") == "1":
         sys.stderr.write(f"cao-stop-hook: {outcome}\n")
         sys.stderr.flush()
 

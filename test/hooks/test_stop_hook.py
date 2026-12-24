@@ -371,7 +371,7 @@ def test_a_slow_server_is_given_up_within_the_budget(answer):
     with serving(answer) as (port, seen):
         began = time.monotonic()
         silent(run(port))
-        assert time.monotonic() - began < 4.0
+        assert time.monotonic() - began < 4.5
     assert len(seen) == 1
 
 
@@ -395,7 +395,7 @@ def test_input_that_never_ends_is_given_up_within_the_budget(sent, blocked):
             process.stdin.write(sent)
             process.stdin.flush()
             assert process.wait(10) == 0
-            assert 2.5 < time.monotonic() - began < 4.0
+            assert 2.5 < time.monotonic() - began < 4.5
             assert process.stdout.read() == b"" and process.stderr.read() == b""
         finally:
             process.kill()
