@@ -20,5 +20,5 @@
     },
     "typeRoots": ["node_modules/@types", "node_modules"]
   },
-  "include": ["src", "test", "../../shelf-core/ui", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "test", "scripts", "../../shelf-core/ui", "vite.config.ts", "vitest.config.ts"]
 }
