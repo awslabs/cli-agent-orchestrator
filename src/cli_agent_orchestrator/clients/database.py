@@ -6051,6 +6051,35 @@ def list_untracked_messages() -> List[InboxMessage]:
         return _read_each(query, InboxModel, _inbox_message_from_row)
 
 
+def list_waits_without_a_task() -> List[Tuple[int, int]]:
+    """OPEN edges of workers created without a task, each with the first message they can wait for.
+
+    That is the caller's oldest message to the worker since then that has no edge of its own.
+    ``take_over_state`` leaves out an edge that has started, or has a message or a reply.
+    """
+    with SessionLocal() as db:
+        edge, message, own = DelegationEdgeModel, InboxModel, aliased(DelegationEdgeModel)
+        rows = (
+            db.query(edge.id, func.min(message.id))
+            .join(TerminalModel, TerminalModel.id == edge.worker_id)
+            .join(
+                message,
+                and_(message.sender_id == edge.caller_id, message.receiver_id == edge.worker_id),
+            )
+            .outerjoin(own, own.message_id == message.id)
+            .filter(
+                edge.state == EdgeState.OPEN.value,
+                TerminalModel.initial_delivery_json.is_(None),
+                message.is_system_notice == 0,
+                message.status != MessageStatus.FAILED.value,
+                message.created_at >= edge.created_at,
+                own.id.is_(None),
+            )
+            .group_by(edge.id)
+        )
+        return [(edge_id, message_id) for edge_id, message_id in rows]
+
+
 def list_failed_wait_messages() -> List[InboxMessage]:
     """The FAILED messages that hold an OPEN edge and may not be reported yet, oldest first."""
     with SessionLocal() as db:

@@ -60,7 +60,7 @@ from cli_agent_orchestrator.clients.database import (
     list_unarmed_assign_edges,
     list_unreadable_messages,
     list_untracked_messages,
-    mark_assign_edges_delivered,
+    list_waits_without_a_task,
     mark_message_edges_delivered,
     mark_reply_in_flight,
     newest_replies,
@@ -1015,6 +1015,9 @@ def _resume_waits(_registry: PluginRegistry | None) -> None:
         logger.warning("Skipped inbox rows with an unknown status or date: %s", unreadable)
         with _keep_going("their waits"):
             clear_reply_in_flight(unreadable, keep_open=True)  # failures are reported later
+    for edge_id, message_id in list_waits_without_a_task():
+        with _keep_going(f"wait {edge_id}"):
+            take_over_state(edge_id, message_id)
     arm_typed_edges()
     replies, terminals = newest_replies(), list_terminal_ids()
     for edge in list_open_edges():
@@ -1025,7 +1028,7 @@ def _resume_waits(_registry: PluginRegistry | None) -> None:
             if reply_id > (edge.reply_message_id or 0):
                 mark_reply_in_flight(edge.id, reply_id)
             if _first_task_state(edge) == "delivered":
-                mark_assign_edges_delivered(edge.worker_id)
+                take_over_state(edge.id)
 
 
 def _open_missing_waits(_registry: PluginRegistry | None) -> None:

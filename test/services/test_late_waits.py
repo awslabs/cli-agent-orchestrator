@@ -4,6 +4,7 @@ The real database, edge rules, delivery, completion check and restart repair run
 Only the pane is simulated (see ``pane`` in ``test_two_callers_one_answer``).
 """
 
+from datetime import timedelta
 from test.services.test_restart_waits import ServerStopped, _fails_once
 from test.services.test_two_callers_one_answer import pane  # noqa: F401
 from test.services.test_two_callers_one_answer import MAYBE, S, W, X, _ask, _received
@@ -58,6 +59,26 @@ def _waits():
     return db.list_open_edges_out_of(S)
 
 
+def _old_wait(message_id=None):
+    """A wait as an older version left it: open, and nothing will start it."""
+    with db.SessionLocal() as session:
+        session.add(
+            db.DelegationEdgeModel(
+                caller_id=S, worker_id=W, source="assign", state="open", reason="no_callback"
+            )
+            if message_id is None
+            else db.DelegationEdgeModel(
+                caller_id=S,
+                worker_id=W,
+                source="send_message",
+                state="open",
+                reason="no_callback",
+                message_id=message_id,
+            )
+        )
+        session.commit()
+
+
 def _went_idle(notices, unsure=False):
     """``unsure``: W was sent something else too, so the notice has to say that."""
     (notice,) = notices
@@ -81,13 +102,18 @@ def test_the_wait_starts_whether_the_task_or_the_wait_came_first(pane, first):  
     assert _waits() == []
 
 
+@pytest.mark.parametrize("restarted", [False, True])
 @pytest.mark.parametrize("arrived", [True, False])
-def test_an_answer_from_before_the_wait_counts(pane, arrived):  # noqa: F811
+def test_an_answer_from_before_the_wait_counts(pane, arrived, restarted):  # noqa: F811
     _first_task("delivered")
     answer = db.create_inbox_message(W, S, "the answer").id
     if arrived:
         db.update_message_status(answer, MessageStatus.DELIVERED)
-    _open()
+    if restarted:
+        _old_wait()
+        svc.recover_waits_after_restart()
+    else:
+        _open()
     if not arrived:
         assert _tells(pane) == []
         db.update_message_status(answer, MessageStatus.DELIVERED)
@@ -329,7 +355,7 @@ def test_an_answer_after_other_questions_is_marked_as_uncertain(pane):  # noqa: 
 
 
 @pytest.mark.parametrize("asks", ["and waits", "without waiting"])
-@pytest.mark.parametrize("taken_over", ["by the message"])
+@pytest.mark.parametrize("taken_over", ["by the message", "at the next start"])
 def test_an_answer_to_another_agent_since_the_task_is_marked_too(  # noqa: F811
     pane, taken_over, asks
 ):
@@ -666,3 +692,97 @@ def test_a_wait_that_ends_while_it_opens_is_recorded(pane, monkeypatch, own_task
     assert _waits() == []
     assert events == [(db.find_any_edge(S, W).id, EdgeState.REPLIED)]
     assert labels == [[S]]
+
+
+# Waits that an older version left behind
+
+
+@pytest.mark.parametrize("name", ["task", "worker gone", "follow-up", "no task", "no task, queued"])
+def test_the_next_start_repairs_a_wait_that_is_stuck_already(pane, name):  # noqa: F811
+    if name == "task":
+        _first_task("delivered")
+        _old_wait()
+    elif name == "worker gone":
+        _old_wait()
+        db.delete_terminal(W, end_reason="deleted")
+    elif name == "follow-up":
+        sent = db.create_inbox_message(S, W, "one more thing").id
+        assert pane.box.deliver_pending(W) == 1
+        _old_wait(sent)
+    else:
+        _old_wait()
+        sent = db.create_inbox_message(S, W, "the task").id
+        if name == "no task":
+            db.create_inbox_message(S, W, "and this")
+            for _ in range(2):
+                assert pane.box.deliver_pending(W) == 1
+                pane.answers("a note", W)
+    svc.recover_waits_after_restart()
+    if name == "no task":
+        assert [wait.message_id for wait in _waits()] == [sent]
+    svc.recover_waits_after_restart()
+    while db.get_pending_messages(W, limit=1):
+        assert pane.box.deliver_pending(W) == 1
+        pane.answers("a note", W)
+    _told_once(pane, name, unsure=name == "no task")  # W was sent a second message
+
+
+@pytest.mark.parametrize("sent", [None, "failed", "notice", "before the create", "from X"])
+def test_a_start_leaves_a_wait_without_a_task_alone(pane, sent):  # noqa: F811
+    message = None
+    if sent:
+        message = db.create_inbox_message(
+            X if sent == "from X" else S, W, "a text", is_system_notice=sent == "notice"
+        ).id
+        failed = sent == "failed"
+        db.update_message_status(
+            message, MessageStatus.FAILED if failed else MessageStatus.DELIVERED
+        )
+    _old_wait()
+    if sent and sent != "before the create":
+        with db.SessionLocal() as session:
+            row = session.get(db.DelegationEdgeModel, _waits()[0].id)
+            row.created_at -= timedelta(minutes=1)
+            session.commit()
+    svc.recover_waits_after_restart()
+    (wait,) = _waits()
+    assert wait.message_id is None and wait.delivered_at is None
+
+
+def test_an_answered_wait_without_a_task_ends_at_the_next_start(pane):  # noqa: F811
+    _old_wait()
+    sent = db.create_inbox_message(S, W, "the task").id
+    answer = db.create_inbox_message(W, S, "the answer").id
+    for message in (sent, answer):
+        db.update_message_status(message, MessageStatus.DELIVERED)
+    svc.recover_waits_after_restart()
+    assert _tells(pane) == []
+    assert _waits() == []
+
+
+def test_a_message_does_not_take_over_a_wait_that_a_note_is_about_to_end(pane):  # noqa: F811
+    """The server stopped after it stored S's message. The note ends S's old wait, not the new one."""
+    _open()
+    note = _ask(W, "ready", receiver=S, expect_reply=False)
+    db.create_inbox_message(S, W, "the task")
+    svc.recover_waits_after_restart()
+    db.update_message_status(note, MessageStatus.DELIVERED)
+    db.close_edges_replied_by([note])
+    assert pane.box.deliver_pending(W) == 1
+    assert _went_idle(_tells(pane))
+    assert _waits() == []
+
+
+def test_a_start_leaves_the_wait_for_a_task_that_was_cut_off_alone(pane):  # noqa: F811
+    """S hears that the task was not delivered. Its follow-up does not take the wait over."""
+    _first_task("failed", kind="interrupted")
+    _old_wait()
+    db.create_inbox_message(S, W, "one more thing")
+    assert db.list_waits_without_a_task() == []
+
+
+def test_a_message_with_a_wait_of_its_own_takes_no_other(pane):  # noqa: F811
+    _old_wait()
+    sent = db.create_inbox_message(S, W, "the task").id
+    _old_wait(sent)
+    assert db.list_waits_without_a_task() == []
