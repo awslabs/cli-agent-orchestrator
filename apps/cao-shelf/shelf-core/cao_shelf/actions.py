@@ -156,9 +156,7 @@ _RE_KIRO_IDENTITY = re.compile(r"^Kiro agent identity not confirmed for '")
 _RE_KIRO_WRONG = re.compile(r"^Kiro started agent '[^']+' instead of '")
 
 
-def _classify_start_error(
-    cao_body: bytes, request_provider: Optional[str]
-) -> Tuple[str, str]:
+def _classify_start_error(cao_body: bytes, request_provider: Optional[str]) -> Tuple[str, str]:
     """Classify a CAO start error and return ``(reason, fixed_message)``.
 
     Matches anchored regexes from CAO's raise sites, never bare substrings.

@@ -973,9 +973,7 @@ def _make_cao_fail(rig: ActionsRig, status: int, detail: str) -> None:
     """Replace the FakeCao POST /sessions handler to return an error."""
     real_route = rig.cao._route
 
-    def failing_route(
-        method: str, path: str, query: Dict[str, str], body: Any
-    ) -> Any:
+    def failing_route(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
         if method == "POST" and path == "/sessions":
             return status, {"detail": detail}
         return real_route(method, path, query, body)
@@ -1012,9 +1010,7 @@ def test_start_error_directory_cannot_be_used(rig: ActionsRig) -> None:
 
 
 def test_start_error_directory_must_be_absolute(rig: ActionsRig) -> None:
-    _make_cao_fail(
-        rig, 400, "Working directory must be an absolute path, got 'relative/path'"
-    )
+    _make_cao_fail(rig, 400, "Working directory must be an absolute path, got 'relative/path'")
     e = err(rig.actions.start, _start_body())
     assert e.detail["reason"] == "directory_missing"
 
