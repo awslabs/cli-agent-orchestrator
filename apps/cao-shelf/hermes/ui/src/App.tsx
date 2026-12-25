@@ -31,9 +31,19 @@ const hostTimer: PollTimer = {
   },
 }
 
+const CLOCK_MS = 15000
+
+/** `Date.now()`, refreshed every `ms` on the host's interval timer (stopped when the page unloads). */
+function useClock(ms: number): number {
+  const [t, setT] = useState(() => Date.now())
+  useEffect(() => ctxSetInterval(() => setT(Date.now()), ms), [ms])
+  return t
+}
+
 function ShelfPage() {
   const [tiers, setTiers] = useState<TierVisibility>(loadTiers)
   const [notice, setNotice] = useState('')
+  const [needsNotice, setNeedsNotice] = useState('')
   const [startOpen, setStartOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -53,7 +63,7 @@ function ShelfPage() {
   const api: ShelfApi = useMemo(() => makeApi(getCtx().rest), [])
   // a full read every time, as the page did before it used the shared poll
   const apiFn = useMemo(() => () => api.shelf(null), [api])
-  const { data, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: true, timer: hostTimer })
+  const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: true, timer: hostTimer })
   const shelf = data as ShelfResponse | null
   const loadError = error ? error.message : ''
 
@@ -61,16 +71,27 @@ function ShelfPage() {
   const visible = sessions.filter(s => tiers[s.tier])
   const needsYou = (shelf && shelf.counts && shelf.counts.by_tier.needs_you) || 0
 
-  // a session that moves into "needs you" is said once in the live region
+  // A session that moves into "needs you" is said once in the live region. The sentence is its own
+  // text, apart from the action notices, and is cleared on the next read without a new one, so a
+  // session that leaves the tier and comes back changes the region again and is said again.
   useEffect(() => {
     if (!shelf) return
     const now = new Set(sessions.filter(s => s.tier === 'needs_you').map(s => s.name))
-    if (prevNeeds.current) {
-      const fresh = [...now].filter(n => !prevNeeds.current!.has(n))
-      if (fresh.length > 0) setNotice(`${fresh.join(', ')} needs you`)
-    }
+    const fresh = prevNeeds.current ? [...now].filter(n => !prevNeeds.current!.has(n)) : []
+    setNeedsNotice(fresh.length > 0 ? `${fresh.join(', ')} needs you` : '')
     prevNeeds.current = now
   }, [shelf, sessions])
+
+  // The page's clock, on the host's interval timer: the backend's time as of the last read, moved
+  // on by this page's own elapsed time, so history ages keep moving while the page stays open.
+  const tickMs = useClock(CLOCK_MS)
+  const generatedAt = shelf ? shelf.generated_at : undefined
+  const now = useMemo(() => {
+    if (!generatedAt) return new Date(tickMs).toISOString()
+    const base = Date.parse(generatedAt)
+    if (Number.isNaN(base)) return new Date(tickMs).toISOString()
+    return new Date(Math.max(base, tickMs - (receivedAt - base))).toISOString()
+  }, [generatedAt, receivedAt, tickMs])
   const cao = (shelf && shelf.cao) || ({} as ShelfResponse['cao'])
   const everRead = Boolean(shelf && shelf.last_good_at)
   const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead
@@ -87,8 +108,8 @@ function ShelfPage() {
     reasonId: undefined,
     announce: setNotice,
     refresh,
-    now: new Date().toISOString(),
-  }), [api, disabledReason, refresh])
+    now,
+  }), [api, disabledReason, refresh, now])
 
   return (
     <ShelfContext.Provider value={ctx}>
@@ -126,7 +147,8 @@ function ShelfPage() {
         ) : null}
         {loadError ? <div className="text-destructive">{loadError}</div> : null}
         <div className="text-(--ui-text-secondary)" role="status" aria-live="polite" data-testid="live-region">
-          {notice}
+          {notice ? <div>{notice}</div> : null}
+          {needsNotice ? <div data-testid="needs-notice">{needsNotice}</div> : null}
         </div>
         {shelf && shelf.counts ? (
           <>

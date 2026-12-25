@@ -73,7 +73,8 @@ export function SessionCard({ session, onNotice }: {
           ) : null}
         </div>
         <div className="flex items-center gap-1">
-          {/* history is a read, so it stays on while CAO is down: the backend answers from its cache */}
+          {/* history is a read, so it stays on while CAO is down; the backend reads the inbox again
+              when its cache is older than 15 s, and then the drawer shows that read error */}
           <Button variant="ghost" size="xs" aria-expanded={hist} onClick={() => setHist(h => !h)}>
             {`History${session.history_count == null ? '' : ` (${session.history_count})`}`}
           </Button>

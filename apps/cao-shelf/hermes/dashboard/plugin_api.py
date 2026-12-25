@@ -258,13 +258,17 @@ def history_all() -> Dict[str, Any]:
 @router.get("/sessions/{name}/history")
 @_guard
 def history(name: str) -> Dict[str, Any]:
-    return runtime()[2].history(check_name(name))
+    # checked before runtime(), so a bad name never builds the runtime or starts its poller
+    bare = check_name(name)
+    return runtime()[2].history(bare)
 
 
 @router.get("/sessions/{name}/history/{terminal_id}/rows")
 @_guard
 def history_rows(name: str, terminal_id: str) -> Dict[str, Any]:
-    return runtime()[2].history_rows(check_name(name), check_terminal_id(terminal_id))
+    bare = check_name(name)
+    tid = check_terminal_id(terminal_id)
+    return runtime()[2].history_rows(bare, tid)
 
 
 @router.get("/terminals/{terminal_id}/prompt")

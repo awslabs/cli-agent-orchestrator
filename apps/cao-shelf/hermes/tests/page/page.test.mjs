@@ -758,3 +758,86 @@ test('the status line counts terminals by status, so idle is not read as running
     '4 terminals: 1 processing, 1 waiting for you, 1 in error, 1 idle. Idle is not running.'
   )
 })
+
+// ------------------------------------------------------------------- phase 2b: review follow-ups
+test('history ages move with the page clock while the page stays open', async () => {
+  const realNow = Date.now
+  const t0 = realNow()
+  const closedAt = new Date(t0).toISOString()
+  try {
+    Date.now = () => t0
+    await mount({
+      'GET /shelf': () => shelf(UP, [session('pay', { history_count: 1 })]),
+      'GET /sessions/pay/history': () => ({
+        session: 'pay', source: 'inbox_rows', complete: true, window_rows: 100, rows_seen: 1,
+        closed: [{ terminal_id: '0a1b2c3d', label: null, rows: 1, first_at: closedAt, last_at: closedAt, last_status: 'delivered' }],
+        external_senders: []
+      })
+    })
+    await click(button('History (1)'))
+    assert.ok(text().includes('last message <1 min ago'))
+    Date.now = () => t0 + 2 * 3600 * 1000
+    await tick(15000)
+    assert.ok(text().includes('last message 2 h ago'), 'the age moved on with the clock')
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('the inbox rows say they are the newest rows, up to 3', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay', { history_count: 1 })]),
+    'GET /sessions/pay/history': () => ({
+      session: 'pay', source: 'inbox_rows', complete: true, window_rows: 100, rows_seen: 10,
+      closed: [{ terminal_id: '0a1b2c3d', label: null, rows: 10, first_at: READ_AT, last_at: READ_AT, last_status: 'delivered' }],
+      external_senders: []
+    }),
+    'GET /sessions/pay/history/0a1b2c3d/rows': () => ({ rows: [1, 2, 3].map(id => ({ id, created_at: READ_AT, status: 'delivered', text: `r${id}` })) })
+  })
+  await click(button('History (1)'))
+  await click(button('inbox rows'))
+  assert.ok(document.querySelector('[data-testid=history-rows]').textContent.includes('The newest rows, up to 3:'))
+})
+
+test('settings: the fields are off while a save is pending, so a later edit is not overwritten', async () => {
+  const config = { cao_url: 'http://127.0.0.1:9889', poll_seconds: 5, warm_hours: 1, stale_hours: 24, persist_history: false }
+  let answer
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay')]),
+    'GET /config': () => config,
+    'PUT /config': body => new Promise(resolve => { answer = () => resolve(body) })
+  })
+  await click(button('Settings'))
+  const form = document.querySelector('form[aria-label=Settings]')
+  const url = () => form.querySelector('input:not([type=number]):not([type=checkbox])')
+  await type(url(), 'http://localhost:9890')
+  await act(async () => form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+  await flush()
+  assert.ok(url().matches(':disabled'), 'the address field is off while the save is pending')
+  assert.equal(button('Save').disabled, true)
+  await type(url(), 'http://localhost:9999')
+  assert.equal(url().value, 'http://localhost:9890', 'an edit during the save is not taken')
+  await act(async () => answer())
+  await flush()
+  assert.ok(!url().matches(':disabled'), 'the field is on again after the answer')
+  assert.equal(url().value, 'http://localhost:9890')
+})
+
+test('live region: live, needs you, live, needs you again is said twice', async () => {
+  let data = tiered([session('a')])
+  await mount({ 'GET /shelf': () => data })
+  const live = document.querySelector('[data-testid=live-region]')
+  const poll = async () => {
+    for (const t of [...ticks].filter(t => t.ms !== 15000)) await act(async () => t.fn())
+    await flush()
+  }
+  data = tiered([session('a', { tier: 'needs_you' })])
+  await poll()
+  assert.equal(live.textContent, 'a needs you')
+  data = tiered([session('a')])
+  await poll()
+  assert.equal(live.textContent, '', 'cleared when nothing new needs you')
+  data = tiered([session('a', { tier: 'needs_you' })])
+  await poll()
+  assert.equal(live.textContent, 'a needs you', 'said again on re-entry')
+})

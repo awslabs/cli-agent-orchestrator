@@ -25,6 +25,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
   }, [api])
 
   const set = <K extends keyof Config>(k: K, v: Config[K]) => {
+    if (busy) return // the fields are off while a save is pending
     if (cfg) setCfg({ ...cfg, [k]: v })
     setSaved(false)
   }
@@ -61,7 +62,8 @@ export function Settings({ onClose }: { onClose: () => void }) {
       <div className="font-medium">Settings</div>
       {!cfg && !error ? <div className="text-(--ui-text-tertiary)">Loading…</div> : null}
       {cfg ? (
-        <>
+        // off while a save is pending, so an edit made then cannot be overwritten by the answer
+        <fieldset className="contents" disabled={busy}>
           <div className={field}>
             <label htmlFor={`${id}-u`}>CAO address</label>
             <Input id={`${id}-u`} value={cfg.cao_url} aria-describedby={`${id}-uh`} onChange={e => set('cao_url', e.target.value)} />
@@ -85,7 +87,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
             <input type="checkbox" checked={cfg.persist_history} onChange={e => set('persist_history', e.target.checked)} />
             {REMEMBER}
           </label>
-        </>
+        </fieldset>
       ) : null}
       {error ? <div className="text-destructive" role="alert">{error}</div> : null}
       {saved ? <div role="status">Saved.</div> : null}

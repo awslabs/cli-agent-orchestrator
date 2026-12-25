@@ -193,6 +193,7 @@ Use the `PUT /api/plugins/cao-shelf/config` route above.
      say there are no sessions.
    - CAO down and an earlier read: the page shows that read and says so.
    - In both cases, **Start**, **Ask**, **Answer** and **Stop** are off until CAO answers again.
+
    When a session needs you, the title shows **NEEDS YOU: *N***. The Hermes sidebar has no
    count for a plugin item, so the count is in the page header.
 2. Read the tier buttons. Each gives the number of sessions in one tier: Needs you, Live,
@@ -212,7 +213,7 @@ helpers from the conductor's inbox rows.
 
 1. Click **History** on a card. The number is the count of closed helpers. The drawer lists
    each closed helper, its row count, its last message time and its last status.
-2. Click **inbox rows** to read the rows of one helper.
+2. Click **inbox rows** to read the 3 newest rows of one helper.
 3. Click **All history** under the cards to see the closed helpers of every session, newest
    first.
 
@@ -297,10 +298,10 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 
 | You see | Cause and fix |
 |---|---|
-| "CAO is not reachable" and no sessions | Start `cao-server` or fix `cao_url` with `PUT /api/plugins/cao-shelf/config`. |
+| "CAO is not reachable" and no sessions | Start `cao-server`, or fix the CAO address in **Settings** (or with `PUT /api/plugins/cao-shelf/config`). |
 | CAO down with an earlier read | The page shows the old read and says so. It recovers when CAO returns. |
 | Start, Ask, Answer, Stop are off | CAO is not answering. Start it or wait for it to return. |
-| "forbidden_host" after changing the address | `cao_url` must be `http://` and loopback only. Use `PUT /api/plugins/cao-shelf/config` to fix it. |
+| "forbidden_host" after changing the address | `cao_url` must be `http://` and loopback only. Fix it in **Settings** (or with `PUT /api/plugins/cao-shelf/config`). |
 | "<name> is no longer waiting" | The terminal left `waiting_user_answer`. Nothing sent. |
 | "<name> asks something new" | The prompt changed. Read the new question and answer again. |
 | "answered moments ago" | Same prompt answered in last 30 s. Wait and try again. |

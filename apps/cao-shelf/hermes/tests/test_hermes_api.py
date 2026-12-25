@@ -319,15 +319,25 @@ def test_each_read_route_asks_the_right_part_of_the_runtime(client, recorded, pa
         "/sessions/payments-fix/history/0a1b2c3/rows",
     ],
 )
-def test_history_routes_refuse_a_bad_name_or_terminal_id_before_the_runtime(client, recorded, path):
+def test_history_routes_refuse_a_bad_name_or_terminal_id_before_the_runtime(
+    client, monkeypatch, path
+):
+    built = []
+
+    def runtime():  # building the runtime makes its data directory and starts a poller
+        built.append(path)
+        raise RuntimeError("the runtime must not be built for a bad request")
+
+    monkeypatch.setattr(plugin_api, "runtime", runtime)
     response = client.get(f"/api/plugins/cao-shelf{path}")
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_request"
-    assert recorded == []
+    assert built == []
 
 
-def test_history_rows_of_an_unknown_helper_is_not_found(client):
-    # CAO is down in this fixture, so the session has no closed helpers.
+def test_history_rows_of_an_unknown_session_is_not_found(client):
+    # CAO is down in this fixture, so no session is known. The "no such closed helper" branch of a
+    # known session is covered with the shared package (shelf-core/tests).
     response = client.get("/api/plugins/cao-shelf/sessions/payments-fix/history/0a1b2c3d/rows")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"

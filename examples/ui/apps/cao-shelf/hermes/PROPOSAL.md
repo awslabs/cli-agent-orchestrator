@@ -43,17 +43,17 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 
 | # | Feature | Kiro Crew file:line | Hermes file:line | Gap |
 |---|---------|---------------------|------------------|-----|
-| 1 | Shelf page (tiers, cards, counts) | `ui/src/App.tsx:67-296` | `ui/src/App.tsx:31-131` | Hermes page lacks tier toggles, nav badge, live region, stale dimming. |
+| 1 | Shelf page (tiers, cards, counts) | `ui/src/App.tsx:67-296` | `ui/src/App.tsx:43-204` | Parity since phase 2b, except the nav badge (row 10). |
 | 2 | Ask conductor | `ui/src/components/AskForm.tsx:1-82` | `ui/src/components/SessionCard.tsx:35-45` | Parity. Both call `Actions.ask` (`cao_shelf/actions.py:285-314`). |
 | 3 | Answer terminal | `ui/src/components/AnswerBox.tsx:1-200` | `ui/src/components/AnswerBox.tsx:1-170` | Parity. Both call `Actions.answer` (`actions.py:443-491`). |
 | 4 | Start session | `ui/src/components/StartDialog.tsx:1-172` | `ui/src/components/StartDialog.tsx:1-142` | Parity. No relay option on Hermes. |
 | 5 | Stop / cleanup | `ui/src/components/StopDialog.tsx:1-156` | `ui/src/components/StopDialog.tsx:1-90` | Parity. |
-| 6 | History drawer | `ui/src/components/HistoryDrawer.tsx:1-86` | Backend route exists (`plugin_api.py:251-254`). No UI. | UI missing. |
-| 7 | All history | `ui/src/components/AllHistory.tsx:1-47` | Backend route missing. shelf-core ready. | Route + UI missing. |
-| 8 | Settings panel | `ui/src/components/Settings.tsx:1-86` | Backend routes exist (`plugin_api.py:226-242`). No UI. | UI missing. |
-| 9 | Tier toggles | `ui/src/components/TierToggles.tsx:1-52` | Only a stale toggle (`ui/src/App.tsx:77`). | Per-tier toggles missing. |
-| 10 | Nav badge | `App.tsx:245-248`, `useNavBadge()` | Registered at `ui/src/App.tsx:145-148`, no badge. | `SidebarNavContribution` has no badge field (see §4.5). |
-| 11 | Stale dimming | `App.tsx:117-134` | Missing. | CSS + snapshot logic missing. |
+| 6 | History drawer | `ui/src/components/HistoryDrawer.tsx:1-86` | `ui/src/components/HistoryDrawer.tsx:1-101`; routes `plugin_api.py:258-271`. | Parity (phase 2b). |
+| 7 | All history | `ui/src/components/AllHistory.tsx:1-47` | `ui/src/components/AllHistory.tsx:1-59`; route `plugin_api.py:252-255`. | Parity (phase 2b). |
+| 8 | Settings panel | `ui/src/components/Settings.tsx:1-86` | `ui/src/components/Settings.tsx:1-104`; routes `plugin_api.py:227-243`. | Parity (phase 2b). |
+| 9 | Tier toggles | `ui/src/components/TierToggles.tsx:1-52` | `ui/src/components/TierToggles.tsx:1-46`. | Parity (phase 2b). |
+| 10 | Nav badge | `App.tsx:245-248`, `useNavBadge()` | Registered at `ui/src/App.tsx:217-220`, no badge; the count is in the page header (`ui/src/App.tsx:121-124`). | `SidebarNavContribution` has no badge field (see §4.5). |
+| 11 | Stale dimming | `App.tsx:117-134` | `ui/src/components/SessionCard.tsx` (`opacity-60` on a stale card). | Parity (phase 2b). |
 | 12 | Remote control | `agents/cao-remote-control.json`, `Relays` class, `ChatGateway`/`GatewayClient`, `http.py` relay routes | Missing entirely. `plugin_api.py:48-53` imports neither `relays` nor `gateway`. | Largest gap. Dashboard WebSocket transport (§3.2 Option W), not api_server REST. |
 | 13 | Remote-control agent | `agents/cao-remote-control.json:6-11` (5 tools, bash/fs deny) | No agent. | A locked-down profile replaces it (§3.3). |
 | 14 | Relay risk disclosure | `RISK`/`RISK_DETAIL` in `relays.py` | Missing. | Host-specific text: Kiro Crew keeps its `RISK`/`RISK_DETAIL`; Hermes gets its own `HERMES_RISK`/`HERMES_RISK_DETAIL` (§3.7). |
@@ -66,7 +66,7 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 | 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (2 files, 52 tests) | Missing relay, all-history, profile tests. |
 | 22 | E2E tests | `kiro-crew/e2e/` (14 Playwright journeys) | Missing. | See §6. |
 | 23 | Data files | `data/{config,ledger,relays}.json` | `plugin-data/cao-shelf/{config,ledger}.json` | `relays.json` follows relay work. |
-| 24 | Live region | `App.tsx:239-244` | Missing. | Accessibility gap. |
+| 24 | Live region | `App.tsx:239-244` | `ui/src/App.tsx:149-152`. | Parity (phase 2b). |
 
 ---
 
@@ -76,25 +76,27 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 
 | Hermes route | shelf-core call | Hermes proof |
 |---|---|---|
-| GET `/shelf` | `Poller.shelf(since)` | `plugin_api.py:212-215` |
-| GET `/status` | `Poller.status()` | `plugin_api.py:218-223` |
-| GET `/config` | `ConfigStore.get()` | `plugin_api.py:226-229` |
-| PUT `/config` | `ConfigStore.update(body)` | `plugin_api.py:232-242` |
-| GET `/profiles` | `Actions.profiles()` | `plugin_api.py:245-248` |
-| GET `/sessions/{name}/history` | `Poller.history(name)` | `plugin_api.py:251-254` |
-| GET `/terminals/{id}/prompt` | `Actions.prompt(tid)` | `plugin_api.py:257-260` |
-| POST `/sessions/{name}/ask` | `Actions.ask(name, body)` | `plugin_api.py:263-265` |
-| POST `/terminals/{id}/answer` | `Actions.answer(tid, body)` | `plugin_api.py:268-270` |
-| POST `/sessions` | `Actions.start(body)` | `plugin_api.py:273-275` |
-| POST `/stop/plan` | `Actions.stop_plan(body)` | `plugin_api.py:278-280` |
-| POST `/stop/execute` | `Actions.stop_execute(body)` | `plugin_api.py:283-285` |
+| GET `/shelf` | `Poller.shelf(since)` | `plugin_api.py:213-216` |
+| GET `/status` | `Poller.status()` | `plugin_api.py:219-224` |
+| GET `/config` | `ConfigStore.get()` | `plugin_api.py:227-230` |
+| PUT `/config` | `ConfigStore.update(body)` | `plugin_api.py:233-243` |
+| GET `/profiles` | `Actions.profiles()` | `plugin_api.py:246-249` |
+| GET `/history` | `Poller.history_all()` | `plugin_api.py:252-255` (phase 2b) |
+| GET `/sessions/{name}/history` | `Poller.history(name)` | `plugin_api.py:258-263` |
+| GET `/sessions/{name}/history/{id}/rows` | `Poller.history_rows(name, tid)` | `plugin_api.py:266-271` (phase 2b) |
+| GET `/terminals/{id}/prompt` | `Actions.prompt(tid)` | `plugin_api.py:274-277` |
+| POST `/sessions/{name}/ask` | `Actions.ask(name, body)` | `plugin_api.py:280-282` |
+| POST `/terminals/{id}/answer` | `Actions.answer(tid, body)` | `plugin_api.py:285-287` |
+| POST `/sessions` | `Actions.start(body)` | `plugin_api.py:290-292` |
+| POST `/stop/plan` | `Actions.stop_plan(body)` | `plugin_api.py:295-297` |
+| POST `/stop/execute` | `Actions.stop_execute(body)` | `plugin_api.py:300-302` |
 
 ### 2.2 Routes to add
 
 | Route | shelf-core handler | Lines to add |
 |---|---|---|
-| GET `/history` | `Poller.history_all()` (`http.py:140-141`) | ~3 |
-| GET `/sessions/{name}/history/{id}/rows` | `Poller.history_rows()` (`http.py:134-137`) | ~3 |
+| GET `/history` | `Poller.history_all()` (`http.py:140-141`) | done in phase 2b |
+| GET `/sessions/{name}/history/{id}/rows` | `Poller.history_rows()` (`http.py:134-137`) | done in phase 2b |
 | GET `/relays` | `Relays.list()` (`http.py:172-173`) | ~3 |
 | POST `/relays` | `Relays.create(body)` (`http.py:176-177`) | ~4 |
 | POST `/relays/{id}/end` | `Relays.end(rid, body)` (`http.py:180-181`) | ~4 |
@@ -102,9 +104,9 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 
 ### 2.3 Duplicated logic in `plugin_api.py`
 
-The only candidate for extraction is the config-update sequence (`plugin_api.py:232-237` vs.
+The only candidate for extraction is the config-update sequence (`plugin_api.py:233-238` vs.
 `http.py:123-127`): update config, set ledger flag, wake poller. Three lines. The body checks
-differ because FastAPI is async (`plugin_api.py:160-198`) and the shelf-core HTTP server is
+differ because FastAPI is async (`plugin_api.py:161-199`) and the shelf-core HTTP server is
 sync (`http.py:314-319`).
 
 ### 2.4 shelf-core changes
@@ -448,7 +450,7 @@ possible without a real Kiro Crew but is not added in phase 1a.
 and returns `null` for all others.
 
 A nav badge is not possible today. Show the NEEDS YOU count in the page header instead (the
-Hermes page already has a header area at `hermes/ui/src/App.tsx:67-101`).
+Hermes page already has a header area at `hermes/ui/src/App.tsx:117-142`; phase 2b shows the count there).
 
 ### 4.6 Bundle loading
 

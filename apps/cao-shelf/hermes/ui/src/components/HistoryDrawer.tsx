@@ -5,6 +5,9 @@ import type { HistoryResponse, HistoryRows } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
 
+/** `GET .../history/{id}/rows` answers at most this many rows, newest first. */
+export const MAX_ROWS = 3
+
 const rowsWord = (n: number) => `${n} ${n === 1 ? 'row' : 'rows'}`
 
 /** The inbox rows of one closed helper, read when the user opens them. */
@@ -24,6 +27,8 @@ function Rows({ session, terminalId }: { session: string; terminalId: string }) 
   if (!rows) return <div className="text-(--ui-text-tertiary)">Loading rows…</div>
   return (
     <div className="flex flex-col gap-1 pl-3 text-xs" data-testid="history-rows">
+      {/* the backend sends at most the 3 newest rows (api-contract.md), so the list says so */}
+      <div className="text-(--ui-text-tertiary)">The newest rows, up to {MAX_ROWS}:</div>
       {rows.length === 0 ? <div>No rows.</div> : null}
       {rows.map(r => (
         <div key={String(r.id)}>

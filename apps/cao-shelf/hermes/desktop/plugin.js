@@ -427,6 +427,7 @@ function AnswerBox({ terminal, onNotice }) {
     ] })
   ] });
 }
+const MAX_ROWS = 3;
 const rowsWord = (n) => `${n} ${n === 1 ? "row" : "rows"}`;
 function Rows({ session, terminalId }) {
   const { api, now } = useShelfCtx();
@@ -446,6 +447,11 @@ function Rows({ session, terminalId }) {
   if (error) return /* @__PURE__ */ jsx("div", { className: "text-destructive", children: error });
   if (!rows) return /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-tertiary)", children: "Loading rows…" });
   return /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-1 pl-3 text-xs", "data-testid": "history-rows", children: [
+    /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-tertiary)", children: [
+      "The newest rows, up to ",
+      MAX_ROWS,
+      ":"
+    ] }),
     rows.length === 0 ? /* @__PURE__ */ jsx("div", { children: "No rows." }) : null,
     rows.map((r) => /* @__PURE__ */ jsxs("div", { children: [
       fmtAge(ageSince(r.created_at, now)),
@@ -731,6 +737,7 @@ function Settings({ onClose }) {
     };
   }, [api]);
   const set = (k, v) => {
+    if (busy) return;
     if (cfg) setCfg({ ...cfg, [k]: v });
     setSaved(false);
   };
@@ -766,29 +773,32 @@ function Settings({ onClose }) {
       children: [
         /* @__PURE__ */ jsx("div", { className: "font-medium", children: "Settings" }),
         !cfg && !error ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-tertiary)", children: "Loading…" }) : null,
-        cfg ? /* @__PURE__ */ jsxs(Fragment, { children: [
-          /* @__PURE__ */ jsxs("div", { className: field, children: [
-            /* @__PURE__ */ jsx("label", { htmlFor: `${id}-u`, children: "CAO address" }),
-            /* @__PURE__ */ jsx(Input, { id: `${id}-u`, value: cfg.cao_url, "aria-describedby": `${id}-uh`, onChange: (e) => set("cao_url", e.target.value) }),
-            /* @__PURE__ */ jsx("small", { id: `${id}-uh`, className: "text-(--ui-text-tertiary)", children: "Must be http and loopback only: 127.0.0.1, localhost or ::1. Anything else is refused." })
-          ] }),
-          /* @__PURE__ */ jsxs("div", { className: field, children: [
-            /* @__PURE__ */ jsx("label", { htmlFor: `${id}-s`, children: "Refresh every (seconds, 3 to 60)" }),
-            /* @__PURE__ */ jsx(Input, { id: `${id}-s`, type: "number", min: 3, max: 60, value: cfg.poll_seconds, onChange: (e) => set("poll_seconds", num(e.target.value)) })
-          ] }),
-          /* @__PURE__ */ jsxs("div", { className: field, children: [
-            /* @__PURE__ */ jsx("label", { htmlFor: `${id}-w`, children: "Warm below (hours, 0.25 to 24)" }),
-            /* @__PURE__ */ jsx(Input, { id: `${id}-w`, type: "number", step: "any", min: 0.25, max: 24, value: cfg.warm_hours, onChange: (e) => set("warm_hours", num(e.target.value)) })
-          ] }),
-          /* @__PURE__ */ jsxs("div", { className: field, children: [
-            /* @__PURE__ */ jsx("label", { htmlFor: `${id}-t`, children: "Stale from (hours, 2 to 720)" }),
-            /* @__PURE__ */ jsx(Input, { id: `${id}-t`, type: "number", step: "any", min: 2, max: 720, value: cfg.stale_hours, onChange: (e) => set("stale_hours", num(e.target.value)) })
-          ] }),
-          /* @__PURE__ */ jsxs("label", { className: "flex items-center gap-2", children: [
-            /* @__PURE__ */ jsx("input", { type: "checkbox", checked: cfg.persist_history, onChange: (e) => set("persist_history", e.target.checked) }),
-            REMEMBER
+        cfg ? (
+          // off while a save is pending, so an edit made then cannot be overwritten by the answer
+          /* @__PURE__ */ jsxs("fieldset", { className: "contents", disabled: busy, children: [
+            /* @__PURE__ */ jsxs("div", { className: field, children: [
+              /* @__PURE__ */ jsx("label", { htmlFor: `${id}-u`, children: "CAO address" }),
+              /* @__PURE__ */ jsx(Input, { id: `${id}-u`, value: cfg.cao_url, "aria-describedby": `${id}-uh`, onChange: (e) => set("cao_url", e.target.value) }),
+              /* @__PURE__ */ jsx("small", { id: `${id}-uh`, className: "text-(--ui-text-tertiary)", children: "Must be http and loopback only: 127.0.0.1, localhost or ::1. Anything else is refused." })
+            ] }),
+            /* @__PURE__ */ jsxs("div", { className: field, children: [
+              /* @__PURE__ */ jsx("label", { htmlFor: `${id}-s`, children: "Refresh every (seconds, 3 to 60)" }),
+              /* @__PURE__ */ jsx(Input, { id: `${id}-s`, type: "number", min: 3, max: 60, value: cfg.poll_seconds, onChange: (e) => set("poll_seconds", num(e.target.value)) })
+            ] }),
+            /* @__PURE__ */ jsxs("div", { className: field, children: [
+              /* @__PURE__ */ jsx("label", { htmlFor: `${id}-w`, children: "Warm below (hours, 0.25 to 24)" }),
+              /* @__PURE__ */ jsx(Input, { id: `${id}-w`, type: "number", step: "any", min: 0.25, max: 24, value: cfg.warm_hours, onChange: (e) => set("warm_hours", num(e.target.value)) })
+            ] }),
+            /* @__PURE__ */ jsxs("div", { className: field, children: [
+              /* @__PURE__ */ jsx("label", { htmlFor: `${id}-t`, children: "Stale from (hours, 2 to 720)" }),
+              /* @__PURE__ */ jsx(Input, { id: `${id}-t`, type: "number", step: "any", min: 2, max: 720, value: cfg.stale_hours, onChange: (e) => set("stale_hours", num(e.target.value)) })
+            ] }),
+            /* @__PURE__ */ jsxs("label", { className: "flex items-center gap-2", children: [
+              /* @__PURE__ */ jsx("input", { type: "checkbox", checked: cfg.persist_history, onChange: (e) => set("persist_history", e.target.checked) }),
+              REMEMBER
+            ] })
           ] })
-        ] }) : null,
+        ) : null,
         error ? /* @__PURE__ */ jsx("div", { className: "text-destructive", role: "alert", children: error }) : null,
         saved ? /* @__PURE__ */ jsx("div", { role: "status", children: "Saved." }) : null,
         /* @__PURE__ */ jsxs("div", { className: "flex gap-2", children: [
@@ -992,9 +1002,16 @@ const hostTimer = {
     };
   }
 };
+const CLOCK_MS = 15e3;
+function useClock(ms) {
+  const [t, setT] = useState(() => Date.now());
+  useEffect(() => ctxSetInterval(() => setT(Date.now()), ms), [ms]);
+  return t;
+}
 function ShelfPage() {
   const [tiers, setTiers] = useState(loadTiers);
   const [notice, setNotice] = useState("");
+  const [needsNotice, setNeedsNotice] = useState("");
   const [startOpen, setStartOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -1009,7 +1026,7 @@ function ShelfPage() {
   });
   const api = useMemo(() => makeApi(getCtx().rest), []);
   const apiFn = useMemo(() => () => api.shelf(null), [api]);
-  const { data, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: true, timer: hostTimer });
+  const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: true, timer: hostTimer });
   const shelf = data;
   const loadError = error ? error.message : "";
   const sessions = useMemo(() => shelf && shelf.sessions || [], [shelf]);
@@ -1017,13 +1034,19 @@ function ShelfPage() {
   const needsYou = shelf && shelf.counts && shelf.counts.by_tier.needs_you || 0;
   useEffect(() => {
     if (!shelf) return;
-    const now = new Set(sessions.filter((s) => s.tier === "needs_you").map((s) => s.name));
-    if (prevNeeds.current) {
-      const fresh = [...now].filter((n) => !prevNeeds.current.has(n));
-      if (fresh.length > 0) setNotice(`${fresh.join(", ")} needs you`);
-    }
-    prevNeeds.current = now;
+    const now2 = new Set(sessions.filter((s) => s.tier === "needs_you").map((s) => s.name));
+    const fresh = prevNeeds.current ? [...now2].filter((n) => !prevNeeds.current.has(n)) : [];
+    setNeedsNotice(fresh.length > 0 ? `${fresh.join(", ")} needs you` : "");
+    prevNeeds.current = now2;
   }, [shelf, sessions]);
+  const tickMs = useClock(CLOCK_MS);
+  const generatedAt = shelf ? shelf.generated_at : void 0;
+  const now = useMemo(() => {
+    if (!generatedAt) return new Date(tickMs).toISOString();
+    const base = Date.parse(generatedAt);
+    if (Number.isNaN(base)) return new Date(tickMs).toISOString();
+    return new Date(Math.max(base, tickMs - (receivedAt - base))).toISOString();
+  }, [generatedAt, receivedAt, tickMs]);
   const cao = shelf && shelf.cao || {};
   const everRead = Boolean(shelf && shelf.last_good_at);
   const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead;
@@ -1035,8 +1058,8 @@ function ShelfPage() {
     reasonId: void 0,
     announce: setNotice,
     refresh,
-    now: (/* @__PURE__ */ new Date()).toISOString()
-  }), [api, disabledReason, refresh]);
+    now
+  }), [api, disabledReason, refresh, now]);
   return /* @__PURE__ */ jsx(ShelfContext.Provider, { value: ctx, children: /* @__PURE__ */ jsxs("div", { className: "flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)", children: [
     /* @__PURE__ */ jsxs("div", { className: "flex items-center justify-between gap-2", children: [
       /* @__PURE__ */ jsxs("div", { children: [
@@ -1059,7 +1082,10 @@ function ShelfPage() {
     ] }),
     shelf && shelf.stale_snapshot && everRead ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: "Showing the last read. CAO is not answering, so actions are off." }) : null,
     loadError ? /* @__PURE__ */ jsx("div", { className: "text-destructive", children: loadError }) : null,
-    /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", role: "status", "aria-live": "polite", "data-testid": "live-region", children: notice }),
+    /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-secondary)", role: "status", "aria-live": "polite", "data-testid": "live-region", children: [
+      notice ? /* @__PURE__ */ jsx("div", { children: notice }) : null,
+      needsNotice ? /* @__PURE__ */ jsx("div", { "data-testid": "needs-notice", children: needsNotice }) : null
+    ] }),
     shelf && shelf.counts ? /* @__PURE__ */ jsxs(Fragment, { children: [
       /* @__PURE__ */ jsx(TierToggles, { data: shelf, visible: tiers, onToggle: toggle }),
       /* @__PURE__ */ jsx(HonestLine, { data: shelf })
