@@ -128,6 +128,21 @@ def _program_status(payload: str) -> dict[str, str]:
     return fields
 
 
+# The ``kind`` values of a ``state=blocked`` report that wait for the user. kiro-cli 3.x sends
+# ``permission`` while a tool approval is open and ``question`` while the agent waits for the
+# answer to a question it asked.
+_KIRO_BLOCKED_KINDS = ("permission", "question")
+
+# How a turn ended, by the state of Kiro's last report (#1827). kiro-cli reports ``done`` when a
+# turn finishes, ``error`` when it ends in an error, and ``idle`` when it is cancelled (Esc,
+# Ctrl+C) and while it waits for the first message.
+_KIRO_TURN_END_STATUS = {
+    "done": TerminalStatus.COMPLETED,
+    "error": TerminalStatus.ERROR,
+    "idle": TerminalStatus.IDLE,
+}
+
+
 # New TUI idle prompt: "Ask a question or describe a task ↵"
 # Case-insensitive match; comma between "question" and "or" is optional
 # (older versions used lowercase with comma, v1.29+ uses capitalized without)
@@ -1535,8 +1550,12 @@ class KiroCliProvider(BaseProvider):
         5. Kiro's last OSC 7501 report is state=working from kiro-cli, and nothing after it
            ends it (no idle prompt or placeholder, no return to the shell, no permission
            dialog) → PROCESSING, even with a prompt or green arrow earlier in the buffer
-        6. Green arrow + prompt visible → COMPLETED (response ready)
-        7. Only prompt visible → IDLE (waiting for input)
+        6. Kiro's last OSC 7501 report is done, error or idle from kiro-cli (#1827), and a
+           prompt or placeholder is drawn after it → COMPLETED, ERROR or IDLE; a done or error
+           report with nothing drawn after it yet → PROCESSING. Reports with an ``id`` (Kiro's
+           children) are ignored everywhere.
+        7. Green arrow + prompt visible → COMPLETED (response ready)
+        8. Only prompt visible → IDLE (waiting for input)
 
         Native (herdr): if the backend can report a native agent_status, trust it
         and skip buffer parsing. On herdr the pipe-pane buffer is never fed, so
@@ -1582,10 +1601,12 @@ class KiroCliProvider(BaseProvider):
 
         # #1418: Only the last report counts. A later idle prompt or an exit
         # to the shell ends the block even when Kiro writes no new report.
+        # kiro-cli 3.x also reports each child it runs (crew members, sub-agents) as
+        # ``state=…:id=…:title=…``. Only a report without ``id`` is about this terminal's session.
         reports = []
         for match in _PROGRAM_STATUS_PATTERN.finditer(clean_output):
             fields = _program_status(match.group(1))
-            if "state" in fields:
+            if "state" in fields and "id" not in fields:
                 reports.append((match, fields))
         # True when Kiro's own last report says no permission prompt is open
         # (working, done, idle), or the prompt was answered after a blocked
@@ -1595,6 +1616,8 @@ class KiroCliProvider(BaseProvider):
         # Kiro's last report when it says kiro-cli is working. Checked at Check 3a, after every
         # check that can return WAITING_USER_ANSWER or ERROR.
         kiro_reports_working: Optional[re.Match[str]] = None
+        # Kiro's last report when it says how a turn ended (done, error, idle). Checked at Check 3b.
+        kiro_turn_end: Optional[Tuple[re.Match[str], str]] = None
         if reports:
             last, fields = reports[-1]
             # Approving the prompt (Yes / Trust) leaves no new report: the blocked
@@ -1609,7 +1632,7 @@ class KiroCliProvider(BaseProvider):
                     )
             if (
                 fields["state"] == "blocked"
-                and fields.get("kind") == "permission"
+                and fields.get("kind") in _KIRO_BLOCKED_KINDS
                 and fields.get("app") == "kiro-cli"
                 and not answered_prompt_resumed
                 and not any(m.start() > last.end() for m in old_idle_matches + new_tui_idle_matches)
@@ -1621,6 +1644,8 @@ class KiroCliProvider(BaseProvider):
             )
             if fields.get("app") == "kiro-cli" and fields["state"] == "working":
                 kiro_reports_working = last
+            if fields.get("app") == "kiro-cli" and fields["state"] in _KIRO_TURN_END_STATUS:
+                kiro_turn_end = (last, fields["state"])
 
         # Check 0b: TUI startup — Kiro emits "● Initializing..." or
         # "0 of N mcp servers initialized. ctrl-c to start chatting now"
@@ -1772,6 +1797,22 @@ class KiroCliProvider(BaseProvider):
             and not self._permission_dialog_open_after(clean_output, kiro_reports_working.end())
         ):
             return TerminalStatus.PROCESSING
+
+        # Check 3b (#1827): Kiro's own last report says how the turn ended: done, error, or idle
+        # for a cancelled turn. The screen-text rules below (green arrow, credits footer, response
+        # box) depend on words and colours that Kiro has changed several times, and they stay only
+        # as the fallback for a buffer with no report. The frame is complete once Kiro has drawn
+        # its prompt or placeholder after the report. Until then a done or error turn is still
+        # being drawn (PROCESSING), and a bare idle report is left to the checks below, as before.
+        # A pane back at the shell is left to the checks below too.
+        if kiro_turn_end is not None and not (
+            self._initialized and self.shell_baseline and self._exited_to_shell()
+        ):
+            report, state = kiro_turn_end
+            if any(m.start() > report.end() for m in old_idle_matches + new_tui_idle_matches):
+                return _KIRO_TURN_END_STATUS[state]
+            if state != "idle":
+                return TerminalStatus.PROCESSING
 
         # Check 4: Look for completed response (green arrow indicates agent output)
         # Must verify that an idle prompt appears AFTER the response
