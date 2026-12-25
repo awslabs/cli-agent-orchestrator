@@ -15,11 +15,12 @@ filesystem location. It needs no git, so a copy from a tarball hashes the same a
 contributes ``<path relative to ui/>\\0<sha256 of its bytes>\\n``, in sorted path order; the hash is
 the sha256 of that text. Standard library only, so it runs with any python3 and needs no Node.
 
-Usage: inputs_hash.py [--write | --check] [UI_DIR]   (UI_DIR defaults to this script's ui/ folder)
+Usage: inputs_hash.py [--write | --check] [--stamp PATH] [UI_DIR]
   (no flag)  print the hash
-  --write    write it to UI_DIR/bundle/.inputs-sha256 (the build does this after vite build)
+  --write    write the hash to the stamp file (the build does this after vite build)
   --check    exit 0 when the recorded hash equals the computed one, 1 when it differs, 2 when
              no hash is recorded
+  --stamp    stamp file path, relative to UI_DIR (default: bundle/.inputs-sha256); needs UI_DIR
 """
 
 from __future__ import annotations
@@ -66,14 +67,29 @@ def inputs_hash(ui: Path) -> str:
 
 
 def main(argv: list[str]) -> int:
-    flags = [a for a in argv if a.startswith("--")]
-    rest = [a for a in argv if not a.startswith("--")]
+    stamp_override: str | None = None
+    cleaned: list[str] = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--stamp" and i + 1 < len(argv):
+            stamp_override = argv[i + 1]
+            i += 2
+        else:
+            cleaned.append(argv[i])
+            i += 1
+    flags = [a for a in cleaned if a.startswith("--")]
+    rest = [a for a in cleaned if not a.startswith("--")]
     if len(flags) > 1 or len(rest) > 1 or (flags and flags[0] not in ("--write", "--check")):
         print(__doc__, file=sys.stderr)
         return 2
+    if stamp_override is not None and not rest:
+        # without UI_DIR the default is this script's own ui/, so another page's stamp would get
+        # this page's hash (and be written beside it)
+        print("inputs_hash.py: --stamp needs UI_DIR", file=sys.stderr)
+        return 2
     ui = Path(rest[0]) if rest else Path(__file__).resolve().parents[1]
     digest = inputs_hash(ui)
-    stamp = ui / STAMP
+    stamp = ui / (stamp_override or STAMP)
     if not flags:
         print(digest)
         return 0
