@@ -307,7 +307,8 @@ def handoff_cmd(
         # Direct sync call, no thread hop: this process has no event loop to
         # keep free, and running the body on the main thread is what lets
         # Ctrl-C interrupt the run-step POST (issue #1898 review). The MCP
-        # handoff tool uses the async wrapper on the long-call pool instead.
+        # handoff tool runs ``_handoff_impl_sync`` on the ``cao-mcp-long``
+        # pool instead.
         result = _handoff_impl_sync(
             agent_profile,
             message,

@@ -120,8 +120,10 @@ def _path_segment(value: str) -> str:
 #     checked only when a line arrives: about 175 s at worst, 115 s when the response is prompt;
 #   - ``assign_elastic``: the broker POST reads up to 360 s; the assignment waits for the worker,
 #     120 s by default (CAO_ELASTIC_WORKER_READY_WAIT);
-#   - ``assign``: creating the worker waits out provider readiness server-side, bounded by
-#     the synchronous-create timeout.
+#   - ``assign``: creating the worker uses deferred init, so the create POST returns
+#     quickly (under 2 s by design) and is bounded by ``mcp_request_timeout``, 30 s by
+#     default; only the handoff create path waits out provider readiness server-side,
+#     bounded by the synchronous-create timeout.
 #
 # 8 threads: one MCP process per terminal serves one agent, which rarely holds more than a few
 # runs at once. When the pool is full a further call queues, with no bound beyond a worker freeing
