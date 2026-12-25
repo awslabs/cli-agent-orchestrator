@@ -222,7 +222,7 @@ class TestToolsRefuse:
                 patch.object(
                     server, "_get_terminal_context_from_env", return_value=_ctx(["fs_read"])
                 ),
-                patch.object(server, "_handoff_impl") as impl,
+                patch.object(server, "_handoff_impl_sync") as impl,
             ):
                 result = await server.handoff(agent_profile="developer", message="do work")
         assert result.success is False
@@ -427,7 +427,7 @@ class TestThroughTheRealContextHelper:
                 patch.object(server.requests, "get", return_value=Mock(status_code=404)),
                 patch.object(server.requests, "post") as post,
                 patch.object(server, "_assign_impl") as assign,
-                patch.object(server, "_handoff_impl") as handoff,
+                patch.object(server, "_handoff_impl_sync") as handoff,
             ):
                 if tool in {"workflow_run", "workflow_resume", "workflow_start"}:
                     result = await getattr(server, tool)("fixture")

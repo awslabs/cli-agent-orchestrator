@@ -1777,7 +1777,7 @@ def _extract_error_detail(response: requests.Response, fallback: str) -> str:
 # timeout to get the HTTP read budget. Named rather than inlined because the
 # resulting budget (timeout + this) is what decides whether the pending/job_id
 # branch is reachable at all under a given provider's tools/call deadline -- see
-# the Timeout branch in _run_step_and_build_result. No message quotes 180.
+# the Timeout branch in _run_step_and_build_result_sync. No message quotes 180.
 _CLIENT_TIMEOUT_HEADROOM = 180
 
 
@@ -1795,11 +1795,11 @@ def _run_step_and_build_result_sync(
 ) -> HandoffResult:
     """POST ``payload`` to ``/terminals/run-step`` and map the response to a HandoffResult.
 
-    Shared by both of ``_handoff_impl``'s call shapes: the default single-call
+    Shared by both of ``_handoff_impl_sync``'s call shapes: the default single-call
     path (``payload`` carries a fresh ``session_name``/``caller_id``/
     ``allowed_tools`` for the server to create the worker with) and the
     early-terminal-id path (``payload`` carries ``reuse_terminal_id`` instead,
-    for a terminal ``_handoff_impl`` already created and reported). Response
+    for a terminal ``_handoff_impl_sync`` already created and reported). Response
     interpretation -- timeout vs worker-error vs malformed-200 vs success -- is
     identical either way, so it lives here once rather than twice.
 
@@ -1810,7 +1810,7 @@ def _run_step_and_build_result_sync(
     path ``reuse_terminal_id`` is absent, so this reduces to exactly the prior
     behavior (surface ``tid`` from the error detail, or ``None``).
 
-    ``base_url``/``target_host`` carry ``_handoff_impl``'s cross-node placement
+    ``base_url``/``target_host`` carry ``_handoff_impl_sync``'s cross-node placement
     down to the one POST that this helper owns. They default to the local node,
     so the two callers that never place remotely pass neither and behave exactly
     as before. ``target_host`` is needed here in ADDITION to ``base_url``
@@ -2035,6 +2035,12 @@ async def _run_step_and_build_result(
     caller_deletes_terminal: bool = False,
 ) -> HandoffResult:
     """``_run_step_and_build_result_sync`` off the event loop (issue #1898).
+
+    Retained for the handoff durability/equivalence tests, which drive this
+    wrapper to pin the ``requests.Timeout`` to ``job_id`` behaviour unchanged;
+    production callers use ``_run_step_and_build_result_sync`` directly (the
+    MCP handoff tool hops the whole ``_handoff_impl_sync`` body on the
+    long-call pool, the CLI calls it on the main thread).
 
     The sync body holds the ``requests.post`` to ``/terminals/run-step`` for up
     to ``timeout + _CLIENT_TIMEOUT_HEADROOM`` (780 s by default), plus the
@@ -2522,7 +2528,7 @@ def _handoff_impl_sync(
             # Minted HERE, before the POST, so the key exists on the client even
             # if the response never arrives (issue #447). The server records the
             # result under it; client-side generation is what makes it available
-            # to the Timeout branch in ``_run_step_and_build_result``. This does
+            # to the Timeout branch in ``_run_step_and_build_result_sync``. This does
             # NOT deduplicate execution -- a retry with the same job_id would
             # still run a second step. Only the default single-call path needs
             # it: the early-terminal-id path already hands back a real
@@ -2825,6 +2831,10 @@ async def _handoff_impl(
     one thread hop and the loop stays free for other tool calls from the same
     agent. ``on_terminal_id`` therefore fires on that worker thread. Results
     and error messages are the sync body's own, unchanged.
+
+    Retained for tests and async callers; production paths call
+    ``_handoff_impl_sync`` directly (MCP tool via the long-call pool, CLI on
+    the main thread so Ctrl-C interrupts the POST).
     """
     return await asyncio.to_thread(
         _handoff_impl_sync,

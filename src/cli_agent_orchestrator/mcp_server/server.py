@@ -77,7 +77,7 @@ from cli_agent_orchestrator.utils.orchestration import (
     _current_terminal_id,
     _delete_terminal_impl,
     _extract_error_detail,
-    _handoff_impl,
+    _handoff_impl_sync,
     _mcp_timeout,
     _resolve_target_base_url,
     _send_message_impl,
@@ -103,8 +103,10 @@ def _path_segment(value: str) -> str:
 
 
 # The long pool is for calls that can outlive any client timeout: the workflow_run and
-# workflow_resume POSTs (WORKFLOW_RUN_REQUEST_TIMEOUT, 8820 s). A cancelled ``asyncio.to_thread``
-# keeps its thread until the call returns, and the default pool (``min(32, cpu + 4)``) also runs
+# workflow_resume POSTs (WORKFLOW_RUN_REQUEST_TIMEOUT, 8820 s), and the handoff body, whose
+# run-step POST reads up to ``timeout + 180`` s (780 s by default, 3780 s at the tool's
+# timeout cap) in one hop with the claim and context resolution before it (issue #1898).
+# A cancelled ``asyncio.to_thread`` keeps its thread until the call returns, and the default pool (``min(32, cpu + 4)``) also runs
 # the allowlist gate and every other tool, so enough cancelled runs there would stall them all.
 #
 # Every other threaded call in this file stays on the default pool. They are shorter, not short:
@@ -118,9 +120,6 @@ def _path_segment(value: str) -> str:
 #     checked only when a line arrives: about 175 s at worst, 115 s when the response is prompt;
 #   - ``assign_elastic``: the broker POST reads up to 360 s; the assignment waits for the worker,
 #     120 s by default (CAO_ELASTIC_WORKER_READY_WAIT);
-#   - ``handoff``: the run-step POST reads up to ``timeout + 180`` s, 780 s by default and
-#     3780 s at the tool's timeout cap, in one ``to_thread`` hop with the claim and context
-#     resolution before it (issue #1898);
 #   - ``assign``: creating the worker waits out provider readiness server-side, bounded by
 #     the synchronous-create timeout.
 #
@@ -517,7 +516,8 @@ if ENABLE_WORKING_DIRECTORY:
         denied = await asyncio.to_thread(_tool_denied_reason, "handoff")
         if denied:
             return HandoffResult(success=False, message=denied, output=None, terminal_id=None)
-        return await _handoff_impl(
+        return await _long_to_thread(
+            _handoff_impl_sync,
             agent_profile,
             message,
             timeout,
@@ -528,6 +528,7 @@ if ENABLE_WORKING_DIRECTORY:
             target_host=target_host,
             description=description,
             memory=_memory_pack_arg(memory),
+            _tool="handoff",
         )
 
 else:
@@ -632,7 +633,8 @@ else:
         denied = await asyncio.to_thread(_tool_denied_reason, "handoff")
         if denied:
             return HandoffResult(success=False, message=denied, output=None, terminal_id=None)
-        return await _handoff_impl(
+        return await _long_to_thread(
+            _handoff_impl_sync,
             agent_profile,
             message,
             timeout,
@@ -643,6 +645,7 @@ else:
             target_host=target_host,
             description=description,
             memory=_memory_pack_arg(memory),
+            _tool="handoff",
         )
 
 

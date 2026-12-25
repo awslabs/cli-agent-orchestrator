@@ -15,7 +15,6 @@ caller's own terminal is inferred from ``CAO_TERMINAL_ID`` (see
 send-message exactly as the MCP tools already do), never a CLI flag.
 """
 
-import asyncio
 import json as _json
 import sys
 import threading
@@ -25,7 +24,7 @@ import click
 from cli_agent_orchestrator.utils.orchestration import (
     _assign_impl,
     _cancel_impl,
-    _handoff_impl,
+    _handoff_impl_sync,
     _result_impl,
     _send_message_impl,
     _status_impl,
@@ -305,19 +304,21 @@ def handoff_cmd(
         heartbeat_thread.start()
 
     try:
-        result = asyncio.run(
-            _handoff_impl(
-                agent_profile,
-                message,
-                timeout,
-                working_directory,
-                engine=engine,
-                model=model,
-                use_worktree=use_worktree,
-                description=description,
-                on_terminal_id=_report_terminal_id,
-                wait=not no_wait,
-            )
+        # Direct sync call, no thread hop: this process has no event loop to
+        # keep free, and running the body on the main thread is what lets
+        # Ctrl-C interrupt the run-step POST (issue #1898 review). The MCP
+        # handoff tool uses the async wrapper on the long-call pool instead.
+        result = _handoff_impl_sync(
+            agent_profile,
+            message,
+            timeout,
+            working_directory,
+            engine=engine,
+            model=model,
+            use_worktree=use_worktree,
+            description=description,
+            on_terminal_id=_report_terminal_id,
+            wait=not no_wait,
         )
     except KeyboardInterrupt:
         click.echo(

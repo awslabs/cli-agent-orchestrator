@@ -8,6 +8,7 @@ test/utils/test_orchestration.py).
 """
 
 import json
+import threading
 from unittest.mock import patch
 
 import click
@@ -133,9 +134,9 @@ class TestAssign:
 # handoff
 # ---------------------------------------------------------------------------
 class TestHandoff:
-    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl")
+    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl_sync")
     def test_success_prints_output_and_exits_zero(self, mock_impl, runner):
-        async def _fake_handoff(*args, **kwargs):
+        def _fake_handoff(*args, **kwargs):
             return HandoffResult(
                 success=True, message="Successfully handed off", output="42", terminal_id="w1"
             )
@@ -149,9 +150,9 @@ class TestHandoff:
         assert "Successfully handed off" in result.output
         assert "42" in result.output
 
-    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl")
+    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl_sync")
     def test_failure_exits_nonzero(self, mock_impl, runner):
-        async def _fake_handoff(*args, **kwargs):
+        def _fake_handoff(*args, **kwargs):
             return HandoffResult(
                 success=False,
                 message="Handoff timed out after 600 seconds",
@@ -166,11 +167,11 @@ class TestHandoff:
         assert result.exit_code == 1
         assert "timed out" in result.output
 
-    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl")
+    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl_sync")
     def test_options_forwarded(self, mock_impl, runner):
         captured = {}
 
-        async def _fake_handoff(agent_profile, message, timeout, working_directory, **kwargs):
+        def _fake_handoff(agent_profile, message, timeout, working_directory, **kwargs):
             captured["args"] = (agent_profile, message, timeout, working_directory)
             captured["kwargs"] = kwargs
             return HandoffResult(success=True, message="ok", output=None, terminal_id="w1")
@@ -207,6 +208,38 @@ class TestHandoff:
             "wait": True,
         }
 
+    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl_sync")
+    def test_handoff_runs_on_the_calling_thread(self, mock_impl, runner):
+        """No thread hop on the CLI path (PR #2019 review, F2).
+
+        The MCP tool hops the handoff body to a worker thread to protect its
+        event loop; this process has no loop to protect, and running the body
+        on the calling thread is what lets Ctrl-C interrupt the run-step POST
+        instead of waiting for a worker thread Python cannot kill.
+        """
+        seen = {}
+
+        def _fake_handoff(*args, **kwargs):
+            seen["thread"] = threading.get_ident()
+            return HandoffResult(success=True, message="ok", output="done", terminal_id="w1")
+
+        mock_impl.side_effect = _fake_handoff
+
+        result = runner.invoke(agent, ["handoff", "developer", "do it"])
+
+        assert result.exit_code == 0, result.output
+        assert seen["thread"] == threading.get_ident()
+
+    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl_sync")
+    def test_ctrl_c_exits_130_with_the_interrupted_message(self, mock_impl, runner):
+        mock_impl.side_effect = KeyboardInterrupt
+
+        result = runner.invoke(agent, ["handoff", "developer", "do it"])
+
+        assert result.exit_code == 130
+        assert "Interrupted" in result.stderr
+        assert "may still be running" in result.stderr
+
     def test_handoff_exposes_no_idempotency_key_flag(self, runner):
         """`--idempotency-key` was REMOVED from this surface (review on PR #634).
 
@@ -226,9 +259,9 @@ class TestHandoff:
         assert result.exit_code != 0
         assert "no such option" in result.output.lower()
 
-    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl")
+    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl_sync")
     def test_no_wait_forwards_wait_false_and_skips_the_waiting_line(self, mock_impl, runner):
-        async def _fake_handoff(*args, **kwargs):
+        def _fake_handoff(*args, **kwargs):
             return HandoffResult(
                 success=True, message="Handed off; not waiting", output=None, terminal_id="w1"
             )
@@ -241,12 +274,12 @@ class TestHandoff:
         assert mock_impl.call_args.kwargs["wait"] is False
         assert "Waiting for" not in result.output
 
-    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl")
+    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl_sync")
     def test_on_terminal_id_callback_writes_terminal_id_to_stderr(self, mock_impl, runner):
         """Review on PR #634: an operator watching stderr sees the terminal_id
         before the (possibly long) wait for completion, not just at the end."""
 
-        async def _fake_handoff(*args, on_terminal_id=None, **kwargs):
+        def _fake_handoff(*args, on_terminal_id=None, **kwargs):
             on_terminal_id("early-w1")
             return HandoffResult(success=True, message="ok", output="done", terminal_id="early-w1")
 
@@ -264,9 +297,9 @@ class TestHandoff:
         result = runner.invoke(agent, ["handoff", "developer", "do it", "--timeout", "999999"])
         assert result.exit_code != 0
 
-    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl")
+    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl_sync")
     def test_json_output_is_model_dump(self, mock_impl, runner):
-        async def _fake_handoff(*args, **kwargs):
+        def _fake_handoff(*args, **kwargs):
             return HandoffResult(success=True, message="ok", output="done", terminal_id="w1")
 
         mock_impl.side_effect = _fake_handoff
@@ -441,14 +474,14 @@ class TestCancel:
 # machine-mode gating (the "Waiting for..." pre-line on handoff)
 # ---------------------------------------------------------------------------
 class TestHandoffMachineModeGating:
-    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl")
+    @patch("cli_agent_orchestrator.cli.commands.agent._handoff_impl_sync")
     def test_no_waiting_line_when_not_a_tty(self, mock_impl, runner):
         """CliRunner's captured stdout is never a TTY, so the interactive
         'Waiting for...' pre-line and heartbeat are suppressed even without
         --json -- exercising the same machine-mode gating a piped/CI
         invocation would hit for real."""
 
-        async def _fake_handoff(*args, **kwargs):
+        def _fake_handoff(*args, **kwargs):
             return HandoffResult(success=True, message="ok", output=None, terminal_id="w1")
 
         mock_impl.side_effect = _fake_handoff
@@ -462,14 +495,15 @@ class TestHandoffMachineModeGating:
 @pytest.mark.parametrize("command", ["assign", "handoff"])
 @pytest.mark.parametrize("description", [None, "Review code"])
 def test_description_flag(runner, command, description):
-    target = f"cli_agent_orchestrator.cli.commands.agent._{command}_impl"
+    impl = "_handoff_impl_sync" if command == "handoff" else f"_{command}_impl"
+    target = f"cli_agent_orchestrator.cli.commands.agent.{impl}"
     captured = {}
 
     def assign(*args, **kwargs):
         captured.update(kwargs)
         return {"success": True, "terminal_id": "feed1234", "message": "ok"}
 
-    async def handoff(*args, **kwargs):
+    def handoff(*args, **kwargs):
         captured.update(kwargs)
         return HandoffResult(success=True, terminal_id="feed1234", message="ok", output="Done")
 
@@ -496,7 +530,7 @@ def _invoke_capturing_message(runner, command, args, input=None):
 
     The task text is the SECOND positional argument of all three impl
     functions (``_assign_impl(profile, message, ...)``,
-    ``_handoff_impl(profile, message, ...)``,
+    ``_handoff_impl_sync(profile, message, ...)``,
     ``_send_message_impl(receiver_id, message)``), so one capture works for all.
     ``message`` is None when the impl was never reached.
     """
@@ -506,16 +540,16 @@ def _invoke_capturing_message(runner, command, args, input=None):
         captured["message"] = a[1]
         return {"success": True, "terminal_id": "feed1234", "message": "ok"}
 
-    async def async_impl(*a, **kw):
+    def handoff_impl(*a, **kw):
         captured["message"] = a[1]
         return HandoffResult(success=True, terminal_id="feed1234", message="ok", output="Done")
 
     impl_name = {
         "assign": "_assign_impl",
-        "handoff": "_handoff_impl",
+        "handoff": "_handoff_impl_sync",
         "send-message": "_send_message_impl",
     }
-    side_effect = async_impl if command == "handoff" else sync_impl
+    side_effect = handoff_impl if command == "handoff" else sync_impl
     prefix = [command] + (["developer"] if command != "send-message" else [])
     with patch(
         f"cli_agent_orchestrator.cli.commands.agent.{impl_name[command]}", side_effect=side_effect

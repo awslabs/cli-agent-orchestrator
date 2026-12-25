@@ -27,7 +27,9 @@ The task tools exist only when ``tasks.enabled`` is true at import. The case tab
 them through the ``task_server`` fixture, a second copy of ``server.py`` run in this process
 (so coverage sees their lines), and ``test_task_tools_http_calls_run_off_the_event_loop``
 checks the same thing in a subprocess against the real import, the way
-``test_task_report_status_callback.py`` does.
+``test_task_report_status_callback.py`` does. The working-directory variants of
+``handoff``/``assign``/``assign_task`` exist only with ``CAO_ENABLE_WORKING_DIRECTORY`` on
+at import, so their rows run against the ``wd_server``/``wd_task_server`` copies the same way.
 """
 
 from __future__ import annotations
@@ -208,6 +210,7 @@ class _Calls:
 
     def __init__(self, answer: Callable[[str, str], _Resp] = _answer) -> None:
         self.calls: List[Tuple[str, str, int]] = []
+        self.thread_names: List[str] = []
         self.read_threads: List[int] = []
         self.params: List[Any] = []
         self._answer = answer
@@ -215,6 +218,7 @@ class _Calls:
     def hook(self, verb: str) -> Callable[..., _Resp]:
         def _call(url: str, *args: Any, **kwargs: Any) -> _Resp:
             self.calls.append((verb, url, threading.get_ident()))
+            self.thread_names.append(threading.current_thread().name)
             self.params.append(kwargs.get("params"))
             response = self._answer(verb, url)
             response.read_threads = self.read_threads
@@ -281,27 +285,55 @@ def memory_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(memory_service_module, "MemoryService", fake)
 
 
-@pytest.fixture
-def task_server(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """``server.py`` executed once more, under another name, with ``tasks.enabled`` true.
+def _server_copy(
+    monkeypatch: pytest.MonkeyPatch, suffix: str, *, tasks: bool, working_directory: bool
+) -> Any:
+    """``server.py`` executed once more, under another name, with import-time switches set.
 
-    The task tools exist only when ``tasks.enabled`` is true at import, and ``server`` was
-    imported with it off. Running the same source again with the switch on gives their
-    code to this process, so the case table below can call them like any other tool and
-    coverage sees the lines. The copy has its own ``mcp``; nothing it registers touches the
-    ``server`` the other cases use, and it shares ``requests`` with it.
+    The task tools exist only when ``tasks.enabled`` is true at import, and the
+    working-directory variants only with ``CAO_ENABLE_WORKING_DIRECTORY`` on; ``server``
+    was imported with both off. Running the same source again with a switch on gives that
+    variant's code to this process, so the case table below can call it like any other
+    tool and coverage sees the lines. The copy has its own ``mcp``; nothing it registers
+    touches the ``server`` the other cases use, and it shares ``requests`` with it.
     """
     from cli_agent_orchestrator.services import settings_service
 
-    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
-    name = "cli_agent_orchestrator.mcp_server._server_with_tasks"
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: tasks)
+    if working_directory:
+        monkeypatch.setenv("CAO_ENABLE_WORKING_DIRECTORY", "true")
+    else:
+        monkeypatch.delenv("CAO_ENABLE_WORKING_DIRECTORY", raising=False)
+    name = f"cli_agent_orchestrator.mcp_server._server_{suffix}"
     spec = importlib.util.spec_from_file_location(name, server.__file__)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, name, module)
     spec.loader.exec_module(module)
+    assert module.TASKS_ENABLED is tasks
+    assert module.ENABLE_WORKING_DIRECTORY is working_directory
+    return module
+
+
+@pytest.fixture
+def task_server(monkeypatch: pytest.MonkeyPatch) -> Any:
+    module = _server_copy(monkeypatch, "with_tasks", tasks=True, working_directory=False)
     assert hasattr(module, "task_create"), "tasks are not enabled in the copy"
     return module
+
+
+@pytest.fixture
+def wd_server(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The working-directory variants of ``handoff`` and ``assign`` (tasks off)."""
+    return _server_copy(monkeypatch, "with_working_directory", tasks=False, working_directory=True)
+
+
+@pytest.fixture
+def wd_task_server(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The working-directory variant of ``assign_task`` (tasks on)."""
+    return _server_copy(
+        monkeypatch, "with_tasks_and_working_directory", tasks=True, working_directory=True
+    )
 
 
 def _elastic_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -627,6 +659,63 @@ CASES: List[Tuple[str, Dict[str, Any], _Setup, List[Tuple[str, str]]]] = [
         None,
         [("get", f"/terminals/{TERMINAL}"), ("post", "/ephemeral-agents")],
     ),
+    # --- the working-directory variants: registered only with the flag on at import,
+    # so these rows run against the wd_server / wd_task_server copies ---
+    pytest.param(
+        "handoff",
+        {
+            "agent_profile": "developer",
+            "message": "m",
+            "memory": None,
+            "timeout": 60,
+            "working_directory": "/repo",
+            "engine": None,
+            "model": None,
+            "use_worktree": False,
+            "target_host": None,
+            "description": None,
+        },
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("post", "/terminals/run-step")],
+        id="handoff_working_directory",
+    ),
+    pytest.param(
+        "assign",
+        {
+            "agent_profile": "developer",
+            "message": "m",
+            "memory": None,
+            "working_directory": "/repo",
+            "engine": None,
+            "model": None,
+            "use_worktree": False,
+            "target_host": None,
+            "description": None,
+            "expect_callback": True,
+        },
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("post", "/sessions/cao-session/terminals")],
+        id="assign_working_directory",
+    ),
+    pytest.param(
+        "assign_task",
+        {
+            "agent_profile": "developer",
+            "message": "m",
+            "task_id": None,
+            "memory": None,
+            "working_directory": "/repo",
+            "engine": None,
+            "model": None,
+            "use_worktree": False,
+            "target_host": None,
+            "description": None,
+            "expect_callback": True,
+        },
+        None,
+        [("get", f"/terminals/{TERMINAL}"), ("post", "/sessions/cao-session/terminals")],
+        id="assign_task_working_directory",
+    ),
     # --- branches the rows above do not reach, each named so CHECKS can say what it proves ---
     pytest.param(
         "report_outcome",
@@ -709,6 +798,9 @@ CHECKS: Dict[str, Callable[[Any, _Calls], None]] = {
     "handoff": _handoff_succeeded,
     "assign": _assigned,
     "assign_task": _assigned,
+    "handoff_working_directory": _handoff_succeeded,
+    "assign_working_directory": _assigned,
+    "assign_task_working_directory": _assigned,
     "create_ephemeral_agent": _ephemeral_created,
     "read_inbox": _read_the_inbox,
     "backlog_list": _backlog_answered_ok,
@@ -745,7 +837,12 @@ async def test_tool_http_calls_run_off_the_event_loop(
     """
     if setup is not None:
         setup(monkeypatch)
-    if tool_name.startswith("task_") or tool_name == "assign_task":
+    case_id = request.node.callspec.id
+    if case_id in ("handoff_working_directory", "assign_working_directory"):
+        owner = request.getfixturevalue("wd_server")
+    elif case_id == "assign_task_working_directory":
+        owner = request.getfixturevalue("wd_task_server")
+    elif tool_name.startswith("task_") or tool_name == "assign_task":
         owner = request.getfixturevalue("task_server")
     elif tool_name.startswith("backlog_"):
         owner = backlog_tools
@@ -763,7 +860,6 @@ async def test_tool_http_calls_run_off_the_event_loop(
         )
     on_loop = [(verb, url) for verb, url, thread in calls.calls if thread == loop_thread]
     assert not on_loop, f"{tool_name}: requests ran on the event loop thread: {on_loop}"
-    case_id = request.node.callspec.id
     if case_id in CHECKS:
         CHECKS[case_id](result, calls)
     if case_id == "workflow_events":
@@ -820,6 +916,7 @@ async def test_a_long_handoff_does_not_block_another_tool(
         if "/terminals/run-step" not in url:
             return recorded_post(url, *args, **kwargs)
         calls.calls.append(("post", url, threading.get_ident()))
+        calls.thread_names.append(threading.current_thread().name)
         entered.set()
         assert release.wait(10), "the test never released the handoff"
         return _answer("post", url)
@@ -850,6 +947,39 @@ async def test_a_long_handoff_does_not_block_another_tool(
     assert result.success is True and result.output == "done", result
     on_loop = [(verb, url) for verb, url, thread in calls.calls if thread == loop_thread]
     assert not on_loop, f"requests ran on the event loop thread: {on_loop}"
+
+
+@pytest.mark.asyncio
+async def test_handoff_body_runs_on_the_long_pool(calls: _Calls) -> None:
+    """The handoff body waits on ``cao-mcp-long``, not the default pool (PR #2019 review).
+
+    The run-step POST reads up to ``timeout + 180`` s, past any client tool timeout; a
+    cancelled handoff keeps its thread until the POST returns, so on the default pool
+    enough of them would stall the allowlist gate and every other ``to_thread`` tool --
+    the rule the pool comment in ``server.py`` already states for ``workflow_run``. The
+    short allowlist-gate GET stays on the default pool.
+    """
+    result = await server.handoff(
+        agent_profile="developer",
+        message="m",
+        memory=None,
+        timeout=60,
+        engine=None,
+        model=None,
+        use_worktree=False,
+        target_host=None,
+        description=None,
+    )
+    assert result.success is True and result.output == "done", result
+    by_call = {
+        (verb, url.rsplit("/", 1)[-1]): name
+        for (verb, url, _thread), name in zip(calls.calls, calls.thread_names)
+    }
+    run_step = [name for (verb, tail), name in by_call.items() if tail == "run-step"]
+    assert run_step and all(name.startswith("cao-mcp-long") for name in run_step), by_call
+    # The first call is the allowlist gate, before the body hop: default pool. Later
+    # GETs are the body's own context resolution and ride the long pool with it.
+    assert calls.thread_names and not calls.thread_names[0].startswith("cao-mcp-long"), by_call
 
 
 #: The plain ``def`` tools, with the HTTP calls each must make. ``find_profiles`` makes
