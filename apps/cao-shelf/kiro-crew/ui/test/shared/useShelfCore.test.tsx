@@ -1,6 +1,6 @@
 import { act, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useShelfCore, pollMs, POLL_MS, type UseShelfOpts } from 'shelf-core-ui/hooks/useShelf'
+import { useShelfCore, pollMs, POLL_MS, type PollTimer, type UseShelfOpts } from 'shelf-core-ui/hooks/useShelf'
 import type { ShelfError } from 'shelf-core-ui/api'
 import { busy } from '../helpers'
 
@@ -176,5 +176,74 @@ describe('useShelfCore', () => {
     expect(signals.some((s) => s.aborted)).toBe(true)
     await tick(20000)
     expect(apiFn).toHaveBeenCalledOnce()
+  })
+
+  describe('with a host timer', () => {
+    // a host timer that records each wait and runs only when the test fires it
+    function hostTimer() {
+      const waits: Array<{ fn: () => void; ms: number; cancelled: boolean }> = []
+      const timer: PollTimer = {
+        set(fn, ms) {
+          const w = { fn, ms, cancelled: false }
+          waits.push(w)
+          return () => {
+            w.cancelled = true
+          }
+        },
+      }
+      const fire = async () => {
+        const w = waits.filter((x) => !x.cancelled).at(-1)
+        await act(async () => {
+          w?.fn()
+          await vi.advanceTimersByTimeAsync(0)
+        })
+      }
+      return { timer, waits, fire }
+    }
+
+    it('schedules every read through the host timer, not setTimeout', async () => {
+      const apiFn = vi.fn(async () => busy())
+      const h = hostTimer()
+      render(<Probe opts={{ apiFn, toError, enabled: true, timer: h.timer }} />)
+      await tick(10)
+      expect(apiFn).toHaveBeenCalledOnce()
+      expect(h.waits.map((w) => w.ms)).toEqual([POLL_MS])
+      // the browser timers never start a read
+      await tick(60000)
+      expect(apiFn).toHaveBeenCalledOnce()
+      await h.fire()
+      expect(apiFn).toHaveBeenCalledTimes(2)
+      expect(h.waits).toHaveLength(2)
+    })
+
+    it('backs off through the host timer after an error', async () => {
+      const apiFn = vi.fn(async () => {
+        throw new Error('down')
+      })
+      const h = hostTimer()
+      render(<Probe opts={{ apiFn, toError, enabled: true, timer: h.timer }} />)
+      await tick(10)
+      await h.fire()
+      expect(h.waits.map((w) => w.ms)).toEqual([POLL_MS * 2, POLL_MS * 4])
+    })
+
+    it('cancels through the host timer on unmount, on enabled:false and on refresh', async () => {
+      const apiFn = vi.fn(async () => busy())
+      const h = hostTimer()
+      const view = render(<Probe opts={{ apiFn, toError, enabled: true, timer: h.timer }} />)
+      await tick(10)
+      await act(async () => {
+        last.refresh()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      // refresh cancels the pending wait before it reads
+      expect(h.waits[0].cancelled).toBe(true)
+      view.rerender(<Probe opts={{ apiFn, toError, enabled: false, timer: h.timer }} />)
+      expect(h.waits.every((w) => w.cancelled)).toBe(true)
+      view.rerender(<Probe opts={{ apiFn, toError, enabled: true, timer: h.timer }} />)
+      await tick(10)
+      view.unmount()
+      expect(h.waits.every((w) => w.cancelled)).toBe(true)
+    })
   })
 })

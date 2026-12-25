@@ -55,6 +55,14 @@ FILTERS = {
     "hermes_shelf": (
         "apps/cao-shelf/hermes/desktop/**",
         "apps/cao-shelf/hermes/tests/page/**",
+        "apps/cao-shelf/hermes/ui/**",
+        # the shared UI modules: hermes/ui/vite.config.ts aliases shelf-core-ui to this tree
+        "apps/cao-shelf/shelf-core/ui/**",
+        # hermes/ui/vite.config.ts imports the shipped-set recorder; tsc reads its interface
+        "scripts/shipped-packages.mjs",
+        "scripts/shipped-packages.d.mts",
+        # the drift check in the job runs the Kiro Crew hasher with this page's stamp file
+        "apps/cao-shelf/kiro-crew/ui/scripts/inputs_hash.py",
     ),
     # The cao-shelf-apps job runs the apps and the Kiro Crew example's rig. It also reads the
     # cao-ops-mcp tools, including the ones plugins register (the manifest's disabledTools check),

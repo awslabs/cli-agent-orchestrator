@@ -61,6 +61,13 @@
 /apps/cao-shelf/kiro-crew/ui/package.json @awslabs/multiq
 /apps/cao-shelf/kiro-crew/ui/tsconfig.json @awslabs/multiq
 /apps/cao-shelf/kiro-crew/ui/scripts/ @awslabs/multiq
+# Hermes CAO Shelf page gates: same gates as the Kiro Crew page, for the Hermes build pipeline.
+/apps/cao-shelf/hermes/ui/vitest.config.ts @awslabs/multiq
+/apps/cao-shelf/hermes/ui/eslint.config.js @awslabs/multiq
+/apps/cao-shelf/hermes/ui/package.json @awslabs/multiq
+/apps/cao-shelf/hermes/ui/tsconfig.json @awslabs/multiq
+/apps/cao-shelf/hermes/ui/scripts/ @awslabs/multiq
+/apps/cao-shelf/hermes/ui/vite.config.ts @awslabs/multiq
 # check_fixtures.py is the "Shelf-core fixtures" CI gate.
 /apps/cao-shelf/shelf-core/scripts/ @awslabs/multiq
 # The page's build config registers the recorder of what the bundle ships (the dependency gate).
