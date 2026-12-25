@@ -282,6 +282,19 @@ class _MetadataIdentityAppeared(RuntimeError):
     """Raised when CREATE_METADATA finds a row inserted before lock acquisition."""
 
 
+# forget() can delete a topic at any point during repair. Nothing is left to
+# repair then, so these records never reach a report.
+_DELETED_TOPIC = "deleted_topic"
+
+
+def _without_deleted_topics(records: Iterable[RepairRecord]) -> list[RepairRecord]:
+    return [
+        record
+        for record in records
+        if record.finding is None or record.finding.kind != _DELETED_TOPIC
+    ]
+
+
 def format_repair_error(exc: Exception) -> str:
     """Return an exception label, preserving errno and strerror for OSError."""
     detail = type(exc).__name__
@@ -566,6 +579,14 @@ class MemoryReconciliationService:
             )
         try:
             text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return self._candidate_record(
+                path,
+                RepairAction.MALFORMED,
+                _DELETED_TOPIC,
+                "topic was deleted while repair was running",
+                identity,
+            )
         except (OSError, UnicodeError):
             return self._candidate_record(
                 path,
@@ -1011,7 +1032,7 @@ class MemoryReconciliationService:
                     )
                 )
 
-        all_records = records + parsed_records
+        all_records = records + _without_deleted_topics(parsed_records)
         # Rows whose NULL-scope identity has NO surviving canonical topic are
         # invisible to topic-driven planning above, yet they are exactly the
         # duplicate state that keeps uq_memory_key_scope_null off the database
@@ -1117,11 +1138,10 @@ class MemoryReconciliationService:
                             relative_path=topic.relative_path,
                         )
                         parsed = self._parse_candidate(candidate, ())
-                        if not isinstance(parsed, RepairRecord):
-                            current_topics.append(parsed)
-                        elif topic.file_path.exists():
+                        if isinstance(parsed, RepairRecord):
                             skipped[topic.identity] = parsed
-                        # Otherwise forget() deleted the topic: nothing to index or report.
+                        else:
+                            current_topics.append(parsed)
                     topics = current_topics
                     if not topics:
                         return skipped
@@ -1676,6 +1696,7 @@ class MemoryReconciliationService:
                                     fresh_by_identity.get(identity, ()),
                                 )
                                 if isinstance(parsed, RepairRecord):
+                                    results[index] = parsed
                                     break
                                 if add_headings and parsed.used_fallback_dates:
                                     self._add_heading_backup_first(parsed)
@@ -1684,6 +1705,7 @@ class MemoryReconciliationService:
                                         fresh_by_identity.get(identity, ()),
                                     )
                                     if isinstance(parsed, RepairRecord):
+                                        results[index] = parsed
                                         break
                                 replanned = self._plan_topic(
                                     parsed,
@@ -1728,6 +1750,8 @@ class MemoryReconciliationService:
                                 break
                     except Exception as exc:
                         results[index] = self._failed_record(attempt_record, exc)
+
+        results = _without_deleted_topics(results)
 
         from cli_agent_orchestrator.clients.database import engine as default_engine
         from cli_agent_orchestrator.services.memory_entities import (

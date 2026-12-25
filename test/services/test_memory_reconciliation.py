@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Barrier
@@ -1300,6 +1301,88 @@ def test_apply_does_not_report_topic_forgotten_before_index_batch_as_unreadable(
     index_text = (base / "global" / "wiki" / "index.md").read_text(encoding="utf-8")
     assert "[kept-note]" in index_text
     assert "[forgotten-note]" not in index_text
+
+
+@pytest.mark.parametrize("deleted_during", ["plan", "phase1", "phase2"])
+def test_repair_does_not_report_topic_forgotten_before_it_is_read(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch, deleted_during: str
+) -> None:
+    from contextlib import contextmanager
+
+    base = tmp_path / "memory"
+    kept_path = _write_topic(base, "global", None, "kept-note")
+    forgotten_path = _write_topic(base, "global", None, "zz-forgotten-note")
+    if deleted_during == "phase2":
+        # A stale kept-note row on this path defers the topic to Phase 2.
+        _seed_duplicate_global_rows(
+            base,
+            engine,
+            "kept-note",
+            canonical_path=str(kept_path),
+            stale_paths=(str(forgotten_path),),
+        )
+    service = MemoryReconciliationService(base, engine)
+    real_load_rows = service._load_rows
+    real_topic_lock = service._topic_lock
+    delete_on_lock = {"phase1": 1, "phase2": 2}.get(deleted_during)
+    locks = 0
+
+    def forgetting_load_rows() -> Any:
+        # plan() lists the topics, then loads rows, then reads each topic.
+        if deleted_during == "plan":
+            forgotten_path.unlink(missing_ok=True)
+        return real_load_rows()
+
+    @contextmanager
+    def forgetting_lock(path: Path):
+        nonlocal locks
+        with real_topic_lock(path) as contended:
+            if path == forgotten_path:
+                locks += 1
+                if locks == delete_on_lock:
+                    forgotten_path.unlink()
+            yield contended
+
+    monkeypatch.setattr(service, "_load_rows", forgetting_load_rows)
+    monkeypatch.setattr(service, "_topic_lock", forgetting_lock)
+    report = service.apply()
+
+    assert not forgotten_path.exists()
+    assert not report.has_unresolved
+    assert [record.identity.key for record in report.records if record.identity] == ["kept-note"]
+
+
+def test_apply_waits_for_a_topic_lock_another_writer_holds(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "busy-note", tags="old")
+    lock_path = topic_path.parent / f".{topic_path.stem}.lock"
+    service = MemoryReconciliationService(base, engine)
+    real_flock = fcntl.flock
+    repair_is_waiting = threading.Event()
+
+    def observed_flock(fd: Any, operation: int) -> None:
+        if operation == fcntl.LOCK_EX and getattr(fd, "name", None) == str(lock_path):
+            repair_is_waiting.set()
+        real_flock(fd, operation)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, lock_path.open("w") as writer:
+        real_flock(writer, fcntl.LOCK_EX)
+        monkeypatch.setattr(fcntl, "flock", observed_flock)
+        repair = pool.submit(service.apply)
+        try:
+            assert repair_is_waiting.wait(timeout=10), "repair did not wait for the held lock"
+            with pytest.raises(FutureTimeoutError):
+                repair.result(timeout=0.2)
+            assert _rows(engine) == []
+            _write_topic(base, "global", None, "busy-note", tags="new")
+        finally:
+            real_flock(writer, fcntl.LOCK_UN)
+        report = repair.result(timeout=10)
+
+    assert not report.has_unresolved
+    assert [row.tags for row in _rows(engine)] == ["new"]
 
 
 def test_apply_reports_added_heading_after_metadata_race_retry(
