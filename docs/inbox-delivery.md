@@ -100,10 +100,13 @@ If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery r
 | Provider can... | Recovery |
 |-----------------|----------|
 | read its composer and the text is still there (`extract_current_composer`: antigravity_cli, codex, claude_code, kiro_cli, qwen_cli, boxed Kimi Code) | bare Enter |
-| read its composer, the text is gone, and it has a direct status probe without requiring a whole-draft match (no current provider) | full re-send |
+| read its composer as exactly empty, and it has a direct status probe without requiring a whole-draft match (no current provider) | full re-send |
+| read its composer holding anything else, such as a collapsed paste (`[Pasted text #4 +299 lines]`) or other text | nothing is sent; the drop is logged |
 | not read its composer (all other providers) | nothing is sent; the drop is logged |
 
-A full re-send is never attempted when the composer cannot be read: it would paste a second copy on top of the first and submit both.
+A full re-send is never attempted unless the composer reads as exactly empty: otherwise it could paste a second copy on top of the first and submit both.
+
+A new worker's first task (`assign`, `handoff`) is never pasted again onto a box that reads as holding something, or that was seen holding something on an earlier attempt. A box holding one collapsed paste at least as large as the task gets one bare Enter on the first attempt, behind the same dialog guard as the other bare Enter. If the task still does not start, it is reported as `task_not_started`: the report says the box held something, and asks the caller to clear it when the worker is kept. A provider that is gone by then (ERROR, or its pane back at the shell) is reported as `provider_exited_after_dispatch` instead: the task's effect is unknown. Known limit: a box that cannot be read keeps the first task's full re-send, because stopping it would lose recoveries that work today. It may paste a second copy when only the Enter was lost.
 
 A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent.
 
