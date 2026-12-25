@@ -10,8 +10,10 @@ def register(ctx) -> None:
 
     The page uses them to read and steer this machine's CAO when Hermes Desktop has several
     machines connected. They are gateway methods for the page, not tools: the agent cannot call
-    them. A Hermes without plugin RPC (no ``ctx.register_rpc``) gets none, and the page then reads
-    only the focused agent's machine, over the REST routes.
+    them. A Hermes without plugin RPC (no ``ctx.register_rpc``) gets none. Its gateway then
+    answers "method not found": the page reads this machine over the REST routes when
+    ``pluginCtx.rest()`` reaches it (it is the focused agent's machine, or the window's own), and
+    else says that the plugin is not enabled on this machine.
     """
     register_rpc = getattr(ctx, "register_rpc", None)
     if register_rpc is None:

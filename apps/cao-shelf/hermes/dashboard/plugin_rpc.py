@@ -6,10 +6,11 @@ the page calls each machine's own gateway with ``host.requestProfile(route, meth
 that gateway runs the handler here, on that machine. So each machine's backend still talks only to
 the CAO on its own loopback; this adds no network path to CAO.
 
-Each method makes the same shelf-core call as its REST route, with the same checks. ``history.rows``
-and ``history.all`` make the calls of the ``GET /sessions/{name}/history/{terminal_id}/rows`` and
-``GET /history`` routes that the history views use. The name and
-the terminal id are checked before the runtime is built, so a bad one never starts a poller.
+Each method makes the same shelf-core call as the REST route of the same name, with the same
+checks. ``history.rows`` and ``history.all`` have no REST route here yet: they call
+``Poller.history_rows`` and ``Poller.history_all``, which the history routes of phase 2b (#2036) also
+call. The name and the terminal id are checked before the runtime is built, so a bad one never
+starts a poller.
 
 Params are a JSON object: ``name``, ``terminal_id``, ``since`` and, for a write, ``body`` (the
 REST body, unchanged). The body is nested because the gateway reads two keys at the top level
