@@ -1,0 +1,10 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust All Tools active, confirmations are off · /quit to exit
+────────────────────────────────────────────────────────────────────────────────────────────────────
+agent · amazon-ergo · medium · ◔ 1%                                       (main)
+
+› /mcp
+
+/mcp    Show MCP server status (tab for sub-commands)
+
+ esc to cancel · ↵ to select

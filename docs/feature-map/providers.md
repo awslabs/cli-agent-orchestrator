@@ -283,6 +283,9 @@ including when the terminal omits the column (for example, `ESC [ H`).
 - **CAO never answers Kiro's approval prompt on v3.** The terminal reads as
   `WAITING_USER_ANSWER` until you or a supervisor answer it
   ([kiro-cli.md](../kiro-cli.md#faq)).
+- **Kiro CLI 3.14.0 adds a hint to the `/mcp` completion row.** CAO recognizes
+  the plain `Show MCP server status` row with or without ` (tab for sub-commands)`.
+  It requires the cancel/select footer and an unselected palette before pressing Enter.
 - **On a loaded machine, a v3 start can outlast the client's wait.** With
   `provider_init_timeout` above about 90 s, `cao launch` reports a failure while the
   server goes on to start the agent ([kiro-cli.md](../kiro-cli.md#known-limitations)).
