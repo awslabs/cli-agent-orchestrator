@@ -219,17 +219,19 @@ def _git_environment() -> Dict[str, str]:
     return scrubbed_git_environment()
 
 
-def _worktree_state(cwd: str, environment: Dict[str, str]) -> Dict[str, str]:
+def _worktree_state(top: str, environment: Dict[str, str]) -> Dict[str, str]:
     """Capture tracked and untracked changes without recording an absolute worktree path.
+
+    ``top`` is the top directory of the worktree.
 
     Hash at most ``_UNTRACKED_HASH_BUDGET_BYTES`` of untracked regular-file content. Exhausting
     that aggregate limit, or observing a path race, records the state as unavailable rather than
     producing an identity from a partial snapshot.
     """
-    tracked = _run_git(_TRACKED_DIFF_ARGS, cwd, environment, text=False)
+    tracked = _run_git(_TRACKED_DIFF_ARGS, top, environment, text=False)
     untracked = _run_git(
         ["ls-files", "--others", "--exclude-standard", "-z"],
-        cwd,
+        top,
         environment,
         text=False,
     )
@@ -257,7 +259,7 @@ def _worktree_state(cwd: str, environment: Dict[str, str]) -> Dict[str, str]:
                 )
                 return {"status": "unavailable", "reason": "untracked_unsupported"}
 
-            contents_path = os.fsencode(cwd)
+            contents_path = os.fsencode(top)
             path_components = relative_path.split(b"/")
             for index, component in enumerate(path_components):
                 contents_path = os.path.join(contents_path, component)
@@ -436,7 +438,14 @@ def derive_baseline(cwd: str, *, identity: Optional[Dict[str, Any]] = None) -> D
     if not commit:
         return {"available": False, "reason": "repository_unreadable"}
 
-    worktree_state = _worktree_state(cwd, environment)
+    # The state is the repository's, so it is read at the top: ``git ls-files --others`` lists only
+    # what is below its working directory, and so does ``git diff`` when ``diff.relative`` is set.
+    # ``--show-cdup`` is empty at the top and a run of ``../`` below it.
+    cdup = _run_git(["rev-parse", "--show-cdup"], cwd, environment)
+    if isinstance(cdup, str):
+        return {"available": False, "reason": cdup}
+
+    worktree_state = _worktree_state(os.path.join(cwd, cdup.stdout.strip()), environment)
     if worktree_state["status"] == "unavailable":
         return {
             "available": False,
