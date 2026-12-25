@@ -1,6 +1,6 @@
 # sessions-and-terminals
 
-A session is a named container (a tmux session, herdr workspace, or herdr-core session)
+A session is a named container (a tmux session, a herdr workspace, or a Herdr space in the herdr-core session)
 that holds one or more terminals. Each terminal runs one agent CLI (or a restored shell)
 and has an 8-character hex ID, a window name, and a live status.
 
@@ -10,7 +10,7 @@ Code citations in this entry were checked against commit
 ## What exists
 
 - **`cao launch`** (`cli/commands/launch.py:239`): starts a new session and its first
-  terminal, or attaches interactively unless `--headless` is passed.
+  terminal, then attaches interactively unless `--headless` is passed.
 - **`cao session`** (`cli/commands/session.py:76`): `list`, `status`, and `send`
   subcommands for inspecting sessions and sending follow-up messages.
 - **`cao terminal`** (`cli/commands/terminal.py:15`): `restore <terminal_id>` recreates
@@ -143,8 +143,9 @@ follow up
   **Fix:** Pass `--terminal <id>` when targeting a specific surviving terminal.
 - **Symptom:** `GET /sessions` shows `"status": "detached"` even while an agent is
   running or completed.
-  **Cause:** `GET /sessions` returns the backend session attachment state from the
-  database, not the agent's status.
+  **Cause:** `GET /sessions` returns the live backend session attachment state (e.g.,
+  tmux `active` vs `detached` from attached clients), not the agent's status
+  (`services/session_service.py:321-347`, `clients/tmux.py:2322-2331`).
   **Fix:** Read live agent status from `GET /sessions/{session_name}/terminals`
   (`api/main.py:6276-6280`) or `GET /terminals/{terminal_id}` (`api/main.py:6287-6297`).
 - **Symptom:** `cao terminal restore <id>` fails after `cao shutdown --session <name>`
