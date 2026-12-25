@@ -41,6 +41,8 @@ export interface HermesHost {
     timeoutMs?: number,
     options?: { spawnPriority?: 'background' | 'foreground' },
   ) => Promise<unknown>
+  /** Keeps the route's gateway socket open between calls; gives back its release (newer Desktops). */
+  retainProfileSocket?: (route: HermesRoute) => () => void
   activeConnectionId?: () => string | null
   state?: { focusedSessionOwner?: { get: () => HermesOwner | null } }
 }
@@ -81,6 +83,12 @@ export function preferredMachines(host: HermesHost | undefined): string[] {
   return out
 }
 
+/** True when `pluginCtx.rest()` goes to this machine: Hermes sends it to the focused agent's
+ *  connection, else to the window's own (`apps/desktop/src/api/plugins.ts`, `pluginRequestScope`). */
+export function restReaches(host: HermesHost | undefined, machineId: string): boolean {
+  return preferredMachines(host)[0] === machineId
+}
+
 /** The route to call on one connection: the focused agent's profile when it is on that connection
  *  (the profile the one-machine page reads), else `default`, else the first by profile name. */
 export function pickRoute(routes: HermesRoute[], connectionId: string, owner: HermesOwner | null): HermesRoute | null {
@@ -113,27 +121,81 @@ export function toMachines(
   })
 }
 
+/** How long a read of the machines waits for one machine's routes (ms). A machine that answers
+ *  later is shown when it answers (`onLate`); the others are not held up by it. */
+export const ROUTES_WAIT_MS = 3000
+
+/** One machine's routes, read on its own connection. Hermes's `profileRoutes()` without a
+ *  connection first refreshes the profiles of the window's own backend
+ *  (`apps/desktop/src/sdk/profile-request.ts`), so a slow machine would hold up all the others. */
+function readRoutes(host: HermesHost, source: HermesRosterSource, known: Map<string, HermesRoute[]>): Promise<void> {
+  const id = source.connectionId
+  return Promise.resolve()
+    .then(() => host.profileRoutes!(id))
+    .then(
+      read => { known.set(id, (Array.isArray(read) ? read : []).filter(r => r.connectionId === id)) },
+      () => { /* this machine keeps the routes it had; the next read tries again */ },
+    )
+}
+
 /** The machines when Hermes has two or more connections and can route a call to each; null when
- *  it has one (or cannot route), so the page stays the one-machine page. */
-export async function readMachines(host: HermesHost | undefined): Promise<HostMachine[] | null> {
+ *  it has one (or cannot route), so the page stays the one-machine page. `known` holds each
+ *  machine's last routes, read again here. A machine whose routes take longer than
+ *  `ROUTES_WAIT_MS` keeps its last ones (none on the first read), and `onLate` gets the machines
+ *  again once every machine has answered. */
+export async function readMachines(
+  host: HermesHost | undefined,
+  known: Map<string, HermesRoute[]> = new Map(),
+  onLate?: (machines: HostMachine[]) => void,
+): Promise<HostMachine[] | null> {
   if (!host?.agents || !host.profileRoutes || !host.requestProfile) return null
   const roster = await host.agents()
   const sources = Array.isArray(roster?.sources) ? roster.sources : []
   if (sources.length < 2) return null
-  let routes: HermesRoute[] = []
-  try {
-    const read = await host.profileRoutes()
-    routes = Array.isArray(read) ? read : []
-  } catch {
-    // no routes: every machine shows as not reachable, and the next read tries again
-  }
-  return toMachines(sources, routes, focusedOwner(host))
+  // a machine that is not connected is not asked: it has no backend to call yet
+  const reads = sources.filter(s => s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn)
+    .map(s => ({ id: s.connectionId, done: readRoutes(host, s, known) }))
+  const pending = new Set(reads.map(read => read.id))
+  for (const read of reads) void read.done.then(() => pending.delete(read.id))
+  const machines = () => toMachines(sources, sources.flatMap(s => known.get(s.connectionId) ?? []), focusedOwner(host))
+    // still being read, with no route yet: the section says it is reading (no call is made)
+    .map(m => (m.reach === 'unreachable' && !m.error && pending.has(m.id) ? { ...m, reach: 'ready' as const } : m))
+  const all = Promise.all(reads.map(read => read.done))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = await Promise.race([
+    all.then(() => false),
+    new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), ROUTES_WAIT_MS) }),
+  ])
+  clearTimeout(timer)
+  if (late && onLate) void all.then(() => onLate(machines()))
+  return machines()
 }
 
-/** The gateway call for one machine: `host.requestProfile` on its route, and no other. */
+/** One key per machine and route: a section, its poll, its adapter and its Start state belong to
+ *  one route. Another profile on the same machine is another key; a new label is not. */
+export function routeKey(machine: HostMachine): string {
+  const r = machine.route
+  return JSON.stringify([machine.id, r?.connectionId ?? null, r?.profile ?? null, r?.targetProfile ?? null])
+}
+
+/** Keeps the route's gateway socket open while its section shows, so the polls do not dial again
+ *  each time (`host.retainProfileSocket`, newer Desktops). Gives back the release, or undefined. */
+export function retainRoute(host: HermesHost | undefined, route: HermesRoute | null): (() => void) | undefined {
+  if (!route || typeof host?.retainProfileSocket !== 'function') return undefined
+  try {
+    return host.retainProfileSocket(route)
+  } catch {
+    return undefined // the polls still work, each on its own socket
+  }
+}
+
+/** The gateway call for one machine: `host.requestProfile` on its route, and no other. A user
+ *  action is foreground; `timeoutMs` replaces Hermes's default deadline for that call. */
 export function routeRequest(host: HermesHost, route: HermesRoute): RpcRequest {
-  return (method, params, foreground) =>
-    foreground
-      ? host.requestProfile!(route, method, params, undefined, { spawnPriority: 'foreground' })
-      : host.requestProfile!(route, method, params)
+  return (method, params, foreground, timeoutMs) => {
+    if (foreground) return host.requestProfile!(route, method, params, timeoutMs, { spawnPriority: 'foreground' })
+    return timeoutMs === undefined
+      ? host.requestProfile!(route, method, params)
+      : host.requestProfile!(route, method, params, timeoutMs)
+  }
 }

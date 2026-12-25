@@ -1,26 +1,58 @@
 import { useEffect, useState } from 'react'
 import { ctxSetInterval } from './ctx'
-import { type HermesHost, type HostMachine, getHost, readMachines } from './machines'
+import { type HermesHost, type HermesRoute, type HostMachine, getHost, readMachines } from './machines'
 
 /** The machines are read again this often (ms), on the host's interval timer. */
 export const MACHINES_MS = 30000
 
-/** The page's machines, read now and every `MACHINES_MS`; null while there is one machine. A
- *  failed read keeps the last list. The list keeps its identity while nothing in it changes, so the
- *  machines' polls do not restart. */
-export function useMachines(host: HermesHost | undefined = getHost()): HostMachine[] | null {
-  const [machines, setMachines] = useState<HostMachine[] | null>(null)
+/** `undefined` until the first read of the machines answers, `null` with one machine (or a Desktop
+ *  without the multi-machine door), else the machines. */
+export type Machines = HostMachine[] | null | undefined
+
+// Dialogs open now. While one is open the page keeps its kind (one machine or several): the other
+// kind is another component tree, so switching would unmount the dialog, and a Start in flight
+// would lose its answer. The first read after the dialog closes switches it.
+let openDialogs = 0
+
+/** Call in a dialog: while it is open, the page does not switch between one machine and several. */
+export function useHoldPageKind(): void {
+  useEffect(() => {
+    openDialogs += 1
+    return () => {
+      openDialogs -= 1
+    }
+  }, [])
+}
+
+const several = (m: Machines) => Array.isArray(m)
+
+/** The page's machines, read now and every `MACHINES_MS`. A failed read keeps the last list (the
+ *  one-machine page if no read has answered). A read that answers after a newer one is dropped.
+ *  The list keeps its identity while nothing in it changes. */
+export function useMachines(host: HermesHost | undefined = getHost()): Machines {
+  const [machines, setMachines] = useState<Machines>(host?.agents ? undefined : null)
   useEffect(() => {
     if (!host?.agents) return
     let dead = false
+    let issued = 0
+    let shown = 0
+    // each machine's last routes: a machine whose routes are slow to read keeps them meanwhile
+    const known = new Map<string, HermesRoute[]>()
+    const apply = (read: number, next: HostMachine[] | null) => {
+      if (dead || read < shown) return
+      shown = read
+      setMachines(prev => {
+        if (prev !== undefined && openDialogs > 0 && several(prev) !== several(next)) return prev
+        return JSON.stringify(prev) === JSON.stringify(next) ? prev : next
+      })
+    }
     const read = () => {
-      readMachines(host).then(
-        next => {
-          if (dead) return
-          setMachines(prev => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
-        },
+      const n = ++issued
+      readMachines(host, known, late => apply(n, late)).then(
+        next => apply(n, next),
         () => {
-          /* the roster did not answer: keep the last list */
+          /* the roster did not answer: keep the last list, or show the one-machine page */
+          if (!dead) setMachines(prev => (prev === undefined ? null : prev))
         },
       )
     }

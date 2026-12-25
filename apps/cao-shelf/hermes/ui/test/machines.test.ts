@@ -1,7 +1,7 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
-  CONNECT_ON_DEMAND, type HermesHost, type HermesRoute, focusedOwner, getHost, pickRoute, preferredMachines,
-  readMachines, routeRequest, toMachines,
+  CONNECT_ON_DEMAND, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, focusedOwner, getHost, pickRoute,
+  preferredMachines, readMachines, restReaches, retainRoute, routeKey, routeRequest, toMachines,
 } from '../src/machines'
 
 const r = (connectionId: string, profile = 'default', targetProfile = profile): HermesRoute =>
@@ -12,7 +12,7 @@ const src = (connectionId: string, extra: Record<string, unknown> = {}) =>
 function fakeHost(over: Partial<HermesHost> = {}): HermesHost {
   return {
     agents: vi.fn(async () => ({ sources: [src('local'), src('vm-1')] })),
-    profileRoutes: vi.fn(async () => [r('local'), r('vm-1')]),
+    profileRoutes: vi.fn(async (id?: string) => [r('local'), r('vm-1')].filter(x => x.connectionId === id)),
     requestProfile: vi.fn(async () => ({ ok: true })),
     ...over,
   }
@@ -106,16 +106,117 @@ describe('readMachines', () => {
       expect(machines?.map(m => m.reach)).toEqual(['unreachable', 'unreachable'])
     }
   })
+
+  it('reads the routes of each machine on its own connection, never through the ambient refresh', async () => {
+    const host = fakeHost({
+      agents: vi.fn(async () => ({ sources: [src('local'), src('vm-1'), src('ssh-1', { error: CONNECT_ON_DEMAND })] })),
+    })
+    await readMachines(host)
+    expect((host.profileRoutes as ReturnType<typeof vi.fn>).mock.calls).toEqual([['local'], ['vm-1']])
+  })
+
+  it('a machine whose routes fail is the only one not reachable; it keeps the routes it had', async () => {
+    const known = new Map([['vm-1', [r('vm-1', 'ops')]]])
+    const profileRoutes = vi.fn(async (id?: string) => {
+      if (id === 'vm-1') throw new Error('x')
+      return [r('local'), r('vm-1', 'other')] // a route of another machine in the answer is not taken
+    })
+    const machines = await readMachines(fakeHost({ profileRoutes }), known)
+    expect(machines?.map(m => [m.id, m.reach, m.route?.profile])).toEqual([['local', 'ready', 'default'], ['vm-1', 'ready', 'ops']])
+    const fresh = await readMachines(fakeHost({ profileRoutes }))
+    expect(fresh?.map(m => m.reach)).toEqual(['ready', 'unreachable'])
+  })
+})
+
+describe('readMachines with a slow machine', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  it('does not wait for it past ROUTES_WAIT_MS; its routes come with onLate', async () => {
+    vi.useFakeTimers()
+    let answer: (routes: HermesRoute[]) => void = () => {}
+    const profileRoutes = vi.fn((id?: string) =>
+      id === 'vm-1' ? new Promise<HermesRoute[]>(resolve => { answer = resolve }) : Promise.resolve([r('local')]))
+    const onLate = vi.fn()
+    const read = readMachines(fakeHost({ profileRoutes }), new Map(), onLate)
+    let done = false
+    void read.then(() => { done = true })
+    await vi.advanceTimersByTimeAsync(ROUTES_WAIT_MS - 1)
+    expect(done).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    // still being read: shown as reading (no route, so no call), not as unreachable
+    expect((await read)?.map(m => [m.id, m.reach, m.route])).toEqual([['local', 'ready', r('local')], ['vm-1', 'ready', null]])
+    expect(onLate).not.toHaveBeenCalled()
+    answer([r('vm-1')])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onLate).toHaveBeenCalledTimes(1)
+    expect(onLate.mock.calls[0][0].map((m: { id: string; reach: string }) => [m.id, m.reach]))
+      .toEqual([['local', 'ready'], ['vm-1', 'ready']])
+  })
+
+  it('answers at once when every machine answers in time, and then never calls onLate', async () => {
+    vi.useFakeTimers()
+    const onLate = vi.fn()
+    const machines = await readMachines(fakeHost(), new Map(), onLate)
+    expect(machines?.map(m => m.reach)).toEqual(['ready', 'ready'])
+    await vi.advanceTimersByTimeAsync(ROUTES_WAIT_MS * 2)
+    expect(onLate).not.toHaveBeenCalled()
+  })
+})
+
+describe('routeKey', () => {
+  it('is the machine and its whole route: another profile is another key, the label is not part of it', () => {
+    const m = (route: HermesRoute | null, label = 'VM') => ({ id: 'vm-1', label, reach: 'ready' as const, route })
+    expect(routeKey(m(r('vm-1')))).toBe(routeKey(m(r('vm-1'), 'Build VM')))
+    expect(routeKey(m(r('vm-1')))).not.toBe(routeKey(m(r('vm-1', 'ops'))))
+    expect(routeKey(m(r('vm-1', 'a', 'b')))).not.toBe(routeKey(m(r('vm-1', 'a', 'c'))))
+    expect(routeKey(m(null))).not.toBe(routeKey(m(r('vm-1'))))
+  })
+})
+
+describe('retainRoute', () => {
+  it('retains the route when the host can, and gives back the release', () => {
+    const release = vi.fn()
+    const retainProfileSocket = vi.fn(() => release)
+    const stop = retainRoute({ retainProfileSocket }, r('vm-1'))
+    expect(retainProfileSocket).toHaveBeenCalledWith(r('vm-1'))
+    stop?.()
+    expect(release).toHaveBeenCalledTimes(1)
+  })
+
+  it('does nothing without a route, or on a Desktop without retainProfileSocket, or when it throws', () => {
+    const retainProfileSocket = vi.fn(() => () => undefined)
+    expect(retainRoute({ retainProfileSocket }, null)).toBeUndefined()
+    expect(retainProfileSocket).not.toHaveBeenCalled()
+    expect(retainRoute({}, r('vm-1'))).toBeUndefined()
+    expect(retainRoute(undefined, r('vm-1'))).toBeUndefined()
+    expect(retainRoute({ retainProfileSocket: () => { throw new Error('x') } }, r('vm-1'))).toBeUndefined()
+  })
+})
+
+describe('restReaches', () => {
+  it('is true for the machine pluginCtx.rest() goes to: the focused chat\'s, else the window\'s own', () => {
+    const owner = { connectionId: 'vm-1', profile: 'default' }
+    expect(restReaches({ state: { focusedSessionOwner: { get: () => owner } }, activeConnectionId: () => 'vm-2' }, 'vm-1')).toBe(true)
+    expect(restReaches({ state: { focusedSessionOwner: { get: () => owner } }, activeConnectionId: () => 'vm-2' }, 'vm-2')).toBe(false)
+    expect(restReaches({ activeConnectionId: () => null }, 'local')).toBe(true)
+    expect(restReaches(undefined, 'local')).toBe(true)
+    expect(restReaches(undefined, 'vm-1')).toBe(false)
+  })
 })
 
 describe('routeRequest', () => {
-  it('sends to the given route only; a user action is foreground', async () => {
+  it('sends to the given route only; a user action is foreground; a deadline is passed on', async () => {
     const host = fakeHost()
     const send = routeRequest(host, r('vm-1'))
     await send('plugin.cao-shelf.shelf', {}, false)
-    await send('plugin.cao-shelf.ask', { name: 'pay' }, true)
+    await send('plugin.cao-shelf.profiles', {}, true)
+    await send('plugin.cao-shelf.ask', { name: 'pay' }, true, 60000)
+    await send('plugin.cao-shelf.x', {}, false, 5000)
     expect(host.requestProfile).toHaveBeenNthCalledWith(1, r('vm-1'), 'plugin.cao-shelf.shelf', {})
     expect(host.requestProfile).toHaveBeenNthCalledWith(
-      2, r('vm-1'), 'plugin.cao-shelf.ask', { name: 'pay' }, undefined, { spawnPriority: 'foreground' })
+      2, r('vm-1'), 'plugin.cao-shelf.profiles', {}, undefined, { spawnPriority: 'foreground' })
+    expect(host.requestProfile).toHaveBeenNthCalledWith(
+      3, r('vm-1'), 'plugin.cao-shelf.ask', { name: 'pay' }, 60000, { spawnPriority: 'foreground' })
+    expect(host.requestProfile).toHaveBeenNthCalledWith(4, r('vm-1'), 'plugin.cao-shelf.x', {}, 5000)
   })
 })
