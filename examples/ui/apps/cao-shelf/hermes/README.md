@@ -375,7 +375,7 @@ CAO Shelf data (`plugin-data/cao-shelf`): Hermes runs that profile's plugin REST
 profile's plugin host, but its plugin RPC in the gateway, so the RPC methods refuse there
 instead of starting a second copy. On the focused agent's machine the section reads that
 profile over REST, as the one-machine page does. To use the profile from every machine, set
-`plugins.isolation: host` for it and restart its gateway. Hermes issue: HERMES_ISSUE_URL.
+`plugins.isolation: host` for it and restart its gateway. Hermes issue: https://github.com/NousResearch/hermes-agent/issues/176343.
 
 ## Where the plugin keeps its data
 
