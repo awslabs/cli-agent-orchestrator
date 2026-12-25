@@ -25,7 +25,6 @@ import logging
 import os
 import re
 import sys
-import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -57,12 +56,14 @@ log = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 64 * 1024
 
-_lock = threading.Lock()
 # One runtime per data directory. Hermes runs another profile's user plugins in that profile's own
 # plugin host (hermes_cli/web_server_plugin_profiles.py), so one process normally sees one
 # directory. Keying by it keeps a profile's config, history and CAO address its own even if a
-# request ever reaches this process scoped to another HERMES_HOME.
-_built: Dict[Path, tuple] = {}
+# request ever reaches this process scoped to another HERMES_HOME. The table is cao_shelf's, so the
+# plugin package's RPC methods (plugin_rpc.py), which load this file under another module name,
+# share it: one poller per directory, whichever door a call came through.
+from cao_shelf.runtimes import RUNTIMES as _built  # noqa: E402
+from cao_shelf.runtimes import RUNTIMES_LOCK as _lock  # noqa: E402
 
 
 def _data_dir() -> Path:
@@ -145,10 +146,16 @@ def _guard(fn: Callable[..., Dict[str, Any]]) -> Callable[..., Any]:
 
 
 def _since(request: Request) -> Optional[int]:
-    raw = request.query_params.get("since")
+    return _parse_since(request.query_params.get("since"))
+
+
+def _parse_since(raw: Any) -> Optional[int]:
+    """``since`` from a query string, or (RPC) a JSON number; None or empty is a full read."""
     if raw is None or raw == "":
         return None
-    if re.fullmatch(r"[0-9]{1,12}", raw) is None:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        raw = str(raw)
+    if not isinstance(raw, str) or re.fullmatch(r"[0-9]{1,12}", raw) is None:
         raise ShelfError("invalid_request", "since must be a revision number")
     return int(raw)
 
@@ -193,6 +200,11 @@ async def _body(request: Request) -> Dict[str, Any]:
         body = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         raise ShelfError("invalid_request", "the body is not valid JSON") from None
+    return _object(body)
+
+
+def _object(body: Any) -> Dict[str, Any]:
+    """The body of a write, which must be a JSON object (a route's or an RPC method's)."""
     if not isinstance(body, dict):
         raise ShelfError("invalid_request", "the body must be a JSON object")
     return body
