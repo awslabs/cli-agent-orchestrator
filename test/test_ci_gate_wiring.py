@@ -597,7 +597,7 @@ def test_no_xdist_group_mark_while_unit_tests_use_worksteal():
         for step in _ci_jobs()["test"]["steps"]
         if step.get("name") == "Run unit tests with coverage"
     )
-    if "--dist worksteal" not in unit:
+    if not re.search(r"--dist[= ]worksteal\b", unit):
         pytest.skip("Unit Tests no longer use --dist worksteal")
     this_file = Path(__file__).resolve()
     offenders = sorted(
