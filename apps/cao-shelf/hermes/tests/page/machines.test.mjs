@@ -680,6 +680,45 @@ test('the focused machine\'s Hermes has no plugin RPC: its section reads over pl
   assert.equal(rpc.filter(c => c.machine === 'local').length, before)
 })
 
+// a backend in a process that does not own the profile's shelf (plugin_rpc.py): every method refuses
+const ELSEWHERE = 'On this Hermes profile the CAO Shelf runs in the profile\'s plugin host, which this page cannot call.'
+const elsewhere = () => ({ status: 409, error: { code: 'runtime_elsewhere', message: ELSEWHERE, retryable: false } })
+const refusing = label => ({
+  label,
+  backend: { shelf: elsewhere, profiles: elsewhere, ask: elsewhere, start: elsewhere, 'stop.plan': elsewhere }
+})
+
+test('a gateway that does not own the profile: the focused machine reads over REST; another says why and offers nothing', async () => {
+  const machines = { local: refusing('MacBook'), 'vm-1': twoMachines()['vm-1'], 'vm-2': refusing('Other VM') }
+  await mount({
+    machines,
+    focused: { connectionId: 'local', profile: 'default' },
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.r'), [session('pay')]),
+      'GET /profiles': () => ({ profiles: [{ name: 'dev-r' }] }),
+      'POST /sessions/pay/ask': () => ({ delivery: 'delivered' })
+    }
+  })
+  // the machine pluginCtx.rest() reaches: REST is that profile's only owner, as on -32601
+  assert.equal(status('local'), 'http://127.0.0.1:9889 · 2.r')
+  await type(section('local').querySelector('input[placeholder="Ask the conductor"]'), 'hi')
+  await click(buttonIn(section('local'), 'Ask'))
+  assert.deepEqual(rest.filter(c => c.method === 'POST').map(c => c.path), ['/sessions/pay/ask'])
+  assert.deepEqual(actionsOn('local'), [], 'no action goes to the refusing gateway')
+  // another machine: the backend's text, no sessions, no actions
+  assert.equal(status('vm-2'), ELSEWHERE)
+  assert.equal(section('vm-2').querySelectorAll('button').length, 0)
+  assert.equal(status('vm-1'), 'http://127.0.0.1:9889 · 2.b', 'the others still work')
+  await click(button('Start session'))
+  assert.deepEqual(startOptions(), ['local', 'vm-1'], 'Start does not offer the refusing machine')
+  // one way: neither refusing gateway is asked again
+  const before = rpc.filter(c => c.machine !== 'vm-1').length
+  await tick(5000)
+  assert.equal(rpc.filter(c => c.machine !== 'vm-1').length, before)
+  assert.deepEqual(rpc.filter(c => c.machine !== 'vm-1').map(c => c.method), [`${RPC}shelf`, `${RPC}shelf`])
+  assert.equal(status('vm-2'), ELSEWHERE)
+})
+
 test('the first read of the machines does not answer: the one-machine page comes after a short wait', async () => {
   await mount({
     machines: { local: { label: 'MacBook' } },

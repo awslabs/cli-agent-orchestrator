@@ -42,6 +42,13 @@ export interface MachineView {
 
 const withReason = (text: string, reason: string | undefined) => (reason ? `${text}: ${reason}` : text)
 
+/** True when the machine's backend refused the call because the process the host ran it in does
+ *  not own this profile's shelf (`runtime_elsewhere`). Its message is the backend's own text and
+ *  says what to do. The host's other door to that profile, if it has one, is the owner. */
+export function ownedElsewhere(error: ShelfError | null): boolean {
+  return error?.code === 'runtime_elsewhere'
+}
+
 /** The status line and the action state of one machine, from how it is reached and its last read.
  *  A machine that cannot be read never blocks the others: each machine has its own view. */
 export function machineView(
@@ -58,6 +65,9 @@ export function machineView(
   }
   if (error && error.code === 'backend_missing') {
     return { line: MACHINE_TEXT.noBackend, disabledReason: MACHINE_TEXT.noBackend, showSessions: false }
+  }
+  if (error && ownedElsewhere(error)) {
+    return { line: error.message, disabledReason: error.message, showSessions: false }
   }
   if (error) {
     // an earlier read stays on screen, as on the one-machine page; its actions are off

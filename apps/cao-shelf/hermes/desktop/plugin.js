@@ -146,6 +146,9 @@ const MACHINE_TEXT = {
   notOnMachine: "This is not available for a machine in the list yet."
 };
 const withReason = (text, reason) => reason ? `${text}: ${reason}` : text;
+function ownedElsewhere(error) {
+  return error?.code === "runtime_elsewhere";
+}
 function machineView(source, shelf, error) {
   if (source.reach === "not_connected") {
     return { line: MACHINE_TEXT.notConnected, disabledReason: MACHINE_TEXT.notConnected, showSessions: false };
@@ -156,6 +159,9 @@ function machineView(source, shelf, error) {
   }
   if (error && error.code === "backend_missing") {
     return { line: MACHINE_TEXT.noBackend, disabledReason: MACHINE_TEXT.noBackend, showSessions: false };
+  }
+  if (error && ownedElsewhere(error)) {
+    return { line: error.message, disabledReason: error.message, showSessions: false };
   }
   if (error) {
     return {
@@ -419,19 +425,19 @@ function makeRpcApi(request) {
   };
 }
 function withRestFallback(rpc, rest, reaches) {
-  let missing = false;
+  let refused = null;
   const out = {};
   for (const key of Object.keys(rpc)) {
     const viaRpc = rpc[key];
     const viaRest = rest[key];
-    const fallback = (args) => reaches() ? viaRest(...args) : Promise.reject(new BackendMissing());
+    const fallback = (args) => reaches() ? viaRest(...args) : Promise.reject(refused);
     out[key] = async (...args) => {
-      if (missing) return fallback(args);
+      if (refused !== null) return fallback(args);
       try {
         return await viaRpc(...args);
       } catch (e) {
-        if (!(e instanceof BackendMissing)) throw e;
-        missing = true;
+        if (!(e instanceof BackendMissing) && !ownedElsewhere(toRpcShelfError(e))) throw e;
+        refused = e;
         return fallback(args);
       }
     };

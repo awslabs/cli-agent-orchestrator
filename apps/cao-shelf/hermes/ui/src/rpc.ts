@@ -1,5 +1,5 @@
 import type { ShelfApi, ShelfError } from 'shelf-core-ui/api'
-import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT, ownedElsewhere } from 'shelf-core-ui/logic/machines'
 import type {
   AllHistory,
   AnswerRequest,
@@ -129,23 +129,25 @@ export function makeRpcApi(request: RpcRequest): ShelfApi {
 
 /** `rpc`, but on the machine `pluginCtx.rest()` reaches (`reaches()`, asked at each call) a
  *  gateway without the plugin's RPC methods (an older Hermes, or one that has not loaded its
- *  plugins since the install) is read over `rest`, as the one-machine page reads it. Once the
- *  gateway has answered "method not found", this adapter does not call it again: no RPC runtime
- *  exists there, and REST stays this route's only door. On another machine the error stays. */
+ *  plugins since the install) is read over `rest`, as the one-machine page reads it. So is a
+ *  gateway that refuses with `runtime_elsewhere`: it does not own this profile's shelf, and the
+ *  REST routes are its only owner. Once the gateway has answered either way, this adapter does not
+ *  call it again: no RPC runtime exists there, and REST stays this route's only door. On another
+ *  machine the error stays (the refusal keeps its text). */
 export function withRestFallback(rpc: ShelfApi, rest: ShelfApi, reaches: () => boolean): ShelfApi {
-  let missing = false
+  let refused: unknown = null
   const out = {} as Record<string, (...args: unknown[]) => Promise<unknown>>
   for (const key of Object.keys(rpc) as Array<keyof ShelfApi>) {
     const viaRpc = rpc[key] as (...args: unknown[]) => Promise<unknown>
     const viaRest = rest[key] as (...args: unknown[]) => Promise<unknown>
-    const fallback = (args: unknown[]) => (reaches() ? viaRest(...args) : Promise.reject(new BackendMissing()))
+    const fallback = (args: unknown[]) => (reaches() ? viaRest(...args) : Promise.reject(refused))
     out[key] = async (...args: unknown[]) => {
-      if (missing) return fallback(args)
+      if (refused !== null) return fallback(args)
       try {
         return await viaRpc(...args)
       } catch (e) {
-        if (!(e instanceof BackendMissing)) throw e
-        missing = true
+        if (!(e instanceof BackendMissing) && !ownedElsewhere(toRpcShelfError(e))) throw e
+        refused = e
         return fallback(args)
       }
     }

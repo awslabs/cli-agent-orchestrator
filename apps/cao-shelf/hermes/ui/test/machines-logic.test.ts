@@ -1,7 +1,7 @@
 // shelf-core/ui/logic/machines.ts: the host-neutral rules and text for several machines.
 import { describe, it, expect } from 'vitest'
 import type { ShelfError } from 'shelf-core-ui/api'
-import { MACHINE_TEXT, type MachineSource, defaultMachine, directoryOn, machineNotice, machineView } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT, type MachineSource, defaultMachine, directoryOn, machineNotice, machineView, ownedElsewhere } from 'shelf-core-ui/logic/machines'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 
 const ready: MachineSource = { id: 'vm-1', label: 'Build VM', reach: 'ready' }
@@ -29,6 +29,16 @@ describe('machineView', () => {
     })
   })
 
+  it('the machine\'s backend does not own this profile\'s shelf: its text, actions off, no sessions', () => {
+    const text = 'On this Hermes profile the CAO Shelf runs in the plugin host.'
+    const earlier = shelf({ reachable: true, base_url: 'http://127.0.0.1:9889', version: '2.b' })
+    for (const last of [null, earlier]) {
+      expect(machineView(ready, last, err('runtime_elsewhere', text))).toEqual({
+        line: text, disabledReason: text, showSessions: false,
+      })
+    }
+  })
+
   it('the backend does not answer: the last read stays, actions off', () => {
     expect(machineView(ready, null, err('backend_unreachable', 'refused'))).toEqual({
       line: 'The CAO Shelf API on this machine is not answering: refused',
@@ -54,6 +64,16 @@ describe('machineView', () => {
       .toEqual({ line: 'http://127.0.0.1:9889 · 2.1', disabledReason: null, showSessions: true })
     expect(machineView(ready, shelf({ reachable: true, base_url: 'http://127.0.0.1:9889' }), null).line)
       .toBe('http://127.0.0.1:9889 · CAO')
+  })
+})
+
+describe('ownedElsewhere', () => {
+  it('only the runtime_elsewhere refusal', () => {
+    expect(ownedElsewhere(err('runtime_elsewhere'))).toBe(true)
+    for (const code of ['backend_missing', 'backend_unreachable', 'not_found', 'internal'] as const) {
+      expect(ownedElsewhere(err(code))).toBe(false)
+    }
+    expect(ownedElsewhere(null)).toBe(false)
   })
 })
 
