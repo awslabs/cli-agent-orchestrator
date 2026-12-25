@@ -297,6 +297,25 @@ function makeApi(rest) {
     relayTakeover: (id, body) => call(rest, `/relays/${enc(id)}/takeover`, { method: "POST", body })
   };
 }
+const CAO_CONNECT_S = 2;
+const CAO_READ_S = 10;
+const CAO_START_READ_S = 30;
+const MAX_STOP_TARGETS = 25;
+const CALL_MS = (CAO_CONNECT_S + CAO_READ_S) * 1e3;
+const MARGIN_MS = 15e3;
+const RPC_TIMEOUT_MS = {
+  start: (CAO_CONNECT_S + CAO_START_READ_S) * 1e3 + MARGIN_MS,
+  // one create call
+  answer: 3 * CALL_MS + MARGIN_MS,
+  // the terminal, its output, the input
+  // the session, the inbox post, the delivery read, and a read of each helper the poll has not
+  // read yet (one is counted)
+  ask: 4 * CALL_MS + MARGIN_MS,
+  "stop.plan": MAX_STOP_TARGETS * CALL_MS + MARGIN_MS,
+  // one read per session
+  "stop.execute": MAX_STOP_TARGETS * 2 * CALL_MS + MARGIN_MS
+  // a read and a stop per session
+};
 const RPC_PREFIX = "plugin.cao-shelf.";
 const METHOD_NOT_FOUND = -32601;
 function isMissingMethod(e) {
@@ -322,7 +341,7 @@ function makeRpcApi(request) {
   async function call2(name, params, foreground = true) {
     let result;
     try {
-      result = await request(RPC_PREFIX + name, params, foreground);
+      result = await request(RPC_PREFIX + name, params, foreground, RPC_TIMEOUT_MS[name]);
     } catch (e) {
       throw isMissingMethod(e) ? new BackendMissing() : e;
     }

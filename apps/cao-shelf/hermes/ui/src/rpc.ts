@@ -23,8 +23,39 @@ import type {
 import { toShelfError } from './api'
 
 /** One gateway call to one machine: `host.requestProfile` bound to that machine's route.
- *  `foreground` marks a user action, so a backend that must be started first starts sooner. */
-export type RpcRequest = (method: string, params: Record<string, unknown>, foreground: boolean) => Promise<unknown>
+ *  `foreground` marks a user action, so a backend that must be started first starts sooner.
+ *  `timeoutMs` replaces Hermes's default deadline (30 s) for this call. */
+export type RpcRequest = (
+  method: string,
+  params: Record<string, unknown>,
+  foreground: boolean,
+  timeoutMs?: number,
+) => Promise<unknown>
+
+// The backend's own limits, from shelf-core (test_hermes_rpc.py checks that they still match):
+// every CAO call connects in at most CAO_CONNECT_S and reads for at most CAO_READ_S (cao.py
+// CONNECT_TIMEOUT, READ_TIMEOUT); the create call reads for CAO_START_READ_S (actions.py
+// START_READ_TIMEOUT); a stop plan or a stop has at most MAX_STOP_TARGETS sessions.
+export const CAO_CONNECT_S = 2
+export const CAO_READ_S = 10
+export const CAO_START_READ_S = 30
+export const MAX_STOP_TARGETS = 25
+const CALL_MS = (CAO_CONNECT_S + CAO_READ_S) * 1000
+/** Time for the dial and the gateway's own work around the handler. */
+const MARGIN_MS = 15000
+
+/** The deadline of each call that changes CAO, above the backend's own longest time. With
+ *  Hermes's 30 s default the page could report a failure while the backend still starts, answers
+ *  or stops. The reads keep the default: they are short, and the poll reads again anyway. */
+export const RPC_TIMEOUT_MS: Readonly<Record<string, number>> = {
+  start: (CAO_CONNECT_S + CAO_START_READ_S) * 1000 + MARGIN_MS, // one create call
+  answer: 3 * CALL_MS + MARGIN_MS, // the terminal, its output, the input
+  // the session, the inbox post, the delivery read, and a read of each helper the poll has not
+  // read yet (one is counted)
+  ask: 4 * CALL_MS + MARGIN_MS,
+  'stop.plan': MAX_STOP_TARGETS * CALL_MS + MARGIN_MS, // one read per session
+  'stop.execute': MAX_STOP_TARGETS * 2 * CALL_MS + MARGIN_MS, // a read and a stop per session
+}
 
 /** The methods the plugin's Python half serves (`dashboard/plugin_rpc.py`). */
 export const RPC_PREFIX = 'plugin.cao-shelf.'
@@ -64,7 +95,7 @@ export function makeRpcApi(request: RpcRequest): ShelfApi {
   async function call<T>(name: string, params: Record<string, unknown>, foreground = true): Promise<T> {
     let result: unknown
     try {
-      result = await request(RPC_PREFIX + name, params, foreground)
+      result = await request(RPC_PREFIX + name, params, foreground, RPC_TIMEOUT_MS[name])
     } catch (e) {
       throw isMissingMethod(e) ? new BackendMissing() : e
     }
@@ -94,4 +125,30 @@ export function makeRpcApi(request: RpcRequest): ShelfApi {
     relayEnd: notOnMachine,
     relayTakeover: notOnMachine,
   }
+}
+
+/** `rpc`, but on the machine `pluginCtx.rest()` reaches (`reaches()`, asked at each call) a
+ *  gateway without the plugin's RPC methods (an older Hermes, or one that has not loaded its
+ *  plugins since the install) is read over `rest`, as the one-machine page reads it. Once the
+ *  gateway has answered "method not found", this adapter does not call it again: no RPC runtime
+ *  exists there, and REST stays this route's only door. On another machine the error stays. */
+export function withRestFallback(rpc: ShelfApi, rest: ShelfApi, reaches: () => boolean): ShelfApi {
+  let missing = false
+  const out = {} as Record<string, (...args: unknown[]) => Promise<unknown>>
+  for (const key of Object.keys(rpc) as Array<keyof ShelfApi>) {
+    const viaRpc = rpc[key] as (...args: unknown[]) => Promise<unknown>
+    const viaRest = rest[key] as (...args: unknown[]) => Promise<unknown>
+    const fallback = (args: unknown[]) => (reaches() ? viaRest(...args) : Promise.reject(new BackendMissing()))
+    out[key] = async (...args: unknown[]) => {
+      if (missing) return fallback(args)
+      try {
+        return await viaRpc(...args)
+      } catch (e) {
+        if (!(e instanceof BackendMissing)) throw e
+        missing = true
+        return fallback(args)
+      }
+    }
+  }
+  return out as unknown as ShelfApi
 }
