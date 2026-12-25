@@ -954,3 +954,267 @@ def test_profiles_are_cached_for_a_minute(rig: ActionsRig) -> None:
     rig.now += 2
     assert rig.actions.profiles()["profiles"][0]["name"] == "developer"
     assert rig.cao.count("GET", "/agents/profiles") == 2
+
+
+# ----------------------------------------------------------------------------- start error reasons
+def _start_body(key: int = 100) -> Dict[str, Any]:
+    return {
+        "idempotency_key": f"{key:032x}",
+        "agent_profile": "developer",
+        "working_directory": "/work/project",
+    }
+
+
+def _start_body_with_provider(provider: str, key: int = 100) -> Dict[str, Any]:
+    return {**_start_body(key), "provider": provider}
+
+
+def _make_cao_fail(rig: ActionsRig, status: int, detail: str) -> None:
+    """Replace the FakeCao POST /sessions handler to return an error."""
+    real_route = rig.cao._route
+
+    def failing_route(
+        method: str, path: str, query: Dict[str, str], body: Any
+    ) -> Any:
+        if method == "POST" and path == "/sessions":
+            return status, {"detail": detail}
+        return real_route(method, path, query, body)
+
+    rig.cao._route = failing_route  # type: ignore[assignment]
+
+
+def test_start_error_name_taken(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "Session 'cao-my-project' already exists")
+    e = err(rig.actions.start, _start_body())
+    assert e.code == "cao_error"
+    assert e.detail["reason"] == "name_taken"
+    assert "already exists" in e.message
+    assert "cao-my-project" not in e.message
+
+
+def test_start_error_directory_does_not_exist(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "Working directory does not exist: /nonexistent")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+    assert "working directory" in e.message.lower()
+    assert "/nonexistent" not in e.message
+
+
+def test_start_error_directory_cannot_be_used(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Working directory '/etc/shadow' cannot be used: not allowed by policy",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+    assert "/etc/shadow" not in e.message
+
+
+def test_start_error_directory_must_be_absolute(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig, 400, "Working directory must be an absolute path, got 'relative/path'"
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+
+
+def test_start_error_directory_is_not_a_folder(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "'/tmp/file.txt' is not a folder")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+
+
+def test_start_error_cannot_expand_home(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "Cannot expand '~nobody/proj': no home directory for that user")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+
+
+def test_start_error_unknown_provider(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "Unknown provider type: imaginary_cli")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_invalid"
+    assert "imaginary_cli" not in e.message
+
+
+def test_start_error_kiro_agent_not_found(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro agent 'analysis_supervisor' was not found in any agent directory CAO searches",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "profile_missing"
+    assert "analysis_supervisor" not in e.message
+
+
+def test_start_error_kiro_identity_not_confirmed(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro agent identity not confirmed for 'analysis_supervisor': "
+        "no TUI header row matching the expected agent was found after kiro-cli started",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_failed"
+    assert "analysis_supervisor" not in e.message
+    assert "kiro_cli" in e.message.lower() or "agent CLI" in e.message
+
+
+def test_start_error_kiro_identity_with_explicit_provider(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro agent identity not confirmed for 'developer': no TUI header row found",
+    )
+    e = err(rig.actions.start, _start_body_with_provider("kiro_cli"))
+    assert e.detail["reason"] == "provider_failed"
+    assert "kiro_cli" in e.message
+
+
+def test_start_error_kiro_started_wrong_agent(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro started agent 'other_agent' instead of 'developer'. "
+        "Check that the agent profile is correctly installed.",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_failed"
+    assert "other_agent" not in e.message
+
+
+def test_start_error_fallback_for_unknown_detail(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "Something entirely unexpected happened")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "unknown"
+    assert "name" in e.message.lower() and "directory" in e.message.lower()
+    assert "Something entirely unexpected" not in e.message
+
+
+def test_start_error_no_echo_of_request_values(rig: ActionsRig) -> None:
+    """The error message must not contain the session name, path, or profile from the request."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Session 'cao-secret-project-name' already exists",
+    )
+    body = {
+        "idempotency_key": f"{200:032x}",
+        "name": "secret-project-name",
+        "agent_profile": "my-custom-profile",
+        "working_directory": "/home/user/secret/path",
+    }
+    e = err(rig.actions.start, body)
+    assert "secret-project-name" not in e.message
+    assert "my-custom-profile" not in e.message
+    assert "/home/user/secret/path" not in e.message
+
+
+def test_start_error_body_size_cap(rig: ActionsRig) -> None:
+    """A very large CAO body must not cause problems; the detail is capped."""
+    _make_cao_fail(rig, 400, "x" * 50_000)
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "unknown"
+    assert e.code == "cao_error"
+
+
+def test_start_error_non_json_body(rig: ActionsRig) -> None:
+    """A non-JSON response body must still classify as unknown."""
+    import io
+
+    real_open = rig.opener.open
+
+    def raw_open(req: Any, timeout: Any = None) -> Any:
+        import urllib.parse
+
+        parts = urllib.parse.urlsplit(req.full_url)
+        if req.get_method() == "POST" and parts.path == "/sessions":
+            body = io.BytesIO(b"<html>Bad Gateway</html>")
+            raise urllib.error.HTTPError(req.full_url, 502, "err", {}, body)  # type: ignore[arg-type]
+        return real_open(req, timeout=timeout)
+
+    rig.opener.open = raw_open  # type: ignore[assignment]
+    e = err(rig.actions.start, _start_body())
+    assert e.code == "cao_error"
+    assert e.detail["reason"] == "unknown"
+
+
+def test_start_error_cao_detail_not_in_envelope(rig: ActionsRig) -> None:
+    """The cao_detail from the CAO body must not leak into the client-facing error envelope."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Session 'cao-x' already exists",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert "cao_detail" not in (e.detail or {})
+    assert "cao_status" in (e.detail or {})
+    assert "reason" in (e.detail or {})
+
+
+def test_start_error_preserves_cao_status(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 422, "Validation error on the request")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["cao_status"] == 422
+
+
+def test_start_error_confusing_path_already_exists(rig: ActionsRig) -> None:
+    """A working-directory error whose path contains 'already exists' must not misclassify."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Working directory '/tmp/already exists/proj' cannot be used: permission denied",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+    assert "already exists" not in e.message.lower()
+
+
+def test_start_error_confusing_path_identity_not_confirmed(rig: ActionsRig) -> None:
+    """A working-directory error whose path contains 'identity not confirmed' stays directory_missing."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Folder '/tmp/identity not confirmed' does not exist and could not be created: denied",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+    assert "identity not confirmed" not in e.message
+
+
+def test_start_error_known_provider_in_message(rig: ActionsRig) -> None:
+    """A provider from _KNOWN_PROVIDERS is named in the error message."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro agent identity not confirmed for 'developer': no TUI header row found",
+    )
+    e = err(rig.actions.start, _start_body_with_provider("claude_code"))
+    assert e.detail["reason"] == "provider_failed"
+    assert "claude_code" in e.message
+
+
+def test_start_error_unknown_provider_uses_generic_message(rig: ActionsRig) -> None:
+    """A provider NOT in _KNOWN_PROVIDERS gets the provider-less message."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro agent identity not confirmed for 'developer': no TUI header row found",
+    )
+    e = err(rig.actions.start, _start_body_with_provider("custom_cli"))
+    assert e.detail["reason"] == "provider_failed"
+    assert "custom_cli" not in e.message
+    assert "agent CLI" in e.message
+
+
+def test_known_providers_match_cao_provider_type() -> None:
+    """_KNOWN_PROVIDERS must stay in step with CAO's ProviderType enum values."""
+    from cao_shelf.actions import _KNOWN_PROVIDERS
+
+    provider_py = sup.ROOT.parents[2] / "src" / "cli_agent_orchestrator" / "models" / "provider.py"
+    text = provider_py.read_text("utf-8")
+    values = set(re.findall(r'= "([^"]+)"', text))
+    assert values, "could not parse ProviderType values; has the file moved?"
+    assert _KNOWN_PROVIDERS == values

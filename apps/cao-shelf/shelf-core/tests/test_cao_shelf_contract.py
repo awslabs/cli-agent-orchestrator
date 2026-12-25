@@ -479,7 +479,8 @@ def test_start_failure_shows_the_cao_reason_code_only(stack: Stack) -> None:
     }
     r = stack.post("/api/sessions", body)  # CAO answers 409: it exists
     assert r.status == 502 and r.json["error"]["code"] == "cao_error"
-    assert r.json["error"]["detail"] == {"cao_status": 409}  # the code, not CAO's own text
+    assert r.json["error"]["detail"]["cao_status"] == 409
+    assert "reason" in r.json["error"]["detail"]  # classified cause, not CAO's own text
     assert "name is not already used" in r.json["error"]["message"]
     validate("errors.schema.json", r.json)
 
