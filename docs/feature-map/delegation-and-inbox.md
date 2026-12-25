@@ -1,6 +1,6 @@
 # delegation-and-inbox
 
-Supervisors delegate work with `handoff`, `assign`, and `assign_task`, and agents
+Supervisors delegate work with `handoff` and `assign`, and agents
 exchange messages through `send_message` and `read_inbox`. All queued messages
 converge on `InboxService.deliver_pending()`, which pastes into the target terminal
 only when its status allows.
@@ -12,8 +12,8 @@ Code citations in this entry were checked against commit
 
 - **`handoff`** (`mcp_server/server.py:400, 532`; `utils/orchestration.py:2263`):
   synchronous delegation over `POST /terminals/run-step`. Waits for the worker's
-  output and cleans up the worker unless `keep_finished_agents` is enabled.
-- **`assign` and `assign_task`** (`mcp_server/server.py:766, 812, 982, 1029`;
+  output and cleans up the worker unless `terminal.keep_finished.enabled` is on (see [terminal-lifecycle.md](../terminal-lifecycle.md)).
+- **`assign`** (`mcp_server/server.py:766, 812`, and `981, 1028` with optional `task_id` when `TASKS_ENABLED`;
   `utils/orchestration.py:2988`): asynchronous delegation. Returns immediately with
   the worker `terminal_id`; `services/delegation_callback_service.py` tracks open
   waits and forwards replies or idle notices back to the caller.
@@ -32,9 +32,9 @@ Code citations in this entry were checked against commit
 
 ## How a user reaches it
 
-- From inside an agent: the MCP tools `handoff`, `assign`, `assign_task`,
+- From inside an agent: the MCP tools `handoff`, `assign`,
   `send_message`, and `read_inbox`.
-- From a CLI or operator shell: `cao session send <session> "<message>" [--terminal <id>]`.
+- From a CLI or operator shell (direct `/terminals/{id}/input`, requires `IDLE` or `COMPLETED`, skips the inbox): `cao session send <session> "<message>" [--terminal <id>]`.
 - Over HTTP (default `http://localhost:9889`):
   - `POST /terminals/{receiver_id}/inbox/messages?sender_id=<id>&message=<text>[&expect_reply=true][&wait_for_outcome=true]`
   - `GET /terminals/{terminal_id}/inbox/messages[?status=pending&limit=10&order=asc&after_id=<id>]`
@@ -112,11 +112,12 @@ curl -s -X POST "http://127.0.0.1:19889/terminals/$T2/inbox/messages/read" \
 ```
 
 ```bash
-cao shutdown --all
+cao shutdown --session "$S1"
+cao shutdown --session "$S2"
 ```
 
 **Live MCP drive unverified here:** `mock_cli` prints prompts and does not invoke MCP
-tools, so `handoff`, `assign`, and `assign_task` tool calls from a live LLM terminal
+tools, so `handoff` and `assign` tool calls from a live LLM terminal
 were not run in this check.
 
 ## What usually lies
@@ -126,8 +127,9 @@ were not run in this check.
   **Cause:** The POST waits at most `INBOX_IMMEDIATE_DELIVERY_WAIT` (5 s) by default, or
   `INBOX_DELIVERY_OUTCOME_WAIT` (45 s) with `wait_for_outcome=true`, while delivery
   keeps running in the background (`api/main.py:11529-11536`, `11570-11583`).
-  **Fix:** Only treat `"failed"` or `"uncertain"` as a failed send; `"in_progress"` and
-  `"queued"` are already stored and handled by the server.
+  **Fix:** Only treat `"failed"` as safe to resend; `"uncertain"` means some or all of
+  the message may have been typed, so check the receiver's terminal before resending.
+  `"in_progress"` and `"queued"` are already stored and handled by the server.
 - **Symptom:** `POST /terminals/{id}/inbox/messages/read` (or `read_inbox(mark_read=[...])`)
   returns `{"marked": [], "working": false}` and the message is still typed later.
   **Cause:** Marking is rejected whenever the terminal is not `PROCESSING`, so an idle
