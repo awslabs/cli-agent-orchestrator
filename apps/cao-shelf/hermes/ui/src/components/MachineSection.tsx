@@ -1,12 +1,12 @@
 import { EmptyState } from '@hermes/plugin-sdk'
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { type PollTimer, useShelfCore } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, machineNotice, machineView } from 'shelf-core-ui/logic/machines'
 import { groupByTier, tierItems } from 'shelf-core-ui/logic/shelf'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 import { ShelfContext } from '../context'
-import type { HostMachine } from '../machines'
+import { type HostMachine, getHost, retainRoute } from '../machines'
 import { toRpcShelfError } from '../rpc'
 import { SessionCard } from './SessionCard'
 
@@ -14,14 +14,16 @@ const never = () => Promise.reject(new Error(MACHINE_TEXT.notConnected))
 
 /** One machine's part of the page: its name, its status line and its sessions. It has its own
  *  poll and its own `ShelfContext`, so Ask, Answer, Stop and the reads of its cards call this
- *  machine's backend only. */
-export function MachineSection({ machine, api, timer, showStale, onReason, onNotice }: {
+ *  machine's backend only. The page mounts one per route (`routeKey`). */
+export function MachineSection({ routeKey, machine, api, timer, showStale, onReason, onNotice }: {
+  routeKey: string
   machine: HostMachine
   api: ShelfApi | null
   timer: PollTimer
   showStale: boolean
-  /** Told why this machine's actions are off (null: on), so Start offers only machines that can start. */
-  onReason: (id: string, reason: string | null) => void
+  /** Told why this route's actions are off (null: on; undefined: gone), so Start offers only
+   *  routes that can start. */
+  onReason: (key: string, reason: string | null | undefined) => void
   onNotice: (msg: string) => void
 }) {
   const enabled = machine.reach === 'ready' && api !== null
@@ -31,7 +33,14 @@ export function MachineSection({ machine, api, timer, showStale, onReason, onNot
   const view = machineView(machine, shelf, enabled ? error : null)
   const { id, label } = machine
 
-  useEffect(() => onReason(id, view.disabledReason), [id, view.disabledReason, onReason])
+  useEffect(() => onReason(routeKey, view.disabledReason), [routeKey, view.disabledReason, onReason])
+  useEffect(() => () => onReason(routeKey, undefined), [routeKey, onReason])
+
+  // the route's socket stays open while it can be read, so each poll does not dial it again; a
+  // machine that is not connected is never retained (that would open it). The route is this
+  // section's for its whole life: the page mounts another section for another route.
+  const [route] = useState(machine.route)
+  useEffect(() => retainRoute(getHost(), enabled ? route : null), [route, enabled])
 
   const announce = useCallback((msg: string) => onNotice(machineNotice(label, msg)), [label, onNotice])
   const ctx = useMemo(() => (api ? {

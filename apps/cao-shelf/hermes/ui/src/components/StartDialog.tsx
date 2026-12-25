@@ -6,16 +6,22 @@ import { modelNotApplied, modelProblem, newStartKey, startModel } from 'shelf-co
 import type { Profiles, StartRequest } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { ShelfContext } from '../context'
+import { useHoldPageKind } from '../useMachines'
 
-/** A machine a session can start on, with the adapter that calls that machine's backend. */
+/** A machine of the page, with the route its calls go to (`key`) and that route's adapter. `ready`
+ *  is false while the route cannot start a session (its CAO is not read yet, or not answering). */
 export interface StartMachine {
   id: string
+  key: string
   label: string
   api: ShelfApi
+  ready: boolean
 }
 
 /** With `machines` (two or more connected machines), the dialog has a Machine field: the profiles,
- *  the working directory and the start are those of the chosen machine. Without it, it starts on
+ *  the working directory and the start are those of the chosen machine's route. When that route
+ *  changes (another machine, or another Hermes profile on it), the form starts again: the profile
+ *  list is read from the new route, and Start is off until it is. Without `machines`, it starts on
  *  the page's own backend, as on the one-machine page. */
 export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   onClose: () => void
@@ -23,11 +29,16 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   machines?: StartMachine[]
   defaultMachine?: string
 }) {
+  useHoldPageKind()
   const ctx = useContext(ShelfContext)
-  const [machineId, setMachineId] = useState(defaultMachine || machines?.[0]?.id || '')
+  const [machineId, setMachineId] = useState(defaultMachine || machines?.find(m => m.ready)?.id || '')
   // never another machine in its place: a chosen machine that can no longer start turns Start off
-  const machine = machines ? (machines.find(m => m.id === machineId) ?? null) : null
-  const api = machines ? machine?.api : ctx?.api
+  const chosen = machines ? (machines.find(m => m.id === machineId) ?? null) : null
+  const machine = chosen?.ready ? chosen : null
+  const api = machines ? chosen?.api : ctx?.api
+  // the route the form was filled for: the profiles, the profile and the path belong to it
+  const routeKey = chosen?.key ?? ''
+  const [formFor, setFormFor] = useState(routeKey)
   const [profiles, setProfiles] = useState<Profiles['profiles']>([])
   const [profile, setProfile] = useState('')
   const [directory, setDirectory] = useState('')
@@ -40,6 +51,18 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   const [notApplied, setNotApplied] = useState<string | null>(null)
   const id = useId()
 
+  // Another route (the user chose another machine, or the chosen machine's route changed): its
+  // profiles and paths are its own, so the last route's do not carry over. Done while rendering, so
+  // no render shows the old form with the new route. A machine that is gone for a while keeps the
+  // form: no route replaced it.
+  if (chosen && routeKey !== formFor) {
+    setFormFor(routeKey)
+    setProfiles([])
+    setProfile('')
+    setError('')
+    setDirectory('')
+  }
+
   useEffect(() => {
     if (!api) return
     let current = true
@@ -48,28 +71,23 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         if (!current) return
         const rows = data.profiles || []
         setProfiles(rows)
-        // a read again (the same machine, a new adapter) keeps the profile chosen
-        setProfile(prev => (rows.some(r => r.name === prev) ? prev : rows[0]?.name ?? prev))
+        // a profile the list no longer has is not kept
+        setProfile(prev => (rows.some(r => r.name === prev) ? prev : rows[0]?.name ?? ''))
       })
       .catch(err => { if (current) setError(messageOf(err)) })
     return () => { current = false }
   }, [api])
 
   const chooseMachine = (id: string) => {
-    if (id === machineId) return
-    setMachineId(id)
-    // another machine has its own profiles and paths: the last machine's do not carry over
-    setProfiles([])
-    setProfile('')
-    setError('')
-    setDirectory('')
+    if (id !== machineId) setMachineId(id)
   }
   const notify = (text: string) => onNotice(machine ? machineNotice(machine.label, text) : text)
 
   const modelBad = modelProblem(model)
 
+  const startApi = machines ? machine?.api : api
   const start = () => {
-    if (!api) return
+    if (!startApi) return
     setBusy(true)
     setError('')
     const chosenModel = startModel(model)
@@ -82,7 +100,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
       ...(message.trim() ? { message: message.trim() } : {}),
       ...(chosenModel !== undefined ? { model: chosenModel } : {}),
     }
-    api.start(body)
+    startApi.start(body)
       .then(res => {
         if (chosenModel && res.model_honored === false) {
           const text = modelNotApplied(res.session || 'session', chosenModel)
@@ -139,7 +157,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
               onChange={(e: React.ChangeEvent<HTMLSelectElement>) => chooseMachine(e.target.value)}
             >
               {machine ? null : <option value={machineId} disabled>{MACHINE_TEXT.cannotStart}</option>}
-              {machines.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+              {machines.filter(m => m.ready).map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
             </select>
           </label>
         ) : null}
@@ -184,7 +202,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button
-            disabled={busy || !api || !profile || !directory.trim() || Boolean(modelBad)}
+            disabled={busy || !startApi || !profile || !directory.trim() || Boolean(modelBad)}
             onClick={start}
           >
             Start
