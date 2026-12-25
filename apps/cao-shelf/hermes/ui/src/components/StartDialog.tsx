@@ -1,15 +1,33 @@
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Textarea } from '@hermes/plugin-sdk'
-import { useEffect, useId, useState } from 'react'
+import { useContext, useEffect, useId, useState } from 'react'
+import type { ShelfApi } from 'shelf-core-ui/api'
+import { MACHINE_TEXT, directoryOn, machineNotice } from 'shelf-core-ui/logic/machines'
 import { modelNotApplied, modelProblem, newStartKey, startModel } from 'shelf-core-ui/logic/shelf'
 import type { Profiles, StartRequest } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
-import { useShelfCtx } from '../context'
+import { ShelfContext } from '../context'
 
-export function StartDialog({ onClose, onNotice }: {
+/** A machine a session can start on, with the adapter that calls that machine's backend. */
+export interface StartMachine {
+  id: string
+  label: string
+  api: ShelfApi
+}
+
+/** With `machines` (two or more connected machines), the dialog has a Machine field: the profiles,
+ *  the working directory and the start are those of the chosen machine. Without it, it starts on
+ *  the page's own backend, as on the one-machine page. */
+export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   onClose: () => void
   onNotice: (msg: string) => void
+  machines?: StartMachine[]
+  defaultMachine?: string
 }) {
-  const { api } = useShelfCtx()
+  const ctx = useContext(ShelfContext)
+  const [machineId, setMachineId] = useState(defaultMachine || machines?.[0]?.id || '')
+  // never another machine in its place: a chosen machine that can no longer start turns Start off
+  const machine = machines ? (machines.find(m => m.id === machineId) ?? null) : null
+  const api = machines ? machine?.api : ctx?.api
   const [profiles, setProfiles] = useState<Profiles['profiles']>([])
   const [profile, setProfile] = useState('')
   const [directory, setDirectory] = useState('')
@@ -23,18 +41,35 @@ export function StartDialog({ onClose, onNotice }: {
   const id = useId()
 
   useEffect(() => {
+    if (!api) return
+    let current = true
     api.profiles()
       .then(data => {
+        if (!current) return
         const rows = data.profiles || []
         setProfiles(rows)
-        if (rows[0]) setProfile(rows[0].name)
+        // a read again (the same machine, a new adapter) keeps the profile chosen
+        setProfile(prev => (rows.some(r => r.name === prev) ? prev : rows[0]?.name ?? prev))
       })
-      .catch(err => setError(messageOf(err)))
+      .catch(err => { if (current) setError(messageOf(err)) })
+    return () => { current = false }
   }, [api])
+
+  const chooseMachine = (id: string) => {
+    if (id === machineId) return
+    setMachineId(id)
+    // another machine has its own profiles and paths: the last machine's do not carry over
+    setProfiles([])
+    setProfile('')
+    setError('')
+    setDirectory('')
+  }
+  const notify = (text: string) => onNotice(machine ? machineNotice(machine.label, text) : text)
 
   const modelBad = modelProblem(model)
 
   const start = () => {
+    if (!api) return
     setBusy(true)
     setError('')
     const chosenModel = startModel(model)
@@ -52,11 +87,11 @@ export function StartDialog({ onClose, onNotice }: {
         if (chosenModel && res.model_honored === false) {
           const text = modelNotApplied(res.session || 'session', chosenModel)
           setNotApplied(text)
-          onNotice(text)
+          notify(text)
           setBusy(false)
           return
         }
-        onNotice(`Started ${res.session || 'session'}`)
+        notify(`Started ${res.session || 'session'}`)
         onClose()
       })
       .catch(err => setError(messageOf(err)))
@@ -94,6 +129,20 @@ export function StartDialog({ onClose, onNotice }: {
           <DialogTitle>Start session</DialogTitle>
           <DialogDescription>Launches one CAO session. Nothing is sent until you press Start.</DialogDescription>
         </DialogHeader>
+        {machines ? (
+          <label className="flex flex-col gap-1">
+            Machine
+            <select
+              className="bg-transparent p-1 text-(--ui-text-primary)"
+              value={machineId}
+              disabled={busy}
+              onChange={(e: React.ChangeEvent<HTMLSelectElement>) => chooseMachine(e.target.value)}
+            >
+              {machine ? null : <option value={machineId} disabled>{MACHINE_TEXT.cannotStart}</option>}
+              {machines.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+            </select>
+          </label>
+        ) : null}
         <label className="flex flex-col gap-1">
           Profile
           <select
@@ -106,7 +155,7 @@ export function StartDialog({ onClose, onNotice }: {
         </label>
         <Input
           value={directory}
-          placeholder="Working directory"
+          placeholder={machine ? directoryOn(machine.label) : 'Working directory'}
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDirectory(e.target.value)}
         />
         <Input
@@ -135,7 +184,7 @@ export function StartDialog({ onClose, onNotice }: {
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button
-            disabled={busy || !profile || !directory.trim() || Boolean(modelBad)}
+            disabled={busy || !api || !profile || !directory.trim() || Boolean(modelBad)}
             onClick={start}
           >
             Start

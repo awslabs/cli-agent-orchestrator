@@ -27,10 +27,11 @@ import type {
   Unchanged,
 } from './types'
 
-/** A failure from the app backend. Each host normalises its SDK errors into this shape. */
+/** A failure from the app backend. Each host normalises its SDK errors into this shape.
+ *  `backend_missing`: the machine answered, but it has no CAO Shelf backend to call. */
 export interface ShelfError {
   status: number | null
-  code: ApiError['code'] | 'backend_unreachable'
+  code: ApiError['code'] | 'backend_unreachable' | 'backend_missing'
   message: string
   retryable: boolean
   detail?: Record<string, unknown>

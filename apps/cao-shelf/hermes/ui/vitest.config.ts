@@ -24,11 +24,12 @@ export default defineConfig({
     css: false,
     coverage: {
       provider: 'v8',
-      // Only the host adapter modules. The page components are tested in tests/page, which
-      // renders the built desktop/plugin.js in jsdom (Node's test runner, no coverage).
-      include: ['src/api.ts', 'src/ctx.ts'],
+      // Only the host adapter modules and the shared machine rules. The page components and the
+      // useMachines hook are tested in tests/page, which renders the built desktop/plugin.js in
+      // jsdom (Node's test runner, no coverage).
+      include: ['src/api.ts', 'src/ctx.ts', 'src/rpc.ts', 'src/machines.ts', resolve(here, '../../shelf-core/ui/logic/machines.ts')],
       reporter: ['text-summary', 'json-summary'],
-      thresholds: { statements: 71, branches: 90, functions: 60, lines: 69 },
+      thresholds: { statements: 92, branches: 96, functions: 86, lines: 92 },
     },
   },
 })
