@@ -1,9 +1,8 @@
 name: Docs site
 
-# Builds the Docusaurus site on every pull request so reviewers get a build
-# signal, and additionally deploys to GitHub Pages when the change lands on
-# main. The deploy job is gated on the event type so pull requests never
-# publish.
+# Builds and deploys the Docusaurus site when a change lands on main.
+# Pull requests to main and merge-queue builds run in ci.yml under the aggregate
+# gate; PRs to other branches retain this workflow's build-only check.
 #
 # The deploy job is ALSO gated so it never runs on a fork by default: forks
 # don't have GitHub Pages enabled (and publish to the fork owner's own Pages
@@ -25,26 +24,26 @@ on:
       - 'vendor/**'
       - 'scripts/test-braces-security.cjs'
       # The physical AI blog posts embed these images.
-      - 'examples/robotics/cross-zone-transport/images/**'
-      - 'examples/robotics/hierarchical-factory/images/**'
+      - 'examples/showcases/robotics/cross-zone-transport/images/**'
+      - 'examples/showcases/robotics/hierarchical-factory/images/**'
       - '.github/workflows/gh-pages.yml'
   pull_request:
+    branches-ignore: [main]
     paths:
       - 'docusaurus/**'
       - 'patches/**'
       - 'vendor/**'
       - 'scripts/test-braces-security.cjs'
-      # The physical AI blog posts embed these images.
-      - 'examples/robotics/cross-zone-transport/images/**'
-      - 'examples/robotics/hierarchical-factory/images/**'
+      - 'examples/showcases/robotics/cross-zone-transport/images/**'
+      - 'examples/showcases/robotics/hierarchical-factory/images/**'
       - '.github/workflows/gh-pages.yml'
   workflow_dispatch:
 
 permissions: {}
 
-# Never cancel an in-flight production deployment; queue behind it instead.
+# Isolate PR builds from production Pages deployments; never cancel a running deploy.
 concurrency:
-  group: pages
+  group: ${{ github.event_name == 'pull_request' && format('docs-pr-{0}', github.ref) || 'pages' }}
   cancel-in-progress: false
 
 jobs:
@@ -55,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm

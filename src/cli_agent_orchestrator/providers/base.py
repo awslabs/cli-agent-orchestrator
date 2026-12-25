@@ -48,7 +48,13 @@ class OutputExtractionError(ValueError):
     This is the *retryable* half of the extraction contract: the response marker
     was not found, so a wider capture may still succeed. A refusal to publish
     content that was actually found is :class:`OutputExtractionRejected`.
+
+    ``terminal_id`` names the worker the step ran on. ``run_agent_step`` sets it
+    when it adds the ``terminal <id>:`` prefix, and the run-step route sends it as
+    a structured field, so no client reads the id out of the message (issue #1261).
     """
+
+    terminal_id: Optional[str] = None
 
 
 class ProviderExitedError(RuntimeError):
@@ -83,6 +89,28 @@ class OutputExtractionRejected(OutputExtractionError):
     Subclasses :class:`OutputExtractionError` so existing callers that handle the
     broader type keep working and the API boundary still maps it away from 404.
     """
+
+
+class ComposerPasteToken(str):
+    """A composer holding exactly one collapsed paste, such as ``[Pasted text #4 +299 lines]``.
+
+    The pasted text is not on screen, only its size as the token reports it:
+    ``newlines`` (Claude Code), ``lines`` (Kiro, Kimi) or ``chars`` (Codex, Kimi).
+    """
+
+    size: int
+    unit: str
+
+    def __new__(cls, token: str, size: int, unit: str) -> "ComposerPasteToken":
+        composer = super().__new__(cls, token)
+        composer.size, composer.unit = size, unit
+        return composer
+
+    def covers(self, message: str) -> bool:
+        """Whether this paste is at least as large as *message* (CAO may add, never remove)."""
+        newlines = message.count("\n")
+        needed = {"newlines": newlines, "lines": newlines + 1}.get(self.unit, len(message))
+        return self.size >= needed
 
 
 class BaseProvider(ABC):
@@ -232,6 +260,9 @@ class BaseProvider(ABC):
         """
         pass
 
+    # Opt in when get_error_message can identify this task's refusal on a rendered pane.
+    detects_task_refusal_from_screen: bool = False
+
     def get_error_message(self, buffer: str) -> Optional[str]:
         """Return a provider-owned fatal error message represented by ``buffer``.
 
@@ -265,12 +296,27 @@ class BaseProvider(ABC):
     # built around.
     status_recheck_uses_screen: bool = False
 
+    # Opt-in for the same re-check in StatusMonitor.get_status() while the
+    # rolling buffer is empty. By default a cached PROCESSING is re-checked only
+    # once output has landed, and dispatch_input clears the buffer, so a pane
+    # that stays silent after a send keeps PROCESSING. Set True when
+    # get_status() reads out-of-band state and monotonic deadlines rather than
+    # the buffer: Vibe's wait for the turn report of a message must expire to
+    # ERROR also when the pane stays silent.
+    status_recheck_on_empty_buffer: bool = False
+
     # Opt-in for the deferred-init direct status probe (capture-pane bypass).
     # Set True on providers whose get_status() detector is line-oriented and
     # works correctly on a rendered capture-pane snapshot. Providers whose
     # get_status() relies on dispatch bookkeeping (e.g. kiro_cli) must leave
     # this False — their COMPLETED/IDLE split is not screen-detectable.
     supports_direct_status_probe: bool = False
+
+    # A paste repaint can look like PROCESSING before Enter. If the provider
+    # exposes a draft, wait for it to clear. Only retry Enter on a full match.
+    # An empty box can mean the agent has already accepted the message. If the
+    # box cannot be read, wait for the direct probe to see activity.
+    requires_whole_draft_for_inbox: bool = False
 
     # Whether the direct probe's COMPLETED verdict identifies WHICH turn
     # completed. A rendered pane keeps the previous turn's completion marker on
@@ -416,6 +462,22 @@ class BaseProvider(ABC):
         for these providers. Both were needed for #896 — before that fix an
         inbox message was pasted into an open Claude Code AskUserQuestion
         dialog, which swallowed the text and answered itself.
+        """
+        return False
+
+    def shows_user_answer_dialog(self, pane_text: str) -> bool:
+        """Whether ``pane_text``, a fresh read of this terminal's screen, shows a
+        dialog that only a user may answer.
+
+        The backstop behind ``blocks_orchestrated_input_while_waiting_user_answer``
+        for backends whose status is the backend's own agent state rather than a
+        screen read (#896): herdr has reported ``idle`` and ``done`` with a Claude
+        Code dialog open, so ``terminal_service`` reads the pane once before
+        typing orchestrated input and asks the provider. ``pane_text`` is the
+        visible screen with escapes stripped; trailing blank rows may be present.
+
+        Default False, meaning "cannot tell": the status is then trusted as before.
+        Override by calling the provider's existing dialog detection, not a copy.
         """
         return False
 

@@ -6,6 +6,7 @@ import json
 import logging
 import math
 from pathlib import Path
+from test.decisions._waits import wait_started
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -108,11 +109,14 @@ def load(catalog):
 
 
 class Harness:
+    active: set["Harness"] = set()
+
     def __init__(self, tmp_path, name="h", decider=None, emit=None):
         from cli_agent_orchestrator.clients.database import DecisionRecordModel
         from cli_agent_orchestrator.decisions.store import DecisionStore
 
         db = create_engine("sqlite:///" + str(tmp_path / f"{name}.db"))
+        self.db = db
         DecisionRecordModel.__table__.create(db)
         self.events = []
         self.store = DecisionStore(
@@ -124,6 +128,7 @@ class Harness:
         self.extra = {}
         self.max_pending = 64
         self.configure()
+        self.active.add(self)
 
     def configure(
         self,
@@ -247,7 +252,17 @@ class Harness:
 
 @pytest.fixture
 def h(tmp_path):
-    return Harness(tmp_path)
+    harness = Harness(tmp_path)
+    yield harness
+    harness.db.dispose()
+
+
+@pytest.fixture(autouse=True)
+def dispose_harness_engines():
+    yield
+    for harness in Harness.active:
+        harness.db.dispose()
+    Harness.active.clear()
 
 
 def plan_values(plan):
@@ -828,10 +843,10 @@ async def test_features_are_asked_beside_model_route_not_after_it(h):
     async def gate(request):
         if request.points == FEATURE_POINTS:
             started["features"].set()
-            await asyncio.wait_for(started["model"].wait(), 2)
+            await wait_started(started["model"])
         elif request.points == ("model.route",):
             started["model"].set()
-            await asyncio.wait_for(started["features"].wait(), 2)
+            await wait_started(started["features"])
 
     h.decider.gate = gate
     h.configure(route="off", timeout_ms=3000)
@@ -873,7 +888,7 @@ def test_a_fatal_feature_exception_reaches_the_owner_and_binds(h, fatal, when):
         h.configure(route="off", timeout_ms=300)
         launch = asyncio.create_task(request_task())
         if when == "cleanup":
-            await asyncio.wait_for(started.wait(), 1)
+            await wait_started(started)
             launch.cancel()
         await launch
         await asyncio.sleep(0)

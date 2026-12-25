@@ -184,12 +184,24 @@ class TestWaitingForAReader:
         assert elapsed < 2.0, elapsed
         assert stat.S_ISFIFO(os.stat(fifo).st_mode)
 
-    def test_a_late_reader_still_gets_output_written_before_it_attached(self, tmp_path):
+    def test_a_late_reader_still_gets_output_written_before_it_attached(
+        self, tmp_path, monkeypatch
+    ):
         fifo = tmp_path / "t.fifo"
         os.mkfifo(fifo, 0o600)
         src_r, src_w = os.pipe()
         os.write(src_w, b"early ")
         got = []
+        connected = threading.Event()
+        real_open = fifo_writer.open_fifo_for_writing
+
+        def signal_connected(*args, **kwargs):
+            fd = real_open(*args, **kwargs)
+            if fd is not None:
+                connected.set()
+            return fd
+
+        monkeypatch.setattr(fifo_writer, "open_fifo_for_writing", signal_connected)
         writer = threading.Thread(
             target=lambda: got.append(fifo_writer.run(str(fifo), src_fd=src_r)), daemon=True
         )
@@ -199,6 +211,7 @@ class TestWaitingForAReader:
             assert writer.is_alive(), "the writer gave up before a reader attached"
             read_fd = _reader(fifo)
             try:
+                assert connected.wait(timeout=5.0), "the writer did not attach to the late reader"
                 os.write(src_w, b"late")
                 os.close(src_w)
                 out = _drain(read_fd, len(b"early late"))

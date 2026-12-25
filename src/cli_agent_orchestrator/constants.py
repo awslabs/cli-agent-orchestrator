@@ -8,6 +8,7 @@ Codex, Kimi CLI, Q CLI) through tmux sessions, providing a unified interface
 for agent management.
 """
 
+import math
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -32,17 +33,21 @@ def _env_float(name: str, default: float) -> float:
 
 
 def _env_positive_float(name: str, default: float) -> float:
-    """Read a float env var, falling back when the value is invalid OR non-positive.
+    """Read a float env var, falling back when the value is invalid, non-finite OR non-positive.
 
-    For env vars that feed a ``threading.Event.wait(timeout)``-style poll
-    interval, a non-positive value isn't just atypical, it's actually
-    invalid for the parameter's meaning: ``Event.wait(0)``/``wait(negative)``
-    returns immediately, turning a periodic poll loop into a hot spin (round-3
-    Copilot review on #397, ``PIPE_LIVENESS_CHECK_INTERVAL_S``). Treated the
-    same way ``_env_float`` already treats a malformed string — fall back to
-    the default — rather than introducing a separate arbitrary floor value.
+    A zero or negative poll interval turns ``Event.wait(timeout)`` into a hot
+    spin, so it is invalid for the parameter's meaning, not just atypical.
     """
     value = _env_float(name, default)
+    return value if math.isfinite(value) and value > 0 else default
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    """Read an int env var, falling back when the value is invalid OR non-positive."""
+    try:
+        value = int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
     return value if value > 0 else default
 
 
@@ -111,6 +116,13 @@ TMUX_HISTORY_LIMIT = _env_int("CAO_TMUX_HISTORY_LIMIT", 50000)
 # serve; a rung above it returns the same 1000 lines as the rung below (#728).
 # Not operator-tunable: it is herdr's number, not CAO's.
 HERDR_PANE_READ_MAX_LINES = 1000
+
+# Most history lines HerdrAppBackend asks herdr-core's terminal.read for.
+# Set from the live measurement in test/e2e/test_herdr_app_backend_e2e.py:
+# hc 0.1.21 returned 2994 rows (history plus the 120-row screen) for
+# lines=20000, so N rounded down to a multiple of 1000. The cap counts screen
+# rows, so lines wider than the terminal wrap and return fewer lines.
+HC_READ_MAX_LINES = 2000
 
 # Foreground commands to treat as bracketed-paste INCOMPATIBLE.
 # (\x1b[200~...\x1b[201~). send_keys(force_bracketed_paste=True) checks the
@@ -211,6 +223,14 @@ PIPE_LIVENESS_CHECK_INTERVAL_S = _env_positive_float("CAO_PIPE_LIVENESS_CHECK_IN
 # tail is enough: a stall diverges the visible screen, and comparing only the
 # tail keeps each check to one cheap capture-pane call.
 PIPE_LIVENESS_TAIL_LINES = _env_int("CAO_PIPE_LIVENESS_TAIL_LINES", 80)
+# Minimum folded (whitespace-stripped) length of the pane's trailing rows
+# before the folded suffix match in _fifo_reached_frame may decide that the
+# FIFO side reached the frame: below it a bare prompt row ("$" after a
+# clear) is a suffix of far too much stale content, and latching such a
+# frame would hide the stall this watchdog exists to catch.
+PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED = _env_positive_int(
+    "CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED", 32
+)
 # Consecutive diverging checks (pane advanced, FIFO delivered nothing) before
 # re-arming. Default 2, not 1: a single diverging check can be a false
 # positive on a healthy-but-bursty pipe (a burst lands just before the check
@@ -350,6 +370,12 @@ INBOX_RECONCILE_INTERVAL = 30  # seconds between reconciliation sweeps
 # and missed.
 INBOX_RECONCILE_GRACE_SECONDS = 30
 
+# Attempts a queued message gets when each one fails before anything is typed
+# (reply-delivery-failure D6). The reconcile sweep and status events retry it;
+# after the last one the sender is told. A failure that may have typed is
+# never retried.
+INBOX_MAX_DELIVERY_ATTEMPTS = 3
+
 # Inbox submit confirmation (issue #78). send_input delivers a message as
 # paste-buffer -> fixed submit delay -> Enter. That delay only GUESSES when the
 # receiving TUI is input-ready; when it guesses wrong the TUI swallows the Enter
@@ -402,7 +428,21 @@ DELEGATION_PICKUP_TIMEOUT_SECONDS = _env_positive_float(
 # settings_service.py): a POST that lands while the receiver's lock is held by
 # an unconfirmed delivery could otherwise wait out that whole confirmation,
 # time out at the sender, and tempt it to send the message a second time.
+# Clients of the route time out after 8 to 30 s, so this is the wait unless the
+# client asks for INBOX_DELIVERY_OUTCOME_WAIT with ``wait_for_outcome``.
 INBOX_IMMEDIATE_DELIVERY_WAIT = 5.0
+
+# How long the POST waits when the client sets ``wait_for_outcome``: for the
+# outcome of its own message's immediate delivery attempt, so the sender can
+# learn of a failure (reply-delivery-failure D5). Only a client whose HTTP
+# timeout is longer than this may ask: the CAO MCP clients send it with
+# _inbox_post_timeout (utils/orchestration.py), which is this plus 10 s and
+# must stay below the shortest agent-CLI MCP tool-call limit measured (60 s,
+# Codex's default). 45 s keeps it at 55 s. A slower attempt (herdr-app can
+# hold a send for up to 90 s) answers in_progress, and a later failure of that
+# message is handled as queued. The submit confirmation is never waited for:
+# the answer comes when the paste lands.
+INBOX_DELIVERY_OUTCOME_WAIT = 45.0
 
 # Worker threads the OpenCode poller and the reconcile sweep fan out over.
 # Each receiver's delivery can hold its thread for a full confirmation cycle,
@@ -533,6 +573,14 @@ ELASTIC_RELEASE_TOKEN_HEADER = "X-CAO-Release-Token"
 ELASTIC_BROKER_URL_ENV = "CAO_ELASTIC_BROKER_URL"
 ELASTIC_BROKER_TOKEN_ENV = "CAO_ELASTIC_BROKER_TOKEN"
 ELASTIC_BROKER_TOKEN_HEADER = "X-CAO-Broker-Token"
+
+# A short operator-chosen name for this server, e.g. "Cluster Mode". GET /health
+# reports it as ``instance_label`` and the web UI shows it beside the title and in
+# the browser tab. It is how a person with two CAO web UIs open (a local server and
+# a cluster supervisor, which are the same build) tells them apart. Display only:
+# nothing branches on it. Unset or blank means no label. /health is open in
+# every auth mode, so the label is readable without a token: never a secret.
+INSTANCE_LABEL_ENV = "CAO_INSTANCE_LABEL"
 
 
 # Operators can extend network allowlists via the env vars handled below.
@@ -1082,6 +1130,14 @@ HANDOFF_RESULTS_ROUTE = "/handoff-results/{job_id}"
 # ``workflow_index`` SQLite table is a derived, droppable projection (B2-BR-2).
 WORKFLOW_SPEC_DIR = CAO_HOME_DIR / "workflows"
 
+# The YAML workflow format this CAO reads and writes, as a spec's top-level ``version:``.
+# A spec with no ``version`` is format 1. A file in an older format validates as
+# ``upgrade_required`` and is refused at run start until it is upgraded; a run snapshot
+# in an older format is upgraded in memory, so a run journaled before the upgrade still
+# resumes. A newer format is refused. Raise this by one, and add one step to
+# ``models.workflow.UPGRADES``, whenever an older CAO would run a new spec differently.
+WORKFLOW_FORMAT_VERSION = 2
+
 # Soft cap on the in-memory structured-return store (Bolt 2, N4, ADR-4 / Q1=A).
 # On ``put`` the oldest entry is evicted first when ``len > cap`` — a best-effort,
 # non-blocking eviction that NEVER raises (the store is transient and process-local;
@@ -1196,7 +1252,7 @@ SCRIPT_LINT_NONDETERMINISM_MODULES = frozenset({"random", "secrets", "uuid", "ti
 #     ``if``/``else``, ``lambda``) stop at the parser's fixed stack depth with
 #     ``MemoryError`` long before the C stack is at risk.
 #   - Largest workflow script shipped in this repo is
-#     ``examples/workflows/pr-health/pr_health.py`` at ~58 KiB, so this leaves
+#     ``examples/showcases/pr-health/pr_health.py`` at ~58 KiB, so this leaves
 #     ~2.3x headroom for a legitimately large hand-written script.
 # Step 4 of ``test_ast_parse_depth_guard.py``'s child-process crash probe parses
 # a worst-case source at exactly this cap on every run, so a cap past the host's

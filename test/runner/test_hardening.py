@@ -28,6 +28,7 @@ from cli_agent_orchestrator.runner import token as token_mod
 from cli_agent_orchestrator.runner.agent import RUNNER_ID_OPTION, Runner
 from cli_agent_orchestrator.runner.hub import RunnerHub
 from cli_agent_orchestrator.services import status_monitor as status_mod
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 # --- Fixtures ---------------------------------------------------------------
 
@@ -113,7 +114,7 @@ class TestRunnerIdColumn:
                 conn.exec_driver_sql(legacy)
         finally:
             engine.dispose()
-        with sqlite3.connect(str(path)) as conn:
+        with closing_transaction(sqlite3.connect(str(path))) as conn:
             conn.execute(
                 "INSERT INTO terminals (id, tmux_session, tmux_window, provider) "
                 "VALUES ('aaaa1111', 'cao-s', 'w-0', 'mock_cli')"
@@ -129,7 +130,7 @@ class TestRunnerIdColumn:
         try:
             db_mod.init_db()
             db_mod.init_db()  # a restart
-            with sqlite3.connect(str(path)) as conn:
+            with closing_transaction(sqlite3.connect(str(path))) as conn:
                 cols = [
                     r for r in conn.execute("PRAGMA table_info(terminals)") if r[1] == "runner_id"
                 ]

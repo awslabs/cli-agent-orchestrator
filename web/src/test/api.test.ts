@@ -188,6 +188,15 @@ describe('API wrapper', () => {
     )
   })
 
+  it('sendInput opts into the waiting guard only when requested', async () => {
+    mockResponse({ success: true })
+    await api.sendInput('t1', 'hello', true)
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/terminals/t1/input?message=hello&refuse_if_waiting=true'),
+      expect.objectContaining({ method: 'POST' }),
+    )
+  })
+
   it('getTerminalOutput fetches with mode', async () => {
     mockResponse({ output: 'test output', mode: 'last' })
     const result = await api.getTerminalOutput('t1', 'last')
@@ -508,6 +517,41 @@ describe('API wrapper', () => {
     await expect(api.installPlugin({ source: '/bad' })).rejects.toMatchObject({
       status: 422,
       detail: 'plugin is not loadable',
+    })
+  })
+
+  // ── Directory listing (GH #282) ───────────────────────────────────────────
+
+  it('listDirs fetches /fs/dirs without path', async () => {
+    const listing = { path: '/home/u', parent: '/home', dirs: ['projects', '.kiro'] }
+    mockResponse(listing)
+    const result = await api.listDirs()
+    expect(result).toEqual(listing)
+    expect(mockFetch).toHaveBeenCalledWith(
+      '/fs/dirs',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+  })
+
+  it('listDirs URL-encodes spaces, special characters, and backslashes', async () => {
+    mockResponse({ path: 'C:\\My Folders\\a&b', parent: 'C:\\My Folders', dirs: [] })
+    await api.listDirs('C:\\My Folders\\a&b')
+    expect(mockFetch).toHaveBeenCalledWith(
+      `/fs/dirs?path=${encodeURIComponent('C:\\My Folders\\a&b')}`,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+  })
+
+  it('listDirs surfaces 400 server detail on ApiError', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      statusText: 'Bad Request',
+      json: () => Promise.resolve({ detail: 'Folder does not exist: /missing' }),
+    })
+    await expect(api.listDirs('/missing')).rejects.toMatchObject({
+      status: 400,
+      detail: 'Folder does not exist: /missing',
     })
   })
 })

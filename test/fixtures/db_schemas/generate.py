@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
 ROOT = Path(__file__).resolve().parents[3]
 SCRATCH = Path.home() / ".cache/cao-scratch/cao3-775-gen"
 TAGS = ("v2.4.1", "v2.5.0", "v2.5.1", "v2.5.2", "v2.5.4", "v2.5.5")
@@ -61,7 +63,7 @@ def _generate(homes: Path) -> None:
 
 
 def write_ddl(name: str, commit: str, db: Path) -> None:
-    with sqlite3.connect(db) as connection:
+    with closing_transaction(sqlite3.connect(db)) as connection:
         rows = connection.execute(
             "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL "
             "AND name NOT LIKE 'sqlite_%' "

@@ -4,6 +4,7 @@ import asyncio
 import json
 from datetime import timedelta
 from itertools import combinations
+from test.fixtures.app_state import app_state_items
 from test.services.test_ephemeral_claim import (  # noqa: F401
     NOW,
     audit,
@@ -348,7 +349,7 @@ def test_fresh_session_still_has_no_owner_and_ignores_claim_query(runtime_store,
     monkey = pytest.MonkeyPatch()
     from cli_agent_orchestrator.plugins.registry import PluginRegistry
 
-    monkey.setattr(main.app.state, "plugin_registry", PluginRegistry(), raising=False)
+    monkey.setitem(app_state_items(main.app), "plugin_registry", PluginRegistry())
     try:
         before = database.get_ephemeral_agent(name)
         response = TestClient(main.app, base_url="http://localhost").post(
@@ -360,6 +361,40 @@ def test_fresh_session_still_has_no_owner_and_ignores_claim_query(runtime_store,
         backend.create_window.assert_not_called()
         factory.assert_not_called()
         assert len(database.list_all_terminals()) == 1
+    finally:
+        monkey.undo()
+
+
+def test_fresh_session_launches_for_its_owner_caller_only(runtime_store):
+    """``cao launch`` from a terminal sends caller_id on POST /sessions: the owner
+    of a pending ephemeral name may launch it there without a claim, as on the
+    in-session route; another caller is refused with not_owner."""
+    from cli_agent_orchestrator.api import main
+    from cli_agent_orchestrator.plugins.registry import PluginRegistry
+
+    env, name, backend, factory = runtime_store
+    backend.session_exists.return_value = False
+    monkey = pytest.MonkeyPatch()
+    monkey.setitem(app_state_items(main.app), "plugin_registry", PluginRegistry())
+    try:
+        client = TestClient(main.app, base_url="http://localhost")
+        params = dict(provider="claude_code", agent_profile=name)
+        database.create_terminal(
+            "0badc0de",
+            "cao-other",
+            "window",
+            "claude_code",
+            agent_profile="reviewer",
+            allowed_tools=["@cao-mcp-server", "fs_read", "fs_list"],
+        )
+        other = client.post("/sessions", params={**params, "caller_id": "0badc0de"})
+        assert other.status_code == 400 and other.json()["detail"]["rule"] == "not_owner"
+        backend.create_session.assert_not_called()
+        owner = client.post("/sessions", params={**params, "caller_id": CALLER})
+        assert owner.status_code == 201, owner.text
+        row = database.get_ephemeral_agent(name)
+        assert row["state"] == "launched" and row["launched_terminal_id"] == CHILD
+        assert database.get_terminal_metadata(CHILD)["caller_id"] == CALLER
     finally:
         monkey.undo()
 
@@ -377,7 +412,7 @@ def test_api_claim_is_forwarded_and_refusals_structured(runtime_store, monkeypat
         forwarded.append(kwargs)
         raise env[0].EphemeralPolicyError("claim_expired", status_code=409)
 
-    monkeypatch.setattr(main.app.state, "plugin_registry", PluginRegistry(), raising=False)
+    monkeypatch.setitem(app_state_items(main.app), "plugin_registry", PluginRegistry())
     monkeypatch.setattr(main.terminal_service, "create_terminal", fail)
     monkeypatch.setattr(main, "run_agent_step", fail)
     client = TestClient(main.app, base_url="http://localhost")
@@ -503,7 +538,7 @@ async def test_raw_api_launch_and_delete_releases(release_runtime, monkeypatch):
     from cli_agent_orchestrator.plugins.registry import PluginRegistry
 
     env, name, _, _ = release_runtime
-    monkeypatch.setattr(main.app.state, "plugin_registry", PluginRegistry(), raising=False)
+    monkeypatch.setitem(app_state_items(main.app), "plugin_registry", PluginRegistry())
     client = TestClient(main.app, base_url="http://localhost")
     response = client.post(
         "/sessions/cao-session/terminals",
@@ -559,6 +594,19 @@ async def test_stale_session_purge_releases(release_runtime):
     env, name, _, _ = release_runtime
     await launch_runtime(release_runtime)
     terminal_service._purge_stale_session_rows_for_recreate("cao-session")
+    assert_released(env, name, "terminal_gone")
+
+
+@pytest.mark.asyncio
+async def test_stale_session_purge_releases_when_the_reader_does_not_stop(
+    release_runtime, monkeypatch
+):
+    """A stuck FIFO reader keeps the row for a retry, not the ephemeral claim."""
+    env, name, _, _ = release_runtime
+    await launch_runtime(release_runtime)
+    monkeypatch.setattr(terminal_service.fifo_manager, "stop_reader", lambda _: False)
+    terminal_service._purge_stale_session_rows_for_recreate("cao-session")
+    assert database.get_terminal_metadata(CHILD) is not None
     assert_released(env, name, "terminal_gone")
 
 
@@ -881,7 +929,7 @@ def test_collected_name_relaunch_is_structured(release_runtime, monkeypatch):
     from cli_agent_orchestrator.plugins.registry import PluginRegistry
 
     env, name, _, _ = release_runtime
-    monkeypatch.setattr(main.app.state, "plugin_registry", PluginRegistry(), raising=False)
+    monkeypatch.setitem(app_state_items(main.app), "plugin_registry", PluginRegistry())
     client = TestClient(main.app, base_url="http://localhost")
     params = dict(provider="claude_code", agent_profile=name, caller_id=CALLER)
     response = client.post("/sessions/cao-session/terminals", params=params)
@@ -897,7 +945,7 @@ def test_never_created_name_launch_is_structured(runtime_store, monkeypatch, rou
     from cli_agent_orchestrator.api import main
     from cli_agent_orchestrator.plugins.registry import PluginRegistry
 
-    monkeypatch.setattr(main.app.state, "plugin_registry", PluginRegistry(), raising=False)
+    monkeypatch.setitem(app_state_items(main.app), "plugin_registry", PluginRegistry())
     params = dict(provider="claude_code", agent_profile="Ramones-unknown_name-abcd")
     if route == "terminal":
         params["caller_id"] = CALLER
@@ -975,7 +1023,7 @@ def test_fresh_session_initial_message_refuses_before_delivery(runtime_store, mo
     before = database.list_all_terminals()
     pending_before = set(terminal_service._pending_initial_delivery)
     schedule = Mock(side_effect=AssertionError("refusal must precede scheduling"))
-    monkeypatch.setattr(main.app.state, "plugin_registry", PluginRegistry(), raising=False)
+    monkeypatch.setitem(app_state_items(main.app), "plugin_registry", PluginRegistry())
     monkeypatch.setattr(terminal_service, "_schedule_deferred_init", schedule)
     response = TestClient(main.app, base_url="http://localhost").post(
         "/sessions",

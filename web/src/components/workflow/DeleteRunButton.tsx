@@ -24,7 +24,7 @@ export interface DeleteRunDialogProps extends DeleteRunButtonProps {
 
 export function DeleteRunDialog({ runId, workflowName, open, onClose }: DeleteRunDialogProps) {
   const [loading, setLoading] = useState(false)
-  const showSnackbar = useStore(s => s.showSnackbar)
+  const showNotice = useStore(s => s.showWorkflowNotice)
   const fetchWorkflowRuns = useStore(s => s.fetchWorkflowRuns)
   const clearSelectedRun = useStore(s => s.clearSelectedRun)
 
@@ -32,13 +32,13 @@ export function DeleteRunDialog({ runId, workflowName, open, onClose }: DeleteRu
     setLoading(true)
     try {
       await api.deleteWorkflowRun(runId)
-      showSnackbar({ type: 'success', message: `Deleted run ${runId.slice(0, 8)}` })
+      showNotice({ type: 'success', message: `Deleted run ${runId.slice(0, 8)}` })
       clearSelectedRun()
       await fetchWorkflowRuns()
       onClose()
     } catch (e) {
       const err = e as ApiError
-      showSnackbar({ type: 'error', message: err?.detail || err?.message || 'Failed to delete run' })
+      showNotice({ type: 'error', message: err?.detail || err?.message || 'Failed to delete run' })
     } finally {
       setLoading(false)
     }

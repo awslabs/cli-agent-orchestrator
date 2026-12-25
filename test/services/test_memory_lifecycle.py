@@ -429,8 +429,8 @@ def test_curated_store_failure_is_observed(lifecycle, monkeypatch, caplog, late_
     begin = memory_eligibility.begin_check
     checks = []
 
-    def capture(request):
-        check = begin(request)
+    def capture(request, **kwargs):
+        check = begin(request, **kwargs)
         checks.append(check)
         return check
 

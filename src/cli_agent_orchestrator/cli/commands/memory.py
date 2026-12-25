@@ -6,13 +6,23 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
+import unicodedata
+from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 import click
 
-from cli_agent_orchestrator.constants import MEMORY_ARCHIVE_DEFAULT_FORMAT
+from cli_agent_orchestrator.constants import (
+    DATABASE_FILE,
+    MEMORY_ARCHIVE_DEFAULT_FORMAT,
+    MEMORY_BASE_DIR,
+)
 from cli_agent_orchestrator.models.memory import MemoryScope, MemoryType
+from cli_agent_orchestrator.services import memory_doctor
 from cli_agent_orchestrator.services.memory_service import MemoryDisabledError, MemoryService
 from cli_agent_orchestrator.services.settings_service import is_non_accessing_inspection_enabled
 
@@ -48,6 +58,15 @@ def _run_async(coro):
     return asyncio.run(coro)
 
 
+def _safe_report_name(name: str) -> str:
+    if any(
+        unicodedata.category(character).startswith("C") or character in "\u2028\u2029"
+        for character in name
+    ):
+        return repr(name)
+    return name
+
+
 _VALID_KEY_RE = re.compile(r"^[a-z0-9\-]+$")
 _MAX_KEY_LENGTH = 60  # mirrors MemoryService._sanitize_key
 
@@ -72,6 +91,477 @@ def memory():
     """Manage CAO memories."""
 
 
+@memory.command(
+    name="dream",
+    cls=_SchemaCheckedCommand,
+    short_help="Consolidate a memory snapshot without changing its source.",
+)
+@click.option(
+    "--scope", type=click.Choice(["global", "project"]), default="global", show_default=True
+)
+@click.option(
+    "--dry-run", is_flag=True, required=True, help="Required; live application is not available."
+)
+@click.option("--staging-root", type=click.Path(path_type=Path), default=None)
+def dream_cmd(scope: str, dry_run: bool, staging_root: Path | None) -> None:
+    """Consolidate an isolated memory snapshot; never change the source store."""
+    from cli_agent_orchestrator.constants import CAO_HOME_DIR, DATABASE_FILE
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.memory_dream import run_dry_run
+
+    if not settings_service.is_memory_enabled():
+        raise click.ClickException("memory is disabled; cannot run dream dry run")
+    service = _get_memory_service()
+    context = _cwd_context()
+    scope_id = service.resolve_scope_id(scope, context) if scope == "project" else None
+    if scope == "project" and not scope_id:
+        raise click.ClickException("cannot resolve project scope")
+    settings = settings_service.get_memory_settings()
+    dream_settings = settings.get("dream")
+    days = dream_settings.get("retention_days", 7) if isinstance(dream_settings, dict) else 7
+    try:
+        days = settings_service.validate_dream_retention_days(days)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    ranking = settings.get("ranking")
+    from cli_agent_orchestrator.services.memory_scoring import validate_default_sort
+
+    sort_by = validate_default_sort(
+        ranking.get("default_sort", "recency") if isinstance(ranking, dict) else "recency"
+    )
+    try:
+        report = run_dry_run(
+            service,
+            scope,
+            scope_id,
+            staging_root or CAO_HOME_DIR / "memory-dream",
+            DATABASE_FILE,
+            context=context,
+            sort_by=sort_by,
+            retention_days=days,
+        )
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        f"DRY-RUN scope={scope} approved={len(report.gate.approved)} blocked={len(report.gate.blocked)}"
+    )
+    click.echo(
+        "counts=" + ", ".join(f"{kind}:{count}" for kind, count in sorted(report.counts.items()))
+    )
+    click.echo(
+        "deferred_counts="
+        + ", ".join(
+            f"{kind}:{count}"
+            for kind, count in sorted(Counter(item.kind for item in report.deferred).items())
+        )
+    )
+    click.echo(
+        f"ranking={sort_by} metrics_before={report.gate.before} metrics_after={report.gate.after}"
+    )
+    if report.gate.reason is not None:
+        click.echo(f"gate_reason={report.gate.reason}")
+    top = (report.gate.approved + report.gate.blocked)[:20]
+    for change in top + tuple(change for change in report.gate.blocked if change not in top):
+        state = "BLOCKED" if change in report.gate.blocked else "STAGED"
+        click.echo(f"{state} {change.kind} {change.key}: {change.evidence}")
+    for finding in report.deferred[:20]:
+        click.echo(f"DEFERRED {finding.kind} {finding.key}: {finding.evidence}")
+
+
+@dataclasses.dataclass(frozen=True)
+class _FixtureFinding:
+    path: Path
+    shapes: tuple[str, ...]
+    audit_events: int = 0
+    audit_bytes: int = 0
+    report_only: bool = False
+
+
+_TOPIC_FIXTURE_KEYS = frozenset({"topic-x", "topic-y"})
+_TOPIC_FIXTURE_LINES = frozenset({"alpha", "beta"})
+_RETROSPECTOR_FIXTURE_KEY = "lesson"
+_RETROSPECTOR_FIXTURE_TEXT = "Use X. Applies when: transforming Y."
+_EDGE_FIXTURE_KEY_RE = re.compile(r"\b(?:source_key|target_key)=b-[0-9a-f]{8}\b")
+_PROJECT_EDGE_RE = re.compile(r"\bscope_id=project(?:\s|$)")
+_TRANSFORMER_PROMOTION_RE = re.compile(r"\bprofile=transformer(?:\s|$)")
+
+
+def _fixture_audit_shape(line: str) -> str | None:
+    if "[relationship_mutation]" in line and (
+        _EDGE_FIXTURE_KEY_RE.search(line) or _PROJECT_EDGE_RE.search(line)
+    ):
+        return "fixture_relationship_audit"
+    if "[instruction_promotion]" in line and _TRANSFORMER_PROMOTION_RE.search(line):
+        return "transformer_promotion_audit"
+    return None
+
+
+def _scan_fixture_file(base_dir: Path, path: Path) -> _FixtureFinding | None:
+    """Classify one regular Markdown file without following symlinks."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        path.resolve().relative_to(base_dir.resolve())
+        relative = path.relative_to(base_dir)
+    except (OSError, ValueError):
+        return None
+    if ".quarantine" in relative.parts:
+        return None
+
+    shapes: set[str] = set()
+    audit_events = 0
+    audit_bytes = 0
+    if relative.parts[:2] == ("logs", "memory"):
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    shape = _fixture_audit_shape(line)
+                    if shape is None:
+                        continue
+                    shapes.add(shape)
+                    audit_events += 1
+                    audit_bytes += len(line.encode("utf-8"))
+        except OSError:
+            return None
+    else:
+        try:
+            content = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        content_lines = {line.strip() for line in content.splitlines()}
+        if path.stem in _TOPIC_FIXTURE_KEYS and _TOPIC_FIXTURE_LINES <= content_lines:
+            shapes.add("fixture_topic_key")
+        if path.stem == _RETROSPECTOR_FIXTURE_KEY and _RETROSPECTOR_FIXTURE_TEXT in content_lines:
+            shapes.add("retrospector_fixture_text")
+
+    if not shapes:
+        return None
+    return _FixtureFinding(
+        path=path,
+        shapes=tuple(sorted(shapes)),
+        audit_events=audit_events,
+        audit_bytes=audit_bytes,
+        report_only=relative.parts[:2] == ("logs", "memory"),
+    )
+
+
+def _fixture_findings(base_dir: Path) -> list[_FixtureFinding]:
+    if not base_dir.is_dir():
+        return []
+    return [
+        finding
+        for path in sorted(base_dir.rglob("*.md"))
+        if (finding := _scan_fixture_file(base_dir, path)) is not None
+    ]
+
+
+def _fixture_memory_identity(base_dir: Path, path: Path) -> tuple[str, str | None, str] | None:
+    """Return the native memory identity encoded by a canonical topic path."""
+    try:
+        relative = path.relative_to(base_dir)
+    except ValueError:
+        return None
+    parts = relative.parts
+    if len(parts) < 4 or parts[1] != "wiki":
+        return None
+    scope = parts[2]
+    if scope not in {item.value for item in MemoryScope}:
+        return None
+    scope_id: Optional[str]
+    if scope in {  # subset-ok: only session and agent paths include scope IDs
+        MemoryScope.SESSION.value,
+        MemoryScope.AGENT.value,
+    }:
+        if len(parts) != 5:
+            return None
+        scope_id, filename = parts[3], parts[4]
+    else:
+        if len(parts) != 4:
+            return None
+        scope_id = parts[0] if scope == MemoryScope.PROJECT.value else None
+        filename = parts[3]
+    key = Path(filename).stem
+    service = MemoryService(base_dir=base_dir)
+    if service.get_wiki_path(scope, scope_id, key).resolve() != path.resolve():
+        return None
+    return scope, scope_id, key
+
+
+def _prepare_fixture_backup(base_dir: Path, backup: Path, findings: list[_FixtureFinding]) -> None:
+    try:
+        backup.resolve().relative_to(base_dir.resolve())
+    except ValueError:
+        pass
+    else:
+        raise click.ClickException("--backup must be outside the memory directory")
+    if backup.exists() and (not backup.is_dir() or any(backup.iterdir())):
+        raise click.ClickException("--backup must name a new or empty directory")
+
+    # Finish every copy before moving the first source. A backup failure leaves
+    # the memory home unchanged.
+    for finding in findings:
+        relative = finding.path.relative_to(base_dir)
+        destination = backup / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(finding.path, destination, follow_symlinks=False)
+
+
+_DOCTOR_CHECK_CHOICES = (*memory_doctor.CHECK_NAMES, "all")
+
+
+def _split_words(value: str) -> tuple[str, ...]:
+    words = tuple(dict.fromkeys(w.strip().lower() for w in value.split(",") if w.strip()))
+    if not words:
+        raise click.BadParameter("give at least one word", param_hint="'--state-words'")
+    return words
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+@memory.command(name="doctor")
+@click.option(
+    "--fixtures",
+    is_flag=True,
+    help="Find known synthetic memory-test residue.",
+)
+@click.option(
+    "--apply",
+    "do_apply",
+    is_flag=True,
+    help="Back up and move matching topic files into memory/.quarantine/ (--fixtures only).",
+)
+@click.option(
+    "--backup",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Required backup directory for --apply.",
+)
+@click.option(
+    "--check",
+    "checks",
+    multiple=True,
+    type=click.Choice(_DOCTOR_CHECK_CHOICES),
+    help=(
+        "Run a read-only check; repeat it for several, or use 'all'. state: notes that look "
+        "like working state (dry run). families: pairs of notes about the same thing. "
+        "expiry: notes the expiry sweep never reaches or has not reached. recall: recall "
+        "cost and repeats from the audit log, save counts from files and the DB. usage: "
+        "handed out vs returned vs opened. These checks never write to the memory home, "
+        "the database, the audit log or an index."
+    ),
+)
+@click.option("--json", "as_json", is_flag=True, help="Print the --check report as JSON.")
+@click.option(
+    "--state-words",
+    default=",".join(memory_doctor.DEFAULT_STATE_WORDS),
+    show_default=True,
+    help=(
+        "Comma-separated words; a note without a state tag is a state candidate when one "
+        "is a whole word of its key or title. The default lists words that name a task's "
+        "progress rather than a lasting fact. A note tagged state or kind=state is a candidate."
+    ),
+)
+@click.option(
+    "--family-threshold",
+    type=click.FloatRange(0.0, 1.0, min_open=True),
+    default=memory_doctor.DEFAULT_FAMILY_THRESHOLD,
+    show_default=True,
+    help=(
+        "Word-overlap (Jaccard) score on the title and first body lines at or above which "
+        "two notes in one scope are a family pair. Below about 0.4, short notes that only "
+        "share a topic start to pair; above it, rewordings of one note are missed."
+    ),
+)
+@click.option(
+    "--family-lines",
+    type=click.IntRange(min=1),
+    default=memory_doctor.DEFAULT_FAMILY_LINES,
+    show_default=True,
+    help="Body lines, after the title, compared for families. A note's gist is near the top.",
+)
+@click.option(
+    "--key-prefix-tokens",
+    type=click.IntRange(min=1),
+    default=memory_doctor.DEFAULT_KEY_PREFIX_TOKENS,
+    show_default=True,
+    help=(
+        "Shared leading key tokens (split on '-') that make a separate key-prefix signal. "
+        "Fewer than 3 pairs most keys that only share a product or project name."
+    ),
+)
+@click.option(
+    "--sample",
+    "sample_size",
+    type=click.IntRange(min=0),
+    default=memory_doctor.DEFAULT_SAMPLE_SIZE,
+    show_default=True,
+    help="Family pairs in the labelling sample; enough to see a false-match rate near 1 in 6.",
+)
+@click.option(
+    "--seed",
+    "sample_seed",
+    type=int,
+    default=memory_doctor.DEFAULT_SAMPLE_SEED,
+    show_default=True,
+    help="Random seed for the labelling sample, so a rerun picks the same pairs.",
+)
+@click.option(
+    "--sample-out",
+    type=click.Path(path_type=Path, dir_okay=False),
+    default=None,
+    help="Write the family labelling sample (CSV, label column empty) to this new file.",
+)
+@click.option(
+    "--labels",
+    type=click.Path(path_type=Path, exists=True, dir_okay=False),
+    default=None,
+    help="A labelled sample (label = same or different) to compute the false-match rate.",
+)
+def doctor_cmd(
+    fixtures: bool,
+    do_apply: bool,
+    backup: Path | None,
+    checks: tuple[str, ...],
+    as_json: bool,
+    state_words: str,
+    family_threshold: float,
+    family_lines: int,
+    key_prefix_tokens: int,
+    sample_size: int,
+    sample_seed: int,
+    sample_out: Path | None,
+    labels: Path | None,
+) -> None:
+    """Inspect memory hygiene. Fixture cleanup is a dry-run by default; --check only reads."""
+    if fixtures and checks:
+        raise click.UsageError("Run --fixtures and --check separately.")
+    if checks:
+        if do_apply or backup is not None:
+            raise click.UsageError("--apply and --backup work with --fixtures only.")
+        _doctor_checks(
+            checks,
+            as_json=as_json,
+            options=memory_doctor.Options(
+                state_words=_split_words(state_words),
+                family_threshold=family_threshold,
+                family_lines=family_lines,
+                key_prefix_tokens=key_prefix_tokens,
+                sample_size=sample_size,
+                sample_seed=sample_seed,
+                labels=labels,
+            ),
+            sample_out=sample_out,
+        )
+        return
+    if not fixtures:
+        raise click.UsageError(
+            "Select a doctor check: --fixtures, or --check "
+            f"{{{','.join(_DOCTOR_CHECK_CHOICES)}}}."
+        )
+    if do_apply and backup is None:
+        raise click.UsageError("--apply requires --backup PATH.")
+    if backup is not None and not do_apply:
+        raise click.UsageError("--backup requires --apply.")
+
+    base_dir = Path(MEMORY_BASE_DIR)
+    findings = _fixture_findings(base_dir)
+    audit_events = sum(finding.audit_events for finding in findings)
+    audit_bytes = sum(finding.audit_bytes for finding in findings)
+    mode = "APPLY" if do_apply else "DRY-RUN"
+    click.echo(
+        f"{mode} fixture_files={len(findings)} "
+        f"audit_events={audit_events} audit_bytes={audit_bytes}"
+    )
+    for finding in findings:
+        disposition = "report-only" if finding.report_only else "quarantine"
+        click.echo(
+            f"{disposition} {','.join(finding.shapes)} "
+            f"{finding.path.relative_to(base_dir).as_posix()}"
+        )
+    if not do_apply or not findings:
+        return
+
+    movable_findings = [finding for finding in findings if not finding.report_only]
+    if not movable_findings:
+        click.echo("moved=0")
+        return
+
+    assert backup is not None
+    _prepare_fixture_backup(base_dir, backup, movable_findings)
+    service = MemoryService(base_dir=base_dir)
+    quarantine = (
+        base_dir
+        / ".quarantine"
+        / f"fixtures-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}"
+    )
+    moved = 0
+    for finding in movable_findings:
+        relative = finding.path.relative_to(base_dir)
+        identity = _fixture_memory_identity(base_dir, finding.path)
+        destination = quarantine / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(finding.path), str(destination))
+        if identity is not None:
+            scope, scope_id, key = identity
+            # First, so a failure below can't leave the name in the usage receipts.
+            service._blank_usage_receipts((key, scope, scope_id, "native"))
+            index_path = service.get_index_path(scope, scope_id)
+            if index_path.exists():
+                timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                service._update_index(scope, scope_id, key, "", "", "", timestamp, "remove")
+            service._delete_metadata(key, scope, scope_id)
+        moved += 1
+        click.echo(f"moved {relative.as_posix()} -> {destination.relative_to(base_dir).as_posix()}")
+    click.echo(f"moved={moved} backup={backup}")
+
+
+def _doctor_checks(
+    checks: tuple[str, ...],
+    *,
+    as_json: bool,
+    options: memory_doctor.Options,
+    sample_out: Path | None,
+) -> None:
+    """Run the read-only checks. The only write is the sample, outside the store."""
+    base_dir = Path(MEMORY_BASE_DIR)
+    db_path = Path(DATABASE_FILE)
+    selected = memory_doctor.CHECK_NAMES if "all" in checks else checks
+    if sample_out is not None:
+        if "families" not in selected:
+            raise click.UsageError("--sample-out needs --check families (or all).")
+        if _inside(sample_out, base_dir) or _inside(sample_out, db_path.parent):
+            raise click.UsageError(
+                "--sample-out must be outside the memory home and the database folder."
+            )
+        if sample_out.exists():
+            raise click.UsageError("--sample-out must name a new file.")
+    try:
+        report, sample = memory_doctor.run_checks(base_dir, db_path, selected, options)
+    except memory_doctor.DoctorInputError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if sample_out is not None:
+        try:
+            memory_doctor.write_sample(sample_out, sample)
+        except OSError as exc:
+            raise click.ClickException(f"cannot write the sample: {exc}") from exc
+        report["checks"]["families"]["sample"] = {
+            "path": str(sample_out),
+            "size": len(sample),
+            "seed": options.sample_seed,
+        }
+    if as_json:
+        click.echo(json.dumps(report, indent=2, sort_keys=True))
+        return
+    for line in memory_doctor.render_text(report):
+        click.echo(line)
+
+
 @memory.command(name="repair", cls=_SchemaCheckedCommand)
 @click.option(
     "--apply",
@@ -86,7 +576,13 @@ def memory():
     default=None,
     help="Plan or apply rollback for exactly one migration receipt.",
 )
-def repair_cmd(do_apply, receipt_id):
+@click.option(
+    "--add-headings",
+    is_flag=True,
+    default=False,
+    help="With --apply, back up and add canonical headings to fallback-dated topics.",
+)
+def repair_cmd(do_apply, receipt_id, add_headings):
     """Reconcile topics into SQLite and index.md.
 
     Reconciles the surviving canonical topics. Dry-run unless --apply.
@@ -113,7 +609,14 @@ def repair_cmd(do_apply, receipt_id):
             click.echo(f"{record.status} {label} [{actions}]{detail}")
 
     try:
-        report = service.reconcile(apply=do_apply, receipt_id=receipt_id)
+        if add_headings:
+            report = service.reconcile(
+                apply=do_apply,
+                receipt_id=receipt_id,
+                add_headings=True,
+            )
+        else:
+            report = service.reconcile(apply=do_apply, receipt_id=receipt_id)
     except MemoryReconciliationError as exc:
         report = exc.report
         render_report(report)
@@ -186,6 +689,246 @@ def _render_vault_payload(value, out_format: str) -> None:
 @memory.group(name="vault")
 def vault():
     """Inspect and maintain the configured Obsidian vault."""
+
+
+def _parse_vault_map(value: str, project_dir: Path) -> dict:
+    """Parse one ``--map 'Folder:scope'`` value into a mapping dict.
+
+    ``agent`` mappings carry their profile name as a third segment
+    (``Folder:agent:<profile>``) because, unlike a project, there is no
+    identity to derive it from. Project ``scope_id`` is derived with the
+    same resolver recall uses, so the stored mapping matches the identity
+    agents compute later.
+    """
+    folder = ""
+    scope = ""
+    scope_id: Optional[str] = None
+    # Match the scope segment case-insensitively for every scope, the same
+    # way the suffix check below does; the profile name keeps its case. A
+    # regex on the original string, not an index into value.lower():
+    # lowercasing can change length (e.g. 'İ'), which would shift the split.
+    agent_match = re.fullmatch(r"(.*):agent:(.*)", value, re.IGNORECASE | re.DOTALL)
+    if agent_match is not None:
+        folder, scope_id = agent_match.group(1), agent_match.group(2)
+        scope = "agent"
+        if not scope_id:
+            raise click.ClickException(
+                f"invalid --map {value!r}: agent mappings need a profile, "
+                "as in 'Agents/reviewer:agent:reviewer'"
+            )
+    else:
+        for candidate in ("global", "project", "agent"):
+            suffix = f":{candidate}"
+            if value.lower().endswith(suffix):
+                folder = value[: -len(suffix)]
+                scope = candidate
+                break
+        if scope == "agent":
+            raise click.ClickException(
+                f"invalid --map {value!r}: agent mappings need a profile, "
+                "as in 'Agents/reviewer:agent:reviewer'"
+            )
+        if not scope:
+            raise click.ClickException(
+                f"invalid --map {value!r}: expected 'Folder:global', "
+                "'Folder:project', or 'Folder:agent:<profile>'"
+            )
+    folder = folder.strip().strip("/")
+    if not folder:
+        raise click.ClickException(f"invalid --map {value!r}: folder must not be empty")
+    mapping: dict = {"folder": folder, "scope": scope, "writable": False}
+    if scope == "project":
+        from cli_agent_orchestrator.services.memory_service import resolve_project_id
+
+        try:
+            mapping["scope_id"] = resolve_project_id(project_dir)
+        except Exception as exc:
+            raise click.ClickException(
+                f"could not derive a project scope_id from {project_dir}: {exc}"
+            ) from exc
+    elif scope == "agent":
+        mapping["scope_id"] = scope_id
+    return mapping
+
+
+@vault.command(name="init", cls=_SchemaCheckedCommand)
+@click.argument("root", type=click.Path(path_type=Path))
+@click.option(
+    "--map",
+    "maps",
+    multiple=True,
+    required=True,
+    help=(
+        "Folder-to-scope mapping, repeatable: 'Folder:global', "
+        "'Folder:project', or 'Folder:agent:<profile>'. Folders are "
+        "vault-relative."
+    ),
+)
+@click.option(
+    "--managed",
+    required=True,
+    help="Vault-relative folder CAO may write managed notes into.",
+)
+@click.option(
+    "--id",
+    "vault_id",
+    default="knowledge-vault",
+    show_default=True,
+    help="Identifier for the configured vault.",
+)
+@click.option(
+    "--project-dir",
+    # exists=True: a mistyped path would otherwise fall back to a hash
+    # identity in resolve_project_id and silently bind the mapping to a
+    # scope_id no agent ever computes.
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "Directory whose project identity a 'project' mapping binds to. "
+        "Defaults to the current directory."
+    ),
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Replace an already-configured vault instead of refusing.",
+)
+def vault_init(root, maps, managed, vault_id, project_dir, force):
+    """Configure a vault without hand-writing the memory.vault object.
+
+    ROOT is the existing vault directory. The managed folder is created if
+    needed and must lie inside one of the --map folders; that mapping
+    becomes the single writable one. The built object is written through
+    the whole-object memory.vault setter, so validation and the safe
+    settings rewrite are the same as `cao config set memory.vault`.
+    """
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    root = root.expanduser()
+    if not root.is_dir():
+        raise click.ClickException(
+            f"vault root {root} does not exist or is not a directory; "
+            "create the vault folder first, then re-run init"
+        )
+    root = root.resolve()
+
+    # get_vault_config reads leniently (unreadable settings.json looks like
+    # no config), so check readability explicitly: refuse early, before
+    # creating anything, instead of failing in the settings rewrite after
+    # the managed folder exists. --force cannot replace an unreadable file
+    # either; the locked rewrite is fail-closed.
+    if not settings_service.settings_readable():
+        raise click.ClickException(
+            "existing settings.json is unreadable; fix or remove it, then re-run init"
+        )
+
+    try:
+        existing = settings_service.get_vault_config(canonicalize=False)
+    except Exception as exc:
+        if not force:
+            raise click.ClickException(
+                f"existing vault configuration is unreadable: {exc}; "
+                "fix it, or pass --force to replace it"
+            ) from exc
+    else:
+        if existing.vaults and not force:
+            raise click.ClickException("a vault is already configured; pass --force to replace it")
+
+    project_dir = (project_dir or Path.cwd()).expanduser().resolve()
+    mappings = [_parse_vault_map(value, project_dir) for value in maps]
+
+    managed = managed.strip().strip("/")
+    containing = [
+        mapping
+        for mapping in mappings
+        if managed == mapping["folder"] or managed.startswith(mapping["folder"] + "/")
+    ]
+    if len(containing) != 1:
+        raise click.ClickException(
+            f"--managed {managed!r} must lie inside exactly one --map folder"
+        )
+    containing[0]["writable"] = True
+
+    vault_object = {
+        "enabled": True,
+        "vaults": [
+            {
+                "id": vault_id,
+                "root": str(root),
+                "managed_folder": managed,
+                "mappings": mappings,
+            }
+        ],
+    }
+    # Validate before creating anything, so a rejected init leaves the
+    # vault and settings.json exactly as they were. The setter validates
+    # again on write; this pass only orders the side effects.
+    try:
+        VaultConfig.model_validate(vault_object)
+    except Exception as exc:
+        raise click.ClickException(f"invalid vault configuration: {exc}") from exc
+
+    # Mapping folders must already exist, like the root: creating a
+    # mistyped one would silently map an empty folder. Only the managed
+    # folder (and any missing parents inside its mapping) is created.
+    for mapping in mappings:
+        mapping_path = root / mapping["folder"]
+        if not mapping_path.is_dir():
+            raise click.ClickException(
+                f"--map folder {mapping['folder']!r} does not exist in the vault; "
+                "create it first, then re-run init"
+            )
+
+    managed_path = (root / managed).resolve()
+    if not managed_path.is_relative_to(root):
+        raise click.ClickException(f"--managed {managed!r} resolves outside the vault root")
+    if managed_path.exists() and not managed_path.is_dir():
+        raise click.ClickException(f"managed folder {managed_path} exists and is not a directory")
+    try:
+        managed_path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise click.ClickException(
+            f"could not create managed folder {managed_path}: {exc}"
+        ) from exc
+
+    try:
+        settings_service.set_memory_setting("vault", vault_object)
+    except Exception as exc:
+        raise click.ClickException(f"could not save vault configuration: {exc}") from exc
+
+    # Reload through the read path as the finishing check, the same
+    # validation `cao memory vault status` starts from, without needing
+    # the derived-state database a fresh install may not have yet.
+    try:
+        saved = settings_service.get_vault_config(canonicalize=False)
+    except Exception as exc:
+        raise click.ClickException(f"vault configuration saved but does not reload: {exc}") from exc
+    if not saved.vaults:
+        raise click.ClickException("vault configuration saved but no vault reloads")
+
+    click.echo(f"Initialized vault {vault_id!r} at {root}")
+    for mapping in mappings:
+        label = mapping["scope"]
+        if mapping.get("scope_id"):
+            label = f"{label}:{mapping['scope_id']}"
+        writable = ", writable" if mapping["writable"] else ""
+        click.echo(f"mapping: {mapping['folder']} ({label}{writable})")
+    click.echo(f"managed_folder: {managed}")
+    for mapping in mappings:
+        if not mapping["writable"]:
+            # A mapped-but-read-only scope refuses agent stores at runtime,
+            # which reads as a bug if init stays silent about it. Naming it
+            # here makes the one-writable-mapping rule an informed choice:
+            # leave the scope unmapped and its stores use native memory.
+            click.echo(
+                f"warning: mapping {mapping['folder']!r} ({mapping['scope']}) is "
+                "read-only; agent stores for this scope will be refused. "
+                "Leave it unmapped to use native memory instead."
+            )
+    if not saved.enabled:
+        click.echo("warning: CAO_MEMORY_VAULT_ENABLED disables the vault for this process")
+    click.echo("Next: cao memory vault reconcile --apply")
 
 
 @vault.command(name="status", cls=_SchemaCheckedCommand)
@@ -581,11 +1324,10 @@ def show(key, scope):
     _validate_key(key)
     svc = _get_memory_service()
     try:
-        memories = _run_async(
-            svc.recall(
-                query=key,
+        match = _run_async(
+            svc.read_exact_key(
+                key,
                 scope=scope,
-                limit=100,
                 terminal_context=_cwd_context(),
                 scan_all=True,
                 record_access=not is_non_accessing_inspection_enabled(),
@@ -593,13 +1335,6 @@ def show(key, scope):
         )
     except Exception as e:
         raise click.ClickException(str(e))
-
-    # Find exact key match
-    match = None
-    for mem in memories:
-        if mem.key == key:
-            match = mem
-            break
 
     if not match:
         raise click.ClickException(f"Memory '{key}' not found.")
@@ -804,10 +1539,14 @@ def lint_cmd(scope, out_format):
 @memory.command(name="compact", cls=_SchemaCheckedCommand)
 @click.option(
     "--scope",
-    type=click.Choice([s.value for s in MemoryScope], case_sensitive=False),
+    # As for heal, session/agent need a context that the cwd cannot provide.
+    type=click.Choice(
+        [MemoryScope.GLOBAL.value, MemoryScope.PROJECT.value, MemoryScope.FEDERATED.value],
+        case_sensitive=False,
+    ),
     default="global",
     show_default=True,
-    help="Scope to compact.",
+    help="Scope to compact (global, project or federated).",
 )
 @click.option(
     "--key",
@@ -831,7 +1570,7 @@ def compact_cmd(scope, key):
     svc = _get_memory_service()
     ctx = _cwd_context()
     scope_id = None
-    if scope != MemoryScope.GLOBAL.value:
+    if scope == MemoryScope.PROJECT.value:  # global and federated have no scope_id
         scope_id = svc.resolve_scope_id(scope, ctx)
         if scope_id is None:
             raise click.ClickException(f"could not resolve scope_id for scope '{scope}'")
@@ -1108,7 +1847,7 @@ def export_cmd(fmt, scope, output, include_private, include_history, redact, pru
     "fmt",
     default=MEMORY_ARCHIVE_DEFAULT_FORMAT,
     show_default=True,
-    help="Archive format (registry-backed; 'okf' today).",
+    help="Archive format (registry-backed; 'okf' or 'claude_code_auto_memory').",
 )
 @click.option(
     "--scope",
@@ -1170,8 +1909,30 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
         f"bodies escaped: {report.bodies_escaped}  "
         f"timestamps clamped: {report.timestamps_clamped}"
     )
+    if fmt == "claude_code_auto_memory":
+        click.echo(
+            f"  parsed: {report.parsed}  duplicates: {report.duplicates}  "
+            f"skipped (file count limit exceeded): {report.skipped_limit}"
+        )
+        for rel, action in sorted(report.actions.items()):
+            origin = (
+                " (origin=provider_import)"
+                if action.startswith(("imported", "would_import"))
+                else ""
+            )
+            click.echo(f"  {_safe_report_name(rel)}: {action}{origin}")
     for rel, reason in sorted(report.errors.items()):
-        click.echo(f"  rejected '{rel}': {reason}")
+        click.echo(f"  rejected '{_safe_report_name(rel)}': {reason}")
+    if fmt == "okf":
+        # Lossy by design; one line each, only when something was not carried (#1859).
+        created_not_carried = getattr(report, "created_not_carried", 0)
+        if created_not_carried:
+            click.echo(f"  created dates not carried: {created_not_carried}")
+        history_not_imported = getattr(report, "history_not_imported", 0)
+        if history_not_imported:
+            click.echo(f"  history files not imported: {history_not_imported}")
+        for rel, warning in sorted(getattr(report, "warnings", {}).items()):
+            click.echo(f"  warning '{_safe_report_name(rel)}': {warning}")
 
 
 def _resolve_profile_path(agent_name: str) -> Path:

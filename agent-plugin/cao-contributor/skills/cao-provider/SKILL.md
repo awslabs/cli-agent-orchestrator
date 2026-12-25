@@ -137,12 +137,12 @@ Add test classes to existing e2e test files and a fixture in `test/e2e/conftest.
 
 ### Step 9: Validate with assign + handoff orchestration
 
-This is the canonical multi-agent e2e test. It exercises assign (non-blocking), handoff (blocking), send_message (async inbox), and status detection under concurrent load. Use the `examples/assign/` profiles:
+This is the canonical multi-agent e2e test. It exercises assign (non-blocking), handoff (blocking), send_message (async inbox), and status detection under concurrent load. Use the `examples/basics/assign/` profiles:
 
 ```bash
-cao install examples/assign/data_analyst.md
-cao install examples/assign/report_generator.md
-cao install examples/assign/analysis_supervisor.md
+cao install examples/basics/assign/data_analyst.md
+cao install examples/basics/assign/report_generator.md
+cao install examples/basics/assign/analysis_supervisor.md
 cao launch --agents analysis_supervisor --provider new_cli --auto-approve
 ```
 
@@ -154,11 +154,11 @@ If any step fails, investigate:
 - **send_message not delivered:** Supervisor not reaching IDLE state, blocking message delivery — check startup prompt loop (lesson #17)
 - **Concurrent failures:** Race conditions in shared config files (lesson #19) or TERM env issues (lesson #15)
 
-See `test/e2e/test_assign.py` for the automated version. Reference: https://github.com/awslabs/cli-agent-orchestrator/tree/feature/kimi-cli/examples/assign
+See `test/e2e/test_assign.py` for the automated version. Reference: https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/basics/assign
 
 ### Step 10: Documentation
 
-Create `docs/new-cli.md` with prerequisites, launch examples, agent profile format, known limitations, and troubleshooting. Update `README.md` provider table and `CHANGELOG.md`.
+Create `docs/new-cli.md` with prerequisites, launch examples, agent profile format, known limitations, and troubleshooting. Update `README.md` provider table and add a one-line `changelog.d/<PR>.Added.md` fragment.
 
 ## File Checklist
 
@@ -175,4 +175,4 @@ When your provider is complete, verify you've touched all these files:
 - [ ] `test/e2e/test_*.py` — E2E test classes
 - [ ] `docs/new-cli.md` — Provider documentation
 - [ ] `README.md` — Provider table
-- [ ] `CHANGELOG.md` — New provider entry
+- [ ] `changelog.d/<PR>.Added.md` — One-line new provider entry

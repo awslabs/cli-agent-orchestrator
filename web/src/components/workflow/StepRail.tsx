@@ -35,6 +35,9 @@ const LINE: Record<DerivedStepState, string> = {
 const SKIP_REASONS: Record<string, string> = {
   cancelled: 'Stopped when the run was cancelled.',
   upstream_halt: 'Skipped because an earlier step stopped the run.',
+  condition_false: 'Skipped because its condition was false:',
+  upstream_skipped: 'Skipped because its prompt uses the answer of a skipped step.',
+  not_on_path: 'Skipped because the workflow took another path.',
 }
 
 export interface StepRailProps {
@@ -254,6 +257,11 @@ function DurationChip({ step, runEnded }: { step: RailStep; runEnded: boolean })
   )
 }
 
+/** "a", "a or b", "a, b or c". */
+function orList(names: string[]): string {
+  return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`
+}
+
 function StepDetail({ step, runEnded }: { step: RailStep; runEnded: boolean }) {
   const key = flowStateKey(step.state)
   const line = (children: React.ReactNode, tone = 'text-gray-500') => (
@@ -283,7 +291,22 @@ function StepDetail({ step, runEnded }: { step: RailStep; runEnded: boolean }) {
   }
   if (step.activity === 'pending') {
     if (runEnded) return line('The run ended before this step started.')
-    return line(step.previousId ? `Starts when ${step.previousId} finishes.` : 'Waiting to start.')
+    // A conditional step says what it waits for: the condition, decided when it is reached.
+    if (step.spec?.when) {
+      return line(
+        <>
+          {'Runs only if '}
+          <span className="font-mono">{step.spec.when}</span>
+        </>,
+      )
+    }
+    if (!step.previousId) return line('Waiting to start.')
+    // With `next`, the step above is often not the way in, so name the steps
+    // that lead here.
+    if (step.comesFrom) {
+      return line(step.comesFrom.length ? `Starts after ${orList(step.comesFrom)}.` : 'Waiting for its turn.')
+    }
+    return line(`Starts when ${step.previousId} finishes.`)
   }
   if (key === 'failed') {
     const kind = step.inspection?.error_kind
@@ -303,6 +326,16 @@ function StepDetail({ step, runEnded }: { step: RailStep; runEnded: boolean }) {
   }
   if (key === 'skipped') {
     if (!step.skipReason) return null
+    // The condition comes from the spec the run page loaded: the event names the reason only.
+    if (step.skipReason === 'condition_false' && step.spec?.when) {
+      return line(
+        <>
+          {`${SKIP_REASONS.condition_false} `}
+          <span className="font-mono">{step.spec.when}</span>
+        </>,
+      )
+    }
+    if (step.skipReason === 'condition_false') return line('Skipped because its condition was false.')
     return line(SKIP_REASONS[step.skipReason] ?? `Skipped: ${step.skipReason}`)
   }
   if (key === 'cancelled') return line('Stopped when the run was cancelled.')

@@ -14,9 +14,12 @@ that need to exercise the Auth0 paths.
 """
 
 import fcntl
+import ipaddress
 import logging
 import os
 import pathlib
+import random
+import socket
 import time
 import uuid
 from typing import Any, Dict
@@ -24,6 +27,139 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from hypothesis import settings
+
+settings.register_profile("ci", max_examples=75, deadline=1000, derandomize=True, print_blob=True)
+settings.register_profile("nightly", max_examples=500, deadline=1000, print_blob=True)
+if os.environ.get("HYPOTHESIS_PROFILE"):
+    settings.load_profile(os.environ["HYPOTHESIS_PROFILE"])
+elif os.environ.get("CI"):
+    settings.load_profile("ci")
+
+TEST_SHUFFLE_SEED_ENV_VAR = "CAO_TEST_SHUFFLE_SEED"
+os.environ["CAO_API_PORT"] = "1"
+os.environ.pop("CAO_API_HOST", None)
+_default_cao_port_hits: list[tuple[Any, ...]] = []
+
+
+def _is_default_cao_connection(address: Any) -> bool:
+    if not isinstance(address, tuple) or len(address) < 2:
+        return False
+    host, port = address[:2]
+    if port != 9889 or not isinstance(host, (str, bytes)):
+        return False
+    if isinstance(host, bytes):
+        try:
+            host = host.decode("ascii")
+        except UnicodeDecodeError:
+            return False
+    if host.lower().rstrip(".") == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+        mapped_address = getattr(address, "ipv4_mapped", None)
+        return (
+            address.is_loopback
+            or address.is_unspecified
+            or bool(
+                mapped_address and (mapped_address.is_loopback or mapped_address.is_unspecified)
+            )
+        )
+    except ValueError:
+        # Unresolved aliases (ip6-localhost, localhost.localdomain, machine hostname,
+        # LAN IP) are not checked here; do not resolve hostnames in the guard.
+        return False
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _block_default_cao_port():
+    original_connect = socket.socket.connect
+    original_connect_ex = socket.socket.connect_ex
+
+    def guarded_connect(sock, address):
+        if _is_default_cao_connection(address):
+            _default_cao_port_hits.append(address)
+            raise AssertionError(
+                "Test isolation: do not connect to CAO's default loopback port 9889"
+            )
+        return original_connect(sock, address)
+
+    def guarded_connect_ex(sock, address):
+        if _is_default_cao_connection(address):
+            _default_cao_port_hits.append(address)
+            raise AssertionError(
+                "Test isolation: do not connect to CAO's default loopback port 9889"
+            )
+        return original_connect_ex(sock, address)
+
+    with (
+        patch.object(socket.socket, "connect", guarded_connect),
+        patch.object(socket.socket, "connect_ex", guarded_connect_ex),
+    ):
+        yield
+        leftover_hits = _default_cao_port_hits[:]
+        _default_cao_port_hits.clear()
+        if leftover_hits:
+            pytest.fail(
+                "Test isolation: unclaimed default loopback port 9889 hits "
+                f"outside a test or during fixture teardown: {leftover_hits!r}"
+            )
+
+
+@pytest.fixture(autouse=True)
+def _fail_swallowed_default_cao_port_hit(request):
+    yield
+    hits = _default_cao_port_hits[:]
+    _default_cao_port_hits.clear()
+    if hits:
+        pytest.fail(
+            f"Test isolation: {request.node.nodeid} attempted default loopback port 9889 "
+            f"during test or fixture setup/teardown at {hits!r}; "
+            "the hit may come from an earlier fixture's teardown"
+        )
+
+
+@pytest.fixture
+def expect_default_cao_port_hit():
+    yield
+    _default_cao_port_hits.clear()
+
+
+def _test_shuffle_seed(environ: Dict[str, str]) -> int | None:
+    """Return the opt-in collection shuffle seed, rejecting ambiguous values."""
+    value = environ.get(TEST_SHUFFLE_SEED_ENV_VAR)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError as error:
+        raise pytest.UsageError(
+            f"{TEST_SHUFFLE_SEED_ENV_VAR} must be an integer, got {value!r}"
+        ) from error
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Shuffle collected tests only when the reproducible canary opts in."""
+    seed = getattr(config, "_cao_test_shuffle_seed", None)
+    if seed is not None:
+        random.Random(seed).shuffle(items)
+
+
+def pytest_report_header(config: pytest.Config) -> str | None:
+    """Make an opted-in order reproducible from the first test output."""
+    seed = getattr(config, "_cao_test_shuffle_seed", None)
+    if seed is not None:
+        return f"{TEST_SHUFFLE_SEED_ENV_VAR}: {seed}"
+    return None
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
+    """Repeat the shuffle seed where failed-job logs end."""
+    seed = getattr(config, "_cao_test_shuffle_seed", None)
+    if seed is not None:
+        terminalreporter.write_line(f"{TEST_SHUFFLE_SEED_ENV_VAR}: {seed}")
+
 
 # Make the `mock_cli` test-fixture binary discoverable for the pytest
 # session so MockCliProvider can `shlex.join(["mock_cli", ...])` without
@@ -83,7 +219,8 @@ pytest_plugins = (
 # - A session that selects e2e tests or the Kiro integration test keeps the real
 #   HOME for the whole session: those drive authenticated provider CLIs, and
 #   their session-scoped fixtures read provider logins under HOME before any
-#   function-scoped opt-out could apply.
+#   function-scoped opt-out could apply. CAO_HOME_DIR is still redirected to a
+#   per-session temp directory so those tests cannot reach real-home memory.
 # - ``CAO_TEST_REAL_HOME=1`` keeps the real HOME for the whole session, and
 #   ``CAO_TEST_REAL_HOME=0`` forces isolation.
 #
@@ -114,6 +251,8 @@ HOME_ROOT_ENV_VARS = (
 
 _REAL_HOME_ENV: Dict[str, str] = {}
 _ISOLATED_HOME: Dict[str, str] = {}
+_STARTUP_REAL_HOME = os.path.realpath(os.path.expanduser("~"))
+_ISOLATED_MEMORY_HOME: Dict[str, str] = {}
 #: Root variables kept at import because they already pointed at a throwaway
 #: location (see ``_keeps_root``); the per-test fixture re-pins them instead of
 #: removing them.
@@ -127,6 +266,17 @@ def _needs_real_home(args, markexpr: str) -> bool:
     """True when the invocation selects tests that drive real provider logins."""
     if os.environ.get("CAO_TEST_REAL_HOME") in ("0", "1"):
         return os.environ["CAO_TEST_REAL_HOME"] == "1"
+    if "e2e" in (markexpr or "").replace("not e2e", ""):
+        return True
+    for arg in args:
+        parts = pathlib.PurePath(str(arg).split("::", 1)[0]).parts
+        if "e2e" in parts or "test_kiro_cli_integration.py" in parts:
+            return True
+    return False
+
+
+def _selects_live_provider_tests(args, markexpr: str) -> bool:
+    """True only for selections that need provider credentials under real HOME."""
     if "e2e" in (markexpr or "").replace("not e2e", ""):
         return True
     for arg in args:
@@ -225,6 +375,18 @@ def _isolate_home() -> None:
     atexit.register(shutil.rmtree, home, True)
 
 
+def _isolate_memory_home() -> None:
+    """Keep live-provider sessions' CAO memory outside the real HOME."""
+    import atexit
+    import shutil
+    import tempfile
+
+    memory_home = os.path.realpath(tempfile.mkdtemp(prefix="cao-test-memory-"))
+    _ISOLATED_MEMORY_HOME["path"] = memory_home
+    os.environ["CAO_HOME_DIR"] = memory_home
+    atexit.register(shutil.rmtree, memory_home, True)
+
+
 def _throwaway_roots() -> tuple:
     """The system temp directories, where a deliberate throwaway root lives."""
     import tempfile
@@ -275,9 +437,31 @@ def _adopt_controller_isolation() -> None:
     if not raw:
         return
     state = json.loads(raw)
-    _ISOLATED_HOME["path"] = state["home"]
     _REAL_HOME_ENV.update(state["real"])
     _PINNED_ROOT_ENV.update(state["pinned"])
+    _ISOLATED_HOME["path"] = _own_worker_home()
+
+
+def _own_worker_home() -> str:
+    """Give this xdist worker a fake home of its own, and point HOME at it.
+
+    Workers used to share the controller's fake home. Everything CAO keeps under
+    ``~/.aws/cli-agent-orchestrator`` (the SQLite database, ``tmp/term-*.mcp.json``,
+    the workflow and ephemeral stores) was then shared by every worker, so tests
+    that are independent in a serial run collided across processes: one worker's
+    cleanup deleted another's ``term-*.mcp.json``, and two workers reused the
+    session name ``cao-test-session`` in one database (#1408). A home per worker
+    keeps each worker serial inside its own state, which is what a serial run is.
+    """
+    import atexit
+    import shutil
+    import tempfile
+
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "worker")
+    home = os.path.realpath(tempfile.mkdtemp(prefix=f"cao-test-home-{worker}-"))
+    os.environ["HOME"] = home
+    atexit.register(shutil.rmtree, home, True)
+    return home
 
 
 # --------------------------------------------------------------------------- #
@@ -370,17 +554,82 @@ def _decide_at_import() -> None:
     if not _needs_real_home(args, markexpr):
         _isolate_home()
         _isolate_tmux()
+    elif _selects_live_provider_tests(args, markexpr):
+        _isolate_memory_home()
 
 
+# Variables that bind a git command to one repository, or redirect where it writes. A hook
+# run (a push from a linked worktree exports GIT_DIR) or a developer's shell can have them
+# set, and then every `git init` / `git config` / `git commit` a test runs in a temp
+# directory acts on that repository (or config file) instead. Dropped once, at import, so
+# the suite is safe however it is launched (also in xdist workers, which import this module
+# too). Same source as cao_mcp_apps/.husky/pre-push: `git rev-parse --local-env-vars`,
+# with this tuple as the fallback when git is missing or fails.
+GIT_REPO_ENV_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_COMMON_DIR",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+)
+
+
+def _git_repo_env_names() -> frozenset:
+    import shutil
+    import subprocess
+    import tempfile
+
+    names = set(GIT_REPO_ENV_VARS)
+    git = shutil.which("git")
+    if git is None:
+        return frozenset(names)
+    try:
+        # Outside any repository and without GIT_* so a bad GIT_DIR cannot make it fail.
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        out = subprocess.run(
+            [git, "rev-parse", "--local-env-vars"],
+            cwd=tempfile.gettempdir(),
+            env=clean,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return frozenset(names)
+    names.update(line.strip() for line in out.splitlines() if line.strip().startswith("GIT_"))
+    return frozenset(names)
+
+
+def _strip_git_repo_env() -> None:
+    # This also drops GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS config that a developer
+    # injects on purpose when running pytest; a test that needs such config sets it with
+    # monkeypatch after import.
+    for name in _git_repo_env_names():
+        os.environ.pop(name, None)
+
+
+_strip_git_repo_env()
 _decide_at_import()
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
+    config._cao_test_shuffle_seed = _test_shuffle_seed(os.environ)
     config.addinivalue_line(
         "markers",
         "real_home: run with the developer's real HOME and provider config roots "
         "(see test/conftest.py, HOME isolation)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_home_memory: explicitly allow a test to resolve "
+        + "MEMORY_BASE_DIR under the real HOME",
     )
     if _ISOLATED_HOME.get("too_late"):
         raise pytest.UsageError(
@@ -473,6 +722,31 @@ def pytest_sessionstart(session):
     }
 
 
+#: Key under an xdist worker's ``config.workeroutput`` carrying the decision-state
+#: files that changed in that worker's startup home (#1408).
+_DECISION_HOME_WORKER_OUTPUT_KEY = "cao_decision_home_changed"
+_DECISION_HOME_WORKER_CHANGES = pytest.StashKey[list[tuple[str, list[str]]]]()
+#: [workers that went down, workers among them that reported], on the controller.
+_DECISION_HOME_WORKER_COUNTS = pytest.StashKey[list[int]]()
+
+
+@pytest.hookimpl(optionalhook=True)  # an xdist hook; -p no:xdist must still load
+def pytest_testnodedown(node, error):
+    """On the xdist controller, keep what one worker's decision-home guard found."""
+    del error
+    workeroutput = getattr(node, "workeroutput", {})
+    counts = node.config.stash.setdefault(_DECISION_HOME_WORKER_COUNTS, [0, 0])
+    counts[0] += 1
+    if _DECISION_HOME_WORKER_OUTPUT_KEY in workeroutput:  # present even when empty
+        counts[1] += 1
+    changed = workeroutput.get(_DECISION_HOME_WORKER_OUTPUT_KEY)
+    if changed:
+        worker = node.workerinput.get("workerid", "?")
+        node.config.stash.setdefault(_DECISION_HOME_WORKER_CHANGES, []).append(
+            (worker, list(changed))
+        )
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session, exitstatus):
     before = session.stash.get(_DECISION_HOME_SNAPSHOT, {})
@@ -483,13 +757,41 @@ def pytest_sessionfinish(session, exitstatus):
         current = _decision_home_file_state(path)
         if current is not _DECISION_HOME_UNSTATABLE and current != state:
             changed.append(path.name)
+    workeroutput = getattr(session.config, "workeroutput", None)
+    if workeroutput is not None:
+        # An xdist worker: its exit status does not reach the controller, and
+        # each worker has its own fake home, so the controller cannot see this
+        # change in its own home. Hand the names over; xdist sends workeroutput
+        # after every pytest_sessionfinish hook, so this trylast hook is in time.
+        workeroutput[_DECISION_HOME_WORKER_OUTPUT_KEY] = changed
+        return
+    lines = []
     if changed:
+        lines.append("Decision state changed under startup CAO home: " + ", ".join(changed))
+    stash = getattr(session.config, "stash", None)
+    from_workers = stash.get(_DECISION_HOME_WORKER_CHANGES, []) if stash is not None else []
+    for worker, names in from_workers:
+        lines.append(
+            "Decision state changed under startup CAO home: "
+            + ", ".join(names)
+            + f" (pytest-xdist worker {worker})"
+        )
+    # A worker lost after its last test (before this trylast hook ran on it)
+    # sends no report, and xdist may still exit 0: fail closed, as _must_run does.
+    down, reported = (
+        stash.get(_DECISION_HOME_WORKER_COUNTS, [0, 0]) if stash is not None else (0, 0)
+    )
+    if reported != down:
+        lines.append(
+            f"Decision-home guard: only {reported} of {down} pytest-xdist worker(s) "
+            "reported, so the decision state of the others was not checked"
+        )
+    if lines:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
         reporter = session.config.pluginmanager.get_plugin("terminalreporter")
         if reporter is not None:
-            reporter.write_sep(
-                "=", "Decision state changed under startup CAO home: " + ", ".join(changed)
-            )
+            for line in lines:
+                reporter.write_sep("=", line)
 
 
 # The cross-process mutex for the one-time schema build below. Lives beside the
@@ -556,7 +858,33 @@ def ensure_cao_home_schema() -> None:
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _cao_home_schema() -> None:
+def _memory_home_guard(request) -> None:
+    """Refuse a session whose unmarked tests could reach real-home memory."""
+    from cli_agent_orchestrator.constants import MEMORY_BASE_DIR
+
+    isolated_roots = (
+        _ISOLATED_HOME.get("path"),
+        _ISOLATED_MEMORY_HOME.get("path"),
+    )
+    if any(root and _is_within(str(MEMORY_BASE_DIR), root) for root in isolated_roots):
+        return
+    if not _is_within(str(MEMORY_BASE_DIR), _STARTUP_REAL_HOME):
+        return
+    unmarked = [
+        item.nodeid
+        for item in request.session.items
+        if item.get_closest_marker("real_home_memory") is None
+    ]
+    if unmarked:
+        pytest.fail(
+            "MEMORY_BASE_DIR resolves under the real HOME; mark an intentional "
+            "test with @pytest.mark.real_home_memory. Unmarked test: "
+            f"{unmarked[0]}"
+        )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _cao_home_schema(_memory_home_guard) -> None:
     """Make the configured home's DB schema exist before any test runs.
 
     ``clients/database.py`` binds ``SessionLocal`` to a module-global engine at
@@ -739,6 +1067,20 @@ def _drain_launch_status_writer():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_waiting_label_publisher():
+    from cli_agent_orchestrator.services import delegation_callback_service as labels
+
+    def reset():
+        publisher = labels._publisher
+        publisher.flush(1)
+        publisher.stop()
+        labels._publisher = labels._WaitingLabelPublisher()
+
+    yield reset
+    reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_backend_registry():
     """Prevent leaked backend singletons from crossing test boundaries (fixes #522)."""
     from cli_agent_orchestrator.backends import registry
@@ -750,13 +1092,56 @@ def _reset_backend_registry():
 
 
 @pytest.fixture(autouse=True)
+def _restore_forwarded_session_env():
+    from cli_agent_orchestrator.services import session_env
+
+    with session_env._lock:
+        original = {
+            name: dict(values) for name, values in session_env._session_forwarded_env.items()
+        }
+
+    def restore():
+        with session_env._lock:
+            session_env._session_forwarded_env.clear()
+            session_env._session_forwarded_env.update(original)
+
+    yield restore
+    restore()
+
+
+@pytest.fixture(autouse=True)
+def _restore_cors_origins():
+    """No test's change to the live ``CORS_ORIGINS`` list crosses a test boundary.
+
+    ``api.main.main()`` calls ``add_local_cors_origins(host, port)``, which
+    appends to the module-level list IN PLACE (the installed ``CORSMiddleware``
+    holds that same list object). Tests that drive ``main()`` with ``uvicorn.run``
+    patched therefore left ``http://localhost:9889`` in the allowlist for the rest
+    of the process, and ``test/security/test_origin_matrix.py`` then saw an
+    ``http`` Origin accepted on an ``https``/``wss`` request (422 instead of 403,
+    an accepted handshake instead of 4403) whenever it ran later in the same
+    process. Which process that is depends on the run order and on the xdist
+    split, so the failure came and went.
+
+    Restored in place, not rebound, for the same reason the production code
+    mutates in place: the middleware and ``api.main`` hold the list object.
+    """
+    from cli_agent_orchestrator import constants
+
+    before = list(constants.CORS_ORIGINS)
+    yield
+    constants.CORS_ORIGINS[:] = before
+
+
+@pytest.fixture(autouse=True)
 def _hermetic_cao_env(monkeypatch, tmp_path):
     """Keep tests independent of CAO runtime identity and persisted settings.
 
     Settings reads use a fresh per-test file while ``CAO_HOME_DIR`` stays
     unchanged, so tests see documented defaults without invalidating assertions
-    about the default home layout. Runtime env vars are removed before each test;
-    tests can still set them explicitly after fixture setup. In particular,
+    about the default home layout. Runtime identity env vars are removed before
+    each test; CAO_API_HOST is removed and CAO_API_PORT is pinned to 1, which
+    cao_server_env() forwards. Tests can still set env vars after fixture setup. In particular,
     stripping ``CAO_TERMINAL_ID`` is load-bearing for vault-recall exclusion
     tests as well as sender-id defaults.
     """
@@ -784,10 +1169,10 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
     monkeypatch.delenv("CAO_WORKFLOW_STEP_ID", raising=False)
     # cli/commands/info.py uses this for session detection
     monkeypatch.delenv("CAO_SESSION_NAME", raising=False)
-    # utils/mcp_resolution.cao_server_env() reads these directly; an inherited
-    # value (e.g. a developer's pane on a non-default port) would otherwise
-    # leak into any test asserting an exact bundled-server `env`. Tests can
-    # still set them explicitly after fixture setup.
+    # utils/mcp_resolution.cao_server_env() forwards the port pinned to 1;
+    # removing an inherited host (e.g. from a developer's pane) prevents it
+    # from leaking into exact bundled-server `env` assertions. Tests can still
+    # set these explicitly after fixture setup.
     #
     # CAO_HOME_DIR is deliberately NOT stripped here: constants.CAO_HOME_DIR is
     # resolved once at interpreter import, before this fixture ever runs, so
@@ -799,7 +1184,7 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
     # exact forwarded CAO_HOME_DIR must still set/patch it itself (see
     # test/utils/test_mcp_resolution.py's TestServerEnv for the pattern).
     monkeypatch.delenv("CAO_API_HOST", raising=False)
-    monkeypatch.delenv("CAO_API_PORT", raising=False)
+    monkeypatch.setenv("CAO_API_PORT", "1")
 
 
 @pytest.fixture(scope="session")
@@ -888,3 +1273,33 @@ def isolated_memory_db(tmp_path, monkeypatch):
         # Land this test's queued status-event writes in its own database.
         _drain_launch_status_writes()
         engine.dispose()
+
+
+@pytest.fixture
+def fire_time_scans(monkeypatch):
+    """Record the work ``flow_service`` asks of the cron scheduler, instead of timing it.
+
+    ``parsed`` lists every expression handed to ``CronTrigger.from_crontab``; ``spans`` holds,
+    for each ``get_next_fire_time``, how far past its start the scan may look. A schedule that
+    never fires costs time in proportion to that span, so asserting on it guards against a
+    runaway scan without a wall-clock limit that a slow runner could trip.
+    """
+    from types import SimpleNamespace
+
+    from cli_agent_orchestrator.services import flow_service
+
+    scans = SimpleNamespace(parsed=[], spans=[])
+    real_parse = flow_service.CronTrigger.from_crontab
+    real_next = flow_service.CronTrigger.get_next_fire_time
+
+    def parse(expression, *args, **kwargs):
+        scans.parsed.append(expression)
+        return real_parse(expression, *args, **kwargs)
+
+    def next_fire_time(self, previous_fire_time, now):
+        scans.spans.append(self.end_date - now.astimezone(self.timezone))
+        return real_next(self, previous_fire_time, now)
+
+    monkeypatch.setattr(flow_service.CronTrigger, "from_crontab", parse)
+    monkeypatch.setattr(flow_service.CronTrigger, "get_next_fire_time", next_fire_time)
+    return scans

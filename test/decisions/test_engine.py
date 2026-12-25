@@ -1,5 +1,7 @@
 import asyncio
 from dataclasses import replace
+from test.decisions._waits import wait_started
+from test.fixtures.app_state import app_state_items
 from unittest.mock import Mock
 
 import pytest
@@ -43,7 +45,7 @@ def setup_engine(tmp_path, monkeypatch):
         profile_loader=lambda _: AgentProfile(name="worker", description="worker", model="model-y"),
         honors_model=lambda *args: True,
     )
-    return (
+    yield (
         engine,
         DelegationRequest("assign", "codex", "worker", None, "sentinel-body"),
         decider,
@@ -51,6 +53,7 @@ def setup_engine(tmp_path, monkeypatch):
         events,
         settings,
     )
+    db.dispose()
 
 
 @pytest.mark.asyncio
@@ -257,7 +260,7 @@ async def test_module_seam_uses_lifespan_engine(setup_engine, monkeypatch):
     from cli_agent_orchestrator.decisions.engine import bind_launch, launch_note, prepare_launch
 
     engine, req, decider, store, events, settings = setup_engine
-    monkeypatch.setattr(app.state, "decision_engine", engine, raising=False)
+    monkeypatch.setitem(app_state_items(app), "decision_engine", engine)
     plan = await prepare_launch(req)
     bind_launch(plan, terminal_id="worker", model="model-x", honored=True)
     assert launch_note(plan) == "ran on model-x (auto: small 0.91)"
@@ -398,7 +401,7 @@ async def test_launch_cancellation_cleans_decider_and_binds_prior_record(
         )
     )
     try:
-        await asyncio.wait_for(started.wait(), 1)
+        await wait_started(started)
         if not cancel_from_decider:
             launch.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -468,7 +471,7 @@ async def test_shadow_close_cleans_decider_and_stays_interrupted(setup_engine, m
     )
     plan = await engine.prepare_launch(req)
     try:
-        await asyncio.wait_for(started.wait(), 1)
+        await wait_started(started)
     finally:
         await engine.runner.close()
     row = store.get(plan.record_ids[0])
@@ -576,10 +579,10 @@ def test_fatal_decider_exception_reaches_owner_without_stopping_loop(
         monkeypatch.setattr(decider, "decide", fail)
         launch = asyncio.create_task(request_task())
         if when in {"cleanup", "cleanup_twice"}:
-            await asyncio.wait_for(started.wait(), 1)
+            await wait_started(started)
             launch.cancel()
             if when == "cleanup_twice":
-                await asyncio.wait_for(cleanup_started.wait(), 1)
+                await wait_started(cleanup_started)
                 launch.cancel()
         await launch
         await asyncio.sleep(0)
@@ -625,7 +628,7 @@ async def test_owner_cancel_waits_for_multiturn_cleanup_without_error_leak(
     monkeypatch.setattr(decider, "decide", block)
     launch = asyncio.create_task(engine.prepare_launch(req))
     try:
-        await asyncio.wait_for(started.wait(), 1)
+        await wait_started(started)
         launch.cancel()
         with pytest.raises(asyncio.CancelledError):
             await launch

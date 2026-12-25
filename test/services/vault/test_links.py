@@ -110,6 +110,34 @@ def test_wikilink_boundary_outcomes(target, embed, candidates, outcome, finding,
     assert result.attributes == attributes
 
 
+def test_full_long_wikilink_resolves_to_truncated_memory_key():
+    requested = "linked-" + "b" * 64
+    truncated = requested[:60]
+
+    result = resolve_wikilink(
+        requested,
+        embed=False,
+        candidates=(LinkCandidate(truncated, f"{truncated}.md"),),
+    )
+
+    assert result.outcome == "resolved"
+    assert result.target_key == truncated
+
+
+def test_filename_match_wins_over_an_untruncated_authored_key():
+    result = resolve_wikilink(
+        "release-plan",
+        embed=False,
+        candidates=(
+            LinkCandidate("release-plan", "Plans/Q3 Release.md"),
+            LinkCandidate("archived-plan", "Archive/release-plan.md"),
+        ),
+    )
+
+    assert result.outcome == "resolved"
+    assert result.target_key == "archived-plan"
+
+
 def test_wikilink_extraction_preserves_embed_flag_and_raw_target():
     result = extract_wikilinks("See [[Design|display]] and ![[folder/Other#Part]].")
 
@@ -165,6 +193,60 @@ def test_inline_markdown_extraction_retains_raw_dot_segment_destinations(destina
 )
 def test_inline_markdown_extraction_refuses_unsupported_destinations(markdown):
     assert extract_wikilinks(markdown).links == ()
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("Speed is ~~~ 5 m/s.\n[[after]]", ((False, "after"),)),
+        ("Type ``` to start a block.\n[[after]]", ((False, "after"),)),
+        ("~~~\n[[inside]]\n~~~\n[[after]]", ((False, "after"),)),
+        ("~~~\n[[inside]]\n[[after]]", ()),
+    ],
+)
+def test_fence_markers_only_at_line_start(content, expected) -> None:
+    assert extract_wikilinks(content).links == expected
+
+
+@pytest.mark.parametrize(
+    ("indent", "expected"),
+    [
+        ("   ", ("after",)),
+        ("    ", ("inside", "after")),
+        ("\t", ("inside", "after")),
+        (" \t", ("inside", "after")),
+    ],
+)
+def test_fence_indentation_controls_vault_links(indent, expected) -> None:
+    content = f"{indent}```\n[[inside]]\n{indent}```\n[[after]]"
+    assert tuple(target for _, target in extract_wikilinks(content).links) == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("````\n[[Inside]]\n````\n[[After]]", ("After",)),
+        ("~~~~\n[[Inside]]\n~~~~\n[[After]]", ("After",)),
+        ("```\n[[Inside]]\n````\n[[After]]", ("After",)),
+        ("~~~\n[[Inside]]\n~~~~\n[[After]]", ("After",)),
+        ("```\n~~~\n[[Inside]]\n```\n[[After]]", ("After",)),
+        ("```\ncode ends ```\n[[Inside]]\n```\n[[After]]", ("After",)),
+        ("```\n```text\n[[Inside]]\n```\n[[After]]", ("After",)),
+        ("```npm i``` then see [[Same]]\n[[After]]", ("Same", "After")),
+        ("```\r\n[[Inside]]\r\n```\r\n[[After]]", ("After",)),
+    ],
+)
+def test_fence_closure_requires_matching_marker_and_clean_line(content, expected) -> None:
+    assert tuple(target for _, target in extract_wikilinks("[[Before]]\n" + content).links) == (
+        "Before",
+        *expected,
+    )
+
+
+@pytest.mark.parametrize("marker", ["`", "~"])
+def test_shorter_commonmark_fence_cannot_close_longer_opener(marker) -> None:
+    text = f"{marker * 4}\n[[hidden]]\n{marker * 3}\n[[also-hidden]]"
+    assert extract_wikilinks(text).links == ()
 
 
 def test_relative_inline_resolution_requires_source_and_matches_exact_source_relative_path():

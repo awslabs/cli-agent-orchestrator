@@ -23,7 +23,10 @@ from cli_agent_orchestrator.utils.forwarded_env import (
     validate_forwarded_env,
 )
 from cli_agent_orchestrator.utils.init_allowance import synchronous_create_timeout
-from cli_agent_orchestrator.utils.terminal import generate_session_name
+from cli_agent_orchestrator.utils.terminal import (
+    generate_session_name,
+    lineage_terminal_id_from_env,
+)
 
 JsonDict = Dict[str, Any]
 
@@ -346,6 +349,10 @@ async def _launch_session_impl(
 
     if not session_name:
         body = {**(body or {}), "description": None}
+    # Data Foundation P0, lineage only (normally unset: ops MCP runs outside CAO).
+    shell_terminal_id = lineage_terminal_id_from_env()
+    if shell_terminal_id:
+        body = {**(body or {}), "launched_from_terminal_id": shell_terminal_id}
 
     # Two latency regimes behind one POST (issue #710). With ``initial_message``
     # in the body cao-server defers provider init and answers at once, so the
@@ -948,6 +955,9 @@ async def shutdown_session(
 from cli_agent_orchestrator.ops_mcp_server.decision_tools import (  # noqa: E402
     register_decision_tools,
 )
+from cli_agent_orchestrator.ops_mcp_server.gate import (  # noqa: E402
+    install_ops_allowlist_middleware,
+)
 
 # Plugins may add operator-facing tools here too (the cao_quota plugin's
 # provider_availability / record_provider_refusal, for example): an external
@@ -957,6 +967,12 @@ from cli_agent_orchestrator.plugins.registry import register_mcp_server_surfaces
 
 register_decision_tools(mcp)
 register_mcp_server_surfaces(mcp)
+
+# LAST, so every tool above -- including anything a plugin just registered -- is
+# inside the gate. A bound CAO terminal needs '@cao-ops-mcp-server' to reach this
+# control plane (#1062); an operator context, with no CAO_TERMINAL_ID, is
+# unchanged. See ops_mcp_server/gate.py for the three decisions this encodes.
+install_ops_allowlist_middleware(mcp)
 
 
 def main() -> None:

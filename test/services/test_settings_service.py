@@ -1,8 +1,10 @@
 """Tests for settings_service module."""
 
 import json
+import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -77,6 +79,53 @@ class TestLoad:
         assert result == data
 
 
+def test_tasks_enabled_reuses_unchanged_settings_but_sees_edits(settings_file, monkeypatch):
+    monkeypatch.setattr(settings_service, "time", SimpleNamespace(time_ns=lambda: 10**20))
+    settings_file.write_text(json.dumps({"tasks": {"enabled": True}}))
+    load = settings_service._load
+    calls = []
+
+    def counted_load():
+        calls.append(None)
+        return load()
+
+    monkeypatch.setattr(settings_service, "_load", counted_load)
+    assert settings_service.is_tasks_enabled() is True
+    assert settings_service.is_tasks_enabled() is True
+    assert len(calls) == 1
+    settings_file.write_text(json.dumps({"tasks": {"enabled": False}}))
+    assert settings_service.is_tasks_enabled() is False
+    assert len(calls) == 2
+
+
+def test_tasks_enabled_reads_same_size_edit_on_coarse_timestamp(settings_file, monkeypatch):
+    clock_ns = 2_000_000_000_000
+    monkeypatch.setattr(
+        settings_service, "time", SimpleNamespace(time_ns=lambda: clock_ns), raising=False
+    )
+    original_stat = Path.stat
+
+    def coarse_stat(path, *args, **kwargs):
+        stat = original_stat(path, *args, **kwargs)
+        if path != settings_file:
+            return stat
+        return SimpleNamespace(
+            st_dev=stat.st_dev,
+            st_ino=stat.st_ino,
+            st_size=stat.st_size,
+            st_mtime_ns=clock_ns,
+            st_ctime_ns=clock_ns,
+        )
+
+    monkeypatch.setattr(Path, "stat", coarse_stat)
+    settings_file.write_text('{"tasks":{"enabled":true }}')
+    os.utime(settings_file, ns=(clock_ns, clock_ns))
+    assert settings_service.is_tasks_enabled() is True
+    settings_file.write_text('{"tasks":{"enabled":false}}')
+    os.utime(settings_file, ns=(clock_ns, clock_ns))
+    assert settings_service.is_tasks_enabled() is False
+
+
 class TestWorkflowApprovalPosture:
     """Approval enforcement defaults on and malformed configuration cannot weaken it."""
 
@@ -131,6 +180,57 @@ def test_get_memory_settings_drops_unvalidated_vault_data(settings_file):
     )
 
     assert "vault" not in settings_service.get_memory_settings()
+
+
+def test_get_memory_settings_respects_supersede_env_override(settings_file, monkeypatch):
+    settings_file.write_text(json.dumps({"memory": {"supersede": {"auto": False}}}))
+    monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "on")
+    assert settings_service.get_memory_settings()["supersede"]["auto"] is True
+    monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "false")
+    assert settings_service.get_memory_settings()["supersede"]["auto"] is False
+
+
+def test_store_scope_feedback_requires_explicit_boolean_opt_in(settings_file):
+    assert settings_service.is_memory_store_scope_feedback_enabled() is False
+    for value, expected in (("true", False), (1, False), (True, True), (False, False)):
+        settings_file.write_text(
+            json.dumps({"memory": {"store_scope_feedback": {"enabled": value}}})
+        )
+        assert settings_service.is_memory_store_scope_feedback_enabled() is expected
+
+    settings_service.set_memory_setting("store_scope_feedback.enabled", True)
+    assert settings_service.is_memory_store_scope_feedback_enabled() is True
+    with pytest.raises(ValueError, match="must be a bool"):
+        settings_service.set_memory_setting("store_scope_feedback.enabled", "true")
+
+
+def test_usage_receipts_require_a_literal_true(settings_file, monkeypatch):
+    assert settings_service.is_memory_usage_receipt_enabled() is False
+    assert settings_service.get_memory_settings()["usage_receipt"] == {"enabled": False}
+    monkeypatch.setenv("CAO_MEMORY_USAGE_RECEIPT_ENABLED", "true")  # there is no such override
+    for value in ("true", 1, "on", None, False):
+        settings_file.write_text(json.dumps({"memory": {"usage_receipt": {"enabled": value}}}))
+        assert settings_service.is_memory_usage_receipt_enabled() is False
+    for section in (True, "true", ["enabled"], None):
+        settings_file.write_text(json.dumps({"memory": {"usage_receipt": section}}))
+        assert settings_service.is_memory_usage_receipt_enabled() is False
+    settings_file.write_text("{broken")
+    assert settings_service.is_memory_usage_receipt_enabled() is False
+    settings_file.write_text("{}")
+
+    settings_service.set_memory_setting("usage_receipt.enabled", True)
+    assert settings_service.is_memory_usage_receipt_enabled() is True
+    assert settings_service.is_memory_receipt_enabled() is False
+    with pytest.raises(ValueError, match="must be a bool"):
+        settings_service.set_memory_setting("usage_receipt.enabled", "true")
+
+
+def test_memory_injection_project_file_writes_default_off_and_round_trip(settings_file):
+    assert settings_service.get_memory_settings()["injection"]["write_project_files"] is False
+
+    settings_service.set_memory_setting("injection.write_project_files", True)
+
+    assert settings_service.get_memory_settings()["injection"]["write_project_files"] is True
 
 
 class TestSave:
@@ -729,6 +829,226 @@ class TestWorkflowJournalSettingsWritePath:
             settings_service.set_memory_setting("workflow_journal_retention_dayz", 30)
 
 
+def _valid_vault_object(root):
+    return {
+        "enabled": True,
+        "vaults": [
+            {
+                "id": "primary",
+                "root": str(root),
+                "managed_folder": "CAO",
+                "mappings": [
+                    {
+                        "folder": "CAO",
+                        "scope": "agent",
+                        "scope_id": "writer",
+                        "writable": True,
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def test_vault_subkey_settings_point_to_manual_configuration(settings_file):
+    with pytest.raises(ValueError) as exc:
+        settings_service.set_memory_setting("vault.enabled", True)
+    message = str(exc.value)
+    assert "memory.vault" in message
+    assert "cao config set memory.vault '<json object>'" in message
+    assert str(settings_file) in message
+    assert "cao memory vault status" in message
+    assert not settings_file.exists()
+
+
+def test_vault_malformed_json_string_reports_parse_error(settings_file):
+    with pytest.raises(ValueError, match="vault value is not valid JSON"):
+        settings_service.set_memory_setting("vault", '{"enabled": true,}')
+    assert not settings_file.exists()
+
+
+def test_vault_valid_json_string_is_parsed_and_stored(settings_file, tmp_path):
+    # Leading whitespace keeps the CLI _coerce from parsing the value, so the
+    # setter receives the raw string and must parse it itself.
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+
+    result = settings_service.set_memory_setting(
+        "vault", " " + json.dumps(_valid_vault_object(vault_root))
+    )
+
+    stored = json.loads(settings_file.read_text())["memory"]["vault"]
+    assert result["vault"] == stored
+    assert stored["enabled"] is True
+    assert stored["vaults"][0]["root"] == str(vault_root)
+
+
+def _vault_object_with_project_mappings(root):
+    obj = _valid_vault_object(root)
+    obj["vaults"][0]["mappings"] += [
+        {"folder": "Projects/a", "scope": "project", "scope_id": "alias-a"},
+        {"folder": "Projects/b", "scope": "project", "scope_id": "alias-b"},
+    ]
+    return obj
+
+
+def test_vault_set_rejects_mappings_that_alias_to_one_project(settings_file, tmp_path, monkeypatch):
+    # The load path refuses mappings that canonicalize onto one
+    # (scope, scope_id); the setter must refuse them too instead of echoing
+    # success for a config no load will accept.
+    from cli_agent_orchestrator.services.vault import binding
+
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    monkeypatch.setattr(binding, "get_project_id_by_alias", lambda *_a, **_k: "same-project")
+
+    with pytest.raises(ValueError, match="same \(scope, scope_id\)"):
+        settings_service.set_memory_setting(
+            "vault", _vault_object_with_project_mappings(vault_root)
+        )
+    assert not settings_file.exists()
+
+
+def test_vault_set_proceeds_when_alias_table_unavailable(settings_file, tmp_path, monkeypatch):
+    # Fresh home, no database yet: authoring must not be blocked; the load
+    # path still fails closed if the alias table stays unavailable.
+    from cli_agent_orchestrator.clients.database import (
+        ProjectAliasLookupUnavailableError,
+    )
+    from cli_agent_orchestrator.services.vault import binding
+
+    def _unavailable(*_a, **_k):
+        raise ProjectAliasLookupUnavailableError("no database")
+
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    monkeypatch.setattr(binding, "get_project_id_by_alias", _unavailable)
+
+    result = settings_service.set_memory_setting(
+        "vault", _vault_object_with_project_mappings(vault_root)
+    )
+    assert result["vault"]["enabled"] is True
+
+
+def test_vault_set_log_redacts_object(settings_file, tmp_path, caplog):
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+
+    with caplog.at_level("INFO", logger="cli_agent_orchestrator.services.settings_service"):
+        settings_service.set_memory_setting("vault", _valid_vault_object(vault_root))
+
+    assert "vault=<redacted>" in caplog.text
+    assert str(vault_root) not in caplog.text
+
+
+def test_vault_whole_object_round_trips_canonicalized(settings_file, tmp_path):
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+
+    result = settings_service.set_memory_setting("vault", _valid_vault_object(vault_root))
+
+    stored = json.loads(settings_file.read_text())["memory"]["vault"]
+    assert result["vault"] == stored
+    assert stored["enabled"] is True
+    assert stored["max_recall_body_chars"] == 4096
+    assert stored["vaults"][0]["root"] == str(vault_root)
+    assert stored["vaults"][0]["mappings"][0]["index"] is True
+    assert stored["vaults"][0]["mappings"][0]["secret_gate"] == "reject"
+    assert settings_service.get_vault_config(canonicalize=False).enabled is True
+
+
+def test_vault_whole_object_replaces_wholesale_and_preserves_unrelated(settings_file, tmp_path):
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    settings_file.write_text(
+        json.dumps(
+            {
+                "logging": {"level": "DEBUG"},
+                "memory": {
+                    "enabled": False,
+                    "vault": {"enabled": False, "max_recall_body_chars": 1234, "vaults": []},
+                },
+            }
+        )
+    )
+
+    settings_service.set_memory_setting("vault", _valid_vault_object(vault_root))
+
+    stored = json.loads(settings_file.read_text())
+    assert stored["logging"] == {"level": "DEBUG"}
+    assert stored["memory"]["enabled"] is False
+    # Wholesale replace: the old max_recall_body_chars does not survive.
+    assert stored["memory"]["vault"]["max_recall_body_chars"] == 4096
+    assert stored["memory"]["vault"]["enabled"] is True
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not-an-object",
+        ["enabled"],
+        None,
+        True,
+        {"enabled": True},
+        {"enabled": False, "unknown_field": 1},
+        {
+            "enabled": True,
+            "vaults": [
+                {
+                    "id": "primary",
+                    "root": "/definitely/not/a/real/vault/path",
+                    "managed_folder": "CAO",
+                    "mappings": [
+                        {
+                            "folder": "CAO",
+                            "scope": "agent",
+                            "scope_id": "writer",
+                            "writable": True,
+                        }
+                    ],
+                }
+            ],
+        },
+    ],
+)
+def test_vault_invalid_object_leaves_settings_unchanged(settings_file, bad):
+    original = {"memory": {"enabled": False}}
+    settings_file.write_text(json.dumps(original))
+
+    with pytest.raises(ValueError):
+        settings_service.set_memory_setting("vault", bad)
+
+    assert json.loads(settings_file.read_text()) == original
+
+
+def test_vault_whole_object_works_without_memory_section(settings_file, tmp_path):
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    settings_file.write_text(json.dumps({"logging": {"level": "INFO"}}))
+
+    settings_service.set_memory_setting("vault", _valid_vault_object(vault_root))
+
+    stored = json.loads(settings_file.read_text())
+    assert stored["logging"] == {"level": "INFO"}
+    assert stored["memory"]["vault"]["enabled"] is True
+
+
+def test_vault_whole_object_fails_closed_on_corrupt_settings(settings_file, tmp_path):
+    vault_root = tmp_path / "vault"
+    (vault_root / "CAO").mkdir(parents=True)
+    settings_file.write_text("not valid json {{{")
+
+    with pytest.raises(settings_service.SettingsUnreadableError):
+        settings_service.set_memory_setting("vault", _valid_vault_object(vault_root))
+
+    assert settings_file.read_text() == "not valid json {{{"
+
+
+def test_vault_prefix_alone_does_not_trigger_vault_guidance(settings_file):
+    with pytest.raises(ValueError, match="Unknown memory setting: vaulted"):
+        settings_service.set_memory_setting("vaulted", True)
+
+
 class TestSavePrivateAndSymlinkSafe:
     """settings.json is CAO-owned and may hold credentials: 0600, never via a symlink."""
 
@@ -780,6 +1100,7 @@ _WRITERS = [
     pytest.param(
         lambda: settings_service.set_skill_projection_mode("copy"), id="skill_projection_mode"
     ),
+    pytest.param(lambda: settings_service.set_session_label("cao-demo", "Run"), id="label"),
 ]
 
 
@@ -817,6 +1138,22 @@ class TestWritersFailClosed:
         with pytest.raises(settings_service.SettingsUnreadableError):
             write()
         assert settings_file.is_dir()
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+    @pytest.mark.parametrize("write", _WRITERS)
+    def test_a_permission_denied_file_is_refused_and_preserved(self, settings_file, write):
+        """EACCES on settings.json itself: ``locked_atomic_rewrite`` pre-reads
+        the target before ``compute`` runs, so the PermissionError surfaces
+        there and must be mapped like EISDIR and undecodable bytes, not escape
+        as a raw traceback (gutosantos82 / plauzy, #724 review)."""
+        settings_file.write_text('{"keep": 1}')
+        settings_file.chmod(0o000)
+        try:
+            with pytest.raises(settings_service.SettingsUnreadableError):
+                write()
+        finally:
+            settings_file.chmod(0o600)
+        assert settings_file.read_text() == '{"keep": 1}'
 
     @pytest.mark.parametrize("write", _WRITERS)
     def test_an_absent_file_is_still_created(self, settings_file, write):
@@ -902,6 +1239,135 @@ class TestWritersFailClosed:
         data = json.loads(settings_file.read_text())
         assert data["extra_agent_dirs"] == ["/a"]
         assert data["extra_skill_dirs"] == ["/b"]
+
+
+class TestSessionLabels:
+    """Per-session display aliases: trimmed, capped, cleared by a blank label."""
+
+    def test_empty_when_unset(self, settings_file):
+        assert settings_service.get_session_labels() == {}
+
+    def test_set_trims_and_persists(self, settings_file):
+        labels = settings_service.set_session_label("cao-demo", "  Nightly triage  ")
+        assert labels == {"cao-demo": "Nightly triage"}
+        assert settings_service.get_session_labels() == {"cao-demo": "Nightly triage"}
+        assert json.loads(settings_file.read_text())["session_labels"] == {
+            "cao-demo": "Nightly triage"
+        }
+
+    def test_blank_label_clears(self, settings_file):
+        settings_service.set_session_label("cao-demo", "x")
+        assert settings_service.set_session_label("cao-demo", "   ") == {}
+        assert settings_service.get_session_labels() == {}
+
+    def test_clearing_an_unknown_session_is_a_no_op(self, settings_file):
+        assert settings_service.set_session_label("cao-nope", "") == {}
+        # ...including on disk: teardown clears unconditionally, and that must
+        # not create or rewrite settings.json on every session delete.
+        assert not settings_file.exists()
+
+    def test_clearing_over_an_unparseable_settings_file_is_refused_and_preserved(
+        self, settings_file
+    ):
+        """A clear is a write like any other: over a file that exists but does
+        not parse it must neither rewrite the file (#737) nor pretend to have
+        succeeded. The service raises; ``delete_session`` is the one caller
+        that downgrades this to a warning (haofeif, #724 review, P3)."""
+        settings_file.write_text('{"terminal": {"backend": "tmux"},}')  # trailing comma
+        before = settings_file.read_bytes()
+        with pytest.raises(settings_service.SettingsUnreadableError):
+            settings_service.set_session_label("cao-gone", "")
+        assert settings_file.read_bytes() == before
+
+    def test_resetting_the_same_label_does_not_rewrite(self, settings_file):
+        """The no-op guard must actually skip the write, not merely produce the
+        same bytes. Every publish goes through a temp file and ``os.replace``,
+        so a write that did happen shows up as a new inode."""
+        settings_service.set_session_label("cao-demo", "Run")
+        before = settings_file.stat().st_ino
+        assert settings_service.set_session_label("cao-demo", "Run") == {"cao-demo": "Run"}
+        assert settings_file.stat().st_ino == before, "a no-op label reset rewrote the file"
+        assert json.loads(settings_file.read_text())["session_labels"] == {"cao-demo": "Run"}
+
+    def test_control_characters_are_rejected_before_the_lock(self, settings_file):
+        """Escapes and line breaks would be echoed verbatim into every listing
+        (plauzy, #724 review). Refused as a ValueError like every other bad
+        input, and nothing is written."""
+        with pytest.raises(ValueError, match="printable"):
+            settings_service.set_session_label("cao-demo", "ok\x1b[2J\nrm -rf /")
+        with pytest.raises(ValueError, match="printable"):
+            settings_service.set_session_label("cao-demo", "two\nlines")
+        assert not settings_file.exists()
+        # Ordinary punctuation and non-ASCII letters are fine.
+        assert settings_service.set_session_label("cao-demo", "Nightly triage: étape 2 (ok)") == {
+            "cao-demo": "Nightly triage: étape 2 (ok)"
+        }
+
+    def test_label_is_capped(self, settings_file):
+        long = "x" * (settings_service.SESSION_LABEL_MAX_LENGTH + 20)
+        labels = settings_service.set_session_label("cao-demo", long)
+        assert len(labels["cao-demo"]) == settings_service.SESSION_LABEL_MAX_LENGTH
+
+    def test_other_settings_survive(self, settings_file):
+        settings_file.write_text(json.dumps({"agent_dirs": {"kiro_cli": "/x"}}))
+        settings_service.set_session_label("cao-demo", "Run")
+        data = json.loads(settings_file.read_text())
+        assert data["agent_dirs"] == {"kiro_cli": "/x"}
+        assert data["session_labels"] == {"cao-demo": "Run"}
+
+    def test_corrupt_labels_value_is_treated_as_empty(self, settings_file):
+        settings_file.write_text(json.dumps({"session_labels": ["not", "a", "dict"]}))
+        assert settings_service.get_session_labels() == {}
+        assert settings_service.set_session_label("cao-demo", "Run") == {"cao-demo": "Run"}
+
+
+class TestWritesAreSerializedAndAtomic:
+    def test_publish_replaces_the_file_rather_than_truncating_it(self, settings_file):
+        """A reader that opens the file mid-write must see the old content or
+        the new, never a partial one: the publish is a temp file plus
+        ``os.replace``, which shows up as a fresh inode."""
+        settings_service.set_session_label("cao-demo", "One")
+        before = settings_file.stat().st_ino
+        settings_service.set_session_label("cao-demo", "Two")
+        assert settings_file.stat().st_ino != before
+
+    def test_concurrent_writers_do_not_lose_each_others_update(self, settings_file):
+        """Two writers that both load before either saves would each publish
+        their own view and the later one would win whole. The read-modify-write
+        holds an inter-process lock for its whole span, so the second writer
+        cannot even load until the first has published: pinned by parking the
+        first writer inside its load and checking the second is still waiting.
+        """
+        settings_file.write_text(json.dumps({"agent_dirs": {"kiro_cli": "/keep"}}))
+        first_is_inside = threading.Event()
+        release_first = threading.Event()
+        real_load = settings_service._load_or_raise
+        entered = []
+
+        def parked_load():
+            data = real_load()
+            if not entered:
+                entered.append(True)
+                first_is_inside.set()
+                assert release_first.wait(5), "test harness never released the first writer"
+            return data
+
+        first = threading.Thread(target=settings_service.set_session_label, args=("cao-a", "A"))
+        second = threading.Thread(target=settings_service.set_session_label, args=("cao-b", "B"))
+        with patch.object(settings_service, "_load_or_raise", parked_load):
+            first.start()
+            assert first_is_inside.wait(5)
+            second.start()
+            second.join(0.5)
+            assert second.is_alive(), "the second writer got in while the first held the lock"
+            release_first.set()
+            first.join(5)
+            second.join(5)
+        assert not first.is_alive() and not second.is_alive()
+
+        data = json.loads(settings_file.read_text())
+        assert data["session_labels"] == {"cao-a": "A", "cao-b": "B"}
+        assert data["agent_dirs"] == {"kiro_cli": "/keep"}
 
 
 @pytest.mark.parametrize(

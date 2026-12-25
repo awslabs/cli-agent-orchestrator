@@ -168,6 +168,28 @@ class TestLessonsAuthorization:
 
 
 class TestLessonsWrite:
+    def test_cross_agent_partial_write_does_not_offer_unusable_undo(self, client, memory_service):
+        from cli_agent_orchestrator.services import settings_service
+        from cli_agent_orchestrator.services.memory_service import MemoryService
+
+        with (
+            patch(LEARNING_TARGET, return_value=True),
+            patch(METADATA_TARGET, return_value=_record("retrospector")),
+            patch(CAPABILITY_TARGET, return_value=True),
+            patch.object(settings_service, "is_memory_auto_supersede_enabled", return_value=True),
+            patch.object(settings_service, "get_compile_mode", return_value="append"),
+        ):
+            first = client.post("/lessons", json=BODY)
+            assert first.status_code == 200, first.text
+            with patch.object(
+                MemoryService, "_upsert_metadata", side_effect=OSError("db unavailable")
+            ):
+                response = client.post("/lessons", json={**BODY, "content": "Updated guidance."})
+
+        assert response.status_code == 500
+        assert response.json()["partial_write"]["scope_id"] == "transformer"
+        assert "superseded" not in response.json()["partial_write"]
+
     def test_lesson_lands_in_the_target_worker_scope(self, client, memory_service):
         from sqlalchemy.orm import sessionmaker
 

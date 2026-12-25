@@ -14,6 +14,7 @@ from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients import database as database_module
 from cli_agent_orchestrator.clients import schema_migrations as migrations
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 ORIGINAL_ENGINE = database_module.engine
 
@@ -63,7 +64,7 @@ def _guarded_writer_after_upgrade(path, channel):
 
 def test_existing_process_refuses_later_upgrade(tmp_path):
     path = tmp_path / "upgrade.db"
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         connection.execute(migrations.CREATE_RECORD)
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES "
@@ -76,7 +77,7 @@ def test_existing_process_refuses_later_upgrade(tmp_path):
     process.start()
     try:
         assert local.poll(30) and local.recv() == "ready"
-        with sqlite3.connect(path) as connection:
+        with closing_transaction(sqlite3.connect(path)) as connection:
             connection.execute(
                 "INSERT INTO cao_schema_migrations VALUES "
                 "(2, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"
@@ -109,7 +110,7 @@ def isolated_database(monkeypatch):
 
 def test_eight_processes_take_one_backup(tmp_path, monkeypatch):
     path = tmp_path / "shared.db"
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         fixture = Path(__file__).resolve().parents[1] / "fixtures/db_schemas/v2.5.5.sql"
         connection.executescript(fixture.read_text())
     monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", path)
@@ -122,7 +123,7 @@ def test_eight_processes_take_one_backup(tmp_path, monkeypatch):
     for process in processes:
         process.join(timeout=90)
         assert process.exitcode == 0
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         assert (
             connection.execute(
                 "SELECT count(*) FROM cao_schema_migrations WHERE state='applied'"
@@ -180,7 +181,7 @@ def test_server_lock_does_not_block_baseline_cli(tmp_path, monkeypatch, isolated
     path = tmp_path / "shared.db"
     monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", path)
     isolated_database(path)
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         connection.execute("DELETE FROM cao_schema_migrations")
     server_lock_path = tmp_path / "server.lock"
     monkeypatch.setattr(
@@ -204,7 +205,7 @@ def test_transactional_step_never_loses_concurrent_writer(tmp_path, monkeypatch,
 
     def insert_writer():
         try:
-            with sqlite3.connect(path, timeout=0.1) as connection:
+            with closing_transaction(sqlite3.connect(path, timeout=0.1)) as connection:
                 connection.execute(
                     "INSERT INTO terminals (id, tmux_session, tmux_window, provider, "
                     "agent_profile) VALUES ('writer', 'session', 'window', 'codex', 'developer')"
@@ -230,7 +231,7 @@ def test_transactional_step_never_loses_concurrent_writer(tmp_path, monkeypatch,
     assert writer is not None
     writer.join(timeout=5)
     assert writer_result == ["committed"] or writer_result == ["database is locked"]
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         ids = {row[0] for row in connection.execute("SELECT id FROM terminals")}
     assert ("writer" in ids) == (writer_result == ["committed"])
 

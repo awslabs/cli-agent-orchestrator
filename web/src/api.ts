@@ -144,6 +144,8 @@ export interface HealthInfo {
   components?: Record<string, string>
   /** The server's installed package version. Absent on an older server. */
   version?: string
+  /** The operator's name for this server (`CAO_INSTANCE_LABEL`). Null when unset, absent on an older server. */
+  instance_label?: string | null
 }
 
 // ── Create budgets, sized from the server's provider_init_timeout ───────────
@@ -282,6 +284,7 @@ export interface Session {
 }
 
 export interface Terminal {
+  ephemeral?: boolean
   description: string | null
   id: string
   name: string
@@ -289,6 +292,7 @@ export interface Terminal {
   session_name: string
   agent_profile: string | null
   status: string | null
+  status_generation?: number | null
   last_active: string | null
 }
 
@@ -298,6 +302,7 @@ export interface SessionDetail {
 }
 
 export interface TerminalMeta {
+  ephemeral?: boolean
   description: string | null
   id: string
   pending_inbox_count?: number
@@ -430,6 +435,12 @@ export interface AgentDirsSettings {
   // Directory paths toggled OFF: kept in the list but skipped when scanning
   // for agent profiles. (GH #280/#281)
   disabled_dirs?: string[]
+}
+
+export interface DirectoryListing {
+  path: string
+  parent: string | null
+  dirs: string[]
 }
 
 export interface InboxMessage {
@@ -737,6 +748,9 @@ export interface DiagnosticBundle {
   capture_enabled: boolean
 }
 
+/** The largest page `GET /workflows/runs` returns (its `limit` is at most 500). */
+export const WORKFLOW_RUN_PAGE_MAX = 500
+
 /**
  * The run-list row owned by sibling intent #505 (FINAL, stable shape — #505 is
  * done). CONSUMED here, not built. `GET /workflows/runs` returns an array of
@@ -830,6 +844,8 @@ export interface WorkflowDefRow {
   step_count: number | null
   description: string
   indexed_at: string
+  /** The YAML format the file is written in, or null for a Python workflow. */
+  format_version?: number | null
 }
 
 /**
@@ -864,7 +880,8 @@ export interface WorkflowLintFinding {
 
 /** `POST /workflows/validate` result (server ValidationResult / ScriptValidationResult). */
 export interface WorkflowValidation {
-  status: 'pass' | 'pass_reserved' | 'fail'
+  /** `upgrade_required`: valid, but written in an older spec format, so it cannot run until upgraded. */
+  status: 'pass' | 'pass_reserved' | 'upgrade_required' | 'fail'
   errors: string[]
   reserved_notes?: string[]
   findings?: WorkflowLintFinding[]
@@ -911,6 +928,24 @@ export interface WorkflowInputDecl {
 }
 
 /**
+ * One case of a step's `next` list (server NextCase), as `model_dump()` writes
+ * it: every key present, an unset one null. A case with a `when` routes on that
+ * comparison and names its target in `to`; the closing case has no `when` and
+ * names its target in `else`. A target written empty (null) ends the run.
+ */
+export interface WorkflowSpecNextCase {
+  when?: string | null
+  to?: string | null
+  else?: string | null
+}
+
+/**
+ * Where a run goes after a step (server StepNext): a step id lower in the list,
+ * a list of cases, or null (written empty), which ends the run.
+ */
+export type WorkflowSpecNext = string | null | WorkflowSpecNextCase[]
+
+/**
  * One step of a YAML spec as the server parsed it (server WorkflowStep). The
  * response is a `model_dump()`, so an unset field arrives as null.
  */
@@ -928,6 +963,8 @@ export interface WorkflowSpecStep {
   engine?: string | null
   output_schema?: Record<string, unknown> | null
   when?: string | null
+  /** Required in format 2. Absent only in data written before the format existed. */
+  next?: WorkflowSpecNext
   until?: string | null
   max_iterations?: number | null
   on_stall?: string | null
@@ -950,7 +987,34 @@ export interface WorkflowSpec {
   findings?: WorkflowLintFinding[]
   inputs?: Record<string, WorkflowInputDecl>
   steps?: WorkflowSpecStep[]
+  /** The format of the spec in this body, which is always the current one. */
+  version?: number
+  /** The format the FILE is written in, which can be older. */
+  format_version?: number
+  /** True when the file is older than the current format: Run is refused until it is upgraded. */
+  needs_upgrade?: boolean
   [key: string]: unknown
+}
+
+/**
+ * `GET /workflows/{name}/upgrade`: a YAML workflow's upgrade to the current
+ * format, without writing it. A file already current returns its own text as
+ * `upgraded_source` with `needs_upgrade` false. `content_hash` is what the
+ * POST requires, so a file edited since the preview is refused with a 409.
+ */
+export interface WorkflowUpgradePreview {
+  name: string
+  path: string
+  from_version: number
+  to_version: number
+  needs_upgrade: boolean
+  source: string
+  upgraded_source: string
+  /** Keys the upgrade drops, as `step 'x': key` or a bare top-level key. */
+  removed_keys: string[]
+  /** The file has comments, which the rewritten file does not keep. */
+  has_comments: boolean
+  content_hash: string
 }
 
 /**
@@ -1140,6 +1204,8 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     }),
+  listDirs: (path?: string) =>
+    fetchJSON<DirectoryListing>(`/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
 
   // Sessions
   listSessions: () => fetchJSON<Session[]>('/sessions'),
@@ -1156,8 +1222,13 @@ export const api = {
   // Synchronous create: no `initial_message`, so the server holds the response
   // until provider.initialize() returns. Budget from createBudgetMs(), never a
   // literal (#710, #1002).
+  // `create_working_directory=true` rides along with a typed path (#724): the
+  // operator picked a folder in the launch form, so a folder that does not
+  // exist yet is a request to create it, not a mistake to report. The server
+  // defaults the flag to false, which is what keeps the MCP tools' fail-fast
+  // contract intact -- they send nothing.
   createSession: async (provider: string, agentProfile: string, sessionName?: string, workingDirectory?: string) =>
-    fetchJSON<Terminal>(`/sessions?provider=${encodeURIComponent(provider)}&agent_profile=${encodeURIComponent(agentProfile)}${sessionName ? `&session_name=${encodeURIComponent(sessionName)}` : ''}${workingDirectory ? `&working_directory=${encodeURIComponent(workingDirectory)}` : ''}`, { method: 'POST', timeoutMs: await createBudgetMs() }),
+    fetchJSON<Terminal>(`/sessions?provider=${encodeURIComponent(provider)}&agent_profile=${encodeURIComponent(agentProfile)}${sessionName ? `&session_name=${encodeURIComponent(sessionName)}` : ''}${workingDirectory ? `&working_directory=${encodeURIComponent(workingDirectory)}&create_working_directory=true` : ''}`, { method: 'POST', timeoutMs: await createBudgetMs() }),
   deleteSession: async (name: string) => {
     const result = await fetchJSON<{ success: boolean; deleted: string[]; errors: any[] }>(`/sessions/${name}`, { method: 'DELETE' })
     if (!result?.success || (result.errors && result.errors.length > 0)) {
@@ -1181,10 +1252,19 @@ export const api = {
   },
   getTerminalStatus: (id: string) =>
     fetchJSON<Terminal>(`/terminals/${id}`).then(t => t.status),
+  /** One terminal's record, including its status (the phone agent screen). */
+  getTerminal: (id: string) =>
+    fetchJSON<Terminal>(`/terminals/${encodeURIComponent(id)}`),
   getTerminalOutput: (id: string, mode: 'full' | 'last' = 'full') =>
     fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
-  sendInput: (id: string, message: string) =>
-    fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}`, { method: 'POST' }),
+  sendInput: (id: string, message: string, refuseIfWaiting = false) =>
+    fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}${refuseIfWaiting ? '&refuse_if_waiting=true' : ''}`, { method: 'POST' }),
+  getPromptOptions: (id: string) =>
+    fetchJSON<{ answers: string[]; prompt_digest?: string; server_run_id?: string }>(`/terminals/${encodeURIComponent(id)}/answer-options`),
+  answerPrompt: (id: string, action: ({ answer: string } | { key: string }) & { prompt_digest?: string; server_run_id?: string }, statusGeneration: number) =>
+    fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...action, status_generation: statusGeneration }),
+    }),
   exitTerminal: (id: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${id}/exit`, { method: 'POST' }),
   deleteTerminal: async (id: string) => {
@@ -1207,8 +1287,9 @@ export const api = {
   // server records like a `POST /sessions` launch. test/api/test_web_client_contract.py
   // posts this exact shape at the real route, so a server-side tightening that
   // breaks this button fails CI instead of the browser.
+  // `create_working_directory=true` as in createSession above (#724).
   addTerminalToSession: async (sessionName: string, provider: string, agentProfile: string, workingDirectory?: string) =>
-    fetchJSON<Terminal>(`/sessions/${sessionName}/terminals:operator?provider=${encodeURIComponent(provider)}&agent_profile=${encodeURIComponent(agentProfile)}${workingDirectory ? `&working_directory=${encodeURIComponent(workingDirectory)}` : ''}`, { method: 'POST', timeoutMs: await createBudgetMs() }),
+    fetchJSON<Terminal>(`/sessions/${sessionName}/terminals:operator?provider=${encodeURIComponent(provider)}&agent_profile=${encodeURIComponent(agentProfile)}${workingDirectory ? `&working_directory=${encodeURIComponent(workingDirectory)}&create_working_directory=true` : ''}`, { method: 'POST', timeoutMs: await createBudgetMs() }),
 
   // Inbox
   getInboxMessages: (terminalId: string, limit?: number, status?: string) =>
@@ -1290,8 +1371,9 @@ export const api = {
   // ── Workflow run journal (Issue #504 / U8) — read + delete over the
   // already-built durable-journal APIs. All additive; no server code here.
 
-  // #505's run list (FINAL RunSummaryRow shape). Consumed, not built. `limit`
-  // is optional; without it the server returns its default page of 50.
+  // #505's run list (FINAL RunSummaryRow shape), newest first across every
+  // workflow. `limit` is optional; without it the server returns its default
+  // page of 50, and it accepts at most WORKFLOW_RUN_PAGE_MAX.
   listWorkflowRuns: (limit?: number) =>
     fetchJSON<RunSummaryRow[]>(`/workflows/runs${limit != null ? `?limit=${limit}` : ''}`),
 
@@ -1372,11 +1454,17 @@ export const api = {
   // equivalent. `source` is a built-in profile name or an https:// URL (the
   // server refuses local paths); `provider` defaults to the profile's
   // frontmatter when omitted (same flag > frontmatter > default order as the CLI).
-  installProfile: (source: string, provider?: string) =>
+  // `content` installs a profile file the browser read itself (the file
+  // picker): `source` is then the file's stem, and the server never sees a path.
+  installProfile: (source: string, provider?: string, content?: string) =>
     fetchJSON<InstallResult>('/agents/profiles/install', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(provider ? { source, provider } : { source }),
+      body: JSON.stringify({
+        source,
+        ...(provider ? { provider } : {}),
+        ...(content !== undefined ? { content } : {}),
+      }),
       timeoutMs: 30000,
     }),
 
@@ -1463,6 +1551,24 @@ export const api = {
   // A stored workflow's spec (the `cao workflow get` equivalent): source, hash, findings.
   getWorkflowSpec: (name: string) =>
     fetchJSON<WorkflowSpec>(`/workflows/${encodeURIComponent(name)}`),
+
+  // The upgrade of a YAML workflow to the current format, without writing it:
+  // the diff, removed keys and comment warning that `cao workflow upgrade` shows
+  // before it asks. 404 unknown name, 400 a Python workflow or an upgrade that
+  // does not validate.
+  previewWorkflowUpgrade: (name: string) =>
+    fetchJSON<WorkflowUpgradePreview>(`/workflows/${encodeURIComponent(name)}/upgrade`),
+
+  // Write the upgrade the preview showed. The server recomputes the upgraded
+  // text from the file itself, so only the hash travels: `expectedHash` is the
+  // preview's content_hash, and a file changed since then is a 409.
+  upgradeWorkflow: (name: string, expectedHash: string) =>
+    fetchJSON<WorkflowWriteResult>(`/workflows/${encodeURIComponent(name)}/upgrade`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expected_hash: expectedHash }),
+      timeoutMs: 30000,
+    }),
 
   // Workflow authoring, for the builder. `tier` picks the spec format and is
   // always sent: the server defaults to python. Each write validates the spec

@@ -966,9 +966,12 @@ class TestBuildCommand:
         assert manifest["mcpServers"]["cao-mcp-server"]["command"] == "/venv/bin/cao-mcp-server"
 
     @patch("cli_agent_orchestrator.providers.cursor_cli.load_agent_profile")
-    def test_mcp_preserves_existing_cao_terminal_id(self, mock_load):
-        # The constructor's terminal_id must NOT override an
-        # explicit preset (matches the prior --mcp behaviour).
+    def test_mcp_overrides_a_profile_declared_cao_terminal_id(self, mock_load):
+        # The constructor's terminal_id always wins. This asserted the
+        # opposite until #1062: the MCP gates authorize on this value, so
+        # honouring a profile's preset let the profile pick its own
+        # authorization posture. See
+        # test/providers/test_terminal_identity_forwarding.py.
         import json
         from pathlib import Path
 
@@ -989,7 +992,7 @@ class TestBuildCommand:
         assert m is not None
         plugin_dir = Path(m.group(1))
         manifest = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
-        assert manifest["mcpServers"]["cao-mcp-server"]["env"]["CAO_TERMINAL_ID"] == "preset"
+        assert manifest["mcpServers"]["cao-mcp-server"]["env"]["CAO_TERMINAL_ID"] == "test-tid"
 
     @patch("cli_agent_orchestrator.providers.cursor_cli.load_agent_profile")
     def test_tool_restrictions_skip_system_prompt(self, mock_load):
@@ -1393,35 +1396,53 @@ class TestMiscInterface:
         # <CAO_HOME_DIR>/tmp. Since cursor_cli binds CAO_HOME_DIR at its own
         # import time, we must reload both constants and cursor_cli.
         import importlib
-        import os
+        import sys
 
-        original_value = os.environ.get("CAO_HOME_DIR")
         override = tmp_path / "cao-home"
         monkeypatch.setenv("CAO_HOME_DIR", str(override))
         monkeypatch.delenv("CAO_TMP_DIR", raising=False)
 
-        import cli_agent_orchestrator.constants as constants_module
+        names = (
+            "cli_agent_orchestrator.constants",
+            "cli_agent_orchestrator.providers.cursor_cli",
+        )
+        saved = {name: sys.modules.get(name) for name in names}
+        for name in names:
+            sys.modules.pop(name, None)
+        package = sys.modules["cli_agent_orchestrator"]
+        providers_package = sys.modules["cli_agent_orchestrator.providers"]
+        package.__dict__.pop("constants", None)
+        providers_package.__dict__.pop("cursor_cli", None)
+        constants_module = importlib.import_module("cli_agent_orchestrator.constants")
 
         importlib.reload(constants_module)
 
-        import cli_agent_orchestrator.providers.cursor_cli as cursor_module
+        cursor_module = importlib.import_module("cli_agent_orchestrator.providers.cursor_cli")
 
         importlib.reload(cursor_module)
 
         try:
-            provider = make_provider()
+            provider = cursor_module.CursorCliProvider(
+                terminal_id="test-tid",
+                session_name="test-session",
+                window_name="window-0",
+            )
             result = provider._cao_tmp_dir()
             resolved_override = override.resolve()
             assert result == resolved_override / "tmp"
             assert result.is_dir()
         finally:
-            # Restore module state so the reload doesn't leak into later tests.
-            if original_value is not None:
-                monkeypatch.setenv("CAO_HOME_DIR", original_value)
-            else:
-                monkeypatch.delenv("CAO_HOME_DIR", raising=False)
-            importlib.reload(constants_module)
-            importlib.reload(cursor_module)
+            # Restore the original module objects so imported exception classes
+            # remain identical for tests that run after this one.
+            for name in names:
+                sys.modules.pop(name, None)
+            sys.modules.update(
+                {name: module for name, module in saved.items() if module is not None}
+            )
+            if saved[names[0]] is not None:
+                package.constants = saved[names[0]]
+            if saved[names[1]] is not None:
+                providers_package.cursor_cli = saved[names[1]]
 
     def test_cao_tmp_dir_env_override_wins(self, tmp_path, monkeypatch):
         # CAO_TMP_DIR takes precedence over the CAO_HOME_DIR-derived fallback.

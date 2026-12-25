@@ -9,13 +9,14 @@ from sqlalchemy import create_engine
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.api import main
 from cli_agent_orchestrator.clients import database, schema_migrations
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
 @pytest.fixture
 def versioned_db(tmp_path, monkeypatch):
     path = tmp_path / "versioned.db"
     monkeypatch.setattr(constants, "DATABASE_FILE", path)
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         connection.execute(schema_migrations.CREATE_RECORD)
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES "
@@ -87,7 +88,7 @@ def test_poll_route_refuses_future_database(
     monkeypatch.setattr(service, attribute, _wrap_db_read(result, wrapped=wrapped))
     client = TestClient(main.app, base_url="http://localhost")
     assert client.get(path).status_code == 200
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES "
             "(2, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"

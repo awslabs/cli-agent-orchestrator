@@ -9,8 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
-from cli_agent_orchestrator.backends.base import TerminalNotFoundError
+from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalNotFoundError
 from cli_agent_orchestrator.constants import (
+    INBOX_MAX_DELIVERY_ATTEMPTS,
     INBOX_RECONCILE_GRACE_SECONDS,
     INBOX_RECONCILE_INTERVAL,
     INBOX_SWEEP_FANOUT,
@@ -23,7 +24,7 @@ from cli_agent_orchestrator.models.terminal import (
     TerminalStatus,
 )
 from cli_agent_orchestrator.services.event_bus import EventBus
-from cli_agent_orchestrator.services.inbox_service import InboxService
+from cli_agent_orchestrator.services.inbox_service import DELIVERY_DEFERRED, InboxService
 from cli_agent_orchestrator.services.status_monitor import (
     STALE_PROCESSING_CAPTURE_INTERVAL_S,
     StatusMonitor,
@@ -107,7 +108,9 @@ class TestCopilotQuietInboxRecovery:
                 send.assert_called_once_with(
                     "term-1", "hello", orchestration_type=OrchestrationType.SEND_MESSAGE
                 )
-                update.assert_called_once_with(1, MessageStatus.DELIVERED)
+                update.assert_called_once_with(
+                    1, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING
+                )
             finally:
                 subscriber.cancel()
                 await asyncio.gather(subscriber, return_exceptions=True)
@@ -239,7 +242,9 @@ class TestCopilotQuietInboxRecovery:
                 send.assert_called_once_with(
                     "term-1", "hello", orchestration_type=OrchestrationType.SEND_MESSAGE
                 )
-                update.assert_called_once_with(1, MessageStatus.DELIVERED)
+                update.assert_called_once_with(
+                    1, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING
+                )
             else:
                 assert sm._last_status.get("term-1") != TerminalStatus.IDLE
                 send.assert_not_called()
@@ -276,6 +281,20 @@ class TestInboxSubmitConfirmation:
             ),
             patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_MAX_RESUBMITS", 1),
         )
+
+    def test_native_pickup_uses_no_pane_capture(self):
+        from cli_agent_orchestrator.services import inbox_service
+        from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+        with (
+            patch.object(inbox_service, "status_monitor") as monitor,
+            patch.object(inbox_service.terminal_service, "inbox_draft_pending") as pending,
+        ):
+            monitor.status_observation.return_value = StatusObservation(
+                TerminalStatus.PROCESSING, None
+            )
+            assert InboxService()._wait_for_pickup("t1", 7, native=True)
+            pending.assert_not_called()
 
     def test_swallowed_enter_is_recovered_with_a_bare_enter(self):
         """No pickup after the send → the real recovery path sends a bare Enter."""
@@ -325,16 +344,57 @@ class TestInboxSubmitConfirmation:
 
         assert enters == [("term-1", "Enter")]
 
-    def test_confirmed_pickup_sends_no_recovery(self):
+    def test_matching_draft_is_checked_once_per_processing_stamp(self):
+        from cli_agent_orchestrator.services import inbox_service
+        from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+        # Repeated polls of stamp 8 still refer to the same visible draft.
+        # Stamp 9 arrives when the delayed submit finally clears the box.
+        with (
+            patch.object(inbox_service, "status_monitor") as monitor,
+            patch.object(inbox_service, "_SUBMIT_CONFIRM_POLL_INTERVAL", 0),
+            patch.object(
+                inbox_service.terminal_service, "inbox_draft_pending", side_effect=[True, False]
+            ) as pending,
+        ):
+            monitor.status_observation.side_effect = [
+                StatusObservation(TerminalStatus.PROCESSING, stamp) for stamp in (8, 8, 9)
+            ]
+            assert InboxService()._wait_for_pickup("t1", 7)
+            assert monitor.status_observation.call_count == 3
+            assert pending.call_count == 2
+
+    def test_unreadable_box_is_checked_again_without_a_new_stamp(self):
+        """A running spinner can keep one PROCESSING stamp for seconds."""
+        from cli_agent_orchestrator.services import inbox_service
+        from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+        with (
+            patch.object(inbox_service, "status_monitor") as monitor,
+            patch.object(inbox_service, "_SUBMIT_CONFIRM_POLL_INTERVAL", 0),
+            patch.object(
+                inbox_service.terminal_service, "inbox_draft_pending", side_effect=[None, False]
+            ) as pending,
+        ):
+            monitor.status_observation.return_value = StatusObservation(
+                TerminalStatus.PROCESSING, 8
+            )
+            assert InboxService()._wait_for_pickup("t1", 7)
+            assert pending.call_count == 2
+
+    @pytest.mark.parametrize(
+        "status",
+        [TerminalStatus.PROCESSING, TerminalStatus.COMPLETED, TerminalStatus.WAITING_USER_ANSWER],
+    )
+    def test_confirmed_pickup_sends_no_recovery(self, status):
         """A receiver that picks the message up must not be poked again."""
         from cli_agent_orchestrator.services.status_monitor import StatusObservation
 
         sm = MagicMock()
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.output_generation.return_value = 7
-        # PROCESSING earned at a generation past the delivery boundary: real
-        # evidence that this delivery was accepted.
-        sm.status_observation.return_value = StatusObservation(TerminalStatus.PROCESSING, 8)
+        # A fresh stamp for this delivery, not a status latched before it.
+        sm.status_observation.return_value = StatusObservation(status, 8)
 
         timeout_patch, resubmit_patch = self._fast_confirm()
         with (
@@ -520,6 +580,141 @@ class TestInboxSubmitConfirmation:
         redeliver.assert_not_called()
 
 
+class TestHerdrAppInboxSubmitConfirmation:
+    """herdr-app: herdr-core submits 200 ms after the paste, whatever the provider asks.
+
+    herdr-core's terminal.send waits a fixed PASTE_GAP (200 ms; a template's
+    paste_gap_ms is the only override, input.rs) before Enter, and CAO cannot
+    ask for more per send. Claude Code asks for 2.0 s because a too-early
+    Enter is swallowed. Inbox deliveries on herdr-app run off the event loop
+    (HerdrAppInboxService uses asyncio.to_thread), so they run the submit
+    confirmation and resend the Enter. The herdr TUI backend still skips it.
+    """
+
+    @pytest.fixture
+    def herdr_app(self, monkeypatch):
+        from test.backends.fake_hc import FakeHc
+
+        from cli_agent_orchestrator.backends.herdr_app_backend import HerdrAppBackend
+
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.utils.mcp_resolution.cao_server_env", lambda: {}
+        )
+        return HerdrAppBackend("cao", client=FakeHc())
+
+    def _deliver(self, backend, sm, provider, order=None):
+        from cli_agent_orchestrator.services import terminal_service
+
+        enters = []
+        boundary = MagicMock(return_value=0)
+        if order is not None:
+            sm.get_status.side_effect = lambda tid: order.append("status") or sm._status
+            boundary.side_effect = lambda *a, **k: order.append("dispatch") or 0
+        with (
+            patch(
+                "cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_CONFIRM_TIMEOUT", 0.0
+            ),
+            patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_MAX_RESUBMITS", 1),
+            patch("cli_agent_orchestrator.services.inbox_service.status_monitor", sm),
+            patch(
+                "cli_agent_orchestrator.services.inbox_service.get_backend", return_value=backend
+            ),
+            patch(
+                "cli_agent_orchestrator.services.inbox_service.get_pending_messages",
+                return_value=[_make_message()],
+            ),
+            patch("cli_agent_orchestrator.services.inbox_service.update_message_status"),
+            patch(
+                "cli_agent_orchestrator.services.inbox_service.terminal_service.dispatch_input",
+                boundary,
+            ),
+            # The real recovery helper; only the composer read and the key sink are stubbed.
+            patch.object(terminal_service, "_message_in_composer", return_value=True),
+            patch.object(
+                terminal_service,
+                "send_special_key",
+                side_effect=lambda tid, key: enters.append((tid, key)),
+            ),
+            patch.object(terminal_service.provider_manager, "get_provider", return_value=provider),
+            patch.object(terminal_service, "status_monitor", sm),
+        ):
+            InboxService().deliver_pending("term-1")
+        return enters
+
+    @staticmethod
+    def _monitor(status, started=False):
+        from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+        sm = MagicMock()
+        sm._status = status
+        sm.get_status.return_value = status
+        sm.output_generation.return_value = 0
+        # Event-inbox backends report no output generation.
+        sm.status_observation.return_value = StatusObservation(status, None)
+        sm.started_on_last_input.return_value = started
+        return sm
+
+    @staticmethod
+    def _claude_code():
+        from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
+
+        provider = ClaudeCodeProvider("term-1", "cao-a", "w1")
+        assert provider.paste_submit_delay == 2.0  # herdr-core gives it 0.2 s
+        return provider
+
+    def test_swallowed_enter_is_resent_for_claude_code(self, herdr_app):
+        """COMPLETED before the send, COMPLETED after, no native activity: Enter again."""
+        from cli_agent_orchestrator.services import terminal_service
+
+        assert herdr_app.supports_event_inbox() and herdr_app.event_inbox_confirms_submit()
+        sm = self._monitor(TerminalStatus.COMPLETED)
+        with patch.object(terminal_service, "_worker_is_started_direct", return_value=False):
+            enters = self._deliver(herdr_app, sm, self._claude_code())
+        assert enters == [("term-1", "Enter")]
+
+    def test_pre_dispatch_status_is_read_before_the_paste(self, herdr_app):
+        order = []
+        sm = self._monitor(TerminalStatus.IDLE)
+        provider = MagicMock(supports_direct_status_probe=False)
+        self._deliver(herdr_app, sm, provider, order=order)
+        # The gate's read, then the transition baseline, then the paste.
+        assert order[:3] == ["status", "status", "dispatch"]
+
+    @pytest.mark.parametrize(
+        "status, started",
+        [
+            (TerminalStatus.PROCESSING, False),  # working now
+            (TerminalStatus.COMPLETED, True),  # a short turn already over: core said working
+        ],
+    )
+    def test_pickup_sends_no_recovery(self, herdr_app, status, started):
+        sm = self._monitor(status, started=started)
+        sm.get_status.side_effect = [TerminalStatus.COMPLETED, TerminalStatus.COMPLETED]
+        enters = self._deliver(herdr_app, sm, MagicMock(supports_direct_status_probe=False))
+        assert enters == []
+
+    def test_transition_from_pre_dispatch_status_is_pickup(self, herdr_app):
+        """IDLE before the send and COMPLETED after: the turn started and ended."""
+        sm = self._monitor(TerminalStatus.COMPLETED)
+        sm.get_status.side_effect = [TerminalStatus.IDLE, TerminalStatus.IDLE]
+        enters = self._deliver(herdr_app, sm, MagicMock(supports_direct_status_probe=False))
+        assert enters == []
+
+    def test_herdr_tui_keeps_skipping_confirmation(self):
+        from cli_agent_orchestrator.backends.base import TerminalBackend
+        from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
+        from cli_agent_orchestrator.backends.tmux_backend import TmuxBackend
+
+        # Its inbox service delivers on the event loop, where the wait would block.
+        assert (
+            HerdrBackend.event_inbox_confirms_submit is TerminalBackend.event_inbox_confirms_submit
+        )
+        assert (
+            TmuxBackend.event_inbox_confirms_submit is TerminalBackend.event_inbox_confirms_submit
+        )
+        assert TerminalBackend.event_inbox_confirms_submit(MagicMock()) is False
+
+
 class TestCodexEmptyTurnInboxIntegration:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("word_wrapped", [False, True])
@@ -567,8 +762,11 @@ class TestCodexEmptyTurnInboxIntegration:
                 if message_states[message.id] == MessageStatus.PENDING
             ][:limit]
 
-        def update(message_id, status):
+        def update(message_id, status, expected_status=None):
+            if expected_status is not None and message_states[message_id] != expected_status:
+                return False
             message_states[message_id] = status
+            return True
 
         backend = MagicMock()
         backend.get_history.side_effect = lambda *args, **kwargs: current_capture["text"]
@@ -668,6 +866,90 @@ class TestDeliverPending:
     @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
     @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
     @patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages")
+    def test_empty_inbox_returns_zero(self, mock_get, mock_monitor, mock_term_svc, mock_update):
+        mock_get.return_value = []
+        assert InboxService().deliver_pending("term-1") == 0
+        mock_term_svc.dispatch_input.assert_not_called()
+        mock_update.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "reason, expected_status, expected_result",
+        [
+            (
+                TerminalInputBlockedReason.WAITING_USER_ANSWER,
+                MessageStatus.PENDING,
+                DELIVERY_DEFERRED,
+            ),
+            (TerminalInputBlockedReason.IDENTITY_PENDING, MessageStatus.PENDING, DELIVERY_DEFERRED),
+            (TerminalInputBlockedReason.PROVIDER_ERROR, MessageStatus.FAILED, 0),
+        ],
+    )
+    @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
+    @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
+    @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
+    @patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages")
+    def test_refused_send_return_contract(
+        self,
+        mock_get,
+        mock_monitor,
+        mock_term_svc,
+        mock_update,
+        reason,
+        expected_status,
+        expected_result,
+    ):
+        mock_get.return_value = [_make_message()]
+        mock_monitor.get_status.return_value = TerminalStatus.IDLE
+        mock_term_svc.dispatch_input.side_effect = TerminalInputBlockedError(
+            "Input refused", reason=reason
+        )
+        assert InboxService().deliver_pending("term-1") == expected_result
+        assert mock_update.call_args_list == [
+            call(1, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING),
+            call(1, expected_status),
+        ]
+
+    @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
+    @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
+    @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
+    @patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages")
+    def test_delivered_count_survives_transient_refusal(
+        self, mock_get, mock_monitor, mock_term_svc, mock_update
+    ):
+        first = _make_message(id=1)
+        second = _make_message(id=2)
+        second.sender_id = "sender-2"
+        mock_get.return_value = [first, second]
+        mock_monitor.get_status.return_value = TerminalStatus.IDLE
+        mock_term_svc.dispatch_input.side_effect = [None, TerminalNotFoundError("s:w")]
+        assert InboxService().deliver_pending("term-1", num_messages=0) == 1
+        assert mock_term_svc.dispatch_input.call_count == 2
+        assert mock_update.call_args_list == [
+            call(1, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING),
+            call(2, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING),
+            call(2, MessageStatus.PENDING),
+        ]
+
+    @patch("cli_agent_orchestrator.services.inbox_service.EAGER_INBOX_DELIVERY", False)
+    @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
+    @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
+    @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
+    @patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages")
+    def test_locked_delivery_returns_deferred_when_gate_closed(
+        self, mock_get, mock_monitor, mock_term_svc, mock_update
+    ):
+        mock_get.return_value = [_make_message()]
+        mock_monitor.get_status.return_value = TerminalStatus.PROCESSING
+
+        assert InboxService()._deliver_pending_locked("term-1", 1, None) == DELIVERY_DEFERRED
+
+        mock_term_svc.dispatch_input.assert_not_called()
+        mock_update.assert_not_called()
+
+    @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
+    @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
+    @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
+    @patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages")
     def test_delivers_message_when_idle(self, mock_get, mock_monitor, mock_term_svc, mock_update):
         mock_get.return_value = [_make_message()]
         mock_monitor.get_status.return_value = TerminalStatus.IDLE
@@ -678,7 +960,9 @@ class TestDeliverPending:
         mock_term_svc.dispatch_input.assert_called_once_with(
             "term-1", "hello", orchestration_type=OrchestrationType.SEND_MESSAGE
         )
-        mock_update.assert_called_once_with(1, MessageStatus.DELIVERED)
+        mock_update.assert_called_once_with(
+            1, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING
+        )
 
     @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
     @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
@@ -696,7 +980,51 @@ class TestDeliverPending:
         mock_term_svc.dispatch_input.assert_called_once_with(
             "term-1", "hello", orchestration_type=OrchestrationType.SEND_MESSAGE
         )
-        mock_update.assert_called_once_with(1, MessageStatus.DELIVERED)
+        mock_update.assert_called_once_with(
+            1, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING
+        )
+
+    @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
+    @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
+    @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
+    @patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages")
+    def test_codex_background_completion_releases_pending_message(
+        self, mock_get, mock_monitor, mock_term_svc, mock_update
+    ):
+        from cli_agent_orchestrator.providers.codex import CodexProvider
+
+        provider = CodexProvider("term-1", "session", "window")
+        provider._codex_version = (0, 169, 0)
+        provider._ends_turns_with_footer = True
+        chrome = [
+            "",
+            "1 background terminal running · /ps to view · /stop to close",
+            "",
+            "",
+            "› Ask Codex to do anything",
+            "",
+            "gpt-6 max · /tmp/project",
+            "← for agents · ? for shortcuts · ⚠ 1 warning · f2 to view",
+        ]
+        mock_get.return_value = [_make_message()]
+        svc = InboxService()
+        mock_monitor.get_status.return_value = provider.get_status_from_screen(
+            ["› 1+1", "• 2", *chrome]
+        )
+        svc.deliver_pending("term-1")
+        mock_term_svc.dispatch_input.assert_not_called()
+        mock_update.assert_not_called()
+
+        mock_monitor.get_status.return_value = provider.get_status_from_screen(
+            ["› 1+1", "• 2", "Worked for 1s • 3:43 AM", *chrome]
+        )
+        svc.deliver_pending("term-1")
+        mock_term_svc.dispatch_input.assert_called_once_with(
+            "term-1", "hello", orchestration_type=OrchestrationType.SEND_MESSAGE
+        )
+        mock_update.assert_called_once_with(
+            1, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING
+        )
 
     @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
     @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
@@ -781,6 +1109,127 @@ class TestDeliverPending:
         )
         assert mock_update.call_count == 3
 
+    @patch("cli_agent_orchestrator.services.inbox_service.record_delivery_failure", return_value=1)
+    @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
+    @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
+    @patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages")
+    def test_a_value_error_before_the_send_fails_the_message_as_not_sent_at_once(
+        self, mock_get, mock_monitor, mock_update, _record
+    ):
+        """The ValueError dispatch_input keeps for its 404 is still "nothing typed", not "may have"."""
+        from cli_agent_orchestrator.models.inbox import DeliveryOutcome
+
+        meta = {"tmux_session": "cao-s", "tmux_window": "w1", "provider": "claude_code"}
+        mock_get.return_value = [_make_message()]
+        mock_monitor.get_status.return_value = TerminalStatus.IDLE
+        outcomes = []
+        ts = "cli_agent_orchestrator.services.terminal_service"
+        with (
+            patch(f"{ts}.get_terminal_metadata", return_value=meta),
+            patch(f"{ts}.terminal_input_refusal", return_value=None),
+            patch(f"{ts}.provider_manager") as pm,
+        ):
+            pm.get_provider.side_effect = ValueError("Terminal term-1 not found in database")
+            result = InboxService().deliver_pending(
+                "term-1", on_outcome=lambda *a: outcomes.append(a)
+            )
+
+        assert [o[1] for o in outcomes] == [DeliveryOutcome.FAILED]
+        assert call(1, MessageStatus.PENDING) not in mock_update.call_args_list, "no retry"
+        assert mock_update.call_args_list[-1] == call(1, MessageStatus.FAILED)
+        assert result == 0
+
+    @pytest.mark.parametrize(
+        ("pending", "status", "send_effects", "attempts_used", "expected"),
+        [
+            ([], TerminalStatus.IDLE, [0], 1, 0),
+            # Not ready: queued but the readiness gate is closed (main's rule).
+            ([("a", 1)], TerminalStatus.PROCESSING, [0], 1, DELIVERY_DEFERRED),
+            ([("a", 1)], TerminalStatus.IDLE, [0], 1, 1),
+            ([("a", 1), ("a", 2)], TerminalStatus.IDLE, [0], 1, 2),
+            ([("a", 1), ("a", 2), ("b", 3)], TerminalStatus.IDLE, [0, 0], 1, 3),
+            # A failure before typing with attempts left goes back to PENDING for
+            # another try: the same situation as a refused send, so it is deferred.
+            (
+                [("a", 1)],
+                TerminalStatus.IDLE,
+                [InputNotSentError("lost read")],
+                1,
+                DELIVERY_DEFERRED,
+            ),
+            (
+                [("a", 1), ("b", 2)],
+                TerminalStatus.IDLE,
+                [InputNotSentError("lost read")] * 2,
+                1,
+                DELIVERY_DEFERRED,
+            ),
+            # A final failure leaves nothing queued to retry, so it is not deferred.
+            (
+                [("a", 1)],
+                TerminalStatus.IDLE,
+                [InputNotSentError("lost read")],
+                INBOX_MAX_DELIVERY_ATTEMPTS,
+                0,
+            ),
+            ([("a", 1)], TerminalStatus.IDLE, [RuntimeError("lost send")], 1, 0),
+            # Something delivered in the same call: the positive count wins.
+            ([("a", 1), ("b", 2)], TerminalStatus.IDLE, [InputNotSentError("lost read"), 0], 1, 1),
+            ([("a", 1), ("b", 2)], TerminalStatus.IDLE, [0, InputNotSentError("lost read")], 1, 1),
+            ([("a", 1), ("b", 2)], TerminalStatus.IDLE, [RuntimeError("lost send"), 0], 1, 1),
+        ],
+        ids=[
+            "nothing-pending",
+            "receiver-not-ready",
+            "one-delivered",
+            "two-in-one-run",
+            "two-runs-delivered",
+            "retryable-failure",
+            "retryable-failure-of-two-runs",
+            "final-failure-attempts-used-up",
+            "final-failure-uncertain",
+            "retryable-run-then-delivered-run",
+            "delivered-run-then-retryable-run",
+            "uncertain-run-then-delivered-run",
+        ],
+    )
+    @patch("cli_agent_orchestrator.services.inbox_service.record_delivery_failure")
+    @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
+    @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
+    @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
+    @patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages")
+    def test_returns_what_the_caller_needs_to_know_about_the_queue(
+        self,
+        mock_get,
+        mock_monitor,
+        mock_term_svc,
+        mock_update,
+        mock_record,
+        pending,
+        status,
+        send_effects,
+        attempts_used,
+        expected,
+    ):
+        """The count of delivered messages, or DELIVERY_DEFERRED when messages stay queued.
+
+        herdr's settle loop stops at the first positive count and arms its
+        retries only on DELIVERY_DEFERRED, so each case must be exact.
+        """
+        messages = []
+        for sender, message_id in pending:
+            message = _make_message(id=message_id, message=f"m{message_id}")
+            message.sender_id = sender
+            messages.append(message)
+        mock_get.return_value = messages
+        mock_monitor.get_status.return_value = status
+        mock_term_svc.dispatch_input.side_effect = send_effects
+        mock_record.return_value = attempts_used
+
+        delivered = InboxService().deliver_pending("term-1", num_messages=0)
+
+        assert delivered == expected
+
     @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
     @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
     @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
@@ -795,13 +1244,10 @@ class TestDeliverPending:
 
         # Status is set to DELIVERED before send_input (#164), then reset to
         # FAILED when the send raises.
-        mock_update.assert_has_calls(
-            [
-                call(1, MessageStatus.DELIVERED),
-                call(1, MessageStatus.FAILED),
-            ]
-        )
-        assert mock_update.call_count == 2
+        assert mock_update.call_args_list == [
+            call(1, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING),
+            call(1, MessageStatus.FAILED),
+        ]
 
     @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
     @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
@@ -821,7 +1267,7 @@ class TestDeliverPending:
         mock_monitor.get_status.return_value = TerminalStatus.IDLE
 
         order = []
-        mock_update.side_effect = lambda *args, **kwargs: order.append(("update", args))
+        mock_update.side_effect = lambda *args, **kwargs: order.append(("update", args)) or True
         mock_term_svc.dispatch_input.side_effect = lambda *args, **kwargs: order.append(
             ("send", args)
         )
@@ -851,7 +1297,7 @@ class TestDeliverPending:
         mock_term_svc.dispatch_input.side_effect = TerminalNotFoundError("s:w")
 
         svc = InboxService()
-        svc.deliver_pending("term-1")
+        assert svc.deliver_pending("term-1") == DELIVERY_DEFERRED
 
         # Final status is PENDING (reset after the optimistic DELIVERED), never FAILED.
         assert mock_update.call_args_list[-1] == call(1, MessageStatus.PENDING)
@@ -872,7 +1318,7 @@ class TestDeliverPending:
         mock_term_svc.dispatch_input.side_effect = RunnerUnavailable("runner a is not connected")
 
         svc = InboxService()
-        with patch.object(svc, "_close_message_edges") as closed:
+        with patch.object(svc, "_fail_batch") as closed:
             svc.deliver_pending("term-1")
 
         assert mock_update.call_args_list[-1] == call(1, MessageStatus.PENDING)
@@ -920,12 +1366,15 @@ class TestDeliverPending:
 
         svc = InboxService()
         with (
-            patch.object(svc, "_close_message_edges") as closed,
+            patch.object(svc, "_fail_batch") as closed,
             patch.object(svc, "_arm_message_edges") as armed,
         ):
             svc.deliver_pending("term-1")
 
-        assert mock_update.call_args_list[-1] == call(1, MessageStatus.DELIVERED)
+        # The claim (PENDING -> DELIVERED) is the last status write.
+        assert mock_update.call_args_list[-1] == call(
+            1, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING
+        )
         assert call(1, MessageStatus.FAILED) not in mock_update.call_args_list
         closed.assert_not_called()
         armed.assert_called_once()
@@ -937,8 +1386,8 @@ class TestDeliverPending:
     def test_concurrent_delivery_for_one_terminal_sends_exactly_once(
         self, mock_get, mock_monitor, mock_term_svc, mock_update
     ):
-        """deliver_pending is read(PENDING) -> status check -> mark DELIVERED -> send,
-        with no atomic claim at the DB layer. Its callers genuinely overlap on worker
+        """deliver_pending is read(PENDING) -> status check -> mark DELIVERED -> send.
+        Its callers genuinely overlap on worker
         threads (the status-event consumer, the immediate POST path, the OpenCode poller,
         the reconcile sweep), and two calls both reading the same oldest row before
         either marks it would execute one agent task twice. The per-terminal lock must
@@ -956,12 +1405,14 @@ class TestDeliverPending:
             with store_guard:
                 return [message] if store["status"] == MessageStatus.PENDING else []
 
-        def slow_mark(message_id, status):
+        def slow_mark(message_id, status, expected_status=None):
             # Hold the read->mark window open long enough that an unserialized second
-            # thread would re-read the row as PENDING.
+            # thread would re-read the row as PENDING. The mark always succeeds here,
+            # whatever expected_status says, so only the lock can keep this to one send.
             time.sleep(0.15)
             with store_guard:
                 store["status"] = status
+            return True
 
         mock_get.side_effect = read_pending
         mock_update.side_effect = slow_mark
@@ -981,6 +1432,70 @@ class TestDeliverPending:
 
         assert mock_term_svc.dispatch_input.call_count == 1
         assert store["status"] == MessageStatus.DELIVERED
+
+
+class TestClaimAcrossLockDomains:
+    """The DELIVERED mark is a claim on a PENDING row (#406, #709).
+
+    The per-terminal delivery lock lives in one InboxService, so two instances
+    stand in for two writers that do not share it (two server processes on one
+    database, which the server lock refuses in practice). A real database file
+    holds the row; only the dispatch and the receiver status are replaced.
+    """
+
+    def test_two_services_that_both_read_one_pending_row_send_it_once(self, isolated_memory_db):
+        from cli_agent_orchestrator.clients.database import (
+            create_inbox_message,
+            create_terminal,
+            get_inbox_messages,
+        )
+
+        create_terminal("term-1", "cao-s", "sup", "claude_code")
+        create_inbox_message("sender-1", "term-1", "run this once")
+
+        # deliver_pending reads the status once, between reading the row and
+        # marking it. Holding both calls there until both have arrived means
+        # both have read the same PENDING row before either marks it.
+        both_have_read = threading.Barrier(2)
+
+        def status_after_read(terminal_id):
+            both_have_read.wait(timeout=10)
+            return TerminalStatus.IDLE
+
+        results: list[int] = []
+        errors: list[BaseException] = []
+
+        def deliver(service: InboxService) -> None:
+            try:
+                results.append(service.deliver_pending("term-1"))
+            except BaseException as exc:  # noqa: BLE001 - re-raised on the test thread
+                errors.append(exc)
+                both_have_read.abort()
+
+        with (
+            patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_CONFIRMATION", False),
+            patch("cli_agent_orchestrator.services.inbox_service.terminal_service") as term,
+            patch("cli_agent_orchestrator.services.inbox_service.status_monitor") as monitor,
+        ):
+            monitor.get_status.side_effect = status_after_read
+            term.dispatch_input.return_value = 0
+            threads = [
+                threading.Thread(target=deliver, args=(InboxService(),)),
+                threading.Thread(target=deliver, args=(InboxService(),)),
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=30)
+            assert not any(t.is_alive() for t in threads)
+
+        if errors:
+            raise errors[0]
+        assert monitor.get_status.call_count == 2, "both calls read the row and reached the gate"
+        assert term.dispatch_input.call_count == 1
+        assert sorted(results) == [0, 1], "the call that lost the claim delivered nothing"
+        [stored] = get_inbox_messages("term-1")
+        assert stored.status == MessageStatus.DELIVERED
 
 
 class TestEagerInboxDelivery:
@@ -1285,8 +1800,8 @@ class TestPollOpenCodePendingMessages:
 
         mock_list_receivers.assert_called_once_with("opencode_cli")
         assert svc.deliver_pending.call_args_list == [
-            call("receiver-1", registry=None),
-            call("receiver-2", registry=None),
+            call("receiver-1", registry=None, source="opencode-poll"),
+            call("receiver-2", registry=None, source="opencode-poll"),
         ]
 
     @patch("cli_agent_orchestrator.services.inbox_service.list_pending_receiver_ids_by_provider")
@@ -1336,7 +1851,9 @@ class TestReconcileOrphanedMessages:
         svc.deliver_pending = MagicMock()
         svc.reconcile_orphaned_messages()
 
-        svc.deliver_pending.assert_called_once_with("receiver-1", registry=None)
+        svc.deliver_pending.assert_called_once_with(
+            "receiver-1", registry=None, source="reconcile-sweep"
+        )
 
     @patch(
         "cli_agent_orchestrator.services.inbox_service.fail_orphaned_pending_messages",
@@ -1353,8 +1870,8 @@ class TestReconcileOrphanedMessages:
 
         mock_list_receivers.assert_called_once_with(INBOX_RECONCILE_GRACE_SECONDS)
         assert svc.deliver_pending.call_args_list == [
-            call("receiver-1", registry=None),
-            call("receiver-2", registry=None),
+            call("receiver-1", registry=None, source="reconcile-sweep"),
+            call("receiver-2", registry=None, source="reconcile-sweep"),
         ]
 
     @patch(
@@ -1549,7 +2066,7 @@ class TestDeliveryIsolation:
         release_a = threading.Event()
         delivered = {}
 
-        def deliver(terminal_id, registry=None):
+        def deliver(terminal_id, registry=None, source=None):
             delivered[terminal_id] = time.monotonic()
             if terminal_id == "term-A":
                 release_a.wait(5)
@@ -1588,7 +2105,7 @@ class TestDeliveryIsolation:
         calls = []
         started = threading.Event()
 
-        def deliver(terminal_id, registry=None):
+        def deliver(terminal_id, registry=None, source=None):
             calls.append(time.monotonic())
             if len(calls) == 1:
                 started.set()
@@ -1706,7 +2223,7 @@ class TestDeliveryIsolation:
         release_a = threading.Event()
         delivered = {}
 
-        def deliver(terminal_id, registry=None):
+        def deliver(terminal_id, registry=None, source=None):
             delivered[terminal_id] = time.monotonic()
             if terminal_id == "term-A":
                 release_a.wait(5)
@@ -1803,7 +2320,7 @@ class TestInboxRecoveryNeverDuplicates:
                 args.append("developer")
         return cls(*args)
 
-    def _deliver(self, provider, provider_type, screen, caplog=None):
+    def _deliver(self, provider, provider_type, screen, caplog=None, *, draft_repaint=False):
         import sys
 
         from cli_agent_orchestrator.services import terminal_service as ts
@@ -1815,12 +2332,13 @@ class TestInboxRecoveryNeverDuplicates:
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.output_generation.return_value = 7
         sm.probe_execution_evidence.return_value = False
-        # A submit that reaches the agent earns a post-boundary PROCESSING stamp;
-        # until then the receiver reads IDLE at the dispatch generation.
-        sm.status_observation.side_effect = lambda tid: (
-            StatusObservation(TerminalStatus.PROCESSING, 100)
-            if pane.submitted
+        pending_status = (
+            StatusObservation(TerminalStatus.PROCESSING, 8)
+            if draft_repaint
             else StatusObservation(TerminalStatus.IDLE, 7)
+        )
+        sm.status_observation.side_effect = lambda tid: (
+            StatusObservation(TerminalStatus.PROCESSING, 100) if pane.submitted else pending_status
         )
         events = []
         provider_module = sys.modules[type(provider).__module__]
@@ -1883,6 +2401,36 @@ class TestInboxRecoveryNeverDuplicates:
         assert events.count("post_send_message") == 1
         assert "composer cannot be read" in caplog.text
 
+    @pytest.mark.parametrize(
+        "draft, repaint",
+        [
+            pytest.param("[paste #1 +29 lines]", False, id="collapsed-paste"),
+            pytest.param("an unrelated draft", False, id="unrelated"),
+            pytest.param("other work: " + MESSAGE, False, id="matching-suffix"),
+            pytest.param(MESSAGE[:-4], False, id="partial-paste"),
+            pytest.param(MESSAGE[:-4], True, id="partial-repaint"),
+            pytest.param("an unrelated draft", True, id="unrelated-repaint"),
+            pytest.param("[paste #1 +29 lines]", True, id="collapsed-repaint"),
+        ],
+    )
+    def test_kimi_never_appends_to_or_submits_an_unverified_draft(self, draft, repaint, caplog):
+        """Keep the old no-recovery behavior when the new reader cannot verify the draft."""
+        from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
+
+        capture = (self.FIXTURES / "kimi_code_composer_transcript_and_draft.txt").read_text()
+        original = "MSG1: refactor module A so the retry policy lives in one place"
+        # The first occurrence is a *submitted* copy of the expected message.
+        # Only the second occurrence is editable.
+        before, between, after = capture.split(original)
+        screen = f"{before}{self.MESSAGE}{between}{draft}{after}"
+        pane, events = self._deliver(
+            self._make_provider(KimiCliProvider), "kimi_cli", screen, draft_repaint=repaint
+        )
+        assert pane.enters == 1
+        assert not pane.submitted
+        assert events.count("post_send_message") == 1
+        assert "composer cannot be read or the draft cannot be verified" in caplog.text
+
     @pytest.mark.parametrize("provider_type", [t.value for t in ProviderType])
     def test_no_provider_receives_an_inbox_message_twice_in_one_prompt(self, provider_type):
         """The class, enumerated: for every registered provider, a swallowed
@@ -1918,9 +2466,17 @@ class TestInboxRecoveryNeverDuplicates:
         # that it could not recover.
         assert "composer cannot be read" in caplog.text, "a silent false confirmation is the bug"
 
+    def test_kimi_empty_draft_after_a_fast_reply_never_triggers_a_second_paste(self):
+        from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
+
+        screen = (self.FIXTURES / "kimi_code_composer_233_done.txt").read_text()
+        pane, events = self._deliver(self._make_provider(KimiCliProvider), "kimi_cli", screen)
+        assert pane.enters == 1
+        assert events.count("post_send_message") == 1
+
 
 class TestSwallowedEnterRecoveryOnRealComposers:
-    """PR #1004 review, P2-1: the #78 pile-up for claude_code and kiro_cli.
+    """The #78 pile-up on providers with a live composer capture.
 
     Same real-code harness as TestInboxRecoveryNeverDuplicates, but the pane
     renders the REAL capture of each TUI holding the unsubmitted MSG1 (see
@@ -1940,27 +2496,67 @@ class TestSwallowedEnterRecoveryOnRealComposers:
         def __init__(self, idle_screen, msg1_screen, msg1):
             super().__init__(idle_screen)
             self.msg1_screen, self.msg1 = msg1_screen, msg1
+            self.pastes = []
+
+        def send_keys(self, session, window, text, enter_count=1, **kw):
+            self.pastes.append(text)
+            super().send_keys(session, window, text, enter_count=enter_count, **kw)
 
         def get_history(self, *a, **k):
             return self.msg1_screen if self.composer == self.msg1 else self.screen
 
     @pytest.mark.parametrize(
-        "provider_type, idle_fixture, composer_fixture",
+        "provider_type, idle_fixture, composer_fixture, msg1",
         [
             (
                 "claude_code",
                 "claude_code_865_startup_idle.txt",
                 "claude_code_composer_single_line.txt",
+                MSG1,
             ),
             (
                 "kiro_cli",
                 "kiro_cli_tui_2_25_idle_output.txt",
                 "kiro_cli_tui_composer_single_line.txt",
+                MSG1,
+            ),
+            (
+                "kimi_cli",
+                "kimi_code_composer_transcript_only.txt",
+                "kimi_code_composer_transcript_and_draft.txt",
+                MSG1,
+            ),
+            (
+                "antigravity_cli",
+                "agy_composer_transcript_only.txt",
+                "agy_composer_transcript_and_draft.txt",
+                "Reply with exactly one word: PONG",
+            ),
+            (
+                "qwen_cli",
+                "qwen_cli_composer_transcript_only.txt",
+                "qwen_cli_composer_transcript_and_draft.txt",
+                "CAO record this retained draft only once",
+            ),
+            pytest.param(
+                "qwen_cli",
+                "qwen_cli_composer_launch_empty.txt",
+                "qwen_cli_composer_launch_draft.txt",
+                "CAO launch mode retains this draft once.",
+                id="qwen-default-launch-draft",
+            ),
+            pytest.param(
+                "qwen_cli",
+                "qwen_cli_composer_launch_empty.txt",
+                "qwen_cli_composer_launch_wrapped.txt",
+                "CAO wrap probe: keep the retained draft when a single input line "
+                "wraps across visible rows; confirm the trailing marker 82174 exactly once.",
+                id="qwen-default-launch-soft-wrap",
             ),
         ],
     )
     def test_two_messages_arrive_as_two_prompts_not_one_pile_up(
-        self, provider_type, idle_fixture, composer_fixture
+        self, provider_type, idle_fixture, composer_fixture, msg1
     ):
         import sys
 
@@ -1975,25 +2571,31 @@ class TestSwallowedEnterRecoveryOnRealComposers:
         pane = self._Pane(
             strip_terminal_escapes((self.FIXTURES / idle_fixture).read_text()),
             (self.FIXTURES / composer_fixture).read_text(),
-            self.MSG1,
+            msg1,
         )
-        queue = [_make_message(1, message=self.MSG1), _make_message(2, message=self.MSG2)]
+        queue = [_make_message(1, message=msg1), _make_message(2, message=self.MSG2)]
         sm = MagicMock()
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.output_generation.return_value = 7
         sm.probe_execution_evidence.return_value = False
-        sm.status_observation.side_effect = lambda tid: (
-            StatusObservation(TerminalStatus.PROCESSING, 100)
-            if pane.submitted
+        # Kimi reports PROCESSING while awaiting evidence. A repaint of the
+        # paste can earn a new stamp even when Enter never reached the CLI.
+        pending_status = (
+            StatusObservation(TerminalStatus.PROCESSING, 8)
+            if provider_type == "kimi_cli"
             else StatusObservation(TerminalStatus.IDLE, 7)
+        )
+        sm.status_observation.side_effect = lambda tid: (
+            StatusObservation(TerminalStatus.PROCESSING, 100) if pane.submitted else pending_status
         )
 
         def pending(tid, limit=1):
             return queue[:limit]
 
-        def mark(message_id, status):
+        def mark(message_id, status, expected_status=None):
             if status == MessageStatus.DELIVERED:
                 queue[:] = [m for m in queue if m.id != message_id]
+            return True
 
         provider_module = sys.modules[type(provider).__module__]
         with (
@@ -2035,8 +2637,221 @@ class TestSwallowedEnterRecoveryOnRealComposers:
             # MSG2's own Enter lands (only MSG1's frame is captured for real).
             svc.deliver_pending("term-1", registry=MagicMock())  # MSG2
 
-        assert pane.submitted == [self.MSG1, self.MSG2], "each message must reach the agent alone"
+        assert pane.pastes == [msg1, self.MSG2], "recovery must not paste again"
+        assert pane.enters == 3, "initial Enter, bare retry, and the second message's Enter"
+        assert pane.submitted == [msg1, self.MSG2], "each message must reach the agent alone"
         assert pane.composer == ""
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "qwen_cli_composer_transcript_only.txt",
+        "qwen_cli_composer_slash_picker.txt",
+        "qwen_cli_composer_launch_empty.txt",
+        "qwen_cli_composer_launch_wrapped.txt",
+    ],
+)
+def test_qwen_recovery_never_submits_without_a_matching_draft(fixture):
+    from cli_agent_orchestrator.providers.qwen_cli import QwenCliProvider
+    from cli_agent_orchestrator.services import terminal_service as ts
+
+    provider = QwenCliProvider("term-1", "s", "w")
+    pane = MagicMock()
+    pane.get_history.return_value = (
+        TestSwallowedEnterRecoveryOnRealComposers.FIXTURES / fixture
+    ).read_text()
+    with (
+        patch.object(ts, "get_backend", return_value=pane),
+        patch.object(
+            ts, "get_terminal_metadata", return_value={"tmux_session": "s", "tmux_window": "w"}
+        ),
+        patch.object(ts.provider_manager, "get_provider", return_value=provider),
+        patch.object(ts, "send_special_key") as send_key,
+        patch.object(ts, "dispatch_input") as dispatch,
+    ):
+        assert ts.redeliver_dropped_message_with_boundary(
+            "term-1",
+            "CAO record this retained draft only once",
+            1,
+            provider=provider,
+            full_resend_requires_probe=True,
+            full_resend_requires_composer_evidence=True,
+            screen_may_show_previous_turn=True,
+        ) == (False, None)
+    pane.get_history.assert_called_once_with("s", "w", strip_escapes=True, visible_only=True)
+    send_key.assert_not_called()
+    dispatch.assert_not_called()
+
+
+class TestCodexNoStatusSubmitRecovery:
+    def test_refused_inbox_message_with_empty_composer_is_not_replayed(self):
+        from cli_agent_orchestrator.providers.codex import CodexProvider
+        from cli_agent_orchestrator.services import terminal_service as ts
+
+        provider = CodexProvider("term-1", "s", "w")
+        pane = MagicMock()
+        pane.get_history.return_value = (
+            "› Say hello\n\n"
+            "■ exceeded retry limit, last status: 429 Too Many Requests\n\n"
+            "› Ask Codex to do anything\n"
+            "  gpt-6 max · /tmp/project\n"
+        )
+        service = InboxService()
+        with (
+            patch.object(service, "_wait_for_pickup", return_value=False),
+            patch.object(ts, "get_backend", return_value=pane),
+            patch.object(
+                ts, "get_terminal_metadata", return_value={"tmux_session": "s", "tmux_window": "w"}
+            ),
+            patch.object(ts.provider_manager, "get_provider", return_value=provider),
+            patch.object(ts, "dispatch_input") as dispatch,
+            patch.object(ts, "send_special_key") as send_key,
+        ):
+            assert not service._confirm_submitted(
+                "term-1", "Say hello", 1, registry=None, sender_id="sender-1"
+            )
+        dispatch.assert_not_called()
+        send_key.assert_not_called()
+
+    def test_contiguous_status_path_does_not_submit_unrelated_draft(self):
+        from cli_agent_orchestrator.providers.codex import CodexProvider
+        from cli_agent_orchestrator.services import terminal_service as ts
+
+        message = "/tmp/project"
+        provider = CodexProvider("term-1", "s", "w")
+        pane = MagicMock()
+        pane.get_history.return_value = (
+            "› pending unrelated task\n"
+            "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view\n"
+            "  ? for shortcuts\n"
+        )
+        with (
+            patch.object(ts, "get_backend", return_value=pane),
+            patch.object(
+                ts, "get_terminal_metadata", return_value={"tmux_session": "s", "tmux_window": "w"}
+            ),
+            patch.object(ts.provider_manager, "get_provider", return_value=provider),
+            patch.object(ts, "send_special_key") as send_key,
+            patch.object(ts, "dispatch_input") as dispatch,
+        ):
+            assert ts._message_in_composer("term-1", message) is None
+            assert ts.redeliver_dropped_message_with_boundary(
+                "term-1",
+                message,
+                1,
+                provider=provider,
+                full_resend_requires_composer_evidence=True,
+            ) == (False, None)
+        send_key.assert_not_called()
+        dispatch.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("message", "expected"),
+        [
+            ("pending unrelated task", True),
+            ("unrelated task gpt-6 max", None),
+            ("missing content", False),
+        ],
+    )
+    def test_match_only_in_certain_composer_text(self, message, expected):
+        from cli_agent_orchestrator.providers.codex import CodexProvider
+        from cli_agent_orchestrator.services import terminal_service as ts
+
+        pane = MagicMock()
+        pane.get_history.return_value = (
+            "› pending unrelated task\n" "  gpt-6 max · /tmp/project\n" "  ? for shortcuts\n"
+        )
+        with (
+            patch.object(ts, "get_backend", return_value=pane),
+            patch.object(
+                ts, "get_terminal_metadata", return_value={"tmux_session": "s", "tmux_window": "w"}
+            ),
+            patch.object(
+                ts.provider_manager, "get_provider", return_value=CodexProvider("term-1", "s", "w")
+            ),
+        ):
+            assert ts._message_in_composer("term-1", message) is expected
+
+    @pytest.mark.parametrize("path", ["/tmp/x", "~/x"])
+    @pytest.mark.parametrize("execution_observed", [False, True])
+    @pytest.mark.parametrize("multiline", [False, True])
+    @pytest.mark.parametrize("prefix", ["and report", "and  report", "gpt-custom", "codex"])
+    def test_swallowed_enter_recovers_without_repeating_paste(
+        self, path, execution_observed, multiline, prefix
+    ):
+        from cli_agent_orchestrator.providers.codex import CodexProvider
+        from cli_agent_orchestrator.services import terminal_service as ts
+        from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+        message = f"check foo\n  {prefix} {path}" if multiline else f"check foo · {path} and report"
+        screen = (
+            "› Earlier request\n"
+            "Previous response\n"
+            "  Worked for 2s • 7:46 AM\n"
+            f"› {message}\n\n"
+            "  ? for shortcuts\n"
+        )
+        provider = CodexProvider("term-1", "s", "w")
+        pane = MagicMock()
+        pane.get_history.return_value = screen
+        sm = MagicMock()
+        sm.get_status.return_value = TerminalStatus.IDLE
+        sm.output_generation.return_value = 7
+        entered = []
+        sm.status_observation.side_effect = lambda tid: (
+            StatusObservation(TerminalStatus.PROCESSING, 8)
+            if entered and execution_observed
+            else StatusObservation(TerminalStatus.IDLE, 7)
+        )
+        with (
+            patch(
+                "cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_CONFIRM_TIMEOUT", 0.0
+            ),
+            patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_MAX_RESUBMITS", 1),
+            patch("cli_agent_orchestrator.services.inbox_service.status_monitor", sm),
+            patch.object(ts, "status_monitor", sm),
+            patch.object(ts, "get_backend", return_value=pane),
+            patch.object(
+                ts, "get_terminal_metadata", return_value={"tmux_session": "s", "tmux_window": "w"}
+            ),
+            patch.object(ts.provider_manager, "get_provider", return_value=provider),
+            patch.object(ts, "dispatch_input", return_value=7) as dispatch,
+            patch.object(
+                ts, "send_special_key", side_effect=lambda tid, key: entered.append((tid, key))
+            ),
+        ):
+            # The initial dispatch succeeds, but its Enter is absorbed by the TUI.
+            boundary = dispatch("term-1", message)
+            assert ts._message_in_composer("term-1", message) is True
+            confirmed = InboxService()._confirm_submitted(
+                "term-1", message, boundary, registry=None, sender_id="sender-1"
+            )
+
+        dispatch.assert_called_once_with("term-1", message)
+        assert entered == [("term-1", "Enter")]
+        assert confirmed is execution_observed
+
+    def test_previous_message_in_history_is_not_in_empty_composer(self):
+        from cli_agent_orchestrator.providers.codex import CodexProvider
+        from cli_agent_orchestrator.services import terminal_service as ts
+
+        message = "check foo · /tmp/x and report"
+        pane = MagicMock()
+        pane.get_history.return_value = (
+            f"› {message}\nPrevious response\n  Worked for 2s • 7:46 AM\n"
+            "› Ask Codex to do anything\n\n  ? for shortcuts\n"
+        )
+        with (
+            patch.object(ts, "get_backend", return_value=pane),
+            patch.object(
+                ts, "get_terminal_metadata", return_value={"tmux_session": "s", "tmux_window": "w"}
+            ),
+            patch.object(
+                ts.provider_manager, "get_provider", return_value=CodexProvider("term-1", "s", "w")
+            ),
+        ):
+            assert ts._message_in_composer("term-1", message) is False
 
 
 class TestInboxRecoveryCoverageByProvider:
@@ -2054,12 +2869,10 @@ class TestInboxRecoveryCoverageByProvider:
     # provider gains extract_current_composer; the test fails if one is missing
     # or stale.
     NO_RECOVERY = {
-        "antigravity_cli",
         "copilot_cli",
         "cursor_cli",
         "grok_cli",
         "hermes",
-        "kimi_cli",
         "omp",
         "mock_cli",
         # Probe but no composer reader: the probe can confirm a working agent
@@ -2067,6 +2880,8 @@ class TestInboxRecoveryCoverageByProvider:
         # logged.
         "opencode_cli",
         "mcode",
+        # Vibe has no composer reader and no direct status probe.
+        "vibe",
     }
 
     def test_every_provider_either_reads_its_composer_or_is_listed(self):
@@ -2110,9 +2925,14 @@ class TestDialogGuardCoversSubmitRecovery:
     #: they can read their own composer (so #1004's bare-Enter branch is
     #: reachable). Pinned because the guard below only matters for this set, and
     #: a provider joining it should come with that fact in view.
-    OVERLAP = {"claude_code", "codex"}
+    DIALOG_FIXTURE_PREFIXES = {
+        "antigravity_cli": "agy_",
+        "claude_code": "claude_code",
+        "codex": "codex",
+        "qwen_cli": "qwen_cli_",
+    }
 
-    def test_overlap_set_is_still_these_two_providers(self):
+    def test_overlap_matches_providers_with_dialog_block_and_reader(self):
         """Enumerated, not assumed: which providers both features apply to."""
         from cli_agent_orchestrator.providers.base import BaseProvider
         from cli_agent_orchestrator.providers.manager import ProviderManager
@@ -2126,36 +2946,37 @@ class TestDialogGuardCoversSubmitRecovery:
             )
             if provider.blocks_orchestrated_input_while_waiting_user_answer and reads_composer:
                 overlap.add(provider_type.value)
-        assert overlap == self.OVERLAP, (
+        assert overlap == self.DIALOG_FIXTURE_PREFIXES.keys(), (
             "The set of providers that both block dialogs and read their composer "
             "changed. A provider joining it becomes subject to the bare-Enter dialog "
-            "guard below; confirm that is what you want, then update OVERLAP."
+            "guard below. Add its dialog fixture prefix to DIALOG_FIXTURE_PREFIXES."
         )
 
-    @pytest.mark.parametrize("provider_type", sorted(OVERLAP))
-    def test_real_dialog_captures_hide_the_composer(self, provider_type):
+    @pytest.mark.parametrize(
+        "provider_type, fixture_prefix", sorted(DIALOG_FIXTURE_PREFIXES.items())
+    )
+    def test_real_dialog_captures_hide_the_composer(self, provider_type, fixture_prefix):
         """Why this is latent rather than live today.
 
-        On every real dialog capture in test/providers/fixtures the prompt
+        On the real dialog captures in test/providers/fixtures the prompt
         replaces the composer box, so ``extract_current_composer`` returns None
         and the inbox path (``full_resend_requires_composer_evidence=True``)
         sends nothing at all. That is what keeps the unguarded bare Enter out of
-        reach -- a property of these two extractors, not an invariant, which is
-        exactly why the guard is checked explicitly rather than inherited.
+        reach on these captures. The separate guard tests also cover a dialog
+        that leaves the composer visible.
         """
         from cli_agent_orchestrator.providers.manager import ProviderManager
 
         provider = TestInboxRecoveryNeverDuplicates._make_provider(
             ProviderManager.provider_class(provider_type)
         )
-        fixtures = sorted(TestInboxRecoveryNeverDuplicates.FIXTURES.glob(f"{provider_type}*"))
+        fixtures = sorted(TestInboxRecoveryNeverDuplicates.FIXTURES.glob(f"{fixture_prefix}*.txt"))
         dialogs = [
             path
             for path in fixtures
             if provider.get_status(path.read_text()) == TerminalStatus.WAITING_USER_ANSWER
         ]
-        if not dialogs:
-            pytest.skip(f"no WAITING_USER_ANSWER capture for {provider_type}")
+        assert dialogs, f"no WAITING_USER_ANSWER capture for {provider_type}"
         for path in dialogs:
             assert provider.extract_current_composer(path.read_text()) is None, (
                 f"{path.name} now exposes a composer while a dialog is open; the "
@@ -2410,7 +3231,7 @@ class TestDeliverPendingInBackground:
         registry = MagicMock()
         seen = []
 
-        def deliver(terminal_id, registry=None):
+        def deliver(terminal_id, registry=None, source=None):
             seen.append((terminal_id, registry, threading.current_thread().name))
 
         with patch.object(service, "deliver_pending", side_effect=deliver):
@@ -2441,3 +3262,416 @@ class TestShortReason:
 
         reason = _short_reason(RuntimeError("x" * 500))
         assert len(reason) == 200 and reason.endswith("...")
+
+
+class TestDeliveryOutcome:
+    """reply-delivery-failure D3/D5: deliver_pending reports what it did with each message.
+
+    ``on_outcome(message_id, outcome, error)`` is called at most once per message
+    the call handles; a message left alone gets no call. ``report_to_sender``
+    names the message whose outcome goes back to its sender (the inbox POST),
+    which the server never retries.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _seams(self):
+        with (
+            patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_CONFIRMATION", False),
+            patch("cli_agent_orchestrator.services.inbox_service.mark_message_edges_delivered"),
+            patch(
+                "cli_agent_orchestrator.services.inbox_service.close_edges_replied_by",
+                create=True,
+            ) as settle,
+            patch("cli_agent_orchestrator.services.inbox_service.update_message_status") as update,
+            patch(
+                "cli_agent_orchestrator.services.inbox_service.record_delivery_failure",
+                create=True,
+                return_value=1,
+            ) as record,
+            patch("cli_agent_orchestrator.services.inbox_service.terminal_service") as term,
+            patch("cli_agent_orchestrator.services.inbox_service.status_monitor") as monitor,
+            patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages") as pending,
+            patch(
+                "cli_agent_orchestrator.services.delegation_callback_service.handle_messages_failed",
+                create=True,  # defined in plan Task 4
+            ) as failed,
+            patch(
+                "cli_agent_orchestrator.services.delegation_callback_service.handle_delivery_failed"
+            ),
+        ):
+            monitor.get_status.return_value = TerminalStatus.IDLE
+            pending.return_value = [_make_message(id=7)]
+            term.dispatch_input.return_value = 0
+            self.settle, self.update, self.record = settle, update, record
+            self.term, self.monitor, self.pending, self.failed = term, monitor, pending, failed
+            yield
+
+    def _deliver(self, **kwargs):
+        outcomes = []
+        InboxService().deliver_pending(
+            "term-1", on_outcome=lambda *args: outcomes.append(args), **kwargs
+        )
+        return outcomes
+
+    @staticmethod
+    def _outcome():
+        from cli_agent_orchestrator.models.inbox import DeliveryOutcome
+
+        return DeliveryOutcome
+
+    @staticmethod
+    def _not_sent(text):
+        from cli_agent_orchestrator.backends import base
+
+        return base.InputNotSentError(text)
+
+    def _statuses(self, message_id):
+        return [c.args[1] for c in self.update.call_args_list if c.args[0] == message_id]
+
+    # --- delivered ---
+
+    def test_delivered(self):
+        assert self._deliver() == [(7, self._outcome().DELIVERED, None)]
+        self.settle.assert_called_once_with([7])
+
+    def test_each_message_of_a_batch_is_reported_once(self):
+        self.pending.return_value = [_make_message(id=7), _make_message(id=8)]
+        outcomes = self._deliver(num_messages=0)
+        delivered = self._outcome().DELIVERED
+        assert outcomes == [(7, delivered, None), (8, delivered, None)]
+        self.settle.assert_called_once_with([7, 8])
+
+    @pytest.mark.parametrize("step", ["_confirm_submitted", "_wait_for_pickup"])
+    def test_exception_after_the_paste_keeps_the_message_delivered(self, step):
+        """F4: the text was typed, so a failure in the confirmation fails nothing."""
+        with (
+            patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_CONFIRMATION", True),
+            patch("cli_agent_orchestrator.services.inbox_service.get_backend") as backend,
+            patch.object(InboxService, step, side_effect=RuntimeError("monitor gone")),
+        ):
+            backend.return_value.supports_event_inbox.return_value = False
+            outcomes = self._deliver(report_to_sender=7)
+        assert outcomes == [(7, self._outcome().DELIVERED, None)]
+        assert self._statuses(7) == [MessageStatus.DELIVERED]
+        self.settle.assert_called_once_with([7])
+        self.record.assert_not_called()
+        self.failed.assert_not_called()
+
+    def test_reply_settlement_failure_leaves_the_message_delivered(self):
+        self.settle.side_effect = RuntimeError("database unavailable")
+        assert self._deliver() == [(7, self._outcome().DELIVERED, None)]
+        assert self._statuses(7) == [MessageStatus.DELIVERED]
+
+    def test_outcome_callback_error_does_not_change_the_delivery(self):
+        def broken(*_args):
+            raise RuntimeError("caller gone")
+
+        InboxService().deliver_pending("term-1", on_outcome=broken)
+        assert self._statuses(7) == [MessageStatus.DELIVERED]
+        self.settle.assert_called_once_with([7])
+
+    # --- failed for the sender that waits on the POST ---
+
+    def test_reported_message_failed_before_typing_is_failed_without_retry(self):
+        """Spec scenario "Immediate delivery fails before typing"."""
+        self.term.dispatch_input.side_effect = self._not_sent("lost terminal.read")
+        outcomes = self._deliver(report_to_sender=7)
+        assert [(o[0], o[1]) for o in outcomes] == [(7, self._outcome().FAILED)]
+        assert "lost terminal.read" in outcomes[0][2]
+        assert MessageStatus.PENDING not in self._statuses(7), "the sender owns the retry"
+        assert self._statuses(7)[-1] == MessageStatus.FAILED
+        self.settle.assert_not_called()
+        assert self.failed.call_args.kwargs["reported_ids"] == {7}
+        assert self.failed.call_args.kwargs["uncertain"] is False
+
+    def test_delivered_event_waits_for_successful_dispatch(self):
+        with patch("cli_agent_orchestrator.services.event_store.emit") as emit:
+            self.term.dispatch_input.side_effect = self._not_sent("lost terminal.read")
+            self._deliver(report_to_sender=7)
+            emit.assert_not_called()
+            self.term.dispatch_input.side_effect = None
+            self._deliver()
+            assert any(call.args == ("message.delivered",) for call in emit.call_args_list)
+
+    def test_redelivery_records_another_delivered_event(self):
+        with patch("cli_agent_orchestrator.services.event_store.emit") as emit:
+            self._deliver()
+            self._deliver()
+            assert [call.args for call in emit.call_args_list] == [
+                ("message.delivered",),
+                ("message.delivered",),
+            ]
+
+    def test_failed_attempt_records_its_error(self):
+        self.term.dispatch_input.side_effect = self._not_sent("lost terminal.read")
+        self._deliver(report_to_sender=7)
+        [record] = self.record.call_args_list
+        assert record.args[0] == 7
+        assert "lost terminal.read" in record.args[1]
+
+    def test_failure_while_sending_is_uncertain(self):
+        self.term.dispatch_input.side_effect = RuntimeError("lost terminal.send")
+        outcomes = self._deliver(report_to_sender=7)
+        assert [(o[0], o[1]) for o in outcomes] == [(7, self._outcome().UNCERTAIN)]
+        assert "lost terminal.send" in outcomes[0][2]
+        assert self._statuses(7)[-1] == MessageStatus.FAILED
+        assert self.failed.call_args.kwargs["uncertain"] is True
+
+    @staticmethod
+    def _missing_row():
+        """What dispatch_input raises when the receiver's terminal row is gone.
+
+        Taken from the real dispatch_input, so the test follows whatever type
+        it uses to keep POST /terminals/{id}/input answering 404.
+        """
+        from cli_agent_orchestrator.services import terminal_service as real
+
+        with patch.object(real, "get_terminal_metadata", return_value=None):
+            try:
+                real.dispatch_input("term-1", "hello")
+            except Exception as exc:  # noqa: BLE001 - captured for the fake
+                return exc
+        raise AssertionError("dispatch_input accepted a terminal with no row")
+
+    def test_missing_terminal_row_is_failed(self):
+        """F5: nothing can have been typed into a terminal that has no row."""
+        self.term.dispatch_input.side_effect = self._missing_row()
+        outcomes = self._deliver(report_to_sender=7)
+        assert [(o[0], o[1]) for o in outcomes] == [(7, self._outcome().FAILED)]
+        assert self._statuses(7)[-1] == MessageStatus.FAILED
+
+    def test_missing_terminal_row_is_not_retried_when_queued(self):
+        self.term.dispatch_input.side_effect = self._missing_row()
+        outcomes = self._deliver()
+        assert [o[1] for o in outcomes] == [self._outcome().FAILED]
+        assert MessageStatus.PENDING not in self._statuses(7)
+
+    def test_each_sender_run_reports_its_own_outcome(self):
+        first = _make_message(id=7).model_copy(update={"sender_id": "w1"})
+        second = _make_message(id=8).model_copy(update={"sender_id": "w2"})
+        self.pending.return_value = [first, second]
+        self.term.dispatch_input.side_effect = [self._not_sent("lost terminal.read"), 0]
+        outcomes = self._deliver(num_messages=0, report_to_sender=7)
+        assert [(o[0], o[1]) for o in outcomes] == [
+            (7, self._outcome().FAILED),
+            (8, self._outcome().DELIVERED),
+        ]
+        self.settle.assert_called_once_with([8])
+
+    # --- refused ---
+
+    def test_permanent_refusal_is_failed_without_retry(self):
+        """Plan note 9: a provider in ERROR can never take the message."""
+        from cli_agent_orchestrator.models.terminal import ProviderExitedInputBlockedError
+
+        self.term.dispatch_input.side_effect = ProviderExitedInputBlockedError(
+            "provider exited", reason=TerminalInputBlockedReason.PROVIDER_ERROR
+        )
+        outcomes = self._deliver()
+        assert [(o[0], o[1]) for o in outcomes] == [(7, self._outcome().FAILED)]
+        assert MessageStatus.PENDING not in self._statuses(7)
+        assert self.failed.call_args.kwargs["uncertain"] is False
+
+    # --- left alone: no outcome ---
+
+    def test_receiver_not_ready_reports_nothing(self):
+        """Spec scenario "Receiver busy": the POST answers queued."""
+        self.monitor.get_status.return_value = TerminalStatus.PROCESSING
+        with patch("cli_agent_orchestrator.services.inbox_service.EAGER_INBOX_DELIVERY", False):
+            assert self._deliver(report_to_sender=7) == []
+        self.term.dispatch_input.assert_not_called()
+
+    def test_busy_claude_receiver_restored_after_restart_gets_the_message_eagerly(self):
+        """A Claude Code terminal that was running when cao-server restarted has
+        its provider rebuilt on demand. With eager delivery on, a message to it
+        while PROCESSING is pasted at once rather than left queued."""
+        from cli_agent_orchestrator.providers.manager import ProviderManager
+
+        self.monitor.get_status.return_value = TerminalStatus.PROCESSING
+        with (
+            patch("cli_agent_orchestrator.services.inbox_service.EAGER_INBOX_DELIVERY", True),
+            patch(
+                "cli_agent_orchestrator.services.inbox_service.provider_manager",
+                ProviderManager(),
+            ),
+            patch(
+                "cli_agent_orchestrator.providers.manager.get_terminal_metadata",
+                return_value={
+                    "provider": ProviderType.CLAUDE_CODE.value,
+                    "tmux_session": "s1",
+                    "tmux_window": "w1",
+                    "agent_profile": None,
+                    "shell_command": None,
+                },
+            ),
+        ):
+            outcomes = self._deliver(report_to_sender=7)
+
+        assert outcomes == [(7, self._outcome().DELIVERED, None)]
+        self.term.dispatch_input.assert_called_once()
+
+    def test_older_message_ahead_reports_only_its_own_outcome(self):
+        """Spec scenario "Older messages ahead": the POST's own message gets no outcome."""
+        self.pending.return_value = [_make_message(id=3)]
+        assert self._deliver(report_to_sender=7) == [(3, self._outcome().DELIVERED, None)]
+
+    def test_unresolved_pane_reports_nothing_and_counts_no_attempt(self):
+        """Plan note 8: still reset to PENDING without counting."""
+        self.term.dispatch_input.side_effect = TerminalNotFoundError("term-1", "no pane yet")
+        assert self._deliver(report_to_sender=7) == []
+        assert self._statuses(7)[-1] == MessageStatus.PENDING
+        self.record.assert_not_called()
+
+    def test_transient_refusal_reports_nothing_and_counts_no_attempt(self):
+        self.term.dispatch_input.side_effect = TerminalInputBlockedError(
+            "dialog up", reason=TerminalInputBlockedReason.WAITING_USER_ANSWER
+        )
+        assert self._deliver(report_to_sender=7) == []
+        assert self._statuses(7)[-1] == MessageStatus.PENDING
+        self.record.assert_not_called()
+
+
+class TestQueuedRetry:
+    """Spec "Queued delivery failures are retried and reported" (plan Task 3 ``_fail_batch``).
+
+    A real in-memory database holds the message, so the tests read back its
+    status, ``delivery_attempts`` and ``last_error``. Only the dispatch, the
+    receiver status and the failure notice (Task 4) are replaced.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _seams(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        from cli_agent_orchestrator.clients.database import (
+            Base,
+            create_inbox_message,
+            create_terminal,
+        )
+
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(bind=engine)
+        with (
+            patch("cli_agent_orchestrator.clients.database.SessionLocal", sessionmaker(engine)),
+            patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_CONFIRMATION", False),
+            patch("cli_agent_orchestrator.services.inbox_service.terminal_service") as term,
+            patch("cli_agent_orchestrator.services.inbox_service.status_monitor") as monitor,
+            patch(
+                "cli_agent_orchestrator.services.delegation_callback_service.handle_messages_failed",
+                create=True,  # defined in plan Task 4
+            ),
+            patch(
+                "cli_agent_orchestrator.services.delegation_callback_service.handle_delivery_failed"
+            ),
+        ):
+            monitor.get_status.return_value = TerminalStatus.IDLE
+            term.dispatch_input.return_value = 0
+            create_terminal("term-1", "cao-s", "sup", "claude_code")
+            self.message_id = create_inbox_message("sender-1", "term-1", "queued reply").id
+            self.term = term
+            yield
+        engine.dispose()
+
+    @staticmethod
+    def _outcome():
+        from cli_agent_orchestrator.models.inbox import DeliveryOutcome
+
+        return DeliveryOutcome
+
+    @staticmethod
+    def _max_attempts():
+        from cli_agent_orchestrator import constants
+
+        return constants.INBOX_MAX_DELIVERY_ATTEMPTS
+
+    @staticmethod
+    def _not_sent(text):
+        from cli_agent_orchestrator.backends import base
+
+        return base.InputNotSentError(text)
+
+    def _attempt(self):
+        """One queued delivery (no report_to_sender); returns this call's outcomes."""
+        outcomes = []
+        InboxService().deliver_pending("term-1", on_outcome=lambda *a: outcomes.append(a))
+        return outcomes
+
+    def _stored(self):
+        from cli_agent_orchestrator.clients.database import get_inbox_messages
+
+        [message] = get_inbox_messages("term-1", limit=10)
+        return message
+
+    def _fail_before_typing(self, attempts):
+        self.term.dispatch_input.side_effect = [
+            self._not_sent(f"lost terminal.read on attempt {n}") for n in range(1, attempts + 1)
+        ]
+        return [self._attempt() for _ in range(attempts)]
+
+    def test_failure_before_typing_resets_to_pending_and_records_the_attempt(self):
+        # Act
+        [outcomes] = self._fail_before_typing(1)
+
+        # Assert
+        assert [(o[0], o[1]) for o in outcomes] == [(self.message_id, self._outcome().RETRYING)]
+        stored = self._stored()
+        assert stored.status == MessageStatus.PENDING
+        assert stored.delivery_attempts == 1
+        assert "lost terminal.read on attempt 1" in stored.last_error
+
+    def test_attempt_before_the_last_is_still_retried(self):
+        # Act
+        runs = self._fail_before_typing(self._max_attempts() - 1)
+
+        # Assert
+        retrying = self._outcome().RETRYING
+        assert [[o[1] for o in run] for run in runs] == [[retrying]] * (self._max_attempts() - 1)
+        stored = self._stored()
+        assert stored.status == MessageStatus.PENDING
+        assert stored.delivery_attempts == self._max_attempts() - 1
+        assert f"attempt {self._max_attempts() - 1}" in stored.last_error
+
+    def test_last_attempt_fails_for_good(self):
+        # Act
+        runs = self._fail_before_typing(self._max_attempts())
+
+        # Assert
+        assert [(o[0], o[1]) for o in runs[-1]] == [(self.message_id, self._outcome().FAILED)]
+        stored = self._stored()
+        assert stored.status == MessageStatus.FAILED
+        assert stored.delivery_attempts == self._max_attempts()
+        assert f"attempt {self._max_attempts()}" in stored.last_error, "keeps the last error"
+
+    def test_failed_message_is_not_attempted_again(self):
+        self._fail_before_typing(self._max_attempts())
+        self.term.dispatch_input.side_effect = None
+        assert self._attempt() == []
+        assert self.term.dispatch_input.call_count == self._max_attempts()
+
+    def test_uncertain_failure_fails_at_once_without_retry(self):
+        # Arrange
+        self.term.dispatch_input.side_effect = RuntimeError("herdr-core lost terminal.send")
+
+        # Act
+        outcomes = self._attempt()
+        later = self._attempt()
+
+        # Assert
+        assert [(o[0], o[1]) for o in outcomes] == [(self.message_id, self._outcome().UNCERTAIN)]
+        assert self._stored().status == MessageStatus.FAILED
+        assert later == [], "an uncertain message is never typed a second time"
+        assert self.term.dispatch_input.call_count == 1
+
+    def test_transient_failure_then_success_delivers_once(self):
+        self.term.dispatch_input.side_effect = [self._not_sent("lost terminal.read"), 0]
+        first, second = self._attempt(), self._attempt()
+        assert [o[1] for o in first + second] == [
+            self._outcome().RETRYING,
+            self._outcome().DELIVERED,
+        ]
+        stored = self._stored()
+        assert stored.status == MessageStatus.DELIVERED
+        assert stored.delivery_attempts == 1, "counts the failed attempt only"
+        assert self._attempt() == [], "delivered once"
+        assert self.term.dispatch_input.call_count == 2

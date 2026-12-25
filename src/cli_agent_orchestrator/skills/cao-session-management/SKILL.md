@@ -2,9 +2,9 @@
 name: cao-session-management
 description: Find available CAO (CLI Agent Orchestrator) agent profiles, and talk to the
   conductor and worker terminals of a running CAO session, including unblocking a stuck
-  worker. Use when choosing a profile to launch, messaging or unblocking workers, or
-  diagnosing a stuck session. For preflight, launching, session commands, statuses,
-  delegation and safety, run `cao --skill` first.
+  worker. Use when choosing a profile to launch, messaging or unblocking workers,
+  diagnosing a stuck session, or setting up or repairing a CAO feature. For preflight,
+  launching, session commands, statuses, delegation and safety, run `cao --skill` first.
 ---
 
 # CAO Session Management
@@ -13,6 +13,11 @@ description: Find available CAO (CLI Agent Orchestrator) agent profiles, and tal
 
 Run `cao --skill` for the CAO operating guide: preflight, launch, session commands,
 statuses, delegation, and safety. Run `cao <group> --help` for exact syntax.
+
+To set up or repair a CAO feature (install, a provider, auth, MCP Apps and more), list
+the shipped guides with `cao setup list` and read one with `cao setup show <feature>`;
+both only print. Follow its steps and checks in order, and ask the user before each
+step that changes the system (the guide's `consent_before` names them).
 
 Two rules apply to every launch from an agent:
 
@@ -27,7 +32,7 @@ Two rules apply to every launch from an agent:
 A reported status is inferred from the rendered terminal screen, so it can disagree
 with reality. Before reporting readiness, progress, or completion to a user,
 corroborate the status with an output read; see
-[cao-session-liveness](../cao-session-liveness/SKILL.md).
+the `cao-session-liveness` skill.
 
 ## Discovering Available Profiles
 
@@ -40,7 +45,7 @@ provider runs them. To find available profiles:
 | Profiles matching a keyword | `cao profile find "<keywords>"` |
 | Custom/local profile files only | `ls ~/.aws/cli-agent-orchestrator/agent-store/` |
 | Profiles installed via `cao install <name>` | `ls ~/.aws/cli-agent-orchestrator/agent-context/` |
-| Profile installation and keyword discovery | see [Agent profile installation](../../docs/agent-profile.md#installation) and [profile discovery](../../docs/agent-profile.md#profile-discovery) |
+| Profile installation and keyword discovery | see [Agent profile installation](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/agent-profile.md#installation) and [profile discovery](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/agent-profile.md#profile-discovery) |
 | Provider-native list (`kiro_cli` only) | `kiro-cli agent list`, useful because CAO mirrors profiles into `~/.kiro/agents/` |
 
 `cao profile list` and the HTTP endpoint return the same list. Discovery scans the

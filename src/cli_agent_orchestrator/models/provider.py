@@ -8,6 +8,7 @@ class ProviderType(str, Enum):
     CLAUDE_CODE = "claude_code"
     CODEX = "codex"
     KIMI_CLI = "kimi_cli"
+    QWEN_CLI = "qwen_cli"
     COPILOT_CLI = "copilot_cli"
     OPENCODE_CLI = "opencode_cli"
     HERMES = "hermes"
@@ -16,5 +17,6 @@ class ProviderType(str, Enum):
     OMP = "omp"
     GROK_CLI = "grok_cli"
     MINIMAX_CODE = "mcode"
+    VIBE = "vibe"
     # Credentials-free mock provider for tests/CI (no real CLI binary).
     MOCK_CLI = "mock_cli"

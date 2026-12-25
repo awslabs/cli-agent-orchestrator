@@ -65,7 +65,10 @@ function readEmitted(text: string): any {
     while (i < lines.length && indentOf(lines[i]) === indent && !isItem(lines[i], indent)) {
       const [key, rest] = splitKey(lines[i].slice(indent))
       i++
-      out[key] = rest !== '' ? scalar(rest) : block(indentOf(lines[i]))
+      // Nothing after the colon is a nested block when the next line is deeper,
+      // and null otherwise: `"next":` as the last key of a step is YAML null.
+      const deeper = i < lines.length ? indentOf(lines[i]) : -1
+      out[key] = rest !== '' ? scalar(rest) : deeper > indent ? block(deeper) : null
     }
     return out
   }
@@ -78,6 +81,7 @@ function readEmitted(text: string): any {
 // so every unset field is present as null, plus path, source and content_hash.
 function asServerDump(parsed: any, source: string): WorkflowSpec {
   return {
+    version: parsed.version,
     name: parsed.name,
     description: parsed.description ?? '',
     mode: parsed.mode ?? 'sequential',
@@ -92,7 +96,7 @@ function asServerDump(parsed: any, source: string): WorkflowSpec {
       engine: null, output_schema: null, when: null, until: null, max_iterations: null,
       on_stall: null, on_no_progress: null,
       on_failure: s.on_failure ?? null, retries: s.retries ?? null,
-      call: s.call ?? null, params: s.params ?? null,
+      call: s.call ?? null, params: s.params ?? null, next: s.next ?? null,
     })),
     path: `/home/u/.aws/cli-agent-orchestrator/workflows/${parsed.name}.yaml`,
     source,
@@ -119,12 +123,14 @@ const FULL: BuilderWorkflow = {
       ],
       prompt: 'Send message 01 for {{workflow.inputs.run_label}} and report the MessageId.',
       retries: '0',
+      next: { kind: 'step', to: 'check-ddb-row' },
     }),
     step({ id: 'check-ddb-row', agent: 'ddb-checker', call: 'assign', prompt: 'Check the row.', onFailure: 'continue' }),
   ],
 }
 
-const FULL_YAML = `"name": "nightly-smoke-check"
+const FULL_YAML = `"version": 2
+"name": "nightly-smoke-check"
 "description": "Nightly end-to-end smoke check"
 "mode": "sequential"
 "inputs":
@@ -149,12 +155,14 @@ const FULL_YAML = `"name": "nightly-smoke-check"
       "aws-profile-name": "beta"
       "aws-account-number": "123456789012"
     "prompt": "Send message 01 for {{workflow.inputs.run_label}} and report the MessageId."
+    "next": "check-ddb-row"
     "retries": 0
   - "id": "check-ddb-row"
     "provider": "claude_code"
     "agent": "ddb-checker"
     "call": "assign"
     "prompt": "Check the row."
+    "next":
     "on_failure": "continue"
 `
 
@@ -169,8 +177,9 @@ describe('toYaml', () => {
     const lines = out.split('\n')
     expect(lines).toContain(String.raw`"description": "a: b # not a comment"`)
     expect(lines).toContain(String.raw`    "prompt": "He said \"go\": now\nnext line\ttab \\ back\r\nend"`)
-    // The newlines inside the value stay escaped, so the step is still 5 lines.
-    expect(lines.filter(l => l.startsWith('    ')).length).toBe(4)
+    // The newlines inside the value stay escaped, so the step is still its own
+    // 5 keys: provider, agent, call, prompt and next.
+    expect(lines.filter(l => l.startsWith('    ')).length).toBe(5)
   })
 
   it('keeps unicode as is, and escapes the characters YAML reads differently', () => {
@@ -217,12 +226,15 @@ describe('toYaml', () => {
     expect(out).not.toContain('"on_failure"')
   })
 
-  it('always writes description, mode and inputs, using {} and [] when empty', () => {
-    expect(toYaml(workflow({ steps: [] }))).toBe('"name": "wf"\n"description": ""\n"mode": "sequential"\n"inputs": {}\n"steps": []\n')
+  it('writes version first, then description, mode and inputs, using {} and [] when empty', () => {
+    expect(toYaml(workflow({ steps: [] }))).toBe(
+      '"version": 2\n"name": "wf"\n"description": ""\n"mode": "sequential"\n"inputs": {}\n"steps": []\n',
+    )
   })
 
   it('writes YAML the subset reader reads back to the intended document', () => {
     expect(readEmitted(FULL_YAML)).toEqual({
+      version: 2,
       name: 'nightly-smoke-check',
       description: 'Nightly end-to-end smoke check',
       mode: 'sequential',
@@ -236,9 +248,13 @@ describe('toYaml', () => {
         {
           id: 'send-message-01', provider: 'claude_code', agent: 'sqs-sender-beta', call: 'handoff',
           params: { 'aws-profile-name': 'beta', 'aws-account-number': '123456789012' },
-          prompt: 'Send message 01 for {{workflow.inputs.run_label}} and report the MessageId.', retries: 0,
+          prompt: 'Send message 01 for {{workflow.inputs.run_label}} and report the MessageId.',
+          next: 'check-ddb-row', retries: 0,
         },
-        { id: 'check-ddb-row', provider: 'claude_code', agent: 'ddb-checker', call: 'assign', prompt: 'Check the row.', on_failure: 'continue' },
+        {
+          id: 'check-ddb-row', provider: 'claude_code', agent: 'ddb-checker', call: 'assign',
+          prompt: 'Check the row.', next: null, on_failure: 'continue',
+        },
       ],
     })
   })
@@ -279,7 +295,7 @@ describe('fromSpec', () => {
   })
 
   it.each(BLOCKING_STEP_FIELDS.map(f => [f]))('refuses a step that sets %s', field => {
-    const value = field === 'output_schema' ? { type: 'object' } : field === 'max_iterations' ? 3 : 'x'
+    const value = field === 'max_iterations' ? 3 : 'x'
     const result = fromSpec({
       name: 'w', mode: 'sequential', inputs: {}, path: '/wf/w.yaml',
       steps: [

@@ -105,6 +105,40 @@ def test_create_provider_minimax_code_forwards_launch_configuration():
     assert manager.get_provider("t1") is provider
 
 
+def test_create_provider_vibe_forwards_launch_configuration():
+    """The manager passes the model and the effort through to the Vibe provider."""
+    manager = ProviderManager()
+    provider = MagicMock()
+
+    with patch(
+        "cli_agent_orchestrator.providers.manager.VibeCliProvider", return_value=provider
+    ) as provider_cls:
+        result = manager.create_provider(
+            ProviderType.VIBE.value,
+            terminal_id="t1",
+            tmux_session="s1",
+            tmux_window="w1",
+            agent_profile="developer",
+            allowed_tools=["fs_read"],
+            skill_prompt="runtime skill catalog",
+            model="model-x",
+            effort="high",
+        )
+
+    assert result is provider
+    assert manager.get_provider("t1") is provider
+    provider_cls.assert_called_once_with(
+        "t1",
+        "s1",
+        "w1",
+        "developer",
+        ["fs_read"],
+        skill_prompt="runtime skill catalog",
+        model="model-x",
+        effort="high",
+    )
+
+
 def test_create_provider_claude_code_passes_the_ephemeral_flag():
     """Only the caller's flag marks a Claude Code helper's launch."""
     from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
@@ -406,6 +440,32 @@ def test_cleanup_provider_recovers_minimax_code_data_after_restart():
     cleanup_only_provider.cleanup.assert_called_once()
 
 
+def test_cleanup_provider_removes_a_restored_vibe_terminals_files(tmp_path):
+    """After a restart, deleting a Vibe terminal removes its agent file and MCP overlay, not its session."""
+    overlay = tmp_path / "home" / "tmp" / "vibe" / "restored-vibe"
+    session = tmp_path / "logs" / "vibe" / "restored-vibe"
+    overlay.mkdir(parents=True)
+    (overlay / "mcp.json").write_text("[]", encoding="utf-8")
+    session.mkdir(parents=True)
+    with (
+        patch("cli_agent_orchestrator.providers.vibe_cli.CAO_HOME_DIR", tmp_path / "home"),
+        patch("cli_agent_orchestrator.providers.vibe_cli.LOG_DIR", tmp_path / "logs"),
+        patch(
+            "cli_agent_orchestrator.providers.manager.get_terminal_metadata",
+            return_value={
+                "provider": ProviderType.VIBE.value,
+                "tmux_session": "s1",
+                "tmux_window": "w1",
+                "agent_profile": "developer",
+            },
+        ),
+    ):
+        assert ProviderManager().cleanup_provider("restored-vibe") is True
+
+    assert not overlay.exists()
+    assert session.exists()
+
+
 def test_cleanup_provider_retains_restored_grok_metadata_when_cleanup_is_deferred():
     """After restart, the DB row remains the retry handle for a private home."""
 
@@ -428,6 +488,30 @@ def test_cleanup_provider_retains_restored_grok_metadata_when_cleanup_is_deferre
         ),
     ):
         assert manager.cleanup_provider("restored-grok") is False
+
+
+def test_cleanup_provider_retains_restored_vibe_metadata_when_cleanup_is_deferred():
+    """After a restart, a Vibe directory that cannot be deleted keeps the DB row for a retry."""
+
+    manager = ProviderManager()
+    cleanup_only_provider = MagicMock()
+    cleanup_only_provider.cleanup.return_value = False
+    with (
+        patch(
+            "cli_agent_orchestrator.providers.manager.get_terminal_metadata",
+            return_value={
+                "provider": ProviderType.VIBE.value,
+                "tmux_session": "s1",
+                "tmux_window": "w1",
+                "agent_profile": "developer",
+            },
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.manager.VibeCliProvider",
+            return_value=cleanup_only_provider,
+        ),
+    ):
+        assert manager.cleanup_provider("restored-vibe") is False
 
 
 def test_list_providers():
@@ -540,6 +624,69 @@ def test_get_provider_no_shell_baseline_when_metadata_missing_shell_command():
     ):
         provider = manager.get_provider("t1")
 
+    assert provider.shell_baseline is None
+
+
+def test_get_provider_marks_a_restored_claude_code_provider_initialized():
+    """A Claude Code row has no shell_command, and a terminal that outlived a
+    cao-server restart is taken to have finished startup. The rebuilt provider
+    must accept input while processing, or eager inbox delivery is refused for
+    that terminal. A restart during initialize() is a known, accepted gap."""
+    from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
+
+    manager = ProviderManager()
+
+    with patch(
+        "cli_agent_orchestrator.providers.manager.get_terminal_metadata",
+        return_value={
+            "provider": ProviderType.CLAUDE_CODE.value,
+            "tmux_session": "s1",
+            "tmux_window": "w1",
+            "agent_profile": None,
+            "shell_command": None,
+        },
+    ):
+        provider = manager.get_provider("t-claude")
+
+    assert isinstance(provider, ClaudeCodeProvider)
+    assert provider.accepts_input_while_processing is True
+    assert provider.shell_baseline is None
+
+
+def test_create_provider_claude_code_starts_uninitialized():
+    """The startup guard: a freshly created Claude Code provider has not run
+    initialize(), so it must not accept input while processing."""
+    manager = ProviderManager()
+
+    provider = manager.create_provider(
+        ProviderType.CLAUDE_CODE.value,
+        terminal_id="t-fresh",
+        tmux_session="s1",
+        tmux_window="w1",
+        agent_profile=None,
+    )
+
+    assert provider.accepts_input_while_processing is False
+
+
+def test_get_provider_leaves_a_restored_kiro_provider_without_shell_command_uninitialized():
+    """Only Claude Code is marked initialized without a shell_command; Kiro's
+    restore still keys off the persisted shell baseline."""
+    manager = ProviderManager()
+
+    with patch(
+        "cli_agent_orchestrator.providers.manager.get_terminal_metadata",
+        return_value={
+            "provider": ProviderType.KIRO_CLI.value,
+            "tmux_session": "s1",
+            "tmux_window": "w1",
+            "agent_profile": "developer",
+            "shell_command": None,
+        },
+    ):
+        provider = manager.get_provider("t-kiro")
+
+    assert provider._initialized is False
     assert provider.shell_baseline is None
 
 
@@ -698,3 +845,21 @@ def test_create_provider_effort_is_ignored_by_other_providers(provider_type):
     )
 
     assert manager.get_provider("t-effort-other") is provider
+
+
+def test_create_provider_qwen_cli_stores_mapping():
+    from cli_agent_orchestrator.providers.qwen_cli import QwenCliProvider
+
+    manager = ProviderManager()
+    provider = manager.create_provider(
+        ProviderType.QWEN_CLI.value,
+        terminal_id="t1",
+        tmux_session="s1",
+        tmux_window="w1",
+        agent_profile=None,
+        model="qwen3-coder-plus",
+    )
+
+    assert isinstance(provider, QwenCliProvider)
+    assert provider._model == "qwen3-coder-plus"
+    assert manager.get_provider("t1") is provider

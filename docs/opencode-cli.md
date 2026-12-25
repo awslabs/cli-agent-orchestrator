@@ -65,8 +65,8 @@ cao install developer --provider opencode_cli
 cao install reviewer --provider opencode_cli
 
 # Custom or example profiles
-cao install examples/assign/data_analyst.md --provider opencode_cli
-cao install examples/assign/report_generator.md --provider opencode_cli
+cao install examples/basics/assign/data_analyst.md --provider opencode_cli
+cao install examples/basics/assign/report_generator.md --provider opencode_cli
 ```
 
 ### 2. Start the CAO server
@@ -302,14 +302,14 @@ it from the agent's profile rather than denying it here. Reinstalling an agent w
 longer declares `mcpServers` withdraws CAO's grants for it, and drops the
 `agent.<agent_id>` entry entirely only when nothing but those grants was in it.
 
-`CAO_TERMINAL_ID` is **not** written to `opencode.json`. OpenCode spawns MCP subprocesses that inherit the tmux window's environment, so the terminal ID propagates naturally — the same mechanism Kiro uses.
+`CAO_TERMINAL_ID` is **not** written to `opencode.json`. OpenCode spawns MCP subprocesses that inherit the tmux window's environment, so the terminal ID propagates naturally — the same mechanism Kiro uses. That includes a value a profile or an agent plugin declares in a server's `env`: `cao install` drops it and logs a warning, for both providers (#1062). OpenCode applies an entry's `environment` on top of the inherited one, so a declared value would otherwise start the server under another terminal's identity, and the CAO MCP gates authorize on it. Every other `env` value is written as declared.
 
 ## End-to-End Testing
 
 ```bash
 # Install profiles first
-cao install examples/assign/data_analyst.md --provider opencode_cli
-cao install examples/assign/report_generator.md --provider opencode_cli
+cao install examples/basics/assign/data_analyst.md --provider opencode_cli
+cao install examples/basics/assign/report_generator.md --provider opencode_cli
 cao install developer --provider opencode_cli
 
 # Start CAO server
@@ -337,7 +337,12 @@ The `test_assign_with_callback` test validates all four orchestration modes:
 
 Unlike every other CAO provider, `opencode_cli` does **not** honour `cao launch --yolo` at runtime. Permissions are baked into the installed agent's frontmatter `permission:` block at `cao install` time and cannot be loosened by a launch flag.
 
-Root cause: OpenCode's TUI (the mode CAO drives) has no equivalent to `--dangerously-skip-permissions` / `--yolo` / `--trust-all-tools`. The flag exists only on the `opencode run` headless one-shot command, which CAO does not use. Tracked upstream in [sst/opencode#8463](https://github.com/sst/opencode/issues/8463) and sibling issues.
+Why, by OpenCode generation (checked against OpenCode 1.19.6 and 2.3.2 and the OpenCode source in November 2026):
+
+OpenCode has an auto-approve flag, `--auto`, with `--yolo` and `--dangerously-skip-permissions` as hidden spellings of it. It approves only requests that would otherwise ask. It never overrides an explicit deny. `cao install` writes each of the 13 tools as `allow` or `deny`, never `ask`, so on either generation the flag cannot loosen a restricted profile.
+
+- **OpenCode v2.** CAO launches `opencode mini`, and `mini` rejects the flag (`Unrecognized flag: --auto`). The full TUI and `opencode run` accept it, but CAO does not launch those. There is no flag CAO can pass.
+- **OpenCode v1.** CAO launches the full TUI, which accepts `--auto`, but CAO does not pass it on `--yolo`. If it did, the flag would approve the two v1 prompts described below. It would still not change the 13 tools' rules.
 
 **To get unrestricted access on `opencode_cli`:**
 
@@ -352,7 +357,13 @@ cao install my_agent --provider opencode_cli
 cao launch --agents my_agent --provider opencode_cli
 ```
 
-Runtime permission bypass support remains unavailable for OpenCode's TUI mode. CAO can revisit this either with a temp-agent workaround or by consuming an upstream TUI flag once one ships.
+What `allowedTools: ["*"]` does and does not cover:
+
+- It sets all 13 tools to `allow`, including the five that are otherwise always denied (`task`, `question`, `webfetch`, `websearch`, `codesearch`).
+- The widening is stored in the installed agent, so it applies to every later launch until the profile is changed and re-installed. On other providers `--yolo` applies to one launch.
+- **OpenCode v1 can still prompt.** Its defaults ask before touching a path outside the project (`external_directory`) and when it detects a repeated tool call (`doom_loop`). CAO does not write those two, so an unattended v1 worker can stop on either prompt even with `["*"]`. These are the prompts `--auto` would approve on v1. OpenCode v2 allows `external_directory` by default and has no `doom_loop` check.
+
+A `--yolo` that works at launch would have to replace the installed agent's permission block for that one launch. CAO does not do that today.
 
 ### Project-local `opencode.json` override
 

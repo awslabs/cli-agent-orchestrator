@@ -12,7 +12,8 @@ latched IDLE and "PREVIOUS ANSWER" is on its screen. The pane itself is mocked.
 
 import asyncio
 import json
-import time
+import re
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -226,10 +227,16 @@ class TestForwardWaitsForTheDeliveredInput:
         assert _forwards_to(SUP) == []
 
 
-def _later(monkeypatch, seconds: float) -> None:
-    """Move the evaluator's clock ``seconds`` past now."""
-    now = time.monotonic()
-    monkeypatch.setattr(svc, "_monotonic", lambda: now + seconds)
+def _after_last_input(monkeypatch, seconds: float) -> None:
+    """Set the evaluator's clock to ``seconds`` after W1's last input.
+
+    The pickup timeout counts from that input. A clock based on the time of this
+    call would also count however long the test has run since, so a slow runner
+    could pass the timeout the test means to stay under.
+    """
+    sent_at = svc.status_monitor.last_input_at(W1)
+    assert sent_at is not None, "no input was sent to W1"
+    monkeypatch.setattr(svc, "_monotonic", lambda: sent_at + seconds)
 
 
 def _pickup_timeouts_to(receiver_id: str) -> list:
@@ -253,7 +260,7 @@ class TestDeliveryNeverPickedUp:
         assert svc.evaluate_completion(W1) == 0
 
     def test_late_pickup_forwards_the_new_answer(self, unconfirmed, monkeypatch):
-        _later(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS - 1)
+        _after_last_input(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS - 1)
         _worker_answers(unconfirmed, W1, "NEW ANSWER")
 
         assert svc.evaluate_completion(W1) == 1
@@ -262,13 +269,13 @@ class TestDeliveryNeverPickedUp:
         assert _pickup_timeouts_to(SUP) == []
 
     def test_no_forward_before_the_pickup_timeout(self, unconfirmed, monkeypatch):
-        _later(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS - 1)
+        _after_last_input(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS - 1)
 
         assert svc.evaluate_completion(W1) == 0
         assert _forwards_to(SUP) == []
 
     def test_sweep_tells_the_caller_after_the_pickup_timeout(self, unconfirmed, monkeypatch):
-        _later(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
+        _after_last_input(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
 
         svc.sweep()
 
@@ -283,9 +290,13 @@ class TestDeliveryNeverPickedUp:
         assert list_open_edges_into(W1) == []
 
     def test_timeout_counts_from_the_last_input(self, unconfirmed, monkeypatch):
-        _later(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
-        unconfirmed.monitor.notify_input_sent(W1)  # e.g. a resubmission just now
-        _later(monkeypatch, 1)
+        # Stamp the second input long after the first: counted from the first, the wait is over.
+        later = unconfirmed.monitor.last_input_at(W1) + 2 * DELEGATION_PICKUP_TIMEOUT_SECONDS
+        with monkeypatch.context() as patch:
+            patch.setattr(monitor_module, "time", SimpleNamespace(monotonic=lambda: later))
+            unconfirmed.monitor.notify_input_sent(W1)  # e.g. a resubmission
+        # Not _after_last_input: the monitor's own answer is what this test checks.
+        monkeypatch.setattr(svc, "_monotonic", lambda: later + 1)
 
         assert svc.evaluate_completion(W1) == 0
 
@@ -383,7 +394,7 @@ class TestHerdrReportsTheTurnStart:
 
     def test_never_reported_work_is_forwarded_after_the_pickup_timeout(self, herdr, monkeypatch):
         self._herdr_reports("done")
-        _later(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
+        _after_last_input(monkeypatch, DELEGATION_PICKUP_TIMEOUT_SECONDS + 1)
 
         assert svc.evaluate_completion(W1) == 1
         (forward,) = _pickup_timeouts_to(SUP)
@@ -406,30 +417,37 @@ class TestEdgesThatCanNeverBeArmed:
     """
 
     @pytest.mark.parametrize(
-        ("failure", "reason"),
+        ("failure", "reason", "uncertain"),
         [
-            (RuntimeError("tmux error"), "RuntimeError: tmux error"),
+            (RuntimeError("tmux error"), "RuntimeError: tmux error", True),
             (
                 TerminalInputBlockedError(
                     "provider exited", reason=TerminalInputBlockedReason.PROVIDER_ERROR
                 ),
                 "the terminal refused input (provider_error)",
+                False,
             ),
         ],
         ids=["exception", "refused"],
     )
     def test_failed_delivery_closes_its_edge_and_a_follow_up_gets_a_fresh_one(
-        self, world, monkeypatch, failure, reason
+        self, world, monkeypatch, failure, reason, uncertain
     ):
         typed = inbox_module.terminal_service.dispatch_input.side_effect
         monkeypatch.setattr(inbox_module.terminal_service.dispatch_input, "side_effect", failure)
         _send(SUP, W1, "lost")
         assert list_open_edges_into(W1) == []
         assert list_open_edges_out_of(SUP) == []
-        assert _notices_to(SUP) == [
-            f"[CAO delivery failed] Your message to worker {W1} (profile developer) was not "
-            f"delivered: {reason}. Check the worker's terminal before you send it again."
-        ]
+        # One notice, which also names the failed message and, when it may have
+        # been typed, says so (reply-delivery-failure ruling on edge notices).
+        (notice,) = _notices_to(SUP)
+        lost_id = next(m.id for m in get_inbox_messages(W1, limit=5) if m.message == "lost")
+        assert notice.startswith("[CAO delivery failed] Your message")
+        assert f"worker {W1} (profile developer)" in notice
+        assert f"delivered: {reason}." in notice
+        assert "Check the worker's terminal before you send it again." in notice
+        assert re.search(rf"\b{lost_id}\b", notice), "names the failed message id"
+        assert ("may have arrived" in notice) is uncertain
 
         monkeypatch.setattr(inbox_module.terminal_service.dispatch_input, "side_effect", typed)
         _send(SUP, W1, "again")

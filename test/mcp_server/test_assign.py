@@ -13,6 +13,60 @@ from cli_agent_orchestrator.utils.orchestration import _mcp_timeout
 class TestCreateTerminalProviderResolution:
     """Tests for provider resolution used by dispatched worker terminals."""
 
+    @patch("cli_agent_orchestrator.utils.orchestration._get_cleanup_nudge", return_value="")
+    @patch(
+        "cli_agent_orchestrator.utils.orchestration._resolve_child_allowed_tools", return_value=None
+    )
+    @patch("cli_agent_orchestrator.utils.orchestration._claim_ephemeral", return_value=None)
+    @patch("cli_agent_orchestrator.utils.orchestration.requests")
+    def test_assign_forwards_task_id_in_post_body(
+        self, mock_requests, _mock_claim, _mock_allowed_tools, _mock_nudge
+    ):
+        from cli_agent_orchestrator.utils.orchestration import _assign_impl
+
+        metadata = MagicMock()
+        metadata.json.return_value = {
+            "provider": "kiro_cli",
+            "session_name": "cao-session",
+            "allowed_tools": None,
+        }
+        created = MagicMock()
+        created.json.return_value = {"id": "worker-1", "provider": "kiro_cli"}
+        mock_requests.get.return_value = metadata
+        mock_requests.post.return_value = created
+
+        with patch.dict(os.environ, {"CAO_TERMINAL_ID": "a1b2c3d4"}):
+            result = _assign_impl(
+                "developer",
+                "Do work",
+                working_directory="/repo",
+                task_id="123e4567-e89b-42d3-a456-426614174000",
+            )
+
+        assert result["success"] is True
+        assert mock_requests.post.call_args.kwargs["json"]["task_id"] == (
+            "123e4567-e89b-42d3-a456-426614174000"
+        )
+
+    @patch("cli_agent_orchestrator.utils.orchestration.requests")
+    def test_assign_refuses_task_id_with_target_host_before_http(self, mock_requests):
+        from cli_agent_orchestrator.utils.orchestration import _assign_impl
+
+        result = _assign_impl(
+            "developer",
+            "Do work",
+            task_id="123e4567-e89b-42d3-a456-426614174000",
+            target_host="remote",
+        )
+
+        assert result == {
+            "success": False,
+            "terminal_id": None,
+            "message": "task_id is only supported for local assignments",
+        }
+        mock_requests.get.assert_not_called()
+        mock_requests.post.assert_not_called()
+
     @patch(
         "cli_agent_orchestrator.utils.orchestration._resolve_child_allowed_tools",
         return_value=None,
@@ -854,9 +908,10 @@ class TestAssignSenderIdInjection:
         # falsely conclude the worker has already received the task.
         assert "initializing" in result["message"].lower()
 
+    @patch("cli_agent_orchestrator.utils.orchestration._get_cleanup_nudge", return_value="")
     @patch("cli_agent_orchestrator.utils.orchestration.ENABLE_SENDER_ID_INJECTION", True)
     @patch("cli_agent_orchestrator.utils.orchestration._create_terminal")
-    def test_assign_forwards_model_to_create_terminal(self, mock_create):
+    def test_assign_forwards_model_to_create_terminal(self, mock_create, _nudge):
         from cli_agent_orchestrator.utils.orchestration import _assign_impl
 
         mock_create.return_value = ("worker-1", "claude_code")
@@ -868,9 +923,10 @@ class TestAssignSenderIdInjection:
         _, kwargs = mock_create.call_args
         assert kwargs["model"] == "fable-5"
 
+    @patch("cli_agent_orchestrator.utils.orchestration._get_cleanup_nudge", return_value="")
     @patch("cli_agent_orchestrator.utils.orchestration.ENABLE_SENDER_ID_INJECTION", True)
     @patch("cli_agent_orchestrator.utils.orchestration._create_terminal")
-    def test_assign_omitted_model_passes_none(self, mock_create):
+    def test_assign_omitted_model_passes_none(self, mock_create, _nudge):
         """No model given -> _create_terminal's own model=None default kicks
         in (profile.model, if any, still applies) -- existing callers see
         zero behavior change."""

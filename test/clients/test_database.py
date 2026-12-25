@@ -1,6 +1,7 @@
 """Tests for the database client."""
 
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -50,6 +51,43 @@ from cli_agent_orchestrator.clients.database import (
     update_terminal_shell_command,
 )
 from cli_agent_orchestrator.models.inbox import MessageStatus
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+
+@pytest.mark.parametrize("deletion", ["single", "bulk", "session"])
+def test_terminal_row_deletion_releases_linked_tasks_once(test_db, monkeypatch, deletion):
+    from cli_agent_orchestrator.services import settings_service, task_service
+
+    monkeypatch.setattr(db_mod, "SessionLocal", test_db)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    calls = []
+    monkeypatch.setattr(
+        task_service, "terminal_ended", lambda terminal_id: calls.append(terminal_id)
+    )
+    with test_db() as session:
+        session.add(
+            TerminalModel(
+                id="worker", tmux_session="session", tmux_window="window", provider="kiro_cli"
+            )
+        )
+        session.commit()
+    if deletion == "single":
+        assert db_mod.delete_terminal("worker", end_reason="deleted")
+        assert not db_mod.delete_terminal("worker", end_reason="deleted")
+    elif deletion == "bulk":
+        assert db_mod.delete_terminals_by_ids(["worker"], end_reason="deleted") == 1
+        assert db_mod.delete_terminals_by_ids(["worker"], end_reason="deleted") == 0
+    else:
+        assert db_mod.delete_terminals_by_session("session", end_reason="deleted") == 1
+        assert db_mod.delete_terminals_by_session("session", end_reason="deleted") == 0
+    assert calls == ["worker"]
+
+
+def test_terminal_id_in_use_documents_nonexpiring_briefing_audit():
+    doc = db_mod.terminal_id_in_use.__doc__
+    assert "memory_briefing_records" in doc
+    assert "no retention" in doc
+    assert "other two reads" not in doc
 
 
 @pytest.fixture
@@ -58,7 +96,8 @@ def test_db():
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(bind=engine)
     TestSession = sessionmaker(bind=engine)
-    return TestSession
+    yield TestSession
+    engine.dispose()
 
 
 class TestTerminalOperations:
@@ -1499,6 +1538,113 @@ class TestInboxOperations:
 
         mock_session.commit.assert_called_once()
 
+    @staticmethod
+    def _seed_pending(count=1):
+        with db_mod.SessionLocal() as seed:
+            rows = [
+                InboxModel(
+                    sender_id="s",
+                    receiver_id="term-1",
+                    message="m",
+                    status=MessageStatus.PENDING.value,
+                    created_at=datetime.now(),
+                )
+                for _ in range(count)
+            ]
+            seed.add_all(rows)
+            seed.commit()
+            return sorted(row.id for row in rows)
+
+    @staticmethod
+    def _claim(message_id):
+        """The claim deliver_pending makes: PENDING to DELIVERED, or nothing."""
+        return update_message_status(
+            message_id, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING
+        )
+
+    def test_get_pending_messages_lets_two_independent_callers_both_see_the_same_row(
+        self, isolated_memory_db
+    ):
+        """Documents the race #406 reports: a plain read does not claim anything,
+        so two deliver_pending() callers that do not share a lock both decide,
+        independently, that the same PENDING row is theirs to deliver.
+        """
+        self._seed_pending()
+
+        caller_a = get_pending_messages("term-1", limit=1)
+        caller_b = get_pending_messages("term-1", limit=1)
+
+        assert len(caller_a) == 1
+        assert [m.id for m in caller_a] == [m.id for m in caller_b]
+
+    def test_claim_pending_message_only_one_caller_wins(self, isolated_memory_db):
+        """The answer to the race above: the second caller's
+        UPDATE ... WHERE status = 'pending' matches zero rows once the first
+        caller's UPDATE has flipped the row to DELIVERED."""
+        [message_id] = self._seed_pending()
+
+        caller_a = self._claim(message_id)
+        caller_b = self._claim(message_id)
+
+        assert caller_a is True
+        assert caller_b is False
+        [stored] = get_inbox_messages("term-1")
+        assert stored.status == MessageStatus.DELIVERED
+
+    def test_claim_pending_message_concurrent_threads_never_double_claim(self, isolated_memory_db):
+        """Two OS threads, each on its own connection to the on-disk SQLite file
+        isolated_memory_db sets up, contest every row head to head: a barrier
+        per row releases both claims on that row together. Every seeded row is
+        claimed exactly once across both threads, never twice and never by
+        neither. An exception in a thread fails the test.
+        """
+        seeded_ids = self._seed_pending(25)
+        row_barriers = {message_id: threading.Barrier(2) for message_id in seeded_ids}
+        wins: list[list[int]] = [[], []]
+        errors: list[BaseException] = []
+
+        def worker(mine: list[int]) -> None:
+            try:
+                for message_id in seeded_ids:
+                    row_barriers[message_id].wait(timeout=10)
+                    if self._claim(message_id):
+                        mine.append(message_id)
+            except BaseException as exc:  # noqa: BLE001 - re-raised on the test thread
+                errors.append(exc)
+                for barrier in row_barriers.values():
+                    barrier.abort()
+
+        threads = [threading.Thread(target=worker, args=(mine,)) for mine in wins]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+
+        assert not any(t.is_alive() for t in threads)
+        if errors:
+            raise errors[0]
+        assert sorted(wins[0] + wins[1]) == seeded_ids
+
+    def test_claim_fails_on_a_row_that_is_not_pending_and_leaves_it_alone(self, isolated_memory_db):
+        [message_id] = self._seed_pending()
+        update_message_status(message_id, MessageStatus.FAILED)
+
+        assert self._claim(message_id) is False
+        assert self._claim(message_id + 1) is False, "no such row"
+        [stored] = get_inbox_messages("term-1")
+        assert stored.status == MessageStatus.FAILED
+
+    def test_message_reset_to_pending_can_be_claimed_again(self, isolated_memory_db):
+        """A delivery that could not type its message puts it back with an
+        unconditional write; the next attempt must be able to claim it."""
+        [message_id] = self._seed_pending()
+        assert self._claim(message_id) is True
+
+        assert update_message_status(message_id, MessageStatus.PENDING) is True
+
+        assert self._claim(message_id) is True
+        assert self._claim(message_id) is False
+
 
 class TestFlowOperations:
     """Tests for flow database operations."""
@@ -1957,7 +2103,7 @@ class TestTerminalsSchemaMigration:
         from cli_agent_orchestrator.clients import database as db_mod
 
         db_file = tmp_path / "legacy.db"
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             conn.execute(
                 "CREATE TABLE terminals ("
                 "id TEXT PRIMARY KEY, tmux_session TEXT NOT NULL, "
@@ -1978,7 +2124,7 @@ class TestTerminalsSchemaMigration:
 
         db_mod._migrate_terminals_schema()
 
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(terminals)")}
             rows = conn.execute(
                 "SELECT id, caller_id, working_directory, model, model_honored FROM terminals"
@@ -1995,7 +2141,7 @@ class TestTerminalsSchemaMigration:
         assert rows == [
             ("abc12345", None, None, None, None)
         ], "existing rows must get NULL launch-model values"
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             ceilings = conn.execute("SELECT delegate_tools FROM terminals").fetchall()
         assert ceilings == [(None,)], "pre-migration rows have no recorded ceiling"
 
@@ -2006,7 +2152,7 @@ class TestTerminalsSchemaMigration:
         from cli_agent_orchestrator.clients import database as db_mod
 
         db_file = tmp_path / "current.db"
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             conn.execute(
                 "CREATE TABLE terminals ("
                 "id TEXT PRIMARY KEY, tmux_session TEXT NOT NULL, "
@@ -2022,7 +2168,7 @@ class TestTerminalsSchemaMigration:
         db_mod._migrate_terminals_schema()
         db_mod._migrate_terminals_schema()
 
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             columns = [row[1] for row in conn.execute("PRAGMA table_info(terminals)")]
         assert columns.count("caller_id") == 1
         assert columns.count("working_directory") == 1
@@ -2045,7 +2191,7 @@ class TestTerminalsSchemaMigration:
         from cli_agent_orchestrator.clients import database as db_mod
 
         db_file = tmp_path / "pre432.db"
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             conn.execute(
                 "CREATE TABLE terminals ("
                 "id TEXT PRIMARY KEY, tmux_session TEXT NOT NULL, "
@@ -2065,7 +2211,7 @@ class TestTerminalsSchemaMigration:
 
         db_mod._migrate_terminals_schema()
 
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(terminals)")}
             rows = conn.execute('SELECT id, "group", "metadata" FROM terminals').fetchall()
         assert {"group", "metadata"} <= columns
@@ -2078,7 +2224,7 @@ class TestTerminalsSchemaMigration:
         from cli_agent_orchestrator.clients import database as db_mod
 
         db_file = tmp_path / "pre432_twice.db"
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             conn.execute(
                 "CREATE TABLE terminals ("
                 "id TEXT PRIMARY KEY, tmux_session TEXT NOT NULL, "
@@ -2093,12 +2239,14 @@ class TestTerminalsSchemaMigration:
         db_mod._migrate_terminals_schema()
         db_mod._migrate_terminals_schema()
 
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             columns = [row[1] for row in conn.execute("PRAGMA table_info(terminals)")]
         assert columns.count("group") == 1
         assert columns.count("metadata") == 1
 
-    def test_real_production_upgrade_seeded_rows_survive_init_db(self, tmp_path, monkeypatch):
+    def test_real_production_upgrade_seeded_rows_survive_init_db(
+        self, tmp_path, monkeypatch, request
+    ):
         """tedswinyar, PR #433 review: every other migration test here starts
         from an empty database and only checks the resulting schema. This is
         the actual production-upgrade case -- a DB with SEVERAL pre-#432
@@ -2117,7 +2265,7 @@ class TestTerminalsSchemaMigration:
         from cli_agent_orchestrator.clients import database as db_mod
 
         db_file = tmp_path / "prod_upgrade.db"
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             conn.execute(
                 "CREATE TABLE terminals ("
                 "id TEXT PRIMARY KEY, tmux_session TEXT NOT NULL, "
@@ -2171,6 +2319,7 @@ class TestTerminalsSchemaMigration:
         new_engine = create_engine(
             f"sqlite:///{db_file}", connect_args={"check_same_thread": False}
         )
+        request.addfinalizer(new_engine.dispose)
         monkeypatch.setattr(db_mod, "engine", new_engine)
         monkeypatch.setattr(db_mod, "SessionLocal", sessionmaker(bind=new_engine))
         monkeypatch.setattr(
@@ -2207,7 +2356,7 @@ class TestTerminalsSchemaMigration:
         db_mod.init_db()
         assert_seeded_rows_intact()
 
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             columns = [row[1] for row in conn.execute("PRAGMA table_info(terminals)")]
         assert columns.count("group") == 1
         assert columns.count("metadata") == 1
@@ -2215,7 +2364,7 @@ class TestTerminalsSchemaMigration:
         assert columns.count("model") == 1
         assert columns.count("model_honored") == 1
         # create_all adds new tables to old databases, including decision records.
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             indexes = conn.execute(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = ?"
                 " AND name NOT LIKE 'sqlite_autoindex%'",
@@ -2247,7 +2396,7 @@ class TestTerminalsSchemaMigration:
         db_mod.create_terminal("beef0001", "cao-remote", "developer-1", "mock_cli", "developer")
         db_mod.create_terminal("beef0002", "cao-local", "developer-2", "mock_cli", "developer")
         # What the beta's migration added, and what it wrote for a runtime's row.
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             conn.execute("ALTER TABLE terminals ADD COLUMN runtime_id TEXT")
             conn.execute("CREATE INDEX idx_terminals_runtime_id ON terminals (runtime_id)")
             conn.execute(
@@ -2261,7 +2410,7 @@ class TestTerminalsSchemaMigration:
         db_mod.init_db()  # a restart: still idempotent
 
         # Kept as the beta left it: neither dropped nor cleared, and not added twice.
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             columns = [row[1] for row in conn.execute("PRAGMA table_info(terminals)")]
             placed = conn.execute(
                 "SELECT id, runtime_id FROM terminals WHERE runtime_id IS NOT NULL"
@@ -2286,7 +2435,7 @@ class TestTerminalMetadataRoundTrip:
     """Terminal metadata used by orchestration surfaces must round-trip."""
 
     def test_caller_id_and_working_directory_round_trip_through_real_db(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, request
     ):
         """create_terminal persists ownership metadata; reads return it."""
         from sqlalchemy import create_engine
@@ -2295,6 +2444,7 @@ class TestTerminalMetadataRoundTrip:
         from cli_agent_orchestrator.clients import database as db_mod
 
         engine = create_engine(f"sqlite:///{tmp_path / 'rt.db'}")
+        request.addfinalizer(engine.dispose)
         Base.metadata.create_all(bind=engine)
         monkeypatch.setattr(db_mod, "SessionLocal", sessionmaker(bind=engine))
 
@@ -2315,7 +2465,7 @@ class TestTerminalMetadataRoundTrip:
         assert fetched["caller_id"] == "def67890"
         assert fetched["working_directory"] == "/workspace/project"
 
-    def test_nullable_metadata_defaults_to_none(self, tmp_path, monkeypatch):
+    def test_nullable_metadata_defaults_to_none(self, tmp_path, monkeypatch, request):
         """Operator-launched terminals without optional metadata round-trip NULL."""
         from sqlalchemy import create_engine
         from sqlalchemy.orm import sessionmaker
@@ -2323,6 +2473,7 @@ class TestTerminalMetadataRoundTrip:
         from cli_agent_orchestrator.clients import database as db_mod
 
         engine = create_engine(f"sqlite:///{tmp_path / 'rt2.db'}")
+        request.addfinalizer(engine.dispose)
         Base.metadata.create_all(bind=engine)
         monkeypatch.setattr(db_mod, "SessionLocal", sessionmaker(bind=engine))
 
@@ -2335,7 +2486,9 @@ class TestTerminalMetadataRoundTrip:
         assert fetched["caller_id"] is None
         assert fetched["working_directory"] is None
 
-    def test_session_incarnation_round_trips_through_all_session_reads(self, tmp_path, monkeypatch):
+    def test_session_incarnation_round_trips_through_all_session_reads(
+        self, tmp_path, monkeypatch, request
+    ):
         """Durable session incarnation identity is returned by every session read."""
         from sqlalchemy import create_engine
         from sqlalchemy.orm import sessionmaker
@@ -2343,6 +2496,7 @@ class TestTerminalMetadataRoundTrip:
         from cli_agent_orchestrator.clients import database as db_mod
 
         engine = create_engine(f"sqlite:///{tmp_path / 'incarnation.db'}")
+        request.addfinalizer(engine.dispose)
         Base.metadata.create_all(bind=engine)
         monkeypatch.setattr(db_mod, "SessionLocal", sessionmaker(bind=engine))
 
@@ -2363,7 +2517,7 @@ class TestTerminalMetadataRoundTrip:
 
     @pytest.mark.parametrize("model_honored", [True, False])
     def test_launch_model_round_trips_through_terminal_record(
-        self, tmp_path, monkeypatch, model_honored
+        self, tmp_path, monkeypatch, model_honored, request
     ):
         from sqlalchemy import create_engine
         from sqlalchemy.orm import sessionmaker
@@ -2371,6 +2525,7 @@ class TestTerminalMetadataRoundTrip:
         from cli_agent_orchestrator.clients import database as db_mod
 
         engine = create_engine(f"sqlite:///{tmp_path / 'model.db'}")
+        request.addfinalizer(engine.dispose)
         Base.metadata.create_all(bind=engine)
         monkeypatch.setattr(db_mod, "SessionLocal", sessionmaker(bind=engine))
 
@@ -2404,7 +2559,7 @@ class TestProjectAliasMigration:
         from cli_agent_orchestrator.clients import database as db_mod
 
         db_file = tmp_path / "legacy.db"
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             conn.execute(
                 "CREATE TABLE project_aliases ("
                 "project_id TEXT NOT NULL, alias TEXT NOT NULL, kind TEXT NOT NULL, "
@@ -2420,7 +2575,7 @@ class TestProjectAliasMigration:
 
         db_mod._migrate_project_aliases_schema()
 
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             exists = conn.execute(
                 "SELECT name FROM sqlite_master " "WHERE type='table' AND name='project_aliases'"
             ).fetchone()
@@ -2433,7 +2588,7 @@ class TestProjectAliasMigration:
         from cli_agent_orchestrator.clients import database as db_mod
 
         db_file = tmp_path / "current.db"
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             conn.execute(
                 "CREATE TABLE project_aliases ("
                 "alias TEXT PRIMARY KEY, project_id TEXT NOT NULL, kind TEXT NOT NULL, "
@@ -2449,7 +2604,7 @@ class TestProjectAliasMigration:
 
         db_mod._migrate_project_aliases_schema()
 
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             rows = conn.execute("SELECT alias, project_id FROM project_aliases").fetchall()
         assert rows == [("a1", "p1")], "current-schema table must be left intact"
 
@@ -2481,7 +2636,7 @@ class TestMemoryScopeNullUniquenessMigration:
         engine = create_engine(f"sqlite:///{db_file}")
         Base.metadata.create_all(bind=engine)
         engine.dispose()
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             conn.execute("DROP INDEX IF EXISTS uq_memory_key_scope_null")
             for path in dupe_paths:
                 conn.execute(
@@ -2518,7 +2673,7 @@ class TestMemoryScopeNullUniquenessMigration:
         db_file = self._legacy_db(tmp_path, monkeypatch)
         db_mod._migrate_memory_scope_null_uniqueness()
 
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             names = {r[1] for r in conn.execute("PRAGMA index_list('memory_metadata')")}
         assert "uq_memory_key_scope_null" in names
 
@@ -2535,7 +2690,7 @@ class TestMemoryScopeNullUniquenessMigration:
 
         assert any("uq_memory_key_scope_null" in r.message for r in caplog.records)
         assert any("cao memory repair" in r.message for r in caplog.records)
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             names = {r[1] for r in conn.execute("PRAGMA index_list('memory_metadata')")}
             rows = conn.execute("SELECT COUNT(*) FROM memory_metadata").fetchone()[0]
         assert "uq_memory_key_scope_null" not in names
@@ -2558,7 +2713,7 @@ class TestMemoryScopeNullUniquenessMigration:
             "## 2026-07-15T01:00:00Z\ndurable body\n",
             encoding="utf-8",
         )
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             conn.execute(
                 "UPDATE memory_metadata SET file_path = ? WHERE file_path = '/1.md'",
                 (str(topic),),
@@ -2570,7 +2725,7 @@ class TestMemoryScopeNullUniquenessMigration:
             assert report.counts["dedupe_metadata"] == 1
         finally:
             engine.dispose()
-        with sqlite3.connect(str(db_file)) as conn:
+        with closing_transaction(sqlite3.connect(str(db_file))) as conn:
             names = {r[1] for r in conn.execute("PRAGMA index_list('memory_metadata')")}
             rows = conn.execute("SELECT COUNT(*) FROM memory_metadata").fetchone()[0]
         assert rows == 1, "the canonical row survives the advertised repair"
@@ -2597,7 +2752,8 @@ class TestListTerminalsInSessions:
             "cli_agent_orchestrator.clients.database.SessionLocal",
             Local,
         )
-        return Local
+        yield Local
+        engine.dispose()
 
     @staticmethod
     def _add(Local, terminal_id, tmux_session, agent_profile="developer"):

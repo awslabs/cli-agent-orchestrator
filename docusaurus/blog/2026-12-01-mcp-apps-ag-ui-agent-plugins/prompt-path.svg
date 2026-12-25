@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="220" viewBox="0 0 1000 220" role="img" aria-labelledby="title desc">
+  <title id="title">How a CLI's permission prompt travels through CAO</title>
+  <desc id="desc">A provider CLI in a tmux pane stops at its permission prompt. CAO's approval bridge opens an AG-UI interrupt on the run plane. The CAO Dojo or the operator dashboard shows an approval card. The person's Approve or Reject goes back as a resume, and CAO types the answer into the CLI's own dialog.</desc>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#2563eb"/></marker><style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.t{font-size:15px;font-weight:700;fill:#0f172a}.c{font-size:12px;fill:#475569}</style></defs>
+  <rect width="1000" height="220" fill="#ffffff"/>
+  <rect x="20" y="60" width="140" height="100" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="90" y="100" text-anchor="middle">CLI in tmux</text>
+  <text class="c" x="90" y="122" text-anchor="middle">stops at its</text>
+  <text class="c" x="90" y="138" text-anchor="middle">permission prompt</text>
+  <line x1="162" y1="110.0" x2="182" y2="110.0" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="184" y="60" width="140" height="100" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="254" y="100" text-anchor="middle">Approval bridge</text>
+  <text class="c" x="254" y="122" text-anchor="middle">opens an AG-UI</text>
+  <text class="c" x="254" y="138" text-anchor="middle">interrupt</text>
+  <line x1="326" y1="110.0" x2="346" y2="110.0" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="348" y="60" width="140" height="100" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="418" y="100" text-anchor="middle">Run plane</text>
+  <text class="c" x="418" y="122" text-anchor="middle">POST /agui/v1/run</text>
+  <text class="c" x="418" y="138" text-anchor="middle">holds the interrupt</text>
+  <line x1="490" y1="110.0" x2="510" y2="110.0" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="512" y="60" width="140" height="100" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="582" y="100" text-anchor="middle">Approval card</text>
+  <text class="c" x="582" y="122" text-anchor="middle">CAO Dojo or</text>
+  <text class="c" x="582" y="138" text-anchor="middle">operator dashboard</text>
+  <line x1="654" y1="110.0" x2="674" y2="110.0" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="676" y="60" width="140" height="100" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="746" y="100" text-anchor="middle">Resume</text>
+  <text class="c" x="746" y="122" text-anchor="middle">Approve or Reject</text>
+  <text class="c" x="746" y="138" text-anchor="middle">sent back</text>
+  <line x1="818" y1="110.0" x2="838" y2="110.0" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="840" y="60" width="140" height="100" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="910" y="100" text-anchor="middle">CLI's dialog</text>
+  <text class="c" x="910" y="122" text-anchor="middle">CAO types</text>
+  <text class="c" x="910" y="138" text-anchor="middle">the answer</text>
+</svg>

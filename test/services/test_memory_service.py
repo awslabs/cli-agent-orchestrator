@@ -351,6 +351,30 @@ class TestForgetNonexistentKey:
         assert result.action == "absent"
 
 
+class TestGetContextSessionScope:
+    def test_excludes_session_only_when_requested(self, tmp_path: Path):
+        svc = MemoryService(base_dir=tmp_path)
+        ctx = _make_terminal_context(cwd=str(tmp_path / "project"))
+        for scope, key, content in (
+            ("session", "session-admission", "Session admission detail"),
+            ("global", "global-admission", "Global admission detail"),
+        ):
+            _run(
+                svc.store(
+                    content=content,
+                    scope=scope,
+                    memory_type="reference",
+                    key=key,
+                    terminal_context=ctx,
+                )
+            )
+
+        admission_context = svc.get_memory_context(ctx, include_session_scope=False)
+        assert "Session admission detail" not in admission_context
+        assert "Global admission detail" in admission_context
+        assert "Session admission detail" in svc.get_memory_context(ctx)
+
+
 class TestGetContextRespectsBudget:
     """U8.1: 20 memories → block under budget limit (SC-10)."""
 
@@ -378,10 +402,10 @@ class TestGetContextRespectsBudget:
 
         if context:
             # Should contain cao-memory tags
-            assert "<cao-memory>" in context
+            assert "<cao-memory " in context
             assert "</cao-memory>" in context
             # Content between tags should be under budget
-            inner = context.split("<cao-memory>")[1].split("</cao-memory>")[0]
+            inner = context.split(">", 1)[1].split("</cao-memory>")[0]
             assert len(inner) <= 600  # some overhead for tags/headers is OK
 
 
@@ -969,6 +993,105 @@ class TestCleanupSessionIntegration:
         assert Path(feedback_mem.file_path).exists()
 
 
+def _store_aged(
+    svc: MemoryService, monkeypatch, *, scope: str, memory_type: str, age_days: int
+) -> Memory:
+    """Store a note, date it ``age_days`` ago and point the expiry sweep at its store."""
+    import cli_agent_orchestrator.services.cleanup_service as cs
+    import cli_agent_orchestrator.services.memory_service as ms
+
+    mem = _run(
+        svc.store(
+            content=f"{scope} {memory_type} note",
+            scope=scope,
+            memory_type=memory_type,
+            key="aged-note",
+            terminal_context=_make_terminal_context(),
+        )
+    )
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=age_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _backdate_memory(Path(mem.file_path), svc, scope, mem.scope_id, old_ts)
+    monkeypatch.setattr(cs, "MEMORY_BASE_DIR", svc.base_dir)
+    monkeypatch.setattr(ms, "MEMORY_BASE_DIR", svc.base_dir)
+    return mem
+
+
+def _metadata_rows(key: str) -> list[dict]:
+    """Return every column of each metadata row stored for ``key``."""
+    from cli_agent_orchestrator.clients import database
+
+    columns = database.MemoryMetadataModel.__table__.columns
+    with database.SessionLocal() as db:
+        rows = db.query(database.MemoryMetadataModel).filter_by(key=key).all()
+        return [{column.name: getattr(row, column.name) for column in columns} for row in rows]
+
+
+@pytest.mark.integration
+class TestCleanupRetentionByScope:
+    """Which notes the expiry sweep deletes by age."""
+
+    def test_old_project_note_is_left_untouched(self, tmp_path: Path, monkeypatch):
+        """Project notes never expire by age: file, index line and row stay as they were."""
+        import cli_agent_orchestrator.services.cleanup_service as cs
+
+        svc = MemoryService(base_dir=tmp_path)
+        mem = _store_aged(svc, monkeypatch, scope="project", memory_type="project", age_days=400)
+        index_path = svc.get_index_path("project", mem.scope_id)
+
+        def snapshot() -> tuple[bytes, list[str], list[dict]]:
+            index_lines = index_path.read_text(encoding="utf-8").splitlines()
+            return (
+                Path(mem.file_path).read_bytes(),
+                [line for line in index_lines if "[aged-note]" in line],
+                _metadata_rows("aged-note"),
+            )
+
+        before = snapshot()
+        assert len(before[1]) == 1 and len(before[2]) == 1
+
+        _run(cs.cleanup_expired_memories())
+
+        assert Path(mem.file_path).exists()
+        assert snapshot() == before
+
+    @pytest.mark.parametrize(("age_days", "kept"), [(13, True), (15, False)])
+    def test_session_note_expires_after_14_days(
+        self, tmp_path: Path, monkeypatch, age_days: int, kept: bool
+    ):
+        import cli_agent_orchestrator.services.cleanup_service as cs
+
+        svc = MemoryService(base_dir=tmp_path)
+        mem = _store_aged(
+            svc, monkeypatch, scope="session", memory_type="project", age_days=age_days
+        )
+
+        _run(cs.cleanup_expired_memories())
+
+        assert Path(mem.file_path).exists() is kept
+        assert bool(_metadata_rows("aged-note")) is kept
+
+    @pytest.mark.parametrize(
+        ("scope", "memory_type"),
+        [
+            ("global", "project"),
+            ("agent", "project"),
+            ("session", "user"),
+            ("session", "feedback"),
+        ],
+    )
+    def test_permanent_scopes_and_types_survive(
+        self, tmp_path: Path, monkeypatch, scope: str, memory_type: str
+    ):
+        import cli_agent_orchestrator.services.cleanup_service as cs
+
+        svc = MemoryService(base_dir=tmp_path)
+        mem = _store_aged(svc, monkeypatch, scope=scope, memory_type=memory_type, age_days=400)
+
+        _run(cs.cleanup_expired_memories())
+
+        assert Path(mem.file_path).exists()
+
+
 # ---------------------------------------------------------------------------
 # P3-B — production path: _get_terminal_context() must resolve cwd
 # from tmux without test-side monkeypatching.
@@ -1266,6 +1389,148 @@ class TestSessionScopeIdRoundTrip:
         assert results == []
 
 
+class TestReadExactKeyScopeId:
+    """Exact reads honor the native folder identity selected by the caller."""
+
+    @pytest.mark.asyncio
+    async def test_native_project_alias_reads_legacy_folder(self, tmp_path, monkeypatch):
+        from cli_agent_orchestrator.clients.database import record_project_alias
+        from cli_agent_orchestrator.services import memory_service, settings_service
+
+        service = MemoryService(base_dir=tmp_path / "native")
+        monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: True)
+        monkeypatch.setattr(
+            settings_service, "get_vault_config", lambda: VaultConfig(enabled=False)
+        )
+        monkeypatch.setattr(
+            service,
+            "resolve_scope_id",
+            lambda scope, _context: "legacy-project" if scope == "project" else None,
+        )
+
+        await service.store(
+            content="legacy native project note",
+            scope="project",
+            memory_type="reference",
+            key="legacy-note",
+            terminal_context=_make_terminal_context(),
+        )
+        record_project_alias("canonical-project", "legacy-project", "cwd_hash")
+
+        memory = await service.read_exact_key(
+            "legacy-note",
+            scope="project",
+            scope_id="legacy-project",
+            scan_all=True,
+        )
+
+        assert memory is not None
+        assert memory.content == "legacy native project note"
+
+    @pytest.mark.asyncio
+    async def test_native_project_exact_key_rejects_another_project(self, tmp_path, monkeypatch):
+        from cli_agent_orchestrator.services import memory_service, settings_service
+
+        service = MemoryService(base_dir=tmp_path / "native")
+        monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: True)
+        monkeypatch.setattr(
+            settings_service, "get_vault_config", lambda: VaultConfig(enabled=False)
+        )
+
+        await service.store(
+            content="project one note",
+            scope="project",
+            memory_type="reference",
+            key="shared-key",
+            terminal_context=_make_terminal_context(cwd=str(tmp_path / "project-one")),
+        )
+
+        assert (
+            await service.read_exact_key(
+                "shared-key",
+                scope="project",
+                scope_id="project-two",
+                scan_all=True,
+            )
+            is None
+        )
+
+    @pytest.mark.asyncio
+    async def test_native_session_exact_key_rejects_another_session(self, tmp_path, monkeypatch):
+        from cli_agent_orchestrator.services import memory_service, settings_service
+
+        service = MemoryService(base_dir=tmp_path / "native")
+        monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: True)
+        monkeypatch.setattr(
+            settings_service, "get_vault_config", lambda: VaultConfig(enabled=False)
+        )
+
+        await service.store(
+            content="session one note",
+            scope="session",
+            memory_type="reference",
+            key="shared-key",
+            terminal_context=_make_terminal_context(session_name="session-one"),
+        )
+
+        assert (
+            await service.read_exact_key(
+                "shared-key",
+                scope="session",
+                scope_id="session-two",
+                scan_all=True,
+            )
+            is None
+        )
+
+
+class TestReadExactKeyScopeOrder:
+    """Unscoped exact reads preserve the scope precedence before recency."""
+
+    @pytest.mark.asyncio
+    async def test_unscoped_exact_key_prefers_session_over_newer_global(
+        self, tmp_path, monkeypatch
+    ):
+        from cli_agent_orchestrator.services import memory_service, settings_service
+
+        service = MemoryService(base_dir=tmp_path / "native")
+        monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: True)
+        monkeypatch.setattr(
+            settings_service, "get_vault_config", lambda: VaultConfig(enabled=False)
+        )
+        session = await service.store(
+            content="session note",
+            scope="session",
+            memory_type="reference",
+            key="shared-key",
+            terminal_context=_make_terminal_context(),
+        )
+        _backdate_memory(
+            Path(session.file_path),
+            service,
+            "session",
+            "test-session",
+            "2020-01-01T00:00:00Z",
+        )
+        await service.store(
+            content="newer global note",
+            scope="global",
+            memory_type="reference",
+            key="shared-key",
+        )
+
+        session_memory = service._load_related_memory("shared-key", "session", "test-session")
+        global_memory = service._load_related_memory("shared-key", "global", None)
+        assert session_memory is not None
+        assert global_memory is not None
+        assert session_memory.updated_at < global_memory.updated_at
+
+        memory = await service.read_exact_key("shared-key", scan_all=True)
+
+        assert memory is not None
+        assert memory.content == "session note"
+
+
 class TestVaultScopeAuthority:
     """Configured vault mappings replace native visibility for their identity."""
 
@@ -1311,6 +1576,93 @@ class TestVaultScopeAuthority:
         monkeypatch.setattr(settings_service, "get_vault_config", lambda: config)
 
         assert await service.recall(search_mode="metadata", limit=10) == []
+
+    @pytest.mark.asyncio
+    async def test_unscoped_exact_key_hides_native_replica_for_index_disabled_mapping(
+        self, tmp_path, monkeypatch
+    ):
+        from cli_agent_orchestrator.services import memory_service, settings_service
+
+        service = MemoryService(base_dir=tmp_path / "native")
+        monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: True)
+        monkeypatch.setattr(
+            settings_service, "get_vault_config", lambda: VaultConfig(enabled=False)
+        )
+        await service.store(
+            content="retained native global replica",
+            scope="global",
+            memory_type="reference",
+            key="native-replica",
+        )
+
+        vault_root = tmp_path / "vault"
+        vault_root.mkdir()
+        config = VaultConfig(
+            enabled=True,
+            vaults=[
+                VaultSpec(
+                    id="scope-test",
+                    root=str(vault_root),
+                    managed_folder="CAO",
+                    mappings=[
+                        FolderMapping(folder="Mapped", scope="global", index=False),
+                        FolderMapping(
+                            folder="CAO", scope="agent", scope_id="writer", writable=True
+                        ),
+                    ],
+                )
+            ],
+        )
+        monkeypatch.setattr(settings_service, "get_vault_config", lambda: config)
+
+        assert await service.read_exact_key("native-replica", scan_all=True) is None
+
+    @pytest.mark.asyncio
+    async def test_unscoped_exact_key_rejects_vault_global_for_other_scope_id(
+        self, tmp_path, monkeypatch
+    ):
+        from cli_agent_orchestrator.services import memory_service, settings_service
+
+        vault_root = tmp_path / "vault"
+        vault_root.mkdir()
+        config = VaultConfig(
+            enabled=True,
+            vaults=[
+                VaultSpec(
+                    id="scope-test",
+                    root=str(vault_root),
+                    managed_folder="CAO",
+                    mappings=[
+                        FolderMapping(folder="Mapped", scope="global"),
+                        FolderMapping(
+                            folder="CAO", scope="agent", scope_id="writer", writable=True
+                        ),
+                    ],
+                )
+            ],
+        )
+        service = MemoryService(base_dir=tmp_path / "native")
+        monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: True)
+        monkeypatch.setattr(settings_service, "get_vault_config", lambda: config)
+        vault_memory = Memory(
+            id="global:vault-key",
+            key="vault-key",
+            memory_type="reference",
+            scope="global",
+            scope_id=None,
+            file_path=str(vault_root / "Mapped" / "vault-key.md"),
+            created_at=datetime(2025, 1, 1, tzinfo=timezone.utc),
+            updated_at=datetime(2025, 1, 1, tzinfo=timezone.utc),
+            content="vault global note",
+            source_kind="vault",
+        )
+
+        def load_vault_memory(*_args, **_kwargs):
+            return vault_memory
+
+        monkeypatch.setattr(service, "_load_related_vault_memory", load_vault_memory)
+
+        assert await service.read_exact_key("vault-key", scope_id="other", scan_all=True) is None
 
     @pytest.mark.asyncio
     async def test_unscoped_recall_only_uses_callers_project_vault_mapping(

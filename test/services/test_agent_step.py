@@ -70,6 +70,281 @@ def _patch_terminal_layer(
 
 
 class TestHappyPath:
+    def test_receipt_flag_is_sampled_once_before_reused_step(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        memory_write_receipt.record_after_store("reuse99", "previous", "global", "created", None)
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with (
+            create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(
+                settings_service, "is_memory_receipt_enabled", side_effect=[False, True]
+            ) as flag,
+            patch(
+                f"{_MODULE}.terminal_service.get_terminal_metadata",
+                return_value={"id": "reuse99", "provider": "kiro_cli", "engine": "v2"},
+            ),
+        ):
+            result = asyncio.run(
+                run_agent_step("kiro_cli", "dev", "x", reuse_terminal_id="reuse99")
+            )
+        assert flag.call_count == 1
+        assert result.memory_written is None
+
+    def test_watermark_read_failure_preserves_step_and_teardown(self, isolated_memory_db, caplog):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with (
+            create,
+            send as send_input,
+            delete as delete_terminal,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch.object(memory_write_receipt, "latest_event_id", side_effect=OSError("locked")),
+            patch(f"{_MODULE}.upsert_handoff_result") as persist,
+        ):
+            result = asyncio.run(run_agent_step("kiro_cli", "dev", "x", job_id="job-one"))
+        assert result.memory_receipt_error == "memory_receipt_unavailable"
+        send_input.assert_called_once()
+        delete_terminal.assert_called_once()
+        assert persist.call_args.kwargs["memory_receipt_error"] == "memory_receipt_unavailable"
+        assert "memory receipt watermark unavailable for abc12345: oserror" in caplog.text.lower()
+
+    def test_reuse_with_two_earlier_writes_reports_only_second_step(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        writes = iter((("earlier-one", "earlier-two"), ("current",)))
+
+        def write_during_step(*args, **kwargs):
+            for key in next(writes):
+                memory_write_receipt.record_after_store("reuse99", key, "global", "created", None)
+            return True
+
+        with (
+            create,
+            send as send_input,
+            delete,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch(
+                f"{_MODULE}.terminal_service.get_terminal_metadata",
+                return_value={"id": "reuse99", "provider": "kiro_cli", "engine": "v2"},
+            ),
+        ):
+            send_input.side_effect = write_during_step
+            first = asyncio.run(run_agent_step("kiro_cli", "dev", "x", reuse_terminal_id="reuse99"))
+            second = asyncio.run(
+                run_agent_step("kiro_cli", "dev", "y", reuse_terminal_id="reuse99")
+            )
+        assert [item["key"] for item in first.memory_written] == ["earlier-one", "earlier-two"]
+        assert [item["key"] for item in second.memory_written] == ["current"]
+
+    def test_receipt_is_per_step_and_persisted_before_teardown(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        worker_id = "abc12345"
+        memory_write_receipt.record_after_store(worker_id, "previous", "global", "created", None)
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+
+        def write_during_step(*args, **kwargs):
+            memory_write_receipt.record_after_store(worker_id, "current", "global", "created", None)
+            return True
+
+        with (
+            create,
+            send as send_input,
+            delete as delete_terminal,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch(f"{_MODULE}.upsert_handoff_result") as persist,
+        ):
+            send_input.side_effect = write_during_step
+            result = asyncio.run(run_agent_step("kiro_cli", "dev", "x", job_id="job-one"))
+
+        assert result.memory_written == [{"key": "current", "scope": "global", "op": "created"}]
+        assert persist.call_args.kwargs["memory_written"] == result.memory_written
+        delete_terminal.assert_called_once()
+
+    def test_receipt_watermark_is_read_off_event_loop(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import settings_service
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with (
+            create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch(f"{_MODULE}.asyncio.to_thread", wraps=asyncio.to_thread) as to_thread,
+        ):
+            asyncio.run(run_agent_step("kiro_cli", "dev", "x"))
+        assert any(
+            getattr(call.args[0], "__name__", "") == "read_watermark"
+            for call in to_thread.call_args_list
+        )
+
+    def test_receipt_read_failure_does_not_lose_handoff(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with (
+            create,
+            send,
+            delete as delete_terminal,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch.object(memory_write_receipt, "read_receipt", side_effect=OSError("locked")),
+            patch(f"{_MODULE}.upsert_handoff_result") as persist,
+        ):
+            result = asyncio.run(run_agent_step("kiro_cli", "dev", "x", job_id="job-one"))
+
+        assert result.memory_written is None
+        assert result.memory_receipt_error == "memory_receipt_unavailable"
+        assert persist.call_args.kwargs["memory_receipt_error"] == "memory_receipt_unavailable"
+        persist.assert_called_once()
+        delete_terminal.assert_called_once()
+
+    def test_reused_terminal_receipt_is_only_current_step(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        writes = iter(("first-step", "second-step"))
+
+        def write_during_step(*args, **kwargs):
+            memory_write_receipt.record_after_store(
+                "reuse99", next(writes), "global", "created", None
+            )
+            return True
+
+        with (
+            create,
+            send as send_input,
+            delete as delete_terminal,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch(
+                f"{_MODULE}.terminal_service.get_terminal_metadata",
+                return_value={"id": "reuse99", "provider": "kiro_cli", "engine": "v2"},
+            ),
+        ):
+            send_input.side_effect = write_during_step
+            first = asyncio.run(run_agent_step("kiro_cli", "dev", "x", reuse_terminal_id="reuse99"))
+            second = asyncio.run(
+                run_agent_step("kiro_cli", "dev", "y", reuse_terminal_id="reuse99")
+            )
+
+        assert [item["key"] for item in first.memory_written] == ["first-step"]
+        assert [item["key"] for item in second.memory_written] == ["second-step"]
+        delete_terminal.assert_not_called()
+
+    def test_restart_memory_mismatch_refuses_before_create(self):
+        from cli_agent_orchestrator.services.frozen_run_memory import MemoryChangedError
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with (
+            create as mocked_create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            get_wd,
+            wait,
+            status,
+            patch(f"{_MODULE}.launch_guard.check"),
+            patch(
+                f"{_MODULE}.frozen_run_memory.check_before_create",
+                side_effect=MemoryChangedError("Run admission memory changed after restart"),
+            ),
+            pytest.raises(StepExecutionError, match="memory changed"),
+        ):
+            asyncio.run(
+                run_agent_step(
+                    "kiro_cli", "dev", "task", env_vars={"CAO_WORKFLOW_RUN_ID": "script"}
+                )
+            )
+        mocked_create.assert_not_awaited()
+
+    def test_memory_mismatch_never_writes_spawn_edge(self, isolated_memory_db):
+        from cli_agent_orchestrator.clients import database
+        from cli_agent_orchestrator.clients.database import SpawnEdgeInput
+        from cli_agent_orchestrator.services.frozen_run_memory import MemoryChangedError
+
+        async def create_with_spawn_edge(*args, **kwargs):
+            assert kwargs["spawn_primitive"] == "workflow_step"
+            assert kwargs["lineage_run_id"] == "script"
+            database.create_launch_record(
+                terminal_id="unexpected-edge",
+                session_name="session",
+                provider="kiro_cli",
+                target_name="dev",
+                target_kind="installed",
+                launched_model=None,
+                model_honored=None,
+                spawn_edge=SpawnEdgeInput(
+                    "workflow_step",
+                    "root",
+                    None,
+                    None,
+                    "workflow",
+                    "script",
+                    "a" * 32,
+                    "b" * 16,
+                    None,
+                ),
+            )
+            return _fake_terminal("unexpected-edge")
+
+        with (
+            patch(
+                f"{_MODULE}.terminal_service.create_terminal",
+                new=AsyncMock(side_effect=create_with_spawn_edge),
+            ) as create,
+            patch(f"{_MODULE}.launch_guard.check"),
+            patch(
+                f"{_MODULE}.frozen_run_memory.check_before_create",
+                side_effect=MemoryChangedError("Run admission memory changed after restart"),
+            ),
+            pytest.raises(StepExecutionError, match="memory changed"),
+        ):
+            asyncio.run(
+                run_agent_step(
+                    "kiro_cli",
+                    "dev",
+                    "task",
+                    env_vars={"CAO_WORKFLOW_RUN_ID": "script"},
+                    spawn_primitive="workflow_step",
+                    lineage_run_id="script",
+                )
+            )
+        assert database.list_spawn_edges() == []
+        create.assert_not_awaited()
+
     def test_an_empty_frozen_block_is_passed_to_suppress_live_memory(self):
         create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
         with (
@@ -1088,6 +1363,141 @@ class TestPromptDeliveryVerification:
         m_out.assert_not_called()
 
 
+class TestUserWaitingTimeout:
+    @staticmethod
+    def _wait(samples, *, timeout_excludes_waiting=False, max_waiting=None):
+        from cli_agent_orchestrator.services.agent_step import _wait_for_completion
+
+        now = 0.0
+
+        def get_status(_terminal_id):
+            nonlocal now
+            now, status = next(samples)
+            return status
+
+        with (
+            patch(f"{_MODULE}.time") as clock,
+            patch(f"{_MODULE}.status_monitor.get_status", side_effect=get_status),
+            patch(f"{_MODULE}._COMPLETION_POLL_INTERVAL", 0),
+        ):
+            clock.monotonic.side_effect = lambda: now
+            return asyncio.run(
+                _wait_for_completion(
+                    "worker",
+                    timeout=5,
+                    timeout_excludes_waiting=timeout_excludes_waiting,
+                    max_waiting=max_waiting,
+                )
+            )
+
+    def test_long_wait_is_excluded_only_when_enabled(self):
+        samples = [
+            (0, TerminalStatus.PROCESSING),
+            (1, TerminalStatus.WAITING_USER_ANSWER),
+            (7, TerminalStatus.WAITING_USER_ANSWER),
+            (8, TerminalStatus.PROCESSING),
+            (9, TerminalStatus.COMPLETED),
+        ]
+
+        assert self._wait(iter(samples), timeout_excludes_waiting=True) == 7
+        with pytest.raises(StepExecutionError, match="did not complete within 5s") as error:
+            self._wait(iter(samples))
+        assert error.value.kind == "timeout"
+
+    def test_waiting_cap_is_cumulative_across_prompts(self):
+        samples = iter(
+            [
+                (0, TerminalStatus.PROCESSING),
+                (2, TerminalStatus.WAITING_USER_ANSWER),
+                (3, TerminalStatus.PROCESSING),
+                (5, TerminalStatus.WAITING_USER_ANSWER),
+            ]
+        )
+
+        with pytest.raises(StepExecutionError, match="user-wait limit of 4s") as error:
+            self._wait(samples, timeout_excludes_waiting=True, max_waiting=4)
+        assert error.value.kind == "timeout"
+
+
+class TestWaitingPolicyReachesTheRealChain:
+    """Round-3 review (PR #1337, F1): every test above that exercises the waiting
+    policy calls ``_wait_for_completion`` DIRECTLY, so a field dropped BETWEEN the
+    route and the wait — the fingerprint preimage, the wait call itself, the
+    returned result — would pass CI while silently breaking replay matching or the
+    user-wait budget. These run the REAL ``run_agent_step`` over the faked
+    terminal layer and assert the policy arrives at all three."""
+
+    @staticmethod
+    def _run(policy_kwargs, status_sequence=None):
+        import cli_agent_orchestrator.services.agent_step as agent_step_module
+
+        if status_sequence is None:
+            status_sequence = [
+                TerminalStatus.PROCESSING,
+                TerminalStatus.WAITING_USER_ANSWER,
+                TerminalStatus.COMPLETED,
+            ]
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer(
+            status_sequence=status_sequence
+        )
+        real_compute = agent_step_module.compute
+        real_wait = agent_step_module._wait_for_completion
+        compute_fields = []
+        wait_kwargs = []
+
+        def _recording_compute(fields):
+            compute_fields.append(fields)
+            return real_compute(fields)
+
+        async def _recording_wait(*args, **kwargs):
+            wait_kwargs.append(kwargs)
+            return await real_wait(*args, **kwargs)
+
+        with (
+            create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            get_wd,
+            wait,
+            status,
+            patch(f"{_MODULE}.compute", new=_recording_compute),
+            patch(f"{_MODULE}._wait_for_completion", new=_recording_wait),
+            patch(f"{_MODULE}._COMPLETION_POLL_INTERVAL", 0),
+        ):
+            result = asyncio.run(run_agent_step("kiro_cli", "dev", "x", **policy_kwargs))
+        return result, compute_fields, wait_kwargs
+
+    def test_the_opt_in_policy_reaches_fingerprint_wait_and_result(self):
+        result, compute_fields, wait_kwargs = self._run(
+            dict(timeout_excludes_waiting=True, max_waiting=400.0)
+        )
+
+        # The fingerprint preimage carries the opt-in policy — the two components
+        # only a waiting-aware call appends (dropping either forks replay identity).
+        assert compute_fields[-1].timeout_excludes_waiting is True
+        assert compute_fields[-1].max_waiting == 400.0
+        # The completion wait is called with the same policy...
+        assert wait_kwargs[-1]["timeout_excludes_waiting"] is True
+        assert wait_kwargs[-1]["max_waiting"] == 400.0
+        # ...and the WAITING_USER_ANSWER poll it attributed lands in the result.
+        assert result.waited_seconds > 0
+
+    def test_the_default_policy_keeps_the_waiting_unaware_shape(self):
+        result, compute_fields, wait_kwargs = self._run(
+            {}, status_sequence=[TerminalStatus.PROCESSING, TerminalStatus.COMPLETED]
+        )
+
+        assert compute_fields[-1].timeout_excludes_waiting is False
+        assert compute_fields[-1].max_waiting is None
+        assert wait_kwargs[-1]["timeout_excludes_waiting"] is False
+        assert wait_kwargs[-1]["max_waiting"] is None
+        # No WAITING_USER_ANSWER poll ran, so nothing is attributed — the shape a
+        # waiting-unaware caller's envelope omits the key for.
+        assert result.waited_seconds == 0.0
+
+
 class TestInterruptibleCancel:
     """#409b: an in-flight completion wait is interruptible via cancel_event, so a
     hung step (never settling) becomes cancellable rather than boundary-only."""
@@ -1287,7 +1697,11 @@ def test_extraction_error_prefix_preserves_type_cause_and_owned_teardown(rejecte
     assert type(raised.value) is error_type
     assert str(raised.value) == "terminal abc12345: no publishable response"
     assert raised.value.__cause__ is original
+    # Issue #1261 (b): the worker id travels as a field, so the route never has to
+    # read it back out of the message text.
+    assert original.terminal_id is None
     exited.assert_called_once_with("abc12345")
+    assert raised.value.terminal_id == exited.call_args[0][0]
     deleted.assert_called_once_with("abc12345", registry=None, end_reason="deleted")
 
 
@@ -1481,6 +1895,60 @@ class TestInBandProviderError:
         ):
             result = asyncio.run(run_agent_step("codex", "dev", "x"))
 
+        assert result.status == TerminalStatus.COMPLETED
+        assert result.last_message == refusal
+
+    def test_codex_daybreak_ownership_is_read_from_a_rendered_pane(self):
+        """A family told apart by its column (Codex ``content_filtered``) is judged on
+        a rendered pane read, never on the raw stream; other families keep the raw
+        buffer."""
+        refusal = "ⓘ This content can’t be shown\n  Apply for Daybreak: https://example.test"
+        rendered = f"› Audit auth\n{refusal}\n› "
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer(
+            output=refusal
+        )
+        raw = MagicMock(side_effect=AssertionError("the raw stream must not decide"))
+        with (
+            create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch(f"{_MODULE}.terminal_service.get_output_context", raw, create=True),
+            patch(
+                f"{_MODULE}.terminal_service.get_rendered_output_context",
+                return_value=rendered,
+                create=True,
+            ) as rendered_read,
+        ):
+            with pytest.raises(StepExecutionError, match="content_filtered"):
+                asyncio.run(run_agent_step("codex", "dev", "x"))
+        rendered_read.assert_called_once_with("abc12345")
+        raw.assert_not_called()
+
+    def test_codex_daybreak_quoted_in_a_rendered_reply_is_an_answer(self):
+        refusal = "ⓘ This content can’t be shown"
+        rendered = f"› Quote it\n•\n  {refusal}\n› "
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer(
+            output=refusal
+        )
+        with (
+            create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch(
+                f"{_MODULE}.terminal_service.get_rendered_output_context",
+                return_value=rendered,
+                create=True,
+            ),
+        ):
+            result = asyncio.run(run_agent_step("codex", "dev", "x"))
         assert result.status == TerminalStatus.COMPLETED
         assert result.last_message == refusal
 

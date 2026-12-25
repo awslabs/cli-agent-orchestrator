@@ -1,0 +1,5 @@
+──────────────────────────────────────────────────────────────────────────────────
+* CAO launch mode retains this draft once.
+──────────────────────────────────────────────────────────────────────────────────
+  ➜ qwen-fixture-ws · fixture-local-model
+  YOLO mode (shift + tab to cycle)

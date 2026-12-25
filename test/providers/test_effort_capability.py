@@ -22,7 +22,12 @@ from cli_agent_orchestrator.providers.kiro_cli import KiroCliProvider
 from cli_agent_orchestrator.providers.kiro_launch_home import KiroLaunch
 from cli_agent_orchestrator.providers.manager import ProviderManager
 
-DECLARED = {ProviderType.CLAUDE_CODE.value, ProviderType.CODEX.value, ProviderType.KIRO_CLI.value}
+DECLARED = {
+    ProviderType.CLAUDE_CODE.value,
+    ProviderType.CODEX.value,
+    ProviderType.KIRO_CLI.value,
+    ProviderType.VIBE.value,
+}
 # Kiro declares it for an ephemeral helper only, so an installed "worker" is never one.
 HONORED_FOR_AN_INSTALLED_PROFILE = DECLARED - {ProviderType.KIRO_CLI.value}
 # A reserved ephemeral name, as create gives a helper.
@@ -91,6 +96,18 @@ def test_codex_honors_effort_and_its_command_carries_it():
     item = 'model_reasoning_effort="high"'
     assert args.count(item) == 1 and args[args.index(item) - 1] == "-c"
     assert CodexProvider.honors_effort("worker", profile) is True
+
+
+def test_vibe_honors_effort_and_its_command_carries_it(tmp_path, monkeypatch):
+    """Vibe declares effort, and its launch command passes it to ``--thinking``."""
+    from cli_agent_orchestrator.providers import vibe_cli
+
+    monkeypatch.setattr(vibe_cli, "CAO_HOME_DIR", tmp_path)
+    monkeypatch.setattr(vibe_cli.shutil, "which", lambda _name: "/usr/bin/vibe")
+    provider = vibe_cli.VibeCliProvider("tid", "sess", "win", None, effort="high")
+    args = shlex.split(provider._build_command())
+    assert args[args.index("--thinking") + 1] == "high"
+    assert vibe_cli.VibeCliProvider.honors_effort("worker", _profile()) is True
 
 
 def test_kiro_honors_effort_for_a_helper_whose_v3_command_carries_it():

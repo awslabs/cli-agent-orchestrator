@@ -49,6 +49,7 @@ MODULES: dict[str, Optional[tuple[str, tuple[str, ...]]]] = {
     "providers.claude_code": ("ClaudeCodeProvider", ("t", "s", "w")),
     "providers.codex": ("CodexProvider", ("t", "s", "w")),
     "providers.kiro_cli": ("KiroCliProvider", ("t", "s", "w", "developer")),
+    "providers.vibe_cli": ("VibeCliProvider", ("t", "s", "w")),
     # Classifies the same providers' prompts, with their patterns.
     "services.agui.handoff_approval": None,
 }
@@ -76,6 +77,7 @@ REGISTRY: dict[str, tuple[str, int]] = {
     "codex._IDLE_PROMPT_STRICT_RE": ("search", 0),
     "codex.TUI_PROGRESS_PATTERN": ("search", re.MULTILINE),
     "codex.TUI_FOOTER_PATTERN": ("search", 0),
+    "codex._BACKGROUND_TERMINALS_RE": ("fullmatch", 0),
     "codex.UPDATE_DIALOG_PATTERN": ("search", 0),
     "codex.STARTUP_ACTIVITY_PATTERN": ("search", re.MULTILINE),
     "codex._CONFIG_PROFILE_ERROR_COMPACT": ("search", 0),
@@ -101,6 +103,9 @@ REGISTRY: dict[str, tuple[str, int]] = {
     "kiro_cli._V3_UPSELL_OPTIONS[0]": ("match", 0),
     "kiro_cli._V3_UPSELL_OPTIONS[1]": ("match", 0),
     "kiro_cli._V3_UPSELL_OPTIONS[2]": ("match", 0),
+    # vibe_cli
+    "vibe_cli._PROGRAM_STATUS_PATTERN": ("finditer", 0),
+    "vibe_cli._OSC_TERMINATOR_RE": ("search", 0),
 }
 
 _FRAGMENT = "A fragment, never applied on its own: it is spliced into {}, which is registered."
@@ -238,6 +243,21 @@ def test_registered_pattern_is_linear_where_it_is_used(name):
     assert growth == [], f"{name} ({mode}) does not grow linearly on: {growth[:3]}"
 
 
+@pytest.mark.parametrize(
+    ("notice", "matches"),
+    [
+        ("1 background terminal running · /ps to view · /stop to close", True),
+        ("  2 background terminals running · /ps to view · /stop to close  ", True),
+        ("prefix 1 background terminal running · /ps to view · /stop to close", False),
+        ("1 background terminal running · /ps to view · /stop to close extra", False),
+        ("1 background terminal running", False),
+    ],
+)
+def test_background_terminals_notice_fullmatch(notice, matches):
+    pattern = DISCOVERED["codex._BACKGROUND_TERMINALS_RE"]
+    assert bool(re.fullmatch(pattern, notice)) is matches
+
+
 @pytest.mark.parametrize("name", sorted(set(DISCOVERED) - set(REGISTRY) - set(EXEMPT)))
 def test_unregistered_pattern_passes_the_strict_check(name):
     issues = _strict_issues(DISCOVERED[name])
@@ -275,6 +295,7 @@ def test_discovery_sees_every_kind_of_pattern():
         "codex.TUI_PROGRESS_PATTERN",
         "kiro_cli.KiroCliProvider()._new_tui_header_pattern",
         "kiro_cli.KiroCliProvider()._idle_prompt_pattern",
+        "vibe_cli._PROGRAM_STATUS_PATTERN",
         # The AG-UI approval classifier: a provider pattern it applies under
         # its own name, and one of its own.
         "handoff_approval.KIRO_TUI_PATTERN",

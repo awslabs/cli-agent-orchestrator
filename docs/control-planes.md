@@ -40,6 +40,8 @@ machine; `cao fleet` and `cao worker` reach the same routes on a *remote*
 The browser dashboard is bundled with `cao-server` and is the simplest surface
 for interactively inspecting sessions and terminals. Its setup, remote-access,
 and frontend-development details live in the [Web UI guide](web-ui.md).
+To see and steer sessions from the Kiro Crew dashboard instead, use the CAO
+Shelf App described in the [Kiro Crew guide](kiro-crew.md).
 
 ## Shell CLI
 
@@ -83,7 +85,7 @@ this machine. `cao fleet shutdown` releases workers in a cluster, and the
 sessions inside them go with the workers.
 
 In CAO docs, "fleet" names three different things: the machines coordinated by
-`examples/fleet` (`fleet.json`, `cao-ops-mcp`), the Kubernetes worker cluster that
+`examples/deploy/fleet` (`fleet.json`, `cao-ops-mcp`), the Kubernetes worker cluster that
 `cao fleet` manages through a worker broker, and the sessions and terminals one
 `cao-server` can see (the AG-UI "fleet snapshot"). Only the second is meant in
 this section.
@@ -105,7 +107,7 @@ also answers the question a deleted pod cannot: why a worker is gone.
 The cluster side is a reference implementation rather than part of CAO: the
 commands speak four HTTP routes and know nothing about Kubernetes, so any
 scheduler that serves those routes can be driven by them. See
-[`examples/cao-clusters/kubernetes/eks/`](../examples/cao-clusters/kubernetes/eks/)
+[`examples/deploy/eks/`](../examples/deploy/eks/)
 for the broker, the manifests, and the contract itself.
 
 ## `cao-ops-mcp` server
@@ -137,6 +139,12 @@ For Claude Code, add this stdio server to `.mcp.json`:
 }
 ```
 
+This is the operator setup: the client runs outside CAO, the server sees no
+`CAO_TERMINAL_ID`, and no grant is needed. A `cao-ops-mcp-server` process that
+does see `CAO_TERMINAL_ID` (one started inside a CAO terminal) is gated on that
+terminal's allowlist and needs `@cao-ops-mcp-server`; see
+[Tool Restrictions](tool-restrictions.md#cao-ops-mcp-server-gates-the-operations-control-plane-separately).
+
 For other MCP clients, configure the equivalent stdio command:
 
 ```bash
@@ -166,7 +174,7 @@ are the source of truth when the server surface changes.
 
 For a runnable walkthrough of the full lifecycle — discover, launch, poll for
 readiness, follow up, read output, shut down — see
-[`examples/ops-mcp/`](../examples/ops-mcp/). It also documents the boundary
+[`examples/integrations/ops-mcp/`](../examples/integrations/ops-mcp/). It also documents the boundary
 between this external plane and in-session orchestration, and the readiness
 polling that `launch_session` requires because it returns before the provider is
 up.
@@ -176,6 +184,7 @@ Choose the surface by caller:
 | Caller | Preferred surface |
 |---|---|
 | Human in a browser | Web UI |
+| Human in the Kiro Crew dashboard or a Kiro Crew chat | [CAO Shelf](kiro-crew.md) |
 | Shell script, CI step, or cron job | `cao session` |
 | External MCP-capable agent | `cao-ops-mcp` |
 | Agent that can execute shell but not MCP | `cao session` through the skill |
@@ -192,12 +201,13 @@ which are portable packages of skills and MCP servers.
 
 The [event plugins guide](plugins.md) owns installation, supported events,
 troubleshooting, and authoring. The
-[`cao-plugin` skill](../skills/cao-plugin/SKILL.md) provides guided
+[`cao-event-plugin` skill](../skills/cao-event-plugin/SKILL.md) provides guided
 scaffolding.
 
 ## Related reading
 
 - [Web UI](web-ui.md)
+- [Kiro Crew and the CAO Shelf](kiro-crew.md)
 - [HTTP API and PTY WebSocket](api.md)
 - [Event Plugin guide](plugins.md)
 - [Session-management skill](../skills/cao-session-management/SKILL.md)

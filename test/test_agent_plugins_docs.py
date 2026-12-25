@@ -29,7 +29,10 @@ vocabulary rule itself; this file owns the operator-facing claims.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -104,9 +107,22 @@ class TestPrerequisitesAndPosture:
         The cross-check, not the string match, is the point: if the default host
         or port ever changes, this fails rather than leaving the doc quietly wrong.
         """
-        from cli_agent_orchestrator.constants import SERVER_HOST, SERVER_PORT
-
-        assert f"{SERVER_HOST}:{SERVER_PORT}" in _text(AGENT_PLUGINS_DOC)
+        child_env = os.environ.copy()
+        child_env.pop("CAO_API_HOST", None)
+        child_env.pop("CAO_API_PORT", None)
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from cli_agent_orchestrator.constants import SERVER_HOST, SERVER_PORT; "
+                "print(f'{SERVER_HOST}:{SERVER_PORT}')",
+            ],
+            env=child_env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout.strip() in _text(AGENT_PLUGINS_DOC)
 
     def test_states_the_localhost_only_posture(self) -> None:
         """Requirement 22.7."""

@@ -36,7 +36,7 @@ This will:
 2. After you confirm, open a tmux window with the agent running
 3. The agent starts processing in its terminal
 
-:::info The `cao-` prefix
+:::info[The `cao-` prefix]
 CAO prefixes every session with `cao-`, so `--session-name my-session` creates a
 session named **`cao-my-session`**. Later commands (`cao session status`,
 `cao session send`, `cao shutdown --session`) take the full prefixed name — pass
@@ -44,7 +44,7 @@ session named **`cao-my-session`**. Later commands (`cao session status`,
 `cao session list` any time you need the exact name.
 :::
 
-:::tip Choosing a provider
+:::tip[Choosing a provider]
 The `--provider` flag tells CAO which AI CLI to use. If you omit `--provider`, CAO uses the profile's `provider:` field, falling back to `kiro_cli`. Otherwise, specify whichever CLI you have installed:
 - `--provider claude_code` — for Claude Code
 - `--provider codex` — for OpenAI Codex
@@ -62,7 +62,7 @@ Run `cao profile list` to see all available profiles.
 | `--headless` | Run detached — don't attach to the tmux window |
 | `--provider` | AI CLI provider. Defaults to the profile's `provider:` field, then `kiro_cli` |
 | `--engine` | Kiro CLI only: `v2` or `v3` ([preview](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/kiro-cli.md#kiro-v3-preview)). Default: the profile's `engine`, else `v2` |
-| `--async` | Send the message and return immediately |
+| `--async` | With `--headless` and a message: return once the message is confirmed delivered, without waiting for the task to finish |
 | `--yolo` | **[DANGEROUS]** Unrestricted tool access, skips all prompts |
 | `--allowed-tools` | Override allowed tools for this session (repeatable) |
 | `--auto-approve` | Skip the launch confirmation prompt |

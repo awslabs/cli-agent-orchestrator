@@ -1,6 +1,7 @@
 # Composer fixtures (issue #78 recovery)
 
-Real `tmux capture-pane -p` snapshots (150x50, escapes stripped, the same view
+The Claude Code and Kiro CLI fixtures below are real `tmux capture-pane -p`
+snapshots (150x50, escapes stripped, the same view
 `get_history(strip_escapes=True, visible_only=True)` gives
 `extract_current_composer`) of a TUI holding an UNSUBMITTED message: the text
 was pasted with `tmux paste-buffer -p` (bracketed paste) and Enter was never
@@ -29,6 +30,77 @@ The pasted texts:
 Kiro's header row (`<agent> · <model> · ◔ N% · <auth>`) differs between these
 captures and the 2.25 fixtures (`developer · auto · ◔ 11% · auth ok`), so the
 composer reader anchors on the last separator and the `›` row, not the header.
+
+## Kimi Code composer (issue #1494)
+
+These excerpts were captured on macOS with tmux 3.8a at 110 columns.
+The welcome banner and blank viewport padding are omitted. The footer
+uses a sample directory.
+
+- Kimi Code 2.3.3 shows the same message after a local HTTP stub answered
+  (`233_done`) and after it was pasted again (`233_repeated`). A submitted
+  message starts with `❯`. The editable prompt still uses `>`.
+
+The other excerpts show Kimi Code 0.23.4.
+
+- `transcript_only` shows MSG1 after submission to a local HTTP stub returning
+  the fixed answer "Done.". In `transcript_and_draft`, MSG1 was pasted again
+  with `tmux paste-buffer -p`, without pressing Enter.
+- `wrapped` shows MSG2. `multiline` shows the migration example with two leading
+  spaces on the second line and a blank line before the last one.
+- `collapsed` shows a 29-line paste rendered as a token instead of its text.
+
+## Antigravity CLI composer (issue #1494)
+
+The `agy_composer_*.txt` excerpts were captured on macOS on 2026-11-27 with
+`agy` 1.5.18 and `tmux capture-pane -p` at 100×35. Banner rows and blank viewport
+padding were omitted. Drafts were inserted with `tmux paste-buffer -p`.
+
+- `empty` and `draft` show the same fresh composer before and after a paste.
+- `transcript_only` and `transcript_and_draft` show a completed PONG exchange
+  with an empty composer and then with the same message pasted again.
+- `multiline` and `wrapped_with_blank` show the indentation of continuation
+  rows, a soft-wrapped line, and a blank line inside the composer.
+- `agy_workspace_trust_dialog.txt` shows the folder picker before the composer
+  is available, with the workspace path omitted.
+
+When text is in the composer, the shortcuts hint disappears. The footer can
+then be empty or show only the right-aligned model name.
+
+## Qwen Code composer (issue #1494)
+
+The six Ask-permissions fixtures came from Qwen Code 0.28.0 on Linux x86-64,
+Node.js 24.24.0, and a 115×35 PTY rendered by pyte 0.8.2 on 2026-12-18.
+The Linux capture sandbox blocked the local Unix socket needed by tmux.
+These are rendered PTY viewports, not `tmux capture-pane` snapshots. Each
+fixture contains the end of the viewport; earlier banner rows and blank
+padding were omitted.
+
+Qwen ran with `--safe-mode`, a throwaway home and working directory, a
+dummy credential, and an unreachable loopback endpoint. IPv4/IPv6 socket
+creation was blocked. A deliberate offline connection error put the first
+prompt in the transcript without contacting a model. The retained drafts
+were inserted with bracketed paste without Enter.
+
+- empty / draft: the same bordered prompt before and after the offline paste.
+- transcript_only / transcript_and_draft: the same synthetic text in history,
+  then both in history and in the current composer.
+- multiline: two literal lines with an empty visual row between them.
+- slash_picker: Qwen's actual command suggestions replace the ready footer.
+
+The three `launch_*` fixtures came from Qwen Code 0.28.0 on 2026-12-19
+with Node.js 24.24.0 and an 82×35 Linux PTY, rendered by pyte 0.8.2. The
+Qwen provider built its usual launch command, including `--approval-mode
+yolo`, with a synthetic model and a fresh journal. There was no CAO agent
+profile, real credential, or network access. These captures have the `*`
+prompt and YOLO mode footer. The empty and ordinary draft views fit one
+input row. For `launch_wrapped`, one logical line was pasted without Enter;
+Qwen displayed it across three rows. The fixture preserves those visual
+row breaks. The tests assert the extracted rows and verify that the inbox's
+normalized trailing probe still matches the original, unwrapped message.
+
+Older empty-prompt variants are additionally covered by the existing
+Qwen 0.19.8 and 0.28.0 status fixtures.
 
 ## Status-area fixtures (PR #975, P2-1)
 
@@ -63,3 +135,25 @@ row and the `❯ Press up to edit queued messages` placeholder fills it, so the
 raw walk never finds the input box. `TestLiveCaptureFixtures` asserts that
 verdict as-is rather than skipping it, so the gap is recorded; accepting the
 placeholder is a follow-up.
+
+## Collapsed pastes (a new worker's first task)
+
+Real `tmux capture-pane -p` snapshots at 220x50, taken on Linux on 2026-12-22 with
+tmux 3.4. The text was pasted as CAO pastes below tmux 3.7: hand-wrapped
+`ESC[200~ … ESC[201~` through `load-buffer` and `paste-buffer -r`. Enter was not
+sent, and the capture was taken 2 s after the paste. The texts are made up, and every line is numbered. The
+test folder's path is replaced by `<test-folder>` padded to the same length.
+
+| File | TUI | Composer content |
+|------|-----|------------------|
+| `claude_code_composer_paste_token.txt` | Claude Code 2.1.356 (Bedrock) | 300 lines, 30,000 characters, shown as `[Pasted text #4 +299 lines]` |
+| `kiro_cli_tui_composer_paste_token.txt` | kiro-cli 3.9.0, v2 engine | the same text, shown as `300 lines ▸   Press Tab to expand` |
+| `kiro_cli_tui_composer_two_paste_tokens.txt` | kiro-cli 3.9.0, v2 engine | a 10-line paste that Ctrl+C did not clear, then the 300-line one: `10 lines ▸  300 lines ▸` |
+| `codex_composer_paste_token.txt` | codex-cli 0.177.4 | the same text, shown as `[Pasted Content 30000 chars]` |
+| `codex_composer_draft.txt` | codex-cli 0.177.4 | 10 lines, 612 characters, shown in full |
+| `codex_composer_empty.txt` | codex-cli 0.177.4 | an empty box under the end of an earlier turn |
+| `codex_composer_unreadable.txt` | none (made up, not captured) | two transcript rows and no input box, so the reader returns None |
+
+Claude Code collapses a paste of 7 lines or more. Kiro collapses at 10 lines; the
+older fixtures above show 3 and 5 lines in full. Codex shows 612 characters in full and
+collapses 30,000. One Enter submitted the 30,000-character paste on all three.

@@ -31,6 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowDown, ArrowUp, Info, ListChecks, Loader2, Plus, Save, Trash2, Workflow, X } from 'lucide-react'
 import { api, type ApiError, type ProviderInfo, type WorkflowDefRow, type WorkflowValidation, type WorkflowWriteResult } from '../../api'
 import { useStore } from '../../store'
+import { useModalPresence } from '../useModalPresence'
 import { useGeneration, type GenerationToken } from '../../hooks/useGeneration'
 import { ValidationFindings } from '../ValidationFindings'
 import { ConfirmModal } from '../ConfirmModal'
@@ -40,14 +41,20 @@ import { isYamlWorkflow } from './WorkflowLauncher'
 import {
   INPUT_TYPES,
   NAME_RE,
+  appendStep,
   applyDeclaredParams,
   applyStepPatch,
+  conditionLabel,
   dropDeclaredParams,
+  dropStep,
   errorsUnder,
+  followRenames,
   fromSpec,
+  namesAt,
+  namesBefore,
   newInput,
   newStep,
-  nextStepId,
+  nextLabel,
   readDeclaredParams,
   toYaml,
   validateBuilder,
@@ -223,10 +230,11 @@ function FutureRunsNote() {
 }
 
 /**
- * What a YAML workflow cannot do, so nobody builds one expecting it to. The engine
- * reserves branching, loops and parallel modes, a step's answer reaches a later step
- * only through output_schema, which the builder has no field for, and a run that uses
- * assign or send_message is refused.
+ * What a YAML workflow cannot do, so nobody builds one expecting it to. Each step says
+ * where the run goes after it (`next`), a step can run only when one comparison against
+ * an earlier step's answer holds, and a prompt can use an earlier step's answer. The
+ * engine reserves loops and parallel modes, and a run that uses assign or send_message
+ * is refused.
  */
 function YamlLimitsNote() {
   return (
@@ -237,10 +245,14 @@ function YamlLimitsNote() {
     >
       <Info size={14} className="mt-0.5 shrink-0 text-gray-400" aria-hidden="true" />
       <div className="min-w-0 space-y-1">
-        <p>A YAML workflow runs a fixed list of steps, one at a time, in order. Workflows made here cannot:</p>
+        <p>
+          A YAML workflow runs a list of steps, one at a time. Each step says where the run goes after it: on to a
+          step below it, into a decision between paths, or to the end of the run. A step can run only when an earlier
+          step's answer matches a value. Workflows made here cannot:
+        </p>
         <ul className="list-disc space-y-0.5 pl-5">
-          <li>branch on a condition, loop, or run steps in parallel</li>
-          <li>pass one step's answer to a later step</li>
+          <li>loop, or run steps in parallel</li>
+          <li>decide on more than one comparison, such as this and that</li>
           <li>run assign or send_message steps, which are not built yet</li>
         </ul>
         <p>
@@ -261,6 +273,7 @@ function YamlLimitsNote() {
 }
 
 export function WorkflowBuilder(props: WorkflowBuilderProps) {
+  useModalPresence()
   const { onClose, onSaved } = props
   const editing = props.mode === 'edit'
   const editName = props.mode === 'edit' ? props.name : ''
@@ -547,13 +560,41 @@ export function WorkflowBuilder(props: WorkflowBuilderProps) {
   const removeInput = (i: number) => setInputs(rows => rows.filter((_, j) => j !== i))
 
   // Steps.
+  // A step's new id, or a renamed answer field, carries the later steps' conditions
+  // along (followRenames), so renaming a step does not break a branch on it.
+  // An id cleared to empty is remembered per card, so typing a new one moves the
+  // `next` targets from the old id. The map is only written, never cleared, so
+  // the updater stays safe to run twice.
+  const clearedIds = useRef(new Map<number, string>())
   const updateStep = (key: number, patch: StepPatch) =>
-    setCards(cs => cs.map(c => (c.key === key ? { ...c, step: applyStepPatch(c.step, patch) } : c)))
+    setCards(cs => {
+      const card = cs.find(c => c.key === key)
+      if (!card) return cs
+      const after = applyStepPatch(card.step, patch)
+      if (card.step.id !== '' && after.id === '') clearedIds.current.set(key, card.step.id)
+      const formerId = card.step.id === '' ? clearedIds.current.get(key) : undefined
+      const steps = followRenames(cs.map(c => (c.key === key ? after : c.step)), card.step, after, formerId)
+      return cs.map((c, i) => (steps[i] === c.step ? c : { ...c, step: steps[i] }))
+    })
+  // A new step is pointed at by the step above it, so the list reads as one
+  // path; removing a step bridges whatever pointed at it to where it went.
   const addStep = () => {
     const key = nextKey.current++
-    setCards(cs => [...cs, { key, step: newStep(nextStepId(cs.map(c => c.step))) }])
+    setCards(cs => {
+      const steps = appendStep(cs.map(c => c.step))
+      return [
+        ...cs.map((c, i) => (steps[i] === c.step ? c : { ...c, step: steps[i] })),
+        { key, step: steps[steps.length - 1] },
+      ]
+    })
   }
-  const removeStep = (key: number) => setCards(cs => cs.filter(c => c.key !== key))
+  const removeStep = (key: number) =>
+    setCards(cs => {
+      const index = cs.findIndex(c => c.key === key)
+      if (index < 0) return cs
+      const steps = dropStep(cs.map(c => c.step), index)
+      return cs.filter((_, i) => i !== index).map((c, i) => (steps[i] === c.step ? c : { ...c, step: steps[i] }))
+    })
   const moveStep = (index: number, delta: -1 | 1) =>
     setCards(cs => {
       const j = index + delta
@@ -817,6 +858,9 @@ export function WorkflowBuilder(props: WorkflowBuilderProps) {
                           index={i}
                           errors={errorsUnder(shown, `steps.${i}`)}
                           providers={providers}
+                          earlier={namesBefore(wf.steps, i)}
+                          readable={namesAt(wf.steps, i)}
+                          below={wf.steps.slice(i + 1).map(s => s.id)}
                           onChange={patch => updateStep(card.key, patch)}
                         />
                       </li>
@@ -846,7 +890,14 @@ export function WorkflowBuilder(props: WorkflowBuilderProps) {
                   <div className={yamlEdited ? 'opacity-50' : undefined}>
                     <WorkflowFlow
                       label="Flow preview"
-                      steps={wf.steps.map(s => ({ id: s.id, call: s.call, agent: s.agent, provider: s.provider }))}
+                      steps={wf.steps.map(s => ({
+                        id: s.id,
+                        call: s.call,
+                        agent: s.agent,
+                        provider: s.provider,
+                        condition: conditionLabel(s.condition),
+                        next: nextLabel(s.next),
+                      }))}
                     />
                   </div>
                 </section>
@@ -900,13 +951,15 @@ export function WorkflowBuilder(props: WorkflowBuilderProps) {
               </p>
             )}
             {validation && (
-              <div role="status" className={validation.status === 'fail' ? 'text-red-300' : validation.status === 'pass_reserved' ? 'text-amber-200' : 'text-emerald-300'}>
+              <div role="status" className={validation.status === 'fail' ? 'text-red-300' : validation.status === 'pass_reserved' || validation.status === 'upgrade_required' ? 'text-amber-200' : 'text-emerald-300'}>
                 <p className="font-medium">
                   {validation.status === 'fail'
                     ? 'Validation failed.'
                     : validation.status === 'pass_reserved'
                       ? 'Valid. It uses constructs that are not built yet, so it saves but a run is refused until they are built.'
-                      : 'Valid.'}
+                      : validation.status === 'upgrade_required'
+                        ? 'Valid, but written in an older format. Upgrade it before it can run.'
+                        : 'Valid.'}
                 </p>
                 <div className="mt-1">
                   <ValidationFindings

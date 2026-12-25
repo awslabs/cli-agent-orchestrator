@@ -7,6 +7,10 @@ export test file.
 """
 
 import asyncio
+import os
+import subprocess
+import sys
+from dataclasses import asdict
 from datetime import datetime, timezone
 
 import pytest
@@ -85,7 +89,121 @@ class TestTargetScopeValidation:
 
 
 class TestRoundTrip:
+    def test_reserved_tag_warning_only_for_written_notes(self, svc, backend, bundle, monkeypatch):
+        _run(svc.store("Existing guidance", scope="global", key="already"))
+        for key in ("already", "bad", "fresh"):
+            _write_topic(
+                bundle, key, f"Distinct {key} guidance", fm_extra='tags: ["provider-import"]\n'
+            )
+        original_validate = svc._validate_store_request
+
+        def validate_store(content, scope, memory_type, key, tags, terminal_context, **kwargs):
+            if key == "bad":
+                raise ValueError("synthetic validation rejection")
+            return original_validate(
+                content, scope, memory_type, key, tags, terminal_context, **kwargs
+            )
+
+        monkeypatch.setattr(svc, "_validate_store_request", validate_store)
+        preview = backend.import_bundle(bundle, "global", "skip", True)
+        result = backend.import_bundle(bundle, "global", "skip", False)
+        preview_data, result_data = asdict(preview), asdict(result)
+        preview_data.pop("dry_run")
+        result_data.pop("dry_run")
+        assert preview_data == result_data
+        assert result.skipped_conflict == result.rejected == result.imported == 1
+        assert result.warnings == {"fresh.md": "reserved provider-import tag removed"}
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_cross_tier_precheck_keeps_existing_note(
+        self, svc, backend, bundle, monkeypatch, dry_run
+    ):
+        _run(svc.store("Original guidance", scope="global", key="clash"))
+        original = _stored_text(svc, "clash")
+        row_id = _metadata_row(svc, "clash").id
+        _write_topic(bundle, "clash", "New guidance")
+
+        def collision(*args, **kwargs):
+            raise ValueError("cross-tier collision")
+
+        monkeypatch.setattr(svc, "_assert_no_cross_tier_collision", collision)
+        result = backend.import_bundle(bundle, "global", "replace", dry_run)
+        assert result.errors == {"clash.md": "cross-tier collision"}
+        assert _stored_text(svc, "clash") == original
+        assert _metadata_row(svc, "clash").id == row_id
+
+    def test_merge_back_into_import_keeps_provenance_without_removed_warning(self, svc, tmp_path):
+        _run(
+            svc.store(
+                "Imported guidance",
+                scope="global",
+                key="imported",
+                tags="provider-import",
+                _allow_provider_import=True,
+                terminal_context={"provider": "claude_code"},
+            )
+        )
+        bundle = tmp_path / "source-bundle"
+        OkfArchiveBackend(svc).export_bundle("global", None, bundle, False, False)
+        backend = OkfArchiveBackend(svc)
+        preview = backend.import_bundle(bundle, "global", "merge", True)
+        result = backend.import_bundle(bundle, "global", "merge", False)
+        assert preview.warnings == result.warnings == {}
+        assert result.merged == 1
+        assert _metadata_row(svc, "imported").source_provider == "claude_code"
+        assert _metadata_row(svc, "imported").tags == "provider-import"
+
     """Design test 1: export → import into a FRESH base_dir → recallable."""
+
+    @pytest.mark.parametrize("policy", ["skip", "replace"])
+    def test_imported_note_round_trip_strips_reserved_tag(self, tmp_path, policy):
+        source = _make_svc(tmp_path, "source")
+        _run(
+            source.store(
+                "Imported guidance",
+                scope="global",
+                key="imported",
+                tags="provider-import,other",
+                _allow_provider_import=True,
+            )
+        )
+        bundle = tmp_path / "import-bundle"
+        OkfArchiveBackend(source).export_bundle("global", None, bundle, False, False)
+        target = _make_svc(tmp_path, "target")
+        if policy == "replace":
+            _run(target.store("Old guidance", scope="global", key="imported"))
+        backend = OkfArchiveBackend(target)
+        preview = backend.import_bundle(bundle, "global", policy, True)
+        result = backend.import_bundle(bundle, "global", policy, False)
+        preview_data = asdict(preview)
+        result_data = asdict(result)
+        preview_data.pop("dry_run")
+        result_data.pop("dry_run")
+        assert preview_data == result_data
+        assert result.warnings == {"imported.md": "reserved provider-import tag removed"}
+        assert result.replaced == (policy == "replace")
+        assert result.imported == (policy == "skip")
+        assert "Imported guidance" in _stored_text(target, "imported")
+        assert _metadata_row(target, "imported").tags == "other"
+
+    def test_invalid_replacement_keeps_original_and_access_history(self, svc, backend, bundle):
+        _run(svc.store("Original guidance", scope="global", key="clash"))
+        _run(svc.recall(query="Original guidance", scope="global", scan_all=True))
+        before = _stored_text(svc, "clash")
+        row_before = _metadata_row(svc, "clash")
+        row_identity = row_before.id
+        access_count = row_before.access_count
+        _write_topic(
+            bundle, "clash", "Rejected guidance", fm_extra='tags: ["a\\nprovider-import -->"]\n'
+        )
+        preview = backend.import_bundle(bundle, "global", "replace", True)
+        result = backend.import_bundle(bundle, "global", "replace", False)
+        assert preview.rejected == result.rejected == 1
+        assert preview.errors == result.errors
+        assert _stored_text(svc, "clash") == before
+        row_after = _metadata_row(svc, "clash")
+        assert row_after.id == row_identity
+        assert row_after.access_count == access_count
 
     def test_global_round_trip(self, tmp_path):
         src_svc = _make_svc(tmp_path, "src")
@@ -216,6 +334,79 @@ class TestConflictMatrix:
         assert _stored_text(svc, "clash") == before
         assert not svc.get_wiki_path("global", None, "fresh").exists()
         assert _metadata_row(svc, "fresh") is None
+
+
+_IMPORT_TWICE = """
+import shutil, sys
+from pathlib import Path
+
+assert shutil.which("claude") == sys.argv[2], "a real model CLI must never run here"
+from cli_agent_orchestrator.clients.database import init_db
+from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.services.settings_service import get_compile_mode
+
+assert get_compile_mode() == "llm"
+init_db()
+for policy in ("skip", "merge"):
+    report = MemoryService().import_memories(
+        "okf", Path(sys.argv[1]), target_scope="global", conflict_policy=policy
+    )
+print("imported", report.imported, "merged", report.merged)
+"""
+
+
+class TestMergeStartsNoCompile:
+    """``asyncio.run`` cancels a compile that is starting; Python 3.12 then waits forever."""
+
+    def test_merge_into_existing_notes_ends(self, bundle, tmp_path):
+        """The real path with a fake CLI, in a child process with a time limit."""
+        for key in ("apple", "banana"):
+            _write_topic(bundle, key, f"{key} body.")
+        fake = tmp_path / "bin" / "claude"
+        fake.parent.mkdir()
+        fake.write_text("#!/bin/sh\nexec /bin/sleep 5\n")
+        fake.chmod(0o755)
+        env = {
+            **os.environ,
+            "CAO_HOME_DIR": str(tmp_path / "cao"),
+            "CAO_MEMORY_COMPILE_MODE": "llm",
+            "HOME": str(tmp_path),
+            "PATH": str(fake.parent),
+        }
+        try:
+            done = subprocess.run(
+                [sys.executable, "-c", _IMPORT_TWICE, str(bundle), str(fake)],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            pytest.fail("the import did not end within 60 s")
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.splitlines()[-1] == "imported 0 merged 2"
+
+    def test_only_a_normal_save_starts_a_compile(self, svc, backend, bundle, monkeypatch):
+        monkeypatch.setenv("CAO_MEMORY_COMPILE_MODE", "llm")
+        compiled = []
+
+        async def compile_note(**kwargs):
+            compiled.append((kwargs["key"], kwargs["new_entry"]))
+            return "applied"
+
+        monkeypatch.setattr(svc, "_run_background_compile", compile_note)
+        _write_topic(bundle, "apple", "from the bundle")
+        backend.import_bundle(bundle, "global", "skip", False)
+        assert backend.import_bundle(bundle, "global", "merge", False).merged == 1
+        assert _stored_text(svc, "apple").count("from the bundle") == 2
+        assert compiled == []
+
+        async def save():
+            await svc.store(content="a normal save", scope="global", key="apple")
+            await asyncio.gather(*svc._compile_tasks)
+
+        _run(save())
+        assert compiled == [("apple", "a normal save")]
 
 
 class TestTraversalFixture:
@@ -420,6 +611,56 @@ class TestBodySpoofingEscaped:
         report = backend.import_bundle(bundle, "global", "skip", False)
         assert report.bodies_escaped == 0
 
+    @pytest.mark.parametrize(
+        ("body_heading", "expected_bodies_escaped", "expected_updated_at", "expected_content"),
+        [
+            (
+                "## 2027-06-01T00:00Z",
+                0,
+                datetime(2026, 1, 1, tzinfo=timezone.utc),
+                "Body line.\n## 2027-06-01T00:00Z\ntail text",
+            ),
+            (
+                "### 2027-06-01T00:00:00Z",
+                1,
+                datetime(2027, 6, 1, tzinfo=timezone.utc),
+                "tail text",
+            ),
+            (
+                "### Notes 2027-06-01T00:00:00Z",
+                0,
+                datetime(2026, 1, 1, tzinfo=timezone.utc),
+                "Body line.\n### Notes 2027-06-01T00:00:00Z\ntail text",
+            ),
+        ],
+    )
+    def test_lenient_body_heading_does_not_change_imported_topic(
+        self,
+        svc,
+        backend,
+        bundle,
+        body_heading,
+        expected_bodies_escaped,
+        expected_updated_at,
+        expected_content,
+    ):
+        body = f"Body line.\n{body_heading}\ntail text"
+        _write_topic(
+            bundle,
+            "lenient-body-heading",
+            body,
+            fm_extra="timestamp: 2026-01-01T00:00:00Z\n",
+        )
+
+        report = backend.import_bundle(bundle, "global", "skip", False)
+        memories = _run(svc.recall(scope="global", limit=10, scan_all=True))
+
+        assert report.imported == 1
+        assert report.bodies_escaped == expected_bodies_escaped
+        assert len(memories) == 1
+        assert memories[0].updated_at == expected_updated_at
+        assert memories[0].content == expected_content
+
 
 class TestReportEchoesResolvedScope:
     """Design test 13: dry-run report carries the resolved project id."""
@@ -565,3 +806,32 @@ class TestHeaderCommentOnlySpoofEscaped:
         memory = svc._parse_wiki_file(wiki_path, text, entry)
         assert memory is not None
         assert memory.id != "deadbeef"
+
+
+class TestBusyNoteDuringImport:
+    def test_busy_replacement_is_rejected_and_import_continues(
+        self, svc, backend, bundle, monkeypatch
+    ):
+        from cli_agent_orchestrator.services.memory_service import MemoryNoteBusyError
+
+        _write_topic(bundle, "a", "A body")
+        _write_topic(bundle, "busy-note", "B body")
+        _write_topic(bundle, "c", "C body")
+        _run(svc.store("old b", scope="global", key="busy-note"))
+        real_forget = svc.forget
+
+        async def fake_forget(key, *args, **kwargs):
+            if key == "busy-note":
+                raise MemoryNoteBusyError("Memory note 'busy-note' is busy; try again shortly.")
+            return await real_forget(key, *args, **kwargs)
+
+        monkeypatch.setattr(svc, "forget", fake_forget)
+
+        report = backend.import_bundle(bundle, "global", "replace", False)
+
+        assert report.imported == 2
+        assert report.rejected == 1
+        assert "busy-note.md" in report.errors
+        assert "busy" in report.errors["busy-note.md"]
+        assert "A body" in _stored_text(svc, "a")
+        assert "C body" in _stored_text(svc, "c")

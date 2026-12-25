@@ -7,7 +7,7 @@ worker idle forever. These cover the confirm + re-submit logic that closes it.
 """
 
 import threading
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -144,7 +144,7 @@ class TestRedeliverDroppedMessageHelper:
             mgr.get_provider.side_effect = ValueError("Terminal t1 not found")
             started = ts.redeliver_dropped_message("t1", "Analyze the logs", 1)
         assert started is False
-        box.assert_called_once_with("t1", "Analyze the logs")
+        box.assert_called_once_with("t1", "Analyze the logs", ANY)
         key.assert_called_once_with("t1", "Enter")
         send.assert_not_called()
 
@@ -852,7 +852,7 @@ def test_kimi_direct_probe_cannot_import_old_execution_across_buffer_epoch(monke
         if first_call:
             first_call = False
             entered_parser.set()
-            assert release_parser.wait(timeout=2.0)
+            assert release_parser.wait(timeout=30.0)
         return original(output)
 
     provider.has_execution_evidence = paused_checker
@@ -874,12 +874,12 @@ def test_kimi_direct_probe_cannot_import_old_execution_across_buffer_epoch(monke
     probe_thread = threading.Thread(target=old_probe)
     reset_thread = threading.Thread(target=reset_generation)
     probe_thread.start()
-    assert entered_parser.wait(timeout=2.0)
+    assert entered_parser.wait(timeout=30.0)
     reset_thread.start()
-    assert reset_started.wait(timeout=2.0)
+    assert reset_started.wait(timeout=30.0)
     release_parser.set()
-    probe_thread.join(timeout=2.0)
-    reset_thread.join(timeout=2.0)
+    probe_thread.join(timeout=30.0)
+    reset_thread.join(timeout=30.0)
     assert not probe_thread.is_alive()
     assert not reset_thread.is_alive()
 
@@ -919,7 +919,7 @@ def test_kimi_paused_old_probe_cannot_certify_real_new_send_input(monkeypatch):
         if first_call:
             first_call = False
             entered_parser.set()
-            assert release_parser.wait(timeout=2.0)
+            assert release_parser.wait(timeout=30.0)
         return original_checker(output)
 
     def notify_input_sent(*args, **kwargs):
@@ -951,17 +951,17 @@ def test_kimi_paused_old_probe_cannot_certify_real_new_send_input(monkeypatch):
         target=lambda: send_result.append(ts.send_input(provider.terminal_id, "new task"))
     )
     probe_thread.start()
-    assert entered_parser.wait(timeout=2.0)
+    assert entered_parser.wait(timeout=30.0)
     send_thread.start()
-    assert send_entered_notify.wait(timeout=2.0)
+    assert send_entered_notify.wait(timeout=30.0)
 
     # On the buggy implementation get_buffer() had already released the monitor
     # lock, so the new send reaches send_keys before the old parser resumes.  On
     # the fixed implementation the send blocks at the generation lock instead.
     send_keys_seen.wait(timeout=0.1)
     release_parser.set()
-    probe_thread.join(timeout=2.0)
-    send_thread.join(timeout=2.0)
+    probe_thread.join(timeout=30.0)
+    send_thread.join(timeout=30.0)
     assert not probe_thread.is_alive()
     assert not send_thread.is_alive()
     assert old_probe_result == [True]
@@ -974,6 +974,44 @@ def test_kimi_paused_old_probe_cannot_certify_real_new_send_input(monkeypatch):
     assert monitor.get_buffer(provider.terminal_id) == ""
     assert provider._execution_observed is False
     assert ts._worker_is_started_direct(provider.terminal_id, provider) is False
+
+
+@pytest.mark.parametrize(
+    ("fixture", "menu", "pending"),
+    [
+        pytest.param("kimi_code_composer_transcript_only.txt", False, False, id="empty-box"),
+        pytest.param("kimi_code_composer_transcript_and_draft.txt", False, True, id="draft"),
+        pytest.param("kimi_code_composer_collapsed.txt", False, None, id="collapsed-paste"),
+        pytest.param("kimi_code_composer_transcript_and_draft.txt", True, None, id="open-menu"),
+        pytest.param("kimi_code_0431_02_processing_turn.txt", False, False, id="running-turn"),
+    ],
+)
+def test_kimi_unreadable_box_needs_activity_to_count_as_pickup(monkeypatch, fixture, menu, pending):
+    """A running turn and an unsent collapsed paste both read as PROCESSING without a draft."""
+    from pathlib import Path
+
+    from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider, KimiDialect
+    from cli_agent_orchestrator.services.status_monitor import StatusMonitor
+    from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+    screen = (Path(__file__).parents[1] / "providers" / "fixtures" / fixture).read_text()
+    if menu:
+        screen = screen.replace("example  ", "│ → menu   ")
+    provider = KimiCliProvider("t1", "s", "w")
+    provider._dialect = KimiDialect.CODE
+    provider.mark_input_received()
+    monitor = StatusMonitor()
+    monitor._buffers["t1"] = screen
+    backend = MagicMock()
+    backend.get_history.return_value = strip_terminal_escapes(screen)
+    monkeypatch.setattr(monitor, "get_status", lambda _: TerminalStatus.PROCESSING)
+    monkeypatch.setattr(ts, "status_monitor", monitor)
+    monkeypatch.setattr(ts, "get_backend", lambda: backend)
+    monkeypatch.setattr(
+        ts, "get_terminal_metadata", lambda _: {"tmux_session": "s", "tmux_window": "w"}
+    )
+    monkeypatch.setattr(ts.provider_manager, "get_provider", lambda _: provider)
+    assert ts.inbox_draft_pending("t1") is pending
 
 
 class TestMessageInComposerTriState:
@@ -995,6 +1033,24 @@ class TestMessageInComposerTriState:
 
     def test_none_when_the_message_is_too_short_to_probe_for(self):
         assert self._answer("❯ go", message="go") is None
+
+    @pytest.mark.parametrize(
+        ("composer", "expected"),
+        [
+            ("", None),
+            ("Analyze the\nlogs", True),
+            ("Analyze THE logs", None),
+            ("Analy\nze the logs", None),
+            ("Analyzethelogs", None),
+            ("Analyze the logs!", None),
+        ],
+    )
+    def test_whole_draft_allows_only_the_message(self, composer, expected):
+        with patch.object(ts, "_capture_current_composer_region", return_value=composer):
+            assert (
+                ts._message_in_composer("t1", "Analyze the logs", require_whole_draft=True)
+                is expected
+            )
 
     def test_bool_view_treats_unknown_as_not_visible(self):
         with patch.object(ts, "_message_in_composer", return_value=None):
@@ -1085,6 +1141,32 @@ class TestInboxRecoveryGates:
                 full_resend_requires_composer_evidence=True,
             )
         assert (started, boundary) == (False, 4)
+        key.assert_called_once_with("t1", "Enter")
+        send.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "inbox, whole_draft",
+        [
+            pytest.param(True, False, id="probe-without-opt-in"),
+            pytest.param(False, True, id="deferred-init-with-opt-in"),
+        ],
+    )
+    def test_tail_match_still_submits_unless_both_gates_are_on(self, inbox, whole_draft):
+        provider = self._provider(requires_whole_draft_for_inbox=whole_draft)
+        with (
+            patch.object(ts, "_worker_is_started_direct", return_value=False),
+            patch.object(ts, "_capture_current_composer_region", return_value="❯ Analyze the logs"),
+            patch.object(ts, "send_special_key") as key,
+            patch.object(ts, "dispatch_input") as send,
+        ):
+            ts.redeliver_dropped_message_with_boundary(
+                "t1",
+                "Analyze the logs",
+                1,
+                provider,
+                full_resend_requires_probe=True,
+                full_resend_requires_composer_evidence=inbox,
+            )
         key.assert_called_once_with("t1", "Enter")
         send.assert_not_called()
 

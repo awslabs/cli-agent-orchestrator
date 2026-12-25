@@ -380,7 +380,9 @@ Merge semantics are frozen and deterministic:
 - `CAO_TERMINAL_ID` is **not** injected per server. Kimi Code's stdio MCP
   children inherit the parent environment, so the launch line exports it once
   for every server, including user-level ones. An explicit `env` block on a
-  profile server is preserved verbatim, including an explicit `CAO_TERMINAL_ID`.
+  profile server is preserved, with one exception: a declared `CAO_TERMINAL_ID`
+  is replaced with the launching terminal's own id and logged (#1062), because
+  the CAO MCP gates authorize on it.
 
 ### MCP Timeouts — milliseconds
 
@@ -436,6 +438,11 @@ the provider slugifies it to `cao-kimi-<slug>`.
 
 Everything in this section applies only when detection resolves to the legacy
 `kimi-cli` TUI.
+
+The legacy `✨` and `💫` prompts have no boxed input for CAO to read.
+If an inbox message stays in the prompt, CAO cannot retry Enter for you.
+Check the current turn and the draft before submitting it manually
+([inbox recovery](inbox-delivery.md#submit-confirmation), [#1494](https://github.com/awslabs/cli-agent-orchestrator/issues/1494)).
 
 ### Status Detection
 

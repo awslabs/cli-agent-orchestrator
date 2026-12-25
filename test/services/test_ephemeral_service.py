@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import datetime
 from pathlib import Path
+from test.fixtures.app_state import app_state_items
 from unittest.mock import Mock
 
 import frontmatter
@@ -122,6 +123,7 @@ def test_create_files_hashes_and_response(create_store):
         assert path.stat().st_mode & 0o777 == 0o700
     audit = json.loads(archive.read_bytes())
     assert set(audit) == {
+        "runtime_unapproved",
         "launch_values",
         "audit_version",
         "name",
@@ -141,6 +143,7 @@ def test_create_files_hashes_and_response(create_store):
         "agent_profile": "reviewer",
         "tools": ["@cao-mcp-server", "fs_read", "fs_list"],
     }
+    assert audit["runtime_unapproved"] is False
     assert audit["events"] == [{"at": audit["created_at"], "event": "created"}]
     assert result["name"] not in {p["name"] for p in agent_profiles.list_agent_profiles()}
     assert database.get_terminal_metadata(CALLER)["ephemeral"] is False
@@ -494,6 +497,16 @@ def test_description_secret_and_single_redacted_warning(create_store, caplog):
     assert len([r for r in caplog.records if "ephemeral refusal" in r.message]) == 1
 
 
+def test_memory_family_is_scanned_for_secrets(create_store, monkeypatch):
+    service = create_store[0]
+    monkeypatch.setattr(
+        service, "scan_for_secrets", lambda content: "secret" if content == "builder" else None
+    )
+    with pytest.raises(service.EphemeralPolicyError) as error:
+        create(create_store, {**SPEC, "memory_family": "builder"})
+    assert error.value.rule == "secret_detected"
+
+
 @pytest.mark.parametrize("suffix", [".json", ".spec.json", ".md"])
 def test_exclusive_collision_preserves_existing_file(create_store, monkeypatch, suffix):
     service, factory, home, _, _ = create_store
@@ -638,7 +651,7 @@ def test_future_profile_source_contract(create_store, monkeypatch, case):
         monkeypatch.setattr(terminal_service, "get_max_terminals", lambda: None)
         monkeypatch.setattr(terminal_service, "get_backend", lambda: Mock())
         monkeypatch.setattr(terminal_service, "generate_terminal_id", fail_create)
-        monkeypatch.setattr(main.app.state, "plugin_registry", PluginRegistry(), raising=False)
+        monkeypatch.setitem(app_state_items(main.app), "plugin_registry", PluginRegistry())
         monkeypatch.setattr(agent_profiles, "resolve_env_vars", lambda text: text)
         for value in ("missing", "malformed"):
             with pytest.raises(ValueError) as create_error:

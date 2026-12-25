@@ -3,12 +3,14 @@
 import asyncio
 import logging
 from dataclasses import replace
+from test.decisions._waits import wait_started
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.decisions.types import DecisionAnswer
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 TIERS = {
     provider: {t: f"{provider}-{t}" for t in ("small", "medium", "large")}
@@ -514,7 +516,7 @@ async def test_a_cancel_during_the_model_ask_binds_the_applied_provider_record(
     monkeypatch.setattr(route.decider, "decide", block)
     launch = asyncio.create_task(route.engine.prepare_launch(route.req))
     try:
-        await asyncio.wait_for(started.wait(), 1)
+        await wait_started(started)
         if not cancel_from_decider:
             launch.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -595,7 +597,7 @@ def test_a_fatal_provider_decider_exception_reaches_the_owner(route, monkeypatch
         monkeypatch.setattr(route.decider, "decide", fail)
         launch = asyncio.create_task(request_task())
         if when == "cleanup":
-            await asyncio.wait_for(started.wait(), 1)
+            await wait_started(started)
             launch.cancel()
         await launch
         await asyncio.sleep(0)
@@ -664,7 +666,7 @@ def _legacy_decision_table(path):
     import sqlite3
 
     rows = [(1, "model.route", "fixture", "error"), (2, "effort.route", None, "unsure")]
-    with sqlite3.connect(path) as db:
+    with closing_transaction(sqlite3.connect(path)) as db:
         db.execute(
             "CREATE TABLE decision_records (id INTEGER PRIMARY KEY, point TEXT, decider TEXT, "
             "reason TEXT)"
@@ -686,7 +688,7 @@ def test_the_migration_is_additive_nullable_idempotent_and_leaves_rows(tmp_path,
     monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", path)
     database._migrate_decision_records_provider_route()
     database._migrate_decision_records_provider_route()
-    with sqlite3.connect(path) as db:
+    with closing_transaction(sqlite3.connect(path)) as db:
         columns = {row[1]: row for row in db.execute("PRAGMA table_info(decision_records)")}
         migrated = db.execute(
             "SELECT id, point, decider, reason, " + ", ".join(COLUMNS) + " FROM decision_records"
@@ -704,11 +706,11 @@ def test_the_migration_adds_only_the_missing_columns(tmp_path, monkeypatch):
 
     path = tmp_path / "partial.db"
     _legacy_decision_table(path)
-    with sqlite3.connect(path) as db:
+    with closing_transaction(sqlite3.connect(path)) as db:
         db.execute("ALTER TABLE decision_records ADD COLUMN options TEXT")
     monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", path)
     database._migrate_decision_records_provider_route()
-    with sqlite3.connect(path) as db:
+    with closing_transaction(sqlite3.connect(path)) as db:
         names = [row[1] for row in db.execute("PRAGMA table_info(decision_records)")]
     assert all(names.count(column) == 1 for column in COLUMNS)
 
@@ -722,7 +724,7 @@ def test_the_migration_creates_nothing_without_the_table(tmp_path, monkeypatch):
     sqlite3.connect(path).close()
     monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", path)
     database._migrate_decision_records_provider_route()
-    with sqlite3.connect(path) as db:
+    with closing_transaction(sqlite3.connect(path)) as db:
         assert db.execute("SELECT name FROM sqlite_master").fetchall() == []
 
 
@@ -734,7 +736,7 @@ def test_init_db_adds_the_columns_to_an_existing_database(tmp_path, monkeypatch)
 
     path = tmp_path / "legacy.db"
     fixture = Path(__file__).resolve().parents[1] / "fixtures/db_schemas/3.0-beta1.sql"
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         connection.executescript(fixture.read_text())
         for column in COLUMNS:
             connection.execute(f"ALTER TABLE decision_records DROP COLUMN {column}")
@@ -743,7 +745,7 @@ def test_init_db_adds_the_columns_to_an_existing_database(tmp_path, monkeypatch)
     monkeypatch.setattr(database, "engine", engine)
     monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
     database.init_db()
-    with sqlite3.connect(path) as db:
+    with closing_transaction(sqlite3.connect(path)) as db:
         names = {row[1] for row in db.execute("PRAGMA table_info(decision_records)")}
     assert set(COLUMNS) <= names
 

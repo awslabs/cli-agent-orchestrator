@@ -9,7 +9,7 @@ the inbox, status detection and the HTTP API work as they do locally, because
 they still run in the one server and see an ordinary `TerminalBackend`.
 
 The Kubernetes example
-[`examples/cao-clusters/kubernetes/remote-runners/`](../examples/cao-clusters/kubernetes/remote-runners/README.md)
+[`examples/deploy/remote-runners/`](../examples/deploy/remote-runners/README.md)
 runs one server and a pool of identical runners: a cluster-neutral base, and an
 overlay for a local kind cluster.
 

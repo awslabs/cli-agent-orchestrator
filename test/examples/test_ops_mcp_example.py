@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import pytest
 from mcp.types import CallToolResult, TextContent
 
-EXAMPLE_DIR = Path(__file__).resolve().parents[2] / "examples" / "ops-mcp"
+EXAMPLE_DIR = Path(__file__).resolve().parents[2] / "examples" / "integrations" / "ops-mcp"
 RUN_PY = EXAMPLE_DIR / "run.py"
 
 
@@ -32,7 +32,7 @@ def _mentions_terminal_id(node: ast.AST) -> bool:
 
 
 def _load_run_module() -> Any:
-    """Import examples/ops-mcp/run.py by path (examples/ is not a package)."""
+    """Import examples/integrations/ops-mcp/run.py by path (examples/ is not a package)."""
     spec = importlib.util.spec_from_file_location("ops_mcp_example_run", RUN_PY)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -438,7 +438,7 @@ class TestRunLifecycle:
     @pytest.mark.asyncio
     async def test_uninstalled_profile_fails_before_launching_anything(self) -> None:
         ops = FakeOps(profiles=("something_else",))
-        with pytest.raises(RuntimeError, match="cao install examples/ops-mcp"):
+        with pytest.raises(RuntimeError, match="cao install examples/integrations/ops-mcp"):
             await run.run_lifecycle(ops, profile="ops_mcp_worker", task="x", sleep=_no_sleep)
         assert ops.call_names == ["list_profiles"]
 

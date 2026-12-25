@@ -5,6 +5,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
+import { useModalPresence } from '../useModalPresence'
+import { useStore } from '../../store'
 import type { DerivedStepState } from './derivedStepState'
 import { useNow } from './stateCues'
 import { agentInitials, agentTone, formatClock } from './runPage'
@@ -86,6 +88,7 @@ export interface SlideOverProps {
  * back to what opened it.
  */
 export function SlideOver({ title, onClose, children, testId }: SlideOverProps) {
+  useModalPresence()
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
@@ -154,6 +157,8 @@ export function SlideOver({ title, onClose, children, testId }: SlideOverProps) 
  */
 export function useFillHeight(ref: RefObject<HTMLElement | null>, min = 480): number | undefined {
   const [height, setHeight] = useState<number>()
+  // The message bar above the page moves its top when it shows or hides.
+  const noticeShown = useStore(s => s.workflowNotice !== null)
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
@@ -166,6 +171,6 @@ export function useFillHeight(ref: RefObject<HTMLElement | null>, min = 480): nu
     measure()
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
-  }, [ref, min])
+  }, [ref, min, noticeShown])
   return height
 }

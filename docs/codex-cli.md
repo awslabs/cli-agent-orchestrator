@@ -66,15 +66,18 @@ The provider supports two output formats for status detection:
 
 The `USER_PREFIX_PATTERN` uses `[^\S\n]` (horizontal whitespace only) to prevent matching across newline boundaries, correctly distinguishing `› ` (idle prompt) from `› text` (user input).
 
-**Completion footer (Codex 0.155 and later).** Codex streams the final answer with no spinner, so a frame of a streaming answer looks like a finished turn. From 0.155, Codex ends each successful turn with a dim footer under the final message: `Worked for 32s • 4:19 PM` (0.159 and later), `Worked for 1m 5s · done 4:19 PM` or `done 4:19 PM` (0.155), and a bare `4:19 PM` for short turns on 0.156 to 0.158. The footer always has the time. When `initialize()` reads such a release in the startup banner, and the status bar is one that `TUI_FOOTER_PATTERN` knows, the rendered screen follows these rules:
+**Completion footer (Codex 0.155 and later).** Codex streams the final answer with no spinner, so a frame of a streaming answer looks like a finished turn. From 0.155, Codex ends each successful turn with a dim footer under the final message: `Worked for 32s • 4:19 PM` (0.159 and later), `Worked for 1m 5s · done 4:19 PM` or `done 4:19 PM` (0.155), and a bare `4:19 PM` for short turns on 0.156 to 0.158. The footer always has the time. When `initialize()` reads such a release in the startup banner, and the bottom TUI rows match `TUI_FOOTER_PATTERN`, the rendered screen follows these rules:
 
-- A turn is COMPLETED when the last row above the composer is the footer, under a reply or tool row. An empty turn is also COMPLETED when CAO recorded the exact dispatched message, its full rendered echo is visible after a pre-dispatch screen capture, and a valid footer follows it with no response rows in between. Without that attribution, an empty-looking frame remains UNKNOWN. An error cell (`■ ...`) also ends a turn.
-- A user message with rows under it and no footer is PROCESSING. A user message with nothing under it is UNKNOWN, which keeps the last status.
-- A frame without the status bar is a redraw in progress: UNKNOWN, unless a spinner or the footer decides.
+- A turn is COMPLETED when the last relevant row above the composer is the completion footer, under a reply or tool row. A complete `N background terminals running · /ps to view · /stop to close` notice may appear between that footer and the composer; CAO excludes it only when a recognized completion footer precedes it (allowing blank rows). An empty turn is also COMPLETED when CAO recorded the exact dispatched message, its full rendered echo is visible after a pre-dispatch screen capture, and a valid footer follows it with no response rows in between. Without that attribution, an empty-looking frame remains UNKNOWN. An error cell (`■ ...`) also ends a turn.
+- A content refusal also ends a turn once the composer is drawn below it; Codex draws no footer under it. The cell is `ⓘ This content can’t be shown` at column 0 with the title on the same row, and its body and links indented two spaces. It counts only as the last cell of the turn: a later `•`, `◦` or `└` row means the turn is still going, and a later `■` error cell ends it as usual. An indented copy, such as a reply quoting the notice, never ends a turn.
+- A new refusal can look exactly like an old one still on screen, so CAO reads the pane just before it sends a message. If no refusal was on screen then, a refusal now ends the turn, even with the echo scrolled off. If one was, a refusal ends the turn only under a fresh echo of the message: a turn whose echo scrolls off waits, and so does a retry of the same message while its earlier echo is on screen, because the two can't be told apart. Until that read is in, or if it failed or came back empty, a refusal doesn't end the turn at all. A turn that waits reads UNKNOWN and keeps its last status, usually PROCESSING until the turn times out. A pane that grows can bring an older echo of the message, or the heading of an old refusal, back into view, and these count too, as an older echo does for a completion footer.
+- After the Disabled notice (`Daybreak is currently off. …`) Codex usually opens a `Turn on Daybreak for your next request?` picker. Its hint is `enter select · esc back` by default, with keys from the user's keymap. While it is open the terminal is WAITING_USER_ANSWER, so CAO does not type a queued message into it. A frame read while Codex is still drawing the picker, with only its title or first option, does not end the turn. With one of the two keys unbound, Codex draws only half of the hint, and the open picker reads UNKNOWN instead, which keeps the last status.
+- A user message with rows under it and no footer or refusal is PROCESSING. A user message with nothing under it is UNKNOWN, which keeps the last status.
+- A frame without recognizable bottom TUI rows may be a redraw: UNKNOWN, unless a spinner, the completion footer or a refusal above the composer decides. The configurable status line can be absent; shortcut hints can still identify the TUI area.
 - A spinner above the footer of a finished turn is history (for example, a spinner line that a tool result quotes).
-- Extraction removes the footer row from the reply. For an attributed empty turn it returns `""`; manual input, incomplete echoes, stale screens, and ambiguous captures do not imply an empty answer.
+- Extraction removes the footer row from the reply. For an attributed empty turn it returns `""`; manual input, incomplete echoes, stale screens, and ambiguous captures do not imply an empty answer. When a turn ends on a refusal, extraction returns only the refusal cell, stopping at a blank row, the next column-0 row or the composer. The provider-error classifier reads it as `content_filtered`, so a workflow step that gets a refusal fails as a provider error. Whether the `ⓘ` row is Codex's own is judged on a rendered pane read, since cursor moves in the raw stream hide the column. If that read fails, the step gets the refusal text as its answer, as before.
 
-The raw stream (`CAO_PYTE_STATUS=false`) keeps the older rules, because it keeps every redraw. A provider rebuilt after a cao-server restart does not run `initialize()` and also keeps the older rules.
+The raw stream (`CAO_PYTE_STATUS=false`) keeps the older rules, because it keeps every redraw. A provider rebuilt after a cao-server restart does not run `initialize()` and also keeps the older rules. The Daybreak picker reads WAITING_USER_ANSWER on both.
 
 ### Message Extraction
 
@@ -118,16 +121,49 @@ that is not a bare TOML key (`^[A-Za-z0-9_-]+$`) would nest the entry under the 
 table. An agent-plugin server with such a name is not delivered to Codex and is
 reported as `mcp.server_name_unsupported`; that agent plugin's other servers are unaffected.
 
+Codex uses `env_vars` to inherit named variables from the agent process. CAO
+includes `CAO_TERMINAL_ID` for each MCP entry. When a profile uses the exact
+command `cao-mcp-server`, CAO also includes these worker variables.
+
+- Callback routing uses `CAO_CALLBACK_TERMINAL_ID` and `CAO_CALLBACK_URL`.
+- Elastic worker completion uses `CAO_ELASTIC_WORKER_ID`,
+  `CAO_ELASTIC_BROKER_URL`, and `CAO_ELASTIC_RELEASE_TOKEN`.
+- Shared memory and MCP requests use `CAO_MEMORY_API_URL`, `CAO_PROJECT_ID`,
+  and `CAO_MCP_REQUEST_TIMEOUT`.
+- Authentication uses `CAO_AUTH_LOCAL_TOKEN`, the bearer the CAO server needs
+  on every API call (see [Configuration](configuration.md)).
+
+When the entry launches one of CAO's MCP servers another way, CAO includes
+`CAO_AUTH_LOCAL_TOKEN` but not the other worker variables. That
+covers an absolute path to `cao-mcp-server`, `uvx`, `uv run`, `uv tool run` or
+`pipx run` with `cao-mcp-server` as the program they run,
+`python -m cli_agent_orchestrator.mcp_server.server`, and the operations server
+`cao-ops-mcp-server` in the same shapes (the `cao` agent plugin launches it with
+`uvx`). Another program that only takes a server's name as an argument gets
+neither. The rule goes by program name: it does not check which package a
+launcher installs.
+
+A `codexConfig` key at `mcp_servers`, at `mcp_servers.<name>`, or under that
+entry's path disables the automatic worker list and the token for the entry.
+This includes timeouts such as `mcp_servers.<name>.tool_timeout_sec`. For these
+overrides, or to give the other worker variables to a server launched via an
+absolute path or `uvx`, list the required names in the profile entry's
+`env_vars`, including `CAO_AUTH_LOCAL_TOKEN` when auth is on. Keep
+credential values in the worker environment.
+
 For the CAO server, CAO also sets `omit_tools_from=["deferred"]`. Codex defers MCP tools behind its `tool_search` tool, and a search for `assign handoff` can rank other CAO tools first; a supervisor then reports that `cao-mcp-server` failed to start. With the setting, the CAO tools are in the initial tool list. The key exists from Codex 0.150.
 
 CAO also sets `tool_timeout_sec=600.0` (10 minutes) for each MCP server to allow long-running operations like handoff. **Important**: The value must be a TOML float (`600.0`, not `600`) because Codex deserializes this field via `Option<f64>`. A TOML integer is silently rejected, falling back to the 60-second default.
 
 ### Memory Injection
 
-When CAO's memory system is enabled, the built-in `codex_memory` event plugin auto-injects
-relevant memories into the project on terminal creation. On `post_create_terminal` for a
-`codex` terminal, it writes a delimited block into `<cwd>/AGENTS.md` — the file Codex CLI
-reads from the working directory as project instructions:
+When CAO's memory system is enabled, interactive Codex terminals receive relevant
+memories through the provider start prompt. Orchestrated terminals receive them
+with their first CAO-delivered message. Neither route changes the project tree.
+
+The legacy project-file route is available only when
+`memory.injection.write_project_files=true`. In that mode, the built-in
+`codex_memory` event plugin writes a delimited block into `<cwd>/AGENTS.md`:
 
 ```markdown
 <!-- cao-memory:begin -->
@@ -143,9 +179,9 @@ Because `AGENTS.md` is a user-authored, repo-root file, the event plugin owns **
 delimited block and replaces it in place on each run — any hand-written content around it
 is preserved (the same approach as the Claude Code `CLAUDE.md` event plugin, not Kiro's
 whole-file ownership). The event plugin is observer-only: it runs after the terminal is created,
-logs-and-skips on any error, and never crashes `cao-server`. It writes nothing when memory
-is disabled or there are no relevant memories. See [memory.md](memory.md) for the full
-memory system.
+logs-and-skips on any error, and never crashes `cao-server`. With memory disabled,
+it does not inspect, create, rewrite, or clean up memory files. See
+[memory.md](memory.md) for the full memory system.
 
 ### Launch Flags
 
@@ -353,7 +389,30 @@ PY
 - Exiting a Codex terminal uses `/exit` (`POST /terminals/{terminal_id}/exit`).
 - **Exit check**: when the pane's command is again the shell that ran before Codex, the status is ERROR, so that the inbox does not type into the shell. The lookup costs about 0.1 s of tmux calls, so a ready verdict (IDLE or COMPLETED) reads it every time, and other verdicts read it at most every 2 s (`EXIT_CHECK_INTERVAL_S`).
 - **Handoff message context**: `_handoff_impl()` prepends a `[CAO Handoff]` prefix to the task message so the worker agent knows this is a blocking handoff. Without this, Codex agents proactively try to use `send_message` to notify the supervisor, which fails because the worker doesn't have the supervisor's terminal ID. The prefix tells the agent to simply output results and finish — the orchestrator captures the response automatically.
-- **TUI footer handling** (`--no-alt-screen` mode): Codex always renders a TUI footer at the bottom, even during processing. The footer format varies by version: v0.110 and earlier use `› [suggestion hint]` + `? for shortcuts` + `N% context left`; v0.111+ (PR #13202) use `› [suggestion hint]` + `model · N% left · path`. `TUI_FOOTER_PATTERN` detects both formats, and `_compute_tui_footer_cutoff()` finds the precise start of the footer area. Both `get_status()` and `extract_last_message_from_script()` use this cutoff to exclude footer lines from user-message matching — preventing false IDLE and extraction contamination.
+- **TUI footer handling** (`--no-alt-screen` mode): The composer and bottom TUI rows are distinct from the completion footer above the composer. Older formats include `› [suggestion hint]` + `? for shortcuts` + `N% context left` (v0.110 and earlier) and `› [suggestion hint]` + `model · N% left · path` (v0.111+, PR #13202). In 0.169 the composer is followed by a status line and then shortcut hints; the configurable status line can be absent. `TUI_FOOTER_PATTERN` recognizes known bottom rows, and `_compute_tui_footer_cutoff()` uses them to exclude TUI chrome from user-message matching in `get_status()` and `extract_last_message_from_script()`. This is a visual heuristic: reply text imitating a completion footer and background-terminal notice can be mistaken for chrome. A truncated notice is not recognized and can leave a completed turn appearing PROCESSING; narrow or resized views can also hide identifying rows.
+- **Bordered idle composer (Codex 0.174.0)**: Codex can draw horizontal borders
+  around the idle input area. CAO recognizes this layout when:
+  - The upper and lower borders match after surrounding whitespace is stripped.
+  - Each border contains at least three `─` characters.
+  - The enclosed row contains a known idle placeholder.
+
+  Blank rows may separate the lower border from the status bar. Detection also
+  handles a status line without a working-directory path and a bordered composer
+  with no visible status bar. A recognized composer is not sufficient on its own
+  to establish completion; the existing turn-completion checks still apply.
+
+  A background-terminal notice immediately preceding the composer is excluded
+  when a completion footer precedes the notice. Trailing blank viewport rows
+  are ignored when locating the footer for response extraction.
+
+  This remains a visual heuristic. Transcript text can imitate the same layout.
+  Unknown placeholders, malformed borders and typed drafts are not recognized
+  as bordered idle composers. A pre-existing response-attribution limitation
+  may also include quoted worker responses in extracted output.
+
+  The completion-footer tests cover a sanitized Codex 0.174.0 capture and
+  synthetic layout variants. These tests do not establish live inbox-delivery
+  behavior.
 - **TUI progress spinner**: During processing, Codex shows `• [text] (Ns • esc to interrupt)` inline. The `•` would falsely match `ASSISTANT_PREFIX_PATTERN`, and the TUI `›` hint would match idle prompt — triggering false COMPLETED. `TUI_PROGRESS_PATTERN` detects the spinner and returns PROCESSING before the COMPLETED check. codex-cli 0.153.x alternates the leading glyph between `•` and `◦` as the spinner animates, so the pattern accepts either; a frame that lands on the hollow glyph used to read IDLE.
 
 ### Status Values
@@ -411,9 +470,9 @@ test/e2e/
 - tmux installed
 - Agent profiles installed: `analysis_supervisor`, `data_analyst`, `report_generator`
   ```bash
-  cao install examples/assign/analysis_supervisor.md
-  cao install examples/assign/data_analyst.md
-  cao install examples/assign/report_generator.md
+  cao install examples/basics/assign/analysis_supervisor.md
+  cao install examples/basics/assign/data_analyst.md
+  cao install examples/basics/assign/report_generator.md
   ```
 
 ### Running E2E Tests
@@ -439,8 +498,8 @@ E2E tests are excluded from default `pytest` runs via the `-m 'not e2e'` addopts
 ## Examples
 
 See the `examples/` directory for a step-by-step walkthrough:
-- `examples/codex-basic/` - Basic Codex usage (includes three agent profiles)
-- `examples/assign/` - Assign (async parallel) workflow with data analysts and report generator
+- `examples/basics/codex-basic/` - Basic Codex usage (includes three agent profiles)
+- `examples/basics/assign/` - Assign (async parallel) workflow with data analysts and report generator
 
 ## Contributing
 

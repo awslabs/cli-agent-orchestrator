@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const {createRequire} = require('node:module');
+const fs = require('node:fs');
 const path = require('node:path');
 const {test} = require('node:test');
 const {SourceMapConsumer} = require('source-map-js');
@@ -10,10 +11,14 @@ const shellQuote = createRequire(require.resolve('launch-editor'))('shell-quote'
 const CachePolicy = createRequire(require.resolve('cacheable-request'))(
   'http-cache-semantics',
 );
+const cssSelect = require('css-select');
+const cssWhat = createRequire(require.resolve('css-select'))('css-what');
+const {parseDocument} = require('htmlparser2');
 
 require('../../scripts/test-braces-security.cjs')(
   path.resolve(__dirname, '..'),
 );
+require('../../scripts/test-picomatch-security.cjs')(path.resolve(__dirname, '..'));
 
 for (const [name, separator] of [
   ['LF', '\n'],
@@ -205,3 +210,160 @@ test(
     }
   },
 );
+
+test('css-what keeps escaped CSS delimiters escaped when it re-emits a selector', () => {
+  // CVE-2026-141399/141400/141401: before 8.1.0, `.a\{b` re-emitted as `.a{b`, a raw
+  // block delimiter that escapes the selector's scope in whatever consumes the string.
+  for (const [selector, emitted] of [
+    ['.a\\{b', '.a\\{b'],
+    ['.a\\}b', '.a\\}b'],
+    ['a;b', 'a\\;b'],
+  ]) {
+    assert.equal(cssWhat.stringify(cssWhat.parse(selector)), emitted);
+  }
+  for (const raw of ['div{color:red}', 'p}x{']) {
+    assert.throws(() => cssWhat.parse(raw), /Unmatched selector/);
+  }
+});
+
+test('css-select still matches ordinary selectors through the css-what it loads', () => {
+  assert.equal(cssWhat.stringify(cssWhat.parse('div > p, a.b')), 'div > p, a.b');
+  const doc = parseDocument('<div class="a"><p id="x">hi</p><span>s</span></div>');
+  assert.deepEqual(
+    cssSelect.selectAll('div.a > p#x, span:not(.z)', doc).map((node) => node.name),
+    ['p', 'span'],
+  );
+});
+
+test('renderkid\'s css-select 4 still matches selectors through css-what 8', () => {
+  // renderkid keeps its own css-select 4.3.0 and htmlparser2 6 (domhandler 4), so the
+  // override lifts that copy's css-what two majors too.
+  const fromRenderkid = createRequire(require.resolve('renderkid'));
+  const legacySelect = fromRenderkid('css-select');
+  const legacyDoc = fromRenderkid('htmlparser2').parseDocument(
+    '<div class="a"><p id="x">hi</p><span>s</span></div>',
+  );
+  assert.deepEqual(
+    legacySelect.selectAll('div.a > p#x, span:not(.z)', legacyDoc).map((node) => node.name),
+    ['p', 'span'],
+  );
+  const RenderKid = require('renderkid');
+  const kid = new RenderKid();
+  kid.style({'box > b': {marginLeft: '2'}});
+  const plain = (markup) => kid.render(markup).replace(/\u001b\[[0-9;]*m/g, '');
+  assert.equal(plain('<box><b>hi</b></box>'), '  hi');
+  assert.equal(plain('<box><i>hi</i></box>'), 'hi');
+});
+
+test('svgo still inlines selector-scoped styles through css-what 8', () => {
+  const {optimize} = require('svgo');
+  const {data} = optimize(
+    '<svg xmlns="http://www.w3.org/2000/svg"><style>g.a > rect{fill:red}</style>'
+      + '<g class="a"><rect width="1" height="1"/></g><rect width="2" height="2"/></svg>',
+    {plugins: ['inlineStyles']},
+  );
+  assert.equal(
+    data,
+    '<svg xmlns="http://www.w3.org/2000/svg"><g class="a"><rect width="1" height="1" style="fill:red"/></g>'
+      + '<rect width="2" height="2"/></svg>',
+  );
+});
+
+// domutils 4.1.0 fixes CVE-2026-145158 and CVE-2026-145164 to CVE-2026-145168.
+// cheerio, cheerio-select and renderkid still ask for domutils 2 or 3, so every
+// copy resolves to the private CAO adapter in vendor/ on top of domutils 4.1.2.
+const docsRoot = path.resolve(__dirname, '..');
+const lockPackages = JSON.parse(
+  fs.readFileSync(path.join(docsRoot, 'package-lock.json'), 'utf8'),
+).packages;
+const adapterKey = 'node_modules/domutils';
+const upstreamKey = `${adapterKey}/node_modules/domutils`;
+
+// Find an installed package folder the way Node does, without its "exports" map.
+function packageDir(name, fromDir) {
+  for (let dir = fromDir; ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, 'node_modules', name);
+    if (fs.existsSync(path.join(candidate, 'package.json'))) {
+      return fs.realpathSync(candidate);
+    }
+    if (path.dirname(dir) === dir) {
+      throw new Error(`${name} is not installed above ${fromDir}`);
+    }
+  }
+}
+
+function readPackage(dir) {
+  return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+}
+
+function lockDomutilsConsumers() {
+  return Object.entries(lockPackages)
+    .filter(([key, entry]) => key !== adapterKey && key !== '' && entry.dependencies?.domutils)
+    .map(([key]) => key);
+}
+
+test('every domutils consumer in the lockfile resolves to the CAO adapter', () => {
+  const consumers = lockDomutilsConsumers();
+  for (const name of ['cheerio', 'css-select', 'htmlparser2']) {
+    assert.ok(consumers.includes(`node_modules/${name}`), name);
+  }
+  assert.ok(consumers.includes('node_modules/renderkid/node_modules/css-select'));
+  for (const key of consumers) {
+    const adapter = readPackage(packageDir('domutils', path.join(docsRoot, key)));
+    assert.equal(adapter.name, 'cao-domutils-compat', key);
+    assert.equal(adapter.version, '4.1.2-cao.2', key);
+  }
+});
+
+test('the lockfile keeps real domutils 4.1.2 under its own name', () => {
+  const copies = Object.keys(lockPackages).filter(
+    (key) => key === 'domutils' || key.endsWith('/domutils') || lockPackages[key].name === 'domutils',
+  );
+  assert.deepEqual(copies.sort(), [adapterKey, upstreamKey]);
+  assert.match(lockPackages[adapterKey].resolved, /^file:\.\.\/vendor\/cao-domutils-compat-4\.1\.2-cao\.2\.tgz$/);
+  const upstream = lockPackages[upstreamKey];
+  assert.equal(upstream.version, '4.1.2');
+  assert.equal(upstream.name, undefined, 'an npm alias hides the package from scanners');
+  assert.equal(upstream.resolved, 'https://registry.npmjs.org/domutils/-/domutils-4.1.2.tgz');
+  assert.equal(upstream.license, 'BSD-2-Clause');
+  const installed = readPackage(path.join(docsRoot, upstreamKey));
+  assert.equal(installed.name, 'domutils');
+  assert.equal(installed.version, '4.1.2');
+});
+
+test('the domutils adapter keeps the domutils 3 names that css-select 4 and 5 call', () => {
+  const domutils = require('domutils');
+  for (const name of [
+    'hasChildren', 'isCDATA', 'isComment', 'isDocument', 'isTag', 'isText',
+    'findOneChild', 'getText', 'textContent', 'findOne', 'findAll',
+    'removeSubsets', 'getSiblings', 'prevElementSibling', 'existsOne',
+  ]) {
+    assert.equal(typeof domutils[name], 'function', name);
+  }
+  const doc = parseDocument('<p>a</p><!--c--><span>b</span>');
+  assert.equal(domutils.isTag(doc.children[0]), true);
+  assert.equal(domutils.isComment(doc.children[1]), true);
+  assert.equal(domutils.isDocument(doc), true);
+  assert.equal(domutils.hasChildren(doc.children[0]), true);
+  assert.equal(domutils.isText(doc.children[0].children[0]), true);
+  assert.equal(domutils.findOneChild((node) => node.name === 'span', doc.children).name, 'span');
+  assert.equal(domutils.findOneChild(() => false, doc.children), undefined);
+});
+
+test('domutils walks a deeply nested document without overflowing the stack', () => {
+  const domutils = require('domutils');
+  const depth = 50000;
+  const doc = parseDocument(`${'<b>'.repeat(depth)}x${'</b>'.repeat(depth)}`);
+  assert.equal(domutils.textContent(doc), 'x');
+  assert.equal(domutils.innerText(doc), 'x');
+  assert.equal(domutils.findOne(() => false, doc.children), null);
+  assert.equal(domutils.findAll((node) => node.name === 'b', doc.children).length, depth);
+});
+
+test('cheerio still loads, selects and reads text through the domutils adapter', () => {
+  const cheerio = createRequire(require.resolve('@docusaurus/plugin-content-blog'))('cheerio');
+  const $ = cheerio.load('<div class="a"><p id="x">hi <b>there</b></p><p>two</p></div>');
+  assert.equal($('div.a > p#x').text(), 'hi there');
+  assert.deepEqual($('p').map((_, el) => $(el).text()).get(), ['hi there', 'two']);
+  assert.equal($('p:not(#x)').length, 1);
+});

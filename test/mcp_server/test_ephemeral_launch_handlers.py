@@ -5,6 +5,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from test.fixtures.app_state import app_state_items
 from test.services.test_ephemeral_bind import (  # noqa: F401
     CHILD,
     assert_released,
@@ -19,12 +20,19 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.pool import StaticPool
 
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.mcp_server import server
 from cli_agent_orchestrator.services import agent_step, inbox_service, terminal_service
 from cli_agent_orchestrator.services.terminal_service import get_output as _real_get_output
 from cli_agent_orchestrator.utils import orchestration
+
+pytestmark = pytest.mark.parametrize("_create_store", ["file"], indirect=True)
+
+
+def test_launch_http_uses_independent_connections(launch_http):
+    assert not isinstance(database.SessionLocal.kw["bind"].pool, StaticPool)
 
 
 class CallCounter:
@@ -79,7 +87,7 @@ def launch_http(release_runtime, monkeypatch):
     from cli_agent_orchestrator.plugins.registry import PluginRegistry
 
     monkeypatch.setenv("CAO_TERMINAL_ID", CALLER)
-    monkeypatch.setattr(main.app.state, "plugin_registry", PluginRegistry(), raising=False)
+    monkeypatch.setitem(app_state_items(main.app), "plugin_registry", PluginRegistry())
     monkeypatch.setattr(agent_step, "wait_until_status", AsyncMock(return_value=True))
     monkeypatch.setattr(agent_step, "_wait_for_completion", AsyncMock())
     monkeypatch.setattr(agent_step.frozen_run_memory, "frozen_memory_for", lambda *a: None)
@@ -91,9 +99,7 @@ def launch_http(release_runtime, monkeypatch):
     # Every terminal reads IDLE and none ever starts, so a delivery into one
     # (a worker-ended notice when a child is deleted) would otherwise wait out
     # the whole submit confirmation. The delivery also runs inline here, not
-    # on its own thread: the in-memory store shares one SQLite connection
-    # across threads, and a delivery thread that runs on beside the delete (or
-    # past the test) would interleave its transactions with the test's.
+    # on its own thread: avoid a pending delivery that could outlive this test.
     # Patched on the class: monkeypatch restores an instance attribute by setting
     # it to the bound method it read, which would leave the singleton shadowing
     # the class method (and any later class-level patch) for every later test.
@@ -289,7 +295,7 @@ async def test_remote_reserved_target_refuses_before_calls(launch_http, path):
     assert not launch_http[2]
 
 
-def test_installed_target_needs_no_claim(monkeypatch):
+def test_installed_target_needs_no_claim(monkeypatch, _create_store):
     post = Mock(side_effect=AssertionError("installed target must not claim"))
     monkeypatch.setattr(orchestration.requests, "post", post)
     assert orchestration._claim_ephemeral("developer", "override", "key") is None
@@ -435,7 +441,7 @@ def askable_decisions(launch_http, tmp_path, monkeypatch):
         ]["state"]
         == "on"
     )
-    monkeypatch.setattr(app.state, "decision_engine", engine, raising=False)
+    monkeypatch.setitem(app_state_items(app), "decision_engine", engine)
     yield req, store
     db.dispose()
 
@@ -869,9 +875,14 @@ async def test_real_extraction_failure_identifies_worker_and_cleanup_state(
     assert len(originals) == 1
     assert orchestration._terminal_id_from_detail(str(originals[0])) is None
     response = responses[-1]
-    assert response.status_code == 500 and isinstance(response.json()["detail"], str)
     expected = f"terminal {CHILD}: {originals[0]}"
-    assert response.json()["detail"] == expected
+    # Issue #1261 (b): the worker id is a field, not text the client scrapes.
+    assert response.status_code == 500
+    assert response.json()["detail"] == {
+        "message": expected,
+        "kind": "extraction_failed",
+        "terminal_id": CHILD,
+    }
     assert result["rule"] is None and result["terminal_id"] == CHILD
     assert result["message"] == "Handoff failed: " + expected
     monkeypatch.setattr(orchestration.requests, "post", lambda *a, **k: response)

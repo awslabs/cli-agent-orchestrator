@@ -131,8 +131,12 @@ def with_step_param_errors(
     errors = check_step_params(spec)
     if not errors:
         return result
-    return ValidationResult(
-        status="fail",
-        reserved_notes=list(result.reserved_notes),
-        errors=[*result.errors, *errors],
+    # A copy, so the fields this function does not decide (format_version, removed_keys)
+    # stay as validation set them.
+    return result.model_copy(
+        update={
+            "status": "fail",
+            "reserved_notes": list(result.reserved_notes),
+            "errors": [*result.errors, *errors],
+        }
     )

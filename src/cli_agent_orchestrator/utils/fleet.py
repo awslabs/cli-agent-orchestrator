@@ -3,7 +3,7 @@
 `cao fleet` and `cao worker` talk to a broker over HTTP. They do not talk to
 Kubernetes, and that is the point of this module living in core: the contract is
 four routes and one token, so the same commands work against the EKS broker in
-`examples/cao-clusters/kubernetes/eks`, against any other broker that implements
+`examples/deploy/eks`, against any other broker that implements
 them, and against a stub in a test — with no kubernetes import anywhere in `src/`.
 
 The contract:
@@ -40,10 +40,14 @@ from cli_agent_orchestrator.constants import (
     ELASTIC_BROKER_URL_ENV,
 )
 
-# Connect fast, read patiently. A broker is normally one port-forward away, so a
-# slow connect means it is not there; a slow read means a worker is thinking.
+# Connect fast, read patiently (except status polling, below). A broker is normally
+# one port-forward away, so a slow connect means it is not there; a slow read means
+# a worker is thinking.
 _CONNECT_TIMEOUT = 5.0
 _READ_TIMEOUT = 60.0
+# Polling a worker's terminal status should fail fast so stalled reads don't
+# overrun the caller's timeout budget (matches local wait_until_terminal_status timeout).
+_STATUS_READ_TIMEOUT = 5.0
 
 
 class BrokerRequestError(click.ClickException):
@@ -77,7 +81,7 @@ class FleetClient:
                 f"{ELASTIC_BROKER_TOKEN_ENV} to point at your fleet's worker broker "
                 "(port-forward it first if you are outside the cluster). These "
                 "commands do not create a fleet: deploy one with its own manifests "
-                "first, e.g. examples/cao-clusters/kubernetes/eks/deploy.sh."
+                "first, e.g. examples/deploy/eks/deploy.sh."
             )
         return cls(url, token)
 
@@ -148,8 +152,16 @@ class FleetClient:
 
     # -- the worker's own cao-server, proxied --------------------------------
 
-    def node_get(self, worker_id: str, path: str, params: Optional[dict[str, Any]] = None) -> Any:
-        return self._request("GET", self._node_path(worker_id, path), params=params).json()
+    def node_get(
+        self,
+        worker_id: str,
+        path: str,
+        params: Optional[dict[str, Any]] = None,
+        timeout: Optional[tuple[float, Optional[float]]] = None,
+    ) -> Any:
+        return self._request(
+            "GET", self._node_path(worker_id, path), params=params, timeout=timeout
+        ).json()
 
     def node_post(self, worker_id: str, path: str, params: Optional[dict[str, Any]] = None) -> Any:
         response = self._request("POST", self._node_path(worker_id, path), params=params)
@@ -176,11 +188,29 @@ class FleetClient:
             self.node_get(worker_id, f"sessions/{quote(session_name, safe='')}/terminals"),
         )
 
-    def terminal(self, worker_id: str, terminal_id: str) -> dict[str, Any]:
-        return cast(dict[str, Any], self.node_get(worker_id, f"terminals/{terminal_id}"))
+    def terminal(
+        self,
+        worker_id: str,
+        terminal_id: str,
+        timeout: Optional[tuple[float, Optional[float]]] = None,
+    ) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self.node_get(worker_id, f"terminals/{terminal_id}", timeout=timeout),
+        )
 
-    def terminal_status(self, worker_id: str, terminal_id: str) -> Optional[str]:
-        return self.terminal(worker_id, terminal_id).get("status")
+    def terminal_status(
+        self,
+        worker_id: str,
+        terminal_id: str,
+        *,
+        read_timeout: float = _STATUS_READ_TIMEOUT,
+    ) -> Optional[str]:
+        return self.terminal(
+            worker_id,
+            terminal_id,
+            timeout=(_CONNECT_TIMEOUT, read_timeout),
+        ).get("status")
 
     def terminal_output(self, worker_id: str, terminal_id: str) -> Optional[str]:
         payload = self.node_get(worker_id, f"terminals/{terminal_id}/output", {"mode": "last"})
@@ -218,14 +248,20 @@ class FleetClient:
         path: str,
         params: Optional[dict[str, Any]] = None,
         raise_for_status: bool = True,
+        timeout: Optional[tuple[float, Optional[float]]] = None,
     ) -> requests.Response:
+        """Issue an HTTP request to the broker.
+
+        A ``None`` read element in ``timeout`` (e.g. ``(_CONNECT_TIMEOUT, None)``) is
+        reserved for future streaming callers.
+        """
         try:
             response = requests.request(
                 method,
                 f"{self.url}{path}",
                 params=params,
                 headers=self._headers,
-                timeout=(_CONNECT_TIMEOUT, _READ_TIMEOUT),
+                timeout=timeout if timeout is not None else (_CONNECT_TIMEOUT, _READ_TIMEOUT),
             )
         except requests.RequestException as exc:
             raise BrokerRequestError(

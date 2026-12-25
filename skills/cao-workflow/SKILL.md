@@ -2,8 +2,10 @@
 name: cao-workflow
 description: Author and run CAO Python workflow scripts — multi-step, parameterized, fan-out
   orchestrations executed by `cao workflow run`. Use when the user wants a repeatable multi-step
-  job (e.g. data analysis over many files, a review pipeline, a parameterized batch). Authoring
-  ends at a validated script file; running it is a separate, user-approved step.
+  job (e.g. data analysis over many files, a review pipeline, a parameterized batch). Also use
+  when the user says "write a CAO workflow script" or "fan this out over every file", or asks why
+  a resumed run halted with a 409. Authoring ends at a validated script file; running it is a
+  separate, user-approved step.
 ---
 
 # CAO Workflows
@@ -43,11 +45,23 @@ Its public surface:
   the same call, **declaring no policy**. That is the only difference between the two. A
   `recovery=` passed to `run_step` lands in `**opts`; the server validates it, the shim does
   not — see below.
-- `StepHandle` has **five** fields: `.step_id`, `.terminal_id`, `.output`, `.status`, and
-  `.replayed`. **`.replayed` qualifies `.terminal_id`.** When it is `True` the server returned
+- Both step calls accept `timeout_excludes_waiting=True` through `**opts` to pause the
+  completion timeout while awaiting user answers. Set `max_waiting` in seconds to bound
+  cumulative waiting; the client adds that cap to its socket budget. Reaching the cap
+  fails the step as HTTP 504 with `kind="timeout"` ("reached its user-wait limit"), and
+  `max_waiting` without the flag is rejected with HTTP 422. Without a cap, user waiting
+  and the socket read have no time limit — but the script runner still stops the whole
+  script at `WORKFLOW_SCRIPT_TIMEOUT` (8,700 s), so a step cannot wait longer than what
+  is left of that budget, and a larger `max_waiting` has no effect there.
+- `StepHandle` has six fields: `.step_id`, `.terminal_id`, `.output`, `.status`,
+  `.replayed`, and `.waited_seconds`. The last is set only when the call passed
+  `timeout_excludes_waiting=True` — the seconds the step spent awaiting user answers;
+  every waiting-unaware call (and its replays) has it `None`.
+  **`.replayed` qualifies `.terminal_id`.** When it is `True` the server returned
   a stored result and ran nothing, and `.terminal_id` is the ORIGINAL id — it names a terminal
   that **no longer exists**. That flag is the only thing standing between you and reading,
-  writing to, or waiting on a dead id, so check it before you touch `.terminal_id`.
+  writing to, or waiting on a dead id, so check it before you touch `.terminal_id`. A
+  replayed `.terminal_id` is `None` when the stored attempt failed before its terminal existed.
 - `get_inputs() -> dict` — the run's resolved inputs (see Parameterized workflows). Returns
   `{}` when nothing was declared; never raises on absence.
 - `emit_output(value)` — print the run-level `CAO_WORKFLOW_OUTPUT:` sentinel (the run's return).
@@ -243,7 +257,8 @@ about — and the server decides each step call as it arrives. Never assume your
 does not re-run. Each step lands on one of three outcomes:
 
 - **replayed** — the stored result is returned and **nothing runs**. `StepHandle.replayed` is
-  `True`, and its `.terminal_id` names a terminal that no longer exists.
+  `True`, and its `.terminal_id` names a terminal that no longer exists, or is `None` if the
+  stored attempt failed before its terminal existed.
 - **executed** — the step runs again for real.
 - **halted** — CAO will not decide this one alone, so the run stops there and waits for a human.
 
@@ -344,6 +359,12 @@ explicit, stable `step_id`**. The sequential `call-N` counter fallback is race-f
 deterministic across runs under concurrent scheduling — so resume would replay the wrong
 results. Iterate over `sorted()` inputs so the mapping from item → step_id is stable.
 
+A `step_id` must be 1-64 characters from `[A-Za-z0-9_-]`; anything else gets a 422 from
+`run-step`. `validate` checks only the literal text of an f-string id, so every value you
+format into it must obey the rule too. File names carry `.` and often spaces, so build the id
+from a slug plus a digest of the name, as the worked example below does. Do not use the list
+index: if the inputs change between a halt and a resume, the same id points at a different item.
+
 Default `max_workers=2` for `claude_code` (measured: 4 starved the heaviest lens). Expose it as
 a tunable input; higher values are fine when steps are light.
 
@@ -408,10 +429,12 @@ file, per-unit fault tolerance, and results written to disk:
 
 ```python
 """summarize_dir — fan out a summary step over every file in target_dir."""
+import hashlib
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 
-from cao_workflow import step, emit_output, get_inputs, ShimError
+from cao_workflow import step, emit_output, get_inputs, ShimError, ShimHTTPError
 
 # Parameterized: author once, invoke with different inputs.
 INPUTS = {
@@ -430,6 +453,15 @@ files = sorted(
 )
 
 
+def summary_step_id(filename: str) -> str:
+    # A step_id allows only [A-Za-z0-9_-], up to 64 characters, and a file name
+    # like "notes.txt" breaks that. Slug the name and always add a digest, so two
+    # names that slug alike ("a b" and "a.b") still get different ids.
+    slug = re.sub(r"[^A-Za-z0-9_-]", "_", filename)[:40]
+    digest = hashlib.sha256(filename.encode("utf-8")).hexdigest()[:12]
+    return f"summarize-{slug}-{digest}"
+
+
 def summarize(filename: str):
     path = os.path.join(target_dir, filename)
     try:
@@ -439,7 +471,7 @@ def summarize(filename: str):
             provider="claude_code",          # headless (R5)
             agent="reviewer",
             prompt=f"Summarize the file at {path} in 3 bullet points. Return the summary only.",
-            step_id=f"summarize:{filename}",
+            step_id=summary_step_id(filename),
             # DECLARED, not defaulted. This step reads a file and returns text — it writes
             # nothing and charges nothing — so "re-running it has the same effect as running
             # it once" is an honest claim about THIS step. If it sent mail or filed a ticket,
@@ -449,6 +481,10 @@ def summarize(filename: str):
         )
         return filename, handle.output
     except ShimError as exc:
+        # A halt or divergence arrives as ShimHTTPError with status 409 and needs a human
+        # decision, so never absorb it (see Resolving a halt).
+        if isinstance(exc, ShimHTTPError) and exc.status == 409:
+            raise
         # Per-unit tolerance (R4): one timeout degrades to a survivor, not a 504.
         return filename, f"ERROR: {exc}"
 

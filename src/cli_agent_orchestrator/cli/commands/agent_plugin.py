@@ -8,7 +8,7 @@ convention, and the same post-mutation refresh of baked agent prompts.
 rather than ``cao agent-plugin``), signed off by the issue author in #573.
 ``docs/plugins.md`` had promised ``cao plugin list/info/enable/disable`` for
 *event* plugins, and taking the noun retracts that promise. The surface is built
-but does not ship to end users until it graduates (#1244); that gate blocks
+but does not ship to end users until it graduates (#1393); that gate blocks
 release, not construction, and changing the verb is a one-line edit in
 ``cli/main.py`` plus this group's name.
 """
@@ -132,7 +132,7 @@ def _echo_affected(affected: List[AffectedSession]) -> None:
 
 
 # Two separate gates, doing two different jobs. ``hidden=True`` keeps the verb out
-# of ``cao --help`` until the surface graduates (#1244); the group callback below
+# of ``cao --help`` until the surface graduates (#1393); the group callback below
 # is the *execution* gate, because hiding help text leaves dispatch untouched and
 # every subcommand still ran.
 # Click has no built-in "disabled group", so the callback — which Click invokes
@@ -140,19 +140,19 @@ def _echo_affected(affected: List[AffectedSession]) -> None:
 # the gate's default flips; they are independent decisions.
 @click.group("plugin", hidden=True)
 def agent_plugin() -> None:
-    """Manage agent plugins (Agent Plugins 1.0.0).
+    """Manage agent plugins (Agent Plugins 1.0.0 and 1.1.0).
 
     Not to be confused with CAO's event-plugin system (see docs/plugins.md),
     which reacts to CAO lifecycle events and is managed separately.
 
     Hidden from ``cao --help`` and refusing to execute unless
-    ``CAO_AGENT_PLUGINS_ENABLED`` is set, pending graduation (#1244). The verb is
+    ``CAO_AGENT_PLUGINS_ENABLED`` is set, pending graduation (#1393). The verb is
     decision M1, recorded by the issue author in #573.
     """
     if not agent_plugins_surface_enabled():
         raise click.ClickException(
             "The agent plugin surface is not released yet (pending graduation, "
-            "#1244; the verb is decision M1, recorded by the issue author in #573). "
+            "#1393; the verb is decision M1, recorded by the issue author in #573). "
             "Set CAO_AGENT_PLUGINS_ENABLED=1 to enable it."
         )
 

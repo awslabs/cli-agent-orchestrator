@@ -249,6 +249,20 @@ async def test_edit_during_in_flight_approve_joins_it_without_typing():
 
 
 def test_claude_code_trust_prompt_options_unchanged(construct):
-    interrupt = construct.on_provider_waiting("t-1", "claude_code", "Yes, I trust this folder")
+    """Approve and deny while the cursor is seen on the trust row. This test used to pass a
+    bare ``Yes, I trust this folder`` with no cursor row and pin approve there. That was the
+    unsafe case: since 2.1.250 the default cursor is on ``No, exit``, so an approve (Enter) on a
+    screen whose cursor CAO cannot see could quit Claude Code. With no cursor row there is no
+    approve, and ``test_trust_card_offers_no_approve_unless_the_cursor_is_seen_on_the_trust_row``
+    in ``test_claude_code_plan_approval.py`` covers it."""
+    shown = "Trust this folder?\n❯ Yes, I trust this folder\n  No, exit"
+    construct._get_screen_fn = lambda _tid: shown  # approve re-reads the screen before Enter
+    interrupt = construct.on_provider_waiting("t-1", "claude_code", shown)
     assert interrupt.reason == "claude-code:trust_prompt"
     assert interrupt.options == ["approve", "deny"]
+
+
+def test_claude_code_trust_prompt_without_a_cursor_row_offers_deny_only(construct):
+    interrupt = construct.on_provider_waiting("t-1", "claude_code", "Yes, I trust this folder")
+    assert interrupt.reason == "claude-code:trust_prompt"
+    assert interrupt.options == ["deny"]

@@ -50,7 +50,7 @@ uv sync --locked --all-extras --dev # install (mirrors what CI does)
 uv run pytest test/path/to/test_x.py   # run targeted tests while iterating
 uv run black src/ test/             # format (CI checks --check)
 uv run isort src/ test/             # import order (CI checks --check-only)
-uv run ruff check src/ test/ examples/   # dead code -- BLOCKING, and green on main
+uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/   # dead code -- BLOCKING, and green on main
 uv run python scripts/mypy_ratchet.py  # type check -- the gate CI runs (see note below)
 uv run mypy src/                    # the raw mypy output, if you want to read it
 ```
@@ -72,23 +72,43 @@ noise. `test/test_cao_contributing_skill_accuracy.py` fails if this table drifts
 
 | Job | Runs | Blocking? |
 |-----|------|-----------|
-| **Unit Tests** (3.11 / 3.12) | `uv run pytest test/ examples/workflow/tests/ examples/skills/tests/ --ignore=test/providers/test_kiro_cli_integration.py --ignore=test/e2e -m "not e2e" --cov=src/cli_agent_orchestrator --cov-branch --cov-fail-under=80 --cov-report=term-missing` | **Yes** |
+| **Unit Tests** (3.11 / 3.12; 3.12 only when the `python` filter below is false; coverage, its 80% floor and the Codecov upload on 3.12 only, 3.11 runs with `--no-cov`) | `uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ --ignore=test/providers/test_kiro_cli_integration.py --ignore=test/e2e -m "not e2e" --cov=src/cli_agent_orchestrator --cov-branch --cov-fail-under=80 --cov-report=term-missing --cov-report=json -n logical --dist worksteal` | **Yes** |
+| **E2E (mock_cli)** | keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner with real tmux; mock_cli cannot call MCP tools. Then the real Claude Code CLI (pinned and SHA-256 checked by `.github/actions/install-claude-code`) against a scripted fake Anthropic endpoint on 127.0.0.1: a handoff round trip and an assigned worker that reports back through the CAO MCP server (`test/e2e/test_claude_code_fake_llm.py`, gate `e2e-claude-fake`); the CAO Shelf backend (`test/e2e/test_cao_shelf_claude_code.py`, same gate): Start with a model, the no-model default, Ask, `model_honored`, Stop | **Yes** |
+| **Code Quality** | black `--check`, isort `--check-only`, `uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/`, then `uv run python scripts/mypy_ratchet.py` | **Yes** (all four; the mypy step's `continue-on-error` was removed in issue #1005) |
 | ↳ step: **Validate Markdown links** | `uv run python scripts/validate_markdown_links.py` — every relative link in every tracked `.md`, including `skills/` | **Yes** |
-| **Code Quality** | black `--check`, isort `--check-only`, `uv run ruff check src/ test/ examples/`, then `uv run python scripts/mypy_ratchet.py` | **Yes** (all four; the mypy step's `continue-on-error` was removed in issue #1005) |
+| ↳ step: **Check links inside each built agent plugin package** | `make check-agent-plugin-links` — builds each `agent-plugin/` package on its own and checks its links, including the generated `README.md` and `CHANGELOG.md` | **Yes** |
 | **AG-UI demo (shift-left recording)** | boots a `CAO_AGUI_ENABLED` server, drives the viewer, records a GIF artifact | **Yes** |
 | **AG-UI construct demos (shift-left recordings)** | same pattern for the L2 construct library | **Yes** |
 | **AG-UI stock-client live (AC3)** | drives a real third-party AG-UI client against the surface | **Yes** |
-| **AG-UI operator dashboard** | `examples/ag-ui/ag-ui-operator-dashboard`: installs tmux, then `npm ci`, `test:dependencies`, `tsc`, vitest with a 100% coverage floor on `core/`, `vite build`, and a keyless e2e against a private cao-server with `mock_cli` terminals | **Yes** |
-| **Agent Plugins dog-food (shift-left recording)** | records the plugin pipeline from `examples/agent-plugins/agent-plugins-dogfood/tools` and gates on drift | **Yes** |
-| **CAO MCP Apps** | MCP Apps build + backend coverage ratchet floor | **Yes** |
+| **AG-UI operator dashboard** | `examples/ui/ag-ui/ag-ui-operator-dashboard`: installs tmux, then `npm ci`, `test:dependencies`, `tsc`, vitest with a 100% coverage floor on `core/`, `vite build`, and a keyless e2e against a private cao-server with `mock_cli` terminals | **Yes** |
+| **Agent Plugins dog-food (shift-left recording)** | records the plugin pipeline from `examples/integrations/agent-plugins/agent-plugins-dogfood/tools` and gates on drift | **Yes** |
+| **CAO MCP Apps** | MCP Apps build and frontend coverage summary | **Yes** |
+| **Coverage ratchet** | reads the Unit Tests 3.12 Python report and MCP Apps frontend summary | **Yes** |
 | **CAO MCP Apps E2E (Playwright)** | browser E2E over the `ui://cao/*` views | **Yes** |
 | **Rust TUI** (Linux x86_64 / macOS arm64) | `cargo test` for the `tui/` crate | **Yes** |
 | **Web UI Build** | frontend build | **Yes** |
 | **AI-DLC Portfolio Example** | example project builds | **Yes** |
 | **Security Scan** | Trivy | **Yes** |
 | **CodeQL** | GitHub Actions, JavaScript/TypeScript, Python, and Rust analysis and upload in the same CI run, including forks after required workflow approval | **Yes** — no project build; the hosted scan/status rules remain as documented in `SECURITY.md` |
-| **Dependency Security** | Full locked npm, Bun, uv, and Cargo inventories, including development dependencies and unfixed advisories; independent clean-install mitigation checks | **Yes** — every HIGH/CRITICAL finding or scan error fails; locally, `scripts/security-scan.sh dependencies` with Trivy installed |
+| **Dependency Security** | Full locked npm, Bun, uv, and Cargo inventories, including development dependencies and unfixed advisories, classified against a shipped set measured from the builds; independent clean-install mitigation checks | **Yes** — every HIGH/CRITICAL finding in the shipped set (wheel runtime closure, bundled web/MCP App/docs packages, TUI crates, the decision-model-host CDK app's runtime packages, the CAO Shelf Kiro Crew page bundle and the Hermes page's imports), a malware advisory anywhere, a toolchain HIGH/CRITICAL with a fix that the PR adds or changes, or any scan, completeness or shipped-set error, fails; other toolchain-only findings are listed and do not block; locally, build the bundles first, then `scripts/security-scan.sh dependencies` with Trivy installed |
 | **Dependency Review** | `actions/dependency-review-action` over the PR's dependency delta: `fail-on-severity: high` plus denied licences `GPL-3.0`/`AGPL-3.0` | **Yes** — CI-only; there is nothing to run locally, and it is skipped on forks (`if: github.repository == 'awslabs/cli-agent-orchestrator'`), so a green run on your fork has not exercised it |
+| **Changed paths for filtered jobs** | PRs compare the tested merge commit with the base it was built on (its first parent, so a PR behind `main` is judged by its own change) when that commit has two parents and the second is the PR head; otherwise they compare with `base.sha`. The log prints the range and which base it used. PRs fail closed if the diff cannot be read; pushes to `main` and merge queue entries select every filtered job. Its `python` output also sizes the Unit Tests matrix: a PR that changes only Markdown, images, `web/`, `tui/`, `cao_mcp_apps/` or `changelog.d/` runs Unit Tests on 3.12 only, never zero versions. The cao-workflow skill, `docs/workflows.md` and the skills example fixture still select it: unit tests parse their Python blocks | **Yes** |
+| **Antigravity provider tests** | provider tests (3.11 / 3.12), path-selected | **Yes** when selected |
+| **Antigravity provider lint** | black and isort block when selected; mypy is advisory (`continue-on-error`) | **Yes** when selected |
+| **Claude provider tests** | provider tests (3.11 / 3.12), path-selected | **Yes** when selected |
+| **Claude provider lint** | black and isort block when selected; mypy is advisory (`continue-on-error`) | **Yes** when selected |
+| **Codex provider tests** | provider tests (3.11 / 3.12), path-selected | **Yes** when selected |
+| **Codex provider lint** | black and isort block when selected; mypy is advisory (`continue-on-error`) | **Yes** when selected |
+| **Kiro provider tests** | provider tests (3.11 / 3.12), path-selected | **Yes** when selected |
+| **Kiro provider lint** | black and isort block when selected; mypy is advisory (`continue-on-error`) | **Yes** when selected |
+| **Transport simulator** | transport example (3.11 / 3.12), path-selected | **Yes** when selected |
+| **Factory simulator** | factory example (3.11 / 3.12), path-selected | **Yes** when selected |
+| **Docs site build** | Docusaurus typecheck and build when docs paths change; production Pages deployment stays separate | **Yes** when selected |
+| **Hermes CAO Shelf page** | `node --test` of `apps/cao-shelf/hermes/desktop/plugin.js` in jsdom when the page or its tests change | **Yes** when selected |
+| **CAO Shelf apps** | For any change under `apps/cao-shelf/` or `examples/ui/apps/cao-shelf/`, the cao-ops-mcp tools, the plugins that add to them, `pyproject.toml`, `uv.lock` or `mypy.ini`: black and isort of the apps' Python; the `shelf-core` tests (coverage floor 91%), the Kiro Crew App's tests (installer, manifest, entry point) and the Hermes plugin route tests (floor 94%), all three again on Python 3.11 without floors; `mypy --strict` of `shelf-core` and the Kiro Crew entry point with the root `mypy.ini`; the fixtures check; the Kiro Crew example's rig with `-c e2e/pytest.ini`; shellcheck of the installer and rig scripts; and the Kiro Crew page: clean `npm ci`, generated types, type check, lint, vitest with the floors in `vitest.config.ts`, and a rebuild that must match the committed bundle | **Yes** when selected |
+| **Remote EC2 CDK drift checks** | For any change under `examples/deploy/ec2/` or to `test/_must_run.py`: installs the sample's pinned CDK requirements and runs `examples/deploy/ec2/tests/test_cdk.py` (a live synth, the template checks and the snapshot drift test) with `CAO_MUST_RUN=remote-ec2-cdk`, so a skip fails the job | **Yes** when selected |
+| **Filtered jobs gate** | validates every selected job: only a no-match PR path result allows a skip | **Yes** |
+| **CI gate (advisory)** | one pass/fail verdict over every other `ci.yml` job; filtered jobs may skip only when changed paths succeeded and did not select them; `Dependency Review` may skip outside upstream PRs | **Yes** — like the jobs above, a failure fails the CI run. No ruleset requires it yet (#1350 step 6). |
 
 CodeQL's four language jobs are part of `ci.yml`, so **Re-run all jobs** includes
 them. The standalone `codeql.yml` is only for weekly and manual scans; both use
@@ -115,8 +135,10 @@ failure states, and the required-status rollout after the workflow lands.
 > **CI's selection is narrower than the marker alone implies.** The same command passes
 > `--ignore=test/providers/test_kiro_cli_integration.py` and `--ignore=test/e2e`, and
 > `--ignore` wins over `-m`: that Kiro provider test needs an authenticated external CLI
-> and **never runs in CI**. So *most* `integration`-marked tests do run in CI — but not
-> that one, and nothing in CI covers it. If you change it, you have to run it yourself.
+> and **never runs in CI**. The Unit Tests job excludes `test/e2e`, but the
+> E2E (mock_cli) job runs `test/e2e/test_mock_cli_orchestration.py`, `test/e2e/test_claude_code_fake_llm.py` and `test/e2e/test_cao_shelf_claude_code.py`. So *most*
+> `integration`-marked tests do run in CI — but not the Kiro provider test.
+> If you change that test, you have to run it yourself.
 
 > **mypy is blocking, via a ratchet** (issue #1005). The repo has **known, pre-existing,
 > repo-wide mypy errors** — 177 of them in 22 files when the ratchet landed, concentrated in
@@ -155,8 +177,8 @@ two checks can share a name, is in
   while iterating and lean on CI (the Unit Tests job) for breadth; get authoritative
   missing-coverage lines from that job's `term-missing` output ∩ your diff. **CI is not the
   full suite, though** — it excludes `test/e2e` and the Kiro provider integration test by
-  path (see the callout above), so those two are only ever covered by someone running them
-  deliberately.
+  path (see the callout above); E2E (mock_cli) runs the keyless orchestration tests and the
+  real-Claude-CLI tests against a fake model, while other e2e tests and the Kiro provider test need a deliberate local run.
 - **A test that touches CAO's own state can pass only on your machine.** Run it under a
   throwaway `HOME` **and** a throwaway `CAO_HOME_DIR` — `HOME` alone is not enough. The recipe,
   and why its exact shape decides whether a failing run reports success, is in
@@ -169,11 +191,12 @@ two checks can share a name, is in
   DNS-rebinding guard returns `400` otherwise.
 - **Provider status detection is screen-scraping** — provider tests are fixture-driven
   state machines; when a CLI tool changes its TUI, update the regexes **and** add a fixture.
-- **The AG-UI demo recorder** (`examples/ag-ui/ag-ui-eventsource-viewer/tools`) needs a
+- **The AG-UI demo recorder** (`examples/ui/ag-ui/ag-ui-eventsource-viewer/tools`) needs a
   Chromium `headless_shell` matching the pinned `@playwright/test` version (`npm run
-  playwright:install`) plus `ffmpeg`, and boots its own `CAO_AGUI_ENABLED` server. It gates
+  playwright:install`), and boots its own `CAO_AGUI_ENABLED` server (`npm ci` brings ffmpeg
+  via `ffmpeg-static`). On Linux, also run `npx playwright install-deps chromium`. It gates
   in CI, so you don't have to run it locally to land a change. The construct-demo recorder
-  is the sibling at `examples/ag-ui/ag-ui-construct-demos/tools`.
+  is the sibling at `examples/ui/ag-ui/ag-ui-construct-demos/tools`.
 
 ## Dependency and lockfile changes
 
@@ -209,13 +232,36 @@ to rediscover.
    It exits 11, but the pipe reports `grep`'s status, so a floor read off a stale wheel looks
    like a pass.
 4. **Run the dependency gate locally** with the Trivy version CI pins (see `SECURITY.md`):
-   `uv run python scripts/dependency_security.py`. Every HIGH or CRITICAL finding blocks, and
-   local mitigations are not exemptions.
+   `uv run python scripts/dependency_security.py` (after `npm run build` in `web/`,
+   `npm run build:all` in `cao_mcp_apps/`, `npm run build` in `docusaurus/` and
+   `npm ci && npm run build` in `apps/cao-shelf/kiro-crew/ui/`, which record the shipped set;
+   the Hermes page's set comes from the imports of `apps/cao-shelf/hermes/desktop/plugin.js`,
+   with no build). Every HIGH or CRITICAL finding in the shipped set blocks, and local
+   mitigations are not exemptions; a finding only in the build or test toolchain is listed
+   and does not block (see `SECURITY.md`, "Shipped set and toolchain findings").
+
+## Refreshing the Playwright image digest
+
+Five jobs in `ci.yml` run in `mcr.microsoft.com/playwright:v<version>-noble@sha256:<digest>`. The tag
+is checked against each job's locked `playwright-core`, and the digest keeps a re-pushed tag from
+changing what CI runs; `test/test_playwright_image_matches_lockfiles.py` requires both, on all five
+jobs, with one digest. When a Playwright bump changes the locked version, change the tag and the
+digest together:
+
+1. Ask the registry for the digest of the new tag (read-only). The tag is a multi-arch image
+   index, so pin the index digest, not a per-platform one:
+   `curl -sS -D - -o /tmp/pw.json -H 'Accept: application/vnd.oci.image.index.v1+json' https://mcr.microsoft.com/v2/playwright/manifests/v<version>-noble`
+   and read `docker-content-digest` from the headers.
+2. Check it against the bytes you were served: `shasum -a 256 /tmp/pw.json` must print the same
+   hash.
+3. Replace `v<old>-noble@sha256:<old digest>` with the new value on every `container:` line that
+   names the image (`grep -n 'playwright:v' .github/workflows/ci.yml` lists them), then run
+   `uv run pytest test/test_playwright_image_matches_lockfiles.py`.
 
 ## Pre-PR checklist
 
 1. `uv run black src/ test/ && uv run isort src/ test/` (or `--check` to verify).
-2. `uv run ruff check src/ test/ examples/` — must be **clean**. Blocking, like the mypy
+2. `uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/` — must be **clean**. Blocking, like the mypy
    ratchet, but with no tolerated backlog at all, so any finding is yours. Do not reach for
    `--fix` on a pytest fixture re-import: ruff cannot see that pytest injects the name,
    and removing it breaks collection (it turned `test/decisions` into 113 errors once).
@@ -226,8 +272,8 @@ to rediscover.
    with `--update` and commit `mypy-baseline.json`.
 4. `uv run pytest <targeted files>` green; add/keep tests for changed behavior.
 5. If you touched **any** `.md`, run `uv run python scripts/validate_markdown_links.py` —
-   a dead relative link fails the Unit Tests job, and `skills/` is in scope. CAO has no
-   root `AGENTS.md`; the contributor map is `CODEBASE.md`.
+   a dead relative link fails the Code Quality job, and `skills/` is in scope. Root
+   `AGENTS.md` points to `docs/feature-map/` for area checks; `CODEBASE.md` maps the source tree.
 6. If you touched `pyproject.toml` or a uv lockfile, follow
    [Dependency and lockfile changes](#dependency-and-lockfile-changes) first. For npm, Bun or
    Cargo lockfiles only rule 4, the dependency gate, applies — the rest of that section is
@@ -236,8 +282,9 @@ to rediscover.
    stays in lockstep (`test/test_skill_packaging_parity.py` enforces it). A skill that also
    ships in a plugin package under `agent-plugin/` has a *third* copy: rebuild it with
    `make agent-plugin-keep-pin` (`build_agent_plugin.py --keep-committed-pin`), commit
-   `agent-plugin/`, and finish with `make check-agent-plugin`, or the Unit Tests job's step
-   of that name goes red. It rebuilds at the version the committed packages already pin,
+   `agent-plugin/`, and finish with `make check-agent-plugin` and
+   `make check-agent-plugin-links`, or the Code Quality job's steps of those names go red
+   (the second step is named "Check links inside each built agent plugin package"). It rebuilds at the version the committed packages already pin,
    because the release workflow's `regenerate-agent-plugin` job moves that pin after
    publishing and a contributor PR should not; it contacts no PyPI, and it refuses with the
    reason when the committed packages disagree. `git diff agent-plugin/` should then show
@@ -251,6 +298,6 @@ to rediscover.
 
 - Authoring a *new agent skill* (`SKILL.md`, frontmatter, evals) → no shipped skill covers this
   yet; follow the [Agent Skills specification](https://agentskills.io/specification) directly.
-- Building a provider / plugin / MCP-apps view → **cao-provider** / **cao-plugin** /
+- Building a provider / plugin / MCP-apps view → **cao-provider** / **cao-event-plugin** /
   **cao-mcp-apps**.
 - Launching or steering running agent sessions → **cao-session-management**.

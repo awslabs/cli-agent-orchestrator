@@ -4,8 +4,9 @@ description: Author live dashboard UI from an agent via the `emit_ui` MCP tool. 
   one of six allow-listed components (approval_card, choice_prompt, diff_summary,
   progress, metric, agent_card) with JSON props and it renders in any dashboard
   that handles CAO's `cao.generative_ui` event. Use when you want the operator to
-  see a decision, a diff, or a status readout instead of scrolling terminal text.
-  Arbitrary HTML/markup is refused.
+  see a decision, a diff, or a status readout instead of scrolling terminal text. Also use
+  when the user says "show this on the dashboard", "ask me to approve it in the UI", or
+  "render a progress card". Arbitrary HTML/markup is refused.
 ---
 
 # Authoring generative UI over AG-UI
@@ -14,7 +15,7 @@ CAO exposes an **AG-UI** 1.0 stream (`GET`/`POST /agui/v1/stream`) that any AG-U
 CopilotKit, the AG-UI Dojo, or a plain `EventSource` — can consume. Your UI
 intents ride on it as AG-UI `CUSTOM` events named `cao.generative_ui`, so a
 dashboard renders them only if it handles that name (the CAO examples under
-`examples/ag-ui/` do). As an agent you can push a **declarative UI intent**
+`examples/ui/ag-ui/` do). As an agent you can push a **declarative UI intent**
 onto that stream with the `emit_ui` MCP tool. The operator sees a rendered card,
 not raw text — and because every provider's intents render uniformly, they can't
 tell (and don't need to) which CLI agent produced which card.
@@ -165,7 +166,7 @@ component is refused with HTTP 400.
 
 ## See also
 
-- `examples/ag-ui/ag-ui-dashboard/` — a runnable demo (`run.sh` + `showcase.sh`) that
+- `examples/ui/ag-ui/ag-ui-dashboard/` — a runnable demo (`run.sh` + `showcase.sh`) that
   drives all six components live and shows the off-list refusal.
 - `docs/agui.md` — the AG-UI stream and generative-UI reference.
 - **`cao-mcp-apps` skill** — operate and extend the MCP Apps surface that renders

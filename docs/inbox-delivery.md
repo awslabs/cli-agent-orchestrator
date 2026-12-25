@@ -2,41 +2,162 @@
 
 ## Overview
 
-When an agent calls `send_message(terminal_id, message)`, the message is queued in the database and delivered to the target terminal's input area as a bracketed paste. How the bracketing is applied depends on the host's tmux version (issue #413):
+When an agent calls the `send_message` tool with a `receiver_id` and a `message`, the message is queued in the database and delivered to the target terminal's input area as a bracketed paste. On the tmux backend, how the bracketing is applied depends on the host's tmux version (issue #413):
 
 - **tmux < 3.7**: CAO wraps the buffer in hand-crafted `ESC [200~` / `ESC [201~` markers and pastes with `paste-buffer -r`. This guarantees bracketed framing even for TUIs that never enable bracketed paste mode (DECSET 2004) themselves — e.g. kiro-cli — so multi-line messages arrive as one input.
 - **tmux >= 3.7**: pasted buffer content passes through `vis(3)` sanitization (hardening against bracket-end injection), so hand-crafted markers would render as literal `^[[200~` garbage. CAO loads only the raw message bytes and pastes with `paste-buffer -p`; tmux emits genuine markers conditionally on the pane's DECSET 2004 state. TUIs that never enable 2004 receive raw text and multi-line content submits per line — tmux-sanctioned semantics with no workaround short of `paste-buffer -S`, which CAO refuses because it bypasses the sanitization.
 
-Delivery has two paths:
+Delivery has four main paths:
 
-1. **Immediate**: the API endpoint attempts delivery right after persisting the message
-2. **Watchdog**: a `PollingObserver` (5s interval) monitors terminal log files for changes and attempts delivery when idle patterns are detected
+1. **Immediate**: the API endpoint (`POST /terminals/{id}/inbox/messages`) attempts delivery right after persisting the message
+2. **Status events**: on the tmux backend, `InboxService.run()` consumes the `terminal.*.status` events that the StatusMonitor publishes from terminal output, and attempts delivery each time a terminal reports IDLE or COMPLETED. The two herdr backends (the herdr TUI backend, `terminal.backend: "herdr"`, and the Herdr app backend, `herdr-app`) do not feed that pipeline; their inbox services attempt delivery on herdr's own `idle` and `done` agent-status events instead
+3. **OpenCode poller**: every `INBOX_POLLING_INTERVAL` (5s) attempts delivery for OpenCode terminals that have pending messages
+4. **Reconciliation sweep**: every `INBOX_RECONCILE_INTERVAL` (30s) attempts delivery for messages the other paths missed (see [Reconciliation Sweep](#reconciliation-sweep))
 
-Both paths converge on `check_and_send_pending_messages()`, which gates delivery based on terminal status.
+A few other callers start a delivery attempt too, such as the delegation callback service for the replies it forwards and the herdr TUI inbox service's settle retries. All of them converge on `InboxService.deliver_pending()`, which gates delivery based on terminal status. By default one call delivers at most one message, the oldest PENDING one.
+
+### One Delivery at a Time per Terminal
+
+`deliver_pending()` reads the PENDING message, checks the terminal's status, marks the message DELIVERED, and then sends it. Two paths that ran that sequence for the same terminal at the same moment could both read the same message and deliver it twice (issue #406). Two locks prevent that:
+
+- **Within one server**: `deliver_pending()` takes a per-terminal lock and runs the whole sequence (`_deliver_pending_locked()`) under it. Deliveries to one terminal run one after another; deliveries to different terminals do not wait for each other.
+- **Across servers**: `cao-server` takes an exclusive `flock` on `$CAO_HOME_DIR/server.lock` at startup and refuses to start when another server holds it. Two servers on one data directory would each sweep the same pending messages, which the in-process lock cannot see.
+
+### Several Agents Waiting for One Terminal
+
+Questions to a busy terminal are typed one at a time. If the terminal answers in plain text, CAO reads the answer from the screen and forwards it, so it has to read it before the next question is typed. A message that opened a wait of its own is such a question. Before `deliver_pending()` types it, it runs the completion check of the delegation callback service, under the same lock: whoever waits for the turn before gets that answer first (issue #1936). If the database fails during the check, for example because it is locked, the check runs once more. A message that opens no wait is typed without this check.
+
+Sometimes CAO can't tell which question an answer belongs to: the terminal was waiting for another agent itself, it showed no work before the next question was typed, or a wait was opened only after the terminal had also been sent something else. CAO doesn't hold the next question back for that. The `[CAO auto-forward]` notice then says that the text may belong to another question.
+
+## Reading and Marking Messages
+
+An agent that is busy can read its waiting messages before they are typed, with the `read_inbox` MCP tool. The tool also marks the messages the agent has dealt with. A marked message is never typed (issue #1904).
+
+- **Reading marks nothing.** `read_inbox` returns pending messages in pages, in id order. `more` says that there can be another page (the next one can be empty), and `after_id` asks for it. A page holds at most 100 messages, and its JSON is at most 20,000 characters long; a longer message comes whole, on its own.
+- **Marking is a second call.** `read_inbox(mark_read=[...])` sends the ids, at most 100, to `POST /terminals/{id}/inbox/messages/read`. Each message in the list that is PENDING for this terminal becomes DELIVERED. Ids that belong to another terminal, or that are no longer PENDING, are ignored, so repeating a call is harmless. A message that is not marked is typed later, as before.
+- **Waits settle as if the message had been typed.** A marked reply ends the wait of the agent that reads it. A marked question starts the sender's wait, so the sender still hears about it if the agent stops without answering. An answer sent before the question is marked counts. A `[CAO delivery failed]` notice about another message does not count as the worker's reply: your wait goes on until the worker's own message is delivered.
+- **Nothing is marked unless the terminal is PROCESSING.** A pending message that opened no wait holds back an idle terminal's own "went idle" notice. If it were marked there, the next check would send the terminal's previous answer to its caller. The `read_inbox` result, and the route's response, then have `working: false`, and the messages are typed as usual.
+
+Marking takes no delivery lock. A delivery and a mark both change a row only while it is PENDING, so exactly one of them gets each message. CAO sends one `post_send_message` event for each marked message, with its stored text, as it does for a typed one. The [event store](event-store.md) records `message.read` instead of `message.delivered`.
+
+The route is for messages the agent has really read. A script that marks messages its agent never saw loses them.
+
+### Follow-ups and Waits
+
+A follow-up that you send a worker while an earlier message from it still waits for you has a wait of its own, so you hear about it if the worker stops without answering. If typing the follow-up fails for good, you get a `[CAO delivery failed]` notice, even when the worker has written again in the meantime.
+
+A follow-up's wait starts after CAO has typed it and checked that the worker picked it up, which can take several seconds, or when the worker marks it.
+
+### After a Restart
+
+Storing a message, opening its wait, typing it and closing the wait are separate database writes, so `cao-server` can stop between any two of them. At its next start, before its regular deliveries begin, it puts the open waits right. (On herdr, the notices below can already be typed while it does this.) The first start after an upgrade also does this for waits left over from earlier restarts, so you can get one notice about an old wait. If many workers have ended, that start can take tens of seconds (up to 40 s for 500 of them in a test), and the server answers nothing until it is done.
+
+- A wait whose message was delivered but that had not started is started. You hear about it when the worker stops, as usual.
+- A reply that was stored but not yet linked to your wait is linked, so you are not told that the worker went idle without answering.
+- A follow-up to your own worker that was stored without a wait gets one. It gets none if the worker has written to you since, because any later message from it ends the wait, or if a wait between the two of you has ended since: then the server was still running, and the follow-up was not cut off.
+- A message that failed for good, but was not reported yet, is reported to its sender if a wait still depends on it. A failed message without a wait is not reported. If your own `send_message` call already returned that failure, you can get it a second time as a notice when the server stopped in the few milliseconds before the failure was settled. A follow-up that failed at the same moment as a reply from the worker is not reported if the reply's failure had already closed the wait when the server stopped.
+- A wait on a worker that no longer exists is closed, with a notice.
+
+A message with an unknown status or an unreadable date, and a wait that cannot be read, are skipped and named in the server log by their ids. The other waits are still put right, and you still hear when the worker stops. The exception is a message that is still queued and has no readable date. As before, it blocks its receiver: that terminal is never reported as idle, so everyone who waits for it keeps waiting, and later messages to it may not be typed. CAO cannot notice a row whose values can be read but are wrong, such as another sender's id.
+
+Three things cannot be recovered:
+
+- **A message that was being typed.** CAO marks a message DELIVERED just before it types it, so afterwards it cannot tell whether the text arrived, and does not type it again. If the message was a follow-up, you still hear when the worker stops. If the first task or an earlier message shares its wait with a follow-up, and that wait ends with a notice at the start, the follow-up gets no wait of its own.
+- **A new wait asked for with `expect_reply`** on a terminal that is not your worker, when the server stops before it answers your `send_message`. The call then fails. Check the receiver's terminal, and send the message again if it did not arrive.
+- **Terminals lost in a reboot of the machine.** Their rows are still there but their panes are gone, so CAO cannot tell whether those workers ended. Waits on them stay open until those terminals are deleted or cleaned up.
 
 ## Standard Delivery
 
 By default, messages are only delivered when the terminal status is **IDLE** or **COMPLETED**. This ensures the provider's TUI is ready to accept input and the message won't be lost or corrupt the terminal state.
 
+The send itself (`dispatch_input`) has its own guard, the WAITING_USER_ANSWER guard. A terminal is in WAITING_USER_ANSWER when its agent has a question or approval dialog open for a human. For a provider that sets `blocks_orchestrated_input_while_waiting_user_answer`, `dispatch_input` refuses every orchestrated input (input CAO sends on an agent's behalf, which includes inbox messages) while the terminal is in that state (issue #896). This covers a dialog that opens between the status check and the paste: the send is refused, the message goes back to PENDING, and a later status event or the reconcile sweep delivers it once the dialog closes. A terminal whose status is ERROR (the provider process may have exited) is refused too; that message is marked FAILED.
+
+On the herdr backends that status is herdr's own agent state, not a reading of the screen, and herdr has reported `idle` and `done` with a Claude Code dialog open. So before typing an orchestrated message (inbox, assign, handoff) into a terminal whose provider sets `blocks_orchestrated_input_while_waiting_user_answer` and implements `shows_user_answer_dialog`, CAO reads the visible pane once and asks the provider whether a dialog is on screen. If the provider sees a dialog, the send is refused with the same error type and reason as a send in WAITING_USER_ANSWER (issue #896). Today only Claude Code implements the check, with the detection its buffer-path status uses on tmux; the other providers that set the flag inherit a method that cannot tell, and their panes are not read. The cost is one pane read per delivery to such a terminal on herdr; tmux reads nothing extra. If the pane cannot be read, the delivery goes ahead on herdr's status, as it did before.
+
+What a refusal by this pane check means depends on what was being sent. An inbox message is held: it goes back to PENDING and is delivered after the dialog is answered. An assign's first task and a handoff sent through `POST /terminals/{id}/input` are refused and CAO does not send them again: the assign is reported as not delivered, the input call returns HTTP 409, and the sender has to send again once the dialog is answered. A handoff that goes through `run-step` types into a terminal it has just created and waited on, and it sends without an orchestration type, so this check does not run for it.
+
+The refusal differs from the WAITING_USER_ANSWER one in its remedy. The terminal's reported status is still herdr's (`idle` or `completed`), so `GET /terminals/{id}` does not show the hold, and `answer_user_prompt`, which acts only on a terminal whose reported status is `waiting_user_answer`, refuses. The dialog has to be answered in the terminal itself, and the refusal text says so. The hold is visible only in the server log. The first refusal of a held inbox message writes three lines: `Native-status pane check held input to <terminal>` at INFO, `Failed to send input to terminal <terminal>` at ERROR, and `cannot take input yet` at WARNING. The retries while the dialog stays open repeat them at DEBUG, and one INFO line (`Native-status pane check released <terminal>`) marks the end.
+
+A hold lasts until the screen changes. If the detection is wrong about a dialog (an agent reply that ends by quoting a dialog's footer can do it), an idle agent's screen does not change by itself, so the message and the ones queued behind it wait until someone types into that terminal, and those log lines are the only trace.
+
 ## Submit Confirmation
 
 A delivery is a bracketed paste, a fixed per-provider delay, then Enter. The delay only guesses when the TUI is ready; when it guesses wrong the TUI swallows the Enter and the message sits unsubmitted in the composer while the terminal still reads IDLE (issue #78). Nothing raises, and the message is already DELIVERED, so without a check the sender waits forever and the next message is pasted on top of the first.
 
-After each paste the inbox therefore waits for evidence that the receiver began processing **this** delivery: a PROCESSING / COMPLETED / WAITING_USER_ANSWER status whose output-generation stamp is newer than the dispatch boundary (a status latched from the previous turn does not count). If none arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery runs, up to `INBOX_SUBMIT_MAX_RESUBMITS` (2) times:
+After each paste the inbox therefore waits for evidence that the receiver began processing **this** delivery: a PROCESSING / COMPLETED / WAITING_USER_ANSWER status whose output-generation stamp is newer than the dispatch boundary (a status latched from the previous turn does not count). The dispatch boundary is the output generation sampled inside `dispatch_input` just before any key reaches the pane, and the status stamp is read from the same output generation.
+
+**The rule.** The output generation is a per-terminal counter. For a provider read from the screen, it advances each time a chunk of terminal output arrives that changes the text of a screen row. A chunk that changes no row, such as the terminal-mode codes an idle Antigravity CLI repeats every two seconds, does not advance it. For a provider read from raw output, every chunk advances it.
+
+**The exception.** Two terms are used here:
+
+- A *dirty row* is a screen row that the terminal emulator (pyte) marked as written to since CAO last read it. A dirty row can still hold the same text as before.
+- The *comparison budget* is the most cells CAO will read to compare rows after one chunk: 2 cells for each character of the chunk, plus 512. It is `SCREEN_COMPARE_CELLS_PER_CHAR * len(chunk) + SCREEN_COMPARE_CELLS_FLOOR` in `StatusMonitor._screen_text_changed_locked` (`services/status_monitor.py`). The cells counted are the written cells of the rows CAO must read: the dirty rows, or every row when it has no record of the screen's text. The budget is counted in cells, not rows.
+
+A chunk whose rows to read hold more cells than the comparison budget (a scroll, or a repaint of a full screen) advances the output generation even when every row's text is the same. CAO then treats the text on record as unknown, and each later chunk that dirties a row advances the output generation too, up to and including the first chunk that can read every row within the budget. After that chunk, a chunk that leaves the text of every row the same does not advance it.
+
+**The known limit.** A turn whose output leaves every row's text exactly as it was is not seen as output either. The wait then reads it as not started, and `cao session send --wait` times out instead of finishing. A turn normally changes the screen at least by echoing the pasted message, so this needs a provider that shows no echo and a reply identical to what was already on screen.
+
+**The other backend.** The Herdr app backend has no output generation, so there a started status counts when it is PROCESSING or differs from the status read just before the dispatch, and so does a `working` or `blocked` report from herdr-core made after the send.
+
+The inbox holds the terminal's delivery lock while it waits, so the next message for the same terminal is not sent until the wait ends.
+
+If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery runs, up to `INBOX_SUBMIT_MAX_RESUBMITS` (2) times. The recovery first reads the provider's composer, the editable input box of its TUI:
 
 | Provider can... | Recovery |
 |-----------------|----------|
-| read its composer and the text is still there (`extract_current_composer`: codex, claude_code, kiro_cli) | bare Enter |
-| read its composer, the text is gone, and it has a direct status probe | full re-send |
-| neither read its composer nor probe (others) | nothing; the drop is logged |
+| read its composer and the text is still there (`extract_current_composer`: antigravity_cli, codex, claude_code, kiro_cli, qwen_cli, boxed Kimi Code) | bare Enter |
+| read its composer as exactly empty, and it has a direct status probe without requiring a whole-draft match (no current provider) | full re-send |
+| read its composer holding anything else, such as a collapsed paste (`[Pasted text #4 +299 lines]`) or other text | nothing is sent; the drop is logged |
+| not read its composer (all other providers) | nothing is sent; the drop is logged |
 
-A full re-send is never attempted when the composer cannot be read: it would paste a second copy on top of the first and submit both.
+A full re-send is never attempted unless the composer reads as exactly empty: otherwise it could paste a second copy on top of the first and submit both.
 
-Neither recovery may answer an open dialog. The full re-send goes back through `dispatch_input`, so it inherits the WAITING_USER_ANSWER guard below. The bare Enter does not — it submits what is already in the composer — so it checks that guard itself and sends nothing when the receiver is parked on a prompt and its provider sets `blocks_orchestrated_input_while_waiting_user_answer`. Otherwise the one recovery that submits without pasting would be the one that can pick a highlighted option on a human's behalf (issue #896). Today every real dialog capture hides the composer box, so the bare-Enter branch is already out of reach there; the check makes that an invariant rather than a property of two providers' composer readers.
+A new worker's first task (`assign`, `handoff`) is never pasted again onto a box that reads as holding something, or that was seen holding something on an earlier attempt. A box holding one collapsed paste at least as large as the task gets one bare Enter on the first attempt, behind the same dialog guard as the other bare Enter. If the task still does not start, it is reported as `task_not_started`: the report says the box held something, and asks the caller to clear it when the worker is kept. A provider that is gone by then (ERROR, or its pane back at the shell) is reported as `provider_exited_after_dispatch` instead: the task's effect is unknown. Known limit: a box that cannot be read keeps the first task's full re-send, because stopping it would lose recoveries that work today. It may paste a second copy when only the Enter was lost.
 
-Cost: a healthy delivery pays one or two status reads. A dropped one holds **that terminal's** delivery lock for the first wait plus one more wait per recovery actually sent (up to 24s with the defaults). Other terminals are not affected: each delivery runs on its own worker thread, and the sweeps fan out. `POST /terminals/{id}/inbox/messages` answers once the paste has reached the pane (bounded by `INBOX_IMMEDIATE_DELIVERY_WAIT`, 5s), not after the confirmation.
+A direct status probe is a live read of the pane that does not depend on the cached status. A provider that has one (kimi_cli, opencode_cli, mcode) is probed before either recovery, and a receiver found already working counts as confirmed with nothing sent.
 
-Set `CAO_INBOX_SUBMIT_CONFIRMATION=false` before starting `cao-server` to turn the confirmation off; deliveries then behave as before #78 (paste, Enter, done). Event-inbox backends (herdr) skip it regardless.
+The providers with no composer reader are copilot_cli, cursor_cli, grok_cli, hermes, mcode, mock_cli, omp, opencode_cli and vibe. `TestInboxRecoveryCoverageByProvider` in `test/services/test_inbox_service.py` pins that list (`NO_RECOVERY`), and issue #1494 tracks adding composer readers.
+
+The `WAITING_USER_ANSWER` guard protects dialogs from both recovery paths (issue #896). A full re-send uses the guard in `dispatch_input`. The bare-Enter path checks the same guard before sending Enter, and on herdr the pane check under Standard Delivery too. It skips the key when the receiver is waiting on a prompt and the provider sets `blocks_orchestrated_input_while_waiting_user_answer`. No composer is read on the recorded dialog captures for Antigravity CLI, Claude Code, Codex, and Qwen Code. The guard also covers a dialog that leaves the composer visible.
+
+Cost: a healthy delivery pays one or two status reads. A dropped one holds **that terminal's** delivery lock for the first wait plus one more wait per recovery actually sent (up to 24s with the defaults). Other terminals are not affected: each delivery runs on its own worker thread, and the sweeps fan out. `POST /terminals/{id}/inbox/messages` answers once the paste has reached the pane (bounded by `INBOX_IMMEDIATE_DELIVERY_WAIT`, 5s, or by `INBOX_DELIVERY_OUTCOME_WAIT`, 45s, when the client sets `wait_for_outcome=true`), not after the confirmation.
+
+The confirmation does not run in three cases:
+
+- **The setting is off.** Set `CAO_INBOX_SUBMIT_CONFIRMATION=false` before starting `cao-server` to turn the confirmation off; deliveries then behave as before #78 (paste, Enter, done).
+- **Eager deliveries** (see below). The receiver was already PROCESSING when the message was sent, or in WAITING_USER_ANSWER on a provider that does not set `blocks_orchestrated_input_while_waiting_user_answer` (a provider that sets it has the message held as PENDING instead). A status that left the ready state therefore proves nothing.
+- **The herdr TUI backend.** Its inbox service delivers on herdr events from its asyncio event loop, and the blocking wait would stall event handling for the whole session. The skip is per backend, so it applies to every delivery there, including the immediate attempt and the sweeps. The Herdr app backend delivers on a worker thread and does run the confirmation.
+
+In these cases a swallowed Enter is not detected, and the terminal's delivery lock is released as soon as the send returns.
+
+### Unconfirmed Kimi Code messages
+
+On tmux, Kimi Code can report `PROCESSING` when it redraws a draft, even
+if Enter never reached it. During submit confirmation, CAO waits 8 seconds
+(`INBOX_SUBMIT_CONFIRM_TIMEOUT`) for pickup. If the draft is still there,
+CAO can retry Enter only when the words, case and punctuation match the
+whole message. Inbox recovery never pastes a second copy.
+
+A long word or path can wrap across rows. Inside a word, a wrap can look
+exactly like a newline the user typed. Joining those rows could submit
+a different draft, so CAO leaves it alone.
+
+A collapsed paste such as `[paste #1 +29 lines]` hides the text. When CAO
+cannot read the box, `PROCESSING` counts as pickup only if CAO has seen the
+spinner since the send. An empty box alone cannot distinguish a lost paste
+from a message Kimi has already accepted.
+
+If you see `composer cannot be read or the draft cannot be verified` in the
+log, CAO skipped the retry. The inbox still records the message as
+`DELIVERED`. Before sending anything else to that terminal:
+
+1. Check the live input box and the latest turn for the intended message.
+   If Kimi already started or answered it, do not resend it.
+2. If the prompt is idle and the entire draft matches the intended message,
+   press Enter once. Check that Kimi starts the turn.
+3. If the box is empty, resend once only after confirming Kimi missed the
+   message. If the text is hidden or the outcome is unclear, check with
+   the receiver before you retry.
 
 ## Eager Delivery
 
@@ -74,9 +195,9 @@ Eager delivery requires both conditions to be true:
 
 This prevents accidental delivery to providers whose TUIs would be corrupted by unsolicited input during processing.
 
-### How the Watchdog Path Changes
+### Which Paths Deliver Eagerly
 
-Without eager delivery, the watchdog uses a fast `_has_idle_pattern()` check before attempting delivery. For eager-capable providers, this check is skipped (there is no idle pattern during PROCESSING), and the watchdog proceeds directly to `check_and_send_pending_messages()` where the full status gate applies.
+The two-flag gate is checked inside `deliver_pending()`, so a path delivers eagerly only if it calls `deliver_pending()` while the terminal is PROCESSING. The immediate attempt on `POST` does, and so does the reconcile sweep for a message past its grace window. The status-event triggers fire only when a terminal reports IDLE or COMPLETED (`idle` or `done` on herdr), so they do not start a delivery mid-turn.
 
 ### Provider Capability: `accepts_input_while_processing`
 
@@ -84,6 +205,7 @@ A property on `BaseProvider` (default `False`) that signals whether a provider's
 
 Currently enabled for:
 - **Claude Code** (`ClaudeCodeProvider`): Ink TUI buffers input at all times
+- **MiniMax Code** (`MiniMaxCodeProvider`): returns `True` unconditionally, with no `_initialized` gate
 
 Other providers that may support this (contributions welcome):
 - **Codex**: TUI-based, may buffer input
@@ -105,24 +227,26 @@ The `_initialized` gate is important -- it prevents delivery during startup when
 | Risk | Likelihood | Mitigation |
 |------|-----------|------------|
 | Message delivered during PROCESSING gets lost (agent errors mid-turn) | Low | Message status is DELIVERED; acceptable for v1 |
-| Watchdog fires every 5s during long turns | Medium (bounded) | One DB query + one tmux call per interval; no amplification |
+| Enter swallowed on an eager delivery; the message sits unsubmitted | Not measured | None: submit confirmation does not run for eager deliveries |
 | Feature causes regression in non-eager providers | None | Provider flag defaults to False; only opt-in providers affected |
 
 ## Reconciliation Sweep
 
-The immediate and watchdog paths can both miss a message when the receiving terminal is *already idle* when the message is queued:
+The immediate and status-event paths can both miss a message when the receiving terminal is *already idle* when the message is queued:
 
 - the single immediate attempt may observe a momentarily stale status and skip delivery, and
-- the watchdog only fires on log-file changes, which an already-idle agent that produces no further output never generates.
+- a status event is only published when the terminal produces output, which an already-idle agent never does.
 
 When both miss, the message would otherwise stay `PENDING` forever (issue #131).
 
-A provider-agnostic background sweep closes this gap. Every `INBOX_RECONCILE_INTERVAL` (default 30s) it re-attempts delivery for any message left `PENDING` longer than `INBOX_RECONCILE_GRACE_SECONDS` (default 30s), routing it back through the same `check_and_send_pending_messages()` gate as the other paths. The work scales with the number of *backlogged* receivers, not the total agent count: when nothing is stuck the sweep runs one cheap query and returns.
+A provider-agnostic background sweep closes this gap. Every `INBOX_RECONCILE_INTERVAL` (default 30s) it re-attempts delivery for any message left `PENDING` longer than `INBOX_RECONCILE_GRACE_SECONDS` (default 30s), routing it back through the same `deliver_pending()` gate as the other paths. The work scales with the number of *backlogged* receivers, not the total agent count: when nothing is stuck the sweep runs two cheap queries and returns.
+
+The sweep also marks FAILED any message older than the grace window whose receiving terminal no longer exists (issue #708). No path can deliver such a message, so it is failed and logged instead of staying `PENDING`.
 
 ### Grace Window
 
-The sweep deliberately ignores messages younger than the grace window. The immediate and watchdog paths own delivery during that window; the sweep only adopts messages they have demonstrably had their chance at and missed. This keeps the sweep from competing with the fast paths on freshly queued messages and minimizes its overlap with them.
+The sweep deliberately ignores messages younger than the grace window. The immediate and status-event paths own delivery during that window; the sweep only adopts messages they have demonstrably had their chance at and missed. This keeps the sweep from competing with the fast paths on freshly queued messages and minimizes its overlap with them.
 
 ### Relationship to the OpenCode Poller
 
-The sweep does not replace the OpenCode poller. They serve different roles: the OpenCode poller is a fast (5s) primary wakeup for a provider whose logs stop changing once its TUI settles, while the sweep is a slow, provider-agnostic safety net. Both reuse `check_and_send_pending_messages()` and so share its known duplicate-wakeup race; the grace window keeps the sweep from overlapping the fast paths in practice. GH #115 tracks unifying all of these wakeup sources into a single coordinated delivery engine that would make delivery atomic.
+The sweep does not replace the OpenCode poller. They serve different roles: the OpenCode poller is a fast (5s) primary wakeup for a provider whose terminal output can stop changing once its TUI settles, while the sweep is a slow, provider-agnostic safety net. Both call `deliver_pending()` for each receiver, on up to `INBOX_SWEEP_FANOUT` (8) worker threads. When they overlap with each other or with the fast paths, the per-terminal lock keeps a message from being delivered twice (the duplicate-wakeup race, issue #406, now closed); the grace window keeps the sweep from overlapping the fast paths in practice. GH #115 (the event-driven architecture) is closed. It did not remove the OpenCode poller, which remains a separate, provider-specific wakeup.

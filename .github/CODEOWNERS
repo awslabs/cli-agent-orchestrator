@@ -1,6 +1,9 @@
 /.github/workflows/ @awslabs/multiq
 /.github/actions/ @awslabs/multiq
 /.github/CODEOWNERS @awslabs/multiq
+
+/scripts/ci_changed_paths.py @awslabs/multiq
+
 /scripts/dependency_security.py @awslabs/multiq
 /scripts/test-braces-security.cjs @awslabs/multiq
 /patches/ @awslabs/multiq
@@ -8,3 +11,111 @@
 /docusaurus/braces-compat/ @awslabs/multiq
 /web/braces-compat/ @awslabs/multiq
 /cao_mcp_apps/braces-compat/ @awslabs/multiq
+
+# Gate policy, release scripts, and trust-boundary code (#1350)
+/.github/zizmor.yml @awslabs/multiq
+/.github/dependabot.yml @awslabs/multiq
+/.github/dependency-security/ @awslabs/multiq
+/.gitleaks.toml @awslabs/multiq
+# Root gate configs are owned before they exist; CI ignores root ruff.toml and
+# .ruff.toml, but local ruff runs without --config pyproject.toml still read them.
+/.gitleaksignore @awslabs/multiq
+/.trivyignore @awslabs/multiq
+/trivy.yaml @awslabs/multiq
+/trivy-secret.yaml @awslabs/multiq
+/ruff.toml @awslabs/multiq
+/.ruff.toml @awslabs/multiq
+# Nested ruff configs are owned even though CI ignores them.
+**/ruff.toml @awslabs/multiq
+**/.ruff.toml @awslabs/multiq
+/tui/deny.toml @awslabs/multiq
+/.coverage-baseline.json @awslabs/multiq
+/mypy-baseline.json @awslabs/multiq
+/mypy.ini @awslabs/multiq
+/SECURITY.md @awslabs/multiq
+# Gate implementations and their policy tests.
+/scripts/mypy_ratchet.py @awslabs/multiq
+/scripts/risk_label.py @awslabs/multiq
+/scripts/risk_label_github.py @awslabs/multiq
+/cao_mcp_apps/scripts/coverage-ratchet.mjs @awslabs/multiq
+/scripts/test-shipped-packages.mjs @awslabs/multiq
+# The recorder itself (and its interface) decides which npm packages count as shipped.
+/scripts/shipped-packages.mjs @awslabs/multiq
+/scripts/shipped-packages.d.mts @awslabs/multiq
+/scripts/assert_no_ffi.py @awslabs/multiq
+/test/_must_run.py @awslabs/multiq
+/test/test_codeowners_risk.py @awslabs/multiq
+/test/test_http_only_boundary.py @awslabs/multiq
+# The AST guards over every HTTP call the MCP server makes: that each one carries the right bearer
+# (and not to another node), and that each launch route threads a delegation ceiling.
+/test/test_bearer_call_site_census.py @awslabs/multiq
+/test/test_bearer_scope_boundary.py @awslabs/multiq
+/test/test_launch_path_invariant.py @awslabs/multiq
+/test/api/test_workflow_authoring_client_auth.py @awslabs/multiq
+# The shared parse the census and launch guards read ``src/`` through: a change here can blind both.
+/test/_support/src_ast.py @awslabs/multiq
+# CAO Shelf page gates that the cao-shelf-apps CI job enforces: the coverage floors, the lint
+# safety rules, the type-check settings, the bundle and type guards, and the scripts that run them.
+/apps/cao-shelf/kiro-crew/ui/vitest.config.ts @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/eslint.config.js @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/package.json @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/tsconfig.json @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/scripts/ @awslabs/multiq
+# Hermes CAO Shelf page gates: same gates as the Kiro Crew page, for the Hermes build pipeline.
+/apps/cao-shelf/hermes/ui/vitest.config.ts @awslabs/multiq
+/apps/cao-shelf/hermes/ui/eslint.config.js @awslabs/multiq
+/apps/cao-shelf/hermes/ui/package.json @awslabs/multiq
+/apps/cao-shelf/hermes/ui/tsconfig.json @awslabs/multiq
+/apps/cao-shelf/hermes/ui/scripts/ @awslabs/multiq
+/apps/cao-shelf/hermes/ui/vite.config.ts @awslabs/multiq
+# check_fixtures.py is the "Shelf-core fixtures" CI gate.
+/apps/cao-shelf/shelf-core/scripts/ @awslabs/multiq
+# The page's build config registers the recorder of what the bundle ships (the dependency gate).
+/apps/cao-shelf/kiro-crew/ui/vite.config.ts @awslabs/multiq
+# The import guard, its checker, and the helper that decides which folders the escaping and
+# colour rules scan.
+/apps/cao-shelf/kiro-crew/ui/test/shared-imports.test.ts @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/test/check-shared-imports.ts @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/test/shared/no-host-words.test.ts @awslabs/multiq
+/apps/cao-shelf/kiro-crew/ui/test/page-sources.ts @awslabs/multiq
+# The rig gate's pytest settings (which files and functions count as tests); CI passes it with -c.
+/examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini @awslabs/multiq
+# CAO Shelf trust boundary: the proxy-signature check, the installer that writes Kiro Crew trust
+# grants, and the two entry points that decide which folder cao_shelf is loaded from.
+/apps/cao-shelf/shelf-core/cao_shelf/auth.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/http.py @awslabs/multiq
+# gateway.py swaps the App secret for a token and checks the origin proof and the loopback origin;
+# cao.py holds the loopback-only CAO URL check that install.sh uses.
+/apps/cao-shelf/shelf-core/cao_shelf/gateway.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/cao.py @awslabs/multiq
+# validation.py rejects unknown fields (so no stop request can target "all"); actions.py re-checks
+# a session before DELETE; relays.py enforces acknowledge_risk.
+/apps/cao-shelf/shelf-core/cao_shelf/validation.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/actions.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/relays.py @awslabs/multiq
+/apps/cao-shelf/kiro-crew/install.sh @awslabs/multiq
+/apps/cao-shelf/kiro-crew/backend/server.py @awslabs/multiq
+/apps/cao-shelf/hermes/dashboard/plugin_api.py @awslabs/multiq
+# The App's permissions (app.json) and the relay agent's tool grants and denials.
+/apps/cao-shelf/kiro-crew/app.json @awslabs/multiq
+/apps/cao-shelf/kiro-crew/agents/ @awslabs/multiq
+# ...and the tests that pin those entry-point and loader guards.
+/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_server_entry.py @awslabs/multiq
+/apps/cao-shelf/hermes/tests/test_hermes_backend_location.py @awslabs/multiq
+# Release scripts.
+/scripts/release_preflight.py @awslabs/multiq
+/scripts/bump_version.py @awslabs/multiq
+/scripts/assert_release_version.py @awslabs/multiq
+/scripts/release_commit.py @awslabs/multiq
+/scripts/assert_wheel_matrix.py @awslabs/multiq
+/scripts/assert_mcp_app_views.py @awslabs/multiq
+/scripts/build_tui.py @awslabs/multiq
+/scripts/build_agent_plugin.py @awslabs/multiq
+/scripts/hatch_build_tui_tag.py @awslabs/multiq
+/src/cli_agent_orchestrator/security/ @awslabs/multiq
+/src/cli_agent_orchestrator/services/secret_gate.py @awslabs/multiq
+/src/cli_agent_orchestrator/services/vault/ @awslabs/multiq
+/src/cli_agent_orchestrator/decisions/ @awslabs/multiq
+# PR review: the policy, and the scripts that run with the review credentials.
+/REVIEW.md @awslabs/multiq
+/.github/pr-review/ @awslabs/multiq

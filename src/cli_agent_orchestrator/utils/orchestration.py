@@ -28,7 +28,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, NamedTuple, Optional, Tuple, Union
+from typing import Any, Callable, Dict, NamedTuple, Optional, Tuple, Union, cast
 from urllib.parse import quote
 
 import requests
@@ -41,6 +41,7 @@ from cli_agent_orchestrator.constants import (
     DECISION_RESPONSE_HEADER,
     DEFAULT_PROVIDER,
     DISCOVERY_TOOL_MARKER,
+    INBOX_DELIVERY_OUTCOME_WAIT,
 )
 from cli_agent_orchestrator.mcp_server.models import HandoffResult
 from cli_agent_orchestrator.models.inbox import OrchestrationType
@@ -71,6 +72,16 @@ logger = logging.getLogger(__name__)
 def _mcp_timeout() -> float:
     """Get MCP request timeout from server settings."""
     return float(get_server_settings()["mcp_request_timeout"])
+
+
+def _inbox_post_timeout() -> float:
+    """HTTP timeout for an inbox POST that sends ``wait_for_outcome``.
+
+    Such a POST can hold for INBOX_DELIVERY_OUTCOME_WAIT before it answers
+    (reply-delivery-failure D5), so the client must wait longer than that, or
+    a message that may still arrive would read to the sender as an error.
+    """
+    return max(_mcp_timeout(), INBOX_DELIVERY_OUTCOME_WAIT + 10)
 
 
 def _auth_headers() -> Dict[str, str]:
@@ -1051,6 +1062,7 @@ def _create_terminal(
     defer_init: bool = False,
     initial_message: Optional[str] = None,
     initial_message_orchestration_type: Optional[OrchestrationType] = None,
+    memory_pack: Optional[Dict[str, Any]] = None,
     model: Optional[str] = None,
     use_worktree: bool = False,
     create_timeout: Optional[Union[float, Tuple[float, float]]] = None,
@@ -1058,6 +1070,7 @@ def _create_terminal(
     lookup_only: bool = False,
     claim: Optional[EphemeralClaim] = None,
     description: Optional[str] = None,
+    task_id: Optional[str] = None,
     *,
     delegation_message: Optional[str] = None,
     delegation_kind: Optional[str] = None,
@@ -1227,7 +1240,13 @@ def _create_terminal(
         # The message payload goes in the JSON body, not the query string, so
         # prompt content isn't exposed in HTTP access logs and isn't subject to
         # URL-length limits. Only routing flags stay in params.
-        json_body = {"description": normalize_description(description, truncate=True)}
+        json_body: Dict[str, Any] = {
+            "description": normalize_description(description, truncate=True)
+        }
+        if task_id is not None:
+            json_body["task_id"] = task_id
+        if memory_pack is not None:
+            json_body["memory_pack"] = memory_pack
         if defer_init:
             params["defer_init"] = "true"
             if initial_message is not None:
@@ -1325,6 +1344,8 @@ def _create_terminal(
             params["lookup_only"] = "true"
 
         json_body = {"description": normalize_description(description, truncate=True)}
+        if memory_pack is not None:
+            json_body["memory_pack"] = memory_pack
         if initial_message is not None:
             json_body["initial_message"] = initial_message
             if initial_message_orchestration_type is not None:
@@ -1522,7 +1543,7 @@ def _terminal_id_from_detail(detail: str) -> Optional[str]:
     Fallback for an older server that returns a plain-string ``detail`` instead
     of the structured object. The current run-step endpoint returns terminal_id
     as a structured field (see ``_parse_run_step_error``); this regex is only
-    used when that field is absent.
+    used when that field is absent, and never for a 5xx (issue #1261).
     """
     match = re.search(r"terminal ([a-f0-9]{8})\b", detail)
     return match.group(1) if match else None
@@ -1541,7 +1562,11 @@ def _parse_run_step_error(
     (+ regex terminal-id scrape) when the structured shape is absent, so a
     newer client still works against an older server. Callers can disable the
     scrape for untrusted launch text without discarding structured worker ids.
+    A 5xx is never scraped: the server names a 5xx's worker as a field, so
+    ``terminal <id>`` text in a plain-string 5xx (the catch-all 500, a proxy)
+    does not name the step's worker (issue #1261).
     """
+    scrape_terminal_id = scrape_terminal_id and response.status_code < 500
     try:
         payload = response.json()
     except ValueError:
@@ -1553,7 +1578,14 @@ def _parse_run_step_error(
         message = detail.get("message") or f"status {response.status_code}"
         kind = detail.get("kind")
         rule = detail.get("rule", "unexpected_failure") if kind == "ephemeral_policy" else None
-        return kind, message, detail.get("terminal_id"), rule
+        field_tid = detail.get("terminal_id")
+        if response.status_code >= 500 and not (
+            isinstance(field_tid, str) and _TERMINAL_ID_PATTERN.fullmatch(field_tid)
+        ):
+            # A 5xx names its worker only through this field (issue #1261), and the
+            # caller may DELETE that id on a remote node: accept only a well-formed id.
+            field_tid = None
+        return kind, message, field_tid, rule
     if isinstance(detail, str) and detail:
         tid = _terminal_id_from_detail(detail) if scrape_terminal_id else None
         return None, detail, tid, None
@@ -1635,7 +1667,8 @@ def _send_to_inbox(receiver_id: str, message: str, expect_reply: bool = False) -
         message: Message content
 
     Returns:
-        Dict with message details
+        The POST's answer: message details plus ``success``, ``delivery`` and
+        ``error`` (see ``create_inbox_message_endpoint``).
 
     Raises:
         ValueError: If CAO_TERMINAL_ID not set
@@ -1650,7 +1683,9 @@ def _send_to_inbox(receiver_id: str, message: str, expect_reply: bool = False) -
     if callback_url and receiver_id == callback_terminal_id:
         base_url = callback_url
 
-    params = {"sender_id": sender_id, "message": message}
+    # The long wait is asked for here, together with the timeout that covers
+    # it (_inbox_post_timeout): the route's default is the short wait.
+    params = {"sender_id": sender_id, "message": message, "wait_for_outcome": "true"}
     if expect_reply:
         params["expect_reply"] = "true"
 
@@ -1672,7 +1707,7 @@ def _send_to_inbox(receiver_id: str, message: str, expect_reply: bool = False) -
         f"{base_url}/terminals/{receiver_id}/inbox/messages",
         params=params,
         headers=_inbox_headers(base_url),
-        timeout=_mcp_timeout(),
+        timeout=_inbox_post_timeout(),
     )
     if response.status_code == 404 and callback_url and base_url != callback_url:
         # Receiver unknown on this node but a cross-node supervisor is
@@ -1682,7 +1717,7 @@ def _send_to_inbox(receiver_id: str, message: str, expect_reply: bool = False) -
             f"{callback_url}/terminals/{receiver_id}/inbox/messages",
             params=params,
             headers=_inbox_headers(callback_url),
-            timeout=_mcp_timeout(),
+            timeout=_inbox_post_timeout(),
         )
     response.raise_for_status()
     data: Dict[str, Any] = response.json()
@@ -1979,6 +2014,9 @@ async def _run_step_and_build_result(
         + _teardown_or_keep_sentence(terminal_id, data, torn_down)
         + nudge,
         output=output,
+        memory_briefing=data.get("memory_briefing"),
+        memory_written=data.get("memory_written"),
+        memory_receipt_error=data.get("memory_receipt_error"),
         terminal_id=terminal_id,
     )
 
@@ -2090,6 +2128,7 @@ def _create_handoff_terminal(
     delegation_message: Optional[str] = None,
     delegation_kind: Optional[str] = None,
     response_sink: Optional[Callable[[requests.Response], None]] = None,
+    memory_pack: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, str]:
     """Synchronously create handoff's worker, retrying a client timeout.
 
@@ -2124,6 +2163,7 @@ def _create_handoff_terminal(
                 delegation_message=delegation_message,
                 delegation_kind=delegation_kind,
                 response_sink=response_sink,
+                memory_pack=memory_pack,
                 **claim_kwargs,
             )
         except requests.exceptions.Timeout as exc:
@@ -2167,6 +2207,7 @@ def _lookup_committed_handoff_terminal(
     model: Optional[str],
     use_worktree: bool,
     idempotency_key: str,
+    memory_pack: Optional[Dict[str, Any]] = None,
     description: Optional[str] = None,
     claim: Optional[EphemeralClaim] = None,
 ) -> Optional[str]:
@@ -2197,6 +2238,7 @@ def _lookup_committed_handoff_terminal(
             create_timeout=synchronous_create_timeout(agent_profile),
             idempotency_key=idempotency_key,
             lookup_only=True,
+            memory_pack=memory_pack,
             description=description,
             **claim_kwargs,
         )
@@ -2231,6 +2273,7 @@ async def _handoff_impl(
     idempotency_key: Optional[str] = None,
     target_host: Optional[str] = None,
     description: Optional[str] = None,
+    memory: Optional[Dict[str, Any]] = None,
 ) -> HandoffResult:
     """Implementation of handoff logic.
 
@@ -2315,6 +2358,13 @@ async def _handoff_impl(
     table), so a keyed retry that lands on a different ``target_host`` could
     not dedupe even if the plumbing were threaded.
     """
+    if memory is not None:
+        from cli_agent_orchestrator.services.memory_briefing import check_memory_pack
+
+        try:
+            memory = check_memory_pack(memory, target_host=target_host)
+        except ValueError as exc:
+            return HandoffResult(success=False, message=str(exc), job_id=None, pending=None)
     refusal = _remote_ephemeral_refusal(agent_profile, target_host)
     if refusal:
         return HandoffResult(
@@ -2451,6 +2501,8 @@ async def _handoff_impl(
                 "job_id": job_id,
                 "description": normalize_description(description, truncate=True),
             }
+            if memory is not None:
+                payload["memory_pack"] = memory
             if message:
                 payload["orchestration_type"] = "handoff"
                 payload["delegation_message"] = message
@@ -2521,6 +2573,7 @@ async def _handoff_impl(
                 delegation_message=message,
                 delegation_kind="handoff",
                 response_sink=_decision_response_sink(notes),
+                memory_pack=memory,
                 **claim_kwargs,
             )
         except _HandoffCreateUnresolved as unresolved:
@@ -2535,6 +2588,7 @@ async def _handoff_impl(
                 model=model,
                 use_worktree=use_worktree,
                 idempotency_key=create_key,
+                memory_pack=memory,
                 description=description,
                 **claim_kwargs,
             )
@@ -2618,6 +2672,11 @@ async def _handoff_impl(
             caller_deletes_terminal=True,
         )
         if result.success:
+            if memory is not None:
+                try:
+                    result.memory_briefing = _get_briefing_record(terminal_id)
+                except Exception:
+                    logger.warning("Handoff briefing read unavailable for terminal %s", terminal_id)
             # Best-effort, mirroring run_agent_step's own teardown philosophy
             # (services/agent_step.py: "never let cleanup mask" a settled
             # step): a cleanup failure must not turn this already-successful
@@ -2888,6 +2947,10 @@ def _assign_remote(
         "target_host": target_host,
         "message": _append_decision_note(message_text, notes),
     }
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    if is_memory_receipt_enabled():
+        result["memory_receipt_error"] = "memory_receipt_unavailable"
     if session_name:
         result["session_name"] = session_name
         result["delete_url"] = delete_url
@@ -2912,6 +2975,16 @@ def _assign_worker_provider(agent_profile: str, claim: Optional[EphemeralClaim])
     return _resolve_handoff_provider(agent_profile).provider
 
 
+def _get_briefing_record(terminal_id: str) -> Optional[Dict[str, Any]]:
+    response = requests.get(
+        f"{API_BASE_URL}/terminals/{terminal_id}",
+        headers=_auth_headers() or None,
+        timeout=_mcp_timeout(),
+    )
+    response.raise_for_status()
+    return cast(Optional[Dict[str, Any]], response.json().get("memory_briefing"))
+
+
 def _assign_impl(
     agent_profile: str,
     message: str,
@@ -2927,6 +3000,8 @@ def _assign_impl(
     *,
     delegation_message: Optional[str] = None,
     expect_callback: bool = True,
+    memory: Optional[Dict[str, Any]] = None,
+    task_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Implementation of assign logic.
 
@@ -2948,6 +3023,19 @@ def _assign_impl(
     worker-side ``send_message`` uses to deliver replies to this node.
     Omitting ``target_host`` preserves local behavior byte-for-byte.
     """
+    if memory is not None:
+        from cli_agent_orchestrator.services.memory_briefing import check_memory_pack
+
+        try:
+            memory = check_memory_pack(memory, target_host=target_host)
+        except ValueError as exc:
+            return {"success": False, "terminal_id": None, "message": str(exc)}
+    if task_id is not None and target_host is not None:
+        return {
+            "success": False,
+            "terminal_id": None,
+            "message": "task_id is only supported for local assignments",
+        }
     refusal = _remote_ephemeral_refusal(agent_profile, target_host)
     if refusal:
         return {"success": False, "terminal_id": None, "message": refusal}
@@ -3022,6 +3110,8 @@ def _assign_impl(
         # background task on the server. The call typically returns
         # in under 2 seconds regardless of how long init takes.
         claim_kwargs: Dict[str, Any] = {"claim": claim} if claim is not None else {}
+        if task_id is not None:
+            claim_kwargs["task_id"] = task_id
         terminal_id, _ = _create_terminal(
             agent_profile,
             working_directory,
@@ -3029,6 +3119,7 @@ def _assign_impl(
             defer_init=True,
             description=description,
             initial_message=worker_message,
+            memory_pack=memory,
             initial_message_orchestration_type=OrchestrationType.ASSIGN,
             model=model,
             use_worktree=use_worktree,
@@ -3038,9 +3129,17 @@ def _assign_impl(
             **claim_kwargs,
         )
 
+        briefing_record = None
+        if memory is not None:
+            try:
+                briefing_record = _get_briefing_record(terminal_id)
+            except Exception:
+                logger.warning("Assignment briefing read unavailable for terminal %s", terminal_id)
+
         return {
             "success": True,
             "terminal_id": terminal_id,
+            **({"memory_briefing": briefing_record} if briefing_record is not None else {}),
             "message": _append_decision_note(
                 (
                     f"Task assigned to {agent_profile} (terminal: {terminal_id}). "
@@ -3250,8 +3349,8 @@ def _delete_terminal_impl(
             return {
                 "success": False,
                 "message": (
-                    f"Terminal {terminal_id}{location} cleanup is pending; retry "
-                    "delete_terminal after the Grok process exits."
+                    f"Terminal {terminal_id}{location} cleanup is pending. Retry "
+                    "delete_terminal after any remaining provider processes exit."
                 ),
             }
         response.raise_for_status()
@@ -3260,8 +3359,8 @@ def _delete_terminal_impl(
             return {
                 "success": False,
                 "message": (
-                    f"Terminal {terminal_id}{location} cleanup is pending; retry "
-                    "delete_terminal after the Grok process exits."
+                    f"Terminal {terminal_id}{location} cleanup is pending. Retry "
+                    "delete_terminal after any remaining provider processes exit."
                 ),
             }
         keep_note = payload.get("keep_note")
@@ -3292,8 +3391,8 @@ def _delete_terminal_impl(
             return {
                 "success": False,
                 "message": (
-                    f"Terminal {terminal_id}{location} cleanup is pending; retry "
-                    "delete_terminal after the Grok process exits."
+                    f"Terminal {terminal_id}{location} cleanup is pending. Retry "
+                    "delete_terminal after any remaining provider processes exit."
                 ),
             }
         return {"success": False, "message": f"Failed to delete terminal: {str(e)}"}

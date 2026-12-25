@@ -4,9 +4,13 @@ import asyncio
 from test.decisions.test_engine import (  # noqa: F401  # pytest fixture, injected by name into the tests below
     setup_engine,
 )
+from test.fixtures.app_state import app_state_items
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+
+# Bound before any fixture runs: ``terminal_path`` replaces the module's attribute.
+from cli_agent_orchestrator.services.terminal_service import _confirm_worker_started_or_resubmit
 
 
 @pytest.fixture
@@ -15,7 +19,7 @@ def terminal_path(setup_engine, monkeypatch, tmp_path):
     from cli_agent_orchestrator.services import terminal_service as service
 
     engine, req, decider, store, events, settings = setup_engine
-    monkeypatch.setattr(app.state, "decision_engine", engine, raising=False)
+    monkeypatch.setitem(app_state_items(app), "decision_engine", engine)
     from test.fixtures.terminal_launch import install_launch_stubs
 
     provider, backend, providers = install_launch_stubs(monkeypatch, tmp_path)
@@ -193,3 +197,53 @@ async def test_deferred_provider_error_preserves_surface_and_binds_once(
     else:
         surface.assert_not_awaited()
         clear_owner.assert_awaited_once_with("worker-fixed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete_on_failure", [True, False])
+async def test_deferred_task_refusal_surfaces_the_provider_line_and_is_not_resent(
+    terminal_path, monkeypatch, delete_on_failure
+):
+    """A refused first task is not a startup failure, and typing it again cannot help (#1973)."""
+    refusal = "■ exceeded retry limit, last status: 429 Too Many Requests"
+    service, engine, req, provider, backend, providers, store, events = terminal_path
+    plan = await engine.prepare_launch(req)
+    engine.bind_launch(plan, terminal_id="worker-fixed", model="model-x", honored=True)
+    # The real confirm step reads the pane, raises the refusal, and would do any resend.
+    monkeypatch.setattr(
+        service, "_confirm_worker_started_or_resubmit", _confirm_worker_started_or_resubmit
+    )
+    provider.requires_execution_evidence = False
+    provider.detects_task_refusal_from_screen = True
+    provider.get_error_message = Mock(return_value=refusal)
+    monkeypatch.setattr(service, "_wait_for_post_dispatch_start", AsyncMock(return_value=False))
+    monkeypatch.setattr(service, "get_terminal_metadata", Mock(return_value={}))
+    dispatch = Mock(return_value=1)
+    resend = Mock(return_value=(False, None))
+    surface = AsyncMock()
+    monkeypatch.setattr(service, "dispatch_input", dispatch)
+    monkeypatch.setattr(service, "redeliver_dropped_message_with_boundary", resend)
+    monkeypatch.setattr(service, "_surface_deferred_init_failure", surface)
+
+    task = service._schedule_deferred_init(
+        provider,
+        "worker-fixed",
+        "task",
+        None,
+        None,
+        delete_on_failure=delete_on_failure,
+        launch_plan=plan,
+    )
+    assert task is not None
+    await task
+
+    surface.assert_awaited_once_with(
+        "worker-fixed",
+        kind="provider_error_after_delivery",
+        message=f"The provider refused the first task for worker worker-fixed. {refusal}",
+        registry=None,
+        delete_on_failure=delete_on_failure,
+    )
+    assert store.list()[0]["launch_status"] == "launch_failed" and len(events) == 1
+    dispatch.assert_called_once()
+    resend.assert_not_called()

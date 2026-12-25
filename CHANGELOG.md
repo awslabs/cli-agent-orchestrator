@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   outcome-unknown, as for a lost connection; agent work is not drained or moved. The example's
   runners need no `preStop` hook (see `base/runners.yaml`).
 - **Remote runners on EKS in Nitro Sandboxes, and on Graviton [EXPERIMENTAL]** (#745). In
-  `examples/cao-clusters/kubernetes/remote-runners/`, `overlays/eks/deploy.sh` gains these
+  `examples/deploy/remote-runners/`, `overlays/eks/deploy.sh` gains these
   options and changes:
   - **Upgrade note for plain EKS:** a re-run lowers the runner's memory ceiling from 3Gi to
     2Gi. 2Gi clears every workload measured: an agent at work peaked near 1.5 GiB. Heavier
@@ -110,11 +110,322 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does no execution-host work on the server (`terminal.remote_providers` can only narrow that
   list).
   Docs: `docs/remote-runners.md`; example:
-  `examples/cao-clusters/kubernetes/remote-runners/` (a cluster-neutral base, a kind
+  `examples/deploy/remote-runners/` (a cluster-neutral base, a kind
   overlay, and an EKS Auto Mode overlay with its CloudFormation stack: EFS workspace, gp3
   server state, `wss://` between runners and the hub, and Bedrock for the runners through
   EKS Pod Identity).
 
+## [2.7.0] - 2026-12-25
+
+### Added
+
+- Add ephemeral agent declarations to script workflow steps with replay-safe identities and an operator-controlled tool ceiling; non-empty ephemeral or model_tiers settings require re-approval for new runs, while existing runs retain frozen manifests and empty blocks preserve plan identity. (#1080)
+- Add opt-in `timeout_excludes_waiting` and `max_waiting` to run-step, pausing the completion timeout while the agent awaits a user answer under an optional cumulative cap (HTTP 504 `kind="timeout"` when reached, HTTP 422 without the flag), and return `waited_seconds` on live and replayed step results; the `cao_workflow` client widens its socket budget to match (#1249). (#1337)
+- Add consent-gated `cao remote connect` with pinned host keys and managed SSH configuration; it stops before writing when an existing SSH entry resolves to a different user, and restores its config and pin changes after a failed SSH probe, failed key installation, or declined installation. It skips prompts that would change nothing, turns off X11 forwarding for managed hosts, and with `--rekey` always asks in a terminal before replacing a pinned host key, even with `--yes`. (#1414)
+- Memory recall adds opt-in snippet detail with a matched-term excerpt and `memory_get` hint, optional v2 fields (`fact_date`, `edited_at`, `match`, `status`, `earlier_entries`), and exact `memory_get` reads with bounded last-written-first history, truncation flags and links. (#1445)
+- Add an agent-runnable setup guide index, template and shared snippets, with front matter for the existing guides. (#1517)
+- Add a keyless mock_cli orchestration E2E CI job covering API handoff, assigned worker replies, bidirectional inbox delivery, and the headless runner with real tmux. The mock CLI cannot invoke tools, so this job does not exercise MCP tool calls. (#1522)
+- Opt-in same-key memory supersede reports provide version-pinned undo through the `memory_restore` MCP tool and internal restore route. (#1527)
+- Add a phone-friendly agent screen with recent output, prompt replies, and shareable hash routes for tabs and agents. Hermes numbered prompts use phone arrow keys and Enter; one-tap number answers are not included. Add `POST /terminals/<id>/answer` (terminal write scope) and `GET /terminals/<id>/answer-options` (terminal read scope). Guard `POST /terminals/<id>/input` with opt-in `refuse_if_waiting`; desktop Home and Agents quick-send also refuse with a message while an agent waits for an answer. (#1571)
+- Export spans and metrics over OTLP/HTTP (`http/protobuf`) when `OTEL_EXPORTER_OTLP_PROTOCOL` or a per-signal protocol variable asks for it; other values such as `http/json` are refused. (#1581)
+- **YAML workflows can branch** (#1372). `when:` runs a step only when one comparison on an earlier step's answer holds: `==`, `!=`, `contains` or `!contains`, or `>`, `>=`, `<` or `<=` on an `integer` field. A `next` list of `when`/`to` cases with an optional `else` makes a step a decision. A list with no `else` must cover every value of one field, and needs an `else` when a step it reads can be skipped. A skipped step carries the reason `condition_false`, `upstream_skipped` or `not_on_path`, and the run page says why. The workflow builder writes each step's `output_schema`, `when` and `next`. The Workflows page lists every stored workflow with search, filters and its last run, and shows its flow as a diagram with What if and Run history. (#1597)
+- Add a phone app shell with bottom navigation, an agent Inbox list and persistent screen routes. (#1618)
+- Add opt-in, scope-filtered entity mentions and an entity map for memory notes. (#1623)
+- Add opt-in Claude Code memory imports with `cao memory import PATH --format claude_code_auto_memory --scope global`. Unused imported notes stay out of first messages until explicitly recalled. `memory_store` now rejects the reserved `provider-import` tag on ordinary notes, and re-importing an OKF export strips the tag with a warning. (#1628)
+- Add opt-in, task-ranked first-message memory injection with bounded rules, hooks and provider budgets. (#1629)
+- Show an ephemeral marker in session status, the web UI and creation logs. (#1630)
+- Add an informational risk-label script that classifies a PR's changed paths as high, medium or low risk. (#1633)
+- Add opt-in worker memory briefing packs for local assign and handoff, with first-message hooks and content-free results. (#1643)
+- Add agent-runnable guides for installing CAO and setting up the Claude Code, Codex and Kiro CLI providers, listed in the setup index as rehearsed. (#1647)
+- Add an opt-in manual workplace backlog with durable requests, checked completion, and server refresh. Enable both `backlog.enabled` and `tasks.enabled` for the HTTP routes and operator CLI. (#1648)
+- Add opt-in durable task records with versioned completion checks and advisory CLI acceptance. An `artifact_present@1` file that existed at the first assignment must change to pass, and `cao task accept` works only after the current worker's `reported_done`, counts for that report only (each new `reported_done` needs a new acceptance) and runs the check. CLI approve, hold and cancel bypass owner checks for any same-user process with `CAO_TERMINAL_ID` unset; history marks them advisory, and `who` comes from the OS account. (#1650)
+- A scheduled workflow sets an informational `risk: low`, `risk: medium` or `risk: high` label on open pull requests about every 15 minutes. The label never blocks a merge, and a failed run opens or updates one tracking issue. (#1652)
+- Record one `spawn_edges` lineage row per agent launch, and add the resolved parent to the `terminal.created` journal event as an optional, versioned `parent` object. `POST /sessions` accepts an optional, lineage-only `launched_from_terminal_id` (at most 64 characters), which `cao launch` and the ops MCP `launch_session` send. (#1654)
+- Add a `vibe` provider for Mistral Vibe 3.2 (`cao launch --provider vibe`, or `provider: vibe` as in [`examples/basics/cross-provider/developer_vibe.md`](/examples/basics/cross-provider/developer_vibe.md)): CAO preserves `~/.vibe` (hooks included), delivers agent instructions, skill prompts and memory context in the Mistral Vibe start prompt, passes stdio MCP servers via a private overlay, reads OSC 7501 status reports (seeding from `logs/terminal/<id>.log` across `cao-server` restarts), extracts answers from the session journal, and applies prompt-only tool restrictions (see [`docs/vibe-cli.md`](/docs/vibe-cli.md)). (#1656)
+- Add an opt-in role-family memory identity for local ephemeral helpers. (#1657)
+- Record session, terminal, inbox and assignment metadata in a durable timeline, on by default (disable with `events.enabled=false`), readable through `GET /journal`. (#1658)
+- `POST /terminals/{id}/reattach[?adopt=true]` re-attaches a surviving or hand-recreated tmux window's output pipeline on demand, without restarting `cao-server`. (#1664)
+- Add opt-in, content-free worker memory write receipts with `memory.receipt.enabled` (default off): handoff results include `memory_written`, and assign replies include a receipt block. (#1671)
+- Add an optional AWS CDK Python app for provisioning the remote EC2 box. (#1673)
+- Add `cao memory dream --dry-run` with deterministic, reversible staging-only consolidation and fail-closed recall gating; live application is reserved for the memory workflow. (#1699)
+- Opt-in `memory.store_scope_feedback.enabled` adds a scope-reach line to successful memory-store replies and suggests a two-call move to project scope for newly created global notes that look repository-specific. The memory tool and skill now explain how to choose a scope. (#1701)
+- Add `scripts/check_setup_guides.py` to check agent-run setup guides for front matter, step checks, unsafe or unparseable command lines, unknown CAO commands, and broken links. (#1702)
+- Installed CAO builds can list and read their own agent-led setup guides. (#1704)
+- `cao profile list --json` prints profiles as JSON. (#1742)
+- Add `GET /needs-you`, one read-only list of what is waiting for a person. It lists terminals that wait on a person. While workflow approval is required, it also lists script plans that were refused and not yet approved. The list is oldest first and has no limit. A terminal item carries a kind, an id and roughly when the wait began. A plan item also carries the workflow name and the time of the last refusal. A new `workflow_plan_request` table is written beside each approval refusal. It works on tmux, Herdr and Herdr app. (#1761)
+- Accept Agent Plugins 1.1.0 packages next to 1.0.0: the schemas of both versions are pinned, and the rules are chosen by the declared `$schema`. In 1.1.0 a non-object `extensions` is fatal and a bad per-server `extensions` skips only that server; `displayName`, `privacyPolicyUrl` and `termsOfServiceUrl` are accepted; and a `hooks.json` loads with one informational finding and is never read. 1.0.0 packages load as before, with two changed findings: an unsupported `$schema` message now lists the supported versions, and a 1.0.0 `plugin.json` with a 1.1.0 `mcp.json` is reported as `mcp.schema_version_mismatch` instead of `mcp.schema_unsupported`. MCP is disabled in both cases, as before. (#1766)
+- Add opt-in external backlog attempts behind `backlog.attempts.enabled`, with operator `observe_attempt` and `close_attempt` requests, attempt read routes, and the `cao backlog attempts` and `close-attempt` commands. (#1818)
+- Optionally close idle child agents after `terminal.idle_timeout.idle_minutes` (off by default). (#1824)
+- Add `cao conductor backlog` to bind the backlog's conductor by session name or terminal id, and a conductor-only `start` route that links a backlog attempt to a new task, both behind `backlog.attempts.enabled`. (#1828)
+- Allow `cao config set memory.vault` to write the whole vault configuration object, validated with VaultConfig before persisting; `memory.vault.*` subkeys remain rejected. (#1829)
+- Add the bundled read-only `cao-code-coach` comprehension gate skill, the `Optional Comprehension Gate` section in `cao-supervisor-protocols`, and the `docs/skills.md` refresh instructions for upgrading existing installs. (#1856)
+- `cao memory import` of an OKF bundle now reports `created dates not carried: N` for topics whose `created` date is reset to their `timestamp`, and `history files not imported: N` for `history/` files it does not read. Each line appears only when N is above zero. The import itself is unchanged (#1859).
+- Add the profiles-and-install entry to the agent feature map. (#1874)
+- Add read-only `cao memory doctor --check` reports: notes that look like working state (a dry run), families of notes about the same thing (with a seeded labelling sample and a false-match rate from labels), notes the expiry sweep never reaches, recall cost and repeats from the audit log, and notes handed out vs returned vs opened. `--json` prints the full report. The checks never write to the memory home, the database, the audit log or an index. (#1877)
+- Add `cao memory vault init` to configure an Obsidian vault from folder-to-scope mappings without hand-writing the `memory.vault` object. (#1885)
+- Add a local `git_contains@1` backlog check that is done when a commit is on a local branch, `main` by default. It reads the repository with read-only git commands, never fetches, runs no repository code and spends at most about five seconds on git per refresh. (#1889)
+- Workflow script lint now warns (`duplicate-step-id`) when two `step()`/`run_step()` calls pass the same string-literal `step_id=`, naming the line of the first use. (#1891)
+- Add agent requests to the backlog behind `backlog.mcp.enabled`: the bound conductor and its workers file requests with `caller_id` under a server-enforced role table, the conductor's adds into an approved group inherit the approval, and four MCP tools (`backlog_list`, `backlog_get`, `backlog_request`, `backlog_start`). (#1895)
+- Add a dry run of backlog wakes behind `backlog.wake.mode`: on each refresh CAO records which ready items it would wake the bound conductor about, under eight item gates, per-episode caps and spacing, with a preview, a wake ledger, status and `show` fields, `wake_sent`, `wake_item` and `wake_skipped` events, and `cao backlog wakes`. Nothing is delivered. (#1923)
+- `memory.usage_receipt.enabled` (default off) records which notes agents open with `memory_get`, without note text; `cao memory doctor --check usage` reports the count, receipts are kept for 90 days, and forgetting a note removes its name from them. (#1925)
+- Add late items and needs-you rows to the backlog wake dry run: a ready item that was woken `max_per_episode` times without a start, or has been ready for `backlog.wake.late_ready_hours`, is marked late in `show`, in lists and with a `late` event, and `cao backlog needs-you` lists what waits for a person with the command to run. The marks are simulated in a dry run, and nothing is delivered. (#1951)
+- Add operator-filed GitHub facts, pull-request merge and CI checks, and a read-only workplace GitHub status route to the manual backlog. (#1955)
+- `memory.usage_receipt.enabled` (default off) now also records what each `memory_recall` returned, including recalls that found nothing, without the query or any note text; `cao memory doctor --check recall` reports the number of recalls, their sizes, repeats and empty results. (#1971)
+- Backlog holds can wait on GitHub pull requests and issues, and fix-CI items wait while checks run or failures are shared across the repository. (#1994)
+
+### Changed
+
+- Reject box names ending in `-dash`; restrict AWS profile names to 1–256 safe characters (letters, digits, `_`, `.`, `@`, `+`, `:`, `/`, and `-`, excluding leading `-`, `:` or `/` and `..`); rename the `cao remote check --json` SSH checks to `ssh-client` and `ssh-connect`. (#1414)
+- The CAO window example for the Herdr app draws no mark for an idle or done agent, and only a talkable agent's unseen reply keeps its green dot. Its fold button folds the left sidebar to Herdr's rail (76 px on macOS, 44 px elsewhere) with a rail form for the Sessions and Agents blocks, and the agent's recap is no longer shown. (#1594)
+- **BREAKING: YAML workflows have a format version, and every step names its `next`**. A YAML workflow starts with `version: 2`, every step has a required `next`, and a key the spec does not know is an error. A file with no `version` is format 1: it lists and validates as `upgrade_required` (`cao workflow validate` exits 1), and a run from it is refused with `409` until it is upgraded with the Upgrade button, `cao workflow upgrade <name>`, `cao workflow upgrade --all` or `GET`/`POST /workflows/{name}/upgrade`. The upgrade adds `version: 2` and a `next` to each step, keeps every key format 2 knows, and removes and lists the keys format 1 ignored, a step's `when` included, so the workflow runs the same steps in the same order. It drops comments, because CAO rewrites the file. A run journaled before the upgrade is upgraded in memory the same way and still resumes. CAO versions before this release ignore `version`, `next` and `when`, and run a format 2 file top to bottom, every branch included, so do not run a format 2 file there. A run that sets a loop field now gets `501`. A step with an `output_schema` asks for its answer through `workflow_return` in its first prompt, so its profile must declare `cao-mcp-server`. (#1597)
+- The PR review workflow posts a new review comment for each run and never edits the comment of an earlier run. (#1607)
+- Require editorial coverage of changed documentation and blog posts in PR review, and use `high` effort for Kiro reviewers and `medium` for voters. (#1608)
+- PR review starts with a justification stage (J1 First principles, J2 Design). Only a justified PR gets the line review; otherwise the review stops and publishes the stage 1 result. (#1635)
+- PR review check A6 asks for a test for each changed behavior in production code, not for each changed line. (#1637)
+- Group `examples/` into `basics/`, `integrations/`, `ui/`, `deploy/` and `showcases/`, each with a README index; `orchestration/` is now `basics/model-mix/`, `flow/` is `basics/scheduled-flow/`, `remote/ec2/` is `deploy/ec2/`, `cao-clusters/kubernetes/eks/` is `deploy/eks/`, and `workflows/pr-health/` is `showcases/pr-health/`. (#1662)
+- **Breaking:** The selected terminal in `cao session status --terminal <id> --json` now appears under `terminal`. Migrate scripts that read `conductor` with `--terminal`. The default session status still uses `conductor`. (#1677)
+- Docs: the workflow guide now says plainly that an approval does not cover memory content. (#1680)
+- Resolve script-workflow memory at admission and freeze the recorded block for every terminal and resume; script terminals skip provider project-file memory writes even when `memory.injection.write_project_files` is enabled, and agent steps after a restart or pre-terminal resume are refused if admission memory changed or cannot be re-resolved. (#1691)
+- Make the `pr-review` comment short and plain. The comment gives the result, each finding as problem, impact and fix, the coverage and the unknowns first. It folds the evidence, the adjudicator reasons, the agents, the check notes, the skipped files and the reviewer summaries. The stage 1 table shows only when stage 1 does not find the PR justified or a seat finds a check not met. The agent profiles ask for about 80% ASD-STE100 Simplified Technical English in one or two short sentences for each field. (#1695)
+- The CAO Shelf moved from `examples/ui/apps/cao-shelf/` to `apps/cao-shelf/` (`shelf-core/` for the shared package, `kiro-crew/` for the Kiro Crew App, `hermes/` for the Hermes plugin), with its checks in a new "CAO Shelf apps" CI job; run `apps/cao-shelf/kiro-crew/install.sh` to update the Kiro Crew App, and re-point the Hermes plugin links to `apps/cao-shelf/hermes`. (#1698)
+- Show the line check table in the `pr-review` comment. #1695 replaced the table with one line that says whether every line check is covered. The Coverage section now gives the status that each reviewer gave each line check, in the full body and the compact body. A review that stops at stage 1 has no line check, so it has no Coverage section and no table. (#1705)
+- The Claude Code plan dialog is now reported as waiting with the default screen detection, and AG-UI gives it its own reason, `claude-code:plan_approval`. The legacy footers are the four footers CAO recognised before #1783: `↑/↓ to navigate` (AskUserQuestion), `Enter to confirm ·`, `Esc to cancel · Tab to amend` (2.1.310), and `Enter to select · <keys> to navigate` (the multi-question AskUserQuestion page), in that exact case. AG-UI approve on a `claude-code:permission_request` dialog with a legacy footer (AskUserQuestion is one) is a bare Enter, as it was before. Every other Claude Code approve presses Enter only on a verified row; the trust prompt no longer gets a bare Enter, and a plan dialog with a legacy footer is still walked to its row. The exception is the "Review your answers" page of a multi-question AskUserQuestion: it is `claude-code:unknown_prompt`, its approve is a bare Enter, as it was before #1783, and that Enter submits the answers. The verified rows are: the plan's "Yes, manually approve edits", the trust prompt's "Yes, I trust this folder", or a row that is exactly "Yes" in a permission dialog. The bypass-mode warning offers deny only and the model-upgrade prompt offers no action. See `docs/agui.md`.
+- `cao launch` run inside a CAO terminal now records that terminal as the creator of the new terminal, so it can `send_message` to it, and the launch is bounded by the launching terminal's delegation ceiling: it is refused with 403 when the requested tools exceed that ceiling or the terminal has no row on this node. A malformed `CAO_TERMINAL_ID` now fails the launch, and a headless launch from a terminal whose start fails is removed, with its reason sent to the launching terminal's inbox. A new session no longer keeps its first terminal's `CAO_TERMINAL_ID` in the tmux session env; in a session created before this version, a window you open still inherits it, so unset `CAO_TERMINAL_ID` there or recreate the session before running `cao launch`. Restart cao-server after upgrading: an older server ignores `caller_id`, so the launch is neither bounded nor recorded as the terminal's. (#1830)
+- The `cao-memory` agent skill is shorter (134 to 82 lines) and teaches technique only: what to save and when, recall cues, when to follow a `memory_related` chain and when to stop, fixing a note found wrong, and a short scope table. Tool descriptions, replies and `docs/memory.md` keep the full contract. A new test fails when the skill names a memory tool, parameter or reply field the MCP server lacks, or when its two copies differ. (#1862)
+- Concurrent `send_message` calls from one agent can now reach `cao-server` in either order, so send them one at a time when their order matters. The tool's description now says so. (#1892)
+- Improve the comprehension gate: `cao-code-coach` shows the code that each question needs and, after one retest per weak area, lets the user choose how to continue. `cao-supervisor-protocols` assigns one gate for each part of a slice that is too large and routes the results only after every part is certified, skipped, or waived. (#1913)
+- Project-scope memory notes are no longer deleted by age: `cao-server` used to delete, at startup, project notes not updated for more than 90 days (types `user` and `feedback` excepted). Project notes now stay until someone forgets them, so the store can grow. Session notes still expire after 14 days (#1329). (#1920)
+- The `memory_store` and `store_lesson` tools now ask agents to start a lesson with what to do, in one sentence of at most 160 characters, and to put the background after it, so that short previews such as `memory_related` show the useful part. (#1944)
+- The `cao-session-management` skill now tells agents to use `cao setup list` and `cao setup show <feature>` to set up or repair a CAO feature, and to ask the user before each step that changes the system. (#1972)
+
+### Removed
+
+- The Workflows page no longer lists every run on one page: runs show under their workflow, and runs of a workflow that is no longer stored are under Other runs. Workflow messages no longer pop up at the bottom right while the page is on screen; they show in a bar under the tab row. (#1597)
+
+### Fixed
+
+- The pipe-pane liveness watchdog no longer hides a forwarder that stalls mid-burst when the pane settles into a new frame before the next check: a check that saw bytes arrive never strikes, and it moves its healthy baseline only once the FIFO side (the pyte screen, or the normalized raw stream) has reached the pane's trailing rows, with the whitespace-folded fallback match gated by `CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED`. Ordinary shell activity costs no re-arm; an in-place TUI repaint (such as the kiro-cli chat UI) can cost one reconciling re-arm when it goes idle, which the replay settles (#711). (#717)
+- A script run step refused because its admission memory changed, could not be re-resolved or has an unreadable manifest, or because its run journal could not be read (at the launch guard or the memory check), now says whether to start a new run or retry the step with `cao workflow resume <run-id> --decide <step_id>=rerun`. (#828)
+- `cao remote connect --help` now says `--rekey` also replaces an invalid or duplicate pinned host key; `--rekey` shows the old fingerprint of a pinned host key that has a trailing comment; and `cao remote remove` no longer asks to remove SSH entries that do not exist when a CAO marker appears mid-line in `~/.ssh/config`; when that config holds only a CAO end marker for the box, `cao remote remove` keeps the registration, exits 1 and names the file and the marker lines to fix. (#1414)
+- An agent or terminal that has finished no longer stays shown as working because of terminal-mode codes that change nothing on screen (seen with Antigravity CLI), and a message that never reached the pane is no longer reported as started. `cao session send --wait` also no longer ends on the previous answer when that message never arrived: the `output_generation` and dispatch boundary the server reports now count only output that changes the screen, like the status stamp. This applies to providers read from the screen; a provider read from raw output (such as Kiro CLI and Copilot CLI, or any provider when `CAO_PYTE_STATUS` is false) still counts every chunk. (#1486)
+- The `cao launch --async` help and docs now say that it returns once the server confirms the message reached the agent, a wait that includes provider startup, and that it exits non-zero when delivery fails or is not confirmed; after a cao-server restart, `cao launch` now reports that delivery was not confirmed and that the message may already have reached the worker, where it said "was not delivered" and "Re-assign the task" (#882). (#1493)
+- Take the dispatch boundary at the last point before the pane write, which narrows the window in which earlier output can confirm a swallowed submit (#709). On the first-task path, when the only started status was earned from output that landed while the send (the first one or a full re-send) was being prepared, the composer decides: a task still in it gets its Enter, and otherwise the task counts as started and is not typed again. (#1498)
+- **herdr: inbox messages are no longer typed into an open Claude Code dialog** (#896). herdr can report a pane as idle or done while an AskUserQuestion, permission or plan-approval dialog is open, and CAO then typed the queued message into the dialog, which took the trailing Enter as its answer. On the herdr backends CAO now reads the pane before typing an inbox message, assign or handoff into a terminal whose provider can recognise a dialog on screen (today Claude Code), and refuses the send while a dialog is open. An inbox message is held as PENDING and delivered after the dialog is answered. An assign or a handoff sent through `POST /terminals/{id}/input` is not held: the assign is reported as not delivered, the input call returns HTTP 409, and it has to be sent again. The terminal's reported status does not change, so `answer_user_prompt` refuses such a terminal and the dialog has to be answered in the terminal itself; the refusal says so. This costs one pane read per delivery to such a terminal on herdr; other providers and tmux read nothing extra, and a failed pane read does not hold delivery. Two AskUserQuestion pages that Claude Code 2.1.330 draws for a call with several questions are now recognised as dialogs, on herdr and in tmux status detection: the question page whose footer reads `Enter to select · Tab/Arrow keys to navigate · Esc to cancel`, and the final "Review your answers" page, which has no footer. A page of that kind taller than the pane read, whose heading is above the first row read, is held too. A hold shows only in the server log: its first refusal is logged at INFO (`Native-status pane check held input to <terminal>`), ERROR (`Failed to send input`) and, for an inbox message, WARNING (`cannot take input yet`), the retries in between at DEBUG, and its end once at INFO. (#1501)
+- Fix the headless CI runner (`examples/basics/headless-ci/run.sh`), which exited at its first status poll; it now reads `cao session status --workers --json` and matches CAO's lowercase states. (#1522)
+- Codex handoff results no longer include the line Codex writes before it works and the tool activity under it when a turn ran a single command with its output row drawn under it. A turn drawn as bare bullets with no output row, or one where an MCP call or a file edit follows the command, still comes back with that activity (#541). (#1528)
+- A workflow run's `GET /workflows/runs/{id}` status now reports `completed`, `failed` or `cancelled` only after that state is durable in the run journal, which is what `GET /workflows/runs/{id}/result` reads, so a client that polls the status and then reads the result no longer sees a finished run followed by `running`. When the journal write itself fails it is still logged and `/result` keeps the run's previous state. Cancelling a run while it is finishing is still a `409`; the detail now reads `finishing` instead of `already <state>` (#1514). (#1541)
+- Codex Daybreak and content-filter refusal cells (`ⓘ This content can't be shown`) now end footer-mode turns, extract and classify as `content_filtered` provider errors, and the Daybreak enable picker reads `WAITING_USER_ANSWER`. A retry of the same message that is refused again can still wait for the turn timeout. (#1551)
+- Fix Codex CLI 0.174.0 completion detection and response extraction when the idle composer is surrounded by horizontal borders. (#1600)
+- Recognize trailing whitespace on See Also headings without dropping authored memory lines. (#1601)
+- The CAO window copy (`CAO.app`) is protected against Herdr's own updater: its plist sets `HERDR_APP_NO_UPDATE` for every launch and the folder is flagged immutable, so the updater can no longer swap it for a stock Herdr bundle that the Dock and Cmd+Tab name Herdr; a copy built without this is rebuilt. (#1617)
+- Stop a cancelled or superseded queued script workflow run from starting its process when background capacity frees. (#1620)
+- Resuming a YAML workflow run no longer fails forever when a step's `when` or `next` case read a kept answer that was never validated: the step that gave the answer runs again first. (#1636)
+- Keep a cancel that arrives while a script workflow resume is being admitted, so the cancelled run is not started and the resume gets 409. (#1645)
+- Retry a workflow run's terminal journal write up to three times, so a transient failure no longer leaves a finished run reporting as running in the journal; if every attempt fails, the server logs the error at ERROR. (#1651)
+- Re-attached terminals now replay their visible viewport so idle agents leave `UNKNOWN` and receive pending inbox messages after a `cao-server` restart. (#1664)
+- AG-UI approval cards now classify the reason from the rendered terminal screen, so Claude Code permission prompts that Ink draws with cursor moves, or whose footer is past the last 1024 raw characters, report permission_request instead of unknown_prompt. (#1665)
+- Prevent generated message IDs from repeating after the AG-UI session timeline reaches its retention cap. (#1666)
+- Tests no longer reach a local server on the default CAO port. (#1678)
+- Preserve recorded `--with` packages in local-install reinstall guidance from `cao update`. (#1686)
+- Default `GET /agui/v1/stream` now returns HTTP 501 with the `[agui]` install hint instead of HTTP 500 when the optional `ag-ui-protocol` extra is not installed; `?framing=cao-legacy` continues to stream without the extra. (#1710)
+- Claude Code: the screen status no longer stays `processing` after its background agents finish, so a "Waiting for N background agents" line left in the transcript no longer holds inbox delivery. While the agent panel below the input box still lists a running background agent, the status stays `processing`. (#1713)
+- OpenCode launches no longer fail at startup when an early idle report arrives while the launch shell is still in the foreground (#1582). Once CAO has seen OpenCode in front, a return to the shell fails the start immediately, and a missing `opencode` binary fails at once. (#1739)
+- When `cao config set` rejects `memory.vault` or a subkey, it now explains how to edit `settings.json` and check the result with `cao memory vault status`. (#1751)
+- Recover inbox messages left unsubmitted in Kimi Code’s boxed composer without appending to an unrelated draft. (#1777)
+- In local-token mode (`CAO_AUTH_LOCAL_TOKEN`), Codex agents' in-pane `cao-mcp-server` and `cao-ops-mcp-server` now receive the token, so their API calls are no longer refused with 401. Claude Code and Copilot CLI agents now pass it explicitly as a `${CAO_AUTH_LOCAL_TOKEN:-}` reference instead of relying on the CLI passing its whole environment on (#1776). (#1779)
+- Claude Code launches no longer rewrite `~/.claude/settings.json`, except to add a missing `skipDangerousModePermissionPrompt: true` when the launch carries `--dangerously-skip-permissions`; a file CAO can't read, parse, or write is left as it is. CAO answers Claude Code's bypass dialog only when the launch asked for bypass mode and the dialog is on the screen, and Claude Code then writes `true` itself (#1781).
+- Claude Code permission prompts (Write, Edit, Bash) are reported as waiting for an answer again. Recent Claude Code versions reworded the hint line under them, for example `tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`; the older wording still works. A hint line that a narrow pane wrapped or cut is recognised too. (#1783)
+- A session launch whose tmux read-back fails with an empty `new-session` output or libtmux's "Could not find object" no longer leaves the session behind, so a retry under the same name works. (#1788)
+- A Kiro CLI worker is now read as processing once Kiro reports it is working, before it draws its working text, so a worker that has just taken a message is no longer read as idle in that window. (#1804)
+- When a session launch's tmux read-back fails, the log and error now name the read-back step, and the error says when the leftover session could not be removed and gives the command to remove it. (#1807)
+- Recover swallowed inbox submissions in Qwen Code when the matching draft remains in the current composer, without pasting it again. (#1810)
+- CAO leaves `~/.claude/settings.json` unchanged when it holds `NaN`, `Infinity`, `-Infinity`, or a number such as `1e400` or an integer of more than 4300 digits that JSON can't write back, and a profile `mcpServers` number that is not JSON stops the launch with an error instead of writing an invalid `--mcp-config` file (#1820). (#1822)
+- `cao_fetch_history` always returned no events because the MCP server read its own empty local ring. It now returns the server's history via `GET /events/history`, forwards `limit` and `kinds`, and returns errors from `cao-server` instead of an empty list. The MCP App event view still cannot call it, because `tools/call` rejects app-only tools for every client (#1821). (#1823)
+- A profile whose `mcpServers` holds a non-finite number (`.inf`, `-.inf`, `.nan` or an overflowing float such as `1.0e+400`) now fails to load with an error naming the key path, for every provider, instead of writing `Infinity` or `NaN` into the CLI's MCP config (#1831).
+- The headless CI example runner (`examples/basics/headless-ci/run.sh`) now exits 1 when a delegated worker fails or waits for an answer, and after 3 failed status polls in a row, instead of exiting 0 or polling until the timeout. It also waits while a delegated worker is still busy, and exits 0 only after two consecutive polls find the conductor settled and no worker busy. (#1836)
+- A memory store update now rewrites a hand-edited topic header (a trailing space, or a line before the id line), so recall no longer shows the old type and tags; a partly failed `memory_restore` no longer returns a `reverse_undo` hint it cannot honour; the EKS example broker forwards `/internal/memory/restore`, `/internal/memory/related` and `/internal/memory/map`, so `memory_restore`, `memory_related` and `memory_map` work on elastic workers. (#1838)
+- Report profile model errors in `cao profile validate` and `POST /agents/profiles/validate` before a profile is loaded. (#1846)
+- A run-step output-extraction failure now returns a structured 500 detail with `kind: "extraction_failed"` and the worker's `terminal_id`, and `assign` and `handoff` no longer take a terminal id from the text of any 5xx or from a malformed 5xx `terminal_id` field, so a plain-string 5xx (the catch-all 500 or a proxy error) can no longer make a remote handoff delete an unrelated terminal. (#1847)
+- A workflow step's ephemeral agent declared without `@cao-mcp-server` now launches on Claude Code with no MCP server: its profile names none and its launch passes an empty strict MCP config, as the documented step-declaration rule says; on Codex, CAO no longer adds its MCP server for such a step. (#1854)
+- A fresh Claude Code launch now waits for the empty composer before it counts as ready, so a first-run folder-trust dialog drawn after the Welcome banner is answered instead of timing init out. A fresh screen that shows the banner but no two-rail composer stops waiting one startup idle gap after the banner, not at the init cap. (#1855)
+- `cao memory export` no longer drops the text above a heading whose time comes later in it, such as `## Status (2026-01-02T03:04Z)`, in a note with no canonical entry heading. Such a heading is now part of the body, so the note exports and re-imports whole. A loose entry heading must now start with its timestamp, and the text above a heading that starts with a time, such as `## 2026-01-02T03:04Z`, is still not carried, by design. The exported `description` is never a line with no word characters, such as `)` (#1859).
+- `render_dashboard`, `render_agent_view` and `render_graph_view` blocked the MCP server's event loop while they waited on `cao-server`, so a slow or unreachable `cao-server` stalled every other tool call. Their HTTP calls now run in a worker thread. `submit_command` got the same change, which takes effect once app-only tools can be called (#1821). (#1882)
+- Most `cao-mcp-server` tools blocked the MCP server's event loop while they waited on `cao-server`, so a slow or unreachable `cao-server` stalled every other tool call from the same agent. Their HTTP calls now run in a worker thread. This covers `complete_assignment`, `send_message`, `read_inbox`, `emit_ui`, `answer_user_prompt`, `load_skill`, `list_siblings`, `update_metadata`, the memory tools, `report_outcome`, `list_outcomes`, `store_lesson`, the `workflow_*` tools, the four backlog tools (`backlog_list`, `backlog_get`, `backlog_request` and `backlog_start`, when `backlog.mcp.enabled` is true) and, when tasks are enabled, the task tools. `handoff` and `assign` still block the event loop; that is tracked in #1898. `workflow_run` and `workflow_resume`, which can wait for over two hours, use their own small thread pool (`cao-mcp-long`, 8 threads in each MCP server process) so that long runs do not hold the threads the other tools use, and a WARNING is logged when a call arrives and every thread in that pool is busy. (#1892)
+- A plugin's `mcp.json` that holds `NaN`, `Infinity`, `-Infinity` or an overflowing number such as `1e400` is now refused whole with an `mcp.invalid_json` finding that names the key path. NaN and Infinity are not JSON, and 1e400 overflows to infinity, but Python's reader accepts them all. Before, a non-finite value inside a server entry left sibling servers delivered (and, in 1.1.0 `extensions`, that server too). (#1893)
+- A terminal journal write that fails now logs a warning for each retried attempt, and its retries stop once one second has passed since the first attempt, so a locked journal no longer adds three full busy waits to `cao workflow cancel`. (#1897)
+- A first task whose Enter was swallowed is no longer typed again after the recovery Enter submits it: when the composer showed the task before that Enter and is empty after it, the launch counts as started, even if the turn was too fast to show as processing. (#1907)
+- Installing a profile from a slow URL no longer blocks every other request to the server. (#1908)
+- An agent can now mark waiting inbox messages as read while it works, and marked messages are never typed into its terminal. The new `read_inbox` MCP tool returns the agent's waiting messages and marks the ones it has dealt with (`POST /terminals/{id}/inbox/messages/read`); reading alone marks nothing. Waiting callers are settled as if the message had been typed. A running agent gets the tool when its own MCP server restarts. A follow-up you send a worker while its earlier message still waits for you is now tracked too, so you hear about it if the worker stops without answering (#1904). (#1921)
+- A `COMMIT` that SQLite refused (for example "database is locked" while another process was reading) left its transaction open on the pooled connection: other processes could not write, and the change reported as failed could still be saved later. The main database now rolls the transaction back before it raises the error. (#1934)
+- `cao memory heal --apply` now takes each note's lock before changing it, so a save made while heal is changing the note is no longer overwritten or deleted. A note that is being written, or whose lock can't be opened, is skipped and named. (#1943)
+- **Claude Code: a dialog row is no longer read as the input box** (#1502). In a named session, an AskUserQuestion with the cursor on "Chat about this" was read as an unsubmitted draft; CAO now reports no composer there. (#1948)
+- A finished zombie process no longer blocks the clean-up of ephemeral Kiro homes. Kiro and Grok homes are kept while a zombie process still has running threads. The message about a pending terminal clean-up no longer names a provider. (#1950)
+- Recreating a session under the same name now stops the FIFO reader of each stale terminal before deleting its row, and keeps the row when the reader does not stop, so the reader thread and FIFO file no longer outlive the terminal (#1916). (#1953)
+- Close the unarmed assign edge and deliver one failure notice when a keyed `expect_callback` terminal create replays after restart recovery marked the initial delivery as interrupted (#1935). (#1954)
+- Keep private Kiro and Grok homes when a process environment reads as empty during cleanup, for example while it starts a new program with `exec`. Grok also keeps the home when the process executable or command line reads as empty. (#1957)
+- Accept the Claude Code 2.1.354 workspace trust dialog that names a repository ("Yes, I trust this repository") when Claude Code starts in a git worktree. Before, CAO did not answer it and the terminal stayed in `waiting_user_answer`. (#1958)
+- After a restart of `cao-server`, agents that wait for a worker still hear from it. Waits that the restart cut off between two steps are started, linked to their reply, reported as failed or closed at startup (#1904). (#1966)
+- A new worker's first task is no longer pasted a second time into an input box that already holds it. When Claude Code, Kiro, Codex or Kimi Code had collapsed the long paste and only the Enter was lost, CAO now presses Enter once; if the task still does not start, the caller is told that the box held something (#1933). (#1967)
+- `cao memory import --conflict merge` no longer hangs on Python 3.12 when a note already exists. An import no longer starts the LLM compile; a merged note is compacted at its next save, or with `cao memory compact` if its scope is `global` or `project`. (#1969)
+- `cao memory delete` and the `memory_forget` tool now take the same per-note lock as a save, so deleting a note while another agent saves it can no longer bring the deleted text back or leave the note listed without its file; a delete that waits more than 2 seconds for the lock changes nothing and reports that the note is busy. Fixes #1937 (#1970)
+- `cao memory compact --scope federated` now works, and the command no longer offers `session` and `agent`, which always failed. (#1978)
+- When Codex refuses a new worker's first task, CAO reports the CLI error and stops retrying the refused task (#1973). (#1981)
+- A scheduled flow whose session ended on its own no longer leaves a reader thread and a FIFO file behind on its next run, and flow recycling keeps the row of a terminal whose reader does not stop so that the stop is retried (#1988). (#1989)
+- `memory_recall` tells an agent that calls it from a script to print only one copy of the reply, because the reply holds the same notes twice. Codex often printed both, which doubled the text and could cut notes off (#1976). (#1990)
+- A `[CAO delivery failed]` notice about another message no longer ends a wait while the worker's own reply is still queued (#1929). (#1992)
+- Remove private Grok and Kiro homes during cleanup even when an unrelated process is just ending: CAO looks at a process it cannot read again for up to 0.2 s before it keeps the home for a retry. (#1993)
+- Stop replaying old terminal output to viewers when a surviving terminal prints new output after a cao-server restart (#1997). (#1999)
+- When several agents wait for the same terminal and it answers in plain text, each of them now gets the answer to its own question. Before, they all got the last one. If CAO can't tell which question an answer belongs to, the `[CAO auto-forward]` notice says so (#1936). (#2006)
+- `cao memory doctor --check recall` prints a large median reply size as plain digits (1234567.5, not 1.23457e+06), and `--check usage` says that its count of lost receipts covers receipts of any kind, not only opened ones (#2018).
+
+### Security
+
+- Update the Rust TUI to serde_json 1.0.157 to fix RUSTSEC-2026-0649 and RUSTSEC-2026-0650. (#1607)
+- Refuse ephemeral agent creation from an active workflow step by default; permit explicit operator opt-in with advisory audit metadata. (#1627)
+- Limit cargo-deny advisory ignores in `tui/deny.toml` to 14 days, dated from git history. (#1634)
+- Clear open CodeQL path-injection and stack-trace-exposure alerts in the API server, and override the docs site's `css-what` to 8.1.0 (CVE-2026-141399/141400/141401; the docs site now needs Node `^20.19.0 || >=22.12.0`). (#1653)
+- Move every docs site `domutils` copy to 4.1.2 (CVE-2026-145158, CVE-2026-145164 to CVE-2026-145168) through a private CAO adapter that adds back the names `css-select` 4 and 5 still call. (#1952)
+
+## [2.6.0] - 2026-12-07
+
+- **Kiro CLI: a failed response stream reads as ERROR**. When the response stream of a turn
+  fails, Kiro CLI 3.5.0 shows an error text and then its idle prompt. CAO read that turn as
+  completed, so a workflow step or a handoff ended as if the agent had answered. A PR review seat
+  then showed "the agent did not call workflow_return" as the cause. CAO now finds the two Kiro
+  texts for this failure, an unexpected error and a network failure, and the terminal reads as
+  ERROR.
+- **Approve & run no longer comes back after a run starts**. In the Workflows tab, a started run
+  opens its page, and the launcher closed before it saved its cleared state. Going back to
+  Workflows then showed the same, already approved plan again, and each click on Approve & run
+  started another run. The launcher now clears the approval as soon as the plan is approved, and
+  saves its state before the run's page opens. If the resubmit is refused again, it shows the new
+  plan.
+- **Remote worker status polling no longer overruns `--timeout` by up to 60s** (#1059).
+  `FleetClient.terminal_status` now reads with a 5s timeout (the same ceiling the local
+  status poll in `wait_until_terminal_status` uses) instead of the module-wide 60s read
+  timeout. Each status read stops after 5s to connect and 5s without data, so a stalled
+  broker can overrun `cao worker send --timeout` by about 6s instead of about 60s.
+- **Workspace split panes fill themselves**. Picking 2 or 4 panes in the Workspace tab now
+  shows the session's other agents in the empty panes, in tab order, instead of leaving them
+  blank. Panes already showing an agent keep it, and clicking the current layout again refills
+  any pane you emptied. Shift+click splits and status polling never fill panes, so a pane you
+  close stays empty, and going down to fewer panes (or picking 1 pane) never fills.
+
+- **Code-owner review protects CI policy, release scripts, and trust-boundary code** (#1350).
+  Tests pin the owned paths, the active `mypy.ini` settings, and the full ruff
+  configuration; root gate configuration files are owned before they exist, and
+  the ruff gate reads only `pyproject.toml` and ignores `.gitignore` and `.ignore`
+  files; nested ruff configs are owned and ignored.
+
+- **Workflow specs open in a large, readable viewer**. The Workflows page now shows
+  Python syntax colouring, line numbers and lint findings in a near-window-size dialog,
+  with line wrapping, real browser full screen, and clear Exit/Esc controls.
+
+- **Kiro CLI installs keep the CAO callback tools**. A profile that declares
+  `cao-mcp-server` and pins `allowedTools` without `@cao-mcp-server` used to install with a
+  `tools` list that hid `send_message`, `complete_assignment`, `workflow_return` and
+  `answer_user_prompt`, though the CAO tool gate always allows them. An assigned worker could
+  not report back, and a structured workflow step could not return its answer. `cao install`
+  now adds `@cao-mcp-server/<tool>` for each of the four the grant does not cover, and the
+  delegation ceiling treats them as granting nothing new. Reinstall such profiles to pick
+  this up.
+
+- Add the Qwen Code (`qwen_cli`) provider with profile, skill, MCP and model support.
+
+- **kiro_cli (v2 TUI): an open permission dialog reads `waiting_user_answer` in the cases #1426 missed**.
+  A dialog Kiro redrew on a tmux attach/resize, or one whose blocked OSC 7501 report the rolling
+  buffer had already dropped, read `processing`; so did one drawn below older working text, such as
+  the spinner line on screen when the dialog opened or agent output quoting "Kiro is working". An
+  approved prompt (blocked report still last, working text after it) now reads `processing`
+  instead of `waiting_user_answer`, Kiro's own later report outranks stale dialog text, and the
+  "/" command menu footer is no longer read as a blocking selector. v3 status is unchanged. Tests
+  replay real 7501 traces (approve, deny, esc, ctrl-c, exit, queue-mode footer).
+
+- **`cao memory show` finds an existing key when recall ranks by BM25** (#1329).
+- **herdr backend: event-driven inbox delivery works again on herdr 0.9.x (protocol 22)**.
+  herdr ≥0.9 acks a broadcast `pane.updated` subscription but no longer emits it on
+  agent-status transitions, so every inbox delivery silently fell back to the 30s
+  reconciliation sweep (measured 51s/83s end-to-end on 0.9.5, slower than the tmux
+  watchdog). The service now subscribes to
+  `pane.agent_status_changed` per managed pane — validated against a live snapshot, because
+  herdr resets the connection when a subscription names an unknown pane — while keeping the
+  broadcast for older herdr versions, and recycles the connection (one `events.subscribe`
+  per connection) when a pane registers later. The subscribe response is now read instead of
+  fire-and-forget, herdr's version/protocol are logged (warning outside the tested range
+  17–22), and delivery log lines name their trigger (`herdr-event`, `herdr-settle`,
+  `settled-sweep`, `reconcile-sweep`, `opencode-poll`) so a dead event path can no longer
+  hide. A single event-driven re-delivery loop per terminal carries a message across the
+  provider's post-turn flush-wait, offloaded off the event loop and stopping as soon as the
+  message lands.
+
+- Add experimental `cao remote` local box registry and read-only prerequisite checks.
+- **Workflow scripts with an f-string `step_id` whose own text breaks the step id rule are refused** (#1396).
+  A `step_id` must be 1-64 characters from `[A-Za-z0-9_-]`. `step_id=f"review:{name}"` used to pass
+  validation and then get a 422 from `POST /terminals/run-step` on every call, since no value of
+  `name` can remove the colon. The lint gate now flags it, so `workflow validate`, workflow create and
+  update, and `cao workflow run` all refuse such a script before any step starts. A stored workflow
+  written that way needs its ids changed. The fan-out example in the `cao-workflow` skill and in
+  `docs/workflows.md` used this shape and now builds a valid id from each file name.
+- **`cao update` keeps CAO's extras and its `--with` packages when it unpins a version-pinned install** (#1260).
+  `uv tool install cli-agent-orchestrator@latest --upgrade` rewrote the receipt with only a bare CAO in it,
+  so CAO's own extras (`[agui]`, `[otel]`) and extra packages such as a decider were uninstalled. Both are
+  now passed back. If the receipt holds something `cao update` can't pass back (a git, URL, editable or
+  marker entry, or index settings under `[tool.options]` alongside any carried package, whose dependencies
+  would be resolved without them), it stops before uv runs and prints the receipt path and a command to
+  finish by hand.
+- **Memory inspection and fixture hygiene are safer by default** (#1329).
+  This resolves #861 Q3: CLI list/show and REST list/show no longer increment
+  `access_count` unless `memory.non_accessing_inspection=false`; MCP recall
+  still counts, while internal recall accepts `record_access=false` for
+  benchmarks. Lesson promotion reads `access_count`, so inspection can no
+  longer make a lesson promotion-eligible. Long key truncation is visible in
+  `memory_store` results and long links resolve through the same sanitiser.
+  `cao memory doctor --fixtures` inventories synthetic residue and audit volume
+  as a dry-run; `--apply` requires a backup and moves fixture topic files to
+  quarantine without deleting them. Audit-log day files are report-only and
+  remain in place because they can also hold real events. The test harness now
+  refuses unmarked access to a real-home memory directory and relocates memory
+  for live-provider test runs.
+- **FIFO output readers continue working when a busy server has allocated a descriptor above 1023** (#1350).
+- **Memory topics without a canonical entry heading are visible again** (#1329). The
+  default-on `memory.parser.lenient` parser accepts a valid topic header with body content,
+  including minute-precision timestamps; set it to `false` for the legacy behavior. LLM
+  compiles now carry exactly one CAO-owned heading dated by the newest entry, so compilation
+  does not refresh a fact's recency. `cao memory repair` indexes fallback-dated topics instead
+  of skipping them, while `--apply --add-headings` first writes a `.md.bak` copy and then adds
+  the heading. Recency-ranked keyword results can shift because previously invisible notes now
+  participate; a later phase adds the BM25 default.
+- **Synthetic memory-evaluation arms run with their own CAO settings homes**, so
+  future memory phases can measure their setting without changing the legacy baseline (#1329).
+- **Synthetic memory retrieval evaluation fixtures and baseline harness** measure
+  current-first strictly in every arm: a current note counts only when it
+  ranks first in both fixed wiki-listing orders. Tokens per recall can still vary
+  slightly by filesystem (#1329).
+- **Provider memory file writes now default off** (#1335). CAO delivers each terminal's
+  memory without writing it into project files that can be committed. Interactive
+  `cao launch` sessions using a runtime start-prompt provider — Claude Code, Codex,
+  Kimi CLI, Antigravity CLI, OMP, Grok CLI, MiniMax Code, or Qwen Code — receive it in that
+  prompt; orchestrated terminals retain task-aware first-message delivery. Set
+  `memory.injection.write_project_files=true` to opt back into the legacy provider-file
+  behavior. With `memory.enabled=false`, CAO does not inspect or clean up those files.
+
+- **Memory injection no longer leaves stale provider context or drops a scope behind one
+  long note** (#1329). Claude Code, Codex and Kiro provider files receive UTC-stamped
+  blocks, including an explicit empty block when no memories are selected. A launch whose
+  selected memory body is unchanged preserves the provider file byte-for-byte, including
+  its prior stamp, so tracked files do not gain stamp-only diffs. The v1 builder clips an
+  oversized first note, continues to later notes that fit, and follows recorded project
+  `cwd_hash` aliases. `memory.injection.clear_on_empty` and
+  `memory.injection.v1_fixes` both default to `true`; setting either to `false` restores
+  its legacy behavior.
+- **Docs: the retrospector profile, the `store_lesson` description, the self-learning guides and the `cao-learning` skill no longer say lessons reach future sessions or can be recalled by a curator or supervisor, or that they are injected into new sessions** (#1335, #1329).
+  A lesson is found only by the owning agent's `memory_recall` or a promoted `## Learned Patterns` block.
+  A supervisor's recall returns only lessons under its own profile, so it tells the worker to recall.
+  Lessons live in agent scope, which the session-start `<cao-memory>` block does not include, so an agent
+  finds them through `memory_recall` or a promoted `## Learned Patterns` block. Promotion happens only when
+  an operator runs `cao memory promote --apply`, and lessons filed under an ephemeral agent's generated name
+  are not found by a later one.
+- **Approval effect:** This release edits the bundled `retrospector` profile, and bundled profiles are part of every script-tier plan identity, so after upgrading every `plan_id` changes and the first new run of each script-tier plan is refused until you re-approve it with `cao workflow approve <plan_id>`. A run admitted before the upgrade resumes on its frozen `plan_id`, but its next `retrospector` step is refused with "changed after this run was approved", and you start a new run. YAML workflows and runs with approval enforcement off are unaffected. If you ran `cao install retrospector` for a provider, that install saved a local copy of the profile. That copy takes precedence over the bundled profile, so this upgrade and `cao install retrospector` do not change the prompt, and this edit does not change your `plan_id`s. To use the new prompt, install the bundled file by its path for each provider that you installed it for, for example `cao install <CAO package dir>/agent_store/retrospector.md --provider copilot_cli`. Then re-approve, because the new copy changes every `plan_id`.
 - **Memory recall can opt into BM25-first query ranking** with
   `memory.ranking.default_sort="bm25"` (#1329). The default remains `recency`;
   explicit `search_mode` and `sort_by` arguments keep precedence, and no-query listings
@@ -797,6 +1108,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a fresh Claude Code launch now always gets a CAO-generated `--session-id` (never together with
   `--resume`), so a Claude Code CLI too old to know the flag fails every fresh launch.
 
+- Opt-in authored memory links create same-scope relationships on store or repair; lint reports missing and cross-scope targets, and `memory_related` explores active inbound or outbound relationships to depth two with recall visibility, hooks and metadata but no memory bodies. (#1449)
+- Add deterministic CI and exploratory nightly Hypothesis profiles, with core property tests for provider status, memory isolation and workflow settlement. (#1496)
+- Add flow authoring routes (`POST /flows/validate`, `PUT /flows/{name}`, and a validated `POST /flows` with an optional `enabled`), and give herdr-app terminals the `cao.profile`, `cao.caller` and `cao.waiting` labels. (#1504)
+- Add the CAO window example for the Herdr app (`examples/herdr-app-cao-window`): a second Herdr window that shows only CAO sessions, schedules and workflows, with an installer and uninstaller for macOS. (#1505)
+- `CAO_INSTANCE_LABEL` names a server: `GET /health` reports it as `instance_label`, and the web UI shows it beside the title and in the browser tab, so a local server and a cluster supervisor can be told apart. (#1511)
+
 ### Changed
 
 - `examples/aidlc-portfolio`: `question answer` now requires a packet-bound, single-use
@@ -960,13 +1277,99 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the mode on: the `cao` CLI and the bundled Web UI send no bearer yet, and the
   token is inherited by every agent pane's environment.
 
+- Operator ergonomics on the HTTP API: `working_directory` on `POST /sessions`,
+  `POST /sessions/{name}/terminals` and `POST /sessions/{name}/terminals:operator`
+  accepts the spellings an operator pastes from a browser on WSL (quoted, `~`,
+  Windows drive paths mapped to the `/mnt` interop mount); `GET /fs/dirs` lists
+  server-side subdirectories for a folder picker; `POST /sessions/{name}/label`
+  gives a session a display alias surfaced on the session listings; every
+  handled response carries an `X-Server-Time` header, exposed through CORS, so
+  a browser can correct for clock skew
+
+- New request parameter `create_working_directory` (default `false`) on
+  `POST /sessions`, `POST /sessions/{name}/terminals` and
+  `POST /sessions/{name}/terminals:operator`: opt in to CREATING a missing
+  `working_directory`. The default is the must-exist behaviour every caller has
+  always had, so the MCP `handoff`/`assign` tools keep the fail-fast contract
+  their descriptions state -- an agent's typo'd path stays a correctable error
+  instead of an empty tree a worker silently starts in. The Web UI sends it
+  whenever the operator typed a path. When a request opts in, the folder is
+  judged under the same path policy as the MCP tools (a missing target by its
+  nearest existing ancestor) and created at the point of use, after every check
+  that can refuse the request, so a rejected request leaves nothing behind
+
 - Profiles tab in the Web UI: browse, search, create (from template with live
   preview, or from scratch via a schema-driven form), edit, clone, and delete
   agent profiles over the profile management APIs, with validate-before-save
   surfacing bounded findings and the truncation-marker contract (#510)
 
+- Ephemeral settings (#801): `ephemeral.max_tier`, `default_tier`, `max_effort`, `default_effort` and the `model_tiers` table are now validated, not ignored with a warning. A ceiling without a default, an invalid value, or a table missing a required mapping refuses every ephemeral create and claim with `policy_config_error:<key>`. Explicit `model_tier` and `effort` no longer refuse with `tier_not_supported`/`effort_not_supported`, and the 'not applied yet' notes and create warning are removed.
+
+- A plain (non-Git) directory is now an approvable plan, keyed by its canonical path.
+
+- Script runs execute in, and fingerprint, one project root (#699): the run request's optional
+  `working_directory`, defaulting to cao-server's working directory. The CLI sends its current
+  directory (or `--working-directory`) and the MCP tools send the calling terminal's directory, so
+  script runs started from those clients now run in the caller's directory instead of cao-server's.
+  Agent steps that name neither a working directory nor a caller default to the run's root. A project
+  root outside Git is now an approvable plan instead of `plan_identity_unavailable`. Approvals granted
+  for a plan fingerprinted against a different directory must be granted again.
+
+- While approval is enforced, a script run refuses to launch further agent steps (HTTP 409,
+  `kind: plan_inputs_changed`) when an agent profile or the memory-enabled setting changes after
+  the admission snapshot. That snapshot is captured before the approval check (#699).
+
+- `cao workflow get` / `update` / `delete` validate and percent-encode workflow names;
+  `cao workflow validate --json` returns the `{ok: false, ...}` envelope on failure; `cao workflow
+  delete` gains `--json` (#699).
+
+- SECURITY.md now states the supported release line as 2.x (it said 1.x while
+  2.5.x was on PyPI), guarded by `test/test_security_policy.py` against the
+  version in `pyproject.toml`, and documents how maintainers handle a report:
+  triage in the advisory draft, fix in its private fork unless the finding is
+  already public, no draft advisory identifiers in public commits or PRs, CVE
+  through Amazon's CNA rather than GitHub's request button, release before
+  publishing with an affected/fixed statement, reporter credit, and a
+  regression test for the class.
+- Dependabot now watches every tracked lockfile, not only the Actions pins:
+  `uv.lock` (root and the two example projects), the seven npm lockfiles, the
+  TUI `Cargo.lock`, and the two `bun.lock` files, with a seven-day release
+  cooldown and weekly minor/patch groups per ecosystem. The guarded `braces`
+  fork is excluded so Dependabot cannot propose a registry replacement for it.
+
+- The MCP server now requires fastmcp 3.2.0 or newer (was 2.14.0), the
+  version CI tests. fastmcp 2.x does not export `ToolResult` from
+  `fastmcp.tools`, so `cao-mcp-server` would not start on it. Upgrading
+  CAO upgrades fastmcp (#801).
+
+- record the originating install handle in each shared context copy's frontmatter
+  (`x-cao-source-stem`), so a reinstall can tell its own prior copy apart from a
+  different profile that resolves to the same OpenCode agent id. The key is
+  CAO-written: a source profile that declares it at the top level of its
+  frontmatter has that line replaced by CAO's own at install, and the install is
+  refused when the result does not read back as the marker CAO wrote. Only the
+  top-level entry is touched — a literal scalar whose text mentions the key, or
+  a nested mapping key spelled the same way, is left as written — and
+  frontmatter written as a single flow mapping (`{name: x, ...}`) receives the
+  marker as an entry inside the braces, so valid flow-style profiles install
+  (#493).
+
+- write the shared context copy atomically, via a same-directory temporary file
+  and `os.replace`, so an interrupted install cannot leave a truncated copy; a new
+  copy is created `0o600` regardless of umask, and a reinstall preserves the
+  existing file's mode (#493).
+
+- `list_outcomes` clamps `limit` to 200 client-side; the service already clamped
+  silently, so `limit=500` keeps working rather than becoming a 422.
+
+- Collect pull-request changelog fragments at release time to avoid conflicts on the Unreleased section. (#1469)
+- PR review runs more than one review job of each engine at a time. The repository variable `PR_REVIEW_SLOTS` sets the number, and the default is two. (#1562)
+
 ### Fixed
 
+- The release job now promotes the hand-written `## [Unreleased]` section to the dated
+  release section and inserts a fresh empty one instead of replacing the changelog with
+  commit subjects through git-cliff (#1353).
 - The `memory_store` and `memory_forget` MCP tools now honor the caller's local memory switch
   when a remote memory owner is configured (#1087). `memory_recall` checked the switch before
   branching to the owner, but the write and delete tools did not, so a caller with memory off
@@ -1463,6 +1866,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frame a few times instead of failing an otherwise-valid login start on a
   single capture (#731)
 
+- **`GET /fs/dirs` froze the whole server while it listed a folder (#724).**
+  The handler ran its `realpath`, `exists`, `is_dir`, `iterdir` and per-entry
+  `stat` calls inline on the event loop, so a large directory on a slow mount
+  (a WSL `/mnt/c` path, an NFS or SMB mount) stalled every other request for
+  the duration -- `/health`, the SSE streams, and the MCP calls of running
+  agents. Measured at 7.6s for `C:\Windows\System32`, with a concurrent
+  `/health` waiting 7.3s. The listing now runs on a worker thread; no response
+  changed.
+
+- **a new session could show an old session's display label (#724).** Labels
+  are keyed by session name and outlive the server, but only `DELETE
+  /sessions/{name}` and an explicit empty-label `POST` removed one. A session
+  that ended any other way -- its last terminal deleted, a flow run recycling
+  it, the herdr reconcile, a tmux or host restart -- left its label behind for
+  the next session created with that name. Creating a session now clears any
+  stale label for the name, alongside the stale forwarded-env mapping it
+  already cleared.
+
+- **a session label that fit was refused for being too long (#724).** `POST
+  /sessions/{name}/label` measured its 60-character cap on the raw request body
+  while storing the trimmed value, so a 58-character label pasted with
+  surrounding spaces was a `422`. The cap is now measured after trimming.
+
+- **a settings write over an unreadable `settings.json` deleted every other
+  setting (#737, fixed in #997).** Each writer loaded the file leniently, so one
+  that existed but did not parse loaded as `{}`, and the write then persisted
+  that empty fallback with only the section being written. The `settings_service`
+  writers (`POST /settings/*`, the session label endpoint) and the
+  `config_service` writers behind `cao config set` now share one locked,
+  atomically published read-modify-write that refuses to run when the file is
+  present but cannot be read or parsed (`500` over HTTP, file untouched); two
+  concurrent writers can no longer lose each other's update either.
+
 - **enabling `CAO_MEMORY_API_URL` rejected memory keys that work without it.**
   The `/internal/memory/store` and `/forget` routes validated the wire `key` as
   the strict `MemoryKey` (`^[a-z0-9-]{1,60}$`), while the MCP tools have always
@@ -1669,68 +2105,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cancels only the waiting request and returns once the thread finishes,
   instead of spinning on a cancelled task and never exiting (#823)
 
-### Changed
-
-- Ephemeral settings (#801): `ephemeral.max_tier`, `default_tier`, `max_effort`, `default_effort` and the `model_tiers` table are now validated, not ignored with a warning. A ceiling without a default, an invalid value, or a table missing a required mapping refuses every ephemeral create and claim with `policy_config_error:<key>`. Explicit `model_tier` and `effort` no longer refuse with `tier_not_supported`/`effort_not_supported`, and the 'not applied yet' notes and create warning are removed.
-
-- A plain (non-Git) directory is now an approvable plan, keyed by its canonical path.
-
-- Script runs execute in, and fingerprint, one project root (#699): the run request's optional
-  `working_directory`, defaulting to cao-server's working directory. The CLI sends its current
-  directory (or `--working-directory`) and the MCP tools send the calling terminal's directory, so
-  script runs started from those clients now run in the caller's directory instead of cao-server's.
-  Agent steps that name neither a working directory nor a caller default to the run's root. A project
-  root outside Git is now an approvable plan instead of `plan_identity_unavailable`. Approvals granted
-  for a plan fingerprinted against a different directory must be granted again.
-
-- While approval is enforced, a script run refuses to launch further agent steps (HTTP 409,
-  `kind: plan_inputs_changed`) when an agent profile or the memory-enabled setting changes after
-  the admission snapshot. That snapshot is captured before the approval check (#699).
-
-- `cao workflow get` / `update` / `delete` validate and percent-encode workflow names;
-  `cao workflow validate --json` returns the `{ok: false, ...}` envelope on failure; `cao workflow
-  delete` gains `--json` (#699).
-
-- SECURITY.md now states the supported release line as 2.x (it said 1.x while
-  2.5.x was on PyPI), guarded by `test/test_security_policy.py` against the
-  version in `pyproject.toml`, and documents how maintainers handle a report:
-  triage in the advisory draft, fix in its private fork unless the finding is
-  already public, no draft advisory identifiers in public commits or PRs, CVE
-  through Amazon's CNA rather than GitHub's request button, release before
-  publishing with an affected/fixed statement, reporter credit, and a
-  regression test for the class.
-- Dependabot now watches every tracked lockfile, not only the Actions pins:
-  `uv.lock` (root and the two example projects), the seven npm lockfiles, the
-  TUI `Cargo.lock`, and the two `bun.lock` files, with a seven-day release
-  cooldown and weekly minor/patch groups per ecosystem. The guarded `braces`
-  fork is excluded so Dependabot cannot propose a registry replacement for it.
-
-- The MCP server now requires fastmcp 3.2.0 or newer (was 2.14.0), the
-  version CI tests. fastmcp 2.x does not export `ToolResult` from
-  `fastmcp.tools`, so `cao-mcp-server` would not start on it. Upgrading
-  CAO upgrades fastmcp (#801).
-
-- record the originating install handle in each shared context copy's frontmatter
-  (`x-cao-source-stem`), so a reinstall can tell its own prior copy apart from a
-  different profile that resolves to the same OpenCode agent id. The key is
-  CAO-written: a source profile that declares it at the top level of its
-  frontmatter has that line replaced by CAO's own at install, and the install is
-  refused when the result does not read back as the marker CAO wrote. Only the
-  top-level entry is touched — a literal scalar whose text mentions the key, or
-  a nested mapping key spelled the same way, is left as written — and
-  frontmatter written as a single flow mapping (`{name: x, ...}`) receives the
-  marker as an entry inside the braces, so valid flow-style profiles install
-  (#493).
-
-- write the shared context copy atomically, via a same-directory temporary file
-  and `os.replace`, so an interrupted install cannot leave a truncated copy; a new
-  copy is created `0o600` regardless of umask, and a reinstall preserves the
-  existing file's mode (#493).
-
-- `list_outcomes` clamps `limit` to 200 client-side; the service already clamped
-  silently, so `limit=500` keeps working rather than becoming a 422.
+- Inbox delivery now claims a message with a compare-and-set (`UPDATE ... WHERE id = ? AND status = 'pending'`) before sending it, so two deliveries that do not share a lock cannot both send the same row; this is defence in depth, since no supported setup is known to do so (#406, #709). (#1497)
+- Release wheels and the sdist ship the `ui://cao/*` MCP App views again, and the demo recorder uses a free port instead of the cao-server port (#1509).
+- AG-UI reports `claude-code:permission_request` instead of `claude-code:unknown_prompt` for Claude Code permission prompts read from the raw output stream, where Ink draws word gaps as cursor moves (#1512). (#1515)
+- Correct the telemetry setup guidance, clarify the proposed remote commands, and show the Git upgrade command in the docs site's `cao update` example. (#1518)
+- When `cao update` stops on a version-pinned install, the command it prints now uses the form uv needs for editable and git packages, and a recorded wheel or directory that is gone is named instead of failing inside uv (#1260). (#1534)
+- Fix Codex elastic workers failing to report results and release their leases because the bundled MCP server missed the worker environment. (#1542)
+- Recover swallowed inbox submits in Antigravity CLI sessions when the draft is still visible. (#1546)
+- A script workflow step now records its terminal on its journal row, so `GET /workflows/runs/{run_id}` and the step's `/screen` and `/transcript` routes find it. When the orphan sweep finds no live run record, it closes such a terminal only if the backend proves that the terminal's own object is still live. On herdr this proof does not work yet (#1565), so the sweep closes nothing there. A `skip` decision now replays a failed step whose attempt failed before its terminal existed: the run-step response gives `terminal_id: null` and `StepHandle.terminal_id` is `None`. Before, the route returned 500. (#1558)
+- Apply trailing-slash vault exclusions to matching directories and their contents while preserving literal directory names. (#1568)
+- The CAO window example installs on Herdr app 0.1.20, whose new `main` layout made `install.sh` stop with exit 5, and its launcher rebuilds `CAO.app` when Herdr's updater has replaced the copy with a stock Herdr bundle. (#1595)
 
 ### Security
+
+- **`cao-ops-mcp-server` is gated on the caller's `tools:` allowlist** (#1062). #972 gated every
+  `cao-mcp-server` tool on that allowlist and recorded the operations control plane as knowingly
+  ungated. The gap: `CAO_TERMINAL_ID` is forwarded into **every** server in a profile's
+  `mcpServers` map, so a bound terminal whose profile listed `cao-ops-mcp-server` reached all
+  18 ops tools — `launch_session`, `install_profile`, `shutdown_session`, `send_session_message`,
+  the session/terminal readers and the seven `decisions_*` controls — with its allowlist
+  unconsulted, and could lift an operator's `cao decisions off` by setting a point back to `shadow`
+  or `on`. Every ops tool now requires the new `@cao-ops-mcp-server` grant (or `*`, or a glob
+  covering it), which `@cao-mcp-server` does **not** imply. Two deliberate carve-outs:
+  `decisions_off` stays reachable without the grant, because an argument-free off-only kill switch
+  that needs a grant is not a fail-safe; and lifting a halt is refused for any bound terminal even
+  *with* the grant, so it takes an operator context — `cao decisions set` on the CLI, or an MCP host
+  running the operations server with no `CAO_TERMINAL_ID`. That refusal is enforced inside the
+  mutation: `set_point` takes the exclusive egress lock, re-reads the halt marker under it, refuses a
+  bound caller before writing anything, and removes the marker only if it observed it under that
+  lock — so a halt an operator publishes beside a call in flight survives. `decisions_off` does
+  **not** wait for that lock to publish its marker (the shared side is held for the whole of an
+  outstanding decision request, and a kill switch that waits on one is not a kill switch), which is
+  exactly why the removal is conditional rather than the publication locked. An operator setter that
+  finds the lock busy proceeds with a logged warning, because the CLI must not lose the only way to
+  lift a halt; a bound caller is refused instead. The middleware refuses early
+  only to say so sooner. An operator MCP host, with
+  no `CAO_TERMINAL_ID`, is unchanged on both counts. A caller that claims an identity CAO cannot
+  resolve — including an explicitly empty `CAO_TERMINAL_ID` — is refused rather than treated as an
+  operator, and a `CAO_TERMINAL_ID` that a profile or an agent plugin declares in a server's `env`
+  is no longer written into a provider's MCP configuration. The providers that write it at launch
+  inject the launching terminal's own id, overriding (and logging) a pinned one. Three have no id
+  to inject and drop
+  (and log) a pinned one instead, so the server takes the id of the terminal that launches it:
+  antigravity, because its config file is shared across that terminal's siblings (#940), and Kiro
+  CLI and OpenCode, because `cao install` writes theirs (`~/.kiro/agents/<agent>.json`,
+  `opencode.json`) before any terminal exists. Those two carried a pinned value verbatim until
+  review of this change; a file installed earlier keeps it until the next `cao install` of that
+  agent. A bound terminal that pulls the `decisions_off` kill switch is now named in a WARNING on
+  the operations server's log, since the call needs no grant and only an operator can undo it. The
+  launching CAO's coordinates (`CAO_API_HOST`/`CAO_API_PORT`/`CAO_HOME_DIR`, #1075/#1089) are now
+  gated on the same shape predicate as the identity: both are injected only into an entry that
+  launches the bundled server (bare script, absolute path, `.exe`, module entrypoint, or the script
+  named in a `uvx` entry's args), the entry's name in `mcpServers` is no longer trusted for either,
+  and an entry merely named `cao-mcp-server` that launches something else gains nothing and is
+  logged. The gate is #972's own middleware, moved to `security/mcp_tool_gate.py` and installed on
+  both surfaces, and the `@server` spelling rule is now
+  `tool_mapping.mcp_reference_covers` — the same matcher the provider layer uses — so a documented
+  glob grant such as `@cao-*` authorizes here what it already authorized there.
+  **How this slipped through:** the surface was recorded as ungated on purpose. #972's own guard
+  declared it in `UNGATED_SURFACES` with the reason and the shape of the risk written out, and the
+  suite stayed green because the declaration was the assertion. The follow-up had no owner and no
+  issue until #1062. `UNGATED_SURFACES` is now empty, and both surfaces are enumerated by
+  introspection in the per-tool coverage test, so a new ops tool is gated by default rather than by
+  someone remembering.
+  **Who holds the grant.** The #772 rule is unchanged: a profile with no explicit `allowedTools:`
+  (and no `--allowed-tools` at launch) still gets `@<server>` appended for each server it declares,
+  so a role-default profile (developer, `supervisor`, `reviewer`) that declares the server under the
+  key `cao-ops-mcp-server` holds the grant and reaches every ops tool, short of lifting a halt. Only
+  an explicit `allowedTools:` withholds it (the Kiro `tools:` field does not); to declare the server
+  and withhold the control plane, pin `allowedTools:` without the grant. The gate reads the fixed
+  selector, not the key the server is declared under.
+  **Migration:** inside a CAO terminal, (1) a profile that lists `cao-ops-mcp-server` in
+  `mcpServers` and pins an explicit `allowedTools:` must add `@cao-ops-mcp-server` to it; (2) a
+  profile that reaches the server under **another key** must name `@cao-ops-mcp-server` as well.
+  This includes the operator agent-plugin delivered through `cao install`, whose server key is
+  `cao-ops`: `allowedTools: [..., "@cao-ops"]` becomes `[..., "@cao-ops", "@cao-ops-mcp-server"]`,
+  and `@cao-ops` alone is now refused on every tool except `decisions_off`
+  (`docs/agent-plugins.md`). A role-default profile that declares the server itself under another
+  key is refused the same way, because the entry appended for it is `@<that key>`. (3) Review
+  any profile that lists both servers and already grants a glob: `@cao-*` and `@*` cover
+  `@cao-ops-mcp-server`, so such a profile holds the control plane as well as delegation, not
+  delegation alone. Name `@cao-mcp-server` instead of the glob to withhold it. Profiles
+  granting `*`, and operator MCP hosts outside CAO (no `CAO_TERMINAL_ID`, which is how a client runs
+  the agent plugin itself), need no change.
 
 - **Vault `secret_gate: "warn"` no longer forwards raw secret matches to a model** (#644 AC10).
   Under `warn` a secret-bearing note is still indexed and recallable, but every match is replaced by
@@ -1965,7 +2422,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Define the role under `agents.roles` (or the legacy flat `roles` key), or
   omit `role` for developer defaults. An explicit `allowedTools` list still
   wins and does not raise. (#746)
-
 
 ## [2.5.0] - 2026-08-28
 

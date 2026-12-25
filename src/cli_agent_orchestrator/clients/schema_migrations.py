@@ -29,6 +29,7 @@ from cli_agent_orchestrator.clients.schema_manifest import (
     NONUNIQUE_INDEXES_V1,
     SCHEMA_MANIFEST_V1,
     TOLERATED_UNIQUE_INDEXES,
+    is_pre_baseline_table,
 )
 from cli_agent_orchestrator.utils import server_lock
 
@@ -400,9 +401,19 @@ def require_writable_path(path: Path | None = None) -> None:
         raise _schema_read_error(error, path) from error
 
 
-def connect_checked(path: Path | str | None = None) -> sqlite3.Connection:
+def connect_checked(
+    path: Path | str | None = None, *, mode: str | None = None, **kwargs
+) -> sqlite3.Connection:
+    """Open ``path`` (default: the CAO database) after checking its schema is writable.
+
+    ``mode`` opens it through a ``file:`` URI with that SQLite mode (``rw`` never
+    creates the file); other keyword arguments go to ``sqlite3.connect``.
+    """
     path = Path(path if path is not None else constants.DATABASE_FILE)
-    connection = sqlite3.connect(path)
+    if mode is not None:
+        connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True, **kwargs)
+    else:
+        connection = sqlite3.connect(path, **kwargs)
     try:
         require_writable(connection, path)
     except BaseException:
@@ -421,7 +432,7 @@ def _classify(connection: sqlite3.Connection) -> tuple[int, bool, str | None]:
     if not tables:
         return 0, True, None
     if RECORD_TABLE not in tables:
-        if "terminals" not in tables:
+        if "terminals" not in tables and not all(is_pre_baseline_table(t) for t in tables):
             raise UnrecognisedSchemaError(
                 "Unrecognised database schema; restore a CAO backup (see docs/updating.md)"
             )

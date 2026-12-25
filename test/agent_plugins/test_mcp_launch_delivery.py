@@ -128,6 +128,11 @@ def _minimax_artifact(provider, command: str) -> str:
     )
 
 
+def _vibe_artifact(provider, command: str) -> str:
+    """Vibe reads its servers from a private file that the launch line expands into the env."""
+    return (provider._root / "mcp.json").read_text(encoding="utf-8")
+
+
 def _delivered_somewhere(command: str, server_name: str) -> bool:
     """Whether ``server_name`` reaches the provider, inline or by referenced file.
 
@@ -176,6 +181,7 @@ LAUNCH_CASES: dict[str, _LaunchCase] = {
     "claude_code": _LaunchCase("claude_code", "ClaudeCodeProvider", "_build_claude_command"),
     "codex": _LaunchCase("codex", "CodexProvider", "_build_codex_command"),
     "kimi_cli": _LaunchCase("kimi_cli", "KimiCliProvider", "_build_kimi_command"),
+    "qwen_cli": _LaunchCase("qwen_cli", "QwenCliProvider", "_build_qwen_command"),
     "cursor_cli": _LaunchCase(
         "cursor_cli", "CursorCliProvider", "_build_cursor_command", _cursor_artifact
     ),
@@ -184,6 +190,7 @@ LAUNCH_CASES: dict[str, _LaunchCase] = {
     "mcode": _LaunchCase(
         "minimax_code", "MiniMaxCodeProvider", "_build_command", _minimax_artifact
     ),
+    "vibe": _LaunchCase("vibe_cli", "VibeCliProvider", "_build_command", _vibe_artifact),
 }
 
 #: Delivering providers covered by a bespoke test in this file instead, because
@@ -259,6 +266,7 @@ class TestEveryDeliveringProviderIsCovered:
 #: ``_with_plugin_mcp``. ``mcode``/``minimax_code`` is the one place these differ,
 #: which is exactly the mistake the guard below exists to catch.
 _PROVIDER_MODULE_VALUES = {
+    "qwen_cli": "qwen_cli",
     "antigravity_cli": "antigravity_cli",
     "claude_code": "claude_code",
     "codex": "codex",
@@ -268,6 +276,7 @@ _PROVIDER_MODULE_VALUES = {
     "kimi_cli": "kimi_cli",
     "minimax_code": "mcode",
     "omp": "omp",
+    "vibe_cli": "vibe",
 }
 
 

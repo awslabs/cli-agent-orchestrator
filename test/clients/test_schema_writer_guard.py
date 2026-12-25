@@ -28,6 +28,7 @@ from cli_agent_orchestrator.services import (
 )
 from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
 @pytest.mark.parametrize("database_shape", ["not-sqlite", "missing-columns"])
@@ -42,7 +43,7 @@ def test_corrupt_schema_refuses_schedule_decisions_and_operator(
     if database_shape == "not-sqlite":
         path.write_bytes(b"not a sqlite database")
     else:
-        with sqlite3.connect(path) as connection:
+        with closing_transaction(sqlite3.connect(path)) as connection:
             connection.execute("CREATE TABLE cao_schema_migrations (version INTEGER)")
 
     runner = CliRunner()
@@ -85,7 +86,7 @@ def versioned_db(tmp_path, monkeypatch):
     path = tmp_path / "versioned.db"
     monkeypatch.setattr(constants, "DATABASE_FILE", path)
     monkeypatch.setattr(approval_store, "DATABASE_FILE", path)
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         connection.execute(schema_migrations.CREATE_RECORD)
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES (1, 'baseline_2_5', 'applied', "
@@ -95,7 +96,7 @@ def versioned_db(tmp_path, monkeypatch):
 
 
 def _stamp_future(path):
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES (2, 'future', 'applied', "
             "'future-writer', 'now', 'now', NULL)"
@@ -107,8 +108,9 @@ def test_production_engine_checks_current_and_future_schema(tmp_path):
 import sqlite3
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.clients import database, schema_migrations
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
-with sqlite3.connect(constants.DATABASE_FILE) as connection:
+with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
     connection.execute(schema_migrations.CREATE_RECORD)
     connection.execute(
         "INSERT INTO cao_schema_migrations VALUES "
@@ -116,7 +118,7 @@ with sqlite3.connect(constants.DATABASE_FILE) as connection:
     )
 with database.engine.connect() as connection:
     connection.exec_driver_sql("SELECT 1")
-with sqlite3.connect(constants.DATABASE_FILE) as connection:
+with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
     connection.execute(
         "INSERT INTO cao_schema_migrations VALUES "
         "(2, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"
@@ -184,7 +186,7 @@ def test_cold_run_status_refuses_future_schema(versioned_db):
 
     from cli_agent_orchestrator.api.main import app
 
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         connection.execute("CREATE TABLE workflow_run (run_id TEXT PRIMARY KEY)")
         connection.execute("INSERT INTO workflow_run (run_id) VALUES ('cold-future')")
     _stamp_future(versioned_db)
@@ -301,7 +303,7 @@ def test_lazy_writers_refuse_before_migration(versioned_db, writer):
     with pytest.raises(schema_migrations.SchemaTooNewError, match="upgrade CAO"):
         writer()
     assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         assert (
             connection.execute(
                 "SELECT name FROM sqlite_master WHERE name='workflow_run'"
@@ -421,7 +423,7 @@ def test_guard_allows_missing_and_lazy_only_database(tmp_path):
     path = tmp_path / "lazy.db"
     schema_migrations.require_writable_path(path)
     assert not path.exists()
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         connection.execute("CREATE TABLE workflow_run (run_id TEXT)")
     schema_migrations.require_writable_path(path)
 
@@ -455,7 +457,7 @@ def test_reconciliation_refuses_before_index_migration(versioned_db):
 
 def test_guard_refuses_future_schema_and_maps_sqlite_errors(versioned_db, monkeypatch):
     _stamp_future(versioned_db)
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         with pytest.raises(schema_migrations.SchemaTooNewError):
             schema_migrations._classify(connection)
         with pytest.raises(schema_migrations.SchemaTooNewError) as guard:
@@ -493,7 +495,7 @@ def test_checked_raw_connection_closes_on_refusal(versioned_db, monkeypatch):
 
 
 def test_rerunnable_started_is_allowed(versioned_db):
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         connection.execute("UPDATE cao_schema_migrations SET state='started', applied_at=NULL")
         schema_migrations.require_writable(connection, versioned_db)
 
@@ -502,7 +504,7 @@ def test_interrupted_nonrerunnable_is_refused(versioned_db, monkeypatch):
     second = schema_migrations.Migration(2, "unfinished", lambda connection: None, True, False)
     monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
     monkeypatch.setattr(schema_migrations, "HEAD", 2)
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES "
             "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
@@ -520,7 +522,7 @@ def test_nonrerunnable_migration_held_lock_advises_retry_not_restore(versioned_d
     second = schema_migrations.Migration(2, "unfinished", lambda connection: None, True, False)
     monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
     monkeypatch.setattr(schema_migrations, "HEAD", 2)
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES "
             "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
@@ -545,7 +547,7 @@ def test_completed_migration_between_read_and_probe_is_allowed(versioned_db, mon
     second = schema_migrations.Migration(2, "unfinished", lambda connection: None, False, False)
     monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
     monkeypatch.setattr(schema_migrations, "HEAD", 2)
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES "
             "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
@@ -607,7 +609,7 @@ def test_interrupted_migration_without_lock_file_is_schema_refusal(versioned_db,
     second = schema_migrations.Migration(2, "unfinished", lambda connection: None, False, False)
     monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
     monkeypatch.setattr(schema_migrations, "HEAD", 2)
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES "
             "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
@@ -633,7 +635,7 @@ def test_history_gap_does_not_advise_restart(versioned_db, monkeypatch):
         schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second, third)
     )
     monkeypatch.setattr(schema_migrations, "HEAD", 3)
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES (3, 'third', 'applied', 'test', 'now', 'now', NULL)"
         )
@@ -662,7 +664,7 @@ def test_nonrerunnable_migration_can_use_guarded_engine(versioned_db, monkeypatc
     monkeypatch.setattr(schema_migrations, "HEAD", 2)
     try:
         schema_migrations.migrate()
-        with sqlite3.connect(versioned_db) as connection:
+        with closing_transaction(sqlite3.connect(versioned_db)) as connection:
             assert connection.execute(
                 "SELECT state FROM cao_schema_migrations WHERE version=2"
             ).fetchone() == ("applied",)
@@ -705,7 +707,7 @@ def test_migration_skip_does_not_escape_to_task_or_thread(versioned_db, monkeypa
             monkeypatch.setattr(schema_migrations, "HEAD", 2)
             try:
                 schema_migrations.migrate()
-                with sqlite3.connect(versioned_db) as connection:
+                with closing_transaction(sqlite3.connect(versioned_db)) as connection:
                     connection.execute(
                         "INSERT INTO cao_schema_migrations VALUES "
                         "(3, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"
@@ -767,7 +769,7 @@ def test_cli_maps_interrupted_migration_to_click_exception(versioned_db, monkeyp
     second = schema_migrations.Migration(2, "unfinished", lambda connection: None, True, False)
     monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
     monkeypatch.setattr(schema_migrations, "HEAD", 2)
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES "
             "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"

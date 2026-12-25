@@ -37,6 +37,7 @@ from cli_agent_orchestrator.services.step_result import (
     parse_envelope,
     serialise_envelope,
 )
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 # A synthetic value matching ``secret_gate``'s ``aws_access_key`` pattern
 # (``(?:AKIA|ASIA)[0-9A-Z]{16}``). NOT a real credential: the body spells TESTONLY and the
@@ -222,6 +223,11 @@ def test_round_trip() -> None:
     assert parsed.redacted is False
 
 
+def test_waited_seconds_survives_envelope_round_trip() -> None:
+    envelope = build_envelope("done", "completed", "term-7", waited_seconds=12.5)
+    assert parse_envelope(serialise_envelope(envelope)) == envelope
+
+
 def test_round_trip_preserves_flags() -> None:
     """BR-4/INV-5: the self-reported lossiness survives persistence, or FR-12 loses it."""
     env = build_envelope("a" * (BOUND + 1) + _FAKE_AWS_KEY, "FAILED", "term-9")
@@ -264,7 +270,7 @@ def patched_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _step_columns(db_path: Path) -> dict:
-    with sqlite3.connect(str(db_path)) as conn:
+    with closing_transaction(sqlite3.connect(str(db_path))) as conn:
         rows = conn.execute("PRAGMA table_info(workflow_run_step)").fetchall()
     return {r[1]: r for r in rows}  # (cid, name, type, notnull, dflt_value, pk)
 
@@ -291,7 +297,7 @@ def test_migration_is_idempotent(patched_db: Path) -> None:
     """BR-7: a second run adds nothing, raises nothing, and preserves existing rows."""
     _migrate_workflow_run_step()
     before = set(_step_columns(patched_db))
-    with sqlite3.connect(str(patched_db)) as conn:
+    with closing_transaction(sqlite3.connect(str(patched_db))) as conn:
         conn.execute(
             "INSERT INTO workflow_run_step "
             "(run_id, step_id, state, attempts, updated_at) "
@@ -302,7 +308,7 @@ def test_migration_is_idempotent(patched_db: Path) -> None:
     _migrate_workflow_run_step()  # must be a no-op
 
     assert set(_step_columns(patched_db)) == before
-    with sqlite3.connect(str(patched_db)) as conn:
+    with closing_transaction(sqlite3.connect(str(patched_db))) as conn:
         count = conn.execute("SELECT COUNT(*) FROM workflow_run_step").fetchone()[0]
     assert count == 1
 
@@ -315,7 +321,7 @@ def test_row_written_without_an_envelope_reads_as_absent(patched_db: Path) -> No
     guards agree instead of disagreeing.
     """
     _migrate_workflow_run_step()
-    with sqlite3.connect(str(patched_db)) as conn:
+    with closing_transaction(sqlite3.connect(str(patched_db))) as conn:
         conn.execute(
             "INSERT INTO workflow_run_step "
             "(run_id, step_id, state, attempts, updated_at) "

@@ -27,7 +27,7 @@ def fleet():
     """Inspect and tear down a CAO fleet's workers.
 
     There is no verb here that builds a fleet. A fleet is deployed by its own
-    manifests — for EKS, `examples/cao-clusters/kubernetes/eks/deploy.sh` — and
+    manifests — for EKS, `examples/deploy/eks/deploy.sh` — and
     these commands operate one that already exists. `shutdown` is not the inverse
     of a create: it releases workers and leaves the fleet standing.
 

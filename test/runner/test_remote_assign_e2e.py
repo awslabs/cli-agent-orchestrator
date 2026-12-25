@@ -35,6 +35,8 @@ from typing import Dict, List, Optional
 import pytest
 import requests
 
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed"),
@@ -242,7 +244,7 @@ class TwoRunners:
 
     def registry(self) -> List[sqlite3.Row]:
         db = self.root / "server" / ".cao" / "db" / "cli-agent-orchestrator.db"
-        with sqlite3.connect(str(db)) as conn:
+        with closing_transaction(sqlite3.connect(str(db))) as conn:
             conn.row_factory = sqlite3.Row
             return conn.execute(
                 "SELECT id, tmux_session, tmux_window, runner_id FROM terminals"

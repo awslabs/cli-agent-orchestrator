@@ -176,6 +176,51 @@ class TestPollerRecheckInput:
         )
 
     @patch("cli_agent_orchestrator.providers.codex.get_backend")
+    def test_codex_background_turns_transition_in_monitor(self, mock_codex_backend):
+        from cli_agent_orchestrator.providers.codex import CodexProvider
+
+        chrome = [
+            "",
+            "1 background terminal running · /ps to view · /stop to close",
+            "",
+            "",
+            "› Ask Codex to do anything",
+            "",
+            "gpt-6 max · /tmp/project",
+            "← for agents · ? for shortcuts · ⚠ 1 warning · f2 to view",
+        ]
+        previous = ["› old", "• old reply", "Worked for 1s • 3:42 AM"]
+        backend = MagicMock()
+        backend.get_history.return_value = "\n".join([*previous, *chrome])
+        mock_codex_backend.return_value = backend
+        provider = CodexProvider("t1", "session", "window")
+        provider._codex_version = (0, 169, 0)
+        provider._ends_turns_with_footer = True
+        provider.mark_input_received()
+        provider.record_dispatched_message("1+1")
+        monitor = StatusMonitor()
+        monitor._last_status["t1"] = TerminalStatus.PROCESSING
+
+        first = [*previous, "› 1+1", "• 2", "Worked for 1s • 3:43 AM"]
+        with patch("cli_agent_orchestrator.services.status_monitor.bus"):
+            assert monitor._apply_detection(
+                "t1", provider.get_status_from_screen([*first, *chrome])
+            )
+            assert monitor._last_status["t1"] == TerminalStatus.COMPLETED
+            backend.get_history.return_value = "\n".join([*first, *chrome])
+            monitor.notify_input_sent("t1")
+            provider.mark_input_received()
+            provider.record_dispatched_message("2+2")
+            active = [*first, "› 2+2", "• 4"]
+            assert monitor._apply_detection(
+                "t1", provider.get_status_from_screen([*active, *chrome])
+            )
+            assert monitor._last_status["t1"] == TerminalStatus.PROCESSING
+            completed = [*active, "Worked for 1s • 3:44 AM", *chrome]
+            assert monitor._apply_detection("t1", provider.get_status_from_screen(completed))
+            assert monitor._last_status["t1"] == TerminalStatus.COMPLETED
+
+    @patch("cli_agent_orchestrator.providers.codex.get_backend")
     def test_codex_old_reply_and_footer_without_bar_do_not_complete_new_dispatch(
         self, mock_codex_backend
     ):
@@ -1193,6 +1238,64 @@ class TestScreenDetection:
         assert rendered is not None
         assert rendered[45].startswith("clamped")
 
+    def test_hpa_moves_the_cursor_to_the_column(self):
+        """HPA is ``CSI n ```; pyte 0.8.2 binds it to ``'`` and would drop it.
+
+        agy sends ``CSI 3 ``` after a line feed in place of a carriage return.
+        """
+        sm = StatusMonitor()
+        with sm._lock:
+            sm._feed_screen_locked("t1", "abcdef\n\x1b[3`XY")
+
+        rendered, _ = sm._screen_lines("t1")
+        assert rendered is not None
+        assert rendered[0].rstrip() == "abcdef"
+        assert rendered[1].rstrip() == "  XY"
+
+    def test_hpa_without_a_parameter_goes_to_column_one(self):
+        sm = StatusMonitor()
+        with sm._lock:
+            sm._feed_screen_locked("t1", "abcdef\n\x1b[`Z")
+
+        rendered, _ = sm._screen_lines("t1")
+        assert rendered is not None
+        assert rendered[1].rstrip() == "Z"
+
+    def test_repeated_hpa_rows_do_not_wrap_and_drift_the_composite(self):
+        """The drift: without HPA the column grows, the text wraps, rows go missing."""
+        sm = StatusMonitor()
+        with sm._lock:
+            sm._feed_screen_locked("t1", ("\n\x1b[3`" + "x" * 150) * 4 + "\n\x1b[3`last")
+
+        screen = sm._screens["t1"][0]
+        rendered, _ = sm._screen_lines("t1")
+        assert rendered is not None
+        assert screen.cursor.y == 5
+        assert [row.rstrip() for row in rendered[1:5]] == ["  " + "x" * 150] * 4
+        assert rendered[5].rstrip() == "  last"
+
+    def test_hpa_mapping_does_not_change_pyte_global_csi_table(self):
+        import pyte
+
+        before = dict(pyte.Stream.csi)
+        sm = StatusMonitor()
+        with sm._lock:
+            sm._feed_screen_locked("t1", "a\x1b[3`b")
+        assert pyte.Stream.csi == before
+
+    def test_hpa_mapping_survives_a_pyte_that_binds_hpa_itself(self, monkeypatch):
+        """A later pyte that maps ``CSI n ``` itself must not break the mapping."""
+        import pyte
+
+        monkeypatch.setitem(pyte.Stream.csi, "`", "cursor_to_column")
+        sm = StatusMonitor()
+        with sm._lock:
+            sm._feed_screen_locked("t1", "abcdef\n\x1b[3`XY")
+
+        rendered, _ = sm._screen_lines("t1")
+        assert rendered is not None
+        assert rendered[1].rstrip() == "  XY"
+
     @patch("cli_agent_orchestrator.services.status_monitor.provider_manager")
     def test_render_error_falls_back_to_raw_buffer_detection(self, mock_pm):
         class BrokenScreen:
@@ -1555,6 +1658,42 @@ class TestRawDetectionGeneration:
         assert "t1" not in sm._processing_generation
 
 
+class TestGetScreenDisplay:
+    """The public screen read the fifo liveness probe uses. None and [] from
+    _screen_lines (render failed / no screen yet) both collapse to None — for
+    a caller asking "is there a rendered screen to compare against", both
+    mean no."""
+
+    def test_none_when_no_screen_yet(self):
+        sm = StatusMonitor()
+        assert sm._screens.get("t1") is None
+        assert sm.get_screen_display("t1") is None
+
+    def test_none_when_render_fails(self):
+        sm = StatusMonitor()
+
+        class _BrokenDisplay:
+            @property
+            def display(self):
+                raise RuntimeError("pyte mid-redraw")
+
+        sm._screens["t1"] = (_BrokenDisplay(), None)
+        assert sm.get_screen_display("t1") is None
+
+    def test_none_when_screen_is_all_blank(self):
+        sm = StatusMonitor()
+        sm._screens["t1"] = (type("_Blank", (), {"display": [" " * 80] * 200})(), None)
+        assert sm.get_screen_display("t1") is None
+
+    def test_screen_text_when_screen_exists(self):
+        sm = StatusMonitor()
+        with sm._lock:
+            sm._feed_screen_locked("t1", "hello\r\nworld")
+        text = sm.get_screen_display("t1")
+        assert text is not None
+        assert "hello" in text and "world" in text
+
+
 class TestProcessChunkBufferTruncation:
     """_process_chunk truncates the rolling buffer to the live
     state_buffer_max server setting, not a fixed constant."""
@@ -1646,7 +1785,14 @@ class TestMidBurstProcessingProbe:
         sm._schedule_screen_detection("t1", provider)  # mid-burst probe: spinner visible
         assert sm._last_status["t1"] == TerminalStatus.PROCESSING
 
-    def test_probe_is_rate_limited_and_never_applies_ready(self):
+    def test_probe_is_rate_limited_and_never_applies_ready(self, monkeypatch):
+        # The window is real time.monotonic(): on a loaded runner (pytest-xdist,
+        # #1408) more than the default 1.0 s passed between two calls and the
+        # third call probed again. Widen the module's own constant so "within
+        # the window" holds by construction, not by scheduling.
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.status_monitor.PYTE_MIDBURST_PROBE_S", 3600.0
+        )
         sm = self._bursting_monitor()
         # False == "this half-drawn frame does not show work", e.g. a frame
         # caught mid-repaint that still parses as the previous response box.

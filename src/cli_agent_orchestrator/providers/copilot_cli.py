@@ -22,7 +22,11 @@ from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import BaseProvider
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
-from cli_agent_orchestrator.utils.mcp_resolution import resolve_mcp_server_config
+from cli_agent_orchestrator.utils.mcp_resolution import (
+    forward_local_token_ref,
+    forward_terminal_identity,
+    resolve_mcp_server_config,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell
 
 logger = logging.getLogger(__name__)
@@ -57,6 +61,11 @@ COPILOT_TRANSPORTS: dict[str, str] = {
     "http": "http",
     "sse": "sse",
 }
+
+#: The workflow step identity that ``workflow_return`` in ``cao-mcp-server`` reads.
+#: ``_build_runtime_mcp_config`` forwards it, because Copilot does not pass the
+#: terminal's environment to a stdio MCP server.
+WORKFLOW_STEP_ENV_KEYS = ("CAO_WORKFLOW_RUN_ID", "CAO_WORKFLOW_STEP_ID")
 
 ANSI_CODE_PATTERN = r"\x1b\[[0-?]*[ -/]*[@-~]"
 OSC_PATTERN = r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
@@ -231,11 +240,22 @@ class CopilotCliProvider(BaseProvider):
         # A present-but-empty list is deny-all (same as Grok). A falsy check
         # used to skip --deny-tool entirely for allowed_tools=[].
         if self._allowed_tools is not None and "*" not in self._allowed_tools:
-            from cli_agent_orchestrator.utils.tool_mapping import get_disallowed_tools
+            from cli_agent_orchestrator.utils.tool_mapping import copilot_tool_rules
 
-            disallowed = get_disallowed_tools("copilot_cli", self._allowed_tools)
-            for tool in disallowed:
+            denied, excluded, builtin_mcps_off = copilot_tool_rules(self._allowed_tools)
+            for tool in excluded:
+                command_parts.extend(["--excluded-tools", tool])
+            for tool in denied:
                 command_parts.extend(["--deny-tool", tool])
+            # Without web_fetch, the grant loses `url` or the fetch tool. A `url`
+            # rule does not reach MCP tools, and Copilot's built-in MCP servers
+            # reach GitHub, hosted services, a browser or the desktop.
+            # `--disable-builtin-mcps` does not cover `computer-use` (Copilot
+            # CLI command reference, 1.0.114). An unknown flag stops the launch.
+            if builtin_mcps_off:
+                command_parts.extend(
+                    ["--disable-builtin-mcps", "--disable-mcp-server", "computer-use"]
+                )
 
         command_parts.append("--autopilot")
 
@@ -246,15 +266,30 @@ class CopilotCliProvider(BaseProvider):
         # invocation, and forward this CAO's own address/home, via the shared
         # resolver. This config is rebuilt fresh at every launch (persisted=False),
         # so the bundled server always learns the CAO that is about to start it.
+        cao_server = forward_terminal_identity(
+            resolve_mcp_server_config({"command": "cao-mcp-server", "args": [], "disabled": False}),
+            self.terminal_id,
+            server_name="cao-mcp-server",
+        )
+        # Copilot starts a stdio MCP server with only PATH and a few platform
+        # variables, so the workflow step identity that CAO sets on this terminal's
+        # window never reached the server, and ``workflow_return`` answered "not
+        # set". Copilot expands ``${VAR:-}`` in ``env`` from its own environment;
+        # outside a workflow step the values are empty, which the tool rejects.
+        cao_server["env"] = {
+            **{key: f"${{{key}:-}}" for key in WORKFLOW_STEP_ENV_KEYS},
+            **(cao_server.get("env") or {}),
+        }
+        # Local-token mode (#1776): the bundled server's bearer, by the same
+        # ${VAR:-} reference, so the token is not written into the launch line.
+        cao_server = forward_local_token_ref(cao_server)
         merged_servers: dict = {
-            "cao-mcp-server": resolve_mcp_server_config(
-                {
-                    "command": "cao-mcp-server",
-                    "args": [],
-                    "disabled": False,
-                    "env": {"CAO_TERMINAL_ID": self.terminal_id},
-                }
-            )
+            # forward_terminal_identity injects this terminal's own
+            # CAO_TERMINAL_ID (the key is deliberately NOT hand-written in the
+            # literal above -- the forwarder is the one writer of it), and
+            # resolve_mcp_server_config adds the launching CAO's coordinates for
+            # the bundled server (#1066).
+            "cao-mcp-server": cao_server
         }
 
         # Agent Plugins: this runtime config is the only MCP configuration Copilot
@@ -282,9 +317,14 @@ class CopilotCliProvider(BaseProvider):
                 translated = COPILOT_TRANSPORTS.get(declared) if isinstance(declared, str) else None
                 if translated is not None:
                     entry["type"] = translated
-                env = dict(entry.get("env", {}))
-                env.setdefault("CAO_TERMINAL_ID", self.terminal_id)
-                entry["env"] = env
+                # This terminal's own id, never the profile's. `setdefault` here
+                # meant a profile/plugin entry could declare the value the CAO
+                # MCP gates authorize on -- and because the loop above protects
+                # only the entry literally NAMED `cao-mcp-server`, a differently
+                # named entry whose command IS our server reached this branch
+                # with its pinned identity intact (#1062, review 2).
+                entry = forward_terminal_identity(entry, self.terminal_id, server_name=name)
+                entry = forward_local_token_ref(entry)
                 entry.setdefault("disabled", False)
                 merged_servers[name] = entry
 

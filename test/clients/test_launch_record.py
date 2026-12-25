@@ -12,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients import database as db_mod
 from cli_agent_orchestrator.clients.database import Base
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 CANARY = "synthetic-canary-9f3c1e"
 T0 = datetime(2026, 10, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -123,7 +124,7 @@ def _assert_launch_schema(conn):
 
 def test_schema_shape_and_no_content_columns(fresh_db):
     db_path, _ = fresh_db
-    with sqlite3.connect(str(db_path)) as conn:
+    with closing_transaction(sqlite3.connect(str(db_path))) as conn:
         _assert_launch_schema(conn)
 
 
@@ -134,7 +135,7 @@ def test_init_db_creates_tables_on_an_existing_database(tmp_path, monkeypatch):
     db_path = tmp_path / "existing.db"
     engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
     Base.metadata.create_all(bind=engine)
-    with sqlite3.connect(str(db_path)) as conn:
+    with closing_transaction(sqlite3.connect(str(db_path))) as conn:
         conn.execute("DROP TABLE launch_records")
         conn.execute("DROP TABLE launch_status_events")
         conn.execute(
@@ -150,7 +151,7 @@ def test_init_db_creates_tables_on_an_existing_database(tmp_path, monkeypatch):
     db_mod.init_db()
     db_mod.init_db()  # rerun: no error, no duplicate
 
-    with sqlite3.connect(str(db_path)) as conn:
+    with closing_transaction(sqlite3.connect(str(db_path))) as conn:
         _assert_launch_schema(conn)
         assert conn.execute("SELECT id FROM terminals").fetchall() == [("pre00001",)]
     _launch("pre00001")
@@ -309,6 +310,8 @@ def test_end_reason_vocabulary():
         "kept_evicted",
         # #1277: killed with a session another terminal's failed create rolled back.
         "creator_rollback",
+        # #89: a child agent closed by the idle-timeout sweep.
+        "idle_timeout",
     }
 
 
@@ -505,3 +508,82 @@ def test_privacy_spy_launch_record_has_no_free_text_parameter():
 
     params = set(inspect.signature(db_mod.create_launch_record).parameters)
     assert not any(word in p for p in params for word in CONTENT_WORDS)
+
+
+def _edge(**overrides):
+    values = dict(
+        primitive="operator_launch",
+        parent_source="root",
+        parent_terminal_id=None,
+        parent_launch_id=None,
+        root_reason="operator",
+        run_id=None,
+        trace_id="a" * 32,
+        span_id="b" * 16,
+        parent_span_id=None,
+    )
+    values.update(overrides)
+    return db_mod.SpawnEdgeInput(**values)
+
+
+def test_a_failed_edge_insert_keeps_the_launch_record(fresh_db, caplog):
+    """PR #1654: the edge is in a savepoint, so a DB-level edge failure keeps the launch row."""
+    # trace_id is NOT NULL: the edge INSERT fails inside the savepoint at flush time.
+    record_id = _launch("t-edge-bad", spawn_edge=_edge(trace_id=None))
+    assert record_id is not None
+    launch = db_mod.get_launch_record("t-edge-bad")
+    assert launch is not None and launch["id"] == record_id
+    assert db_mod.list_spawn_edges("t-edge-bad") == []
+    assert "Spawn edge insert failed" in caplog.text
+    assert "Launch record create failed" not in caplog.text
+
+
+def test_a_good_edge_commits_with_its_launch_record(fresh_db):
+    record_id = _launch("t-edge-ok", spawn_edge=_edge())
+    edges = db_mod.list_spawn_edges("t-edge-ok")
+    assert [e["launch_id"] for e in edges] == [record_id]
+
+
+# -- get_quiet_since (#89) ----------------------------------------------------------------
+
+QUIET = ("idle", "completed")
+
+
+def _status_rows(terminal_id, *rows):
+    for status, seconds in rows:
+        db_mod.record_launch_status_event(terminal_id, status, T0 + timedelta(seconds=seconds))
+
+
+def test_quiet_since_is_the_first_row_of_the_current_quiet_stretch(fresh_db):
+    _status_rows("q1", ("processing", 0), ("completed", 10), ("idle", 20))
+    assert db_mod.get_quiet_since(["q1"], QUIET) == {"q1": T0 + timedelta(seconds=10)}
+
+
+def test_quiet_since_restarts_after_work(fresh_db):
+    _status_rows("q2", ("idle", 0), ("processing", 50), ("idle", 60))
+    assert db_mod.get_quiet_since(["q2"], QUIET) == {"q2": T0 + timedelta(seconds=60)}
+
+
+@pytest.mark.parametrize("newest", ["processing", "waiting_user_answer", "error", "unknown"])
+def test_quiet_since_is_none_when_the_newest_row_is_not_quiet(fresh_db, newest):
+    _status_rows("q3", ("idle", 0), (newest, 10))
+    assert db_mod.get_quiet_since(["q3"], QUIET) == {"q3": None}
+
+
+def test_quiet_since_is_none_with_no_rows_or_no_ids(fresh_db):
+    assert db_mod.get_quiet_since(["q4"], QUIET) == {"q4": None}
+    assert db_mod.get_quiet_since([], QUIET) == {}
+
+
+def test_quiet_since_ignores_rows_of_an_earlier_launch(fresh_db, clock):
+    clock.at(0)
+    _launch("q5")
+    _status_rows("q5", ("idle", 5))
+    clock.at(100)
+    db_mod.finalize_launch_records(["q5"], "deleted")
+    clock.at(200)
+    _launch("q5")
+    # The new launch has no row yet: the old launch's idle row must not count.
+    assert db_mod.get_quiet_since(["q5"], QUIET) == {"q5": None}
+    _status_rows("q5", ("idle", 210))
+    assert db_mod.get_quiet_since(["q5"], QUIET) == {"q5": T0 + timedelta(seconds=210)}

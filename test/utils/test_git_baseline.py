@@ -221,6 +221,29 @@ def test_worktree_state_ignores_local_diff_presentation_settings(tmp_path):
     assert baseline_with_settings["worktree_state"] == baseline_without_settings["worktree_state"]
 
 
+@pytest.mark.parametrize("change", ["untracked", "tracked", "staged"])
+@pytest.mark.parametrize("relative", ["false", "true"])
+def test_a_subdirectory_has_the_state_of_the_whole_repository(tmp_path, change, relative):
+    """One repository state is one plan, whichever of its directories the run starts in."""
+    _initialise_repository(tmp_path)
+    start = tmp_path / "a" / "b"
+    start.mkdir(parents=True)
+    alias = tmp_path.parent / f"{tmp_path.name}-alias"
+    alias.symlink_to(start, target_is_directory=True)
+    subprocess.run(["git", "config", "diff.relative", relative], cwd=tmp_path, check=True)
+    assert git_baseline.derive_baseline(str(start))["worktree_state"] == {"status": "clean"}
+
+    changed = tmp_path / ("new.txt" if change == "untracked" else "f.txt")
+    changed.write_text("two", encoding="utf-8")
+    if change == "staged":
+        subprocess.run(["git", "add", "f.txt"], cwd=tmp_path, check=True)
+
+    at_top = git_baseline.derive_baseline(str(tmp_path))
+    assert at_top["worktree_state"]["status"] == "dirty"
+    assert git_baseline.derive_baseline(str(start)) == at_top
+    assert git_baseline.derive_baseline(str(alias)) == at_top
+
+
 def test_records_an_unavailable_worktree_state_explicitly(monkeypatch, tmp_path):
     _initialise_repository(tmp_path)
     actual_run = subprocess.run
@@ -572,6 +595,7 @@ def test_derive_baseline_binds_the_identity_it_is_handed_rather_than_taking_a_se
         ("timeout", "git_timeout"),
         ("probe", "repository_unreadable"),
         ("head", "repository_unreadable"),
+        ("cdup", "repository_unreadable"),
         ("diff", "repository_unreadable"),
         ("untracked", "repository_unreadable"),
         ("fifo", "untracked_unsupported"),
@@ -584,7 +608,7 @@ def test_unavailable_reason_covers_failure_seams(tmp_path, monkeypatch, seam, re
     _initialise_repository(tmp_path)
     if seam == "marker":
         monkeypatch.setattr(git_baseline, "_git_marker_state", lambda cwd: None)
-    elif seam in {"missing", "timeout", "probe", "head", "diff", "untracked"}:
+    elif seam in {"missing", "timeout", "probe", "head", "cdup", "diff", "untracked"}:
         real_run = subprocess.run
 
         def fail(args, **kwargs):
@@ -592,6 +616,7 @@ def test_unavailable_reason_covers_failure_seams(tmp_path, monkeypatch, seam, re
                 seam in {"missing", "timeout"}
                 or (seam == "probe" and "--is-inside-work-tree" in args)
                 or (seam == "head" and "HEAD" in args and "rev-parse" in args)
+                or (seam == "cdup" and "--show-cdup" in args)
                 or (seam == "diff" and "diff" in args)
                 or (seam == "untracked" and "ls-files" in args)
             )
@@ -618,13 +643,15 @@ def test_unavailable_reason_covers_failure_seams(tmp_path, monkeypatch, seam, re
             monkeypatch.setattr(subprocess, "run", listed_entry)
         else:
             entry.write_bytes(b"data")
+        # Inject faults only into the snapshot code; pytest also uses os.fstat for output capture.
+        snapshot_os = SimpleNamespace(**vars(os))
+        monkeypatch.setattr(git_baseline, "os", snapshot_os)
         if seam == "flags":
-            monkeypatch.setattr(os, "O_NOFOLLOW", None)
+            snapshot_os.O_NOFOLLOW = None
         if seam == "inode":
-            original = os.fstat
 
             def raced(fd):
-                result = original(fd)
+                result = os.fstat(fd)
                 return SimpleNamespace(
                     st_mode=result.st_mode,
                     st_dev=result.st_dev,
@@ -632,13 +659,13 @@ def test_unavailable_reason_covers_failure_seams(tmp_path, monkeypatch, seam, re
                     st_size=result.st_size,
                 )
 
-            monkeypatch.setattr(os, "fstat", raced)
+            snapshot_os.fstat = raced
         if seam == "hash-error":
 
             def unreadable(fd):
                 raise OSError(str(tmp_path))
 
-            monkeypatch.setattr(os, "fstat", unreadable)
+            snapshot_os.fstat = unreadable
     result = git_baseline.derive_baseline(str(tmp_path))
     assert result["available"] is False
     assert result["reason"] == reason

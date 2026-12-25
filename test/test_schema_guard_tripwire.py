@@ -7,6 +7,9 @@ import pytest
 ALLOWED = {
     "clients/schema_migrations.py",
     "decisions/store.py",
+    # Opens only its own staging snapshot copies; `cao memory dream` checks the
+    # live database's schema before it runs.
+    "services/memory_dream.py",
 }
 
 DATABASE_MIGRATORS = {
@@ -34,6 +37,12 @@ DATABASE_MIGRATORS = {
     "_migrate_workflow_run_seq",
     "_migrate_workflow_run_indexes",
     "_migrate_terminals_schema",
+    "_migrate_workflow_plan_request",
+    "_migrate_delivery_failure_columns",
+    "_migrate_ephemeral_memory_family",
+    "_migrate_add_spawn_edges",
+    "_migrate_memory_receipts",
+    "_migrate_needs_you_record",
 }
 LAZY_MIGRATORS = {
     ("services/workflow_journal.py", "_connect", "_migrate_workflow_run"),
@@ -43,12 +52,18 @@ LAZY_MIGRATORS = {
     ("services/workflow_journal.py", "delete_run", "_migrate_workflow_run"),
     ("services/workflow_journal.py", "delete_run", "_migrate_workflow_run_step"),
     ("services/approval_store.py", "_connect", "_migrate_workflow_plan_approval"),
+    ("services/plan_requests.py", "_connect", "_migrate_workflow_plan_approval"),
+    ("services/plan_requests.py", "_connect", "_migrate_workflow_plan_request"),
+    ("services/task_service.py", "migrate", "_migrate_tasks"),
     (
         "services/memory_reconciliation.py",
         "_ensure_null_scope_unique_index",
         "_migrate_memory_scope_null_uniqueness",
     ),
 }
+# Openings checked with ``require_writable`` on the next statement. The receipt writer
+# opens its own connection so its lock waits stay under its own control.
+CHECKED_OPENINGS = {("services/memory_usage_receipt.py", "_transaction")}
 ENGINE_FACTORIES = {"create_engine", "create_async_engine", "engine_from_config"}
 
 
@@ -137,15 +152,32 @@ def _unguarded_openings(source: str, filename: str) -> list[str]:
                     and isinstance(node.keywords[0].value, ast.Constant)
                     and node.keywords[0].value.value is True
                 )
-                allowed_database_call = read_only_diagnostic or (
-                    filename == "clients/database.py"
-                    and (
-                        name == "sqlite3.connect"
-                        and self.function in DATABASE_MIGRATORS
-                        or name == "sqlalchemy.create_engine"
-                        and self.function == "<module>"
-                    )
+                # An in-memory database is never the CAO database.
+                in_memory = (
+                    name == "sqlite3.connect"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == ":memory:"
+                )
+                checked_opening = (
+                    (filename, self.function) in CHECKED_OPENINGS
+                    and name == "sqlite3.connect"
                     and allowed_calls[database_key] == 0
+                )
+                allowed_database_call = (
+                    read_only_diagnostic
+                    or in_memory
+                    or checked_opening
+                    or (
+                        filename == "clients/database.py"
+                        and (
+                            name == "sqlite3.connect"
+                            and self.function in DATABASE_MIGRATORS
+                            or name == "sqlalchemy.create_engine"
+                            and self.function == "<module>"
+                        )
+                        and allowed_calls[database_key] == 0
+                    )
                 )
                 allowed_calls[database_key] += 1
                 if not allowed_database_call:

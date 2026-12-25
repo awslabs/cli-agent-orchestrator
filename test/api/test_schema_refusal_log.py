@@ -5,11 +5,12 @@ from test.api.test_schema_refusal_poll_routes import versioned_db as versioned_d
 from fastapi.testclient import TestClient
 
 from cli_agent_orchestrator.api import main
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
 def test_schema_handler_logs_refusal(versioned_db, monkeypatch, caplog):
     monkeypatch.setattr(main.session_service, "list_sessions", _wrap_db_read([]))
-    with sqlite3.connect(versioned_db) as connection:
+    with closing_transaction(sqlite3.connect(versioned_db)) as connection:
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES "
             "(2, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"

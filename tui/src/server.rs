@@ -463,9 +463,11 @@ fn route(id: CommandId) -> Option<Route> {
                 wire: "scope",
             }],
         ),
-        // HIDE: maintenance sweeps with no route (`memory compact`/`heal` call the LLM compiler
-        // and lint repair in-process).
+        // HIDE: local maintenance commands with no route (`memory compact`/`heal` call the LLM
+        // compiler and lint repair in-process; `memory doctor` inspects local files).
         CommandId::MemoryCompact => None,
+        CommandId::MemoryDoctor => None,
+        CommandId::MemoryDream => None,
         CommandId::MemoryHeal => None,
         // HANDOFF, all five — OQ-6. No route exists, and ADR-02 forbids the subprocess that
         // would be the only alternative, so they cannot run captured in-pane at all. The
@@ -488,6 +490,7 @@ fn route(id: CommandId) -> Option<Route> {
         // HIDE: U11-A vault maintenance commands intentionally have no TUI route or MCP
         // equivalent. A rescan may read a curator's files, so only an operator-selected CLI
         // invocation can trigger it. U11-B may add a read-only status endpoint separately.
+        CommandId::MemoryVaultInit => None,
         CommandId::MemoryVaultMigrate => None,
         CommandId::MemoryVaultRebuild => None,
         CommandId::MemoryVaultReconcile => None,
@@ -610,7 +613,7 @@ fn route(id: CommandId) -> Option<Route> {
         // ── `cao plugin *` — HIDE, all four ───────────────────────────────────────────────
         // Routeless on purpose, not for want of endpoints: `/plugins` exists (and now carries a
         // read-scope gate). `catalog.rs` classifies all four as `Policy::Hidden`, which is what
-        // the surface requires until it graduates (#1244): a HANDOFF row is
+        // the surface requires until it graduates (#1393): a HANDOFF row is
         // offered in navigation and drives the terminal, so it would ship the surface just as
         // much as IN-APP, and only HIDE is "not offered at all" (FR-4.3).
         //
@@ -622,6 +625,17 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::PluginList => None,
         CommandId::PluginRemove => None,
         CommandId::PluginValidate => None,
+
+        // Experimental Remote CAO is hidden and deliberately has no local API mapping.
+        CommandId::RemoteAdd => None,
+        CommandId::RemoteCheck => None,
+        CommandId::RemoteConnect => None,
+        CommandId::RemoteList => None,
+        CommandId::RemoteRemove => None,
+
+        // `cao setup *` — HIDE, reads guides packaged with the CLI.
+        CommandId::SetupList => None,
+        CommandId::SetupShow => None,
 
         // ── `cao skills *` — HANDOFF, all three (OQ-6) ───────────────────────────────────
         // The entire group is routeless. `GET/POST /settings/skill-dirs` is NOT this: it returns
@@ -652,6 +666,40 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::WorkerSend => None,
         CommandId::WorkerSessions => None,
         CommandId::WorkerStatus => None,
+        CommandId::TaskAccept => None,
+        CommandId::TaskApprove => None,
+        CommandId::TaskCancel => None,
+        CommandId::TaskHold => None,
+        CommandId::TaskList => None,
+        CommandId::TaskShow => None,
+        CommandId::BacklogAccept => None,
+        CommandId::BacklogAdd => None,
+        CommandId::BacklogApprove => None,
+        CommandId::BacklogCancel => None,
+        CommandId::BacklogDepend => None,
+        CommandId::BacklogHistory => None,
+        CommandId::BacklogHold => None,
+        CommandId::BacklogList => None,
+        CommandId::BacklogPark => None,
+        CommandId::BacklogPrioritise => None,
+        CommandId::BacklogPropose => None,
+        CommandId::BacklogRefresh => None,
+        CommandId::BacklogRelease => None,
+        CommandId::BacklogRequest => None,
+        CommandId::BacklogSetCheck => None,
+        CommandId::BacklogShow => None,
+        CommandId::BacklogStatus => None,
+        CommandId::BacklogUndepend => None,
+        CommandId::BacklogUnpark => None,
+        CommandId::BacklogWeight => None,
+        CommandId::BacklogWorkplaceAdd => None,
+        CommandId::BacklogWorkplaceShow => None,
+        CommandId::BacklogAttempts => None,
+        CommandId::BacklogCloseAttempt => None,
+        CommandId::BacklogWakes => None,
+        CommandId::BacklogNeedsYou => None,
+        CommandId::ConductorBacklogSet => None,
+        CommandId::ConductorBacklogClear => None,
 
         // ── `cao workflow *` ─────────────────────────────────────────────────────────────
         //
@@ -775,6 +823,7 @@ fn route(id: CommandId) -> Option<Route> {
         // (#583 Bolt 3, authoring-cli-verbs)
         CommandId::WorkflowCreate => None,
         CommandId::WorkflowUpdate => None,
+        CommandId::WorkflowUpgrade => None,
         // HIDE (issue #640), so it is unreachable through `commands()` and needs no route — the
         // arm exists because this `match` is exhaustive, not because a route was withheld. A route
         // does exist (`POST /workflows/runs/{run_id}/steps/{step_id}:replay`); it is unrouted here

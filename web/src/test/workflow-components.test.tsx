@@ -381,8 +381,9 @@ describe('WorkflowsPanel — inline error is genuinely reachable', () => {
     vi.spyOn(api, 'listWorkflowRuns').mockRejectedValue(new Error('502 Bad Gateway'))
     render(<WorkflowsPanel />)
     expect(await screen.findByText('502 Bad Gateway')).toBeInTheDocument()
-    // Still surfaced via the snackbar too — the two are complementary.
-    expect(useStore.getState().snackbar?.type).toBe('error')
+    // Still surfaced in the Workflows message bar too; the two are complementary.
+    expect(useStore.getState().workflowNotice?.type).toBe('error')
+    expect(useStore.getState().snackbar).toBeNull()
   })
 
   it('clears the inline error once a later poll succeeds', async () => {

@@ -10,7 +10,7 @@ that; building and scanning the image is the job of the EKS guide.
 import re
 from pathlib import Path
 
-DOCKERFILE = Path(__file__).resolve().parents[2] / "examples/cao-clusters/kubernetes/eks/Dockerfile"
+DOCKERFILE = Path(__file__).resolve().parents[2] / "examples/deploy/eks/Dockerfile"
 
 
 def _run_step(marker: str) -> str:
@@ -75,7 +75,7 @@ def test_the_entrypoint_refuses_the_removed_bridge_mode():
     import subprocess
 
     entrypoint = (
-        Path(__file__).resolve().parents[2] / "examples/cao-clusters/kubernetes/eks/entrypoint.sh"
+        Path(__file__).resolve().parents[2] / "examples/deploy/eks/entrypoint.sh"
     )
     env = {**os.environ, "CAO_NODE_MODE": "bridge", "PATH": "/nonexistent"}
     result = subprocess.run(

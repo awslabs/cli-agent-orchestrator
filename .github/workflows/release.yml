@@ -87,6 +87,8 @@ jobs:
       github.repository == 'awslabs/cli-agent-orchestrator' &&
       needs.preflight.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    # The key lives in the release-deploy environment (policy: the main branch only).
+    environment: release-deploy
     permissions:
       contents: write
     steps:
@@ -95,11 +97,6 @@ jobs:
           fetch-depth: 0
           ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
-      - name: Install git-cliff
-        uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
-        with:
-          tool: git-cliff
-
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -107,15 +104,14 @@ jobs:
 
       # The same uv CI uses, so the lock it re-writes is the one CI already accepts.
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       # Bumps pyproject.toml, uv.lock and the devcontainer feature together, then the
       # changelog. publish-to-pypi.yml refuses a tag unless all three agree; release.yml
       # used to skip uv.lock, which is why 2.5.3 and 2.5.4 were bumped by hand (#899, #946).
-      - name: Bump version and generate changelog
+      - name: Bump version and promote the changelog
         id: bump
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Validated by the preflight for both events: one of patch, minor, major.
           BUMP: ${{ needs.preflight.outputs.bump }}
         run: |
@@ -151,7 +147,7 @@ jobs:
         run: python scripts/release_commit.py --version "$VERSION"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: v${{ steps.bump.outputs.version }}
           generate_release_notes: true

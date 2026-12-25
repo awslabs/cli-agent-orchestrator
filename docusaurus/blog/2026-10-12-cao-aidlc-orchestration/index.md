@@ -35,7 +35,7 @@ The example below targets CAO `v2.5.4` and AI-DLC Workflows `2.x`. Its portfolio
 by the example's own tests, and the memory behavior it depends on, one project scope per terminal,
 was checked against CAO `v2.5.4`'s own `memory_store` and `memory_recall` code. The hand-off of
 learnings at dispatch has not yet been run in a live CAO session. The example lives in
-[`examples/aidlc-portfolio`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/aidlc-portfolio),
+[`examples/showcases/aidlc-portfolio`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/showcases/aidlc-portfolio),
 and it is being updated alongside this post.
 
 ## How the pieces line up
@@ -165,7 +165,7 @@ gates. Bind answers to a human approval record, and put that record outside the 
 when you need the boundary to be structural.
 
 For the portfolio example itself, see
-[`examples/aidlc-portfolio`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/aidlc-portfolio).
+[`examples/showcases/aidlc-portfolio`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/showcases/aidlc-portfolio).
 
 ## About the author
 

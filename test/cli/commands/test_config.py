@@ -9,6 +9,7 @@ from click.testing import CliRunner
 from cli_agent_orchestrator.cli.commands.config import _coerce, config
 from cli_agent_orchestrator.services import config_service as cs
 from cli_agent_orchestrator.services.config_service import ConfigService
+from cli_agent_orchestrator.services.memory_injection_v2 import PROVIDER_BUDGETS
 from cli_agent_orchestrator.utils.atomic_file import LockTimeoutError
 
 
@@ -34,6 +35,14 @@ def _isolated_settings(tmp_path, monkeypatch):
 @pytest.fixture
 def runner():
     return CliRunner()
+
+
+def test_entities_enabled_cli_round_trip_and_invalid_value(runner, _isolated_settings):
+    result = runner.invoke(config, ["set", "memory.entities.enabled", "true"])
+    assert result.exit_code == 0
+    assert json.loads(_isolated_settings["settings"].read_text())["memory"]["entities"]["enabled"]
+    assert runner.invoke(config, ["get", "memory.entities.enabled"]).exit_code == 0
+    assert runner.invoke(config, ["set", "memory.entities.enabled", "not-a-bool"]).exit_code != 0
 
 
 class TestCoerce:
@@ -105,6 +114,18 @@ class TestConfigSet:
         on_disk = json.loads(_isolated_settings["settings"].read_text())
         assert on_disk["terminal"]["backend"] == "herdr"
 
+    def test_set_herdr_auto_start_false_round_trips(self, runner, _isolated_settings):
+        result = runner.invoke(config, ["set", "terminal.herdr_auto_start", "false"])
+        assert result.exit_code == 0
+        assert (
+            json.loads(_isolated_settings["settings"].read_text())["terminal"]["herdr_auto_start"]
+            is False
+        )
+
+        get_result = runner.invoke(config, ["get", "terminal.herdr_auto_start"])
+        assert get_result.exit_code == 0
+        assert json.loads(get_result.output) is False
+
     def test_set_persists_coerced_int(self, runner, _isolated_settings):
         result = runner.invoke(config, ["set", "server.mcp_request_timeout", "99"])
         assert result.exit_code == 0
@@ -157,6 +178,101 @@ class TestConfigSet:
         get_result = runner.invoke(config, ["get", "memory.lint_enabled"])
         assert get_result.exit_code == 0
         assert json.loads(get_result.output) is False
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [("clear_on_empty", False), ("v1_fixes", False), ("write_project_files", True)],
+    )
+    def test_set_memory_injection_bool_round_trips(self, runner, _isolated_settings, name, value):
+        path = f"memory.injection.{name}"
+        result = runner.invoke(config, ["set", path, str(value).lower()])
+        assert result.exit_code == 0
+
+        on_disk = json.loads(_isolated_settings["settings"].read_text())
+        assert on_disk["memory"]["injection"][name] is value
+
+        get_result = runner.invoke(config, ["get", path])
+        assert get_result.exit_code == 0
+        assert json.loads(get_result.output) is value
+        assert getattr(ConfigService.get_config().memory.injection, name) is value
+
+    @pytest.mark.parametrize("name", ["clear_on_empty", "v1_fixes", "write_project_files"])
+    def test_set_memory_injection_rejects_non_bool(self, runner, _isolated_settings, name):
+        result = runner.invoke(config, ["set", f"memory.injection.{name}", "0"])
+
+        assert result.exit_code != 0
+        assert "must be a bool" in result.output
+
+    @pytest.mark.parametrize(
+        ("name", "raw", "expected"),
+        [
+            ("mode", "v2", "v2"),
+            ("budget_chars", '{"codex": 151}', {**PROVIDER_BUDGETS, "codex": 151}),
+            ("pinned_rules", '["Confirm first"]', ["Confirm first"]),
+            ("lessons", "true", True),
+        ],
+    )
+    def test_set_memory_injection_v2_round_trips(
+        self, runner, _isolated_settings, name, raw, expected
+    ):
+        path = f"memory.injection.{name}"
+        assert runner.invoke(config, ["set", path, raw]).exit_code == 0
+        result = runner.invoke(config, ["get", path])
+        assert result.exit_code == 0
+        assert json.loads(result.output) == expected
+        assert getattr(ConfigService.get_config().memory.injection, name) == expected
+        listed = runner.invoke(config, ["list"])
+        assert listed.exit_code == 0
+        assert f"{path} = " in listed.output
+
+    @pytest.mark.parametrize(
+        ("name", "raw"),
+        [
+            ("mode", "unknown"),
+            ("budget_chars", '{"codex": 150}'),
+            ("pinned_rules", '["' + "x" * 301 + '"]'),
+            ("lessons", "1"),
+        ],
+    )
+    def test_set_memory_injection_v2_rejects_invalid(self, runner, _isolated_settings, name, raw):
+        assert runner.invoke(config, ["set", f"memory.injection.{name}", raw]).exit_code != 0
+
+    @pytest.mark.parametrize(
+        ("name", "file_value", "env_value"),
+        [
+            ("mode", "v2", "v1"),
+            ("budget_chars", {"codex": 151}, '{"codex": 999}'),
+            ("pinned_rules", ["Keep this"], '["Ignore this"]'),
+            ("lessons", True, "false"),
+        ],
+    )
+    def test_injection_env_does_not_override_runtime_file_value(
+        self, runner, monkeypatch, name, file_value, env_value
+    ):
+        path = f"memory.injection.{name}"
+        ConfigService.set(path, file_value)
+        monkeypatch.setenv(f"CAO_MEMORY_INJECTION_{name.upper()}", env_value)
+        expected = {**PROVIDER_BUDGETS, **file_value} if name == "budget_chars" else file_value
+        result = runner.invoke(config, ["get", path])
+        assert result.exit_code == 0
+        assert json.loads(result.output) == expected
+        assert ConfigService.get_config().memory.injection.model_dump()[name] == expected
+
+    @pytest.mark.parametrize("name", ["mode", "budget_chars", "pinned_rules", "lessons"])
+    def test_invalid_injection_env_does_not_crash_config(self, runner, monkeypatch, name):
+        path = f"memory.injection.{name}"
+        file_value = {
+            "mode": "v2",
+            "budget_chars": {"codex": 151},
+            "pinned_rules": ["Keep this"],
+            "lessons": True,
+        }[name]
+        ConfigService.set(path, file_value)
+        monkeypatch.setenv(f"CAO_MEMORY_INJECTION_{name.upper()}", "not-json-or-valid")
+        result = runner.invoke(config, ["get", path])
+        assert result.exit_code == 0
+        assert json.loads(result.output) == ConfigService.get(path)
+        assert ConfigService.get_config().memory.injection is not None
 
     def test_set_memory_ranking_default_sort_round_trips(self, runner, _isolated_settings):
         result = runner.invoke(config, ["set", "memory.ranking.default_sort", "bm25"])

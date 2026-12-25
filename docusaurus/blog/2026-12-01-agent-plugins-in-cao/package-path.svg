@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="220" viewBox="0 0 1000 220" role="img" aria-labelledby="title desc">
+  <title id="title">How one Agent Plugins package reaches several CLIs</title>
+  <desc id="desc">One Agent Plugins 1.0.0 package, a plugin.json with optional skills and an optional mcp.json, goes through cao plugin add, behind CAO_AGENT_PLUGINS_ENABLED. CAO puts the skills in its skill store and hands the MCP servers to the provider CLIs that receive them, at install time for some and at launch for others.</desc>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#2563eb"/></marker><style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.t{font-size:15px;font-weight:700;fill:#0f172a}.c{font-size:12px;fill:#475569}</style></defs>
+  <rect width="1000" height="220" fill="#ffffff"/>
+  <rect x="20" y="60" width="222" height="100" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="131" y="100" text-anchor="middle">One package</text>
+  <text class="c" x="131" y="122" text-anchor="middle">plugin.json, skills/</text>
+  <text class="c" x="131" y="138" text-anchor="middle">mcp.json</text>
+  <line x1="244" y1="110.0" x2="264" y2="110.0" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="266" y="60" width="222" height="100" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="377" y="100" text-anchor="middle">cao plugin add</text>
+  <text class="c" x="377" y="122" text-anchor="middle">behind</text>
+  <text class="c" x="377" y="138" text-anchor="middle">CAO_AGENT_PLUGINS_ENABLED</text>
+  <line x1="490" y1="110.0" x2="510" y2="110.0" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="512" y="60" width="222" height="100" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="623" y="100" text-anchor="middle">CAO skill store</text>
+  <text class="c" x="623" y="122" text-anchor="middle">skills projected</text>
+  <text class="c" x="623" y="138" text-anchor="middle">MCP servers mapped</text>
+  <line x1="736" y1="110.0" x2="756" y2="110.0" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="758" y="60" width="222" height="100" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="869" y="100" text-anchor="middle">Provider CLIs</text>
+  <text class="c" x="869" y="122" text-anchor="middle">at install time</text>
+  <text class="c" x="869" y="138" text-anchor="middle">or at launch</text>
+</svg>

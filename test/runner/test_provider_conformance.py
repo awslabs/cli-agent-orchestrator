@@ -908,6 +908,15 @@ KNOWN_VIOLATIONS: Dict[str, List[str]] = {
         "write: Path.mkdir $CAO_HOME/tmp/omp/aaaaaaaa",
     ],
     "opencode_cli": ["spawn: subprocess.run opencode"],
+    "qwen_cli": [
+        "host read: os.stat $CAO_HOME/tmp/qwen/<digest>/events.jsonl",
+        "which: qwen",
+        "write: Path.mkdir $CAO_HOME/tmp/qwen/<digest>",
+    ],
+    "vibe": [
+        "which: vibe",
+        "write: Path.mkdir $CAO_HOME/tmp/vibe/aaaaaaaa",
+    ],
     # codex, hermes and kiro_cli record nothing from initialize(); Kiro's
     # host probes run in terminal creation, which this launch does not cover.
 }
@@ -927,6 +936,8 @@ KNOWN_OUTCOMES: Dict[str, str] = {
     "mcode": "PermissionError",
     "omp": "PermissionError",
     "opencode_cli": "RuntimeError",
+    "qwen_cli": "PermissionError",
+    "vibe": "PermissionError",
 }
 
 

@@ -23,9 +23,11 @@ def _spec(value: str, key: str = "table") -> str:
     import json
 
     return (
+        "version: 2\n"
         "name: wf\n"
         "steps:\n"
         "  - id: s1\n"
+        "    next:\n"
         "    provider: claude_code\n"
         "    agent: orders-agent\n"
         "    prompt: read the orders\n"
@@ -112,6 +114,7 @@ class TestTheGrammarRule:
         """Every path that builds a spec (save, validate, run) goes through the grammar."""
         with pytest.raises(ValueError, match="placeholder"):
             WorkflowSpec(
+                version=2,
                 name="wf",
                 steps=[
                     {
@@ -120,15 +123,18 @@ class TestTheGrammarRule:
                         "agent": "orders-agent",
                         "prompt": "go",
                         "params": {"table": "{{workflow.inputs.table}}"},
+                        "next": None,
                     }
                 ],
             )
 
     def test_it_is_aggregated_with_the_other_param_errors(self) -> None:
         text = (
+            "version: 2\n"
             "name: wf\n"
             "steps:\n"
             "  - id: s1\n"
+            "    next:\n"
             "    provider: claude_code\n"
             "    agent: orders-agent\n"
             "    prompt: go\n"
@@ -147,11 +153,13 @@ class TestTheGrammarRule:
     def test_a_prompt_placeholder_is_still_allowed(self) -> None:
         """The rule is about param values only; the prompt keeps its references."""
         text = (
+            "version: 2\n"
             "name: wf\n"
             "inputs:\n"
             "  table: {type: string}\n"
             "steps:\n"
             "  - id: s1\n"
+            "    next:\n"
             "    provider: claude_code\n"
             "    agent: orders-agent\n"
             '    prompt: "read {{workflow.inputs.table}}"\n'

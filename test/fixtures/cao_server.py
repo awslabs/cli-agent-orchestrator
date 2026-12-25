@@ -72,7 +72,12 @@ import requests
 # ---------------------------------------------------------------------------
 
 _HEALTH_POLL_INTERVAL = 0.05
-_HEALTH_TIMEOUT_DEFAULT = 8.0
+# The deadline must cover a cold first start in CI, which builds a fresh
+# virtualenv: the maintainer measured 7.85 s cold on the first run, 3.8 s with a
+# cold bytecode cache and 1.7 to 1.9 s warm. 30 s leaves about 4x margin over
+# the 7.85 s cold start; it costs nothing when the server is healthy, while a
+# miss fails every managed-server test in setup.
+_HEALTH_TIMEOUT_DEFAULT = 30.0
 _STOP_GRACE_SECONDS = 5.0
 _LOG_TAIL_LINES = 80
 
@@ -180,7 +185,8 @@ def _subprocess_env(
     Starts from a copy of the parent env, deletes any leaked Auth0 vars (so a
     developer's exported ``AUTH0_DOMAIN`` doesn't accidentally enable auth in
     the no-auth variant) and any inherited CAO/HERDR runtime identity (so a
-    developer's CAO-managed shell -- exported ``CAO_HOME_DIR``, a live
+    developer's decision overrides or CAO-managed shell -- exported
+    ``CAO_DECISION_*``/``CAO_HOME_DIR``, a live
     ``CAO_TERMINAL_*``/``CAO_SESSION_NAME``, workflow spawn-env keys, or a herdr
     backend -- never reaches the subprocess), then applies the standard test
     overrides plus any ``extra`` knobs. ``base_env`` instead forwards an explicit
@@ -203,7 +209,7 @@ def _subprocess_env(
     ):
         env.pop(leaked, None)
     for key in list(env):
-        if key.startswith("CAO_WORKFLOW_") or key.startswith("HERDR_"):
+        if key.startswith(("CAO_WORKFLOW_", "CAO_DECISION_", "HERDR_")):
             env.pop(key, None)
 
     env.update(
@@ -322,6 +328,7 @@ class _JWKSServer:
             def do_GET(self) -> None:  # noqa: N802 — stdlib API name
                 if self.path != target_path:
                     self.send_response(404)
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 self.send_response(200)
@@ -446,7 +453,7 @@ def _seed_omp_e2e_state(home_dir: Path) -> None:
     if not omp_config.exists():
         omp_config.write_text("setupVersion: 1\n", encoding="utf-8")
 
-    examples_dir = Path(__file__).resolve().parents[2] / "examples" / "assign"
+    examples_dir = Path(__file__).resolve().parents[2] / "examples" / "basics" / "assign"
     store_dir = home_dir / ".aws" / "cli-agent-orchestrator" / "agent-store"
     store_dir.mkdir(parents=True, exist_ok=True)
     for name in ("data_analyst", "report_generator", "analysis_supervisor"):
@@ -540,8 +547,11 @@ def _start_cao_server(
     process = subprocess.Popen(
         [
             sys.executable,
-            "-m",
-            "cli_agent_orchestrator.api.main",
+            "-c",
+            # Match the console entry point. ``-m ...api.main`` creates a
+            # second app under __main__; the step substrate imports api.main
+            # and then sees an uninitialized decision_engine on that other app.
+            "from cli_agent_orchestrator.api.main import main; main()",
             "--host",
             "127.0.0.1",
             "--port",

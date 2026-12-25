@@ -60,7 +60,7 @@ async def _collect(gen):
 
 def test_ac5_each_construct_has_docs_and_example() -> None:
     for name in _CONSTRUCT_EXAMPLES:
-        d = _REPO_ROOT / "examples" / "ag-ui" / name
+        d = _REPO_ROOT / "examples" / "ui" / "ag-ui" / name
         assert (d / "run.sh").is_file(), f"{name}: missing runnable example"
         assert (d / "README.md").is_file(), f"{name}: missing docs"
     assert (_REPO_ROOT / "docs" / "agui.md").is_file()

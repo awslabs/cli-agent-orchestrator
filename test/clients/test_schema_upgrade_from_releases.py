@@ -9,6 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients import database as database_module
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 SCHEMAS = Path(__file__).resolve().parents[1] / "fixtures/db_schemas"
 RELEASES = (
@@ -67,8 +68,15 @@ def table_rows(connection, table, keys):
     )
 
 
+# Derived tables a migration may drop and rebuild from files on disk: their rows
+# are not data. workflow_index is rebuilt when it lacks ``format_version``.
+DERIVED_TABLES = frozenset({"workflow_index"})
+
+
 def assert_seeded(connection, snapshots):
     for table, (count, primary_keys) in snapshots.items():
+        if table in DERIVED_TABLES:
+            continue
         keys = [row[1] for row in connection.execute(f'PRAGMA table_info("{table}")') if row[5]]
         assert table_rows(connection, table, keys) == (count, primary_keys)
 
@@ -76,7 +84,7 @@ def assert_seeded(connection, snapshots):
 @pytest.mark.parametrize("release", RELEASES)
 def test_released_schema_converges_with_snapshot(release, tmp_path, monkeypatch):
     path = tmp_path / "released.db"
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         connection.executescript((SCHEMAS / f"{release}.sql").read_text())
         snapshots = seed_all_tables(connection)
         schema_before = connection.execute(
@@ -89,13 +97,13 @@ def test_released_schema_converges_with_snapshot(release, tmp_path, monkeypatch)
     monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", path)
     try:
         database_module.init_db()
-        with sqlite3.connect(path) as connection:
+        with closing_transaction(sqlite3.connect(path)) as connection:
             assert_seeded(connection, snapshots)
             version, backup = connection.execute(
                 "SELECT version, backup_path FROM cao_schema_migrations WHERE state='applied'"
             ).fetchone()
             assert version == 1
-        with sqlite3.connect(backup) as copy:
+        with closing_transaction(sqlite3.connect(backup)) as copy:
             assert copy.execute("PRAGMA quick_check").fetchone()[0] == "ok"
             assert_seeded(copy, snapshots)
             assert (

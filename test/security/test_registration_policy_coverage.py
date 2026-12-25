@@ -136,6 +136,11 @@ def _http_mutating_registrations() -> Dict[str, bool]:
     return out
 
 
+def test_prompt_answer_is_a_gated_mutating_registration():
+    registrations = _http_mutating_registrations()
+    assert registrations["POST /terminals/{terminal_id}/answer"] is True
+
+
 def _http_read_registrations() -> Dict[str, bool]:
     out: Dict[str, bool] = {}
     for route in app.routes:
@@ -220,6 +225,7 @@ _READ_ONLY = "read-only: returns state the caller can already see, mints nothing
 _CAO_MCP_EXEMPT: Dict[str, str] = {
     # Messaging / callback: speaks as the caller, to terminals it already knows.
     "send_message": _IDENTITY_LOCAL,
+    "read_inbox": _IDENTITY_LOCAL,
     "complete_assignment": _IDENTITY_LOCAL,
     "answer_user_prompt": _IDENTITY_LOCAL,
     "emit_ui": _IDENTITY_LOCAL,
@@ -227,6 +233,8 @@ _CAO_MCP_EXEMPT: Dict[str, str] = {
     # Memory and learning: writes land in the caller's own scope.
     "memory_store": _IDENTITY_LOCAL,
     "memory_recall": _IDENTITY_LOCAL,
+    "memory_get": _IDENTITY_LOCAL,
+    "memory_related": _READ_ONLY,
     "memory_forget": _IDENTITY_LOCAL,
     "report_outcome": _IDENTITY_LOCAL,
     "store_lesson": _IDENTITY_LOCAL,
@@ -259,6 +267,11 @@ _CAO_MCP_EXEMPT: Dict[str, str] = {
     # carry a name that is sometimes covered.
     "delete_terminal": "ownership-checked in-handler via _target_binding_denial",
 }
+_CAO_MCP_EXEMPT["memory_restore"] = _IDENTITY_LOCAL
+_CAO_MCP_EXEMPT["memory_map"] = (
+    "read-only entity counts and hooks: each indexed note passes the caller's note-read policy; "
+    "the internal route accepts memory read, write, or admin scope and mints no agent_profile"
+)
 
 
 def _mcp_tool_registrations(mcp: FastMCP) -> Dict[str, bool]:
@@ -280,7 +293,25 @@ def _mcp_tool_registrations(mcp: FastMCP) -> Dict[str, bool]:
 
 
 def _cao_mcp_registrations() -> Dict[str, bool]:
-    return _mcp_tool_registrations(cao_mcp.mcp)
+    registrations = _mcp_tool_registrations(cao_mcp.mcp)
+    if "memory_restore" not in registrations:
+        scratch = FastMCP("memory-restore-policy-coverage")
+        scratch.tool()(cao_mcp.memory_restore)
+        registrations.update(_mcp_tool_registrations(scratch))
+    if "memory_map" not in registrations:
+        scratch = FastMCP("memory-map-policy-coverage")
+        scratch.tool()(cao_mcp.memory_map)
+        registrations.update(_mcp_tool_registrations(scratch))
+    return registrations
+
+
+def test_memory_restore_policy_is_checked_with_feature_off():
+    assert "memory_restore" in _cao_mcp_registrations()
+
+
+def test_memory_map_policy_is_checked_with_feature_off():
+    assert "memory_map" not in _mcp_tool_registrations(cao_mcp.mcp)
+    assert "memory_map" in _cao_mcp_registrations()
 
 
 # --------------------------------------------------------------------------- #

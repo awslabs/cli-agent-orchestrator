@@ -1158,7 +1158,10 @@ Prompt.
         mock_fifo_manager,
         session_alive,
     ):
-        """A reader stop that fails keeps the rows, in both recycle branches (#745)."""
+        """A reader stop that fails keeps that row, in both recycle branches (#745).
+
+        The row is the reader's retry handle; the flow still starts its new run.
+        """
         with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False) as f:
             f.write(
                 "---\nname: stuck-reader-flow\nschedule: '* * * * *'\nagent_profile: developer\n---\nPrompt.\n"
@@ -1181,10 +1184,12 @@ Prompt.
         mock_provider_manager.cleanup_provider.return_value = True
         mock_fifo_manager.stop_reader.return_value = False  # timed out
 
-        assert await execute_flow("stuck-reader-flow") is False
+        mock_create_terminal.return_value = MagicMock(id="ffff0006")
+        await execute_flow("stuck-reader-flow")
         mock_fifo_manager.stop_reader.assert_called_once_with("ffff0005")
-        mock_delete_terminals.assert_not_called()
-        mock_create_terminal.assert_not_called()
+        for call in mock_delete_terminals.call_args_list:
+            assert "ffff0005" not in call.args[0]
+        mock_create_terminal.assert_called_once()
         from cli_agent_orchestrator.services import terminal_service
 
         terminal_service.forget_stream_lifecycle("ffff0005")

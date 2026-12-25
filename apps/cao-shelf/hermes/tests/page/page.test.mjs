@@ -1,0 +1,581 @@
+// Page tests for desktop/plugin.js: the page is rendered in jsdom with React (the version of the
+// Hermes desktop app) against a scripted plugin API, and each test drives it as a user would.
+//
+//   cd apps/cao-shelf/hermes/tests/page && npm ci && npm test
+import assert from 'node:assert/strict'
+import { register } from 'node:module'
+import { afterEach, beforeEach, test } from 'node:test'
+import { JSDOM } from 'jsdom'
+import { createHash } from 'node:crypto'
+
+register('./hooks.mjs', import.meta.url)
+
+const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true })
+globalThis.window = dom.window
+globalThis.document = dom.window.document
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+const { act } = await import('react')
+const { createRoot } = await import('react-dom/client')
+const plugin = (await import('../../desktop/plugin.js')).default
+
+// ------------------------------------------------------------------------------------ harness
+let root = null
+let ticks = []
+let calls = []
+
+async function flush() {
+  await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+}
+
+/** Render the page. `routes` maps "METHOD /path" to a handler returning the response body,
+ *  or throwing to stand for a failed request. */
+async function mount(routes) {
+  ticks = []
+  calls = []
+  let page = null
+  plugin.register({
+    rest: (path, opts = {}) => {
+      calls.push({ path, method: opts.method || 'GET', body: opts.body })
+      const handler = routes[`${opts.method || 'GET'} ${path}`]
+      if (!handler) return Promise.reject(new Error(`no route ${path}`))
+      try {
+        return Promise.resolve(handler(opts.body))
+      } catch (err) {
+        return Promise.reject(err)
+      }
+    },
+    setInterval: (fn, ms) => {
+      const entry = { fn, ms, stops: 0 }
+      ticks.push(entry)
+      return () => { entry.stops++ }
+    },
+    register: contribution => {
+      if (contribution.render) page = contribution.render
+    }
+  })
+  document.body.innerHTML = '<div id="root"></div>'
+  root = createRoot(document.getElementById('root'))
+  await act(async () => root.render(page()))
+  await flush()
+}
+
+async function tick(ms) {
+  for (const t of ticks.filter(t => t.ms === ms)) await act(async () => t.fn())
+  await flush()
+}
+
+const text = () => document.body.textContent
+const button = label => [...document.querySelectorAll('button')].find(b => b.textContent === label)
+const input = placeholder => document.querySelector(`input[placeholder="${placeholder}"]`)
+const sent = path => calls.filter(c => c.path === path && c.method !== 'GET')
+
+async function click(el) {
+  assert.ok(el, 'element to click exists')
+  await act(async () => el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
+  await flush()
+}
+
+async function type(el, value) {
+  assert.ok(el, 'input exists')
+  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set
+  await act(async () => {
+    setter.call(el, value)
+    el.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  await flush()
+}
+
+const UP = { reachable: true, base_url: 'http://127.0.0.1:9889', version: '2.x' }
+const DOWN = { reachable: false, base_url: 'http://127.0.0.1:9889', error: { message: 'connection refused' } }
+const READ_AT = '2026-12-14T00:00:00Z'
+
+function shelf(cao, sessions, { stale = false, lastGood = cao.reachable ? READ_AT : null } = {}) {
+  return {
+    cao,
+    sessions,
+    stale_snapshot: stale,
+    last_good_at: lastGood,
+    counts: { by_tier: { needs_you: 0, live: sessions.length, parked: 0, stale: 0 } },
+    // the backend always sends the thresholds (shelf.schema.json); the tier labels read stale_hours
+    thresholds: { stale_hours: 24 }
+  }
+}
+
+function session(name, extra = {}) {
+  return { name, tier: 'live', conductor: { id: `c-${name}`, status: 'processing', profile: 'dev' }, helpers: [], ...extra }
+}
+
+beforeEach(() => {
+  root = null
+})
+
+afterEach(async () => {
+  if (root) await act(async () => root.unmount())
+})
+
+// ----------------------------------------------------------------------------- CAO down states
+test('CAO down and never read: says CAO is not reachable, not "No sessions", actions off', async () => {
+  await mount({ 'GET /shelf': () => shelf(DOWN, []) })
+  assert.ok(text().includes('CAO is not reachable|'))
+  assert.ok(!text().includes('No sessions'))
+  assert.equal(button('Start session').disabled, true)
+})
+
+test('CAO down since startup, shelf marked stale by the poller: still "not reachable", no last-read banner', async () => {
+  // Poller._fail marks the empty first-failure shelf stale on the next failure; last_good_at stays null.
+  await mount({ 'GET /shelf': () => shelf(DOWN, [], { stale: true, lastGood: null }) })
+  assert.ok(text().includes('CAO is not reachable|'))
+  assert.ok(!text().includes('No sessions'))
+  assert.ok(!text().includes('Showing the last read'))
+})
+
+test('CAO down with an earlier read: the cards stay, every action is off', async () => {
+  await mount({ 'GET /shelf': () => shelf(DOWN, [session('pay')], { stale: true, lastGood: READ_AT }) })
+  assert.ok(text().includes('Showing the last read'))
+  assert.ok(text().includes('pay'))
+  for (const label of ['Start session', 'Stop…', 'Ask']) {
+    assert.equal(button(label).disabled, true, `${label} is off`)
+    assert.equal(button(label).title, 'CAO is not reachable.', `${label} says why`)
+  }
+})
+
+test('CAO up with no sessions: "No sessions" and Start on', async () => {
+  await mount({ 'GET /shelf': () => shelf(UP, []) })
+  assert.ok(text().includes('No sessions'))
+  assert.equal(button('Start session').disabled, false)
+})
+
+// ------------------------------------------------------------------------------- session card
+test('more than five helpers: five chips and "+N more" listing the rest, orphans included', async () => {
+  const helpers = Array.from({ length: 7 }, (_, i) => ({ id: `h${i}`, label: `helper-${i}`, status: 'idle', orphan: i === 6 }))
+  await mount({ 'GET /shelf': () => shelf(UP, [session('pay', { helpers })]) })
+  assert.ok(text().includes('helper-4'))
+  assert.ok(!text().includes('helper-5 '))
+  const more = [...document.querySelectorAll('span')].find(s => s.textContent === '+2 more')
+  assert.ok(more)
+  assert.ok(more.title.includes('helper-5 idle') && more.title.includes('orphan helper-6'))
+})
+
+test('a helper with an empty label shows "helper <first 4 of id>"', async () => {
+  const helpers = [{ id: 'abcdef99', label: '', status: 'idle', orphan: false }]
+  await mount({ 'GET /shelf': () => shelf(UP, [session('pay', { helpers })]) })
+  assert.ok(text().includes('helper abcd'), 'empty label falls back to id prefix')
+})
+
+test('ask: each delivery code is shown in words', async () => {
+  // the shared sentences (shelf-core/ui/logic/answers.ts), as Kiro Crew shows them
+  const words = {
+    delivered: 'Message delivered to the conductor of pay.',
+    pending: 'Message queued: the conductor of pay is busy and CAO will deliver it when it is idle.',
+    failed: 'CAO could not deliver the message to the conductor of pay.',
+    unknown: 'CAO accepted the message for pay; its delivery could not be confirmed.',
+    something_new: 'CAO accepted the message for pay; its delivery could not be confirmed.'
+  }
+  for (const [delivery, said] of Object.entries(words)) {
+    await mount({
+      'GET /shelf': () => shelf(UP, [session('pay')]),
+      'POST /sessions/pay/ask': () => ({ delivery })
+    })
+    await type(input('Ask the conductor'), 'status?')
+    await click(button('Ask'))
+    assert.deepEqual(sent('/sessions/pay/ask')[0].body, { message: 'status?', conductor_id: 'c-pay' })
+    assert.ok(text().includes(said), `${delivery} -> ${said}`)
+    await act(async () => root.unmount())
+    root = null
+  }
+})
+
+// ----------------------------------------------------------------------------------------- stop
+test('stopping a working session needs the acknowledgement, then sends acknowledge_working', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay')]),
+    'POST /stop/plan': () => ({ plan_id: 'p1', sessions: [{ name: 'pay', last_active: 't', working: true, terminals: [] }] }),
+    'POST /stop/execute': () => ({ results: [{ name: 'pay', outcome: 'stopped' }] })
+  })
+  await click(button('Stop…'))
+  assert.equal(button('Stop session').disabled, true)
+  await click(button('Stop session'))
+  assert.equal(sent('/stop/execute').length, 0, 'nothing is sent before the tick')
+  await click(document.querySelector('[role=dialog] input[type=checkbox]'))
+  assert.equal(button('Stop session').disabled, false)
+  await click(button('Stop session'))
+  assert.equal(sent('/stop/execute')[0].body.sessions[0].acknowledge_working, true)
+  assert.ok(text().includes('pay: stopped'))
+})
+
+test('stopping an idle session: no acknowledgement asked or sent', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('idle1')]),
+    'POST /stop/plan': () => ({ plan_id: 'p2', sessions: [{ name: 'idle1', last_active: 't', working: false, terminals: [] }] }),
+    'POST /stop/execute': () => ({ results: [{ name: 'idle1', outcome: 'stopped' }] })
+  })
+  await click(button('Stop…'))
+  assert.equal(document.querySelector('[role=dialog] input[type=checkbox]'), null)
+  await click(button('Stop session'))
+  assert.ok(!('acknowledge_working' in sent('/stop/execute')[0].body.sessions[0]))
+})
+
+test('a skipped stop shows the outcome in words and the reason; a missing result is "not confirmed"', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('chg')]),
+    'POST /stop/plan': () => ({ plan_id: 'p3', sessions: [{ name: 'chg', last_active: 't', working: false, terminals: [] }] }),
+    'POST /stop/execute': () => ({ results: [{ name: 'chg', outcome: 'skipped_changed', message: 'last_active moved' }] })
+  })
+  await click(button('Stop…'))
+  await click(button('Stop session'))
+  assert.ok(text().includes('chg: skipped, it changed since the list was made (last_active moved)'))
+  await act(async () => root.unmount())
+
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('nr')]),
+    'POST /stop/plan': () => ({ plan_id: 'p4', sessions: [{ name: 'nr', last_active: 't', working: false, terminals: [] }] }),
+    'POST /stop/execute': () => ({ results: [] })
+  })
+  await click(button('Stop…'))
+  await click(button('Stop session'))
+  assert.ok(text().includes('nr: not confirmed'))
+  assert.ok(!text().includes('nr: done'))
+})
+
+// ---------------------------------------------------------------------------------------- start
+test('start: the notice names the session CAO started', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'cao-quiet-otter', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await click(button('Start'))
+  assert.equal(sent('/sessions')[0].body.working_directory, '/tmp/x')
+  assert.ok(text().includes('Started cao-quiet-otter'))
+})
+
+// --------------------------------------------------------------------------------------- answer
+function waitingShelf(lastActive = 't1') {
+  const waiter = { id: 'w1', label: 'helper-a', status: 'waiting_user_answer', last_active: lastActive }
+  return shelf(UP, [session('ap', { helpers: [waiter] })])
+}
+
+// Shaped like cao_shelf's token ("<status_generation>:<32 hex>"). The backend hashes CAO's whole
+// output; this model hashes the tail it serves, which is all the page sees. A test sets state.gen
+// to model a prompt CAO earned again at a later generation, and state.token = null for a prompt
+// with no readable text.
+const tokenOf = state =>
+  state.token !== undefined
+    ? state.token
+    : `${state.gen ?? 1}:${createHash('sha256').update(JSON.stringify(state.tail)).digest('hex').slice(0, 32)}`
+
+function promptRoute(state) {
+  return () => {
+    if (state.fail) throw new Error('CAO timed out')
+    return {
+      terminal_id: 'w1',
+      status: 'waiting_user_answer',
+      tail: state.tail,
+      suggested: state.suggested || [],
+      prompt_token: tokenOf(state)
+    }
+  }
+}
+
+test('suggested answers ({label, send}) render by label, are marked as sending at once, and send `send`', async () => {
+  const state = { tail: ['Running tool: rm -rf build', 'Allow? [y/n]'], suggested: [{ label: 'Approve', send: 'y' }, { label: 'Deny', send: 'n' }] }
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () => ({ delivered: true })
+  })
+  assert.ok(text().includes('helper-a asks: Allow? [y/n]'))
+  assert.ok(text().includes('Sends at once:'))
+  assert.ok(button('Approve') && button('Deny'))
+  assert.ok(text().includes('Last 2 lines') && text().includes('Running tool: rm -rf build'))
+  await click(button('Approve'))
+  assert.deepEqual(sent('/terminals/w1/answer')[0].body, {
+    answer: 'y',
+    expect_status: 'waiting_user_answer',
+    prompt_token: tokenOf(state)
+  })
+  assert.ok(text().includes('helper-a: answered'))
+})
+
+test('a malformed suggestion is not offered and does not break the page', async () => {
+  const state = { tail: ['Allow? [y/n]'], suggested: ['y', null, { label: 'Approve' }, { label: 'Deny', send: 'n' }] }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  assert.ok(button('Deny'))
+  assert.equal(button('Approve'), undefined)
+})
+
+test('a new question on the same terminal is read by the refresh and clears a typed answer', async () => {
+  const state = { tail: ['Running tool: rm -rf build', 'Allow? [y/n]'] }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  await type(input('Answer'), 'yes do it')
+  state.tail = ['Running tool: git push --force', 'Allow? [y/n]']
+  await tick(10000)
+  assert.ok(text().includes('git push --force'))
+  assert.equal(input('Answer').value, '')
+  assert.ok(text().includes('The question changed.'))
+  assert.equal(button('Answer').disabled, true)
+})
+
+test('a read error between two questions does not let the old typed answer through', async () => {
+  const state = { tail: ['Running tool: rm -rf build', 'Allow? [y/n]'] }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  await type(input('Answer'), 'y')
+
+  state.fail = true
+  await tick(10000)
+  assert.ok(text().includes('The question could not be read: CAO timed out'))
+  assert.equal(button('Answer').disabled, true, 'no answer while the question is unknown')
+
+  state.fail = false
+  state.tail = ['Running tool: git push --force', 'Allow? [y/n]']
+  await tick(10000)
+  assert.ok(text().includes('git push --force'))
+  assert.equal(input('Answer').value, '', 'the answer typed for the old question is gone')
+  assert.ok(text().includes('The question changed.'))
+})
+
+test('a read with no token between two questions does not let the old typed answer through', async () => {
+  // pr-review F1 on #1688: a draft for A, then a read while the terminal works, then B.
+  const state = { tail: ['Running tool: rm -rf build', 'Allow? [y/n]'] }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  await type(input('Answer'), 'y')
+
+  state.tail = []
+  state.token = null // no question on screen for one read
+  await tick(10000)
+  await type(input('Answer'), 'y') // typed while no question is shown
+
+  delete state.token
+  state.tail = ['Running tool: git push --force', 'Allow? [y/n]']
+  await tick(10000)
+  assert.ok(text().includes('git push --force'))
+  assert.equal(input('Answer').value, '', 'the answer typed for A is gone before B can be answered')
+  assert.ok(text().includes('The question changed.'))
+})
+
+test('the same question read again after an error keeps the typed answer', async () => {
+  const state = { tail: ['Allow? [y/n]'] }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  await type(input('Answer'), 'y')
+  state.fail = true
+  await tick(10000)
+  state.fail = false
+  await tick(10000)
+  assert.equal(input('Answer').value, 'y')
+  assert.ok(!text().includes('The question changed.'))
+  assert.equal(button('Answer').disabled, false)
+})
+
+test('the prompt is read again when the terminal moves (last_active), between refreshes', async () => {
+  const state = { tail: ['first?'] }
+  let lastActive = 't1'
+  await mount({ 'GET /shelf': () => waitingShelf(lastActive), 'GET /terminals/w1/prompt': promptRoute(state) })
+  const reads = () => calls.filter(c => c.path === '/terminals/w1/prompt').length
+  const before = reads()
+  state.tail = ['second?']
+  lastActive = 't2'
+  await tick(5000) // the shelf poll, not the prompt refresh
+  assert.ok(reads() > before)
+  assert.ok(text().includes('helper-a asks: second?'))
+})
+
+test('answering a terminal that is no longer waiting says nothing was sent', async () => {
+  const state = { tail: ['Allow? [y/n]'] }
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () => ({ error: { code: 'not_waiting', message: 'that terminal is no longer waiting' } })
+  })
+  await type(input('Answer'), 'y')
+  await click(button('Answer'))
+  assert.ok(text().includes('helper-a is no longer waiting. Nothing was sent.'))
+})
+
+// ------------------------------------------- the answer reaches the prompt read (Copilot P1 on #1676)
+test('prompt_changed: nothing was sent, the new question is read at once, the typed answer is gone', async () => {
+  const state = { tail: ['Running tool: rm -rf build', 'Allow? [y/n]'] }
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () => {
+      state.tail = ['Running tool: git push --force', 'Allow? [y/n]'] // B arrived before the click
+      return { error: { code: 'prompt_changed', message: 'the prompt changed since it was read' } }
+    }
+  })
+  const reads = () => calls.filter(c => c.path === '/terminals/w1/prompt').length
+  await type(input('Answer'), 'y')
+  const before = reads()
+  await click(button('Answer'))
+  await tick(0)
+  assert.ok(text().includes('helper-a asks something new. Nothing was sent.'))
+  assert.ok(reads() > before, 'read again at once, not at the next refresh')
+  assert.ok(text().includes('git push --force'))
+  assert.equal(input('Answer').value, '')
+  assert.ok(text().includes('The question changed.'))
+})
+
+test('the same text asked again (a new prompt_token) also clears a typed answer', async () => {
+  const state = { tail: ['Allow? [y/n]'], gen: 4 }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  await type(input('Answer'), 'y')
+  state.gen = 6
+  await tick(10000)
+  assert.equal(input('Answer').value, '')
+  assert.ok(text().includes('The question changed.'))
+})
+
+test('after an answer, the old question is not offered again until it is read again', async () => {
+  const state = { tail: ['Allow? [y/n]'], suggested: [{ label: 'Approve', send: 'y' }] }
+  let hold
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': () => (hold ? new Promise(() => {}) : promptRoute(state)()),
+    'POST /terminals/w1/answer': () => ({ delivered: true })
+  })
+  hold = true // the read after the answer does not come back
+  await click(button('Approve'))
+  await tick(0)
+  assert.equal(button('Approve'), undefined, 'the answered prompt is gone')
+  assert.equal(sent('/terminals/w1/answer').length, 1)
+})
+
+test('without a prompt_token there is no way to answer, and the page says why', async () => {
+  const state = { tail: ['Allow? [y/n]'], suggested: [{ label: 'Approve', send: 'y' }], token: null }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  await type(input('Answer'), 'y')
+  assert.equal(button('Answer').disabled, true)
+  assert.equal(button('Approve').disabled, true)
+  assert.ok(text().includes('The question has no readable text yet'))
+})
+
+test('already_answered: nothing was sent, the prompt is read again, the typed answer is gone', async () => {
+  const state = { tail: ['Allow? [y/n]'] }
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () => ({ error: { code: 'already_answered', message: 'answered' } })
+  })
+  const reads = () => calls.filter(c => c.path === '/terminals/w1/prompt').length
+  await type(input('Answer'), 'y')
+  const before = reads()
+  await click(button('Answer'))
+  await tick(0)
+  assert.ok(text().includes('helper-a was answered moments ago. Nothing was sent.'))
+  assert.ok(reads() > before)
+  assert.equal(input('Answer').value, '')
+})
+
+// -------------------------------------------------------------------- host timer and count line
+test('after unmount, every interval the page started has been stopped', async () => {
+  await mount({ 'GET /shelf': () => shelf(UP, [session('a')]) })
+  assert.ok(ticks.length > 0, 'the page started at least one interval')
+  await act(async () => root.unmount())
+  root = null
+  for (const t of ticks) {
+    assert.ok(t.stops >= 1, `interval (ms=${t.ms}) was stopped at least once`)
+  }
+})
+
+test('the header count line shows the tier counts and the stale threshold', async () => {
+  const data = shelf(UP, [session('a')])
+  data.counts.by_tier = { needs_you: 1, live: 2, parked: 3, stale: 0 }
+  data.thresholds.stale_hours = 24
+  await mount({ 'GET /shelf': () => data })
+  assert.ok(text().includes('Needs you: 1'), 'needs_you count')
+  assert.ok(text().includes('Live: 2'), 'live count')
+  assert.ok(text().includes('Parked: 3'), 'parked count')
+  assert.ok(text().includes('Stale, over 24 h: 0'), 'stale label with threshold')
+})
+
+// ------------------------------------------------------------------ start: model field (phase 2a)
+test('start with a model: the body includes model', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'cao-m1', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await type(input('Model (optional)'), 'claude-sonnet-4-20250514')
+  await click(button('Start'))
+  const body = sent('/sessions')[0].body
+  assert.equal(body.model, 'claude-sonnet-4-20250514')
+  assert.equal(body.working_directory, '/tmp/x')
+  assert.ok(text().includes('Started cao-m1'))
+})
+
+test('start with an empty model: no model key in the body', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'cao-m2', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await click(button('Start'))
+  const body = sent('/sessions')[0].body
+  assert.ok(!('model' in body), 'no model key when empty')
+})
+
+test('start with a bad model: Start is disabled with the shared text', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'x', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await type(input('Model (optional)'), 'bad model!')
+  assert.ok(text().includes('Letters, digits, dot, underscore, colon, slash and dash only'))
+  assert.equal(button('Start').disabled, true)
+})
+
+test('start: model_honored false keeps the dialog open with the shared notice', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'cao-m3', conductor_id: 'c1', model_honored: false })
+  })
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await type(input('Model (optional)'), 'some-model')
+  await click(button('Start'))
+  assert.ok(text().includes('did not apply the model'), 'shows the shared notice')
+  assert.ok(text().includes('some-model'), 'names the model')
+  assert.ok(button('Close'), 'dialog stays open with Close')
+})
+
+// ------------------------------------------------------------- start: model accessible name (item 3)
+test('model input has an accessible name via a label element', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'x', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  const label = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Model (optional)')
+  assert.ok(label, 'a label with text "Model (optional)" exists')
+  const modelInput = document.getElementById(label.htmlFor)
+  assert.ok(modelInput, 'the label points to an input via htmlFor/id')
+  assert.equal(modelInput.tagName, 'INPUT')
+})
+
+test('a bad model marks the input aria-invalid and aria-describedby points at the error', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 'x', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  const modelInput = input('Model (optional)')
+  await type(modelInput, 'bad model!')
+  assert.equal(modelInput.getAttribute('aria-invalid'), 'true')
+  const describedBy = modelInput.getAttribute('aria-describedby')
+  assert.ok(describedBy, 'aria-describedby is set when invalid')
+  const errorEl = document.getElementById(describedBy)
+  assert.ok(errorEl, 'the described-by id points to an element')
+  assert.ok(errorEl.textContent.length > 0, 'the error element has text')
+})

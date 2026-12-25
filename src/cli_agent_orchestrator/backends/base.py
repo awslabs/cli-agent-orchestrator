@@ -8,7 +8,7 @@ import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 
@@ -17,6 +17,15 @@ class TerminalBackendError(Exception):
     """Base exception for terminal backend operations."""
 
     pass
+
+
+class InputNotSentError(TerminalBackendError):
+    """A delivery failed before any text reached the terminal.
+
+    Resending cannot duplicate it, so a queued message may be retried
+    (reply-delivery-failure D4). Any other failure while sending is treated as
+    "may have arrived".
+    """
 
 
 class TerminalNotFoundError(TerminalBackendError):
@@ -90,6 +99,8 @@ class TerminalBackend(ABC):
         terminal_id: str,
         working_directory: Optional[str] = None,
         extra_env: Optional[Dict[str, str]] = None,
+        *,
+        extra_labels: Optional[Mapping[str, str]] = None,
     ) -> str:
         """Create a new terminal session with an initial window.
 
@@ -98,6 +109,9 @@ class TerminalBackend(ABC):
             window_name: Name for the initial window/tab
             terminal_id: Unique terminal identifier to inject into the environment
             working_directory: Optional starting directory
+            extra_labels: Optional labels a backend that has labels attaches to the
+                terminal (the herdr-app backend writes them in the same
+                ``terminal.run`` call). Backends without labels accept and ignore it.
 
         Returns:
             The actual window name assigned by the backend
@@ -209,6 +223,8 @@ class TerminalBackend(ABC):
         working_directory: Optional[str] = None,
         window_shell: Optional[str] = None,
         extra_env: Optional[Dict[str, str]] = None,
+        *,
+        extra_labels: Optional[Mapping[str, str]] = None,
     ) -> str:
         """Create a new window/tab in an existing session.
 
@@ -218,6 +234,9 @@ class TerminalBackend(ABC):
             terminal_id: Unique terminal identifier to inject into the environment
             working_directory: Optional starting directory
             window_shell: Optional shell command to run instead of default shell
+            extra_labels: Optional labels a backend that has labels attaches to the
+                terminal (the herdr-app backend writes them in the same
+                ``terminal.run`` call). Backends without labels accept and ignore it.
 
         Returns:
             The actual window name assigned by the backend
@@ -289,6 +308,20 @@ class TerminalBackend(ABC):
             f"{type(self).__name__} does not implement exact-terminal cleanup",
         )
 
+    def adopt_terminal_window(self, terminal_id: str, session_name: str, window_name: str) -> None:
+        """Stamp ``terminal_id`` on a live window that carries no terminal id (#663).
+
+        For an operator who recreated a terminal's window by hand: afterwards
+        :meth:`cleanup_terminal_exact` can prove the window is this terminal's.
+        Implementations must refuse (``ValueError``) when the name does not
+        resolve to exactly one window, when that window already carries a
+        different id, or when another object already carries ``terminal_id``.
+
+        The default raises ``NotImplementedError``: a backend without exact
+        identity has nothing to stamp.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot adopt a terminal window")
+
     # --- Input ---
 
     @abstractmethod
@@ -300,6 +333,7 @@ class TerminalBackend(ABC):
         enter_count: int = 1,
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
+        pre_write_hook: Optional[Callable[[], None]] = None,
     ) -> None:
         """Send text input to a window.
 
@@ -319,6 +353,18 @@ class TerminalBackend(ABC):
             submit_delay: Seconds to wait after pasting before sending Enter, so
                 a TUI (e.g. Claude Code's Ink renderer) finishes processing the
                 paste before submission. Backends without a paste step may ignore.
+            pre_write_hook: Optional callback, invoked synchronously on the
+                calling thread exactly once, at the last point before this call
+                first writes to the pane: after any preparation that cannot
+                make the application read input (tmux: after ``load-buffer``,
+                immediately before ``paste-buffer``). A backend with no later
+                point calls it immediately before its first write. It is not
+                called when the call fails, or has nothing to write, before
+                that point. ``dispatch_input`` uses it to sample its dispatch
+                boundary as late as possible (#709), and keeps an earlier
+                sample for a backend that never calls it. The hook must not
+                raise: backends do not guard the call, so an exception
+                propagates and nothing is written.
         """
         ...
 
@@ -478,6 +524,15 @@ class TerminalBackend(ABC):
         """Focus ``target`` (from ``prepare_web_attach_input``) so input reaches it."""
         return None
 
+    def release_web_input(self, target: str) -> None:
+        """End the input turn ``focus_web_input`` began, once the frame was read.
+
+        Called after every successful ``focus_web_input``, when the client has
+        read the input frame. A backend that holds something across the turn
+        (herdr: a lock shared with its web views) releases it here.
+        """
+        return None
+
     # --- Pipe-pane (logging) ---
 
     @abstractmethod
@@ -515,6 +570,18 @@ class TerminalBackend(ABC):
         instead of using pipe-pane file watching.
 
         Default is False (pipe-pane based delivery).
+        """
+        return False
+
+    def event_inbox_confirms_submit(self) -> bool:
+        """Whether inbox deliveries on this event-inbox backend run the submit confirmation.
+
+        The confirmation (``InboxService._confirm_submitted``) blocks for up to
+        its timeout per attempt. True means this backend's inbox service calls
+        ``deliver_pending`` off the event loop, so blocking there is safe.
+
+        Default is False: the herdr TUI inbox service delivers on its event
+        loop. Backends without an event inbox always confirm and ignore this.
         """
         return False
 
@@ -587,5 +654,17 @@ class TerminalBackend(ABC):
         """Query native agent status if the backend has agent awareness.
 
         Returns None if unsupported — caller falls back to pane content parsing.
+        """
+        return None
+
+    def set_waiting_counts(self, counts: Mapping[str, int], *, complete: bool = False) -> None:
+        """Publish how many workers each terminal waits on, where the backend can show it.
+
+        ``counts`` maps a CAO terminal id to the number of its open delegation
+        edges; 0 means it waits on nothing. With ``complete`` the mapping lists
+        every terminal that waits, so a terminal missing from it waits on
+        nothing. Best-effort: it logs what it cannot write and never raises.
+
+        Default: does nothing, for backends that have nowhere to show it.
         """
         return None

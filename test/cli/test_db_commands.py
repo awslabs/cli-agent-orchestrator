@@ -21,6 +21,7 @@ from cli_agent_orchestrator.cli.commands import db as db_commands
 from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.clients import schema_migrations as migrations
 from cli_agent_orchestrator.utils import server_lock
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 parametrize = pytest.mark.parametrize
 
@@ -42,7 +43,7 @@ def invoke(*args):
 
 
 def record(path, version=1, state="applied", backup_path=None, name="baseline_2_5"):
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         connection.execute(migrations.CREATE_RECORD)
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -64,7 +65,7 @@ def record(path, version=1, state="applied", backup_path=None, name="baseline_2_
 def test_status_classifies_without_changing_file_or_lock(
     db_path, monkeypatch, layout, classification
 ):
-    with sqlite3.connect(db_path) as connection:
+    with closing_transaction(sqlite3.connect(db_path)) as connection:
         if layout in ("legacy", "versioned", "newer", "started"):
             connection.execute("CREATE TABLE terminals (id INTEGER)")
         elif layout == "foreign":
@@ -98,7 +99,7 @@ def test_status_distinguishes_non_rerunnable_started_step(db_path, monkeypatch):
     step = migrations.Migration(2, "second", lambda connection: None, True, False)
     monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, step))
     monkeypatch.setattr(migrations, "HEAD", 2)
-    with sqlite3.connect(db_path) as connection:
+    with closing_transaction(sqlite3.connect(db_path)) as connection:
         connection.execute("CREATE TABLE terminals (id INTEGER)")
     record(db_path, 2, "started", "backup.db", "second")
     result = invoke("status", "--json")
@@ -133,7 +134,7 @@ def test_status_does_not_create_database_directory(tmp_path, monkeypatch):
 )
 def test_status_reports_unreadable_or_malformed_database(db_path, contents, classification):
     if contents is None:
-        with sqlite3.connect(db_path) as connection:
+        with closing_transaction(sqlite3.connect(db_path)) as connection:
             connection.execute("CREATE TABLE cao_schema_migrations (version INTEGER)")
     else:
         db_path.write_bytes(contents)
@@ -148,7 +149,7 @@ def test_status_reports_unreadable_or_malformed_database(db_path, contents, clas
 
 
 def test_status_keeps_retryable_sqlite_failure_unreadable(db_path, monkeypatch):
-    with sqlite3.connect(db_path) as connection:
+    with closing_transaction(sqlite3.connect(db_path)) as connection:
         connection.execute("CREATE TABLE terminals (id INTEGER)")
     busy = sqlite3.OperationalError("database is locked")
     busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
@@ -169,7 +170,7 @@ def test_status_keeps_retryable_sqlite_failure_unreadable(db_path, monkeypatch):
 
 
 def test_status_keeps_too_new_when_migration_records_are_malformed(db_path):
-    with sqlite3.connect(db_path) as connection:
+    with closing_transaction(sqlite3.connect(db_path)) as connection:
         connection.execute(
             "CREATE TABLE cao_schema_migrations (version INTEGER, name TEXT, state TEXT, "
             "cao_version TEXT, backup_path TEXT)"
@@ -185,7 +186,7 @@ def test_status_keeps_too_new_when_migration_records_are_malformed(db_path):
 
 
 def test_status_records_busy_after_classification_is_unreadable(db_path, monkeypatch):
-    with sqlite3.connect(db_path) as connection:
+    with closing_transaction(sqlite3.connect(db_path)) as connection:
         connection.execute("CREATE TABLE terminals (id INTEGER)")
     busy = sqlite3.OperationalError("database is locked")
     busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
@@ -218,9 +219,9 @@ def test_status_preserves_backup_listing_and_schema_errors(db_path, monkeypatch)
 
 
 def test_status_real_sqlite_write_lock_is_unreadable(db_path):
-    with sqlite3.connect(db_path) as connection:
+    with closing_transaction(sqlite3.connect(db_path)) as connection:
         connection.execute("CREATE TABLE terminals (id INTEGER)")
-    with sqlite3.connect(db_path) as writer:
+    with closing_transaction(sqlite3.connect(db_path)) as writer:
         writer.execute("BEGIN EXCLUSIVE")
         writer.execute("INSERT INTO terminals VALUES (1)")
         result = invoke("status", "--json")
@@ -338,7 +339,7 @@ def test_lock_pid_respects_lower_python_integer_digit_limit(db_path):
 
 
 def test_status_opens_sqlite_read_only(db_path, monkeypatch):
-    with sqlite3.connect(db_path) as connection:
+    with closing_transaction(sqlite3.connect(db_path)) as connection:
         connection.execute("CREATE TABLE terminals (id INTEGER)")
     original = sqlite3.connect
 
@@ -354,7 +355,7 @@ def test_status_opens_sqlite_read_only(db_path, monkeypatch):
 def test_backups_dry_run_and_apply_preserves_references(db_path, monkeypatch, tmp_path):
     old, middle, new, newest = [snapshot(db_path, index) for index in range(1, 5)]
     record(db_path, state="started", backup_path=str(old))
-    with sqlite3.connect(db_path) as connection:
+    with closing_transaction(sqlite3.connect(db_path)) as connection:
         connection.execute(
             "CREATE TABLE cao_schema_migration_backups (target_version INTEGER, from_version INTEGER, "
             "backup_path TEXT, change_counter INTEGER)"
@@ -418,7 +419,7 @@ def test_moved_home_preserves_started_and_backup_table_references(db_path):
         state="started",
         backup_path=str(previous_directory / first.name),
     )
-    with sqlite3.connect(db_path) as connection:
+    with closing_transaction(sqlite3.connect(db_path)) as connection:
         connection.execute("CREATE TABLE cao_schema_migration_backups (backup_path TEXT)")
         connection.execute(
             "INSERT INTO cao_schema_migration_backups VALUES (?)",
@@ -515,7 +516,7 @@ def test_backups_apply_refuses_database_without_migration_records(db_path, layou
     if layout == "zero-byte":
         db_path.write_bytes(b"")
     else:
-        with sqlite3.connect(db_path) as connection:
+        with closing_transaction(sqlite3.connect(db_path)) as connection:
             if layout == "legacy":
                 connection.execute("CREATE TABLE terminals (id INTEGER)")
     older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
@@ -534,7 +535,7 @@ def test_backups_apply_refuses_database_without_migration_records(db_path, layou
 
 
 def test_backups_apply_refuses_empty_migration_record_table(db_path):
-    with sqlite3.connect(db_path) as connection:
+    with closing_transaction(sqlite3.connect(db_path)) as connection:
         connection.execute(migrations.CREATE_RECORD)
     first, middle, newest = [snapshot(db_path, index) for index in range(1, 4)]
     first.parent.mkdir()

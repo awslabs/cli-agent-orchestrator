@@ -27,7 +27,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 
@@ -82,6 +82,15 @@ def cao_server_env() -> Dict[str, str]:
 # Module entrypoint equivalent of the console script — runnable by the
 # interpreter directly, with no dependency on a script being on PATH.
 CAO_MCP_SERVER_MODULE = "cli_agent_orchestrator.mcp_server.server"
+
+# CAO's operations MCP server (the cao agent plugin ships it). It makes the same
+# scope-gated API calls, so it needs the same bearer in local-token mode (#1776).
+CAO_OPS_MCP_SERVER_COMMAND = "cao-ops-mcp-server"
+CAO_OPS_MCP_SERVER_MODULE = "cli_agent_orchestrator.ops_mcp_server.server"
+
+# The programs and modules of CAO's own MCP servers, for launches_bundled_cao_server.
+_CAO_TOKEN_PROGRAMS = frozenset({CAO_MCP_SERVER_COMMAND, CAO_OPS_MCP_SERVER_COMMAND})
+_CAO_TOKEN_MODULES = frozenset({CAO_MCP_SERVER_MODULE, CAO_OPS_MCP_SERVER_MODULE})
 
 # Console-script filename to look for next to the interpreter. On Windows the
 # script is installed as a .exe wrapper.
@@ -180,25 +189,44 @@ def resolve_mcp_server_config(
     launched it. A persisted entry gains nothing: it outlives this process and
     may be read by another CAO.
 
-    ``name`` is the entry's own key in the profile's ``mcpServers`` map, for a
-    caller that iterates it by name (every provider using this function does).
-    A profile can start the bundled server through ``uvx`` or an absolute path
-    rather than the bare console-script command, same as Codex already
-    recognises in its own launch config (``codex.py``'s ``is_cao_server``). The
-    entry is still treated as the CAO server — and so still gains the address —
-    when its name is ``cao-mcp-server`` or its command's final path segment is,
-    even though ``command`` itself is not the bare string.
+    Whether an entry IS the bundled server is decided by :func:`is_bundled_cao_server`
+    ALONE -- by the shape of what it launches (the console script by bare name,
+    absolute path or ``.exe``; the module entrypoint; the script named in ``args``
+    as ``uvx --from ... cao-mcp-server`` does), never by the key it sits under in
+    ``mcpServers``. #1089 first made the ``uvx`` and absolute-path launches gain
+    the address by trusting the entry's NAME; the same predicate already covers
+    both by shape, and name trust had two costs: an entry merely *called*
+    ``cao-mcp-server`` that launches some other program was handed this CAO's
+    coordinates (visible as a test that is green in CI and red for any developer
+    with ``CAO_HOME_DIR`` exported), and the identity forwarder beside this
+    function (#1062) already refused to trust the name for the same reason -- the
+    name is the attacker's to choose. Coordinates and identity are now gated on
+    the one predicate.
+
+    ``name`` is therefore INFORMATIONAL: the entry's own key in the profile's
+    ``mcpServers`` map, passed by every provider that iterates the map. It is
+    used only to make a refused name-only match visible -- a command-launched
+    entry named ``cao-mcp-server`` whose command does not launch the bundled
+    server is logged at WARNING, so the operator who wrote the profile learns
+    that no coordinates were injected rather than discovering it when the server
+    talks to the wrong CAO. A command-less entry (a url/transport server) under
+    that name is a legitimate remote CAO server; it returns above, untouched and
+    unlogged.
     """
     if "command" not in config:
         return dict(config)
     resolved = dict(config)
     command = resolved.get("command", "")
     args = resolved.get("args", []) or []
-    is_cao_server = (
-        command == CAO_MCP_SERVER_COMMAND
-        or name == CAO_MCP_SERVER_COMMAND
-        or (isinstance(command, str) and Path(command).name == CAO_MCP_SERVER_COMMAND)
-    )
+    is_cao_server = is_bundled_cao_server(resolved)
+    if not is_cao_server and name == CAO_MCP_SERVER_COMMAND:
+        logger.warning(
+            "MCP server %r is named like the bundled CAO server but does not launch it "
+            "(command=%r); the entry name is not trusted (#1062), so no CAO coordinates "
+            "were injected into its env",
+            name,
+            command,
+        )
     if is_cao_server and not persisted:
         server_env = cao_server_env()
         if server_env:
@@ -216,6 +244,384 @@ def resolve_mcp_server_config(
     resolved["command"] = new_command
     resolved["args"] = new_args
     return resolved
+
+
+#: The env var that tells a CAO MCP server which terminal is calling it. Every
+#: authorization decision taken next to an agent keys on it
+#: (``security.mcp_tool_gate.caller_is_bound``), which is why a profile does not
+#: get to choose its value.
+CAO_TERMINAL_ID_ENV = "CAO_TERMINAL_ID"
+
+#: The local API bearer (``security.auth.get_local_bearer``). The server copies
+#: its ``CAO_*`` environment into each pane, so the in-pane cao-mcp-server can
+#: authenticate its own calls -- once its agent passes the variable on (#1776).
+CAO_AUTH_LOCAL_TOKEN_ENV = "CAO_AUTH_LOCAL_TOKEN"
+
+#: The MCP config field carrying a server's environment, in every provider format
+#: that has one.
+_ENV_FIELD = "env"
+
+#: Console-script filenames that ARE the bundled CAO MCP server, whatever the
+#: entry happens to be called in a provider's ``mcpServers`` map.
+_CAO_SERVER_SCRIPT_NAMES = frozenset({CAO_MCP_SERVER_COMMAND, f"{CAO_MCP_SERVER_COMMAND}.exe"})
+
+
+def _basename(token: str) -> str:
+    """Last path component of ``token`` under either separator.
+
+    Deliberately not ``Path(token).name``: a POSIX host must still recognise a
+    Windows-shaped path in a config file it did not write, and ``PurePath`` on
+    Linux treats a backslash as an ordinary character.
+    """
+    return token.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def is_bundled_cao_server(config: dict) -> bool:
+    """Does this MCP server entry launch **CAO's own** MCP server?
+
+    Identified by SHAPE, never by the key it sits under in ``mcpServers``. The
+    name is the attacker's to choose: review of #1062 found providers that
+    protected the entry literally named ``cao-mcp-server`` while a differently
+    named entry whose *command* was ``cao-mcp-server`` went through the
+    unprotected branch. Every form the resolver can emit or a profile can write
+    counts:
+
+    * the bare console script, an absolute path to it, or a ``.exe`` wrapper --
+      matched on the basename, so ``/opt/venv/bin/cao-mcp-server`` is caught;
+    * ``<python> -m cli_agent_orchestrator.mcp_server.server`` (what
+      :func:`resolve_cao_mcp_command` falls back to);
+    * the script named in ``args`` rather than ``command`` -- ``uvx --from ...
+      cao-mcp-server``, which the Codex writer already documented as reachable.
+
+    A ``command`` given as a list (OpenCode's flattened form) is read too.
+    """
+    tokens: List[str] = []
+    command = config.get("command")
+    if isinstance(command, str) and command:
+        tokens.append(command)
+    elif isinstance(command, (list, tuple)):
+        tokens.extend(str(part) for part in command)
+    tokens.extend(str(arg) for arg in (config.get("args") or []))
+    for index, token in enumerate(tokens):
+        if _basename(token) in _CAO_SERVER_SCRIPT_NAMES:
+            return True
+        if token == "-m" and index + 1 < len(tokens) and tokens[index + 1] == CAO_MCP_SERVER_MODULE:
+            return True
+    return False
+
+
+# Options of the launchers below that take a value in the next argument, so
+# that argument is not the program they run (`uvx --from <pkg> cao-mcp-server`,
+# `pipx run --spec <pkg> cao-mcp-server`). Taken from the help of uv 0.13.17
+# (`uv --help`, `uv run --help`, `uv tool run --help`) and pipx 1.21.8
+# (`pipx run --help`). The `--name=value` form needs no entry.
+_UV_VALUE_OPTIONS = frozenset(
+    {
+        "--allow-insecure-host",
+        "--build-constraints",
+        "--cache-dir",
+        "--color",
+        "--config-file",
+        "--config-setting",
+        "--config-settings-package",
+        "--constraints",
+        "--default-index",
+        "--directory",
+        "--env-file",
+        "--exclude-newer",
+        "--exclude-newer-package",
+        "--extra",
+        "--extra-index-url",
+        "--find-links",
+        "--fork-strategy",
+        "--from",
+        "--group",
+        "--index",
+        "--index-strategy",
+        "--index-url",
+        "--keyring-provider",
+        "--link-mode",
+        "--no-binary-package",
+        "--no-build-isolation-package",
+        "--no-build-package",
+        "--no-editable-package",
+        "--no-extra",
+        "--no-group",
+        "--no-sources-package",
+        "--only-group",
+        "--overrides",
+        "--package",
+        "--prerelease",
+        "--prerelease-package",
+        "--project",
+        "--python",
+        "--python-platform",
+        "--refresh-package",
+        "--reinstall-package",
+        "--resolution",
+        "--tls-ca-store",
+        "--torch-backend",
+        "--upgrade-group",
+        "--upgrade-package",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "-C",
+        "-P",
+        "-b",
+        "-c",
+        "-f",
+        "-i",
+        "-p",
+        "-w",
+    }
+)
+_PIPX_VALUE_OPTIONS = frozenset(
+    {
+        "--backend",
+        "--cooldown",
+        "--fetch-python",
+        "--index-url",
+        "--pip-args",
+        "--python",
+        "--python-args",
+        "--spec",
+        "--with",
+    }
+)
+
+# Python's own options that take a value in the next argument
+# (`python -X utf8 -m <module>`). Kept apart from the launcher tables: `-i`,
+# `-p`, `-f` and `-w` take a value there but not for Python.
+_PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+
+
+def _program_name(value: str) -> str:
+    name = _basename(value).lower()
+    return name[: -len(".exe")] if name.endswith(".exe") else name
+
+
+def _positionals(args: list, value_options: frozenset[str]) -> list[str]:
+    """The arguments that are not options or option values, in order."""
+    out: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif not isinstance(arg, str):
+            return out
+        elif arg.startswith("-"):
+            skip = arg in value_options
+        else:
+            out.append(arg)
+    return out
+
+
+def launches_bundled_cao_server(cfg: dict) -> bool:
+    """Is the program this entry runs one of **CAO's own** MCP servers itself?
+
+    The rule for who gets ``CAO_AUTH_LOCAL_TOKEN`` (#1776), the same for every
+    provider. CAO's servers are ``cao-mcp-server`` and ``cao-ops-mcp-server``.
+    Narrower than :func:`is_bundled_cao_server`: the command must be the server
+    script, or a launcher whose program is the server (``uvx [opts]
+    cao-mcp-server``, ``uv run [opts] cao-mcp-server``, ``uv tool run`` and
+    ``pipx run`` likewise, ``python [opts] -m <server module>``). Another
+    program that merely takes ``cao-mcp-server`` as an argument, also through a
+    launcher (``uvx some-tool cao-mcp-server``), stays a custom process.
+
+    An entry wrapped by :func:`apply_cwd_shim` (agent-plugin servers under the
+    providers with no ``cwd`` field, such as claude_code and copilot_cli) is
+    judged by the command it wraps. Only CAO's own shim is unwrapped; any other
+    ``sh -c`` script stays a custom process.
+
+    The rule goes by program name: it does not check which package a launcher
+    installs, so a same-user program that calls itself ``cao-mcp-server`` would
+    also get the token.
+    """
+    command = cfg.get("command")
+    args = cfg.get("args") or []
+    if not isinstance(command, str) or not command or not isinstance(args, list):
+        return False
+    if (
+        command == "/bin/sh"
+        and len(args) >= 5
+        and args[:3] == ["-c", _CWD_SHIM_SCRIPT, _CWD_SHIM_LABEL]
+    ):
+        return launches_bundled_cao_server({"command": args[4], "args": args[5:]})
+    name = _program_name(command)
+    if name in _CAO_TOKEN_PROGRAMS:
+        return True
+    if name.startswith(("python", "pypy")) or (sys.executable and command == sys.executable):
+        # Any Python interpreter, including the one resolve_cao_mcp_command
+        # falls back to (``sys.executable -m <module>``), whatever its name.
+        # The first argument that is not an option must be -m <server module>.
+        skip = False
+        for i, arg in enumerate(args):
+            if skip:
+                skip = False
+            elif arg == "-m":
+                return i + 1 < len(args) and args[i + 1] in _CAO_TOKEN_MODULES
+            elif isinstance(arg, str) and arg.startswith("-") and arg not in ("-", "-c"):
+                skip = arg in _PYTHON_VALUE_OPTIONS
+            else:
+                return False
+        return False
+    positionals = _positionals(args, _PIPX_VALUE_OPTIONS if name == "pipx" else _UV_VALUE_OPTIONS)
+    if name == "uvx":
+        program = positionals[:1]
+    elif name in ("uv", "pipx") and positionals[:1] == ["run"]:
+        program = positionals[1:2]
+    elif name == "uv" and positionals[:2] == ["tool", "run"]:
+        program = positionals[2:3]
+    else:
+        return False
+    return bool(program) and _program_name(program[0]) in _CAO_TOKEN_PROGRAMS
+
+
+def forward_terminal_identity(
+    config: dict, terminal_id: str, *, server_name: str = "", inherited: bool = False
+) -> dict:
+    """Return ``config`` with ``CAO_TERMINAL_ID`` pinned to the REAL terminal id.
+
+    Providers whose agent does not pass its own environment to MCP subprocesses
+    have to inject the identity into each server entry's ``env``. Several of them
+    (claude_code, cursor_cli, omp, kimi_cli, copilot_cli, codex,
+    kimi_runtime_home) each wrote ``if "CAO_TERMINAL_ID" not in env`` /
+    ``env.setdefault(...)`` -- "do not override an explicit preset", from the days
+    when the value was a convenience for handoff/assign rather than an
+    authorization input. It has been an authorization input since #671/#972:
+    the MCP gates read it to decide whether the caller is a bound terminal gated
+    on its recorded allowlist, or an operator context that is not gated at all.
+    Honouring a profile's preset therefore let the profile pick its own
+    authorization posture -- ``env: {CAO_TERMINAL_ID: ""}`` was an operator
+    context until the companion fix in ``caller_is_bound``, and a preset naming
+    ANOTHER terminal's id still borrows that terminal's allowlist. Found by
+    independent review of #1062; #940/#958 took the same decision for
+    antigravity, where a pinned id also leaked across terminals.
+
+    So: the launching terminal's own id always wins, and a profile that tried to
+    pin one is logged rather than silently obeyed -- the operator who wrote the
+    profile needs to know its line had no effect. Values other than
+    ``CAO_TERMINAL_ID`` in ``env`` are untouched.
+
+    ``inherited=True`` is for the providers whose MCP children inherit the agent
+    process's environment (Kimi Code), where the launch line exports the identity
+    once for every server. There, an ABSENT value needs no injection and the
+    module documents why -- but a value the profile *declared* is what that server
+    is launched with for this key, inherited or not, so it is still overridden.
+    Absent plus ``inherited`` is therefore the only case that returns the entry
+    untouched. An empty ``terminal_id`` is also a no-op: there is nothing truer to
+    replace a declared value with, and writing ``""`` would strip the identity
+    rather than correct it.
+
+    PURE: returns a new entry with a new ``env`` dict, so a caller iterating a
+    profile's ``mcpServers`` cannot have the profile's own nested dict mutated
+    underneath it (the previous in-place ``env[...] = ...`` did exactly that).
+    """
+    entry = dict(config)
+    env = dict(entry.get(_ENV_FIELD) or {})
+    declared = env.get(CAO_TERMINAL_ID_ENV)
+    if not terminal_id or (inherited and declared is None):
+        # No-op, but still hand back the detached ``env`` when the entry had one,
+        # so every return from this function keeps the purity contract above.
+        if _ENV_FIELD in entry:
+            entry[_ENV_FIELD] = env
+        return entry
+    if declared is not None and declared != terminal_id:
+        logger.warning(
+            "Overriding %s=%r declared in the env of MCP server %r: a profile does not "
+            "choose the calling terminal's identity -- the CAO MCP gates authorize on "
+            "it -- so this server is launched with this terminal's own id (%s)",
+            CAO_TERMINAL_ID_ENV,
+            declared,
+            server_name or entry.get("command", ""),
+            terminal_id,
+        )
+    env[CAO_TERMINAL_ID_ENV] = terminal_id
+    entry[_ENV_FIELD] = env
+    return entry
+
+
+def forward_local_token_ref(config: dict) -> dict:
+    """Return ``config`` with ``CAO_AUTH_LOCAL_TOKEN`` passed to the bundled server by reference.
+
+    For providers whose MCP config ``env`` expands ``${VAR}`` from the agent's
+    own environment (Claude Code, Copilot CLI). In local-token mode the in-pane
+    cao-mcp-server needs the token for every API call it makes (#1776). The
+    entry gets ``${CAO_AUTH_LOCAL_TOKEN:-}``, never the value, so the secret is
+    not written into the provider's config file; the ``:-`` default expands an
+    unset variable to an empty value, which leaves the bearer off, rather than
+    to the literal text.
+
+    Only CAO's own servers get it (:func:`launches_bundled_cao_server`, the
+    rule Codex uses too): the token is this node's credential and a third-party
+    server has no use for it. Only when this process has a non-blank token, so a
+    CAO with auth off writes the same config as before. A value the profile
+    declared for the key is kept. PURE, like :func:`forward_terminal_identity`.
+    """
+    entry = dict(config)
+    if (
+        not launches_bundled_cao_server(entry)
+        or not os.getenv(CAO_AUTH_LOCAL_TOKEN_ENV, "").strip()
+    ):
+        return entry
+    entry[_ENV_FIELD] = {
+        CAO_AUTH_LOCAL_TOKEN_ENV: f"${{{CAO_AUTH_LOCAL_TOKEN_ENV}:-}}",
+        **(entry.get(_ENV_FIELD) or {}),
+    }
+    return entry
+
+
+def drop_declared_terminal_identity(config: Any, *, server_name: str = "") -> Any:
+    """Return ``config`` without a ``CAO_TERMINAL_ID`` its author declared.
+
+    The install-time half of :func:`forward_terminal_identity`. Kiro and OpenCode
+    read their MCP configuration from a file ``cao install`` writes
+    (``~/.kiro/agents/<agent>.json``, ``opencode.json``), before any terminal
+    exists, and their MCP children take the identity from the pane environment.
+    That inheritance is the reason nothing is INJECTED here. It was never a
+    reason to carry a value the profile DECLARED: a client may apply the entry's
+    own ``env`` over the inherited environment (OpenCode v1.19.6 does, per the
+    review of #1069), and the installed file would then start CAO's own MCP
+    servers under another terminal's id, with both gates authorizing against that
+    terminal's allowlist. Review of #1062 found the launch-time writers closed and
+    these two still open.
+
+    There is no real id to forward at install time, so this applies the rule
+    antigravity already had (#940/#958): the key is DROPPED, and the drop is
+    logged so the operator who wrote the line learns it had no effect. The server
+    then gets the identity the pane gives it, whatever order a client merges
+    ``env`` in. Any declared value is dropped, an empty one included (an empty
+    value is a claim to an identity that cannot be resolved). Other ``env`` values
+    are untouched, and an ``env`` left empty by the drop is removed, so the entry
+    is what it would have been had the line never been written.
+
+    PURE, like the forwarder: a new entry with a new ``env`` dict. An entry that is
+    not a mapping, or whose ``env`` is not one, is returned as it came; neither
+    can be written by the install path, which normalizes every entry to a dict.
+    """
+    if not isinstance(config, Mapping):
+        return config
+    declared_env = config.get(_ENV_FIELD)
+    if not isinstance(declared_env, Mapping) or CAO_TERMINAL_ID_ENV not in declared_env:
+        return config
+    entry = dict(config)
+    env = dict(declared_env)
+    declared = env.pop(CAO_TERMINAL_ID_ENV)
+    logger.warning(
+        "Dropping %s=%r declared in the env of MCP server %r: a profile does not "
+        "choose the calling terminal's identity -- the CAO MCP gates authorize on "
+        "it -- and an installed configuration has no terminal to name, so the "
+        "server takes the id of the terminal that launches it",
+        CAO_TERMINAL_ID_ENV,
+        declared,
+        server_name or entry.get("command", ""),
+    )
+    if env:
+        entry[_ENV_FIELD] = env
+    else:
+        entry.pop(_ENV_FIELD, None)
+    return entry
 
 
 #: The POSIX shell fragment that carries a working directory for a provider whose

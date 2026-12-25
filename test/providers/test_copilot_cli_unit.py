@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.copilot_cli import CopilotCliProvider
 
@@ -409,6 +410,51 @@ class TestCopilotCliProviderCommand:
 
         assert "--deny-tool" in parts
         assert "shell" in parts
+
+    @pytest.mark.parametrize(
+        ("allowed_tools", "gated", "shell"),
+        [
+            ([], True, False),
+            (["@builtin", "fs_read", "fs_list", "@cao-mcp-server"], True, False),
+            (["execute_bash", "fs_*"], True, True),
+            (["execute_bash", "fs_read", "@cao-mcp-server", "@github-mcp-server"], True, True),
+            (["fs_read", "web_fetch", "@cao-mcp-server"], False, False),
+            (["execute_bash", "web_fetch"], False, True),
+            (["*"], False, True),
+            (None, False, True),
+        ],
+    )
+    @patch("cli_agent_orchestrator.providers.copilot_cli.CopilotCliProvider._supports_flag")
+    @patch(
+        "cli_agent_orchestrator.providers.copilot_cli.CopilotCliProvider._build_runtime_mcp_config"
+    )
+    @patch("cli_agent_orchestrator.providers.copilot_cli.get_backend")
+    @patch.dict("os.environ", {}, clear=True)
+    def test_grant_without_web_fetch_disables_builtin_mcp_servers(
+        self, mock_tmux, mock_build_mcp, mock_supports_flag, allowed_tools, gated, shell
+    ):
+        """A grant without web_fetch loses the fetch tool and the built-in MCP servers.
+
+        A shell grant keeps URL access from the shell, as on the other
+        providers, so only the fetch tool is hidden. Without a shell, the
+        `url` rule blocks the fetch tool.
+        """
+        mock_supports_flag.return_value = True
+        mock_build_mcp.return_value = '{"mcpServers":{"cao-mcp-server":{"command":"x"}}}'
+        mock_tmux.return_value.get_pane_working_directory.return_value = "/tmp/project"
+
+        provider = CopilotCliProvider(
+            "test1234", "test-session", "window-0", allowed_tools=allowed_tools
+        )
+        parts = shlex.split(provider._command())
+        pairs = list(zip(parts, parts[1:]))
+
+        assert ("--disable-builtin-mcps" in parts) is gated
+        assert (("--disable-mcp-server", "computer-use") in pairs) is gated
+        assert (("--deny-tool", "url") in pairs) is (gated and not shell)
+        assert (("--excluded-tools", "web_fetch") in pairs) is (gated and shell)
+        assert (("--deny-tool", "shell") in pairs) is not shell
+        assert "--additional-mcp-config" in parts
 
     @patch("cli_agent_orchestrator.providers.copilot_cli.CopilotCliProvider._supports_flag")
     @patch(
@@ -1572,15 +1618,85 @@ class TestCopilotCliProviderMisc:
         assert server_env["CAO_HOME_DIR"] == "/srv/cao-b"
         assert "CAO_API_HOST" not in server_env
 
-    def test_build_runtime_mcp_config_adds_nothing_for_a_default_cao(self, monkeypatch):
-        """A default CAO (none of the three address vars set) writes exactly the
-        same runtime MCP config as before this fix."""
-        for key in ("CAO_API_HOST", "CAO_API_PORT", "CAO_HOME_DIR"):
+    def test_build_runtime_mcp_config_adds_no_address_for_a_default_cao(self, monkeypatch):
+        """A default CAO (none of the three address vars set) adds no address or
+        home to the env: only the terminal id and the workflow step identity."""
+        for key in ("CAO_API_HOST", "CAO_API_PORT", "CAO_HOME_DIR", "CAO_AUTH_LOCAL_TOKEN"):
             monkeypatch.delenv(key, raising=False)
         provider = CopilotCliProvider("abc12345", "test-session", "window-0")
         runtime_cfg = json.loads(provider._build_runtime_mcp_config())
         server_env = runtime_cfg["mcpServers"]["cao-mcp-server"]["env"]
-        assert server_env == {"CAO_TERMINAL_ID": "abc12345"}
+        assert server_env == {
+            "CAO_TERMINAL_ID": "abc12345",
+            "CAO_WORKFLOW_RUN_ID": "${CAO_WORKFLOW_RUN_ID:-}",
+            "CAO_WORKFLOW_STEP_ID": "${CAO_WORKFLOW_STEP_ID:-}",
+        }
+
+    def test_build_runtime_mcp_config_forwards_the_workflow_step_identity(self, monkeypatch):
+        """Copilot gives a stdio MCP server only PATH and a few platform variables,
+        so ``workflow_return`` could not see the step that CAO set on the window.
+        The entry asks Copilot to expand the identity from its own environment;
+        the launch line keeps the placeholders literal for Copilot to expand."""
+        monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", "run-in-cao-server")
+        provider = CopilotCliProvider("abc12345", "test-session", "window-0")
+        runtime_cfg = json.loads(provider._build_runtime_mcp_config())
+        server_env = runtime_cfg["mcpServers"]["cao-mcp-server"]["env"]
+        assert server_env["CAO_WORKFLOW_RUN_ID"] == "${CAO_WORKFLOW_RUN_ID:-}"
+        assert server_env["CAO_WORKFLOW_STEP_ID"] == "${CAO_WORKFLOW_STEP_ID:-}"
+        MOD = "cli_agent_orchestrator.providers.copilot_cli"
+        with (
+            patch(f"{MOD}.CopilotCliProvider._supports_flag", return_value=True),
+            patch(f"{MOD}.get_backend") as backend,
+        ):
+            backend.return_value.get_pane_working_directory.return_value = "/tmp/project"
+            parts = shlex.split(provider._command())
+        mcp_json = json.loads(parts[parts.index("--additional-mcp-config") + 1])
+        assert mcp_json["mcpServers"]["cao-mcp-server"]["env"] == server_env
+
+    def test_build_runtime_mcp_config_forwards_local_token_by_reference(self, monkeypatch):
+        """Local-token mode (#1776): the bundled server gets the bearer as a
+        ${VAR:-} reference that Copilot expands from its own environment. The
+        token's value is never in the launch line."""
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-token-secret-value")
+        provider = CopilotCliProvider("abc12345", "test-session", "window-0")
+        runtime_json = provider._build_runtime_mcp_config()
+        server_env = json.loads(runtime_json)["mcpServers"]["cao-mcp-server"]["env"]
+        assert server_env["CAO_AUTH_LOCAL_TOKEN"] == "${CAO_AUTH_LOCAL_TOKEN:-}"
+        assert server_env["CAO_TERMINAL_ID"] == "abc12345"
+        assert "local-token-secret-value" not in runtime_json
+
+    def test_build_runtime_mcp_config_token_ref_only_for_bundled_profile_entries(self, monkeypatch):
+        """A profile entry that launches the bundled server under another name
+        gets the reference too; a third-party server does not."""
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-token-secret-value")
+        profile = AgentProfile(
+            name="worker",
+            description="test profile",
+            mcpServers={
+                "orchestrator": {"command": "cao-mcp-server"},
+                "other": {"command": "third-party-server"},
+            },
+        )
+        with patch(
+            "cli_agent_orchestrator.providers.copilot_cli.load_agent_profile",
+            return_value=profile,
+        ):
+            provider = CopilotCliProvider("abc12345", "s", "w", agent_profile="worker")
+            servers = json.loads(provider._build_runtime_mcp_config())["mcpServers"]
+        assert servers["orchestrator"]["env"]["CAO_AUTH_LOCAL_TOKEN"] == "${CAO_AUTH_LOCAL_TOKEN:-}"
+        assert "CAO_AUTH_LOCAL_TOKEN" not in servers["other"].get("env", {})
+
+    @pytest.mark.parametrize("token", [None, "", "   "])
+    def test_build_runtime_mcp_config_adds_no_token_ref_without_a_local_token(
+        self, monkeypatch, token
+    ):
+        if token is None:
+            monkeypatch.delenv("CAO_AUTH_LOCAL_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", token)
+        provider = CopilotCliProvider("abc12345", "test-session", "window-0")
+        runtime_cfg = json.loads(provider._build_runtime_mcp_config())
+        assert "CAO_AUTH_LOCAL_TOKEN" not in runtime_cfg["mcpServers"]["cao-mcp-server"]["env"]
 
     def test_cleanup_resets_initialized_state(self):
         provider = CopilotCliProvider("test1234", "test-session", "window-0")

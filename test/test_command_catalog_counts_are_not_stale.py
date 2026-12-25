@@ -45,6 +45,18 @@ _HISTORICAL = {
     "24/18/48 = 90",
     "24/18/49 = 91",
     "24/18/53 = 95",
+    "24/18/75 = 117",
+    "24/18/76 = 118",
+    "24/18/77 = 119",
+    "24/18/79 = 121",
+    "24/18/80 = 122",
+    "24/18/85 = 127",
+    "24/18/107 = 149",
+    "24/18/108 = 150",
+    "24/18/110 = 152",
+    "24/18/112 = 154",
+    "24/18/113 = 155",
+    "24/18/115 = 157",
     "33/5/22",
     "33 IN-APP / 5 HANDOFF / 23 HIDE = 61",
     "22/16/23",
@@ -55,6 +67,12 @@ _HISTORICAL = {
 def _source() -> str:
     assert CATALOG.is_file(), f"expected the catalog at {CATALOG}"
     return CATALOG.read_text()
+
+
+def test_task_catalog_history_accounts_for_new_hidden_leaves():
+    source = _source()
+    assert "24/18/76 = 118" in source
+    assert "six" in source[source.index("24/18/76 = 118") : source.index("24/18/85 = 127")].lower()
 
 
 def _declared_count(source: str) -> int:
@@ -163,6 +181,23 @@ def test_the_distribution_test_name_matches_its_assertions():
         "sixtythree": 63,
         "sixtyseven": 67,
         "seventytwo": 72,
+        "seventyone": 71,
+        "seventyfive": 75,
+        "seventysix": 76,
+        "seventyseven": 77,
+        # Before "onehundredseven": the alternation takes the first name that matches.
+        "onehundredseventeen": 117,
+        "onehundredeight": 108,
+        "onehundredseven": 107,
+        "onehundrednine": 109,
+        "onehundredten": 110,
+        "onehundredtwelve": 112,
+        "onehundredthirteen": 113,
+        "onehundredfourteen": 114,
+        "onehundredfifteen": 115,
+        "eightyfive": 85,
+        "seventynine": 79,
+        "eighty": 80,
         "seventy": 70,
         "five": 5,
         "sixteen": 16,

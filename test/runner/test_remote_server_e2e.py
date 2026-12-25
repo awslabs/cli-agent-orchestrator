@@ -29,6 +29,8 @@ from typing import Dict, Optional
 import pytest
 import requests
 
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed"),
@@ -195,7 +197,7 @@ class Stack:
 
     def registry_runner(self, terminal_id: str) -> Optional[str]:
         db = self.root / "server" / ".cao" / "db" / "cli-agent-orchestrator.db"
-        with sqlite3.connect(str(db)) as conn:
+        with closing_transaction(sqlite3.connect(str(db))) as conn:
             row = conn.execute(
                 "SELECT runner_id FROM terminals WHERE id = ?", (terminal_id,)
             ).fetchone()

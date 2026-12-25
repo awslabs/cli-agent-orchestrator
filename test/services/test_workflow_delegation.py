@@ -21,6 +21,7 @@ from cli_agent_orchestrator.models.workflow_runtime import StepOutputRecord
 from cli_agent_orchestrator.services import workflow_journal
 from cli_agent_orchestrator.services import workflow_service as ws
 from cli_agent_orchestrator.services.agent_step import StepExecutionError
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 _SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
 
@@ -41,11 +42,17 @@ def _clean_registry(tmp_path, monkeypatch: pytest.MonkeyPatch):
 
 def _spec(schema=None) -> WorkflowSpec:
     return WorkflowSpec(
+        version=2,
         name="wf",
         mode="sequential",
         steps=[
             WorkflowStep(
-                id="s1", provider="claude_code", agent="dev", prompt="go", output_schema=schema
+                id="s1",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                output_schema=schema,
+                next=None,
             )
         ],
     )
@@ -194,9 +201,10 @@ async def test_real_refusal_settles_the_step_and_run_failed(real_create_terminal
     against the reviewer's stored ceiling; the step is FAILED with the refusal,
     the run is FAILED, the journal row is settled, nothing escaped."""
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         mode="sequential",
-        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
     )
 
     result = await ws.start_run(spec, {}, "run-refused", caller_id="0000beef")
@@ -220,11 +228,17 @@ async def test_real_refusal_settles_the_step_and_run_failed(real_create_terminal
 @pytest.mark.usefixtures("isolated_memory_db", "journal_tables")
 async def test_real_refusal_with_on_failure_continue_keeps_sequencing(real_create_terminal):
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         mode="sequential",
         steps=[
             WorkflowStep(
-                id="s1", provider="claude_code", agent="dev", prompt="go", on_failure="continue"
+                id="s1",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                on_failure="continue",
+                next=None,
             ),
         ],
     )
@@ -242,9 +256,10 @@ def test_blocking_run_route_returns_the_failed_run_not_500(real_create_terminal,
     from cli_agent_orchestrator.plugins import PluginRegistry
 
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         mode="sequential",
-        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
     )
     monkeypatch.setattr(
         "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",
@@ -273,9 +288,10 @@ async def test_replay_carries_the_replaying_terminal(monkeypatch):
     import json
 
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         mode="sequential",
-        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
     )
     workflow_journal.insert_run(
         run_id="runR",
@@ -301,9 +317,10 @@ async def test_replay_reports_a_real_refusal_in_the_payload(real_create_terminal
     import json
 
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         mode="sequential",
-        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
     )
     workflow_journal.insert_run(
         run_id="runRR",
@@ -332,9 +349,10 @@ async def test_replay_reports_a_real_refusal_in_the_payload(real_create_terminal
 @pytest.mark.usefixtures("journal_tables")
 async def test_yaml_resume_rebinds_to_the_journaled_caller(monkeypatch):
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         mode="sequential",
-        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
     )
     import json
 
@@ -384,7 +402,7 @@ def test_workflow_run_row_has_the_caller_column(tmp_path):
 
     from cli_agent_orchestrator import constants
 
-    with sqlite3.connect(str(constants.DATABASE_FILE)) as conn:
+    with closing_transaction(sqlite3.connect(str(constants.DATABASE_FILE))) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(workflow_run)")}
     assert "caller_id" in columns
     workflow_journal.insert_run("legacy", "wf", "{}", "{}", "running", "t")

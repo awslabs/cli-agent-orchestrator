@@ -50,6 +50,11 @@ from cli_agent_orchestrator.plugins import (
 from cli_agent_orchestrator.services.plugin_dispatch import dispatch_plugin_event
 from cli_agent_orchestrator.services.session_env import clear_session_env
 from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
+from cli_agent_orchestrator.services.settings_service import (
+    SettingsUnreadableError,
+    get_session_labels,
+    set_session_label,
+)
 from cli_agent_orchestrator.services.terminal_service import (
     TerminalRecordCorruptError,
     create_terminal,
@@ -88,9 +93,19 @@ async def create_session(
     group: Optional[List[str]] = None,
     metadata: Optional[Dict[str, Any]] = None,
     description: Any = _DESCRIPTION_UNSET,
+    create_working_directory: bool = False,
     launch_plan: "LaunchPlan | None" = None,
+    inject_memory_at_start: bool = False,
+    spawn_primitive: str = "operator_launch",
+    launched_from_terminal_id: str | None = None,
+    caller_id: str | None = None,
 ) -> Terminal:
     """Create a new session by creating its initial terminal.
+
+    ``caller_id`` is the terminal that ran ``cao launch``. It is forwarded to
+    ``create_terminal``, which records it as the creator and bounds the new
+    terminal by that terminal's delegation ceiling. Only passed when set, so
+    an operator launch stays byte-identical.
 
     ``env_vars`` are operator-forwarded env vars from ``cao launch --env``.
     They are persisted on the session record so every worker spawned later
@@ -118,6 +133,17 @@ async def create_session(
     mechanics. A caller supplying the same key on a retry gets back the
     SAME terminal this function already created for it, without a second
     tmux window or provider process.
+
+    ``inject_memory_at_start`` is the explicit interactive ``cao launch``
+    signal. It defaults to false so callers that create first and send their
+    task later retain task-aware first-message memory.
+
+    ``create_working_directory`` (#724): forwarded as-is to ``create_terminal``,
+    which validates the directory against the path policy and creates it only
+    once every check that can refuse the request has passed.
+
+    ``spawn_primitive`` / ``launched_from_terminal_id`` (Data Foundation P0):
+    forwarded to ``create_terminal`` for the launch's ``spawn_edges`` row only.
     """
     if initial_message == "":
         raise ValueError("initial_message must not be empty")
@@ -136,6 +162,10 @@ async def create_session(
     # byte-identical for every existing caller (review on PR #773).
     lookup_kwargs: Dict[str, Any] = {"lookup_only": True} if lookup_only else {}
     launch_options: dict[str, Any] = {"launch_plan": launch_plan} if launch_plan is not None else {}
+    if launched_from_terminal_id is not None:
+        launch_options["launched_from_terminal_id"] = launched_from_terminal_id
+    if caller_id is not None:
+        launch_options["caller_id"] = caller_id
     terminal = await create_terminal(
         provider=resolved_provider,
         agent_profile=agent_profile,
@@ -149,6 +179,7 @@ async def create_session(
         defer_init=initial_message is not None,
         initial_message=initial_message,
         initial_message_orchestration_type=initial_message_orchestration_type,
+        inject_memory_at_start=inject_memory_at_start,
         model=model,
         use_worktree=use_worktree,
         idempotency_key=idempotency_key,
@@ -157,8 +188,10 @@ async def create_session(
         group=group,
         metadata=metadata,
         description=description,
+        create_working_directory=create_working_directory,
         **launch_options,
         caller_ceiling=caller_ceiling,
+        spawn_primitive=spawn_primitive,
     )
     if lookup_only or last_create_was_replay():
         # A lookup, or a replay of an earlier keyed request, returned a terminal
@@ -307,7 +340,14 @@ def list_sessions() -> List[Dict]:
         if not cao_sessions:
             return []
         terminals_by_session = _terminals_grouped_by_session([s["id"] for s in cao_sessions])
-        return [_enrich_session_ownership(backend, s, terminals_by_session) for s in cao_sessions]
+        labels = get_session_labels()
+        sessions = [
+            _enrich_session_ownership(backend, s, terminals_by_session) for s in cao_sessions
+        ]
+        for session in sessions:
+            # Operator-assigned display alias (settings_service); None when unset.
+            session["label"] = labels.get(session["id"])
+        return sessions
     except Exception:
         # Swallowed to keep a caller's listing from raising, so exc_info for the
         # same reason as the two handlers above -- more so, in fact: this one
@@ -483,17 +523,20 @@ def get_session(session_name: str) -> Dict:
     ``list_terminals_by_session`` (see it): index 0 is the session's oldest
     surviving terminal, normally its conductor. Stated here because this is the
     path that reaches it over HTTP via ``GET /sessions/{name}`` --
-    ``examples/fleet/panel`` routes a user's message to ``terminals[0]``, and
+    ``examples/deploy/fleet/panel`` routes a user's message to ``terminals[0]``, and
     ``ops_mcp_server.get_session_info`` hands the array to an external
     supervisor that will read the first entry as the conductor.
     """
     try:
         terminals = list_terminals_by_session(session_name)
         backend_exists = get_backend().session_exists(session_name)
-        session_data = None
+        session_data: Optional[Dict[str, Any]] = None
         if backend_exists:
             tmux_sessions = get_backend().list_sessions()
-            session_data = next((s for s in tmux_sessions if s["id"] == session_name), None)
+            found = next((s for s in tmux_sessions if s["id"] == session_name), None)
+            # A copy: ``label`` is attached below, and that must not mutate
+            # the backend's own dict in place (plauzy, #724 review).
+            session_data = dict(found) if found is not None else None
 
         # A deferred-init failure tombstone deliberately outlives its provider
         # session so an external lifecycle owner can observe the real failure
@@ -518,6 +561,8 @@ def get_session(session_name: str) -> Dict:
                 "name": session_name,
                 "status": "terminated",
             }
+        # Operator-assigned display alias (settings_service); None when unset.
+        session_data["label"] = get_session_labels().get(session_name)
 
         # Enrich each terminal with its live status. list_terminals_by_session
         # reads only the DB row (no status column), but callers monitoring an
@@ -868,6 +913,36 @@ def delete_session(session_name: str, registry: PluginRegistry | None = None) ->
                     {"session": session_name, "step": "clear_session_env", "error": str(e)}
                 )
 
+            # Drop the session's display alias. This is the tidy half of the
+            # guarantee, not the whole of it: plenty of ways to end a session
+            # never reach this function (delete_terminal killing the last
+            # window, a flow run recycling its session, the herdr reconcile, a
+            # tmux server or host restart), so a later same-name session is
+            # kept from inheriting a label by ``_clear_stale_session_state`` in
+            # the locked create branch (haofeif, PR #1036 review, P3-2).
+            # Clearing here as well keeps settings.json from accumulating
+            # entries for names nothing will ever create again.
+            # Same guard shape as the env cleanup above: a settings write
+            # failure is reported, never allowed to misreport the completed
+            # teardown.
+            try:
+                set_session_label(session_name, "")
+            except SettingsUnreadableError as e:
+                # settings.json exists but cannot be read (a directory, EACCES,
+                # a syntax error). Nothing was written and nothing was lost --
+                # the label, if any, is inside the file nobody can read -- and
+                # the teardown itself is complete, so this is a warning, not an
+                # entry in errors[]: an entry there makes DELETE /sessions/{name}
+                # answer 409 "cleanup deferred ... retry after residual Grok
+                # processes exit" on every retry, pointing the operator at Grok
+                # instead of at the file (plauzy, #724 review, item 4).
+                logger.warning(f"Not clearing label for {session_name}: {e}")
+            except Exception as e:
+                logger.warning(f"Failed to clear label for {session_name}: {e}")
+                result["errors"].append(
+                    {"session": session_name, "step": "clear_session_label", "error": str(e)}
+                )
+
             if cleanup_complete:
                 result["deleted"].append(session_name)
                 logger.info(f"Deleted session: {session_name}")
@@ -909,6 +984,10 @@ def delete_session(session_name: str, registry: PluginRegistry | None = None) ->
             "post_kill_session",
             PostKillSessionEvent(session_id=session_name, session_name=session_name),
         )
+        if cleanup_complete:
+            from cli_agent_orchestrator.services.event_store import maybe_emit_session_ended
+
+            maybe_emit_session_ended(session_name, existed=bool(terminals) or session_still_alive)
         return result
 
     except Exception as e:

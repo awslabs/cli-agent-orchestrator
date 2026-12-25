@@ -43,6 +43,17 @@ describe('fleet client methods', () => {
 describe('FleetStatusCard', () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
+  it('suspends and resumes its status poll', async () => {
+    const read = vi.spyOn(api, 'getFleetStatus').mockResolvedValue({ broker: 'b', live: 0, cleanup_pending: 0, states: {} })
+    const { rerender } = render(<FleetStatusCard suspended />)
+    expect(read).not.toHaveBeenCalled()
+    rerender(<FleetStatusCard suspended={false} />)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    rerender(<FleetStatusCard suspended />)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
   it('shows the summary', async () => {
     vi.spyOn(api, 'getFleetStatus').mockResolvedValue({ broker: 'http://127.0.0.1:9890', live: 3, cleanup_pending: 1, states: { leased: 3 } })
     render(<FleetStatusCard />)
@@ -72,6 +83,19 @@ describe('FleetWorkers', () => {
     const list = vi.spyOn(api, 'listFleetWorkers')
     render(<FleetWorkers />)
     expect(list).not.toHaveBeenCalled()
+  })
+
+  it('stops polling workers while Home is suspended', async () => {
+    const list = vi.spyOn(api, 'listFleetWorkers').mockResolvedValue({ broker: 'b', workers: [] })
+    const { rerender } = render(<FleetWorkers suspended />)
+    fireEvent.click(screen.getByRole('button', { name: /Fleet workers/ }))
+    expect(list).not.toHaveBeenCalled()
+    rerender(<FleetWorkers suspended={false} />)
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+    rerender(<FleetWorkers suspended />)
+    const count = list.mock.calls.length
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(list).toHaveBeenCalledTimes(count)
   })
 
   it('lists workers and shows one worker on Details, without terminal escapes', async () => {

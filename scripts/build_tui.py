@@ -54,7 +54,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 try:  # Python 3.11+
     import tomllib
-except ModuleNotFoundError:  # Python 3.10 — tomli is a declared dependency there
+except ModuleNotFoundError:  # unused fallback: CAO requires Python 3.11 or later
     import tomli as tomllib  # type: ignore[no-redef]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

@@ -14,6 +14,8 @@ nothing) is covered by the existing endpoint suites, which exercise these routes
 with no auth configured.
 """
 
+from unittest.mock import patch
+
 import pytest
 
 from cli_agent_orchestrator.api.main import app
@@ -29,8 +31,11 @@ _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # travels in a JSON body — and mutate nothing (schema check / template render).
 # ``/agents/profiles/validate`` is the same shape: the profile content travels in
 # a JSON body and is checked against the profile schema without being persisted.
+# ``POST /flows/validate`` checks a flow definition and writes nothing; it is gated at the
+# read floor.
 _EXEMPT = {
     ("POST", "/workflows/validate"),
+    ("POST", "/flows/validate"),
     ("POST", "/agents/profiles/templates/validate"),
     ("POST", "/agents/profiles/templates/preview"),
     ("POST", "/agents/profiles/validate"),
@@ -207,6 +212,17 @@ def test_read_token_forbidden_on_write_route(client, auth_on):
     app.dependency_overrides[auth.get_current_scopes] = _override_scopes([auth.SCOPE_READ])
     resp = client.post("/settings/skill-dirs", json={"extra_dirs": []})
     assert resp.status_code == 403
+
+
+def test_prompt_answer_requires_write_scope(client, auth_on):
+    """An answer types into a terminal; read permission must never admit it."""
+    payload = {"answer": "y", "status_generation": 7}
+    app.dependency_overrides[auth.get_current_scopes] = _override_scopes([auth.SCOPE_READ])
+    assert client.post("/terminals/abcd1234/answer", json=payload).status_code == 403
+    app.dependency_overrides[auth.get_current_scopes] = _override_scopes([auth.SCOPE_WRITE])
+    with patch("cli_agent_orchestrator.api.main.terminal_service.get_terminal") as get_terminal:
+        get_terminal.return_value = {"status": "idle", "status_generation": 7}
+        assert client.post("/terminals/abcd1234/answer", json=payload).status_code == 409
 
 
 def test_write_token_admitted_on_write_route(client, auth_on):

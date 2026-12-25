@@ -1,0 +1,10 @@
+  Ask · Colour
+
+  Which colour do you prefer?
+  ❯ 1. Red
+       Red
+    2. Blue
+       Blue
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

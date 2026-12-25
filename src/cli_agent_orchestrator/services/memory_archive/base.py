@@ -16,6 +16,10 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 
+class MemoryImportConflict(RuntimeError):
+    """A topic appeared after the provider import's conflict precheck."""
+
+
 @dataclass
 class ExportReport:
     """Outcome of one ``export_bundle`` run.

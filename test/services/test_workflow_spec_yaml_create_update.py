@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from cli_agent_orchestrator.clients.database import _migrate_workflow_index
-from cli_agent_orchestrator.constants import WORKFLOW_MAX_SPEC_BYTES
+from cli_agent_orchestrator.constants import WORKFLOW_FORMAT_VERSION, WORKFLOW_MAX_SPEC_BYTES
 from cli_agent_orchestrator.models.workflow import (
     ScriptSpec,
     StaleSpecError,
@@ -45,6 +45,7 @@ def isolated_index(
 def _spec_yaml(name: str, prompt: str = "do it", *, mode: str = "sequential") -> str:
     """A spec in the builder's style: every key and string value JSON-quoted."""
     return (
+        '"version": 2\n'
         f'"name": "{name}"\n'
         '"description": "a builder spec"\n'
         f'"mode": "{mode}"\n'
@@ -53,6 +54,7 @@ def _spec_yaml(name: str, prompt: str = "do it", *, mode: str = "sequential") ->
         '    "provider": "claude_code"\n'
         '    "agent": "developer"\n'
         f'    "prompt": "{prompt}"\n'
+        '    "next":\n'
     )
 
 
@@ -218,7 +220,11 @@ def test_create_rejects_an_invalid_name_without_writing(tmp_path: Path, bad_name
     [
         pytest.param("name: [unclosed\n", "malformed YAML", id="does-not-parse"),
         pytest.param("- a\n- list\n", "mapping", id="not-a-mapping"),
-        pytest.param('"name": "bad-steps"\n"steps": []\n', "at least one step", id="no-steps"),
+        pytest.param(
+            '"version": 2\n"name": "bad-steps"\n"steps": []\n',
+            "at least one step",
+            id="no-steps",
+        ),
     ],
 )
 def test_create_refuses_yaml_that_fails_validation(
@@ -233,11 +239,12 @@ def test_create_refuses_yaml_that_fails_validation(
 def test_a_grammar_refusal_lists_every_error(tmp_path: Path) -> None:
     """The 400 detail carries the aggregated grammar errors, not just the first."""
     source = (
+        '"version": 2\n'
         '"name": "agg"\n'
         '"steps":\n'
-        '  - {"id": "dup", "provider": "p", "agent": "a", "prompt": "x"}\n'
-        '  - {"id": "dup", "provider": "p", "agent": "a", "prompt": "y"}\n'
-        '  - {"id": "bad id!", "provider": "p", "agent": "a", "prompt": "z"}\n'
+        '  - {"id": "dup", "provider": "p", "agent": "a", "prompt": "x", "next": "dup"}\n'
+        '  - {"id": "dup", "provider": "p", "agent": "a", "prompt": "y", "next": "bad id!"}\n'
+        '  - {"id": "bad id!", "provider": "p", "agent": "a", "prompt": "z", "next": null}\n'
     )
     with pytest.raises(ValueError) as excinfo:
         svc.create_yaml_workflow("agg", source, scan_dir=str(tmp_path))
@@ -490,7 +497,16 @@ def test_the_yaml_document_adds_path_source_and_hash_from_one_read(tmp_path: Pat
 
     spec_fields = svc.get_workflow("doc", scan_dir=str(tmp_path)).model_dump()
     assert {key: document[key] for key in spec_fields} == spec_fields
-    assert set(document) == set(spec_fields) | {"path", "source", "content_hash"}
+    assert set(document) == set(spec_fields) | {
+        "path",
+        "source",
+        "content_hash",
+        "format_version",
+        "needs_upgrade",
+    }
+    # A spec saved through this path is in the current format, so the page offers no upgrade.
+    assert document["format_version"] == WORKFLOW_FORMAT_VERSION
+    assert document["needs_upgrade"] is False
     assert document["path"] == os.path.realpath(tmp_path / "doc.yaml")
     assert document["source"] == source
     assert document["content_hash"] == _sha((tmp_path / "doc.yaml").read_bytes())
@@ -526,3 +542,46 @@ def test_the_document_raises_what_get_workflow_raises(tmp_path: Path) -> None:
         svc.get_workflow_document("never-written", scan_dir=str(tmp_path))
     with pytest.raises(ValueError):
         svc.get_workflow_document("bad name!", scan_dir=str(tmp_path))
+
+
+# ---------------------------------------------------------------------------
+# apply_upgrade writes the file the preview read
+# ---------------------------------------------------------------------------
+_FORMAT_1_NIGHTLY = (
+    "name: nightly-check\n"
+    "steps:\n"
+    "  - id: first\n"
+    "    provider: kiro_cli\n"
+    "    agent: dev\n"
+    "    prompt: go\n"
+)
+
+
+def test_apply_upgrade_writes_a_file_whose_stem_differs_from_its_name(tmp_path: Path) -> None:
+    """``nightly.yaml`` with ``name: nightly-check`` is indexed under its name. The upgrade
+    rewrites ``nightly.yaml`` in place and creates no ``nightly-check.yaml``."""
+    (tmp_path / "nightly.yaml").write_text(_FORMAT_1_NIGHTLY)
+    preview = svc.upgrade_preview("nightly-check", scan_dir=str(tmp_path))
+    assert preview["needs_upgrade"] is True
+
+    written = svc.apply_upgrade("nightly-check", preview["content_hash"], scan_dir=str(tmp_path))
+
+    target = os.path.realpath(tmp_path / "nightly.yaml")
+    assert written.path == target
+    assert (tmp_path / "nightly.yaml").read_text() == preview["upgraded_source"]
+    assert _entries(tmp_path) == ["nightly.yaml"]
+    assert written.spec.name == "nightly-check"
+    rows = {row.name: row for row in svc.list_workflows(scan_dir=str(tmp_path))}
+    assert rows["nightly-check"].format_version == WORKFLOW_FORMAT_VERSION
+
+
+def test_apply_upgrade_compares_the_hash_of_the_mismatched_file(tmp_path: Path) -> None:
+    (tmp_path / "nightly.yaml").write_text(_FORMAT_1_NIGHTLY)
+    stale = svc.upgrade_preview("nightly-check", scan_dir=str(tmp_path))["content_hash"]
+    edited = _FORMAT_1_NIGHTLY + "# edited\n"
+    (tmp_path / "nightly.yaml").write_text(edited)
+
+    with pytest.raises(StaleSpecError):
+        svc.apply_upgrade("nightly-check", stale, scan_dir=str(tmp_path))
+
+    assert (tmp_path / "nightly.yaml").read_text() == edited

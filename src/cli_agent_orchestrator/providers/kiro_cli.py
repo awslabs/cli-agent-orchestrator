@@ -30,7 +30,7 @@ from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.kiro_engine import KiroEngine, resolve_kiro_engine
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.providers.base import BaseProvider
+from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
 from cli_agent_orchestrator.providers.kiro_attest import (
     KiroAttestationError,
     McpServerRow,
@@ -114,6 +114,19 @@ IDLE_PROMPT_PATTERN_LOG = r"\x1b\[38;5;\d+m\[.+?\].*\x1b\[38;5;\d+m>\s*\x1b\[\d*
 # =============================================================================
 # New TUI Patterns (Kiro CLI without --legacy-ui)
 # =============================================================================
+
+_PROGRAM_STATUS_PATTERN = re.compile(r"\x1b\]\s*7501\s*;([^\x07\x1b]*)(?:\x07|\x1b\\)")
+
+
+def _program_status(payload: str) -> dict[str, str]:
+    """Parse an OSC 7501 payload: key=value pairs split on ":", last value wins."""
+    fields: dict[str, str] = {}
+    for pair in payload.split(":"):
+        key, sep, value = pair.strip().partition("=")
+        if sep:
+            fields[key] = value
+    return fields
+
 
 # New TUI idle prompt: "Ask a question or describe a task ↵"
 # Case-insensitive match; comma between "question" and "or" is optional
@@ -284,8 +297,23 @@ TUI_TRUST_ALL_TOOLS_FOOTER = r"esc to cancel · ↑↓ to navigate · ↵ to sel
 TUI_TRUST_ALL_TOOLS_BODY = r"Kiro is running in trust all tools mode"
 TUI_TRUST_ALL_TOOLS_CURSOR = r"❯\s*No, exit"
 
-# Bottom pane lines scanned for the consent dialog (mirrors codex's window).
+# Bottom pane lines scanned for the current selector's footer and its wrapped body.
 STARTUP_PROMPT_BOTTOM_LINES = 15
+# Below ~49 columns the warning line wraps, so verification fails closed.
+TRUST_DIALOG_BODY_LINES = 40
+
+# Selection cursor of kiro's blocking list selectors (consent, update, login).
+# The "/" command menu draws the same footer as TUI_TRUST_ALL_TOOLS_FOOTER but
+# no cursor glyph (it highlights the row instead), so Check 2a requires this
+# glyph above the footer. Without it, an open or stale "/" menu read as
+# WAITING_USER_ANSWER.
+TUI_SELECTOR_CURSOR = "❯"
+
+# Bottom lines scanned for an open v2 TUI permission dialog (Checks 2 and 3).
+# Same window as Check 2a. Kiro redraws the dialog on a tmux attach/resize
+# without a new OSC 7501 report, so the blocked report can leave the rolling
+# buffer while the dialog is still open.
+PERMISSION_DIALOG_BOTTOM_LINES = 20
 
 # Reads of the screen for the TUI header after the prompt is ready (see
 # KiroCliProvider._verify_agent_identity). A screen with no header row, only a
@@ -477,8 +505,24 @@ class KiroAttestation:
 # Error Detection
 # =============================================================================
 
-# Strings that indicate the agent encountered an error
-ERROR_INDICATORS = ["Kiro is having trouble responding right now"]
+# Strings that indicate the agent encountered an error. All but the first are
+# error texts of Kiro CLI 3.5.0: a rate limit, a usage limit, a model that is not
+# available, an expired login, and a response stream that failed. Each one ends
+# the turn with no answer. The match is a substring of the whole buffer, so an
+# answer that quotes one of these texts also reads as an error.
+ERROR_INDICATORS = [
+    "Kiro is having trouble responding right now",
+    "Too many requests have been sent recently, please wait and try again later",
+    "Request quota exceeded. Please wait a moment and try again",
+    "Kiro rate limit reached",
+    "The monthly usage limit has been reached",
+    "Monthly request limit reached",
+    "The model you've selected is temporarily unavailable",
+    "Authentication expired - please log in again",
+    "Your login session has expired. Please log in again",
+    "An unexpected error occurred during the response stream",
+    "A network failure occurred during the response stream",
+]
 
 
 class KiroCliProvider(BaseProvider):
@@ -928,11 +972,40 @@ class KiroCliProvider(BaseProvider):
         pane = strip_terminal_escapes(
             re.sub(ANSI_CODE_PATTERN, "", backend.get_history(self.session_name, self.window_name))
         )
-        bottom = "\n".join(pane.splitlines()[-STARTUP_PROMPT_BOTTOM_LINES:])
-        if not (
-            re.search(TUI_TRUST_ALL_TOOLS_BODY, bottom)
-            and re.search(TUI_TRUST_ALL_TOOLS_CURSOR, bottom)
-        ):
+        lines = pane.splitlines()
+        footer_lines = [
+            index
+            for index in range(max(0, len(lines) - STARTUP_PROMPT_BOTTOM_LINES), len(lines))
+            if re.search(TUI_TRUST_ALL_TOOLS_FOOTER, lines[index])
+        ]
+        verified = False
+        if footer_lines:
+            footer_line = footer_lines[-1]
+            body_start = max(0, footer_line - TRUST_DIALOG_BODY_LINES)
+            body_lines = [
+                index
+                for index in range(body_start, footer_line)
+                if re.search(TUI_TRUST_ALL_TOOLS_BODY, lines[index])
+            ]
+            verified = any(
+                not any(
+                    re.search(TUI_TRUST_ALL_TOOLS_FOOTER, lines[index])
+                    for index in range(body_line + 1, footer_line)
+                )
+                and re.search(
+                    r"^\s*" + TUI_TRUST_ALL_TOOLS_CURSOR + r"\s*$",
+                    next(
+                        (
+                            lines[index]
+                            for index in range(footer_line - 1, body_line, -1)
+                            if "❯" in lines[index]
+                        ),
+                        "",
+                    ),
+                )
+                for body_line in body_lines
+            )
+        if not verified:
             logger.warning(
                 "kiro_cli: WAITING_USER_ANSWER but the trust-all-tools consent "
                 "dialog (body + '❯ No, exit') was not verified; not answering"
@@ -1442,6 +1515,15 @@ class KiroCliProvider(BaseProvider):
             model=model,
         )
 
+    @staticmethod
+    def _permission_dialog_open_after(clean_output: str, position: int) -> bool:
+        """True when a TUI permission dialog sits in the bottom lines, drawn after ``position``."""
+        region = "\n".join(clean_output.split("\n")[-PERMISSION_DIALOG_BOTTOM_LINES:])
+        region_start = len(clean_output) - len(region)
+        return any(
+            region_start + m.start() > position for m in re.finditer(TUI_PERMISSION_PATTERN, region)
+        )
+
     def get_status(self, output: str) -> TerminalStatus:
         """Get Kiro CLI status by analyzing terminal output.
 
@@ -1450,8 +1532,11 @@ class KiroCliProvider(BaseProvider):
         2. No IDLE prompt visible → PROCESSING (agent is generating response)
         3. Error indicators present → ERROR
         4. Permission prompt visible → WAITING_USER_ANSWER
-        5. Green arrow + prompt visible → COMPLETED (response ready)
-        6. Only prompt visible → IDLE (waiting for input)
+        5. Kiro's last OSC 7501 report is state=working from kiro-cli, and nothing after it
+           ends it (no idle prompt or placeholder, no return to the shell, no permission
+           dialog) → PROCESSING, even with a prompt or green arrow earlier in the buffer
+        6. Green arrow + prompt visible → COMPLETED (response ready)
+        7. Only prompt visible → IDLE (waiting for input)
 
         Native (herdr): if the backend can report a native agent_status, trust it
         and skip buffer parsing. On herdr the pipe-pane buffer is never fed, so
@@ -1494,6 +1579,48 @@ class KiroCliProvider(BaseProvider):
         new_tui_idle_matches = list(re.finditer(NEW_TUI_IDLE_PATTERN, clean_output))
         has_idle_prompt = old_idle_matches[0] if old_idle_matches else None
         has_new_tui_idle = bool(new_tui_idle_matches)
+
+        # #1418: Only the last report counts. A later idle prompt or an exit
+        # to the shell ends the block even when Kiro writes no new report.
+        reports = []
+        for match in _PROGRAM_STATUS_PATTERN.finditer(clean_output):
+            fields = _program_status(match.group(1))
+            if "state" in fields:
+                reports.append((match, fields))
+        # True when Kiro's own last report says no permission prompt is open
+        # (working, done, idle), or the prompt was answered after a blocked
+        # report. Dialog text still in the buffer is then stale, so the
+        # screen-text permission checks below are skipped.
+        kiro_reports_unblocked = False
+        # Kiro's last report when it says kiro-cli is working. Checked at Check 3a, after every
+        # check that can return WAITING_USER_ANSWER or ERROR.
+        kiro_reports_working: Optional[re.Match[str]] = None
+        if reports:
+            last, fields = reports[-1]
+            # Approving the prompt (Yes / Trust) leaves no new report: the blocked
+            # report stays last while Kiro redraws its spinner ("Thinking...") or
+            # "Kiro is working" footer. Processing text drawn after the report, with
+            # no dialog text drawn after that, means the prompt has been answered.
+            answered_prompt_resumed = False
+            for working in re.finditer(TUI_PROCESSING_PATTERN, clean_output):
+                if working.start() > last.end():
+                    answered_prompt_resumed = not re.search(
+                        TUI_PERMISSION_PATTERN, clean_output[working.end() :]
+                    )
+            if (
+                fields["state"] == "blocked"
+                and fields.get("kind") == "permission"
+                and fields.get("app") == "kiro-cli"
+                and not answered_prompt_resumed
+                and not any(m.start() > last.end() for m in old_idle_matches + new_tui_idle_matches)
+                and not (self._initialized and self.shell_baseline and self._exited_to_shell())
+            ):
+                return TerminalStatus.WAITING_USER_ANSWER
+            kiro_reports_unblocked = fields.get("app") == "kiro-cli" and (
+                fields["state"] != "blocked" or answered_prompt_resumed
+            )
+            if fields.get("app") == "kiro-cli" and fields["state"] == "working":
+                kiro_reports_working = last
 
         # Check 0b: TUI startup — Kiro emits "● Initializing..." or
         # "0 of N mcp servers initialized. ctrl-c to start chatting now"
@@ -1543,6 +1670,18 @@ class KiroCliProvider(BaseProvider):
                 m.start() > last_working_pos for m in new_tui_idle_matches + old_idle_matches
             )
             if not idle_after_working:
+                # An open permission dialog is the newest thing on screen and
+                # wins over working text drawn ABOVE it: the spinner / footer
+                # line that was on screen when the dialog opened, or agent
+                # output that quotes "Thinking..." / "Kiro is working". Only
+                # a dialog drawn after the last working match counts, and only
+                # in the bottom lines; a dialog before it was answered (the
+                # working text redrew over it) and Kiro's own last report
+                # still outranks the text.
+                if not kiro_reports_unblocked and self._permission_dialog_open_after(
+                    clean_output, last_working_pos
+                ):
+                    return TerminalStatus.WAITING_USER_ANSWER
                 return TerminalStatus.PROCESSING
 
         # Check 2a: Trust-all-tools acceptance dialog at startup (no idle prompt case).
@@ -1550,10 +1689,12 @@ class KiroCliProvider(BaseProvider):
         # the dialog has no idle prompt but should classify WAITING_USER_ANSWER.
         # Anchored to bottom 20 lines to avoid false positives when the warning text
         # appears in scrollback with an idle prompt below (same class as issue #405).
+        # A ❯ selection cursor must sit above the footer: the "/" command menu
+        # draws the same footer without one and is not a blocking selector.
         lines = clean_output.split("\n")
         bottom_region = "\n".join(lines[-20:]) if len(lines) > 20 else clean_output
         footer_match = re.search(TUI_TRUST_ALL_TOOLS_FOOTER, bottom_region)
-        if footer_match:
+        if footer_match and TUI_SELECTOR_CURSOR in bottom_region[: footer_match.start()]:
             after_footer = bottom_region[footer_match.end() :]
             has_idle_after = re.search(self._idle_prompt_pattern, after_footer) or re.search(
                 NEW_TUI_IDLE_PATTERN, after_footer
@@ -1571,9 +1712,19 @@ class KiroCliProvider(BaseProvider):
         # idle prompt yet. Without this gate, get_status() returns IDLE
         # immediately after launch, which lets pre-init pastes get absorbed
         # by Kiro's boot screen and silently dropped.
+        #
+        # Kiro does not draw the idle prompt while a permission dialog is open,
+        # so an open dialog whose blocked report has left the buffer (full-screen
+        # redraw on tmux attach/resize, or the rolling-buffer cap) lands here.
+        # Report it as WAITING_USER_ANSWER when the dialog is in the bottom
+        # lines, unless Kiro's last report says the prompt has ended.
         if not has_idle_prompt and not has_new_tui_idle:
             if self._initialized and self.shell_baseline and self._exited_to_shell():
                 return TerminalStatus.IDLE
+            if not kiro_reports_unblocked:
+                dialog_region = "\n".join(lines[-PERMISSION_DIALOG_BOTTOM_LINES:])
+                if re.search(TUI_PERMISSION_PATTERN, dialog_region):
+                    return TerminalStatus.WAITING_USER_ANSWER
             return TerminalStatus.PROCESSING
 
         # Check 2: Look for known error messages in the output
@@ -1584,12 +1735,14 @@ class KiroCliProvider(BaseProvider):
         # Active prompt: 0-1 lines with idle prompt (CLI renders prompt on next line)
         # Stale prompt: 2+ lines with idle prompt (user answered, agent continued)
         # Line-based counting handles \r redraws (same line, no \n) correctly
+        # Skipped when Kiro's last OSC 7501 report says the prompt has ended:
+        # cursor-move redraws leave dialog text with only one idle line after it.
         perm_spans = _legacy_permission_prompt_spans(clean_output)
         tui_perm_spans = [m.span() for m in re.finditer(TUI_PERMISSION_PATTERN, clean_output)]
         all_perm_spans = perm_spans + tui_perm_spans
         # Sort by position so we use the last permission prompt regardless of type
         all_perm_spans.sort(key=lambda span: span[0])
-        if all_perm_spans:
+        if all_perm_spans and not kiro_reports_unblocked:
             after_last_perm = clean_output[all_perm_spans[-1][1] :]
             lines_after = after_last_perm.split("\n")
             idle_lines = sum(
@@ -1600,6 +1753,25 @@ class KiroCliProvider(BaseProvider):
             )
             if idle_lines <= 1:
                 return TerminalStatus.WAITING_USER_ANSWER
+
+        # Check 3a: Kiro's own last report says it is working. Kiro takes a pasted message and
+        # reports state=working before it draws "Thinking..." or "Kiro is working", and the
+        # "ask a question or describe a task" placeholder is still above the report in that window.
+        # Without this the buffer falls through to COMPLETED or the IDLE default. It sits after every
+        # check that can return WAITING_USER_ANSWER or ERROR, so it only ever turns IDLE or COMPLETED
+        # into PROCESSING. A placeholder or legacy prompt drawn after the report, a later report of
+        # any other state, a pane back at the shell, or an open permission dialog drawn after the
+        # report (which the permission check above skips once a report says "working") ends the rule.
+        if (
+            kiro_reports_working is not None
+            and not any(
+                m.start() > kiro_reports_working.end()
+                for m in old_idle_matches + new_tui_idle_matches
+            )
+            and not (self._initialized and self.shell_baseline and self._exited_to_shell())
+            and not self._permission_dialog_open_after(clean_output, kiro_reports_working.end())
+        ):
+            return TerminalStatus.PROCESSING
 
         # Check 4: Look for completed response (green arrow indicates agent output)
         # Must verify that an idle prompt appears AFTER the response
@@ -1694,10 +1866,12 @@ class KiroCliProvider(BaseProvider):
     # The TUI's live prompt row: "› " then the first row of the text, or the
     # placeholder / status text the TUI shows there when nothing is typed.
     _COMPOSER_PROMPT_RE = re.compile(r"^\s*›(?:\s(.*)|\s*)$")
-    # Text the TUI itself paints in the prompt row; none of it is user input.
+    # A prompt row the TUI itself paints: its own words first, then only its own
+    # tail (`` ↵`` or `` · 3s · Type to steer``). The same words anywhere else in the
+    # row are a draft, or a paste that quotes them, not an empty box.
     _COMPOSER_CHROME_RE = re.compile(
-        rf"{NEW_TUI_IDLE_PATTERN}|{TUI_PROCESSING_PATTERN}|{TUI_INITIALIZING_PATTERN}"
-        r"|type to queue a message|Type to steer"
+        rf"(?:{NEW_TUI_IDLE_PATTERN}|{TUI_PROCESSING_PATTERN}|{TUI_INITIALIZING_PATTERN}"
+        r"|type to queue a message|Type to steer)(?:\s*↵|\s+·.*)?"
     )
 
     def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
@@ -1739,9 +1913,12 @@ class KiroCliProvider(BaseProvider):
             return None
         match = self._COMPOSER_PROMPT_RE.match(rows[prompt_index])
         first = ((match.group(1) if match else None) or "").strip()
-        if self._COMPOSER_CHROME_RE.search(first):
+        if self._COMPOSER_CHROME_RE.fullmatch(first):
             return ""
         continuation = [row.strip() for row in rows[prompt_index + 1 :] if row.strip()]
+        token = re.fullmatch(r"(\d+) lines ▸(?:\s+Press Tab to expand)?", first)
+        if token and not continuation:
+            return ComposerPasteToken(first, int(token.group(1)), "lines")
         return "\n".join([first] + continuation).strip()
 
     def extract_last_message_from_script(self, script_output: str) -> str:

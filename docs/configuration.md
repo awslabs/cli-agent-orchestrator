@@ -6,7 +6,7 @@ CAO stores user configuration in a single file, `~/.aws/cli-agent-orchestrator/s
 CLI flag  >  CAO_* environment variable  >  settings.json  >  built-in default
 ```
 
-`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, and `apps` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
+`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
 
 > `.env` file handling (`utils/env.py`, forwarded provider env vars) is a separate, out-of-scope surface — unaffected by this doc.
 
@@ -32,6 +32,13 @@ Every derived path resolves from this value, so one override moves everything �
 - Provider-native agent directories (`~/.kiro/agents`, `~/.copilot/agents`) — intentionally separate since each provider manages its own agent install path independently of CAO's data tree.
 
 ## settings.json schema
+
+Event history is enabled by default. Set `events.enabled` to `false` to disable
+new writes, or tune `events.retention_days` (default `30`) and
+`events.retention_max_rows` (default `1000000`). The respective environment
+overrides are `CAO_EVENTS_ENABLED`, `CAO_EVENTS_RETENTION_DAYS`, and
+`CAO_EVENTS_RETENTION_MAX_ROWS`. Disabling events also stops retention sweeps;
+re-enable events to resume pruning previously recorded rows. See [event-store.md](event-store.md).
 
 ```json
 {
@@ -61,18 +68,27 @@ Every derived path resolves from this value, so one override moves everything �
     "compile_mode": "llm",
     "flush_threshold": 0.85,
     "explain_enabled": true,
-    "non_accessing_inspection": false,
+    "recall": {"v2_fields": false},
+    "non_accessing_inspection": true,
     "lifecycle": {"enabled": false},
+    "relationships": {"content_links": false},
+    "supersede": {"auto": false},
     "compile_timeout_s": 120.0
   },
   "terminal": {
     "backend": "tmux",
     "herdr_session": "cao",
+    "herdr_auto_start": true,
+    "herdr_app_session": "cao",
     "keep_finished": {
       "enabled": false,
       "idle_window_minutes": 60,
       "max_per_session": 5,
       "on_cap": "teardown_oldest"
+    },
+    "idle_timeout": {
+      "enabled": false,
+      "idle_minutes": 60
     }
   },
   "apps": {
@@ -89,11 +105,29 @@ Every derived path resolves from this value, so one override moves everything �
     "audience": "",
     "issuer": ""
   },
+  "events": {
+    "enabled": true,
+    "retention_days": 30,
+    "retention_max_rows": 1000000
+  },
   "logging": {
     "level": "INFO"
   },
+  "tasks": {
+    "enabled": false
+  },
+  "backlog": {
+    "enabled": false,
+    "max_heavy": 2,
+    "attempts": {
+      "enabled": false,
+      "external_ttl_seconds": 900,
+      "reservation_seconds": 900
+    }
+  },
   "ephemeral": {
     "enabled": false,
+    "allow_runtime_in_workflows": false,
     "allowed_providers": ["claude_code"]
   },
   "decisions": {
@@ -108,15 +142,20 @@ Every derived path resolves from this value, so one override moves everything �
   "model_tiers": {},
   "kiro": {
     "v3_allow_unverified_versions": false
+  },
+  "data_foundation": {
+    "spawn_edges": {"retention_days": 90}
   }
 }
 ```
 
 Every top-level key is optional — omit any section/key you don't want to override; `ConfigService` fills in built-in defaults.
-The `ephemeral`, `decisions`, `model_tiers` and `kiro` blocks are read outside `ConfigService`. See
+The `events`, `ephemeral`, `decisions`, `model_tiers`, `kiro` and `tasks` blocks are read outside `ConfigService`, and so is the `backlog` block. See
 [Ephemeral agents (`ephemeral`)](#ephemeral-agents-ephemeral) below for every `ephemeral` key,
-[Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`, and
-[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`.
+[Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`,
+[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`,
+[Tasks (`tasks`)](#tasks-tasks) for `tasks`, and
+[Backlog (`backlog`)](#backlog-backlog) for `backlog`.
 
 ## `cao config` CLI
 
@@ -162,6 +201,8 @@ agent's terminal.
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `enabled` | `false` | Enable ephemeral creation, claims and owner-only HTTP launch. |
+| `allow_runtime_in_workflows` | `false` | Allow create from a recorded active YAML or script workflow step. Detection is advisory; a delegated child is not matched. Invalid non-boolean values refuse creates, claims and launches with `policy_config_error:allow_runtime_in_workflows`. |
+| `workflow_tool_ceiling` | `["fs_read", "fs_list"]` | Upper bound for declared ephemeral agents in script steps, intersected with the run owner's recorded delegation ceiling and, when present, the request's `caller_id` allowlist. Excess requested tools are refused. Invalid values refuse ephemeral creates, claims and launches (including terminal callers) with `policy_config_error:workflow_tool_ceiling`; only the five supported tool atoms are valid. |
 | `allowed_providers` | `["claude_code"]` | Providers permitted for creation; re-checked at every claim. Codex and Kiro (`kiro_cli`) are operator opt-ins. |
 | `max_brief_bytes` | `8192` | Maximum UTF-8 bytes after brief normalization. |
 | `pending_ttl_seconds` | `900` | Checked at claim; expired names are collected when touched or swept. |
@@ -180,8 +221,8 @@ agent's terminal.
 | `sweep_interval_seconds` | `300` | Seconds between periodic sweeps, at most one day. |
 | `retention_days` | `14` | Days a collected name's archive and registry row are kept, counted only once its terminal and live files are gone. |
 
-See [Ephemeral agents](ephemeral-agents.md) for policy limits, model tier and effort policy,
-and lifecycle cleanup. Keep the feature disabled outside testing.
+See [Ephemeral agents](ephemeral-agents.md) for status, policy limits, model tier and effort policy,
+and lifecycle cleanup; `ephemeral.enabled` defaults to false, and turning it on is the operator's decision.
 
 ### Kiro v3 (`kiro`)
 
@@ -221,10 +262,29 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | Setting | Default | Description |
 |---------|---------|--------------|
 | `enabled` | `true` | Master switch for the memory subsystem. |
+| `role_family.enabled` | `false` | Opt into local [role-family agent scopes](memory.md#memory-scopes) for ephemeral helpers. |
+| `briefing.enabled` | `false` | Opt into [worker briefing packs](memory.md#briefing-a-worker) for local assign and handoff. Nested under `memory.briefing`; no environment override. |
+| `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
+| `usage_receipt.enabled` | `false` | Opt into [usage receipts](memory.md#usage-receipts): what `memory_recall` returns to agents and which notes they open with `memory_get`. Only a literal `true` turns it on. Nested under `memory.usage_receipt`; no environment override. |
+| `store_scope_feedback.enabled` | `false` | Opt into a one-line scope reach description on successful MCP stores and an advisory two-call move (store in project, then forget global only after success) for newly created repository-specific global notes. Set with `cao config set memory.store_scope_feedback.enabled true`. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
+| `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
+| `recall.v2_fields` | `false` | Add `fact_date`, `edited_at`, `match`, `status`, and `earlier_entries` to recall results. Env override: `CAO_MEMORY_RECALL_V2_FIELDS`. |
 | `lifecycle.enabled` | `false` | Opt-in active supersedes exclusion for injection plus recall demotion/labels. Nested under `memory.lifecycle`; env override `CAO_MEMORY_LIFECYCLE_ENABLED`. Read/validation errors leave it off. |
+| `injection.clear_on_empty` | `true` | Replace an existing managed provider block with an empty stamped block after a successful retrieval selects no memories. |
+| `injection.v1_fixes` | `true` | Enable project-alias traversal, per-scope clipping, and skip-oversized injection hygiene fixes. |
+| `injection.write_project_files` | `false` | Opt into legacy provider memory writes under the terminal working directory. By default, CAO delivers memory through the first-message or provider start-prompt route and cleans up its old project-file blocks. |
+| `injection.mode` | `v1` | Opt into task-ranked first-message notes with `v2`. |
+| `injection.budget_chars` | Provider defaults | JSON map accepting `claude_code`, `codex`, `kiro_cli`, and `default` (Claude Code/Codex 3,000; Kiro CLI 2,000; other providers use `default` at 2,400). Values must be 151–20,000. `cao config get` returns the full effective map, including defaults for omitted providers. |
+| `injection.pinned_rules` | `[]` | JSON list of up to six operator-authored one-line rules (at most 300 characters each). |
+| `injection.lessons` | `false` | Include up to five agent feedback lines in v2; `memory.learning_enabled=true` also turns lessons on. |
 | `ranking.default_sort` | `"recency"` | Default query recall ranking: `recency` preserves hybrid recall, while `bm25` opts into BM25-first results. No-query listings remain recency ordered. Nested under `memory.ranking`. |
-| `non_accessing_inspection` | `false` | CLI list/show and HTTP GET memory views skip access counters when on. MCP/internal recall still counts. Env override: `CAO_MEMORY_NON_ACCESSING_INSPECTION`; read errors leave it off. |
+| `dream.retention_days` | `7` | Retain only dream-owned staging runs this many days; integer from 0 to 365,000. Live memory files are never swept. |
+| `relationships.content_links` | `false` | Opt into parsing same-scope `[[wikilinks]]` and authored `## See Also` links into active `content_link` relationships during store and repair. Env override: `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS`. Missing/cross-scope targets remain unlinked and lint-visible. Disabling affects future production only: `memory_related` still shows existing human, compiler, and content-link edges. |
+| `supersede.auto` | `false` | Opt into version-pinned same-key replacement reports in append mode; links never supersede. Env override: `CAO_MEMORY_SUPERSEDE_AUTO`. See [Automatic supersede and undo](memory.md#automatic-supersede-and-undo). |
+| `entities.enabled` | `false` | Opt into a native-note entity map and the `memory_map` MCP tool. Env override: `CAO_MEMORY_ENTITIES_ENABLED`. Restart the MCP server after changing this switch. See [Entity map](memory.md#memory_map-opt-in). |
+| `entities.aliases` | `{}` | Same-kind entity-ID aliases (for example, `{"host:workstation": "host:machine"}`); edit in `settings.json` and run `cao memory repair --apply` after changing aliases. |
+| `non_accessing_inspection` | `true` | CLI list/show and HTTP GET memory views skip access counters when on. MCP recall still counts; internal recall defaults to counting but accepts `record_access=false`. Env override: `CAO_MEMORY_NON_ACCESSING_INSPECTION`; read errors leave non-accessing inspection on. |
 | `explain_enabled` | `true` | On-demand `cao memory list --query Q --explain` diagnostic. Env override: `CAO_MEMORY_EXPLAIN_ENABLED` (env > file > default). Does not alter recall defaults or gate `sort_by="relevance"`. |
 | `flush_threshold` | `0.85` | Context-usage fraction that triggers a memory flush. |
 | `compile_timeout_s` | `120.0` | Wall-clock timeout for the wiki compile call. |
@@ -269,9 +329,12 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 
 #### Obsidian vault
 
-`memory.vault` is an optional, file-defined configuration for one managed
-Obsidian vault. It defines the vault root, mappings from vault-relative folders
-to memory scopes, and the CAO-owned managed folder. The environment variable
+`memory.vault` is an optional configuration for one managed Obsidian vault,
+built by `cao memory vault init`, set as one whole object with
+`cao config set memory.vault '<json object>'`, or edited directly in
+`settings.json` (subkeys are not settable). It defines the vault
+root, mappings from vault-relative folders to memory scopes, and the
+CAO-owned managed folder. The environment variable
 `CAO_MEMORY_VAULT_ENABLED` can only disable that configuration; it cannot
 configure a root, folder mapping, or scope.
 
@@ -286,18 +349,24 @@ CAO's default backend is [tmux](tmux.md). [herdr](https://herdr.dev/) is an expe
 {
   "terminal": {
     "backend": "herdr",
-    "herdr_session": "my-session"
+    "herdr_session": "my-session",
+    "herdr_auto_start": true
   }
 }
 ```
 
-- `backend`: `"tmux"` (default), `"herdr"` [EXPERIMENTAL], or `"remote"`
+- `backend`: `"tmux"` (default), `"herdr"` [EXPERIMENTAL], `"herdr-app"`
+  [EXPERIMENTAL] (see [Herdr app backend](herdr-app.md)), or `"remote"`
   [EXPERIMENTAL]: one `cao-server` places every terminal on an execution-only
   `cao-runner` (see [Remote runners](remote-runners.md)).
 - `remote_providers`: with `backend: "remote"`, the providers the server will
   launch on runners (default `"claude_code,mock_cli"`). It can only narrow that
   default; see [Providers](remote-runners.md#providers).
 - `herdr_session`: the herdr session name to connect to (default `"cao"`).
+- `herdr_auto_start`: start a missing herdr server (default `true`). Set it to
+  `false` when systemd owns herdr; CAO then fails immediately if the configured
+  session is unavailable.
+- `herdr_app_session`: the herdr-core (`hc`) session the `herdr-app` backend uses (default `"cao"`; env `CAO_HERDR_APP_SESSION`).
 - `spawn_mode`: `"window"` (default) or `"pane"` — where a terminal created by
   `assign` / `handoff` lands. See [Watching a fleet in one window](#watching-a-fleet-in-one-window).
 - `pane_window`: the window `spawn_mode: "pane"` shares (default `"cao-agents"`).
@@ -313,6 +382,13 @@ CAO's default backend is [tmux](tmux.md). [herdr](https://herdr.dev/) is an expe
   [Keep finished agents](terminal-lifecycle.md#keep-finished-agents-for-workshops-and-debugging).
   A bad value is refused by `cao config set`, and logged and treated as off when it
   is already in the file. It has no environment variable.
+- `idle_timeout`: close child agents that have been idle for `idle_minutes` (1 to
+  10080, default 60). Off by default; turn it on with
+  `cao config set terminal.idle_timeout.enabled true`. Root terminals, busy agents,
+  agents waiting for another agent's reply, agents with pending inbox messages and kept
+  agents are never closed. See
+  [Close idle agents](terminal-lifecycle.md#close-idle-agents). Bad values are refused
+  and treated as off the same way as `keep_finished`. It has no environment variable.
 
 Select a backend for a single run without touching `settings.json`:
 
@@ -474,6 +550,16 @@ Default-off. See [../src/cli_agent_orchestrator/ext_apps/apps.py](../src/cli_age
 | `enabled` | `false` | Enables the MCP Apps surface (dashboard/agent/event-stream views + app tools + topology widget). |
 | `static_dir` | `null` | Override for the built `apps_static/` directory (packaged/dev-tree locations are tried automatically otherwise). |
 
+### Data Foundation (`data_foundation`)
+
+Lineage ([design](design/data-foundation-p0.md)). Lifecycle events are the `events` block above ([event-store.md](event-store.md)).
+
+| Setting | Default | Description |
+|---------|---------|--------------|
+| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. Pruned at startup. |
+
+`spawn_edges` rows are written on every launch. No setting turns them off. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
+
 ### Network (`network`) — env-var only
 
 > **`network.*` keys in `settings.json` are schema-only and have no runtime effect yet.** `constants.py` builds `CORS_ORIGINS` / `ALLOWED_HOSTS` / `WS_ALLOWED_CLIENTS` as module-level lists at import time, and Starlette's CORS/TrustedHost middleware are instantiated once at server startup holding a reference to those exact list objects (`add_local_cors_origins` depends on this reference semantics). Only the `CAO_ALLOWED_HOSTS` / `CAO_CORS_ORIGINS` / `CAO_WS_ALLOWED_CLIENTS` / `CAO_WS_ALLOWED_ORIGINS` / `CAO_FORWARDED_ALLOW_IPS` env vars are read — directly in `constants.py`, not through `ConfigService`. Routing these through the unified config would require either a live-invalidation path for the middleware's list references or restructuring how the middleware is wired; both are out of scope for this PR.
@@ -527,6 +613,47 @@ Default-off auth core; see [security/auth.py](../src/cli_agent_orchestrator/secu
 |---------|---------|--------------|
 | `level` | `"INFO"` | Log level for the CAO server log file. |
 
+### Tasks (`tasks`)
+
+`settings.json` can contain `{"tasks": {"enabled": true}}` to turn on
+task routes and MCP tools. The default is false; a missing, malformed, or
+unreadable setting fails closed. Restart the MCP server after changing it.
+The default resolved config output is unchanged; this option is read from
+the settings file directly. See [task records](tasks.md).
+
+### Backlog (`backlog`)
+
+Set `"backlog": {"enabled": true}` alongside `"tasks": {"enabled": true}` in
+`settings.json`, then restart the server. Backlog defaults to off. With tasks
+off, backlog status reports `tasks_required` and the other routes and
+refresh loop stay disabled. The server creates the additive backlog schema
+only when both flags are on. Disabling backlog leaves earlier data in place.
+
+The flag is read directly from the settings file. The default config output
+stays the same. `events.enabled` controls the optional journal mirror
+independently. See [manual backlog](backlog.md).
+
+`backlog.attempts.enabled` (default off) turns on
+[external attempts](backlog.md#external-attempts). Only the exact value `true`
+turns it on, and it takes effect only when the backlog is effective.
+`backlog.attempts.external_ttl_seconds` (default 900, an integer from 60 to
+86400) sets how long an observation keeps an attempt active. An out-of-range
+or non-integer value turns attempts off, and status reports
+`invalid_settings`. `backlog.attempts.reservation_seconds` (default 900, an
+integer from 60 to 3600) is how long a started attempt waits for its task to be
+assigned. `backlog.max_heavy` (default 2, an integer from 0 to 16) caps live
+heavy attempts per workplace. Out-of-range values for either behave the same
+way. `backlog.mcp.enabled` (default off; only the exact value `true`) lets
+agents file backlog requests with `caller_id` and registers the four backlog MCP
+tools, and it takes effect only while attempts are effective in a local
+installation ([agents and MCP](backlog.md#agents-and-mcp)). The
+`backlog.wake` block (default off) turns on the [wake dry run](backlog.md#wakes);
+it needs effective attempts. With a mode of `dry_run` or `on`, a bad value in it,
+an unknown mode, or a `wake` value that isn't an object reports
+`"wake": "invalid_settings"` and behaves as off. None of these
+settings appears in the config output. Restart the server, and the MCP server,
+after a change.
+
 ## Environment variable reference
 
 ### Wired through ConfigService
@@ -538,14 +665,20 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_TERMINAL_BACKEND` | `terminal.backend` | str |
 | `CAO_HERDR_SESSION` | `terminal.herdr_session` | str |
 | `CAO_TERMINAL_REMOTE_PROVIDERS` | `terminal.remote_providers` | comma-separated list |
+| `CAO_HERDR_AUTO_START` | `terminal.herdr_auto_start` | bool |
 | `CAO_TERMINAL_SPAWN_MODE` | `terminal.spawn_mode` | str |
 | `CAO_TERMINAL_PANE_WINDOW` | `terminal.pane_window` | str |
 | `CAO_TERMINAL_PANE_LAYOUT` | `terminal.pane_layout` | str |
 | `CAO_MCP_APPS_ENABLED` | `apps.enabled` | bool |
 | `CAO_MCP_APPS_STATIC_DIR` | `apps.static_dir` | str |
+| `CAO_SPAWN_EDGES_RETENTION_DAYS` | `data_foundation.spawn_edges.retention_days` | int (default 90, `0` = forever) |
 | `CAO_LOG_LEVEL` | `logging.level` | str |
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |
+| `CAO_MEMORY_RECALL_V2_FIELDS` | `memory.recall.v2_fields` | bool |
 | `CAO_MEMORY_LIFECYCLE_ENABLED` | `memory.lifecycle.enabled` | bool |
+| `CAO_MEMORY_SUPERSEDE_AUTO` | `memory.supersede.auto` | bool |
+| `CAO_MEMORY_ENTITIES_ENABLED` | `memory.entities.enabled` | bool |
+| `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS` | `memory.relationships.content_links` | bool |
 | `CAO_MEMORY_NON_ACCESSING_INSPECTION` | `memory.non_accessing_inspection` | bool |
 | `CAO_MEMORY_EXPLAIN_ENABLED` | `memory.explain_enabled` | bool |
 | `CAO_MEMORY_COMPILE_MODE` | `memory.compile_mode` | str (`llm`/`append`) |
@@ -587,13 +720,27 @@ environment override. See [Launch decisions](decisions.md#settings) and
 
 ### Not yet routed through ConfigService
 
+The event settings loader reads these overrides before the `events` block in
+`settings.json`; empty values are ignored, and invalid values log a warning
+and fall back to the file or built-in default.
+
+| Env var | Config path | Type |
+|---|---|---|
+| `CAO_EVENTS_ENABLED` | `events.enabled` | bool (`true`/`false`/`1`/`0`) |
+| `CAO_EVENTS_RETENTION_DAYS` | `events.retention_days` | positive int |
+| `CAO_EVENTS_RETENTION_MAX_ROWS` | `events.retention_max_rows` | positive int |
+
+`events.retention_max_rows` is capped at SQLite's maximum signed integer
+(`2**63-1`); the retention sweep caps `events.retention_days` at 365,000.
+
 A number of other `CAO_*` variables (runtime/process-identity vars like `CAO_TERMINAL_ID`, `CAO_SESSION_NAME`, `CAO_WORKFLOW_RUN_ID`; provider-tuning vars like `CAO_HERMES_*`, `CAO_AGENTS_DIR`, `CAO_API_HOST`/`CAO_API_PORT`, `CAO_PYTE_STATUS`, `CAO_EAGER_INBOX_DELIVERY`; and `CAO_AUTH_LOCAL_TOKEN`) are still read ad hoc via `os.getenv` at their call sites, mostly in `constants.py`, `mcp_server/server.py`, `security/auth.py`, and the `providers/*` modules. These were deliberately left out of this pass to keep the diff scoped to the two surfaces issue #357 named explicitly (`settings.json` + `config.json`); folding them into the registry is a natural follow-up but not required for config unification.
 
 | Env var | Default | Type | Purpose |
 |---|---|---|---|
 | `CAO_HOME_DIR` | `~/.aws/cli-agent-orchestrator` | str (path) | Base directory for all CAO state. See [Data directory](#data-directory-cao_home_dir) above. |
+| `CAO_INSTANCE_LABEL` | *(none)* | str | A short name for this server, such as `Cluster Mode`. `GET /health` reports it as `instance_label`, and the web UI shows it beside the title and in the browser tab, so two open UIs (a local server and a cluster supervisor) can be told apart. Display only. `/health` is open in every auth mode, so anyone who can reach the server can read it: do not put anything private in it. |
 
-Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CAO_PYTE_MIDBURST_PROBE_S` (default `1.0`, the minimum interval between mid-burst PROCESSING probes; see [Event-Driven Architecture](event-driven-architecture.md#status-monitor-servicesstatus_monitorpy--publisher--consumer)), both read in `constants.py`. The pipe-pane liveness watchdog (issue #388, `services/fifo_reader.py`) adds six more of these ad-hoc vars, read directly via `_env_int`/`_env_float` in `constants.py` rather than through `ConfigService` — they have no `settings.json` mapping like the rows in the table above:
+Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CAO_PYTE_MIDBURST_PROBE_S` (default `1.0`, the minimum interval between mid-burst PROCESSING probes; see [Event-Driven Architecture](event-driven-architecture.md#status-monitor-servicesstatus_monitorpy--publisher--consumer)), both read in `constants.py`. The pipe-pane liveness watchdog (issue #388, `services/fifo_reader.py`) adds seven more of these ad-hoc vars, read directly via `_env_int`/`_env_float` in `constants.py` rather than through `ConfigService` — they have no `settings.json` mapping like the rows in the table above (`CAO_PIPE_LIVENESS_CHECK_INTERVAL_S` reads through `_env_positive_float` and `CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED` through `_env_positive_int`, and both replace a non-positive value with the default; the rest read via `_env_int`/`_env_float`):
 
 | Env var | Default | Type | Purpose |
 |---|---|---|---|
@@ -603,6 +750,7 @@ Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CA
 | `CAO_PIPE_LIVENESS_MAX_REARM_FAILURES` | `5` | int | Consecutive failed re-arm attempts before the watchdog gives up on a terminal. |
 | `CAO_PIPE_LIVENESS_COLD_START_GRACE_S` | `3.0` | float | Grace period after a terminal is registered before a FIFO that has never delivered a single byte is treated as a cold-start stall (harness-control#93) instead of "still booting". |
 | `CAO_PIPE_LIVENESS_MAX_COLD_START_ATTEMPTS` | `5` | int | Consecutive cold-start re-arm attempts (rearm() succeeded but the pipe still never delivered) before the watchdog gives up on a terminal — a separate failure class and counter from `CAO_PIPE_LIVENESS_MAX_REARM_FAILURES`, which only counts rearm() raising. |
+| `CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED` | `32` | int | Minimum folded (whitespace-stripped) length below which the whitespace-folded fallback match may not decide that the FIFO side reached the pane; an exact row match of the whole pane or of two or more non-blank rows is trusted without it. A non-positive value falls back to the default (read via `_env_positive_int`, so `0` cannot disable the floor). Guards against a short pane tail (a lone prompt row) coinciding with stale FIFO content and hiding a stall. |
 
 The `cao fleet` / `cao worker` commands ([control planes](control-planes.md#remote-fleets)) add two more, read directly in `utils/fleet.py`. They are the only configuration those commands take, and neither has a default: without both, every leaf exits with `No fleet configured.` rather than falling back to the local server.
 

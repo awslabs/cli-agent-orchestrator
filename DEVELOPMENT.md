@@ -13,9 +13,14 @@ This guide covers setting up your development environment and running tests for 
 
 ### 1. Clone the Repository
 
+[Fork the repository](https://github.com/awslabs/cli-agent-orchestrator/fork)
+on GitHub. Replace `<your-username>` with your GitHub username so `origin`
+points to your fork. The `upstream` remote points to the awslabs repository.
+
 ```bash
-git clone https://github.com/awslabs/cli-agent-orchestrator.git
+git clone 'https://github.com/<your-username>/cli-agent-orchestrator.git'
 cd cli-agent-orchestrator/
+git remote add upstream https://github.com/awslabs/cli-agent-orchestrator.git
 ```
 
 ### 2. Install Dependencies
@@ -137,6 +142,43 @@ keeps it for any session and `CAO_TEST_REAL_HOME=0` forces isolation; a single
 test opts out with `@pytest.mark.real_home`. Under `pytest -n`, each worker takes
 the controller's decision, so `-n` with E2E keeps the real `HOME` too.
 
+### Keyless Orchestration E2E
+
+Install `tmux`, then run the same keyless `mock_cli` suite as CI:
+
+```bash
+(
+PRIVATE_TMUX=$(mktemp -d /tmp/cao-e2e.XXXXXX)
+trap 'env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$PRIVATE_TMUX" tmux kill-server 2>/dev/null || true; rm -f "$PRIVATE_TMUX/tmux-$(id -u)/default"; rmdir "$PRIVATE_TMUX/tmux-$(id -u)" "$PRIVATE_TMUX"' EXIT
+env -u TMUX -u TMUX_PANE -u PYTEST_ADDOPTS TMUX_TMPDIR="$PRIVATE_TMUX" CAO_MUST_RUN=e2e-mock uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_mock_cli_orchestration.py
+)
+```
+
+The tests start an isolated `cao-server` and use a real tmux session with the
+deterministic `mock_cli` fixture; no provider account or secrets are needed. If
+you run pytest from any shell, follow the private-`TMUX_TMPDIR` instructions above
+to avoid leaving a tmux server on the default socket.
+
+The same job then runs the real Claude Code CLI against a fake Anthropic
+endpoint that the test starts on 127.0.0.1 and scripts turn by turn. It needs a
+`claude` binary on `PATH` (or `CAO_E2E_CLAUDE_BIN`), but no key and no model
+call; `$HOME` is redirected, so your own Claude login is never read:
+
+```bash
+CAO_E2E_CLAUDE_BIN="$(command -v claude)" CAO_MUST_RUN=e2e-claude-fake env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_claude_code_fake_llm.py test/e2e/test_cao_shelf_claude_code.py
+```
+
+The first file (`test_claude_code_fake_llm`) tests handoff and MCP wiring.
+The second (`test_cao_shelf_claude_code`) drives the CAO Shelf backend
+(shelf-core `Actions`, wired as `cao_shelf/http.py` does). A model chosen at
+Start must reach CAO and the request that Claude Code sends to the model API.
+With no model, Claude Code uses its own default. A model that the provider does
+not apply (`mock_cli`) must come back as `model_honored: false`. A Shelf Ask
+must reach the agent, and a Shelf Stop must end the session. Both share the
+`fake_llm` and `claude_cao_server` fixtures from `test/e2e/conftest.py` and
+helpers from `test/e2e/claude_fake.py`. They start their own private tmux
+server under `/tmp` and stop it when the module finishes.
+
 ### Unit Tests
 
 Most tests mock external dependencies, but the default invocation is not unit-only: its
@@ -186,7 +228,21 @@ if you want the narrower, mocked-only loop.
 
 ### E2E Tests
 
-E2E tests require a running CAO server, authenticated CLI tools, and tmux:
+The E2E tests share two session-scoped autouse fixtures in
+`test/e2e/conftest.py`: `require_cao_server` starts a managed CAO server, so no
+test needs a manually started `cao-server`, and `require_tmux` skips the tests
+when tmux is missing. The tests in `test/e2e/script_runner` and
+`test/e2e/examples` override both with no-ops and need no server, tmux or
+provider CLI.
+
+Most of the other tests also need authenticated CLI tools. These need no
+provider account or secrets:
+
+- `test_mock_cli_orchestration.py`: run it with the private-socket command in
+  [Keyless Orchestration E2E](#keyless-orchestration-e2e).
+- `test_claude_code_fake_llm.py`, `test_cao_shelf_claude_code.py`: need a
+  `claude` binary and start their own server.
+- `test_herdr_app_backend_e2e.py`: needs `herdr-core`.
 
 ```bash
 # Run all E2E tests
@@ -213,10 +269,10 @@ uv run pytest -n auto
 
 Run this before opening a PR — it is the exact command in `.github/workflows/ci.yml`. It
 uses the same `-m "not e2e"` marker filter as the default unit-test command above, but is
-not a superset of it: it additionally `--ignore`s the two paths below (needing an
-authenticated external CLI, or live providers), so over `test/` it collects a slightly
-*smaller* population, with coverage scoped to `src/cli_agent_orchestrator` instead of all
-of `src`:
+not a superset of it: it additionally `--ignore`s the authenticated Kiro provider
+test and `test/e2e` (which includes both live-provider and keyless tests). Over
+`test/` it collects a slightly *smaller* population, with coverage scoped to
+`src/cli_agent_orchestrator` instead of all of `src`:
 
 ```bash
 uv run pytest test/ \
@@ -236,6 +292,18 @@ tests of the EKS `deploy.sh` (run against stub `aws`, `kubectl` and `docker`, wi
 reaching AWS or a cluster) need `kubectl` and `openssl`. Without them those tests are
 skipped, not failed, which is about half of that module; run with `-rs` to see the
 skips. Install `kubectl` and `openssl` to run them.
+
+The separate **E2E (mock_cli)** CI job runs the same `mock_cli` pytest selection on a
+fresh runner with the default tmux socket and `--basetemp` for pytest's temp
+files. Unlike the local command in [Keyless Orchestration E2E](#keyless-orchestration-e2e),
+its mock_cli step (Run keyless orchestration e2e) does not set a private
+`TMUX_TMPDIR` or stop a tmux server afterward. The job's real Claude Code step
+(Run real Claude Code e2e against a fake model) does both: its fixture starts a
+private tmux server under `/tmp` and stops it at teardown. That step covers only
+the Claude Code version that `CLAUDE_CODE_VERSION` in
+`.github/actions/install-claude-code/action.yml` pins. Screen layouts that
+`claude_code.py` handles from later releases are not exercised there until the
+pin moves.
 
 ### Test Markers
 
@@ -297,7 +365,7 @@ uv run mypy src/
 # Format, sort imports, lint for dead code, type check, and run tests
 uv run black src/ test/
 uv run isort src/ test/
-uv run ruff check src/ test/ examples/
+uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ .github/pr-review/
 uv run python scripts/mypy_ratchet.py
 uv run pytest -v
 ```
@@ -320,7 +388,8 @@ uv run python scripts/validate_markdown_links.py
 ### 1. Create a Feature Branch
 
 ```bash
-git checkout -b feature/your-feature-name
+git fetch upstream
+git checkout -b feat/your-feature-name upstream/main
 ```
 
 ### 2. Make Changes
@@ -348,7 +417,7 @@ uv run pytest test/ --ignore=test/providers/test_kiro_cli_integration.py \
 ```bash
 uv run black src/ test/
 uv run isort src/ test/
-uv run ruff check src/ test/ examples/
+uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ .github/pr-review/
 uv run python scripts/mypy_ratchet.py
 ```
 
@@ -356,41 +425,78 @@ uv run python scripts/mypy_ratchet.py
 
 ```bash
 git add .
-git commit -m "Add feature: description"
-git push origin feature/your-feature-name
+git commit -m "feat: add a provider setup check"
+git push -u origin feat/your-feature-name
 ```
 
 ### 7. Create Pull Request
 
-Create a pull request on GitHub. CI will automatically run tests and code quality checks.
+On GitHub, open a pull request from your fork branch into
+`awslabs/cli-agent-orchestrator` on `main`. CI will automatically run tests
+and code quality checks.
 
 ## CI/CD
 
+### Informational PR risk label
+
+`scripts/risk_label.py` reads a JSON array of changed files from stdin; each file has
+`path`, `additions`, and `deletions` fields, and may include `previous_path` on renames.
+It prints a JSON label with matched rules,
+then one human-readable line. CODEOWNERS-owned paths are `risk: high`; unowned sensitive
+paths or changes of at least 800 non-lockfile lines or 40 non-lockfile files are
+`risk: medium`; the rest are `risk: low`. The thresholds are placeholders pending
+the sensitive-path policy and limits planned in [issue #1350](https://github.com/awslabs/cli-agent-orchestrator/issues/1350).
+The currently implemented sensitive-path list is `PATH_RULES` in `scripts/risk_label.py`;
+only `.github/CODEOWNERS` coverage raises risk to high. `.github/workflows/risk-label.yml`
+runs every 15 minutes or on manual dispatch from `main`. Its read-only `classify` job
+fetches open pull requests and computes their labels using trusted scripts at the workflow's `main` commit;
+the separate `apply` job replaces only the three `risk:` labels. The repository labels
+`risk: low`, `risk: medium`, and `risk: high` must exist; `apply` fails without them.
+When `classify` or `apply` fails, times out or is cancelled, the `alert` job opens a tracking issue labelled
+`risk-label-failure` and assigned to `fanhongy`, who owns it. While that issue is open,
+later failures edit its body to link the latest failed run; no comment is added per run.
+For 300 or more files in the
+SHA-pinned compare response, an empty change, or rejected input, the `apply` job removes
+any old risk label. Per-PR API errors also remove a matching head's risk label and fail the run;
+under API budget pressure, unclassified PRs lose their risk labels and the run fails.
+Only when the budget cannot cover even those removals does the run stop without writes.
+Existing risk labels may then remain stale until the hourly budget refresh if other
+workflows exhaust the repository's shared `GITHUB_TOKEN` budget.
+A changed PR head or base is skipped until the next scheduled run. At 47 PRs, expect roughly
+100 API calls per scheduled run (about 400 hourly), plus any label changes. Maintainer edits to risk labels are overwritten on the
+next scheduled run. This is informational, never a required check or merge blocker.
+See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a local drive step.
+
 ### Comprehensive Workflow (`ci.yml`)
 
-Runs on all pushes to `main` and all PRs targeting `main`:
-- **Unit tests**: Python 3.11, 3.12 matrix with coverage
+Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:
+- **Unit tests**: Python 3.11, 3.12 matrix; coverage and its 80% floor are measured on 3.12 only (3.11 runs the same selection with `--no-cov`; the Trivy regression runs on 3.12 only, as before); provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
+- **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls); then the real Claude Code CLI against a scripted fake model, including an MCP `send_message` round trip
 - **Code quality**: black, isort, ruff, mypy — all blocking; mypy via a per-file ratchet (see [SKILL.md](skills/cao-contributing/SKILL.md))
 - **Security scan**: Trivy filesystem scan — fails on a committed secret of any severity, or on a fixable CRITICAL, HIGH or UNKNOWN (not yet scored) vulnerability; fixable MEDIUM and LOW vulnerabilities are uploaded to the Security tab without failing (see [SECURITY.md](SECURITY.md#running-security-scans-locally))
-- **Dependency Security**: Full locked npm, Bun, uv, and Cargo graphs, including dev dependencies and unfixed advisories; every HIGH/CRITICAL finding or scan error blocks. Also verifies the installed dependency mitigations. The Python 3.12 unit job runs a real-Trivy dev-inventory regression; see [SECURITY.md](SECURITY.md#full-dependency-gate).
+- **Dependency Security**: Full locked npm, Bun, uv, and Cargo graphs, including dev dependencies and unfixed advisories, scanned; every HIGH/CRITICAL finding in the shipped set (measured from the builds) a malware advisory anywhere, a toolchain HIGH/CRITICAL with a fix that the PR adds or changes, or any scan/producer/completeness error blocks, while other toolchain-only findings are reported without blocking. Also verifies the installed dependency mitigations. The Python 3.12 unit job runs a real-Trivy dev-inventory regression; see [SECURITY.md](SECURITY.md#full-dependency-gate).
 - **Dependency review**: License and vulnerability checks on PRs
+- **CAO Shelf apps**: Backend tests (shelf-core, Kiro Crew, Hermes routes), the Kiro Crew page build (type check, lint, unit tests, Vite build, bundle guard, drift check), the check that the Kiro Crew page ships its externals' dependencies, and a Python 3.11 re-run. The job "Hermes CAO Shelf page" builds and tests the Hermes page, and the Dependency Security workflow runs the full dependency audit
+- **Hermes CAO Shelf page**: The Hermes page build pipeline (type check, lint, vitest, build, bundle guard, drift check) and the jsdom page tests. The job sets up no Python environment (no uv) and uses the runner's system `python3` for the inputs hash
+- **Filtered jobs**: On PRs, `changed-paths` selects four provider test/lint pairs, both robotics examples, and the docs build by path. Pushes to `main` and merge queue entries run all of them; `filtered-gate` checks their results before `ci-gate`. Release preflight therefore checks every filtered job on the release commit.
 
-### Provider-Specific Workflows (path-triggered)
+### Provider-Specific CI Jobs (path-selected)
 
-Each provider has a dedicated workflow that runs only when its files change:
+The four former provider workflows are now jobs in `ci.yml`, selected by `changed-paths` when their files change:
 
-| Workflow | Tests | Trigger Paths |
+| CI jobs | Tests | Trigger Paths |
 |---|---|---|
-| `test-codex-provider.yml` | `test_codex_provider_unit.py` | `providers/codex.py`, `test/providers/**` |
-| `test-claude-code-provider.yml` | `test_claude_code_unit.py` | `providers/claude_code.py`, `test/providers/**` |
-| `test-kiro-cli-provider.yml` | `test_kiro_cli_unit.py` | `providers/kiro_cli.py`, `test/providers/**` |
+| `provider-antigravity`, `provider-antigravity-lint` | `test_antigravity_cli_*.py` | `providers/antigravity_cli.py`, `test/providers/test_antigravity_cli_*.py`, fixtures |
+| `provider-claude`, `provider-claude-lint` | `test_claude_code_*.py` | `providers/claude_code.py`, `test/providers/test_claude_code_*.py` |
+| `provider-codex`, `provider-codex-lint` | `test_codex_*.py` | `providers/codex.py`, `test/providers/test_codex_*.py`, fixtures |
+| `provider-kiro`, `provider-kiro-lint` | `test_kiro_cli_*.py` | `providers/kiro_cli.py`, `test/providers/test_kiro_cli_*.py`, fixtures |
 
-Each includes unit tests (Python 3.11/3.12) and code quality checks (black, isort, mypy).
+Each includes unit tests (Python 3.11/3.12) and blocking black/isort checks; mypy is advisory.
 
 ### Docs Site Workflow (`gh-pages.yml`)
 
-Builds the Docusaurus site (`docusaurus/`) on every PR and push to `main` for a
-build signal, but only **deploys** to GitHub Pages on the upstream repo
+PRs to `main` build the Docusaurus site (`docusaurus/`) in `ci.yml` when docs paths
+change. `gh-pages.yml` builds on pushes to `main` and **deploys** only on the upstream repo
 (`awslabs/cli-agent-orchestrator`) by default — forks don't have Pages enabled,
 so `actions/deploy-pages` would otherwise fail with a 404. Fork maintainers can
 opt in by enabling GitHub Pages in their fork and setting the `DEPLOY_DOCS_PAGES`
@@ -507,7 +613,7 @@ cli-agent-orchestrator/
 │   ├── api/                       # API endpoint tests
 │   ├── cli/                       # CLI command tests
 │   ├── clients/                   # Client tests (database, tmux)
-│   ├── e2e/                       # End-to-end tests (require running CAO server)
+│   ├── e2e/                       # End-to-end tests (fixtures start a managed CAO server)
 │   ├── mcp_server/                # MCP server tests
 │   ├── models/                    # Data model tests
 │   ├── providers/                 # Provider tests (unit + integration)

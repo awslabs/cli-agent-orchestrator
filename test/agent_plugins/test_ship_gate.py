@@ -165,7 +165,7 @@ class TestCliGate:
         assert result.exit_code != 0
         output = " ".join(result.output.split())
         assert (
-            "not released yet (pending graduation, #1244; the verb is decision M1, "
+            "not released yet (pending graduation, #1393; the verb is decision M1, "
             "recorded by the issue author in #573)"
         ) in output
         assert "maintainer decision M1" not in output
@@ -178,7 +178,7 @@ class TestCliGate:
 
         assert result.exit_code == 0, result.output
         output = " ".join(result.output.split())
-        assert "is set, pending graduation (#1244)" in output
+        assert "is set, pending graduation (#1393)" in output
         assert "The verb is decision M1, recorded by the issue author in #573" in output
         assert "maintainer decision M1" not in output
 
@@ -187,7 +187,7 @@ class TestCliGate:
 
         doc = " ".join((gate.__doc__ or "").split())
         assert "M1 is now recorded as Option A by the issue author in #573" in doc
-        assert "shipping waits on graduation (#1244)" in doc
+        assert "shipping waits on graduation (#1393)" in doc
         assert "still unresolved" not in doc
         assert "maintainer decision M1" not in doc
 

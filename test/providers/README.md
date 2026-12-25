@@ -123,21 +123,22 @@ The project includes multiple GitHub Actions workflows that run on pull requests
 
 ### Comprehensive Workflow (`ci.yml`)
 Runs **all tests** in `test/` (excluding provider integration tests), plus security scanning:
-- **Unit tests**: Python 3.11, 3.12 matrix with coverage
+- **Unit tests**: Python 3.11 and 3.12; coverage on 3.12 only. A PR that changes only files no unit test runs as Python, such as Markdown, runs only 3.12
 - **Code quality**: black, isort, mypy
 - **Security scan**: Trivy vulnerability scanner (CRITICAL/HIGH)
 - **Dependency review**: License and vulnerability checks on PRs
 
-### Provider-Specific Workflows (path-triggered)
-Each provider has a dedicated workflow that runs only when its files change:
+### Provider-Specific CI Jobs (path-selected)
+Each provider has test and lint jobs in `ci.yml` selected when its files change:
 
-| Workflow | Tests | Trigger Paths |
+| CI job | Tests | Trigger Paths |
 |---|---|---|
-| `test-codex-provider.yml` | `test_codex_provider_unit.py` | `providers/codex.py`, `test/providers/**` |
-| `test-claude-code-provider.yml` | `test_claude_code_unit.py` | `providers/claude_code.py`, `test/providers/**` |
-| `test-kiro-cli-provider.yml` | `test_kiro_cli_unit.py` | `providers/kiro_cli.py`, `test/providers/**` |
+| `provider-antigravity` | `test_antigravity_cli_*.py` | `providers/antigravity_cli.py`, `test/providers/test_antigravity_cli_*.py` |
+| `provider-codex` | `test_codex_*.py` | `providers/codex.py`, `test/providers/test_codex_*.py` |
+| `provider-claude` | `test_claude_code_*.py` | `providers/claude_code.py`, `test/providers/test_claude_code_*.py` |
+| `provider-kiro` | `test_kiro_cli_*.py` | `providers/kiro_cli.py`, `test/providers/test_kiro_cli_*.py` |
 
-Each includes unit tests (Python 3.11/3.12) and code quality checks (black, isort, mypy).
+Each includes unit tests (Python 3.11/3.12) and blocking black/isort checks; mypy is advisory.
 
 ## Writing New Tests
 
@@ -297,8 +298,11 @@ uv run pytest test/providers/test_kiro_cli_unit.py::TestKiroCliProviderHandoffSc
 
 5. **Trust Prompt Handling (6 tests)**
    - Trust prompt detected and auto-accepted via Enter key
-   - Early return when Claude starts without trust prompt (Welcome banner)
-   - Timeout handling when neither prompt nor banner appears
+   - Fresh launch returns early on the empty composer (the Welcome banner alone is not ready);
+     a resumed session returns on the banner or the composer
+   - On a fresh launch the banner starts the idle-gap clock, so a screen with no two-rail
+     composer ends after the idle gap; with neither a prompt nor the banner, the handler
+     waits out its outer cap
    - Empty output followed by trust prompt detection
    - Trust prompt NOT misdetected as `WAITING_USER_ANSWER` in `get_status()`
    - `initialize()` integration with trust prompt acceptance flow

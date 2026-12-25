@@ -19,9 +19,9 @@ agy models   # confirms auth + lists model strings
 
 ## Backend Support
 
-The provider currently requires the **tmux** backend (`cao-server --terminal tmux`, the default). It opts into screen-based status detection (`supports_screen_detection = True`), which is driven by the FIFO / pyte pipeline that tmux provides.
+On the **tmux** backend (`cao-server --terminal tmux`, the default), the provider opts into screen-based status detection (`supports_screen_detection = True`), which is driven by the FIFO / pyte pipeline that tmux provides.
 
-The **herdr** backend is **not yet supported**: herdr uses an event inbox and skips the FIFO pipeline for providers it has no native status integration for, so `agy`'s state is never observed and terminals time out. Generic herdr FIFO support for non-native providers is tracked as a follow-up; until then, run antigravity_cli on the tmux backend.
+On the **herdr** backend, CAO has no `agy`-specific status mapping. `get_status()` first uses herdr's own agent state for the pane (`working`, `blocked`, `done` or `idle`). When herdr has no state for the pane, CAO reads the live pane content and runs the provider's footer and prompt checks on it. No test runs `agy` on a real herdr server; the unit tests mock the backend. Before you rely on Antigravity with herdr, run the [launch and inbox check](setup/herdr.md#7-launch-and-check-inbox-delivery), and use tmux if it fails.
 
 ## Quick Start
 
@@ -56,7 +56,7 @@ The provider classifies `agy` states from the tmux output buffer (footer-anchore
 
 The TUI footer is identical for IDLE and COMPLETED, so the two are split on an internal turn counter (`mark_input_received`), exactly as the Cursor CLI provider does. This preserves the "wait for IDLE before delivering the task" contract right after initialization.
 
-With `CAO_PYTE_STATUS` on (the default), these patterns run against the pyte-rendered screen, not the raw stream. `agy` redraws its footer in place, so the raw stream keeps a stale `esc to cancel` after the turn ends; only the rendered screen shows which footer is live. `agy` 1.5.0 positions that footer with a scroll region that it resets with `CSI ; r`. CAO's pyte screen treats that reset as a full-screen reset, as xterm and tmux do; pyte 0.8.2 alone keeps the old region, which drew the ready footer four rows too high and stalled initialization at `processing` or `waiting_user_answer`.
+With `CAO_PYTE_STATUS` on (the default), these patterns run against the pyte-rendered screen, not the raw stream. `agy` redraws its footer in place, so the raw stream keeps a stale `esc to cancel` after the turn ends; only the rendered screen shows which footer is live. `agy` 1.5.0 positions that footer with a scroll region that it resets with `CSI ; r`. CAO's pyte screen treats that reset as a full-screen reset, as xterm and tmux do; pyte 0.8.2 alone keeps the old region, which drew the ready footer four rows too high and stalled initialization at `processing` or `waiting_user_answer`. `agy` also moves the cursor to a column with HPA (`CSI n` followed by a backtick) after a line feed (seen in 1.5.0 and 1.5.8 recordings). pyte 0.8.2 binds HPA to the wrong final byte, so a stock compositor ignores those moves, the text wraps, and the composite drifts rows below the real pane; the ready footer then lands on a different row from the one `agy` redraws, and the old `esc to cancel` row survives below it in the composite only, so an idle seat read `processing`. CAO's compositor maps HPA to a cursor-to-column move, as tmux does.
 
 ### TUI Structure
 

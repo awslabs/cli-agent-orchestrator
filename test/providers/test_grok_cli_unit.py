@@ -2382,6 +2382,90 @@ def test_home_process_fails_closed_when_candidate_environment_is_protected(tmp_p
         assert GrokCliProvider._pid_uses_home(12345, tmp_path) is None
 
 
+@pytest.mark.parametrize(
+    "executable, cmdline, environ_matches_home",
+    [
+        ("/usr/bin/python3", [], False),
+        ("", ["python3", "/usr/local/bin/cao-mcp-server"], True),
+    ],
+)
+def test_home_process_empty_identity_during_exec_is_uncertain(
+    tmp_path, executable, cmdline, environ_matches_home
+):
+    proc = MagicMock()
+    proc.uids.return_value.effective = os.geteuid()
+    proc.name.return_value = "python3"
+    proc.exe.return_value = executable
+    proc.cmdline.return_value = cmdline
+    proc.environ.return_value = {"GROK_HOME": str(tmp_path)} if environ_matches_home else {}
+    with patch("cli_agent_orchestrator.providers.grok_cli.psutil.Process", return_value=proc):
+        assert GrokCliProvider._pid_uses_home(12345, tmp_path) is None
+
+
+def _process_reading_empty(name="python3"):
+    """What Linux shows for a moment while a process starts a new program or ends."""
+    proc = MagicMock()
+    proc.uids.return_value.effective = os.geteuid()
+    proc.name.return_value = name
+    proc.exe.return_value = ""
+    proc.cmdline.return_value = []
+    proc.environ.return_value = {}
+    return proc
+
+
+def test_cleanup_removes_home_when_an_unrelated_process_is_just_ending(tmp_path):
+    """Any Python process that ended during the scan used to keep the home."""
+    provider = make_provider()
+    looks = [_process_reading_empty(), psutil.NoSuchProcess(pid=12345)]
+    with (
+        patch("cli_agent_orchestrator.providers.grok_cli.CAO_HOME_DIR", tmp_path),
+        patch("cli_agent_orchestrator.providers.grok_cli.psutil.pids", return_value=[12345]),
+        patch("cli_agent_orchestrator.providers.grok_cli.psutil.Process", side_effect=looks),
+    ):
+        home = provider._prepare_grok_home(None)
+        assert provider.cleanup() is True
+    assert not home.exists()
+
+
+def test_scan_finds_an_owner_that_was_just_starting_a_program(tmp_path):
+    """Looking again must find the live owner, not rule it out."""
+    owner = _process_reading_empty("grok")
+    owner.exe.return_value = "/usr/local/bin/grok"
+    owner.cmdline.return_value = ["grok"]
+    owner.environ.return_value = {"GROK_HOME": str(tmp_path)}
+    with (
+        patch("cli_agent_orchestrator.providers.grok_cli.psutil.pids", return_value=[12345]),
+        patch(
+            "cli_agent_orchestrator.providers.grok_cli.psutil.Process",
+            side_effect=[_process_reading_empty("grok"), owner],
+        ),
+    ):
+        assert GrokCliProvider._pids_using_home(tmp_path) == {12345}
+
+
+def test_an_owner_that_ends_just_before_the_signal_does_not_keep_the_home(tmp_path):
+    with (
+        patch.object(GrokCliProvider, "_pids_using_home", side_effect=[{12345}, set()]),
+        patch.object(GrokCliProvider, "_inspect_home_process", side_effect=[None, False]),
+    ):
+        assert GrokCliProvider._stop_home_processes(tmp_path) is True
+
+
+def test_cleanup_retains_home_while_a_process_stays_unreadable(tmp_path):
+    provider = make_provider()
+    with (
+        patch("cli_agent_orchestrator.providers.grok_cli.CAO_HOME_DIR", tmp_path),
+        patch("cli_agent_orchestrator.providers.grok_cli.psutil.pids", return_value=[12345]),
+        patch(
+            "cli_agent_orchestrator.providers.grok_cli.psutil.Process",
+            return_value=_process_reading_empty(),
+        ),
+    ):
+        home = provider._prepare_grok_home(None)
+        assert provider.cleanup() is False
+    assert home.exists()
+
+
 @pytest.mark.parametrize("blocked_attribute", ["uids", "exe", "cmdline"])
 def test_cleanup_retains_home_when_process_identity_inspection_is_protected(
     tmp_path, blocked_attribute
@@ -2426,6 +2510,23 @@ def test_home_process_ignores_process_that_exited_before_inspection(tmp_path):
         side_effect=psutil.NoSuchProcess(pid=12345),
     ):
         assert GrokCliProvider._pid_uses_home(12345, tmp_path) is False
+
+
+@pytest.mark.parametrize(
+    "threads, expected", [([1], False), ([2], None), (psutil.ZombieProcess(pid=12345), False)]
+)
+def test_grok_executable_zombie_error_needs_a_thread_count(tmp_path, threads, expected):
+    proc = MagicMock()
+    proc.uids.return_value.effective = os.geteuid()
+    proc.name.return_value = "grok"
+    proc.status.side_effect = [psutil.STATUS_SLEEPING, psutil.STATUS_ZOMBIE]
+    proc.exe.side_effect = psutil.ZombieProcess(pid=12345)
+    proc.num_threads.side_effect = threads
+
+    with patch("cli_agent_orchestrator.providers.grok_cli.psutil.Process", return_value=proc):
+        assert GrokCliProvider._pid_uses_home(12345, tmp_path) is expected
+    proc.num_threads.assert_called_once_with()
+    proc.environ.assert_not_called()
 
 
 def test_home_process_stop_rechecks_home_before_signalling_reused_pid(tmp_path):

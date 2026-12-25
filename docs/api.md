@@ -20,6 +20,17 @@ HTTP errors use standard status codes and generally return a JSON `detail`
 field. Authentication and network behavior depend on server configuration;
 see [Configuration](configuration.md) and [Security](../SECURITY.md).
 
+Handled responses carry an `X-Server-Time` header: the server's wall clock as
+an offset-aware ISO-8601 timestamp (an unhandled-exception 500 raised past the
+middleware stack does not). A browser client that renders relative
+times from server timestamps can measure its clock skew against it once and
+correct for it (WSL2 hosts have been observed hours adrift from the Windows
+browser next to them). The header is listed in `Access-Control-Expose-Headers`,
+so a page on another allowed origin (the Vite dev server, a configured
+`CAO_CORS_ORIGINS` deployment) can read it; without that a browser hides
+non-safelisted headers from `fetch`. It is informational; clients that ignore it are
+unaffected.
+
 ## HTTP route families
 
 ### Health and auth discovery
@@ -28,18 +39,191 @@ see [Configuration](configuration.md) and [Security](../SECURITY.md).
   peer node can rely on; `delegation_ceiling` means this node bounds created
   terminals by the caller's delegation ceiling and honours `caller_ceiling` (see
   [Tool Restrictions](tool-restrictions.md#cross-provider-inheritance)).
+  Its `instance_label` is the operator's name for this server
+  (`CAO_INSTANCE_LABEL`, null when unset), which the web UI shows in its header.
 - `GET /.well-known/oauth-protected-resource` publishes OAuth protected
   resource metadata when applicable.
 
 ### Events and AG-UI
 
-- `/events` and `/events/history` expose server events.
+- `/events` and `/events/history` expose the live MCP Apps event ring; `GET /journal`
+  reads the independent durable timeline with an exclusive `after` sequence cursor,
+  `next_after` and `truncated`. See [event-store.md](event-store.md).
+- `GET /needs-you` is one read-only list of what is waiting for a person, oldest first
+  (read scope, like `GET /journal`). It returns `{"items": [...]}` and has no limit or paging.
+  An item is metadata only: it never carries a prompt, an answer, an input or a plan. Two kinds:
+  - `worker_question`: a terminal whose current status reading (see below for each backend) is
+    `waiting_user_answer`. The list
+    never re-detects a status, reads a pane or runs a command. Where the status comes from
+    depends on the backend:
+    - **tmux:** the status monitor's last reading (its cache). A terminal whose cached status is
+      stale (for example a `processing` that was never re-detected, or a server that has
+      restarted and not yet read the pane) is missing until the monitor reads it again. The rows
+      of `launch_status_events` are deliberately not used here: they are a log the monitor writes
+      from a queue, and after a restart the last row can be hours old for a pane that was
+      answered while the server was down.
+    - **Herdr and Herdr app:** nothing feeds the monitor's cache, so the status is the newest
+      `launch_status_events` row of the terminal's current launch, which both Herdr services write
+      whenever the pane's reported state changes between working, blocked, done and idle. A pane
+      Herdr cannot identify (it reports `unknown`, for example a launch wrapped in `podman exec` or
+      `docker exec`) gets no row and is never listed, even when `GET /terminals/{terminal_id}` reads
+      `waiting_user_answer` from its screen. A move to a state CAO does not map (`unknown`, or
+      `error` on Herdr app) writes no row, so the previous row stays in force. A row from an
+      earlier launch of the same terminal id never counts. A status change CAO never heard about,
+      or whose row failed to write, leaves the previous row in force: a pane answered during the
+      gap stays listed, and one that became blocked during it is missing, until the pane's next
+      status event. After a `cao-server` restart, Herdr writes each managed pane's current status
+      again when it reconnects and can read a snapshot, so a stale row is replaced; without a
+      snapshot it writes nothing. Herdr app does not rewrite statuses, and a pane answered while
+      the server was down stays listed until its next event. Terminals left from a different
+      backend are judged by the current one.
+
+    Its keys are `kind`, `id` (the terminal id) and `waiting_since`.
+    **`waiting_since` is approximate.** It is the first row of the latest unbroken run of
+    `waiting_user_answer` rows in `launch_status_events`, counting only rows written since the
+    terminal's current launch, so a reused terminal id does not inherit an old wait. That
+    protection does not hold if the launch's own record failed to write (the write is best
+    effort), and then an old wait can be inherited. The time can be wrong in two directions.
+
+    **Too early.** The wait computed from it is too long, so the real wait is at most that long.
+    Three causes:
+
+    - the failed write of the launch's own record, described above;
+    - a status write was lost (a failed write is not retried), so the next question joins the
+      earlier run;
+    - an answer was followed at once by a new question, so no other status was recorded between
+      them.
+
+    **Too late, or `null`.** The wait computed from it is too short, so the real wait is at least
+    that long. Two causes:
+
+    - a server restart whose first reading is another status, such as `unknown`, which breaks the
+      run and starts the time again at the later row;
+    - the same terminal id was used before and that earlier launch was never closed, which loses a
+      status row written while the provider was still initializing (the launch record is written
+      after initialization, and the window opens at it). This happens only after a 32-bit terminal
+      id collision with an earlier unclosed launch.
+
+    After a restart whose first reading is `waiting_user_answer` again the time is expected to be
+    kept; that is inferred from the code, not checked on a live server.
+    `waiting_since` is `null` when the newest recorded status is not `waiting_user_answer` (the
+    live status can run ahead of the recorded one), or when no waiting row is left in the window.
+    The terminal is still listed.
+  - `plan_approval`: a script plan that was refused and has no row in `workflow_plan_approval`.
+    Its keys are `kind`, `id` (the `plan_id`), `waiting_since` (the first refusal),
+    `workflow_name` and `last_requested_at`. Plan items are listed only while workflow approval is
+    required: when it is turned off nothing waits for a person and none is listed, and the stored
+    requests show again if it is turned back on. A request stays listed after its script is edited
+    (the edit has a new `plan_id`) or deleted. There is no way to dismiss one yet; dismissal is
+    planned for a later change. See [Plan approval](workflows.md#plan-approval-script-tier).
+
+  Items with no recorded time come last, and equal times are ordered by `kind`, then `id`. If a
+  source cannot be read the route answers `503` rather than a shorter list.
 - `GET`/`POST /agui/v1/stream` serve the sessions and terminals this server can
   see as an AG-UI 1.0 run, and `/agui/v1/emit_ui` takes generative UI input. `POST /agui/v1/run` is the run
   plane for approval interrupts, and `GET /agui/v1/capabilities` returns its
   AG-UI 1.0 `AgentCapabilities`.
 
 See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
+
+### Task records (opt-in)
+
+With `tasks.enabled: true`, task routes include:
+
+- `GET /tasks` lists tasks; `POST /tasks?caller_id=ID` creates a draft with
+  `title`, `expected_output`, `working_directory`, optional `depends_on` and
+  optional `correlation` (short workflow/session identifiers).
+- `GET /tasks/{task_id}` reads one task.
+- `POST /tasks/{task_id}/approve` (`check`, optional `version`),
+  `/dependencies` (`depends_on`, optional `version`), `/check-change` (`check`),
+  `/hold` and `/cancel` require the owner.
+- `POST /tasks/{task_id}/evaluate` allows the owner or assignee.
+- `POST /tasks/{task_id}/status` allows the assignee and takes `worker_status`,
+  optional `evidence` and `version`.
+
+The `/hold`, `/cancel` and `/evaluate` routes take no state override; requests
+carrying `state` (including `done`) are rejected with 422.
+`POST /sessions/{name}/terminals` takes an optional `task_id` in the JSON body;
+linking requires a ready task owned by its `caller_id`. Tools `task_create`,
+`task_get`, `task_report_status`, and optional `task_id` on `assign` appear only
+when enabled at MCP startup. There is intentionally no route or tool for
+acceptance or directly setting `done`; use `cao task accept` from a local CLI.
+Task actors are taken from the HTTP `caller_id` query parameter and checked
+only for a live terminal, as with existing delegation. Until #774 binds the
+caller, an adversarial local caller may act as any live terminal. Task creation
+requires a workdir inside the creating terminal's workdir; `/` and the OS home
+directory are refused. A keyed assign retry returns the existing linked worker.
+
+### Manual backlog (opt-in)
+
+The backlog requires `backlog.enabled: true` and `tasks.enabled: true` at
+server start. With only backlog enabled, only the scoped diagnostic status
+route is mounted. See [manual backlog](backlog.md) for authorization, request
+shapes, and projection rules.
+
+In this table, `WPATH` is `/backlog/workplaces/{workplace}`.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `/backlog/status` | Activation or `?workplace=SLUG` refresh status |
+| POST | `/backlog/workplaces` | Register the supplied `slug` and `root` |
+| GET | `WPATH` | Workplace registration |
+| GET | `WPATH/github` | Stored [GitHub facts](backlog.md#github-checks), wanted PRs and stuck items |
+| GET | `WPATH/items` | Projected items, with optional `key`, `state`, `after`, and `limit` |
+| GET | `WPATH/items/{item_id}` | One item and its check receipt |
+| GET | `WPATH/items/{item_id}/history` | Item metadata events with an `after` cursor and `limit` |
+| POST | `WPATH/requests` | Append typed intent using `Idempotency-Key` |
+| GET | `WPATH/requests/{request_id}` | Inspect the durable request outcome |
+| POST | `WPATH/items/{item_id}/accept` | Submit acceptance with `check_hash` and `Idempotency-Key` |
+| POST | `WPATH/refresh` | Run a server-side refresh and return its receipt |
+
+With `backlog.attempts.enabled` active (see [external attempts](backlog.md#external-attempts)),
+two read routes are added, and `POST WPATH/requests` also takes the operator-only
+`observe_attempt` and `close_attempt` kinds. Item lists then accept `state=working`.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `WPATH/items/{item_id}/attempts` | The item's attempts, newest first, with an `after` attempt ID cursor and `limit` |
+| GET | `WPATH/attempts/{attempt_id}` | One attempt: kind, status, reasons, times, reference and generation |
+
+Attempts also add the [conductor and start](backlog.md#conductor) routes:
+
+| Method | Path | Result |
+|---|---|---|
+| POST | `WPATH/items/{item_id}/start?caller_id=` | The bound conductor starts a task-linked attempt: 201, 200 on replay, 409 refusal, 403 |
+| GET | `WPATH/conductor` | The binding, its `conductor` state, `untagged_workers` and `orphan_tasks` |
+| GET | `WPATH/conductor/candidates` | Up to 50 live root terminals with `total`, for the local operator only |
+| PUT | `WPATH/conductor` | Bind by `session` or `terminal_id`: 202 pending, 409 with the terminal list |
+| DELETE | `WPATH/conductor` | Clear the binding: 202 pending |
+
+With `backlog.wake.mode` set to `"dry_run"` (see [wakes](backlog.md#wakes)), three read
+routes are added. None of them writes anything, and nothing is delivered. Items in the list
+and `show` also gain `late` (null, or `reason`, `since` and `simulated`).
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `WPATH/wakes` | The wake ledger, newest first, with its items, an `after` cursor and `limit` (1–200) |
+| GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass would pick in `would_send` |
+| GET | `WPATH/needs-you` | [What waits for a person](backlog.md#what-needs-you) in this workplace, as `{"items": [...]}` |
+
+With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
+`read_only`), and workplace status adds `live_attempts` and `heavy_live`. An
+out-of-range setting reports `"attempts": "invalid_settings"` and otherwise
+behaves as attempts off.
+
+With `backlog.mcp.enabled` also true (see [agents and MCP](backlog.md#agents-and-mcp)),
+`POST WPATH/requests` takes `?caller_id=` for agent requests, the server checks the
+caller's role before writing anything (403 otherwise), and `GET /backlog/status` adds
+`"agents": "effective"`. `cao-mcp-server` then registers `backlog_list`, `backlog_get`,
+`backlog_request` and `backlog_start`. With attempts effective and the flag off, a request
+or accept that carries `caller_id` gets 403 `backlog agent requests are off` and writes
+nothing.
+
+The item routes use opaque item UUIDs. Resolve display keys with the exact
+`key` list filter. The `park` request takes `key` and a reason up to 160 characters.
+The `unpark` request takes `key`. New requests return 202 pending. A replay returns the
+stored receipt: 202 while the request is still pending, and 200 once it is
+applied or rejected. An incompatible replay or stale refresh returns 409.
 
 ### Profiles, providers, and settings
 
@@ -51,12 +235,28 @@ See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
   terminal with `replayed: true`.
 - `POST /sessions/{session}/terminals` launches it with `agent_profile`, `caller_id`, `provider`
   and optional `claim_id` query parameters. Claims are 32 lowercase hexadecimal characters.
-  `POST /sessions` has no caller or claim parameter and refuses a created, pending ephemeral
-  name with `not_owner`. Collected names get `ephemeral_expired` (409); never-created names get
+  `POST /sessions` has no claim parameter. Its optional `caller_id` (sent by `cao launch` inside
+  a terminal) lets the owner launch its own pending ephemeral name without a claim, as the
+  in-session route does without `claim_id`. Another caller, or none, is refused with
+  `not_owner`; a `caller_id` with no terminal row is refused with 403 before that. Collected names get `ephemeral_expired` (409); never-created names get
   `unknown_ephemeral` (404), including on `POST /sessions`.
 - `POST /terminals/run-step` accepts `claim_id` for a newly created terminal; combining it with
   `reuse_terminal_id` gives 422. Policy refusals use `{kind: "ephemeral_policy", rule, message}`.
   `assign` and `handoff` launch creator-owned ephemeral names from the creator terminal.
+- For a live script step, `POST /terminals/run-step` accepts `agent_spec` instead of `agent`
+  (exactly one is required). `agent_spec` cannot be combined with `claim_id`,
+  `reuse_terminal_id`, or `allowed_tools` (422); outside a live script step it
+  refuses with `agent_spec_requires_script_step` (400). An ephemeral `caller_id`,
+  run owner, or another ephemeral step terminal recorded for the named step
+  refuses a declared child with `max_depth_exceeded` (400); the same step's
+  own child is exempt so it can be re-executed. The check cannot identify an
+  unrecorded step terminal or an omitted `caller_id`: a declared child with
+  `execute_bash` can use its run/generation/step environment variables to POST
+  `run-step` with `agent_spec` and no `caller_id`, using a new step id or its
+  own exempt step id, to create another ephemeral. The default
+  `ephemeral.workflow_tool_ceiling` (`fs_read`, `fs_list`) does not grant a
+  shell. Do not grant `execute_bash` to declared helpers unless further
+  ephemeral creation despite `max_depth=1` is acceptable.
 - `GET /agents/profiles` and `GET /agents/profiles/{name}` list and inspect
   installed profiles. A profile's `params` declarations appear in the detail
   body: each one always carries `type` and `required`, and carries `default`,
@@ -92,10 +292,18 @@ See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
 - `GET /agents/profiles/schema` returns the agent profile JSON-Schema, so a
   client can render create and edit forms from the server's definition instead
   of duplicating the field list.
-- `POST /agents/profiles/install` installs a profile.
+- `POST /agents/profiles/install` installs a profile. `source` is a bare
+  profile name or an https:// URL. The optional `content` field (at most
+  262,144 characters) carries a profile document the client read itself, the
+  equivalent of `cao install ./agent.md`: `source` must then be a bare name,
+  the file's stem, and the server stores and installs the submitted text. The
+  server never reads a path the request names. The Web UI's Profiles tab uses
+  this for **Install → From file…**, which installs one or more picked `.md`
+  files. Requires `cao:write` or `cao:admin`.
 - `POST /agents/profiles` creates a profile in the local store from a supplied
-  document. Named distinctly from `install`, which takes a bare profile name or
-  an https:// URL rather than the document itself. The request carries `name`
+  document. Named distinctly from `install`, which takes a bare profile name, an
+  https:// URL, or a client-read file rather than an authored document. The
+  request carries `name`
   and `content`; the two identities of a profile, its storage key and its
   frontmatter `name`, must agree, so a mismatch is a 400 rather than a silent
   rename. A conflicting name returns 409. Requires `cao:write` or `cao:admin`.
@@ -166,11 +374,32 @@ See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
 - Template validation and preview require the selected template to include a
   `schema.json` file.
 - `/agents/providers` reports provider availability.
+- Every write to `settings.json` (`POST /settings/*`, the session label
+  endpoint) is a locked read-modify-write published atomically, and it refuses
+  to run over a `settings.json` that exists but cannot be read or parsed: the
+  response is a `500` whose `detail` names the problem (never the server
+  path), and the file is left untouched rather than replaced by the one
+  section being written.
 - `/settings/*` exposes supported agent-directory, skill-directory, and memory
   settings.
 
 See [Agent Profiles](agent-profile.md) and
 [Configuration](configuration.md).
+
+- `GET /fs/dirs?path=` lists the subdirectories of one server-side folder
+  (directory names only, never files or contents; hidden folders after the
+  visible ones) for a folder picker, defaulting to the server user's home.
+  It accepts the same operator-typed spellings `working_directory` accepts
+  (see Sessions and terminals) but never creates anything, and it is
+  read-scope gated like `GET /settings/agent-dirs`. Note what it discloses:
+  child directory names for any path the server user can read, confined
+  only by the path policy's blocked subtrees (`/etc`, `/proc`, `/sys`,
+  `/dev`, `/root`, the system binary and library trees are refused at any
+  depth, bar `/dev/shm`; `/` and `/tmp` themselves stay listable so a picker
+  can descend through them). That is still stronger than the existence check
+  `working_directory` already gives a caller, so under an auth-enabled
+  deployment a read-scope token can enumerate the allowed tree; confine it
+  to a root if that is your deployment shape.
 
 ### Skills
 
@@ -187,6 +416,27 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   if you need a different order.
 - `/terminals/{terminal_id}*` inspects terminals, sends input or keys, reads
   output and working-directory state, exits providers, and deletes terminals.
+- `POST /terminals/{terminal_id}/reattach` (tmux) re-attaches a live terminal's
+  output pipeline (FIFO reader, `pipe-pane`, status primed from the visible pane)
+  without restarting the server, for a window whose pipe is gone, e.g. one an
+  operator recreated by hand. A window with no `@cao_terminal_id` stamp is
+  refused (409) unless `?adopt=true`, which stamps this terminal's id on it.
+  Adoption works for window-spawned terminals only; a `spawn_mode=pane`
+  terminal is refused (409). 404 means no terminal has that id.
+  - A 409 raised before teardown (no stamp, a window that cannot be addressed
+    by its recorded name, adoption refused) leaves the terminal's reader and
+    status as they were. A 409 saying the previous reader did not stop, or that
+    the re-attach failed after the reader was stopped, means the old reader is
+    already stopping and unwatched: retry the call.
+  - A 200 body carries `terminal_id`, `session_name`, `window_name`, `adopted`
+    (whether this call stamped the window) and `primed` (whether a non-empty
+    viewport was replayed to the status detector). `primed: false` means the
+    pane was blank or unreadable, so status stays `unknown` until the agent
+    writes output. The replay sets status from the current screen but does not
+    count as the work of an input still pending: a delegation callback,
+    `send --wait` and inbox pickup keep waiting for that input's own output.
+- At startup the server re-attaches and primes every surviving stamped window
+  (no adoption, and no reader to replace).
 - Terminal responses carry `identity_verified`, whether a `kiro_cli` terminal's
   identity check has passed: `false` until it has (CAO refuses input to it
   meanwhile, whatever `status` says), `true` after, `null` for other providers
@@ -223,6 +473,21 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   tracked in [#965](https://github.com/awslabs/cli-agent-orchestrator/issues/965)); see
   [Tool Restrictions](tool-restrictions.md#cross-provider-inheritance) for what
   that does and does not guarantee.
+- `POST /sessions` accepts an optional `launched_from_terminal_id` in the JSON body
+  (at most 64 characters; a longer value is refused with 422): the
+  `CAO_TERMINAL_ID` of the shell that asked for the launch, which `cao launch` and
+  the ops MCP `launch_session` send. It is lineage only, recorded as the new
+  launch's parent in `spawn_edges`; it is never a caller identity or a ceiling key,
+  and it is ignored unless it names a local terminal.
+- `POST /sessions` also accepts an optional `caller_id` query parameter, the terminal
+  that ran `cao launch` (`cao launch` sends its `CAO_TERMINAL_ID`). It is recorded as
+  the new terminal's creator, which lets that terminal `send_message` to it, and the
+  caller's recorded delegation ceiling bounds the launch exactly as on
+  `POST /sessions/{session_name}/terminals`: `403` when the requested tools exceed it
+  or the caller has no row on this node, `400` together with a body `caller_ceiling`.
+  Omitted, the launch is an operator launch and records the profile's declared
+  ceiling. It is a client assertion under the shared bearer, like the other
+  `caller_id`.
 - `POST /sessions`, `POST /sessions/{session_name}/terminals` and
   `POST /sessions/{session_name}/terminals:operator` accept an optional `engine` query
   parameter, and `POST /terminals/run-step` an optional `engine` body field: the Kiro
@@ -236,6 +501,48 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   server setting, 32KB by default, see [Configuration](configuration.md)),
   not unbounded scrollback. Long sessions are truncated to the tail; use the
   on-disk terminal log for complete history.
+- `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can
+  send for the prompt a terminal is waiting on. It takes a read, write or admin
+  scope. Unless the terminal's status is `waiting_user_answer` it returns
+  `{"answers": []}`. Otherwise it returns `answers`, a `prompt_digest` (a hash of
+  the provider, the terminal's output generation and the last lines of its
+  output) and a `server_run_id` (new on every server start). `answers` is `["o"]`
+  for a Hermes once-approval prompt, `["y", "n"]` for Codex's approval modal
+  (plus `"p"` when the modal offers "don't ask again"), and `[]` for every other
+  provider and prompt, including Hermes numbered prompts and Claude Code menus.
+  An unknown terminal is a `404`; a malformed id is a `422`.
+- `POST /terminals/{terminal_id}/answer` answers that prompt. It takes a write or
+  admin scope, the same as `POST /terminals/{terminal_id}/input`. The JSON body
+  holds exactly one of `answer` (a string, not blank, at most 4000 characters) or
+  `key` (`Enter`, `Escape`, `Up` or `Down`), plus `status_generation` (the
+  terminal's `status_generation` from `GET /terminals/{terminal_id}`),
+  `prompt_digest` and `server_run_id` (both from `answer-options`). A request
+  without `prompt_digest` or `server_run_id` is refused with `409`. A `key` is
+  sent as a special key whatever the provider. An `answer` is accepted only for
+  `hermes` and `codex` terminals, and only when it is one of the offered
+  `answers`; Codex receives it as a key (`y` as `y`, `p` as `p`, `n` as
+  `Escape`) and Hermes as pasted text. A `200` returns
+  `{"success": true, "terminal_id": ..., "message": ...}`, with the message
+  `Prompt key delivered.` or `Prompt answer delivered.`.
+  - `400`: both or neither of `answer` and `key`, a blank or over-long `answer`,
+    or a `key` outside the four.
+  - `404`: no such terminal.
+  - `409`: the terminal is not in `waiting_user_answer`; `status_generation` is not
+    the terminal's current one, the digest or `server_run_id` does not match
+    (a changed prompt or a server restart: `The visible prompt has changed`); the
+    prompt was already answered (`This prompt has already been answered`); or
+    input to the terminal is blocked.
+  - `422`: FastAPI's validation error for a malformed id or a body without
+    `status_generation`; or `detail.kind` is `unsupported_prompt_answer` (the
+    provider is not `hermes` or `codex`, or the `answer` is not an offered one) or
+    `hermes_numbered_answer_unavailable` (digits `1` to `4` at a Hermes numbered
+    prompt, with a `message`; use the arrow keys and Enter, or the live terminal).
+  - `500`: the key or text could not be sent; fetch `answer-options` again
+    before retrying.
+  - A prompt can be answered once. A delivered (or possibly delivered) `answer`,
+    `Enter` or `Escape` spends its `status_generation`, so a repeat is a `409`;
+    `Up` and `Down` do not. Fetch `answer-options` again after any `409` before
+    retrying.
 - Terminal creation accepts `use_worktree` (bool, default `false`, issue #100
   Phase 1): provisions an isolated `git worktree` on its own branch instead of
   sharing `working_directory` as given, requiring the resolved directory to be
@@ -244,6 +551,45 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   commits — commit and merge/push results before the terminal is deleted if
   they need to be kept. See the MCP `handoff`/`assign` tool descriptions for
   the full behavior.
+- `working_directory` on `POST /sessions`,
+  `POST /sessions/{session_name}/terminals` and
+  `POST /sessions/{session_name}/terminals:operator` is normalized at the
+  boundary the way an operator types it into a browser field: surrounding
+  quotes (Explorer's "Copy as path") are stripped, `~` is expanded, and on WSL
+  a Windows drive path (`C:\x\y` or `C:/x/y`) is translated to the interop
+  mount (`/mnt/c/x/y`) when that drive is mounted. The normalization itself
+  touches nothing on disk. The result is checked against the same path policy
+  as the MCP tools (a missing target is judged by its nearest existing
+  ancestor, so `/tmp/new` and `/etc/new` are refused). A relative
+  path, an existing non-directory, an unmounted drive, a Windows path that
+  walks out of its drive, a folder name over the 255-byte limit, or a
+  directory the OS refuses to create is a `400` with a plain-language
+  `detail` instead of a `500` from tmux. See
+  [Working directory](working-directory.md).
+- `create_working_directory` (default `false`) on those same three routes opts
+  the request in to CREATING a missing `working_directory`. Default off, so the
+  directory must exist -- which is the contract the MCP `handoff`/`assign` tool
+  descriptions state, and they send nothing. The dashboard sends `true`
+  whenever the operator typed a path. When a request does opt in, the directory
+  is created only once the session or terminal is actually being created, after
+  the duplicate-session, session-not-found, terminal-cap and delegation-ceiling
+  checks, so a request rejected at any point leaves nothing behind.
+- `GET /sessions/{session_name}`, `DELETE /sessions/{session_name}` and
+  `POST /sessions/{session_name}/label` prefix-normalize their name the same
+  way `POST /sessions` does, so `demo` and `cao-demo` address one session on
+  every route.
+- `POST /sessions/{session_name}/label` with `{"label": "..."}` sets a
+  friendly display name for a session (trimmed; longer than 60 characters is
+  a `422`, a control character or line break is a `400`; an empty string
+  clears it). It is a pure display alias stored in
+  `settings.json`, surfaced as `label` (or `null`) on `GET /sessions` and
+  `GET /sessions/{session_name}`, and cleared when the session is deleted;
+  nothing that references the real tmux session name is affected. Setting a
+  label for a session that does not exist is a `404`; clearing is accepted
+  regardless, since a session killed outside CAO leaves its label behind and
+  this is the only way to remove it. Setting or clearing over a
+  `settings.json` that exists but cannot be read is a `500` with nothing
+  changed on disk; session deletion logs that same condition and completes.
 - `POST /sessions` accepts optional `group`/`metadata` at creation, opting a
   session's initial terminal into peer discovery (a mid-session worker uses
   `PATCH /terminals/{terminal_id}/group`/`metadata` instead — see below).
@@ -306,6 +652,53 @@ description participates in the request fingerprint: omitting it is not
 equivalent to supplying a nonempty description on a retry. Normalization applies
 to new inputs and edits; existing rows and stored fingerprints are not migrated.
 
+#### Worker memory briefing fields
+
+- `memory_pack: object | null` (default `null`) is accepted on all three bodies.
+  Only local terminal creation and run-step support a pack; `POST /sessions`
+  returns `400` ("memory_pack is only supported on local assign and handoff").
+  Packs require `memory.enabled` and `memory.briefing.enabled` and a local
+  memory owner. The pack accepts only:
+  `keys` (up to 10 nonempty strings of at most 256 characters each, without
+  control characters, `<`, `>`, `\`, or `/`; normalized to at most 60
+  characters), `query` (string of at most 200 characters), and `access`
+  (`"read_write"` only; default `"read_write"`). Keys and query default to
+  empty. Non-object values (such as lists or strings) fail request-body parsing
+  with `422`; invalid objects return `400` with the validation detail:
+  "memory accepts only keys, query and access",
+  "memory.keys must be a list of at most 10 nonempty keys",
+  "memory.keys must contain valid keys",
+  "memory.query must be at most 200 characters", or
+  "memory.access only supports read_write; read_only is not yet available".
+  The remaining `400` details are "worker memory briefing requires
+  memory.enabled", "worker memory briefing requires memory.briefing.enabled",
+  "worker memory briefing requires a local memory owner", and, for run-step
+  reuse, "memory_pack cannot be combined with reuse_terminal_id".
+- `memory_briefing: object` is present on the returned `Terminal` and
+  `RunStepResponse` when an explicit pack was supplied and resolved. It has
+  `briefed` key/scope pairs (at most eight), `dropped` key/reason pairs, and
+  `digest` (a hash of note identities and versions, not note bodies).
+  Without an explicit pack the response omits `memory_briefing`.
+- A failed `POST /terminals/run-step` that ran on a known worker names it in a structured
+  detail `{message, kind, terminal_id}`: a crashed worker or a provider error is 502 (`kind`
+  `error` or `provider_error`), a step that ran long is 504 (`timeout`), and a step whose
+  answer could not be read from the worker is 500 with `kind: "extraction_failed"`. A bad
+  terminal reference is 404, and any other unclassified failure (the catch-all) is 500 with a
+  plain-string detail, no `kind` and no worker. Clients read `terminal_id` from the field.
+  `assign` and `handoff` never take a terminal id from the text of a 5xx, so a plain-string
+  5xx (the catch-all 500, or a proxy in front of a remote node) names no worker and no remote
+  terminal is deleted for it. They accept a 5xx's `terminal_id` field only when it is a
+  well-formed terminal id.
+- `RunStepResponse` from `POST /terminals/run-step` optionally includes
+  `memory_written`, an array of content-free worker write events, when receipt
+  tracking is enabled and the local receipt read succeeds. An empty array
+  means no writes in this step. On a remote memory owner, a failed watermark
+  read, or a failed receipt read, it instead includes
+  `memory_receipt_error: "memory_receipt_unavailable"`; with tracking off,
+  both fields are omitted. Events carry `key`, `scope`, and `op`, plus `undo`
+  for a superseded note when available; the array is capped at 50 entries
+  with a `truncated` marker if more exist.
+
 #### Delegation body fields
 
 Three JSON bodies carry delegation-decision fields for the decision points
@@ -357,6 +750,9 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   means the `job_id` is unknown — never sent, or already purged by the
   retention sweep (`RETENTION_DAYS`, same window as terminals and inbox
   messages).
+  A completed local handoff may carry the same optional `memory_written` or
+  `memory_receipt_error` fields as `RunStepResponse`, including after a timed-out
+  request; an unavailable receipt does not erase the persisted result.
 - Use it when a `handoff` returned `pending=true` with a `job_id`: the MCP
   transport closed before the result arrived, but the step's outcome was
   written server-side before the worker terminal was torn down. Agents call
@@ -369,7 +765,17 @@ and `RunStepRequest` (`POST /terminals/run-step`).
 ### Inbox
 
 - `/terminals/{terminal_id}/inbox/messages` sends and reads terminal inbox
-  messages.
+  messages. A read accepts `after_id`: it returns only messages with a higher
+  id, and `order=asc` then sorts by id, so the last id is a safe cursor. Each
+  row has `is_system_notice`, true for a notice that CAO wrote itself.
+- `POST /terminals/{terminal_id}/inbox/messages/read` marks messages
+  that are pending for this terminal as read, so they are never typed; requires `cao:write` or
+  `cao:admin`. The body is `{"ids": [...]}`, 1 to 100 message ids. It returns
+  `{"marked": [...], "working": true}`. `working` is false when the terminal was
+  not `processing`; then nothing was marked. Ids that are not pending, or not
+  this terminal's, are ignored. An unknown terminal returns `404`. Mark only
+  messages the agent has read: see
+  [Reading and Marking Messages](inbox-delivery.md#reading-and-marking-messages).
 
 Agents normally use the in-session
 [supervisor protocols](../skills/cao-supervisor-protocols/SKILL.md) rather
@@ -400,14 +806,37 @@ than calling these routes directly.
 - `GET /workflows/{name}` returns the parsed spec. For a YAML spec the body also carries `path`,
   `source` (the file text) and `content_hash` (the sha256 of the file bytes). That hash is the
   `expected_hash` a YAML `PUT` compares. Each YAML step carries `call` and `params`, which are
-  `null` when the file does not set them. A Python spec's body is unchanged.
+  `null` when the file does not set them. A YAML body also carries `format_version`, the format
+  the file is written in, and `needs_upgrade`. For a format 1 file the parsed spec is its
+  upgraded form, so it reads as format 2. A Python spec's body is unchanged.
 - `DELETE /workflows/{name}` deletes a spec and its index row (`200`); requires `cao:admin`.
   An unknown or already-deleted name returns `404`; invalid paths return `400`.
+- `GET /workflows/{name}/upgrade` previews a YAML workflow's upgrade to the current spec
+  format (`200`); requires `cao:read`, `cao:write` or `cao:admin`. The body carries
+  `from_version`, `to_version`, `needs_upgrade`, the `source` and the `upgraded_source`, the
+  `removed_keys` the upgrade drops (keys format 1 ignored, a step's `when` included),
+  whether the file `has_comments` (comments are not kept), and the `content_hash` the
+  `POST` compares. A `.py` file with the same stem returns `409`.
+- `POST /workflows/{name}/upgrade` writes that upgrade (`200`) with a body of `{expected_hash}`;
+  requires `cao:write` or `cao:admin`. It recomputes the upgrade from the file on disk, so a
+  file changed since the preview is refused with `409`. It writes to the file the preview
+  read, which keeps its name even when that differs from the workflow's `name:`.
+  - A `409` from either upgrade route has `detail: {message, kind}`. `kind` is
+    `stale_hash` when the file changed since the preview, so reading the upgrade again fixes
+    it. It is `tier_collision` when a `.py` file has the same stem, and `write_conflict` when
+    the file is not directly in the workflows folder. Reading the upgrade again fixes neither.
+  - A run started from an older file is refused with `409` and an upgrade message; resume is
+    not refused.
 - `POST /workflows/validate` accepts exactly one of `path` or `source` (`200`);
   requires `cao:read`, `cao:write` or `cao:admin`. The `source` form validates a draft
   without writing a file. Its optional `tier` picks the check: `"python"` (the default) lints
   the source as a script, and `"yaml"` returns the YAML result
-  `{status, reserved_notes, errors}`. Validation or size failures are reported in the `200`
+  `{status, reserved_notes, errors, format_version, removed_keys}`. `status` is `pass`,
+  `pass_reserved`, `fail` or `upgrade_required`. `upgrade_required` means a format 1 file whose
+  upgraded form validates; `removed_keys` lists what its upgrade would drop, and
+  `format_version` is the format the file is written in. A script result (`tier:
+  "script"`, from the `"python"` source form or a `.py` path) has `format_version: null`, as
+  its `GET /workflows` row does. Validation or size failures are reported in the `200`
   result. Supplying both forms or neither, sending `tier` with `path`, or sending source that
   cannot be encoded as UTF-8 returns `400`.
   - For a YAML spec, in either form, once the grammar check passes, each step's params are
@@ -429,9 +858,11 @@ The spec-route scope checks apply when authentication is enabled.
   `{run_id, state, links}` as soon as the run is durably journaled, then drives the run in
   the background. The `links` map always carries `self`/`status`/`result`/`cancel`;
   `events` appears only on a build that serves the events route, so treat it as optional.
-- Both run routes refuse a YAML workflow that uses a reserved mode, or a step whose `call` is
-  `assign` or `send_message`, with `501`. The refusal comes before the run is journaled, so
-  no run row exists for it.
+- Both run routes refuse a YAML workflow that uses a reserved mode, a step whose `call` is
+  `assign` or `send_message`, or a step that sets a loop field (`until`, `max_iterations`,
+  `on_stall`, `on_no_progress`), with `501`. The refusal comes before the run is journaled,
+  so no run row exists for it. A step's `when` is not reserved: see
+  [YAML step field: `when`](workflows.md#yaml-step-field-when).
 - Both run routes refuse a YAML workflow with `422` when a step's params do not fit the
   params its profile declares. `detail` is a string holding every error, joined by `; `. The
   refusal comes before the run is journaled. Resume and step replay use the journaled spec and
@@ -454,6 +885,47 @@ The spec-route scope checks apply when authentication is enabled.
     that failed or was cancelled has empty `text`, and its state as `status`. `result` is
     `null` for a step that has not settled, for runs from before the run view, and for an
     envelope that does not parse.
+
+  The terminal journal write is made up to three times (two retries). No retry
+  starts once one second has passed since the first attempt. An attempt on a locked
+  journal waits out the 5 s busy timeout, so such a write is tried once; failures that
+  return quickly get the retries. The limit keeps `cao workflow cancel` on a script run,
+  which waits for this write, from spending three busy waits on it. Script and YAML runs
+  that finish on their own share the limit. They publish the terminal state only after
+  the write returns, so the terminal state is reported after one busy wait instead of three, but the row stays non-terminal even if a
+  later attempt might have succeeded. If every attempt fails, the server logs
+  `terminal journal write failed for run '<run_id>'`
+  at ERROR, and this route reports the run's in-memory terminal `state` and
+  `current_step_id`, so `cao workflow wait` and MCP `workflow_wait` end. The journal
+  row stays non-terminal, and nothing repairs it yet (reconciling it is tracked in
+  [#1663](https://github.com/awslabs/cli-agent-orchestrator/issues/1663)). To
+  recover such a run:
+
+  1. Check the run. `cao workflow status <run_id>` shows the terminal state.
+     `cao workflow result <run_id>`, `GET /workflows/runs` and the result that MCP
+     `workflow_wait` returns still show the row's non-terminal state, and
+     `cao workflow events` keeps following the run. Ctrl-C stops `cao workflow wait`
+     or `cao workflow events` without cancelling the run.
+  2. Note the terminal state now. It is held only in memory: after a restart the
+     status route reads the row again and reports the run as running.
+  3. Cancel and delete are refused until a restart: `cao workflow cancel` answers
+     `409` because the in-memory run is terminal, and `DELETE
+     /workflows/runs/{run_id}` answers `409` because the row is not.
+  4. Fix what made the write fail (the logged error names it), then restart
+     cao-server. Until step 5, the status route reports the run as running, so
+     `cao workflow wait` on it polls until you press Ctrl-C.
+  5. Cancel the run. The row is marked `cancelled`, even for a run that had
+     completed, and the status and result routes then agree.
+     - Script run: `cao workflow cancel <run_id>` marks the row `cancelled` at any
+       point after the restart.
+     - YAML run: until #1663 lands, `cao workflow cancel <run_id>` marks the row
+       `cancelled` only when it is the first request for the run after the
+       restart. A status read first (`cao workflow status`, `cao workflow wait`,
+       the web UI) loads the run back into memory with nothing driving it. Cancel
+       then answers `200`, but the row stays `running`. If that happens, restart
+       cao-server again and cancel the run before anything reads it.
+       `cao workflow resume <run_id>` also accepts the row, but it runs again every
+       step that is not journaled as completed.
 - `GET /workflows/runs/{run_id}/steps/{step_id}/screen` returns a running step's screen:
   `{terminal_id, text, truncated, redacted, captured_at}`. `text` is plain text with no
   escape codes: the visible screen plus the scrollback above it, at most 200 lines and
@@ -487,7 +959,9 @@ The spec-route scope checks apply when authentication is enabled.
   input 400; a path outside that directory or not `.md` 403; no such file 404; too large
   413 (refused, never truncated).
 - `POST /workflows/runs/{run_id}/cancel` cooperatively cancels a run;
-  `POST /workflows/runs/{run_id}/resume` re-drives a crashed/failed one.
+  `POST /workflows/runs/{run_id}/resume` re-drives a crashed/failed one. Resume answers `501`
+  when the run's journaled spec sets a loop field, which a run journaled before that refusal
+  existed can do.
 - `POST /workflows/runs/{run_id}/steps/{step_id}:replay` re-executes **one** recorded step
   live, resolving its prompt from that run's journal (spec snapshot, resolved inputs,
   predecessor outputs). Optional body `{prompt_override}` replaces the prompt *template*
@@ -516,6 +990,17 @@ The spec-route scope checks apply when authentication is enabled.
     (`step.completed`, `step.attempt.failed`, `step.failed` or `step.skipped`). The
     structured-output reprompt runs on a new terminal within the same attempt and emits
     its own `terminal.created`, with the same `attempt`, after `step.reprompted`.
+  - `step.skipped` carries a `reason`: `upstream_halt` (an earlier step halted the run),
+    `cancelled` (the run was cancelled), `condition_false` (the step's `when` did not
+    hold), `upstream_skipped` (the step's prompt uses the answer of a skipped step) or
+    `not_on_path` (no step that ran sent the run to it). A step skipped by its condition,
+    by `upstream_skipped` or by `not_on_path` never started, so it has no attempt events.
+    A decision step skipped by `upstream_skipped` still decides its `next`. Validation
+    gives such a step an `else`, and a case that reads a skipped step is false. If a case
+    reads a step that has no validated answer, the step then also emits `step.failed`
+    with `error_kind` `condition`. A step whose `when` cannot be decided, because the
+    step it reads has no validated answer, emits `step.failed` with `error_kind`
+    `condition` and `attempt` 0.
 - `GET /workflows/runs/{run_id}/compare?against={other_run_id}` reports per-step
   differences between two runs. Outputs are compared at the reference level, never by
   diffing payloads. An unknown id on **either** side is a 404, not a partial compare.
@@ -606,10 +1091,52 @@ See [Memory](memory.md), [Self-Learning](self-learning.md), and
 
 ### Flows
 
-- `/flows*` creates, lists, reads, deletes, enables, disables, and runs
-  scheduled flows.
+- `/flows*` creates, validates, lists, reads, edits, deletes, enables, disables, and runs
+  scheduled flows. `GET` routes require `cao:read`, `cao:write`, or `cao:admin`; the routes
+  that change a flow require `cao:write` or `cao:admin`; `DELETE /flows/{name}` requires
+  `cao:admin`.
+- `POST /flows/validate` checks a flow definition and writes nothing (`200`); requires
+  `cao:read`, `cao:write`, or `cao:admin`. The body is `{name, schedule, agent_profile,
+  provider, prompt_template}`, and `provider` defaults to `kiro_cli`. A value that `POST /flows`
+  would refuse while parsing the body, such as a name with `/` or a `prompt_template` that is
+  missing, `null`, or not a string, comes back from this route as a field error. A `schedule`
+  longer than 256 characters, or one that does not fire within 41 years
+  (`this schedule never fires`), is a field error too. The result is `{valid, errors, next_runs}`:
+  `errors` lists `{field, message}` entries,
+  and `next_runs` holds the next three fire times in the server's local time zone (empty when
+  the schedule has an error). The route takes no `script` field and checks no path.
+- `POST /flows` creates a flow (`201`); requires `cao:write` or `cao:admin`. The body is
+  `{name, schedule, agent_profile, provider, prompt_template, enabled}`. `enabled` is optional
+  and defaults to `true`; `false` registers the flow without arming it. The server writes
+  `<name>.flow.md` under `CAO_HOME_DIR/flows` only after the definition passes validation.
+  - `422` with `{"detail": [{loc, msg, type}]}` when the body fails parsing, including a name
+    that contains `/`, `\`, or `..`, a control character in `schedule`, `agent_profile`, or
+    `provider`, and an empty `agent_profile` or `provider`.
+  - `422` with `{"detail": {"errors": [{field, message}]}}` when the definition fails
+    validation. Nothing is written.
+  - `409` when the name is registered, or when the new file is the file another flow is
+    registered from. The existing file and row are unchanged. The server reports a
+    definition error before a name conflict.
+  - `422` with a message string in `detail` for any other `ValueError` while registering the
+    file, and `500` for a storage failure.
+- `PUT /flows/{name}` edits a flow in place (`200`) and returns it; requires `cao:write` or
+  `cao:admin`. The body takes `schedule`, `agent_profile`, `provider`, and `prompt_template`,
+  each optional. Any other field, including `script`, returns `422`. The server validates the
+  merged definition, rewrites the flow file through a temporary file and a rename, and updates
+  the row. Other front-matter keys, such as `script` and `engine`, are kept, and comments in
+  the front matter are not. An enabled flow gets a new `next_run`; a disabled flow stays
+  disabled.
+  - `404` for an unknown name.
+  - `422` with `{"detail": {"errors": [{field, message}]}}` for an invalid merged definition.
+    Nothing is written.
+  - `409` when the flow's file is not under `CAO_HOME_DIR/flows`, or no longer exists. The
+    server does not touch the file.
+- `DELETE /flows/{name}` removes the registration and leaves the flow file in place.
+- `POST /flows/{name}/enable`, `POST /flows/{name}/disable`, and `POST /flows/{name}/run` change
+  or run a registered flow; `run` returns `{executed}`.
 
-See [Flows](flows.md).
+See [Flows](flows.md), including
+[the changes for existing callers](flows.md#changes-for-existing-callers).
 
 ## PTY WebSocket
 

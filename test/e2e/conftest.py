@@ -19,9 +19,18 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
-from test.fixtures.cao_server import CaoServer, _patch_api_base_url_for_e2e
+from test.e2e.claude_fake import claude_binary, seed_claude_home
+from test.e2e.fake_llm import FakeAnthropicServer
+from test.fixtures.cao_server import (
+    CaoServer,
+    _patch_api_base_url_for_e2e,
+    _pick_free_port,
+    _start_cao_server,
+)
+from typing import Iterator
 
 import pytest
 import requests
@@ -264,7 +273,7 @@ def require_grok(require_cao_server: CaoServer):
     isolated_store = require_cao_server.home_dir / ".aws" / "cli-agent-orchestrator" / "agent-store"
     isolated_store.mkdir(parents=True, mode=0o700, exist_ok=True)
     for profile_name in ("analysis_supervisor", "data_analyst", "report_generator"):
-        source = repo_root / "examples" / "assign" / f"{profile_name}.md"
+        source = repo_root / "examples" / "basics" / "assign" / f"{profile_name}.md"
         target = isolated_store / f"{profile_name}.md"
         if not target.exists():
             shutil.copy2(source, target)
@@ -299,7 +308,7 @@ def require_minimax_code(require_cao_server: CaoServer):
     isolated_store = require_cao_server.home_dir / ".aws" / "cli-agent-orchestrator" / "agent-store"
     isolated_store.mkdir(parents=True, mode=0o700, exist_ok=True)
     for profile_name in ("analysis_supervisor", "data_analyst", "report_generator"):
-        source = repo_root / "examples" / "assign" / f"{profile_name}.md"
+        source = repo_root / "examples" / "basics" / "assign" / f"{profile_name}.md"
         target = isolated_store / f"{profile_name}.md"
         if not target.exists():
             shutil.copy2(source, target)
@@ -422,3 +431,125 @@ def cleanup_terminal(terminal_id: str, session_name: str) -> None:
         requests.delete(f"{API_BASE_URL}/sessions/{session_name}")
     except Exception:
         pass
+
+
+@pytest.fixture()
+def require_qwen_cli(require_cao_server: CaoServer):
+    """Use one native auth store; never snapshot rotating subscription credentials."""
+    if not _cli_available("qwen"):
+        pytest.skip("Qwen Code (qwen) not installed")
+    native_home = os.environ.get("QWEN_HOME")
+    runtime_home = os.environ.get("QWEN_RUNTIME_DIR")
+    if not native_home or not runtime_home:
+        pytest.skip(
+            "Set QWEN_HOME to the native auth store and QWEN_RUNTIME_DIR to a test directory"
+        )
+    if not (Path(native_home).expanduser() / "settings.json").is_file():
+        pytest.skip("Authenticate Qwen before running its live tests")
+    store = require_cao_server.home_dir / ".aws" / "cli-agent-orchestrator" / "agent-store"
+    store.mkdir(mode=0o700, parents=True, exist_ok=True)
+    repo = Path(__file__).resolve().parents[2]
+    for name in ("analysis_supervisor", "data_analyst", "report_generator"):
+        dest = store / f"{name}.md"
+        if not dest.exists():
+            shutil.copy2(repo / "examples" / "basics" / "assign" / f"{name}.md", dest)
+
+
+@pytest.fixture(scope="module")
+def fake_llm() -> Iterator[FakeAnthropicServer]:
+    with FakeAnthropicServer() as server:
+        yield server
+
+
+@pytest.fixture(scope="module")
+def claude_cao_server(tmp_path_factory, fake_llm) -> Iterator[CaoServer]:
+    """A cao-server whose PATH resolves ``claude`` to the binary under test."""
+    binary = Path(claude_binary()).resolve()
+    bin_dir = tmp_path_factory.mktemp("claude_bin")
+    (bin_dir / "claude").symlink_to(binary)
+    home = tmp_path_factory.mktemp("cao_home_claude")
+    seed_claude_home(home, fake_llm.url)
+    # Under /tmp, not pytest's basetemp: on macOS that path plus tmux-<uid>/default
+    # passes the 104-byte socket path limit and tmux cannot start (as test/conftest.py).
+    tmux_dir = tempfile.mkdtemp(prefix="cao-tmux-", dir="/tmp")
+    with pytest.MonkeyPatch.context() as env:
+        # CAO forwards CLAUDE_CODE_USE_BEDROCK/VERTEX/FOUNDRY and AWS_* into
+        # panes on purpose. A developer shell that routes Claude to Bedrock
+        # would silently bypass the fake model, so the server must not see them.
+        for key in list(os.environ):
+            if key.startswith(("ANTHROPIC_", "CLAUDE", "AWS_", "TMUX")):
+                env.delenv(key)
+        server = _start_cao_server(
+            home,
+            _pick_free_port(),
+            extra_env={
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                # A private tmux server: panes must not inherit a developer's
+                # already-running tmux server or its environment.
+                "TMUX_TMPDIR": tmux_dir,
+            },
+        )
+    try:
+        yield server
+    finally:
+        server.stop()
+        # CAO turns exit-empty off, and the tmux daemon is not in cao-server's
+        # process group, so stop the private server explicitly.
+        socket = Path(tmux_dir) / f"tmux-{os.getuid()}" / "default"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TMUX")}
+        subprocess.run(
+            ["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True, check=False
+        )
+        shutil.rmtree(tmux_dir, ignore_errors=True)
+
+
+#: Files of a Vibe home that a CAO-started Vibe needs: its settings, its API key or login
+#: record, and two caches. The hook-free Vibe home of the Gate 3 live run held exactly these.
+_VIBE_HOME_FILES = (
+    "config.toml",
+    ".env",
+    "auth_mechanism.json",
+    "model_catalog_cache.json",
+    "whoami_cache.json",
+)
+
+
+@pytest.fixture()
+def require_vibe(require_cao_server: CaoServer):
+    """Skip unless Mistral Vibe is installed and set up; give the server a hook-free Vibe home.
+
+    The managed server redirects ``HOME``, so the Vibe it starts finds no ``~/.vibe``.
+    The files of ``_VIBE_HOME_FILES`` are linked, never copied, from the developer's Vibe
+    home (``VIBE_HOME``, else ``~/.vibe``) into the server's ``HOME/.vibe``. No credential
+    bytes land in the test home, and the developer's ``hooks.toml`` and ``AGENTS.md`` stay
+    out, so none of their hooks runs in an e2e turn. CAO forwards ``HOME`` to the panes it
+    creates but neither ``VIBE_HOME`` nor ``MISTRAL_API_KEY``
+    (``TmuxClient._forwarded_server_env``), so the setup check looks only for a login file
+    (``.env`` or ``auth_mechanism.json``) that the links make visible in ``HOME/.vibe``.
+    The assign example profiles are copied into the server's agent store.
+    """
+    if not _cli_available("vibe"):
+        pytest.skip("Mistral Vibe not installed; see docs/vibe-cli.md for installation")
+
+    configured = os.environ.get("VIBE_HOME", "").strip()
+    # A relative link target is read from the link's directory: link by the full path.
+    source_home = (Path(configured).expanduser() if configured else Path.home() / ".vibe").resolve()
+    if not any((source_home / name).is_file() for name in (".env", "auth_mechanism.json")):
+        pytest.skip("Mistral Vibe is installed but not set up; run `vibe --setup`")
+
+    isolated_home = require_cao_server.home_dir / ".vibe"
+    isolated_home.mkdir(mode=0o700, exist_ok=True)
+    for name in _VIBE_HOME_FILES:
+        source = source_home / name
+        link = isolated_home / name
+        if source.is_file() and not os.path.lexists(link):
+            link.symlink_to(source)
+
+    repo_root = Path(__file__).resolve().parents[2]
+    isolated_store = require_cao_server.home_dir / ".aws" / "cli-agent-orchestrator" / "agent-store"
+    isolated_store.mkdir(parents=True, mode=0o700, exist_ok=True)
+    for profile_name in ("analysis_supervisor", "data_analyst", "report_generator"):
+        source = repo_root / "examples" / "basics" / "assign" / f"{profile_name}.md"
+        target = isolated_store / f"{profile_name}.md"
+        if not target.exists():
+            shutil.copy2(source, target)

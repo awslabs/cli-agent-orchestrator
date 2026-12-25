@@ -32,7 +32,7 @@ import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[2]
-EXAMPLE = REPO / "examples/cao-clusters/kubernetes/remote-runners"
+EXAMPLE = REPO / "examples/deploy/remote-runners"
 BASE = EXAMPLE / "base"
 KIND = EXAMPLE / "overlays/kind"
 EKS = EXAMPLE / "overlays/eks"
@@ -1329,8 +1329,9 @@ def test_the_context_digest_follows_content_and_skips_bytecode(tmp_path):
         "LICENSE",
         "NOTICE",
         "scripts/hatch_build_tui_tag.py",
+        "docs/setup/guide.md",
         "src/pkg/mod.py",
-        "examples/cao-clusters/kubernetes/eks/Dockerfile",
+        "examples/deploy/eks/Dockerfile",
         "test/providers/fixtures/bin/mock_cli",
     ):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -1360,7 +1361,7 @@ def test_the_context_digest_follows_content_and_skips_bytecode(tmp_path):
     assert digest() != fourth
     # A change to the Dockerfile itself, or to a file it copies outside src/.
     fifth = digest()
-    (root / "examples/cao-clusters/kubernetes/eks/Dockerfile").write_text("FROM other")
+    (root / "examples/deploy/eks/Dockerfile").write_text("FROM other")
     sixth = digest()
     assert sixth != fifth
     (root / "test/providers/fixtures/bin/mock_cli").write_text("edited")
@@ -1377,7 +1378,7 @@ def test_the_context_digest_covers_exactly_what_the_dockerfile_copies():
     import runpy
 
     paths = set(runpy.run_path(str(EKS / "context-digest.py"))["PATHS"])
-    dockerfile = REPO / "examples/cao-clusters/kubernetes/eks/Dockerfile"
+    dockerfile = REPO / "examples/deploy/eks/Dockerfile"
     sources = set()
     for line in dockerfile.read_text().splitlines():
         words = line.split()

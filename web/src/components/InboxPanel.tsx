@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { api, InboxMessage } from '../api'
 import { X, Send, Mail, Loader2 } from 'lucide-react'
 import { parseServerTime } from '../time'
+import { useModalPresence } from './useModalPresence'
 
 interface InboxPanelProps {
   terminalId: string
@@ -47,6 +48,7 @@ function MessageStatusBadge({ status }: { status: InboxMessage['status'] }) {
 }
 
 export function InboxPanel({ terminalId, onClose }: InboxPanelProps) {
+  useModalPresence()
   const [messages, setMessages] = useState<InboxMessage[]>([])
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState<StatusFilter>('all')

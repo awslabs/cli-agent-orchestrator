@@ -63,6 +63,7 @@ A supervisor pod in a CAO cluster already has both set, which is why
 |---------|---------|---------|
 | `CAO_API_HOST` | Bind address for cao-server | `127.0.0.1` |
 | `CAO_API_PORT` | Port for cao-server | `9889` |
+| `CAO_INSTANCE_LABEL` | A short name for this server, shown beside the web UI's title and in the browser tab, and reported by `GET /health` as `instance_label`. Use it to tell two open UIs apart, such as a local server and a cluster supervisor. `/health` needs no token, so do not put anything private in it | *(none)* |
 | `CAO_PYTE_STATUS` | Enable pyte-rendered status detection | `true` |
 | `CAO_EAGER_INBOX_DELIVERY` | Deliver inbox messages during PROCESSING for capable providers | `false` |
 | `CAO_INBOX_SUBMIT_CONFIRMATION` | After each inbox delivery, wait for the receiver to start processing it and recover a swallowed Enter (issue #78). Adds up to 8s per recovery attempt on a dropped delivery, for that terminal only. Set `false` to restore paste-and-forget delivery | `true` |
@@ -76,11 +77,13 @@ These are set by CAO on each terminal's environment and used for routing/identif
 
 | Env Var | Purpose |
 |---------|---------|
-| `CAO_TERMINAL_ID` | Unique 8-char hex ID for this terminal (set by tmux session env) |
+| `CAO_TERMINAL_ID` | Unique 8-char hex ID for this terminal (set in each terminal's own window or pane environment, not in the tmux session env) |
 | `CAO_SESSION_NAME` | Name of the parent CAO session (herdr backend only; the default tmux backend sets just `CAO_TERMINAL_ID`) |
 | `CAO_WORKFLOW_RUN_ID` | Workflow run identifier (when executing a workflow) |
 | `CAO_WORKFLOW_STEP_ID` | Current workflow step identifier |
 | `CAO_WORKFLOW_GENERATION` | Run generation, incremented on resume |
+
+The one exception to not touching these: a tmux session created by an older CAO keeps its first terminal's `CAO_TERMINAL_ID` in the session env, so a window you open there inherits it and `cao launch` in that window acts as that terminal. Run `unset CAO_TERMINAL_ID` in such a window before `cao launch`, or recreate the session.
 
 ## Provider-Specific
 

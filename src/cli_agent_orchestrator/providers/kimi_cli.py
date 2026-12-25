@@ -81,6 +81,7 @@ from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers import kimi_transcript as kt
 from cli_agent_orchestrator.providers.base import (
     BaseProvider,
+    ComposerPasteToken,
     OutputExtractionError,
     OutputExtractionRejected,
 )
@@ -94,7 +95,10 @@ from cli_agent_orchestrator.providers.kimi_runtime_home import (
 )
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
-from cli_agent_orchestrator.utils.mcp_resolution import resolve_mcp_server_config
+from cli_agent_orchestrator.utils.mcp_resolution import (
+    forward_terminal_identity,
+    resolve_mcp_server_config,
+)
 
 # Portable Agent Plugins `type` -> FastMCP `transport`, applied by the legacy
 # `--mcp-config` builder below and by the Kimi Code runtime `mcp.json` builder.
@@ -651,6 +655,11 @@ STATUS_BAR_PATTERN = r"\d+:\d+\s+.*(?:agent|shell)\s*\("
 # buffer from every "agent(" in it — quadratic backtracking (CWE-1333) on output
 # an agent can put on screen at will.
 NEW_TUI_STATUS_PATTERN = r"context:\s*\d+(?:\.\d+)?%|agent\s*\([^)●]{0,80}●"
+
+# The composer reader accepts only a complete meter at the end of the pane.
+_CONTEXT_METER_RE = re.compile(r"context:\s*\d+(?:\.\d+)?%(?:\s*\([^()]*\))?")
+_PASTE_TOKEN_RE = re.compile(r"\[paste #\d+ (?:\+(\d+) lines|(\d+) chars)\]", re.IGNORECASE)
+
 # Live working indicator: a braille glyph (U+2800-U+28FF). Kimi Code 0.43.1
 # animates "⠙ working…" and clears it when the turn finishes.
 #
@@ -1615,6 +1624,10 @@ class KimiCliProvider(BaseProvider):
         * ``CAO_TERMINAL_ID`` is exported for the Kimi process: Kimi Code's stdio
           MCP children inherit the parent environment, so one export reaches
           every server (including user-level ones) without per-server injection.
+          A server entry that *declares* the variable is a different matter and
+          is overridden with this terminal's own id in ``merge_mcp_servers`` --
+          a declared value is what Kimi passes for that key, and the MCP gates
+          authorize on it (#1062), so the builder is given the real id.
         * MCP timeouts travel as launch-scoped env bindings, never as a mutation
           of the user's ``config.toml``.
         * Auto-update is disabled for every CAO-managed worker, so N workers do
@@ -1676,7 +1689,7 @@ class KimiCliProvider(BaseProvider):
                 ) from exc
 
         mcp_servers = profile.mcpServers if profile is not None else None
-        builder = KimiCodeRuntimeHomeBuilder(source_home, terminal_dir)
+        builder = KimiCodeRuntimeHomeBuilder(source_home, terminal_dir, self.terminal_id)
         try:
             profile_tools = profile.tools if profile is not None else None
             runtime = builder.build(
@@ -2011,13 +2024,13 @@ class KimiCliProvider(BaseProvider):
                         )
 
                         # Forward CAO_TERMINAL_ID so MCP servers (e.g. cao-mcp-server)
-                        # can identify the current terminal for handoff/assign operations.
-                        # Kimi CLI does not automatically forward parent shell env vars
-                        # to MCP subprocesses, so we inject it explicitly via the env field.
-                        env = mcp_config[server_name].get("env", {})
-                        if "CAO_TERMINAL_ID" not in env:
-                            env["CAO_TERMINAL_ID"] = self.terminal_id
-                            mcp_config[server_name]["env"] = env
+                        # can identify the current terminal for handoff/assign
+                        # operations and authorize them (#1062). Kimi CLI does not
+                        # automatically forward parent shell env vars to MCP
+                        # subprocesses, so we inject it explicitly via the env field.
+                        mcp_config[server_name] = forward_terminal_identity(
+                            mcp_config[server_name], self.terminal_id, server_name=server_name
+                        )
 
                         # Select the declared protocol explicitly rather than
                         # letting FastMCP infer it from the URL path. `cwd` is
@@ -2921,7 +2934,65 @@ class KimiCliProvider(BaseProvider):
     supports_screen_detection = True
 
     supports_direct_status_probe = True
+    requires_whole_draft_for_inbox = True
     requires_execution_evidence = True
+
+    def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
+        """Read only the live boxed draft, including visible soft line breaks.
+
+        Inbox recovery compares words across those breaks. A wrap inside a
+        word can prevent a match, so recovery leaves that draft untouched.
+        """
+        if self._dialect is not None and self._dialect is not KimiDialect.CODE:
+            return None
+
+        rows = kt.classify_lines(
+            rendered_pane.rstrip(), kt.SpinnerSemantics.CODE, include_unclosed_fences=True
+        )
+        prompt_index = kt.find_composer_prompt(rows)
+        if prompt_index is None:
+            return None
+        # A working agent still draws an empty box. The screen can veto
+        # recovery, but cannot certify acceptance of the current generation.
+        if any(kind is kt.KimiLineKind.LIVE_SPINNER for _, _, kind in rows):
+            return None
+
+        # A transcript can contain an earlier box. Anchor at the live context
+        # meter, allowing the single model/path/shortcuts row above it.
+        context_meter = rows[-1][1].strip()
+        if not _CONTEXT_METER_RE.fullmatch(context_meter):
+            return None
+
+        bottom_index = len(rows) - 2
+        above_meter = rows[bottom_index][1].lstrip()
+        if above_meter.startswith(("│", "╭", "─")):
+            return None  # A menu or another frame obscures the input.
+        if not above_meter.startswith("╰"):
+            bottom_index -= 1  # Optional status row.
+
+        top_border = rows[prompt_index - 1][1].strip()
+        if bottom_index <= prompt_index or not top_border.endswith("╮"):
+            return None
+        expected_bottom = f"╰{top_border[1:-1]}╯"
+        if rows[bottom_index][1].strip() != expected_bottom:
+            return None
+
+        lines = []
+        for index in range(prompt_index, bottom_index):
+            line = rows[index][1].strip()
+            prefix = "│ > " if index == prompt_index else "│   "
+            if not line.startswith(prefix) or not line.endswith("│"):
+                return None
+            lines.append(line[len(prefix) : -1].rstrip())
+        draft = "\n".join(lines)
+        # Long pastes are replaced by a token. Say so: None would read as "box
+        # unknown", and the first-task and step paths then paste the task again.
+        # The inbox never pastes twice into Kimi (requires_whole_draft_for_inbox).
+        token = _PASTE_TOKEN_RE.fullmatch(draft)
+        if token:
+            unit = "lines" if token.group(1) else "chars"
+            return ComposerPasteToken(draft, int(token.group(1) or token.group(2)), unit)
+        return draft
 
     def has_execution_evidence(self, current_turn_output: str) -> bool:
         """Accept only transient activity observed in the awaiting generation.

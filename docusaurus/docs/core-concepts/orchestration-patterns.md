@@ -185,4 +185,4 @@ Supervisor:
   5. handoff("reporter", "Fill template with: ...")  # sync: final report
 ```
 
-See `examples/assign/` in the repository for a full worked example of this mixed-pattern workflow.
+See `examples/basics/assign/` in the repository for a full worked example of this mixed-pattern workflow.

@@ -21,6 +21,12 @@ from test.security.redos_analysis import (
 
 import pytest
 
+from cli_agent_orchestrator.services.vault.fences import _OPENING
+
+
+def test_commonmark_fence_opener_is_linear() -> None:
+    assert structural_issues(_OPENING.pattern, "fullmatch") == []
+
 
 @pytest.mark.parametrize(
     "pattern,mode",
