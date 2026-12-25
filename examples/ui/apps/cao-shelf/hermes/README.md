@@ -320,6 +320,7 @@ The status line under each machine's name:
 | The CAO Shelf API on this machine is not answering: … | The machine is in the list, but its gateway did not answer. |
 | This machine is not reachable: … | Hermes cannot reach the machine. |
 | Not connected. … | An SSH machine that Hermes connects only when you open it. The page does not open the connection. Open the machine in Hermes (for example, start a chat on it), and the page reads it at its next check. |
+| On this Hermes profile the CAO Shelf runs in the profile's plugin host, … | A secondary Hermes profile with `plugins.isolation: in_process` (see the limit below). No actions on that machine. |
 
 A machine that cannot be read does not stop the page or the other machines.
 
@@ -365,6 +366,16 @@ history in its own `plugin-data/cao-shelf`.
 The page calls one Hermes profile on each machine: the focused agent's profile when that
 agent is on the machine, else `default`, else the first profile by name. Enable the plugin
 in that profile.
+
+**Limit: a secondary profile with `plugins.isolation: in_process`.** A Hermes profile other
+than the one its gateway runs as, with the default `plugins.isolation: in_process`, is not
+offered on the page from other machines. Its section shows the status line above and has no
+actions, and **Start session** does not offer it. The reason is one owner for the profile's
+CAO Shelf data (`plugin-data/cao-shelf`): Hermes runs that profile's plugin REST routes in the
+profile's plugin host, but its plugin RPC in the gateway, so the RPC methods refuse there
+instead of starting a second copy. On the focused agent's machine the section reads that
+profile over REST, as the one-machine page does. To use the profile from every machine, set
+`plugins.isolation: host` for it and restart its gateway. Hermes issue: HERMES_ISSUE_URL.
 
 ## Where the plugin keeps its data
 
