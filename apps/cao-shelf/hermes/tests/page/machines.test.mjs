@@ -458,7 +458,7 @@ test('the focus moves to another profile on the same machine: the section starts
   // the new profile has not answered yet: nothing read from the old one is shown or acted on
   assert.equal(status('local'), 'Reading CAO…')
   assert.ok(!section('local').textContent.includes('docs'))
-  assert.equal(buttonIn(section('local'), 'Stop…'), undefined)
+  assert.equal(buttonIn(section('local'), 'Stop…') === undefined, true, 'no Stop on the old cards')
   await click(button('Start session'))
   assert.deepEqual(startOptions(), ['vm-1'], 'the machine is offered again only when its new profile answers')
   await click(button('Cancel'))
@@ -548,7 +548,7 @@ test('while the machines are first read, the page waits: it does not read the sh
   await act(async () => root.render(page()))
   await flush()
   assert.deepEqual(rest, [], 'no one-machine read before the machines are known')
-  assert.equal(button('Start session'), undefined)
+  assert.equal(button('Start session') === undefined, true, 'no Start session button yet')
   await act(async () => roster.resolve({ agents: [], sources: [{ connectionId: 'local', label: 'MacBook', reachable: true }, { connectionId: 'vm-1', label: 'Build VM', reachable: true }] }))
   await flush()
   assert.ok(section('local') && section('vm-1'))
@@ -572,10 +572,10 @@ test('a second machine connects while Start is in flight on the one-machine page
   machines['vm-1'] = { label: 'Build VM', backend: { shelf: () => shelf(up('2.b'), []) } }
   await tick(30000)
   assert.ok(dialog(), 'the Start dialog is still open')
-  assert.equal(document.querySelector('[data-machine]'), null, 'still the one-machine page')
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'still the one-machine page')
   await act(async () => started.resolve({ session: 'cao-otter', conductor_id: 'c1' }))
   await flush()
-  assert.equal(dialog(), null)
+  assert.equal(dialog() === null, true, 'the dialog closed')
   assert.ok(text().includes('Started cao-otter'), 'the answer is shown')
   assert.equal(rest.filter(c => c.path === '/sessions').length, 1)
   // the next read, with no dialog open, shows both machines
@@ -593,7 +593,7 @@ test('a machine goes away while a Start dialog is open on the machines page: the
   assert.ok(section('local'), 'still the machines page')
   await click(button('Cancel'))
   await tick(30000)
-  assert.equal(document.querySelector('[data-machine]'), null, 'one machine: the one-machine page')
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'one machine: the one-machine page')
 })
 
 test('a ready machine\'s socket is retained while its section shows; never a machine that is not connected', async () => {
