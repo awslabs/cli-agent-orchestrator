@@ -207,6 +207,7 @@ test suites in one change.
 | Conductor changed, session changed since the plan | 409 | `conflict_changed` |
 | Plan unknown or older than 5 minutes | 409 | `plan_expired` |
 | `cao_url` not loopback http | 400 | `forbidden_host` |
+| The host ran the call in a process that does not own this profile's data directory, or cannot tell (Hermes: plugin RPC of a secondary profile with `plugins.isolation: in_process`); refused before any runtime is built | 409 | `runtime_elsewhere` |
 | CAO refused the connection | 502 | `cao_unreachable` (retryable) |
 | CAO did not answer in time (connect 2 s, read 10 s; 30 s for session start) | 504 | `cao_timeout` (retryable) |
 | CAO answered 401 or 403 | 502 | `cao_auth_required` |

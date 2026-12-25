@@ -56,12 +56,13 @@ log = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 64 * 1024
 
-# One runtime per data directory. Hermes runs another profile's user plugins in that profile's own
-# plugin host (hermes_cli/web_server_plugin_profiles.py), so one process normally sees one
-# directory. Keying by it keeps a profile's config, history and CAO address its own even if a
-# request ever reaches this process scoped to another HERMES_HOME. The table is cao_shelf's, so the
-# plugin package's RPC methods (plugin_rpc.py), which load this file under another module name,
-# share it: one poller per directory, whichever door a call came through.
+# One runtime per data directory, in one process. Hermes runs another profile's REST routes in that
+# profile's own plugin host (hermes_cli/web_server_plugin_profiles.py), but its plugin RPC in the
+# gateway when its plugins.isolation is in_process; plugin_rpc.py refuses those calls, so only the
+# process that runs a profile's REST routes builds its runtime. Keying by the directory keeps a
+# profile's config, history and CAO address its own. The table is cao_shelf's, so the plugin
+# package's RPC methods, which load this file under another module name, share it: one poller per
+# directory, whichever door a call came through.
 from cao_shelf.runtimes import RUNTIMES as _built  # noqa: E402
 from cao_shelf.runtimes import RUNTIMES_LOCK as _lock  # noqa: E402
 
