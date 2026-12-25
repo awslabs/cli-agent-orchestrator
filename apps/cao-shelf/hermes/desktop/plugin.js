@@ -103,6 +103,9 @@ function ageSince(iso, now) {
   if (Number.isNaN(a) || Number.isNaN(b)) return 0;
   return Math.max(0, Math.floor((b - a) / 1e3));
 }
+function ageWords(iso, now) {
+  return Number.isNaN(Date.parse(iso)) ? "age unknown" : fmtAge(ageSince(iso, now));
+}
 const hours = (h) => Number.isInteger(h) ? String(h) : String(Math.round(h * 100) / 100);
 function helperName(label, id) {
   return label?.trim() || `helper ${id.slice(0, 4)}`;
@@ -218,6 +221,112 @@ function useShelfCtx() {
   if (!c) throw new Error("ShelfContext missing");
   return c;
 }
+const MAX_ROWS = 3;
+const ROW_TEXT_CAP = 2e3;
+const when = (iso, now) => {
+  const age = ageWords(iso, now);
+  return age === "age unknown" ? "time unknown" : `${age} ago`;
+};
+const rowsWord = (n) => `${n} ${n === 1 ? "row" : "rows"}`;
+function Rows({ session, terminalId }) {
+  const { api, now } = useShelfCtx();
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let dead = false;
+    api.historyRows(session, terminalId).then((r) => {
+      if (!dead) setRows(r.rows);
+    }).catch((e) => {
+      if (!dead) setError(messageOf(e));
+    });
+    return () => {
+      dead = true;
+    };
+  }, [api, session, terminalId]);
+  if (error) return /* @__PURE__ */ jsx("div", { className: "text-destructive", children: error });
+  if (!rows) return /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-tertiary)", children: "Loading rows…" });
+  return /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-1 pl-3 text-xs", "data-testid": "history-rows", children: [
+    /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-tertiary)", children: [
+      "The newest rows, up to ",
+      MAX_ROWS,
+      ", each cut at ",
+      ROW_TEXT_CAP.toLocaleString("en-US"),
+      " characters:"
+    ] }),
+    rows.length === 0 ? /* @__PURE__ */ jsx("div", { children: "No rows." }) : null,
+    rows.map((r) => (
+      // pre-wrap: a reply's own line breaks stay
+      /* @__PURE__ */ jsxs("div", { className: "whitespace-pre-wrap", children: [
+        when(r.created_at, now),
+        " [",
+        r.status,
+        "] ",
+        r.text
+      ] }, String(r.id))
+    ))
+  ] });
+}
+function HistoryDrawer({ session }) {
+  const { api, now } = useShelfCtx();
+  const [h, setH] = useState(null);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState({});
+  useEffect(() => {
+    let dead = false;
+    api.history(session).then((r) => {
+      if (!dead) setH(r);
+    }).catch((e) => {
+      if (!dead) setError(messageOf(e) || "History could not be read.");
+    });
+    return () => {
+      dead = true;
+    };
+  }, [api, session]);
+  return /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-1 text-xs", role: "region", "aria-label": `History of ${session}`, children: [
+    /* @__PURE__ */ jsxs("div", { children: [
+      /* @__PURE__ */ jsx("span", { className: "font-medium", children: "Closed helpers" }),
+      " ",
+      /* @__PURE__ */ jsx("span", { className: "text-(--ui-text-tertiary)", children: "rebuilt from inbox rows; their terminals no longer exist" })
+    ] }),
+    error ? /* @__PURE__ */ jsx("div", { className: "text-destructive", children: error }) : null,
+    !h && !error ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-tertiary)", children: "Loading…" }) : null,
+    h ? /* @__PURE__ */ jsxs(Fragment, { children: [
+      h.closed.length === 0 ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-tertiary)", children: "none recorded" }) : null,
+      /* @__PURE__ */ jsx("ul", { className: "flex flex-col gap-1", children: h.closed.map((c) => /* @__PURE__ */ jsxs("li", { children: [
+        /* @__PURE__ */ jsx("span", { className: "font-medium", children: helperName(c.label, c.terminal_id) }),
+        ", ",
+        rowsWord(c.rows),
+        ", last message",
+        " ",
+        when(c.last_at, now),
+        ", last status: ",
+        c.last_status,
+        " ",
+        /* @__PURE__ */ jsx(
+          Button,
+          {
+            variant: "ghost",
+            size: "xs",
+            "aria-expanded": !!open[c.terminal_id],
+            onClick: () => setOpen((o) => ({ ...o, [c.terminal_id]: !o[c.terminal_id] })),
+            children: "inbox rows"
+          }
+        ),
+        open[c.terminal_id] ? /* @__PURE__ */ jsx(Rows, { session, terminalId: c.terminal_id }) : null
+      ] }, c.terminal_id)) }),
+      h.external_senders.length > 0 ? /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-tertiary)", children: [
+        "Other senders (still sending, not helpers):",
+        " ",
+        h.external_senders.map((s) => `${s.sender_id} (${rowsWord(s.rows)})`).join(", ")
+      ] }) : null,
+      !h.complete ? /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-tertiary)", children: [
+        "Only the newest ",
+        h.window_rows,
+        " inbox rows were read, so older closed helpers may be missing."
+      ] }) : null
+    ] }) : null
+  ] });
+}
 const ALL_HISTORY_SHOWN = 8;
 function AllHistory() {
   const { api, now } = useShelfCtx();
@@ -256,8 +365,8 @@ function AllHistory() {
             c.session,
             ", last message",
             " ",
-            fmtAge(ageSince(c.last_at, now)),
-            " ago (",
+            when(c.last_at, now),
+            " (",
             c.rows,
             " ",
             c.rows === 1 ? "row" : "rows",
@@ -425,105 +534,6 @@ function AnswerBox({ terminal, onNotice }) {
         }
       )
     ] })
-  ] });
-}
-const MAX_ROWS = 3;
-const ROW_TEXT_CAP = 2e3;
-const rowsWord = (n) => `${n} ${n === 1 ? "row" : "rows"}`;
-function Rows({ session, terminalId }) {
-  const { api, now } = useShelfCtx();
-  const [rows, setRows] = useState(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let dead = false;
-    api.historyRows(session, terminalId).then((r) => {
-      if (!dead) setRows(r.rows);
-    }).catch((e) => {
-      if (!dead) setError(messageOf(e));
-    });
-    return () => {
-      dead = true;
-    };
-  }, [api, session, terminalId]);
-  if (error) return /* @__PURE__ */ jsx("div", { className: "text-destructive", children: error });
-  if (!rows) return /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-tertiary)", children: "Loading rows…" });
-  return /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-1 pl-3 text-xs", "data-testid": "history-rows", children: [
-    /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-tertiary)", children: [
-      "The newest rows, up to ",
-      MAX_ROWS,
-      ", each cut at ",
-      ROW_TEXT_CAP.toLocaleString("en-US"),
-      " characters:"
-    ] }),
-    rows.length === 0 ? /* @__PURE__ */ jsx("div", { children: "No rows." }) : null,
-    rows.map((r) => /* @__PURE__ */ jsxs("div", { children: [
-      fmtAge(ageSince(r.created_at, now)),
-      " ago [",
-      r.status,
-      "] ",
-      r.text
-    ] }, String(r.id)))
-  ] });
-}
-function HistoryDrawer({ session }) {
-  const { api, now } = useShelfCtx();
-  const [h, setH] = useState(null);
-  const [error, setError] = useState("");
-  const [open, setOpen] = useState({});
-  useEffect(() => {
-    let dead = false;
-    api.history(session).then((r) => {
-      if (!dead) setH(r);
-    }).catch((e) => {
-      if (!dead) setError(messageOf(e) || "History could not be read.");
-    });
-    return () => {
-      dead = true;
-    };
-  }, [api, session]);
-  return /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-1 text-xs", role: "region", "aria-label": `History of ${session}`, children: [
-    /* @__PURE__ */ jsxs("div", { children: [
-      /* @__PURE__ */ jsx("span", { className: "font-medium", children: "Closed helpers" }),
-      " ",
-      /* @__PURE__ */ jsx("span", { className: "text-(--ui-text-tertiary)", children: "rebuilt from inbox rows; their terminals no longer exist" })
-    ] }),
-    error ? /* @__PURE__ */ jsx("div", { className: "text-destructive", children: error }) : null,
-    !h && !error ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-tertiary)", children: "Loading…" }) : null,
-    h ? /* @__PURE__ */ jsxs(Fragment, { children: [
-      h.closed.length === 0 ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-tertiary)", children: "none recorded" }) : null,
-      /* @__PURE__ */ jsx("ul", { className: "flex flex-col gap-1", children: h.closed.map((c) => /* @__PURE__ */ jsxs("li", { children: [
-        /* @__PURE__ */ jsx("span", { className: "font-medium", children: helperName(c.label, c.terminal_id) }),
-        ", ",
-        rowsWord(c.rows),
-        ", last message",
-        " ",
-        fmtAge(ageSince(c.last_at, now)),
-        " ago, last status: ",
-        c.last_status,
-        " ",
-        /* @__PURE__ */ jsx(
-          Button,
-          {
-            variant: "ghost",
-            size: "xs",
-            "aria-expanded": !!open[c.terminal_id],
-            onClick: () => setOpen((o) => ({ ...o, [c.terminal_id]: !o[c.terminal_id] })),
-            children: "inbox rows"
-          }
-        ),
-        open[c.terminal_id] ? /* @__PURE__ */ jsx(Rows, { session, terminalId: c.terminal_id }) : null
-      ] }, c.terminal_id)) }),
-      h.external_senders.length > 0 ? /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-tertiary)", children: [
-        "Other senders (still sending, not helpers):",
-        " ",
-        h.external_senders.map((s) => `${s.sender_id} (${rowsWord(s.rows)})`).join(", ")
-      ] }) : null,
-      !h.complete ? /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-tertiary)", children: [
-        "Only the newest ",
-        h.window_rows,
-        " inbox rows were read, so older closed helpers may be missing."
-      ] }) : null
-    ] }) : null
   ] });
 }
 const OUTCOME = {

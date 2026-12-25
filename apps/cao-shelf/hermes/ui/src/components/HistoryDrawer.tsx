@@ -1,6 +1,6 @@
 import { Button } from '@hermes/plugin-sdk'
 import { useEffect, useState } from 'react'
-import { ageSince, fmtAge, helperName } from 'shelf-core-ui/format'
+import { ageWords, helperName } from 'shelf-core-ui/format'
 import type { HistoryResponse, HistoryRows } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
@@ -10,6 +10,12 @@ export const MAX_ROWS = 3
 
 /** The backend cuts each row's text at this many characters (`ROW_TEXT_CAP`). */
 export const ROW_TEXT_CAP = 2000
+
+/** "12 min ago", or "time unknown" when the backend sent no readable time (it sends "" then). */
+export const when = (iso: string, now: string) => {
+  const age = ageWords(iso, now)
+  return age === 'age unknown' ? 'time unknown' : `${age} ago`
+}
 
 const rowsWord = (n: number) => `${n} ${n === 1 ? 'row' : 'rows'}`
 
@@ -37,8 +43,9 @@ function Rows({ session, terminalId }: { session: string; terminalId: string }) 
       </div>
       {rows.length === 0 ? <div>No rows.</div> : null}
       {rows.map(r => (
-        <div key={String(r.id)}>
-          {fmtAge(ageSince(r.created_at, now))} ago [{r.status}] {r.text}
+        // pre-wrap: a reply's own line breaks stay
+        <div key={String(r.id)} className="whitespace-pre-wrap">
+          {when(r.created_at, now)} [{r.status}] {r.text}
         </div>
       ))}
     </div>
@@ -76,7 +83,7 @@ export function HistoryDrawer({ session }: { session: string }) {
             {h.closed.map(c => (
               <li key={c.terminal_id}>
                 <span className="font-medium">{helperName(c.label, c.terminal_id)}</span>, {rowsWord(c.rows)}, last message{' '}
-                {fmtAge(ageSince(c.last_at, now))} ago, last status: {c.last_status}{' '}
+                {when(c.last_at, now)}, last status: {c.last_status}{' '}
                 <Button
                   variant="ghost"
                   size="xs"

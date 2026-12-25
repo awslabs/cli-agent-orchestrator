@@ -203,6 +203,7 @@ Use the `PUT /api/plugins/cao-shelf/config` route above.
 4. Read the cards. Each card is one session. The first row is the conductor. The chips are
    the helpers. A card shows five chips. If there are more, the last says **+N more**.
    Hold the pointer on it to see the other helpers and their status. A Stale card is dimmed.
+   A card with the badge **no conductor** has no conductor. **Ask** is not on that card.
 
 When a session comes to need you, the page says so once (screen readers read it too).
 
@@ -219,8 +220,6 @@ helpers from the conductor's inbox rows.
    first.
 
 If only part of the inbox was read, the page says that older helpers may be missing.
-
-A card with the badge **no conductor** has no conductor. **Ask** is not on that card.
 
 ### Ask the conductor
 

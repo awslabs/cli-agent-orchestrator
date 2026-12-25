@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { ageSince, fmtAge, helperName } from 'shelf-core-ui/format'
+import { helperName } from 'shelf-core-ui/format'
 import type { AllHistory as AllHistoryData } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
+import { when } from './HistoryDrawer'
 
 /** How many closed helpers the panel lists before it says "and N older". */
 export const ALL_HISTORY_SHOWN = 8
@@ -39,7 +40,7 @@ export function AllHistory() {
             {sorted.slice(0, ALL_HISTORY_SHOWN).map(c => (
               <li key={`${c.session}/${c.terminal_id}`}>
                 <span className="font-medium">{helperName(null, c.terminal_id)}</span> in {c.session}, last message{' '}
-                {fmtAge(ageSince(c.last_at, now))} ago ({c.rows} {c.rows === 1 ? 'row' : 'rows'})
+                {when(c.last_at, now)} ({c.rows} {c.rows === 1 ? 'row' : 'rows'})
               </li>
             ))}
           </ul>

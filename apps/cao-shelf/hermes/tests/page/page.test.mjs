@@ -893,3 +893,65 @@ test('a new CAO address reads the history again: All history and an open drawer'
   assert.ok(!allRegion().textContent.includes('helper aaaa'))
   assert.equal(drawer(), null, 'the old drawer is closed with the old card')
 })
+
+// --------------------------------------------------------------- phase 2b: more branches covered
+const HIST1 = (extra = {}) => ({
+  session: 'pay', source: 'inbox_rows', complete: true, window_rows: 100, rows_seen: 1,
+  closed: [{ terminal_id: '0a1b2c3d', label: null, rows: 1, first_at: READ_AT, last_at: READ_AT, last_status: 'delivered', ...extra }],
+  external_senders: []
+})
+const CONFIG = { cao_url: 'http://127.0.0.1:9889', poll_seconds: 5, warm_hours: 1, stale_hours: 24, persist_history: false }
+
+test('a time the backend could not read shows "time unknown", not "<1 min ago"; line breaks stay', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay', { history_count: 1 })]),
+    'GET /sessions/pay/history': () => HIST1({ last_at: '' }),
+    'GET /sessions/pay/history/0a1b2c3d/rows': () => ({ rows: [{ id: 1, created_at: '', status: 'delivered', text: 'line one\nline two' }] })
+  })
+  await click(button('History (1)'))
+  assert.ok(text().includes('last message time unknown, last status'))
+  assert.ok(!text().includes('<1 min ago'))
+  await click(button('inbox rows'))
+  const row = document.querySelector('[data-testid=history-rows] .whitespace-pre-wrap')
+  assert.ok(row.textContent.startsWith('time unknown [delivered] line one\nline two'))
+})
+
+test('a failed rows read is shown in place of the rows', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay', { history_count: 1 })]),
+    'GET /sessions/pay/history': () => HIST1(),
+    'GET /sessions/pay/history/0a1b2c3d/rows': () => { throw { error: { code: 'not_found', message: 'no such closed helper' } } }
+  })
+  await click(button('History (1)'))
+  await click(button('inbox rows'))
+  assert.ok(text().includes('no such closed helper'))
+})
+
+test('settings: a failed config read is shown and Save stays off', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay')]),
+    'GET /config': () => { throw { error: { code: 'internal', message: 'internal error' } } }
+  })
+  await click(button('Settings'))
+  const form = document.querySelector('form[aria-label=Settings]')
+  assert.ok(form.querySelector('[role=alert]').textContent.includes('internal error'))
+  assert.equal(button('Save').disabled, true)
+})
+
+test('settings: Close and Escape both close the panel', async () => {
+  await mount({ 'GET /shelf': () => shelf(UP, [session('pay')]), 'GET /config': () => CONFIG })
+  await click(button('Settings'))
+  await click(button('Close'))
+  assert.equal(document.querySelector('form[aria-label=Settings]'), null)
+  await click(button('Settings'))
+  const form = document.querySelector('form[aria-label=Settings]')
+  await act(async () => form.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  await flush()
+  assert.equal(document.querySelector('form[aria-label=Settings]'), null)
+})
+
+test('every tier that holds sessions hidden: the empty state says the tiers are hidden', async () => {
+  await mount({ 'GET /shelf': () => tiered([session('a')]) })
+  await click(tierButton('live'))
+  assert.ok(text().includes('No sessions|Start one here, or launch one with cao. The tiers that hold sessions are hidden.'))
+})
