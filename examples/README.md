@@ -32,6 +32,7 @@ start with **basics**, end with **showcases**.
 - [`model-mix/`](basics/model-mix/README.md): the same roles on different models
 - [`tool-restrictions/`](basics/tool-restrictions/README.md): tool access per role
 - [`skills/`](basics/skills/README.md): the skill lifecycle
+- [`comprehension-gate/`](basics/comprehension-gate/README.md): a coach helps you understand a slice after its first review
 - [`headless-ci/`](basics/headless-ci/README.md): one agent in CI
 - [`workflow/`](basics/workflow/README.md): a Python `cao workflow`
 - [`scheduled-flow/`](basics/scheduled-flow/README.md): a prompt on a cron schedule
