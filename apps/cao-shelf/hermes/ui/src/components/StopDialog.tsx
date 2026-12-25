@@ -4,6 +4,7 @@ import { OUTCOME } from 'shelf-core-ui/logic/stops'
 import type { Session } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
+import { useHoldPageKind } from '../useMachines'
 
 interface PlanSession {
   name: string
@@ -18,6 +19,7 @@ export function StopDialog({ session, plan, onClose, onNotice }: {
   onClose: () => void
   onNotice: (msg: string) => void
 }) {
+  useHoldPageKind()
   const { api } = useShelfCtx()
   const row = ((plan.sessions as PlanSession[] | undefined) || []).find(s => s.name === session.name)
   const [busy, setBusy] = useState(false)

@@ -188,6 +188,68 @@ function directoryOn(label) {
 function machineNotice(label, message) {
   return `${label}: ${message}`;
 }
+function toShelfError(e) {
+  const err = e;
+  if (err?.error && typeof err.error.code === "string") {
+    return {
+      status: err.status ?? null,
+      code: err.error.code,
+      message: String(err.error.message ?? ""),
+      retryable: !!err.error.retryable,
+      detail: err.error.detail
+    };
+  }
+  return {
+    status: null,
+    code: "backend_unreachable",
+    message: err?.message ? String(err.message) : "Cannot reach the CAO Shelf backend.",
+    retryable: true
+  };
+}
+function messageOf(err) {
+  const e = err;
+  if (e?.error?.message) return e.error.message;
+  if (e?.message) return String(e.message);
+  return String(err);
+}
+const enc = encodeURIComponent;
+async function call(rest, path, options) {
+  const result = await rest(path, options);
+  const r = result;
+  if (r?.error && typeof r.error.code === "string") throw r;
+  return result;
+}
+function makeApi(rest) {
+  return {
+    shelf: (since) => call(rest, since === null ? "/shelf" : `/shelf?since=${since}`),
+    history: (name) => call(rest, `/sessions/${enc(name)}/history`),
+    historyRows: (name, terminalId) => call(rest, `/sessions/${enc(name)}/history/${enc(terminalId)}/rows`),
+    allHistory: () => call(rest, "/history"),
+    prompt: (id) => call(rest, `/terminals/${enc(id)}/prompt`),
+    ask: (name, body) => call(rest, `/sessions/${enc(name)}/ask`, { method: "POST", body }),
+    answer: (id, body) => call(rest, `/terminals/${enc(id)}/answer`, { method: "POST", body }),
+    profiles: () => call(rest, "/profiles"),
+    start: (body) => call(rest, "/sessions", { method: "POST", body }),
+    stopPlan: (body) => call(rest, "/stop/plan", { method: "POST", body }),
+    stopExecute: (body) => call(rest, "/stop/execute", { method: "POST", body }),
+    getConfig: () => call(rest, "/config"),
+    putConfig: (body) => call(rest, "/config", { method: "PUT", body }),
+    relays: () => call(rest, "/relays"),
+    relayCreate: (body) => call(rest, "/relays", { method: "POST", body }),
+    relayEnd: (id, body) => call(rest, `/relays/${enc(id)}/end`, { method: "POST", body }),
+    relayTakeover: (id, body) => call(rest, `/relays/${enc(id)}/takeover`, { method: "POST", body })
+  };
+}
+let _ctx = null;
+function setCtx(ctx) {
+  _ctx = ctx;
+}
+function getCtx() {
+  return _ctx;
+}
+function ctxSetInterval(fn, ms) {
+  return _ctx.setInterval(fn, ms);
+}
 const CONNECT_ON_DEMAND = "connect-on-demand";
 function getHost() {
   return host;
@@ -209,6 +271,9 @@ function preferredMachines(host2) {
     out.push("local");
   }
   return out;
+}
+function restReaches(host2, machineId) {
+  return preferredMachines(host2)[0] === machineId;
 }
 function pickRoute(routes, connectionId, owner) {
   const mine = routes.filter((r) => r.connectionId === connectionId).sort((a, b) => a.profile.localeCompare(b.profile));
@@ -261,62 +326,22 @@ async function readMachines(host2, known = /* @__PURE__ */ new Map(), onLate) {
   if (late && onLate) void all.then(() => onLate(machines()));
   return machines();
 }
+function routeKey(machine) {
+  const r = machine.route;
+  return JSON.stringify([machine.id, r?.connectionId ?? null, r?.profile ?? null, r?.targetProfile ?? null]);
+}
+function retainRoute(host2, route) {
+  if (!route || typeof host2?.retainProfileSocket !== "function") return void 0;
+  try {
+    return host2.retainProfileSocket(route);
+  } catch {
+    return void 0;
+  }
+}
 function routeRequest(host2, route) {
   return (method, params, foreground, timeoutMs) => {
     if (foreground) return host2.requestProfile(route, method, params, timeoutMs, { spawnPriority: "foreground" });
     return timeoutMs === void 0 ? host2.requestProfile(route, method, params) : host2.requestProfile(route, method, params, timeoutMs);
-  };
-}
-function toShelfError(e) {
-  const err = e;
-  if (err?.error && typeof err.error.code === "string") {
-    return {
-      status: err.status ?? null,
-      code: err.error.code,
-      message: String(err.error.message ?? ""),
-      retryable: !!err.error.retryable,
-      detail: err.error.detail
-    };
-  }
-  return {
-    status: null,
-    code: "backend_unreachable",
-    message: err?.message ? String(err.message) : "Cannot reach the CAO Shelf backend.",
-    retryable: true
-  };
-}
-function messageOf(err) {
-  const e = err;
-  if (e?.error?.message) return e.error.message;
-  if (e?.message) return String(e.message);
-  return String(err);
-}
-const enc = encodeURIComponent;
-async function call(rest, path, options) {
-  const result = await rest(path, options);
-  const r = result;
-  if (r?.error && typeof r.error.code === "string") throw r;
-  return result;
-}
-function makeApi(rest) {
-  return {
-    shelf: (since) => call(rest, since === null ? "/shelf" : `/shelf?since=${since}`),
-    history: (name) => call(rest, `/sessions/${enc(name)}/history`),
-    historyRows: (name, terminalId) => call(rest, `/sessions/${enc(name)}/history/${enc(terminalId)}/rows`),
-    allHistory: () => call(rest, "/history"),
-    prompt: (id) => call(rest, `/terminals/${enc(id)}/prompt`),
-    ask: (name, body) => call(rest, `/sessions/${enc(name)}/ask`, { method: "POST", body }),
-    answer: (id, body) => call(rest, `/terminals/${enc(id)}/answer`, { method: "POST", body }),
-    profiles: () => call(rest, "/profiles"),
-    start: (body) => call(rest, "/sessions", { method: "POST", body }),
-    stopPlan: (body) => call(rest, "/stop/plan", { method: "POST", body }),
-    stopExecute: (body) => call(rest, "/stop/execute", { method: "POST", body }),
-    getConfig: () => call(rest, "/config"),
-    putConfig: (body) => call(rest, "/config", { method: "PUT", body }),
-    relays: () => call(rest, "/relays"),
-    relayCreate: (body) => call(rest, "/relays", { method: "POST", body }),
-    relayEnd: (id, body) => call(rest, `/relays/${enc(id)}/end`, { method: "POST", body }),
-    relayTakeover: (id, body) => call(rest, `/relays/${enc(id)}/takeover`, { method: "POST", body })
   };
 }
 const CAO_CONNECT_S = 2;
@@ -393,6 +418,26 @@ function makeRpcApi(request) {
     relayTakeover: notOnMachine
   };
 }
+function withRestFallback(rpc, rest, reaches) {
+  let missing = false;
+  const out = {};
+  for (const key of Object.keys(rpc)) {
+    const viaRpc = rpc[key];
+    const viaRest = rest[key];
+    const fallback = (args) => reaches() ? viaRest(...args) : Promise.reject(new BackendMissing());
+    out[key] = async (...args) => {
+      if (missing) return fallback(args);
+      try {
+        return await viaRpc(...args);
+      } catch (e) {
+        if (!(e instanceof BackendMissing)) throw e;
+        missing = true;
+        return fallback(args);
+      }
+    };
+  }
+  return out;
+}
 const ShelfContext = createContext(null);
 function useShelfCtx() {
   const c = useContext(ShelfContext);
@@ -408,16 +453,6 @@ const DELIVERY = {
 function deliveryText(delivery, name) {
   const tpl = DELIVERY[delivery] ?? DELIVERY.unknown;
   return tpl.replace("{name}", name);
-}
-let _ctx = null;
-function setCtx(ctx) {
-  _ctx = ctx;
-}
-function getCtx() {
-  return _ctx;
-}
-function ctxSetInterval(fn, ms) {
-  return _ctx.setInterval(fn, ms);
 }
 const PROMPT_REFRESH_MS = 1e4;
 function AnswerBox({ terminal, onNotice }) {
@@ -559,7 +594,53 @@ const OUTCOME = {
   not_found: "already gone",
   failed: "failed"
 };
+const MACHINES_MS = 3e4;
+let openDialogs = 0;
+function useHoldPageKind() {
+  useEffect(() => {
+    openDialogs += 1;
+    return () => {
+      openDialogs -= 1;
+    };
+  }, []);
+}
+const several = (m) => Array.isArray(m);
+function useMachines(host2 = getHost()) {
+  const [machines, setMachines] = useState(host2?.agents ? void 0 : null);
+  useEffect(() => {
+    if (!host2?.agents) return;
+    let dead = false;
+    let issued = 0;
+    let shown = 0;
+    const known = /* @__PURE__ */ new Map();
+    const apply = (read2, next) => {
+      if (dead || read2 < shown) return;
+      shown = read2;
+      setMachines((prev) => {
+        if (prev !== void 0 && openDialogs > 0 && several(prev) !== several(next)) return prev;
+        return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+      });
+    };
+    const read = () => {
+      const n = ++issued;
+      readMachines(host2, known, (late) => apply(n, late)).then(
+        (next) => apply(n, next),
+        () => {
+          if (!dead) setMachines((prev) => prev === void 0 ? null : prev);
+        }
+      );
+    };
+    read();
+    const stop = ctxSetInterval(read, MACHINES_MS);
+    return () => {
+      dead = true;
+      stop();
+    };
+  }, [host2]);
+  return machines;
+}
 function StopDialog({ session, plan, onClose, onNotice }) {
+  useHoldPageKind();
   const { api } = useShelfCtx();
   const row = (plan.sessions || []).find((s) => s.name === session.name);
   const [busy, setBusy] = useState(false);
@@ -732,14 +813,17 @@ function SessionCard({ session, onNotice }) {
   ] });
 }
 const never = () => Promise.reject(new Error(MACHINE_TEXT.notConnected));
-function MachineSection({ machine, api, timer, showStale, onReason, onNotice }) {
+function MachineSection({ routeKey: routeKey2, machine, api, timer, showStale, onReason, onNotice }) {
   const enabled = machine.reach === "ready" && api !== null;
   const apiFn = useMemo(() => api ? () => api.shelf(null) : never, [api]);
   const { data, error, refresh } = useShelfCore({ apiFn, toError: toRpcShelfError, enabled, timer });
   const shelf = enabled ? data : null;
   const view = machineView(machine, shelf, enabled ? error : null);
   const { id, label } = machine;
-  useEffect(() => onReason(id, view.disabledReason), [id, view.disabledReason, onReason]);
+  useEffect(() => onReason(routeKey2, view.disabledReason), [routeKey2, view.disabledReason, onReason]);
+  useEffect(() => () => onReason(routeKey2, void 0), [routeKey2, onReason]);
+  const [route] = useState(machine.route);
+  useEffect(() => retainRoute(getHost(), enabled ? route : null), [route, enabled]);
   const announce = useCallback((msg) => onNotice(machineNotice(label, msg)), [label, onNotice]);
   const ctx = useMemo(() => api ? {
     api,
@@ -770,10 +854,14 @@ function MachineSection({ machine, api, timer, showStale, onReason, onNotice }) 
   ] });
 }
 function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachine2 }) {
+  useHoldPageKind();
   const ctx = useContext(ShelfContext);
-  const [machineId, setMachineId] = useState(defaultMachine2 || machines?.[0]?.id || "");
-  const machine = machines ? machines.find((m) => m.id === machineId) ?? null : null;
-  const api = machines ? machine?.api : ctx?.api;
+  const [machineId, setMachineId] = useState(defaultMachine2 || machines?.find((m) => m.ready)?.id || "");
+  const chosen = machines ? machines.find((m) => m.id === machineId) ?? null : null;
+  const machine = chosen?.ready ? chosen : null;
+  const api = machines ? chosen?.api : ctx?.api;
+  const routeKey2 = chosen?.key ?? "";
+  const [formFor, setFormFor] = useState(routeKey2);
   const [profiles, setProfiles] = useState([]);
   const [profile, setProfile] = useState("");
   const [directory, setDirectory] = useState("");
@@ -785,6 +873,13 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
   const [error, setError] = useState("");
   const [notApplied, setNotApplied] = useState(null);
   const id = useId();
+  if (chosen && routeKey2 !== formFor) {
+    setFormFor(routeKey2);
+    setProfiles([]);
+    setProfile("");
+    setError("");
+    setDirectory("");
+  }
   useEffect(() => {
     if (!api) return;
     let current = true;
@@ -792,7 +887,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
       if (!current) return;
       const rows = data.profiles || [];
       setProfiles(rows);
-      setProfile((prev) => rows.some((r) => r.name === prev) ? prev : rows[0]?.name ?? prev);
+      setProfile((prev) => rows.some((r) => r.name === prev) ? prev : rows[0]?.name ?? "");
     }).catch((err) => {
       if (current) setError(messageOf(err));
     });
@@ -801,17 +896,13 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
     };
   }, [api]);
   const chooseMachine = (id2) => {
-    if (id2 === machineId) return;
-    setMachineId(id2);
-    setProfiles([]);
-    setProfile("");
-    setError("");
-    setDirectory("");
+    if (id2 !== machineId) setMachineId(id2);
   };
   const notify = (text) => onNotice(machine ? machineNotice(machine.label, text) : text);
   const modelBad = modelProblem(model);
+  const startApi = machines ? machine?.api : api;
   const start = () => {
-    if (!api) return;
+    if (!startApi) return;
     setBusy(true);
     setError("");
     const chosenModel = startModel(model);
@@ -823,7 +914,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
       ...message.trim() ? { message: message.trim() } : {},
       ...chosenModel !== void 0 ? { model: chosenModel } : {}
     };
-    api.start(body).then((res) => {
+    startApi.start(body).then((res) => {
       if (chosenModel && res.model_honored === false) {
         const text = modelNotApplied(res.session || "session", chosenModel);
         setNotApplied(text);
@@ -876,7 +967,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
               onChange: (e) => chooseMachine(e.target.value),
               children: [
                 machine ? null : /* @__PURE__ */ jsx("option", { value: machineId, disabled: true, children: MACHINE_TEXT.cannotStart }),
-                machines.map((m) => /* @__PURE__ */ jsx("option", { value: m.id, children: m.label }, m.id))
+                machines.filter((m) => m.ready).map((m) => /* @__PURE__ */ jsx("option", { value: m.id, children: m.label }, m.id))
               ]
             }
           )
@@ -936,7 +1027,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
           /* @__PURE__ */ jsx(
             Button,
             {
-              disabled: busy || !api || !profile || !directory.trim() || Boolean(modelBad),
+              disabled: busy || !startApi || !profile || !directory.trim() || Boolean(modelBad),
               onClick: start,
               children: "Start"
             }
@@ -946,30 +1037,52 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
     }
   );
 }
+const PAGE = "flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)";
+function ReadingMachines() {
+  return /* @__PURE__ */ jsx("div", { className: PAGE, children: /* @__PURE__ */ jsx(EmptyState, { title: MACHINE_TEXT.reading }) });
+}
 function MachinesPage({ machines, timer }) {
   const [showStale, setShowStale] = useState(false);
   const [notice, setNotice] = useState("");
   const [start, setStart] = useState(null);
   const [reasons, setReasons] = useState({});
+  const rest = useMemo(() => makeApi(getCtx().rest), []);
+  const [kept] = useState(() => /* @__PURE__ */ new Map());
   const apis = useMemo(() => {
     const host2 = getHost();
-    return new Map(machines.map((m) => [
-      m.id,
-      m.route && host2?.requestProfile ? makeRpcApi(routeRequest(host2, m.route)) : null
-    ]));
-  }, [machines]);
-  const onReason = useCallback((id, reason) => {
-    setReasons((prev) => prev[id] === reason && id in prev ? prev : { ...prev, [id]: reason });
+    const next = /* @__PURE__ */ new Map();
+    for (const m of machines) {
+      if (!m.route || !host2?.requestProfile) continue;
+      const key = routeKey(m);
+      const id = m.id;
+      next.set(key, kept.get(key) ?? withRestFallback(makeRpcApi(routeRequest(host2, m.route)), rest, () => restReaches(getHost(), id)));
+    }
+    kept.clear();
+    next.forEach((api, key) => kept.set(key, api));
+    return next;
+  }, [machines, kept, rest]);
+  const onReason = useCallback((key, reason) => {
+    setReasons((prev) => {
+      if (reason === void 0) {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      return prev[key] === reason && key in prev ? prev : { ...prev, [key]: reason };
+    });
   }, []);
-  const startable = machines.flatMap((m) => {
-    const api = apis.get(m.id);
-    return api && reasons[m.id] === null ? [{ id: m.id, label: m.label, api }] : [];
+  const choices = machines.flatMap((m) => {
+    const key = routeKey(m);
+    const api = apis.get(key);
+    return api ? [{ id: m.id, key, label: m.label, api, ready: reasons[key] === null }] : [];
   });
+  const startable = choices.filter((m) => m.ready).map((m) => m.id);
   const noStart = startable.length === 0;
   const openStart = () => {
-    setStart({ default: defaultMachine(startable.map((m) => m.id), preferredMachines(getHost())) });
+    setStart({ default: defaultMachine(startable, preferredMachines(getHost())) });
   };
-  return /* @__PURE__ */ jsxs("div", { className: "flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)", children: [
+  return /* @__PURE__ */ jsxs("div", { className: PAGE, children: [
     /* @__PURE__ */ jsxs("div", { className: "flex items-center justify-between gap-2", children: [
       /* @__PURE__ */ jsx("div", { className: "text-base font-medium", children: "CAO Shelf" }),
       /* @__PURE__ */ jsxs("div", { className: "flex items-center gap-2", children: [
@@ -987,62 +1100,32 @@ function MachinesPage({ machines, timer }) {
       ] })
     ] }),
     notice ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: notice }) : null,
-    machines.map((m) => /* @__PURE__ */ jsx(
-      MachineSection,
-      {
-        machine: m,
-        api: apis.get(m.id) ?? null,
-        timer,
-        showStale,
-        onReason,
-        onNotice: setNotice
-      },
-      m.id
-    )),
+    machines.map((m) => {
+      const key = routeKey(m);
+      return /* @__PURE__ */ jsx(
+        MachineSection,
+        {
+          routeKey: key,
+          machine: m,
+          api: apis.get(key) ?? null,
+          timer,
+          showStale,
+          onReason,
+          onNotice: setNotice
+        },
+        key
+      );
+    }),
     start ? /* @__PURE__ */ jsx(
       StartDialog,
       {
-        machines: startable,
+        machines: choices,
         defaultMachine: start.default,
         onClose: () => setStart(null),
         onNotice: setNotice
       }
     ) : null
   ] });
-}
-const MACHINES_MS = 3e4;
-function useMachines(host2 = getHost()) {
-  const [machines, setMachines] = useState(host2?.agents ? void 0 : null);
-  useEffect(() => {
-    if (!host2?.agents) return;
-    let dead = false;
-    let issued = 0;
-    let shown = 0;
-    const known = /* @__PURE__ */ new Map();
-    const apply = (read2, next) => {
-      if (dead || read2 < shown) return;
-      shown = read2;
-      setMachines((prev) => {
-        return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
-      });
-    };
-    const read = () => {
-      const n = ++issued;
-      readMachines(host2, known, (late) => apply(n, late)).then(
-        (next) => apply(n, next),
-        () => {
-          if (!dead) setMachines((prev) => prev === void 0 ? null : prev);
-        }
-      );
-    };
-    read();
-    const stop = ctxSetInterval(read, MACHINES_MS);
-    return () => {
-      dead = true;
-      stop();
-    };
-  }, [host2]);
-  return machines;
 }
 const hostTimer = {
   set(fn, ms) {
@@ -1132,6 +1215,7 @@ function ShelfPage() {
 }
 function Page() {
   const machines = useMachines();
+  if (machines === void 0) return /* @__PURE__ */ jsx(ReadingMachines, {});
   return machines ? /* @__PURE__ */ jsx(MachinesPage, { machines, timer: hostTimer }) : /* @__PURE__ */ jsx(ShelfPage, {});
 }
 const App = {

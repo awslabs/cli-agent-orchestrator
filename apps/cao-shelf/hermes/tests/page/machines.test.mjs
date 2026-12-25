@@ -26,6 +26,12 @@ let root = null
 let ticks = []
 let rest = []
 let rpc = []
+// every gateway call with the route's profile and deadline; the route reads; the socket retains
+let calls = []
+let routeReads = []
+let retains = []
+let focus = null
+const setFocus = owner => { focus = owner }
 
 const RPC = 'plugin.cao-shelf.'
 const route = id => ({ connectionId: id, mode: id === 'local' ? 'local' : 'remote', profile: 'default', targetProfile: 'default' })
@@ -35,13 +41,19 @@ async function flush() {
 }
 
 /** Render the page with `machines`: { id: { label, kind, reachable, error, routes, offline,
- *  backend: { <bare method>: params => result } } }. A machine without `backend` has no cao-shelf
- *  plugin: its gateway answers -32601. `focused` is the focused chat's owner, `active` the window's
- *  own connection. `restRoutes` answer pluginCtx.rest, which goes to the focused agent's machine. */
-async function mount({ machines, focused = null, active = null, restRoutes = {} }) {
+ *  backend: { <bare method>: params => result }, byProfile: { <profile>: backend } } }. A machine
+ *  without `backend` has no cao-shelf plugin: its gateway answers -32601. `byProfile` is the backend
+ *  of another Hermes profile on that machine. `focused` is the focused chat's owner (setFocus
+ *  changes it), `active` the window's own connection. `restRoutes` answer pluginCtx.rest, which goes
+ *  to the focused agent's machine. `retain: false` mounts a Desktop without retainProfileSocket. */
+async function mount({ machines, focused = null, active = null, restRoutes = {}, retain = true }) {
   ticks = []
   rest = []
   rpc = []
+  calls = []
+  routeReads = []
+  retains = []
+  focus = focused
   for (const key of Object.keys(host)) delete host[key]
   host.agents = async () => ({
     agents: [],
@@ -53,19 +65,32 @@ async function mount({ machines, focused = null, active = null, restRoutes = {} 
       ...(m.error ? { error: m.error } : {})
     }))
   })
-  host.profileRoutes = async () => Object.entries(machines).flatMap(([id, m]) => m.routes || [route(id)])
+  host.profileRoutes = async connectionId => {
+    routeReads.push(connectionId)
+    const all = Object.entries(machines).flatMap(([id, m]) => m.routes || [route(id)])
+    return connectionId === undefined ? all : all.filter(r => r.connectionId === connectionId)
+  }
   host.requestProfile = async (r, method, params = {}, timeoutMs, options) => {
     rpc.push({ machine: r.connectionId, method, params, options })
+    calls.push({ machine: r.connectionId, profile: r.profile, method, timeoutMs })
     const m = machines[r.connectionId]
     if (m.offline) throw new Error('connect ECONNREFUSED')
-    const handler = m.backend && m.backend[method.slice(RPC.length)]
+    const backend = (m.byProfile && m.byProfile[r.profile]) || m.backend
+    const handler = backend && backend[method.slice(RPC.length)]
     if (!method.startsWith(RPC) || !handler) {
       throw Object.assign(new Error(`unknown method: ${method} — not available on this Hermes backend`), { code: -32601 })
     }
     return handler(params)
   }
   host.activeConnectionId = () => active
-  host.state = { focusedSessionOwner: { get: () => focused } }
+  host.state = { focusedSessionOwner: { get: () => focus } }
+  if (retain) {
+    host.retainProfileSocket = r => {
+      const entry = { connectionId: r.connectionId, profile: r.profile, released: 0 }
+      retains.push(entry)
+      return () => { entry.released++ }
+    }
+  }
 
   let page = null
   plugin.register({
@@ -410,4 +435,247 @@ test('after unmount, every interval the page started has been stopped, the machi
   for (const t of ticks) {
     assert.ok(t.stops >= 1, `interval (ms=${t.ms}) was stopped at least once`)
   }
+})
+
+// ------------------------------------------------------------------------ review of PR #2040
+const opsRoute = id => ({ ...route(id), profile: 'ops', targetProfile: 'ops' })
+const deferred = () => {
+  let resolve
+  const promise = new Promise(r => { resolve = r })
+  return { promise, resolve }
+}
+const startOptions = () => [...machineSelect().options].filter(o => !o.disabled).map(o => o.value)
+
+test('the focus moves to another profile on the same machine: the section starts again, without the old cards', async () => {
+  const work = deferred()
+  const machines = twoMachines()
+  machines.local.routes = [route('local'), opsRoute('local')]
+  machines.local.byProfile = { ops: { shelf: () => work.promise, 'stop.plan': () => assert.fail('an old card planned on the new profile') } }
+  await mount({ machines, focused: { connectionId: 'local', profile: 'default' } })
+  assert.ok(section('local').textContent.includes('docs'))
+  setFocus({ connectionId: 'local', profile: 'ops' })
+  await tick(30000)
+  // the new profile has not answered yet: nothing read from the old one is shown or acted on
+  assert.equal(status('local'), 'Reading CAO…')
+  assert.ok(!section('local').textContent.includes('docs'))
+  assert.equal(buttonIn(section('local'), 'Stop…'), undefined)
+  await click(button('Start session'))
+  assert.deepEqual(startOptions(), ['vm-1'], 'the machine is offered again only when its new profile answers')
+  await click(button('Cancel'))
+  await act(async () => work.resolve(shelf(up('2.o'), [session('ops-only')])))
+  await flush()
+  assert.equal(status('local'), 'http://127.0.0.1:9889 · 2.o')
+  assert.ok(section('local').textContent.includes('ops-only'))
+  assert.deepEqual(calls.filter(c => c.machine === 'local' && c.method !== `${RPC}shelf`), [])
+})
+
+test('start: the chosen machine\'s route changes while the dialog is open: the form starts again for the new route', async () => {
+  const opsProfiles = deferred()
+  const machines = twoMachines({}, { start: () => assert.fail('the start went to the old route') })
+  machines['vm-1'].routes = [route('vm-1'), opsRoute('vm-1')]
+  machines['vm-1'].byProfile = {
+    ops: {
+      shelf: () => shelf(up('2.o'), [session('pay')]),
+      profiles: () => opsProfiles.promise,
+      start: () => ({ session: 'cao-otter', conductor_id: 'c1' })
+    }
+  }
+  await mount({ machines, focused: { connectionId: 'vm-1', profile: 'default' } })
+  await click(button('Start session'))
+  assert.deepEqual(profileOptions(), ['dev-b', 'ops-b'])
+  await type(dirInput(), '/srv/b')
+  assert.equal(button('Start').disabled, false)
+
+  setFocus({ connectionId: 'vm-1', profile: 'ops' })
+  await tick(30000)
+  // the new route's profiles are not read yet: the old profile and path are gone, and Start is off
+  assert.equal(machineSelect().value, 'vm-1')
+  assert.deepEqual(profileOptions(), [])
+  assert.equal(dirInput().value, '')
+  await type(dirInput(), '/srv/ops')
+  assert.equal(button('Start').disabled, true)
+
+  await act(async () => opsProfiles.resolve({ profiles: [{ name: 'ops-x' }] }))
+  await flush()
+  assert.deepEqual(profileOptions(), ['ops-x'])
+  await click(button('Start'))
+  const starts = calls.filter(c => c.method === `${RPC}start`)
+  assert.deepEqual(starts.map(c => [c.machine, c.profile]), [['vm-1', 'ops']])
+  assert.equal(rpc.filter(c => c.method === `${RPC}start`)[0].params.body.agent_profile, 'ops-x')
+})
+
+test('start: the new route offers no profile: no profile stays chosen, and Start stays off', async () => {
+  const machines = twoMachines()
+  machines['vm-1'].routes = [route('vm-1'), opsRoute('vm-1')]
+  machines['vm-1'].byProfile = { ops: { shelf: () => shelf(up('2.o'), []), profiles: () => ({ profiles: [] }) } }
+  await mount({ machines, focused: { connectionId: 'vm-1', profile: 'default' } })
+  await click(button('Start session'))
+  await type(dirInput(), '/srv/b')
+  setFocus({ connectionId: 'vm-1', profile: 'ops' })
+  await tick(30000)
+  await type(dirInput(), '/srv/b')
+  assert.deepEqual(profileOptions(), [])
+  assert.equal(button('Start').disabled, true)
+  await click(button('Start'))
+  assert.deepEqual(rpc.filter(c => c.method === `${RPC}start`), [])
+})
+
+test('discovery reads that overlap: an older read that answers last does not undo a newer one', async () => {
+  await mount({ machines: twoMachines() })
+  const answers = []
+  host.agents = () => new Promise(resolve => answers.push(resolve))
+  await tick(30000) // read 2: slow
+  await tick(30000) // read 3
+  const source = (id, label, extra = {}) => ({ connectionId: id, label, kind: 'remote', reachable: true, ...extra })
+  await act(async () => answers[1]({ agents: [], sources: [source('local', 'MacBook'), source('vm-1', 'Build VM', { reachable: false, error: 'gone' })] }))
+  await flush()
+  assert.equal(status('vm-1'), 'This machine is not reachable: gone.')
+  await act(async () => answers[0]({ agents: [], sources: [source('local', 'MacBook'), source('vm-1', 'Build VM')] }))
+  await flush()
+  assert.equal(status('vm-1'), 'This machine is not reachable: gone.', 'the older read was dropped')
+})
+
+test('while the machines are first read, the page waits: it does not read the shelf over pluginCtx.rest', async () => {
+  const roster = deferred()
+  const machines = twoMachines()
+  await mount({ machines, restRoutes: { 'GET /shelf': () => shelf(up('2.a'), []) } })
+  await act(async () => root.unmount())
+  host.agents = () => roster.promise
+  rest = []
+  const page = (() => { let render; plugin.register({ rest: (path, opts = {}) => { rest.push({ path, method: opts.method || 'GET' }); return Promise.reject(new Error('no route')) }, setInterval: () => () => {}, register: c => { if (c.render) render = c.render } }); return render })()
+  document.body.innerHTML = '<div id="root"></div>'
+  root = createRoot(document.getElementById('root'))
+  await act(async () => root.render(page()))
+  await flush()
+  assert.deepEqual(rest, [], 'no one-machine read before the machines are known')
+  assert.equal(button('Start session'), undefined)
+  await act(async () => roster.resolve({ agents: [], sources: [{ connectionId: 'local', label: 'MacBook', reachable: true }, { connectionId: 'vm-1', label: 'Build VM', reachable: true }] }))
+  await flush()
+  assert.ok(section('local') && section('vm-1'))
+  assert.deepEqual(rest, [])
+})
+
+test('a second machine connects while Start is in flight on the one-machine page: the dialog and its answer stay', async () => {
+  const started = deferred()
+  const machines = { local: { label: 'MacBook', backend: { shelf: () => shelf(up('2.a'), []) } } }
+  await mount({
+    machines,
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.a'), []),
+      'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+      'POST /sessions': () => started.promise
+    }
+  })
+  await click(button('Start session'))
+  await type(dialog().querySelector('input[placeholder="Working directory"]'), '/w')
+  await click(button('Start'))
+  machines['vm-1'] = { label: 'Build VM', backend: { shelf: () => shelf(up('2.b'), []) } }
+  await tick(30000)
+  assert.ok(dialog(), 'the Start dialog is still open')
+  assert.equal(document.querySelector('[data-machine]'), null, 'still the one-machine page')
+  await act(async () => started.resolve({ session: 'cao-otter', conductor_id: 'c1' }))
+  await flush()
+  assert.equal(dialog(), null)
+  assert.ok(text().includes('Started cao-otter'), 'the answer is shown')
+  assert.equal(rest.filter(c => c.path === '/sessions').length, 1)
+  // the next read, with no dialog open, shows both machines
+  await tick(30000)
+  assert.ok(section('local') && section('vm-1'))
+})
+
+test('a machine goes away while a Start dialog is open on the machines page: the dialog stays', async () => {
+  const machines = twoMachines()
+  await mount({ machines })
+  await click(button('Start session'))
+  delete machines['vm-1']
+  await tick(30000)
+  assert.ok(dialog(), 'the Start dialog is still open')
+  assert.ok(section('local'), 'still the machines page')
+  await click(button('Cancel'))
+  await tick(30000)
+  assert.equal(document.querySelector('[data-machine]'), null, 'one machine: the one-machine page')
+})
+
+test('a ready machine\'s socket is retained while its section shows; never a machine that is not connected', async () => {
+  const machines = twoMachines()
+  machines.local.routes = [route('local'), opsRoute('local')]
+  machines['ssh-1'] = { label: 'Lab box', kind: 'ssh', error: 'connect-on-demand' }
+  machines['vm-off'] = { label: 'Old VM', reachable: false, error: 'timed out' }
+  await mount({ machines, focused: { connectionId: 'local', profile: 'default' } })
+  assert.deepEqual(retains.map(r => [r.connectionId, r.profile]).sort(), [['local', 'default'], ['vm-1', 'default']])
+  // a route change releases the old route and retains the new one
+  setFocus({ connectionId: 'local', profile: 'ops' })
+  await tick(30000)
+  assert.deepEqual(retains.map(r => [r.connectionId, r.profile, r.released]).sort(),
+    [['local', 'default', 1], ['local', 'ops', 0], ['vm-1', 'default', 0]])
+  // a machine that is no longer reachable is released
+  machines['vm-1'].reachable = false
+  await tick(30000)
+  assert.equal(retains.find(r => r.connectionId === 'vm-1').released, 1)
+  await act(async () => root.unmount())
+  root = null
+  assert.ok(retains.every(r => r.released === 1), 'every retain released once')
+})
+
+test('a Desktop without retainProfileSocket: the page still works', async () => {
+  await mount({ machines: twoMachines(), retain: false })
+  assert.equal(status('vm-1'), 'http://127.0.0.1:9889 · 2.b')
+})
+
+test('the routes are read per machine, never through the ambient refresh', async () => {
+  const machines = twoMachines()
+  machines['ssh-1'] = { label: 'Lab box', kind: 'ssh', error: 'connect-on-demand' }
+  await mount({ machines })
+  assert.ok(routeReads.length > 0)
+  assert.ok(routeReads.every(id => typeof id === 'string'), `every read names its machine: ${routeReads}`)
+  assert.deepEqual([...new Set(routeReads)].sort(), ['local', 'vm-1'])
+})
+
+test('a change on one machine does not restart the poll of another', async () => {
+  const machines = twoMachines()
+  await mount({ machines })
+  const polls = id => rpc.filter(c => c.machine === id && c.method === `${RPC}shelf`).length
+  const before = { local: polls('local'), vm: polls('vm-1') }
+  machines.local.label = 'MacBook Pro'
+  await tick(30000)
+  assert.equal(section('local').getAttribute('aria-label'), 'MacBook Pro')
+  assert.deepEqual({ local: polls('local'), vm: polls('vm-1') }, before, 'no machine was read again at once')
+})
+
+test('writes get a deadline above the backend\'s own; the poll keeps the default', async () => {
+  const plan = { plan_id: 'p1', sessions: [{ name: 'pay', last_active: 't', working: false, terminals: [] }] }
+  const machines = twoMachines({}, { 'stop.plan': () => plan, 'stop.execute': () => ({ results: [{ name: 'pay', outcome: 'stopped' }] }) })
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  await click(button('Stop session'))
+  const deadline = method => calls.find(c => c.method === `${RPC}${method}`)?.timeoutMs
+  assert.equal(deadline('shelf'), undefined)
+  assert.ok(deadline('stop.plan') > 25 * 12000, `stop.plan deadline ${deadline('stop.plan')}`)
+  assert.ok(deadline('stop.execute') > 25 * 2 * 12000, `stop.execute deadline ${deadline('stop.execute')}`)
+})
+
+test('the focused machine\'s Hermes has no plugin RPC: its section reads over pluginCtx.rest, as before', async () => {
+  const machines = {
+    local: { label: 'MacBook' }, // its gateway answers -32601
+    'vm-1': twoMachines()['vm-1'],
+    'vm-2': { label: 'Plain VM' }
+  }
+  await mount({
+    machines,
+    focused: { connectionId: 'local', profile: 'default' },
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.r'), [session('pay')]),
+      'POST /sessions/pay/ask': () => ({ delivery: 'delivered' })
+    }
+  })
+  assert.equal(status('local'), 'http://127.0.0.1:9889 · 2.r')
+  assert.equal(status('vm-2'), 'The CAO Shelf plugin is not enabled on this machine.', 'another machine is not read over REST')
+  await type(section('local').querySelector('input[placeholder="Ask the conductor"]'), 'hi')
+  await click(buttonIn(section('local'), 'Ask'))
+  assert.deepEqual(rest.filter(c => c.method === 'POST').map(c => c.path), ['/sessions/pay/ask'])
+  assert.deepEqual(actionsOn('vm-1'), [])
+  // once REST serves it, the section does not go back to the gateway
+  const before = rpc.filter(c => c.machine === 'local').length
+  await tick(5000)
+  assert.equal(rpc.filter(c => c.machine === 'local').length, before)
 })
