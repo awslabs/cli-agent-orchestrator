@@ -1014,6 +1014,8 @@ class TestRealTmuxReattach:
                 if done and any(line.strip() for line in lines[done[-1] + 1 :]):
                     break
                 time.sleep(0.05)
+            else:
+                pytest.fail("Survivor did not show its pre-restart output and return to a prompt")
             time.sleep(0.2)
 
             # Re-attach survivor pipeline (as cao-server startup does).

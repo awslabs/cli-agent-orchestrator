@@ -192,9 +192,11 @@ freshness limit.
 | `incomplete` | A required check did not run and no checks are failing or running | `fail` |
 
 An open PR is undecided for `pr_merged@1`. A closed PR or a PR merged into
-another branch fails it. With a known PR reading, an approved item whose
-GitHub leaf still needs to pass and whose check has no worker artifact reads
-`waiting / github_pending` after other blockers have been evaluated. An
+another branch fails it. With usable GitHub facts and no other blocker, an
+approved item whose check has no `artifact_present@1` leaf waits while its
+GitHub leaf still needs to pass. The reason is `ci_repo_wide` when an open
+PR has a shared CI failure and no open PR in the item's check has a failure
+of its own. Otherwise the reason is `github_pending`. An
 `all` check can ask for your acceptance after the PR merges. If the feeder
 stops, the next refresh after expiry shows `unknown / source_unavailable`.
 The workplace status counts the source as degraded. Running attempts stay
@@ -227,10 +229,12 @@ your own item titles.
   entries have a current reading for a PR that closed or merged and a check
   that still needs to pass.
 
-A feeder should read only repositories on the operator's configured list.
-Filter `wanted` against that list before making any GitHub requests.
+List the repositories your feeder may read in the feeder's own
+configuration, and filter `wanted` against that list before any GitHub
+request. CAO does not check this list.
 
-For a CI item a worker may take, add a report leaf for the worker's own file.
+A fix-CI item lets a worker investigate a pull request's CI failure. Add a
+report leaf for the worker's own file.
 
 ```json
 {"any":[{"kind":"ci_green@1","repo":"owner/name","pr":1889},{"all":[{"kind":"artifact_present@1","path":"reports/pr-1889.md"},{"kind":"ci_green@1","repo":"owner/name","pr":1889}]}]}
