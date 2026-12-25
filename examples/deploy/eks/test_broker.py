@@ -1536,6 +1536,29 @@ check("broker refuses to start with a passthrough var unset",
       _probe.returncode != 0 and "ANTHROPIC_DEFAULT_HAIKU_MODEL" in _probe.stderr,
       (_probe.stderr or _probe.stdout)[-300:])
 
+# --- 10. the manifests must set every variable the broker forwards --------
+#
+# The checks above set the variables themselves, so they pass even when a
+# manifest is missing one.
+import yaml  # noqa: E402  (a dependency of the Kubernetes client)
+
+
+def _broker_env(manifest):
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), manifest)
+    with open(path, encoding="utf-8") as f:
+        deployment = next(d for d in yaml.safe_load_all(f) if d["kind"] == "Deployment")
+    return {e["name"]: e for e in deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+
+_base_env = _broker_env("broker.yaml")
+_missing = [n for n in broker.WORKER_ENV_PASSTHROUGH if not _base_env.get(n, {}).get("value")]
+check("broker.yaml sets every variable forwarded by default", not _missing, _missing)
+
+_kiro_env = {**_base_env, **_broker_env("components/kiro/broker-provider.yaml")}
+_kiro_names = _kiro_env["CAO_ELASTIC_WORKER_ENV_PASSTHROUGH"]["value"].split(",")
+_missing = [n for n in _kiro_names if not _kiro_env.get(n, {}).get("value")]
+check("the kiro overlay sets every variable it forwards", not _missing, _missing)
+
 # --- 11. the orphan sweep, which replaced activeDeadlineSeconds -----------
 #
 # The case it exists for cannot be reached through the API: leases live in the
