@@ -122,7 +122,7 @@ uv tool install cli-agent-orchestrator --upgrade
 uv tool install cli-agent-orchestrator==2.1.0
 ```
 
-本地开发（`git clone` + `uv sync`）以及测试 / 质量检查流程，请参考 [DEVELOPMENT.md](DEVELOPMENT.md)。
+本地开发（`git clone` + `uv sync --locked --all-extras --dev`）以及测试 / 质量检查流程，请参考 [DEVELOPMENT.md](DEVELOPMENT.md)。
 
 ## Devcontainer Feature
 
