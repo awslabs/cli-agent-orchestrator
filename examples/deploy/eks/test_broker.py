@@ -1536,7 +1536,7 @@ check("broker refuses to start with a passthrough var unset",
       _probe.returncode != 0 and "ANTHROPIC_DEFAULT_HAIKU_MODEL" in _probe.stderr,
       (_probe.stderr or _probe.stdout)[-300:])
 
-# --- 10. the manifests must set every variable the broker forwards --------
+# --- 9b. the manifests must set every variable the broker forwards --------
 #
 # The checks above set the variables themselves, so they pass even when a
 # manifest is missing one.
