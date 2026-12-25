@@ -243,11 +243,16 @@ async def backlog_request(
         Optional[str], Field(description='hold: who it waits for, such as "user".')
     ] = None,
     on: Annotated[
-        Optional[str], Field(description='hold: "none", or "item:<key>" to wait on that item.')
+        Optional[str],
+        Field(
+            description='hold on "none", "item:<key>", "pr:owner/repo:N:merged|review|comment", '
+            'or "issue:owner/repo:N:closed|comment". A user hold cannot wait for a review or comment.'
+        ),
     ] = None,
     ask: Annotated[Optional[str], Field(description="hold: what is asked.")] = None,
     return_days: Annotated[
-        Optional[int], Field(description='hold with on="none": 1 to 365 days.')
+        Optional[int],
+        Field(description='hold on "none", a PR or an issue for 1 to 365 days (default 7).'),
     ] = None,
     hold_id: Annotated[
         Optional[str], Field(description="release: the hold's id, from backlog_get.")

@@ -25,7 +25,11 @@ from cli_agent_orchestrator.constants import (
 )
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.providers.base import BaseProvider, ProviderExitedError
+from cli_agent_orchestrator.providers.base import (
+    BaseProvider,
+    ComposerPasteToken,
+    ProviderExitedError,
+)
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
@@ -592,6 +596,36 @@ def _include_background_notice(lines: list[str], start: int) -> int:
     if preceding >= 0 and _is_completion_footer(lines[preceding], BARE_CLOCK_FOOTER_VERSIONS[1]):
         return notice
     return start
+
+
+def _composer_between_rules(lines: list[str]) -> Optional[str]:
+    """Codex 0.177's box: the ``›`` row and its continuation between the last two rules.
+
+    Below the lower rule there is only the status row, and the shortcuts hint
+    while the box is empty: indented rows with a `` · ``. Between the rules,
+    every row after the ``›`` row is an indented continuation. Anything else,
+    such as an old turn between two rules with a prompt below them, is not this
+    layout: None. Read first: on a half-empty pane the box is not in the last
+    rows the footer scan looks at, and on a full one that scan would count the
+    lower rule as draft text.
+    """
+    rules = [index for index, line in enumerate(lines) if re.fullmatch(r"─{3,}", line.strip())]
+    below = [line for line in lines[rules[-1] + 1 :] if line.strip()] if rules else []
+    if len(rules) < 2 or not 1 <= len(below) <= 2:
+        return None
+    if not all(re.match(r"  \S.* · ", line) for line in below):
+        return None
+    rows = [line for line in lines[rules[-2] + 1 : rules[-1]] if line.strip()]
+    body = [line.strip() for line in rows]
+    if not body or not re.match(IDLE_PROMPT_PATTERN, body[0]):
+        return None
+    if not all(row[:1].isspace() for row in rows[1:]):
+        return None
+    if re.match(STARTUP_IDLE_PLACEHOLDER_PATTERN, body[0]):
+        return ""
+    text = "\n".join([re.sub(rf"^{IDLE_PROMPT_PATTERN}\s*", "", body[0])] + body[1:]).strip()
+    token = re.fullmatch(r"\[Pasted Content (\d+) chars\]", text)
+    return ComposerPasteToken(text, int(token.group(1)), "chars") if token else text
 
 
 def _find_bordered_idle_composer(lines: list[str], end: int) -> Optional[int]:
@@ -1700,6 +1734,7 @@ class CodexProvider(BaseProvider):
     # through StatusMonitor's pyte-composited viewport so get_status() sees only
     # the live frame rather than stale redraw history.
     supports_screen_detection = True
+    detects_task_refusal_from_screen = True
 
     # The raw stream of a working Codex turn can parse as IDLE (see the base
     # class), so the poller re-check reads the screen as well.
@@ -2788,6 +2823,38 @@ class CodexProvider(BaseProvider):
     def get_status(self, output: str) -> TerminalStatus:
         return self._get_status(output, rendered=False)
 
+    def get_error_message(self, buffer: str) -> Optional[str]:
+        """Read a refusal below the latest task on a rendered pane."""
+        rows = _body_rows(buffer)
+        last_user = next(
+            (i for i in range(len(rows) - 1, -1, -1) if re.match(USER_PREFIX_PATTERN, rows[i])),
+            None,
+        )
+        if last_user is None:
+            return None
+        turn = rows[last_user + 1 :]
+        if _find_assistant_marker("\n".join(turn)) is not None:
+            return None
+        for error in reversed(turn):
+            if re.search(TUI_PROGRESS_PATTERN, error):
+                return None
+            if re.match(ERROR_CELL_PATTERN, error):
+                break
+        else:
+            return None
+        if error[1:].lstrip().casefold().startswith("conversation interrupted"):
+            return None
+        with self._dispatch_lock:
+            baseline = self._pre_dispatch_body
+        if not baseline:
+            return None
+        could_be_previous_turn = rows[last_user] in baseline or any(
+            re.match(ERROR_CELL_PATTERN, row) for row in baseline
+        )
+        if could_be_previous_turn and self._current_dispatch_echo_end(buffer) is None:
+            return None
+        return "".join(ch for ch in error if ch.isprintable())[:300]
+
     def _get_status(self, output: str, *, rendered: bool) -> TerminalStatus:
         """Detect the status of ``output``, a rendered screen or the raw stream.
 
@@ -3270,6 +3337,9 @@ class CodexProvider(BaseProvider):
         copy; this text capture cannot prove the exact boundary otherwise.
         """
         lines = rendered_pane.splitlines()
+        boxed = _composer_between_rules(lines)
+        if boxed is not None:
+            return boxed
         footer_index = _tui_status_bar_start(lines)
         if footer_index is None:
             return None

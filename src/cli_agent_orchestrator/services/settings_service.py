@@ -1219,7 +1219,7 @@ def is_memory_receipt_enabled() -> bool:
 
 
 def is_memory_usage_receipt_enabled() -> bool:
-    """Only a literal ``true`` records which notes agents open (no environment override)."""
+    """Only a literal ``true`` records what agents recall and open (no environment override)."""
     try:
         usage_receipt = get_memory_settings().get("usage_receipt", {})
         return isinstance(usage_receipt, dict) and usage_receipt.get("enabled") is True

@@ -12732,6 +12732,7 @@ async def internal_memory_recall(
 ) -> Dict[str, Any]:
     """Recall memory using context resolved by a remote worker node."""
     _require_memory_enabled()
+    from cli_agent_orchestrator.services.memory_gateway import record_served
     from cli_agent_orchestrator.services.settings_service import (
         is_memory_recall_v2_fields_enabled,
     )
@@ -12741,14 +12742,16 @@ async def internal_memory_recall(
         if body.include_v2_fields is None
         else body.include_v2_fields
     )
-    memories = await _get_memory_service().recall(
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
+    memories = await service.recall(
         query=body.query,
         scope=body.scope.value if body.scope else None,
         memory_type=body.memory_type.value if body.memory_type else None,
         limit=body.limit,
-        terminal_context=(
-            body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
-        ),
+        terminal_context=terminal_context,
         search_mode=body.search_mode,
         sort_by=body.sort_by,
         include_related=body.include_related,
@@ -12759,7 +12762,7 @@ async def internal_memory_recall(
 
     # One serializer for both recall surfaces (this route and the MCP
     # memory_recall tool); see models/memory.py.
-    return {
+    reply = {
         "memories": [
             recall_wire_dict(
                 memory,
@@ -12769,6 +12772,19 @@ async def internal_memory_recall(
             for memory in memories
         ]
     }
+    if body.record_access:
+        # The terminal id is the caller's claim, so the receipt is marked remote.
+        await record_served(
+            service,
+            memories,
+            reply,
+            terminal_context,
+            origin="remote",
+            query=body.query,
+            mode=body.search_mode,
+            detail=body.detail,
+        )
+    return reply
 
 
 @app.post("/internal/memory/get")

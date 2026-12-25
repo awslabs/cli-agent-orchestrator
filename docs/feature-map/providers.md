@@ -176,7 +176,8 @@ including when the terminal omits the column (for example, `ESC [ H`).
   delivery (`CAO_EAGER_INBOX_DELIVERY=true`) skips that state
   (`services/inbox_service.py:370-384`; [claude-code.md](../claude-code.md#eager-inbox-delivery)).
 - **A slow start that "times out" may still be running.** CAO answers the bypass and
-  folder-trust dialogs and declines the Bedrock model-upgrade nudge
+  workspace-trust dialogs (the folder row, or the repository row in a git worktree)
+  and declines the Bedrock model-upgrade nudge
   (`providers/claude_code.py:1330-1364`). A dialog it doesn't know waits out
   `provider_init_timeout` (60 s). A supervisor already working when the wait ends can
   still count as started ([claude-code.md](../claude-code.md#how-cao-knows-claude-code-has-started)).
@@ -199,6 +200,12 @@ including when the terminal omits the column (for example, `ESC [ H`).
   [Qwen inbox recovery](../qwen-cli.md#recovering-an-unsubmitted-inbox-message).
 
 ## codex
+
+- **Codex can refuse the first task and return to its prompt.** On Codex 0.155
+  or later with a recognized status bar, CAO reads the pane and its recent
+  scrollback for the refusal before trying to send the task again. Launch
+  reports the CLI's error line, such as a 429. Delivery recovery still retries
+  a paste that the pane never received.
 
 - **Codex 0.174.0 can appear stuck after finishing a task.** This release draws
   horizontal borders around the idle input area (composer). Older CAO versions
@@ -245,7 +252,9 @@ including when the terminal omits the column (for example, `ESC [ H`).
   environment reads as empty, as can briefly happen during `exec`, is
   also uncertain; a candidate whose environment stays empty (for
   example from `env -i python3`) keeps cleanup pending until it exits.
-  For Grok, an empty executable or command line is uncertain too. If CAO
+  For Grok, an empty executable or command line is uncertain too. CAO looks
+  at an uncertain process again for up to 0.2 s, because one that is starting
+  a program or ending is unreadable only for a moment. If CAO still
   cannot rule out a living owner, it keeps the home for a retry.
   `delete_terminal` reports
   "Retry delete_terminal after any remaining provider processes exit."

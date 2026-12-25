@@ -21,6 +21,7 @@ from cli_agent_orchestrator.constants import INBOX_LATE_MESSAGE_SECONDS, WORKFLO
 from cli_agent_orchestrator.models.inbox import InboxMessage, MessageStatus
 from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.providers.base import ComposerPasteToken
 from cli_agent_orchestrator.providers.manager import ProviderManager
 from cli_agent_orchestrator.services import inbox_service as inbox_module
 from cli_agent_orchestrator.services import terminal_service as ts
@@ -376,6 +377,43 @@ class TestSubmitConfirmation:
             )
         assert rig.pane.pastes == [typed]
         assert [event.message for event in rig.events] == [TEXT]
+
+    def test_a_late_message_that_collapsed_into_a_token_is_not_pasted_again(self, rig):
+        # The note adds no line break, so three of them fold this text with or without it.
+        text = f"{TEXT}\n1\n2\n3"
+        screen = (FIXTURES / "claude_code_composer_single_line.txt").read_text()
+        rig.provider = _make_provider("claude_code")
+        rig.pane.draw = lambda composer: _draft_screen(
+            screen, TEXT, _claude_code_shows(composer) if composer else ""
+        )
+        rig.pane.swallow = 1
+        rig.queue(text)
+        rig.now = SENT + LATE
+        module = sys.modules[type(rig.provider).__module__]
+        with patch.object(module, "get_backend", return_value=rig.pane, create=True):
+            assert rig.deliver() == 1
+        assert rig.pane.pastes == [f"{LATE_NOTE} {text}"]
+        assert rig.pane.submitted == []
+
+    @pytest.mark.parametrize(
+        "size, presses",
+        [(len(TEXT), 0), (len(f"{LATE_NOTE} {TEXT}") - 1, 0), (len(f"{LATE_NOTE} {TEXT}"), 1)],
+    )
+    def test_a_token_must_be_as_large_as_the_text_with_the_note(self, rig, size, presses):
+        """Smaller than what was typed, it is not CAO's own paste (#1967)."""
+        rig.provider.extract_current_composer.return_value = ComposerPasteToken(
+            f"[Pasted Content {size} chars]", size, "chars"
+        )
+        with patch.object(ts, "send_special_key") as key:
+            ts.redeliver_dropped_message_with_boundary(
+                "term-1",
+                TEXT,
+                1,
+                enter_on_paste_token=True,
+                typed_text=f"{LATE_NOTE} {TEXT}",
+            )
+        assert key.call_count == presses
+        assert rig.pane.pastes == []
 
     def test_codex_finds_the_echo_of_a_late_message(self):
         from cli_agent_orchestrator.providers.codex import _dispatched_echoes

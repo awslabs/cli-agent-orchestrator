@@ -23,6 +23,7 @@ from cli_agent_orchestrator.services.fifo_reader import (
     _frame_rows,
     _normalize_stream_text,
     _open_fifo,
+    _strip_reattach_seed,
     _strip_ws,
 )
 
@@ -420,6 +421,7 @@ class TestReaderLoopCoalescing:
         events on the floor.
         """
         monkeypatch.setattr("cli_agent_orchestrator.services.fifo_reader.FIFO_DIR", tmp_path)
+        monkeypatch.setattr("cli_agent_orchestrator.services.fifo_reader._COALESCE_WINDOW", 1.0)
 
         fifo_path = tmp_path / "term-coalesce.fifo"
         os.mkfifo(fifo_path)
@@ -454,13 +456,15 @@ class TestReaderLoopCoalescing:
             try:
                 for i in range(10):
                     os.write(wfd, f"frame-{i}".encode())
-                    time.sleep(0.002)  # 2ms — well below the coalesce window
+                    time.sleep(0.002)  # 2ms — well below the patched 1s coalesce window
                 # Let the reader flush.
                 time.sleep(0.2)
             finally:
                 os.close(wfd)
                 stop_flag.set()
                 reader.join(timeout=2.0)
+
+        assert not reader.is_alive()
 
         # 10 writes must NOT produce 10 publishes.
         assert len(published) < 10, (
@@ -738,6 +742,180 @@ class TestFrameNormalization:
         assert _fifo_reached_frame(None, "") is True  # nothing to reach
         assert _fifo_reached_frame(None, "prompt", "") is False
         assert _fifo_reached_frame(None, "prompt", "  \r\n") is False
+
+    def test_strip_reattach_seed_handles_prompt_continuation_scroll_and_clear(self):
+        seed = "old-0\nSURVIVOR_PRE_RESTART\nsh-4.2$"
+        # Command typed onto pre-restart prompt leaves only post-restart text.
+        pane = "old-0\nSURVIVOR_PRE_RESTART\nsh-4.2$ echo AFTER\nAFTER\nsh-4.2$"
+        assert _strip_reattach_seed(seed, pane) == "echo AFTER\nAFTER\nsh-4.2$"
+        # Top line scrolled off: remaining context row still anchors stripping.
+        scrolled = "SURVIVOR_PRE_RESTART\nsh-4.2$ echo AFTER\nAFTER\nsh-4.2$"
+        assert _strip_reattach_seed(seed, scrolled) == "echo AFTER\nAFTER\nsh-4.2$"
+        # After clear + new unpiped burst, full pane stays intact for stall checks.
+        cleared = "sh-4.2$ cmd\nOUT-1\nOUT-2\nsh-4.2$"
+        assert _strip_reattach_seed(seed, cleared) == cleared
+        # Pane still equal to the seed (or only trailing spaces past it) never
+        # collapses to empty, so _fifo_reached_frame cannot falsely pass.
+        assert _strip_reattach_seed(seed, seed) == seed
+        assert _strip_reattach_seed(seed, seed + "   ") == seed + "   "
+        # One-row seed still strips continuation on the initial prompt, and
+        # keeps the pane intact when unchanged.
+        assert _strip_reattach_seed("sh-4.2$", "sh-4.2$ ls\nfile\nsh-4.2$") == "ls\nfile\nsh-4.2$"
+        assert _strip_reattach_seed("sh-4.2$", "sh-4.2$") == "sh-4.2$"
+
+    def test_reattach_seed_one_row_after_clear_and_equal_seed_stall(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 1)
+
+        # F1: one-row seed must not falsely re-arm after `clear`, where the
+        # FIFO side carries the full prompt + short output (<32 folded chars).
+        mgr = FifoManager()
+        pane = {"content": "sh-4.2$"}
+        buf = {"content": "sh-4.2$ ls\r\nfile\r\nsh-4.2$ "}
+        rearms: list[bool] = []
+        mgr._pane_probe["t1"] = lambda: pane["content"]
+        mgr._rearm["t1"] = lambda: rearms.append(True)
+        mgr._fifo_buffer_probe["t1"] = lambda: buf["content"]
+        mgr._reattach_seed["t1"] = "sh-4.2$"
+        mgr._last_data_at["t1"] = 0.0
+        mgr._check_pipe_liveness("t1")  # baseline
+        pane["content"] = "sh-4.2$ ls\nfile\nsh-4.2$"
+        mgr._check_pipe_liveness("t1")
+        assert rearms == []
+
+        # F2: when a diverged pane returns to the exact reattach seed while
+        # the FIFO side is stale, the check must NOT read as frame reached.
+        seed = "row-a\nrow-b\nsh-4.2$"
+        mgr2 = FifoManager()
+        pane2 = {"content": "row-a\nrow-b\nworking"}
+        buf2 = {"content": "unrelated stale buffer\r\n"}
+        rearms2: list[bool] = []
+        mgr2._pane_probe["t2"] = lambda: pane2["content"]
+        mgr2._rearm["t2"] = lambda: rearms2.append(True)
+        mgr2._fifo_buffer_probe["t2"] = lambda: buf2["content"]
+        mgr2._reattach_seed["t2"] = seed
+        mgr2._last_data_at["t2"] = 0.0
+        mgr2._check_pipe_liveness("t2")  # baseline
+        pane2["content"] = seed
+        mgr2._check_pipe_liveness("t2")
+        assert rearms2 == [True]
+
+    def test_reattach_seed_fallback_uses_stripped_pane_for_screen_probe(
+        self, tmp_path, monkeypatch
+    ):
+        """The pyte screen branch of the seed fallback must compare the
+        stripped pane, not the raw capture-pane text."""
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 1)
+        mgr = FifoManager()
+        seed = "old-0\nSURVIVOR\nsh-4.2$"
+        pane = {"content": seed}
+        screen = {"content": ""}
+        rearms: list[bool] = []
+        mgr._pane_probe["t1"] = lambda: pane["content"]
+        mgr._rearm["t1"] = lambda: rearms.append(True)
+        mgr._fifo_screen_probe["t1"] = lambda: screen["content"]
+        mgr._reattach_seed["t1"] = seed
+        mgr._last_data_at["t1"] = 0.0
+        mgr._check_pipe_liveness("t1")  # baseline
+        pane["content"] = "old-0\nSURVIVOR\nsh-4.2$ echo AFTER\nAFTER\nsh-4.2$"
+        screen["content"] = "echo AFTER\nAFTER\nsh-4.2$"
+        mgr._check_pipe_liveness("t1")
+        assert rearms == []
+        assert mgr._liveness["t1"][0] == pane["content"]
+
+    # The long prompt exceeds PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED, so only the
+    # two-row check stops its folded match.
+    @pytest.mark.parametrize("prompt", ["sh-4.2$", "user@host:/a/long/working/directory/path$"])
+    def test_reattach_seed_stripped_one_row_cannot_bypass_guard(
+        self, tmp_path, monkeypatch, prompt
+    ):
+        """A stripped pane with only one non-blank anchor row must not match
+        the stale FIFO side (#711 one-row guard)."""
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 1)
+        mgr = FifoManager()
+        seed = f"A\n{prompt}"
+        pane = {"content": seed}
+        buf = {"content": f"A\r\n{prompt}\r\n"}
+        rearms: list[bool] = []
+        mgr._pane_probe["t1"] = lambda: pane["content"]
+        mgr._rearm["t1"] = lambda: rearms.append(True)
+        mgr._fifo_buffer_probe["t1"] = lambda: buf["content"]
+        mgr._reattach_seed["t1"] = seed
+        mgr._last_data_at["t1"] = 0.0
+        mgr._check_pipe_liveness("t1")  # baseline
+        pane["content"] = f"A\n{prompt}\n{prompt}"
+        mgr._check_pipe_liveness("t1")
+        assert rearms == [True]
+
+    def test_create_reader_reattach_seed_probe_error_redundant_attach_and_cleanup(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        mgr = FifoManager()
+        monkeypatch.setattr(mgr, "_ensure_watchdog", lambda: None)
+        calls = {"n": 0}
+
+        def failing_probe():
+            calls["n"] += 1
+            raise RuntimeError("capture failed")
+
+        try:
+            with caplog.at_level("DEBUG", logger=fr.__name__):
+                assert mgr.create_reader(
+                    "t-seed",
+                    pane_probe=failing_probe,
+                    rearm=lambda: None,
+                    cold_start_check=False,
+                )
+            assert calls["n"] == 1
+            assert "t-seed" not in mgr._reattach_seed
+            assert "reattach seed probe for t-seed failed" in caplog.text
+
+            # Redundant attach must not invoke pane_probe again.
+            assert not mgr.create_reader(
+                "t-seed",
+                pane_probe=failing_probe,
+                rearm=lambda: None,
+                cold_start_check=False,
+            )
+            assert calls["n"] == 1
+
+            # Seed is removed on stop_reader.
+            mgr._reattach_seed["t-seed"] = "seed"
+            mgr.stop_reader("t-seed")
+            assert "t-seed" not in mgr._reattach_seed
+        finally:
+            mgr.stop_reader("t-seed")
+
+        # Seed is removed on all three give-up paths.
+        # 1. Probe failure give-up
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_MAX_PROBE_FAILURES", 1)
+        mgr._pane_probe["t-p"] = lambda: (_ for _ in ()).throw(RuntimeError("gone"))
+        mgr._rearm["t-p"] = lambda: None
+        mgr._reattach_seed["t-p"] = "seed"
+        mgr._check_pipe_liveness("t-p")
+        assert "t-p" not in mgr._reattach_seed
+
+        # 2. Cold-start give-up
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_COLD_START_GRACE_S", 0.0)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_MAX_COLD_START_ATTEMPTS", 0)
+        mgr._pane_probe["t-c"] = lambda: "pane"
+        mgr._rearm["t-c"] = lambda: None
+        mgr._ever_delivered["t-c"] = False
+        mgr._registered_at["t-c"] = 0.0
+        mgr._reattach_seed["t-c"] = "seed"
+        mgr._check_pipe_liveness("t-c")
+        assert "t-c" not in mgr._reattach_seed
+
+        # 3. Re-arm failure give-up
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_MAX_REARM_FAILURES", 1)
+        mgr._pane_probe["t-r"] = lambda: "pane"
+        mgr._rearm["t-r"] = lambda: (_ for _ in ()).throw(RuntimeError("rearm failed"))
+        mgr._reattach_seed["t-r"] = "seed"
+        mgr._rearm_stalled_pipe("t-r", "pane", mgr._rearm["t-r"], cold_start=False)
+        assert "t-r" not in mgr._reattach_seed
 
 
 class TestPipeLivenessWatchdog:

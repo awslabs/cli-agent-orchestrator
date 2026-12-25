@@ -19,13 +19,14 @@ that do not come from a bearer helper.
 
 import ast
 from pathlib import Path
-from test.test_bearer_call_site_census import _requests_calls
+from test.test_bearer_call_site_census import READER_ALIAS_SOURCES, _requests_calls, alias_source
 
 import pytest
 
 # What a request looks like through a thread hop, ``functools.partial`` or ``run_in_executor`` is
-# read by the census's view (``_requests_calls``), which the launch guard also uses, so the three
-# guards agree on it and a new shape is taught to one place.
+# read by the census's view (``_requests_calls``), which the workflow-auth guard and the
+# create-timeout scanner also use; the launch guard reads the call that view is built on
+# (``_call_through_a_hop``). So they all agree on it, and a new shape is taught to one place.
 SRC = Path(__file__).resolve().parents[1] / "src" / "cli_agent_orchestrator"
 UNSCOPED = {"_auth_headers"}
 SCOPED = {"_auth_headers_for", "_inbox_headers"}
@@ -290,3 +291,39 @@ def test_the_guard_reads_the_url_the_hop_passes_over_the_one_the_partial_binds(s
     ], found
     # The URL that is used is the local API's.
     assert _snippet_violations(body("f'{base_url}/x'", "f'{API_BASE_URL}/x'")) == []
+
+
+def test_the_guard_catches_the_wrong_scope_header_on_an_aliased_to_thread():
+    """``from asyncio import to_thread as tt`` is the same hop, bare or around a partial."""
+    prelude = "from asyncio import to_thread as tt\nfrom functools import partial\n"
+    for call in (
+        "tt(requests.get, f'{base_url}/x', headers=_auth_headers() or None, timeout=5)",
+        "tt(partial(requests.get, f'{base_url}/x', headers=_auth_headers() or None))",
+        "tt(partial(requests.get, f'{base_url}/x'), headers=_auth_headers() or None)",
+    ):
+        found = list(
+            _tree_violations(
+                ast.parse(f"{prelude}async def f(base_url):\n    return await {call}\n"),
+                "snippet.py",
+            )
+        )
+        assert found == [
+            "snippet.py:4: unscoped bearer helper on a URL not built on API_BASE_URL"
+        ], call
+
+
+@pytest.mark.parametrize("name", READER_ALIAS_SOURCES)
+def test_the_guard_reads_a_hop_alias_through_the_census(name: str):
+    """The scoped header the hop passes replaces the unscoped one the partial binds, but only if the
+    alias is a hop (``_to_thread_aliases``); otherwise the partial is the request, and is reported.
+    """
+    call = (
+        "tt(partial(requests.get, f'{base_url}/x', headers=_auth_headers()), "
+        "headers=_auth_headers_for(base_url))"
+    )
+    source, is_hop = alias_source(name, call)
+    found = list(_tree_violations(ast.parse(source), "snippet.py"))
+    if is_hop:
+        assert found == [], (name, found)
+    else:
+        assert len(found) == 1 and "unscoped bearer helper" in found[0], (name, found)

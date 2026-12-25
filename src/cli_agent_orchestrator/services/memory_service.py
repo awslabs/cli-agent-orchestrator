@@ -6510,7 +6510,7 @@ class MemoryService:
                 )
                 if result.action == "absent":
                     await asyncio.to_thread(
-                        self._blank_usage_receipts, key, binding.scope, binding.scope_id, "vault"
+                        self._blank_usage_receipts, (key, binding.scope, binding.scope_id, "vault")
                     )
                 return result
 
@@ -6522,7 +6522,7 @@ class MemoryService:
                 return self._forget_native_memory(key, scope, scope_id)
             finally:
                 # Also when a step after the file's removal failed.
-                self._blank_usage_receipts(key, scope, scope_id, "native")
+                self._blank_usage_receipts((key, scope, scope_id, "native"))
 
         return await asyncio.to_thread(forget_and_blank)
 
@@ -6555,35 +6555,39 @@ class MemoryService:
 
     def _blank_usage_receipts(
         self,
-        key: str,
-        scope: str,
-        scope_id: Optional[str],
-        source_kind: str,
-        *,
+        *notes: tuple[str, str, Optional[str], str],
         attempts: Optional[int] = None,
     ) -> None:
-        """Take a note's name out of its usage receipts if the note is gone. Never raises.
+        """Take the names of those ``notes`` that are gone out of the usage receipts.
 
-        Runs whether or not receipts are being recorded now, on the database this
-        service uses. The receipts' counts stay. It can wait for the database, so call
-        it from a worker thread and without holding a lock.
+        Never raises. Runs whether or not receipts are being recorded now, on the
+        database this service uses. The receipts' counts stay. It can wait for the
+        database, so call it from a worker thread and without holding a lock.
         """
+        gone = []
+        failed: dict[str, str] = {}  # by source kind
+        for note in notes:
+            if note[3] == "vault" and "vault" in failed:
+                continue  # it would wait for the same database
+            try:
+                if not self._usage_note_exists(*note):
+                    gone.append(note)
+            except Exception as exc:  # noqa: BLE001 — the other notes still count
+                failed[note[3]] = type(exc).__name__
+        if failed:
+            logger.warning(
+                "Could not check whether every note in the memory usage receipts still exists: %s",
+                ", ".join(failed.values()),
+            )
+        if not gone:
+            return
         try:
-            if self._usage_note_exists(key, scope, scope_id, source_kind):
-                return
             from cli_agent_orchestrator.services import memory_usage_receipt
 
             database_file = None
             if self._db_engine is not None:
                 database_file = self._db_engine.url.database or ":memory:"
-            memory_usage_receipt.blank_note(
-                key,
-                scope,
-                scope_id,
-                source_kind,
-                database_file=database_file,
-                attempts=attempts,
-            )
+            memory_usage_receipt.blank_notes(gone, database_file=database_file, attempts=attempts)
         except Exception as exc:  # noqa: BLE001 — never fail a completed forget
             logger.warning(
                 "A forgotten note's name may still be in the memory usage receipts: %s",
@@ -6811,7 +6815,7 @@ class MemoryService:
         audit_error: Optional[Exception] = None
         if committed:
             for source_kind in ("vault", "native"):
-                self._blank_usage_receipts(key, binding.scope, scope_id, source_kind)
+                self._blank_usage_receipts((key, binding.scope, scope_id, source_kind))
             for emit_audit in deferred_relationship_audits:
                 try:
                     emit_audit()
