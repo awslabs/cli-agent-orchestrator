@@ -5853,6 +5853,19 @@ class MemoryService:
         )
         # Native-corpus gate; see the note in `_bm25_scores`.
         private_scope_ids = self._private_recall_scope_ids(terminal_context, scan_all)
+        allowed_project_scope_ids: Optional[set[str]] = None
+        if scope == MemoryScope.PROJECT.value and scope_id:
+            allowed_project_scope_ids = {scope_id}
+            try:
+                from cli_agent_orchestrator.clients.database import (
+                    list_aliases_for_project,
+                )
+
+                for alias in list_aliases_for_project(scope_id):
+                    if alias.get("kind") == "cwd_hash" and isinstance(alias.get("alias"), str):
+                        allowed_project_scope_ids.add(alias["alias"])
+            except Exception as e:
+                logger.debug(f"alias scope enumeration failed: {e}")
 
         candidates: list[tuple[Optional[Path], dict]] = []
         seen: set[Path] = set()
@@ -5887,8 +5900,15 @@ class MemoryService:
                     continue
                 if self._native_entry_is_vault_mapped(file_scope, entry_scope_id, vault_config):
                     continue
-                if scope_id and entry_scope_id != scope_id:
-                    continue
+                if scope_id:
+                    if (
+                        file_scope == MemoryScope.PROJECT.value
+                        and allowed_project_scope_ids is not None
+                    ):
+                        if entry_scope_id not in allowed_project_scope_ids:
+                            continue
+                    elif entry_scope_id != scope_id:
+                        continue
                 if not self._private_scope_is_visible(
                     file_scope, entry_scope_id, private_scope_ids
                 ):
