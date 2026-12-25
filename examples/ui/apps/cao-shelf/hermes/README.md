@@ -65,10 +65,15 @@ for 30 seconds, the plugin stops its requests to CAO.
 This version does not have remote control (no chat forwarding to a conductor).
 
 **Several machines.** When Hermes Desktop has two or more machines connected, the page does
-not use `pluginCtx.rest`: that call always goes to the machine of the focused agent. It calls
-each machine's own Hermes gateway with `host.requestProfile(route, "plugin.cao-shelf.<name>",
-params)`. The Python half (`__init__.py`) registers these methods with `ctx.register_rpc`, and
-`dashboard/plugin_rpc.py` makes the same `cao_shelf` call as the REST route of the same name.
+not use `pluginCtx.rest` for every machine: that call always goes to the machine of the focused
+agent. It calls each machine's own Hermes gateway with `host.requestProfile(route,
+"plugin.cao-shelf.<name>", params)`. The Python half (`__init__.py`) registers these methods
+with `ctx.register_rpc`. `dashboard/plugin_rpc.py` makes the same `cao_shelf` calls as the REST
+routes. `history.rows` and `history.all` call `Poller.history_rows` and `Poller.history_all`;
+their REST routes come with phase 2b (#2036). If the gateway of the machine that
+`pluginCtx.rest` reaches has none of these methods (an older Hermes, or a gateway that has not
+loaded its plugins since the install), that machine's section reads over `pluginCtx.rest`, as
+the page does with one machine.
 
 ```
  Hermes Desktop ── plugin.js
@@ -147,8 +152,11 @@ plugins**.
    Linux), then choose that command.
 7. Open **CAO Shelf** in the sidebar.
 
-Hermes loads the Python routes at the first request. You do not restart the messaging
-gateway for this plugin.
+Hermes loads the Python routes (`dashboard/plugin_api.py`) at the first request. The page with
+one machine uses only these routes, so it needs no restart. The page with several machines also
+calls the plugin's RPC methods (`__init__.py`). The gateway registers them only when it loads
+its plugins. Step 4 asks a running gateway to load them. If no gateway was running, or you
+update a plugin that was already enabled, run `hermes gateway restart` once.
 
 The plugin has two halves, and each has its own switch:
 
@@ -294,7 +302,12 @@ machine. A section has the machine's name, a status line and that machine's sess
 - Ask, Answer and Stop on a card go to the card's machine only. The notice starts with the
   machine's name, for example `Build VM: Message delivered to the conductor of pay.`
 - A session of the same name on two machines shows in each machine's section.
-- The page reads the list of machines again every 30 seconds.
+- The page reads the list of machines again every 30 seconds. Until the first read answers,
+  it shows **Reading CAO…** and reads nothing.
+- When the focus moves to a chat in another Hermes profile on a machine, that machine's
+  section starts again for the new profile. It shows nothing of the old profile.
+- While a **Start session** or **Stop** dialog is open, the page does not switch between one
+  machine and several. It switches at the next check after you close the dialog.
 - With one machine, the page is the same as before.
 
 The status line under each machine's name:
@@ -319,7 +332,9 @@ With two or more machines, the **Start session** dialog has a **Machine** field.
    open). With no chat open, it is the machine of the Hermes window. The list has only the
    machines whose CAO answers.
 3. Select a profile. The list comes from the chosen machine's CAO. When you change the
-   machine, the page reads its profiles and clears the working directory.
+   machine, the page reads its profiles and clears the working directory. The same happens
+   when the machine's Hermes profile changes while the dialog is open. **Start** stays off
+   until the new profiles are read.
 4. Type the working directory: a path on the chosen machine.
 5. Fill in the other fields and click **Start**, as in [Start a session](#start-a-session).
    The session starts on the chosen machine's CAO.
@@ -329,17 +344,19 @@ With two or more machines, the **Start session** dialog has a **Machine** field.
 Do these steps on the second machine (for example, a VM that Hermes Desktop reaches over SSH):
 
 1. Install CAO and start `cao-server` on `http://127.0.0.1:9889` there.
-2. Clone this repository there.
-3. Link and enable the plugin in the Hermes home that the desktop connects to:
+2. Clone this repository there, and go to the root of the clone (`cd cli-agent-orchestrator`).
+   The next step links to a path under it.
+3. From the root of the clone, link and enable the plugin in the Hermes home that the desktop
+   connects to:
 
    ```bash
    ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
    hermes plugins enable cao-shelf
    ```
 
-4. Restart Hermes on that machine if the page still says **The CAO Shelf plugin is not
-   enabled on this machine.** The gateway registers the plugin's methods when it loads its
-   plugins.
+4. Run `hermes gateway restart` on that machine if the page still says **The CAO Shelf plugin
+   is not enabled on this machine.** The gateway registers the plugin's methods when it loads
+   its plugins.
 
 The second machine does not need the page file (`desktop-plugins/cao-shelf/plugin.js`): the
 page runs in Hermes Desktop on your computer. Each machine keeps its own settings and
@@ -373,7 +390,7 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 | Session name refused | Names must match `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`. |
 | 401 on every request | Sign in to Hermes. The plugin routes require a session token. |
 | Page shows but cannot read CAO | Run `hermes plugins enable cao-shelf` (step 4 of install). |
-| A machine says "The CAO Shelf plugin is not enabled on this machine." | Set up that machine: [Set up a second machine](#set-up-a-second-machine). |
+| A machine says "The CAO Shelf plugin is not enabled on this machine." | If the plugin is not installed there, set up that machine: [Set up a second machine](#set-up-a-second-machine). If it is installed and enabled (also after you update it), that machine's gateway has not loaded the plugin's methods yet: run `hermes gateway restart` there. Check that the plugin is enabled in the Hermes profile the page calls (see the end of that section). |
 | A machine says "Not connected." | Open that machine in Hermes. The page does not open an SSH connection itself. |
 
 ## Remove the plugin
