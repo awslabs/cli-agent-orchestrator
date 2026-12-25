@@ -229,21 +229,43 @@ function toMachines(sources, routes, owner) {
     return { ...base, reach: "ready" };
   });
 }
-async function readMachines(host2) {
+const ROUTES_WAIT_MS = 3e3;
+function readRoutes(host2, source, known) {
+  const id = source.connectionId;
+  return Promise.resolve().then(() => host2.profileRoutes(id)).then(
+    (read) => {
+      known.set(id, (Array.isArray(read) ? read : []).filter((r) => r.connectionId === id));
+    },
+    () => {
+    }
+  );
+}
+async function readMachines(host2, known = /* @__PURE__ */ new Map(), onLate) {
   if (!host2?.agents || !host2.profileRoutes || !host2.requestProfile) return null;
   const roster = await host2.agents();
   const sources = Array.isArray(roster?.sources) ? roster.sources : [];
   if (sources.length < 2) return null;
-  let routes = [];
-  try {
-    const read = await host2.profileRoutes();
-    routes = Array.isArray(read) ? read : [];
-  } catch {
-  }
-  return toMachines(sources, routes, focusedOwner(host2));
+  const reads = sources.filter((s) => s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn).map((s) => ({ id: s.connectionId, done: readRoutes(host2, s, known) }));
+  const pending = new Set(reads.map((read) => read.id));
+  for (const read of reads) void read.done.then(() => pending.delete(read.id));
+  const machines = () => toMachines(sources, sources.flatMap((s) => known.get(s.connectionId) ?? []), focusedOwner(host2)).map((m) => m.reach === "unreachable" && !m.error && pending.has(m.id) ? { ...m, reach: "ready" } : m);
+  const all = Promise.all(reads.map((read) => read.done));
+  let timer;
+  const late = await Promise.race([
+    all.then(() => false),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(true), ROUTES_WAIT_MS);
+    })
+  ]);
+  clearTimeout(timer);
+  if (late && onLate) void all.then(() => onLate(machines()));
+  return machines();
 }
 function routeRequest(host2, route) {
-  return (method, params, foreground) => foreground ? host2.requestProfile(route, method, params, void 0, { spawnPriority: "foreground" }) : host2.requestProfile(route, method, params);
+  return (method, params, foreground, timeoutMs) => {
+    if (foreground) return host2.requestProfile(route, method, params, timeoutMs, { spawnPriority: "foreground" });
+    return timeoutMs === void 0 ? host2.requestProfile(route, method, params) : host2.requestProfile(route, method, params, timeoutMs);
+  };
 }
 function toShelfError(e) {
   const err = e;
@@ -990,17 +1012,26 @@ function MachinesPage({ machines, timer }) {
 }
 const MACHINES_MS = 3e4;
 function useMachines(host2 = getHost()) {
-  const [machines, setMachines] = useState(null);
+  const [machines, setMachines] = useState(host2?.agents ? void 0 : null);
   useEffect(() => {
     if (!host2?.agents) return;
     let dead = false;
+    let issued = 0;
+    let shown = 0;
+    const known = /* @__PURE__ */ new Map();
+    const apply = (read2, next) => {
+      if (dead || read2 < shown) return;
+      shown = read2;
+      setMachines((prev) => {
+        return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+      });
+    };
     const read = () => {
-      readMachines(host2).then(
-        (next) => {
-          if (dead) return;
-          setMachines((prev) => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
-        },
+      const n = ++issued;
+      readMachines(host2, known, (late) => apply(n, late)).then(
+        (next) => apply(n, next),
         () => {
+          if (!dead) setMachines((prev) => prev === void 0 ? null : prev);
         }
       );
     };
