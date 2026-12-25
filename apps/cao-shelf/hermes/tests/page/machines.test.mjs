@@ -679,3 +679,31 @@ test('the focused machine\'s Hermes has no plugin RPC: its section reads over pl
   await tick(5000)
   assert.equal(rpc.filter(c => c.machine === 'local').length, before)
 })
+
+test('the first read of the machines does not answer: the one-machine page comes after a short wait', async () => {
+  await mount({
+    machines: { local: { label: 'MacBook' } },
+    restRoutes: { 'GET /shelf': () => shelf(up('2.a'), [session('pay')]) }
+  })
+  await act(async () => root.unmount())
+  host.agents = () => new Promise(() => {}) // a wedged roster read
+  ticks = []
+  rest = []
+  let page
+  plugin.register({
+    rest: (path, opts = {}) => {
+      rest.push({ path, method: opts.method || 'GET' })
+      return path === '/shelf' ? Promise.resolve(shelf(up('2.a'), [session('pay')])) : Promise.reject(new Error('no route'))
+    },
+    setInterval: (fn, ms) => { const entry = { fn, ms, stops: 0 }; ticks.push(entry); return () => { entry.stops++ } },
+    register: c => { if (c.render) page = c.render }
+  })
+  document.body.innerHTML = '<div id="root"></div>'
+  root = createRoot(document.getElementById('root'))
+  await act(async () => root.render(page()))
+  await flush()
+  assert.deepEqual(rest, [])
+  await tick(4000)
+  assert.ok(text().includes('http://127.0.0.1:9889 · 2.a'), 'the one-machine page')
+  assert.ok(rest.some(c => c.path === '/shelf'))
+})

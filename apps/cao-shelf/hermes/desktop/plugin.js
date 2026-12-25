@@ -595,6 +595,7 @@ const OUTCOME = {
   failed: "failed"
 };
 const MACHINES_MS = 3e4;
+const FIRST_READ_MS = 4e3;
 let openDialogs = 0;
 function useHoldPageKind() {
   useEffect(() => {
@@ -632,9 +633,17 @@ function useMachines(host2 = getHost()) {
     };
     read();
     const stop = ctxSetInterval(read, MACHINES_MS);
+    let waited = false;
+    const stopWait = ctxSetInterval(() => {
+      if (waited) return;
+      waited = true;
+      stopWait();
+      setMachines((prev) => prev === void 0 ? null : prev);
+    }, FIRST_READ_MS);
     return () => {
       dead = true;
       stop();
+      stopWait();
     };
   }, [host2]);
   return machines;

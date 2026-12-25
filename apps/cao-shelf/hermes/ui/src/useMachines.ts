@@ -5,6 +5,10 @@ import { type HermesHost, type HermesRoute, type HostMachine, getHost, readMachi
 /** The machines are read again this often (ms), on the host's interval timer. */
 export const MACHINES_MS = 30000
 
+/** How long the page waits for the first read of the machines (ms) before it shows the
+ *  one-machine page, as it did before it read them. A later read can still show several. */
+export const FIRST_READ_MS = 4000
+
 /** `undefined` until the first read of the machines answers, `null` with one machine (or a Desktop
  *  without the multi-machine door), else the machines. */
 export type Machines = HostMachine[] | null | undefined
@@ -58,9 +62,17 @@ export function useMachines(host: HermesHost | undefined = getHost()): Machines 
     }
     read()
     const stop = ctxSetInterval(read, MACHINES_MS)
+    let waited = false
+    const stopWait = ctxSetInterval(() => {
+      if (waited) return
+      waited = true
+      stopWait()
+      setMachines(prev => (prev === undefined ? null : prev))
+    }, FIRST_READ_MS)
     return () => {
       dead = true
       stop()
+      stopWait()
     }
   }, [host])
   return machines
