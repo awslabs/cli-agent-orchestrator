@@ -53,6 +53,12 @@ Use directly from the repository checkout:
 
 If you enable `webui: true`, ensure `npm` is available in the container (for example by adding `ghcr.io/devcontainers/features/node:1`).
 
+## First-run setup
+
+A fresh container has no warm home state for the provider CLIs, so an unanswered first-run
+prompt can block `cao launch`. See [Container first-run setup](container-first-run.md) for
+what to pre-seed for Claude Code, Codex and Kiro CLI, and what must be done by a person.
+
 ## Validation
 
 ### Mandatory smoke checks
