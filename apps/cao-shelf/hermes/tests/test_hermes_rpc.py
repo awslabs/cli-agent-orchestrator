@@ -246,6 +246,33 @@ def test_a_body_over_64_kib_is_refused(rpc, no_runtime):
     assert result["error"]["code"] == "invalid_request"
 
 
+def test_a_lone_surrogate_is_measured_not_a_500(rpc, no_runtime):
+    # json.loads turns a "\ud800" escape into a lone surrogate, which strict UTF-8 cannot encode
+    lone = json.loads('"a\\ud800b"')
+    result = rpc["ask"](
+        {"name": "payments-fix", "body": {"message": lone * (32 * 1024)}}, session_id=None
+    )
+    assert result["status"] == 413
+    assert result["error"]["code"] == "invalid_request"
+
+
+def test_a_lone_surrogate_gets_the_answer_the_rest_route_gives(rpc, tmp_path):
+    """The RPC door passes the body on as the route does; it does not fail while measuring it."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    raw = '{"message": "a\\ud800b", "conductor_id": "%s"}' % TID
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    with TestClient(app) as client:
+        rest = client.post(
+            "/sessions/payments-fix/ask", content=raw, headers={"content-type": "application/json"}
+        )
+    sent = rpc["ask"]({"name": "payments-fix", "body": json.loads(raw)}, session_id=None)
+    assert rest.status_code == 502  # CAO is down here: the call got past the body checks
+    assert {"status": sent.pop("status"), **sent} == {"status": rest.status_code, **rest.json()}
+
+
 def test_params_that_are_not_an_object_are_refused(rpc, no_runtime):
     result = rpc["shelf"](["since"], session_id=None)
     assert result["status"] == 400

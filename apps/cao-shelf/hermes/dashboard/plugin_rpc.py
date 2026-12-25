@@ -46,7 +46,10 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
         if "body" not in params:
             return {}
         value = api._object(params["body"])
-        size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        # surrogatepass: a lone surrogate (a JSON "\ud800" escape) is counted, as the route counts
+        # the raw bytes; the body checks after this one treat it as the route does
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        size = len(text.encode("utf-8", "surrogatepass"))
         if size > api.MAX_BODY_BYTES:
             raise api._too_large()
         return value
