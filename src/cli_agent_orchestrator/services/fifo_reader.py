@@ -1008,7 +1008,10 @@ class FifoManager:
                         )
                     )
 
-            if frame_reached is False and baseline_content is not None:
+            # Not while the StatusMonitor buffer shows nothing: an input has emptied it,
+            # and without a replay a dead pipe would leave the status stuck.
+            buffer_is_blank = fifo_buffer is not None and not _normalize_stream_text(fifo_buffer)
+            if frame_reached is False and baseline_content is not None and not buffer_is_blank:
                 frame_reached = _new_output_was_carried(baseline_content, content, carried)
 
         do_rearm = False

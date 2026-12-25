@@ -2059,6 +2059,14 @@ class TestNewOutputWasCarried:
         term.check(5)
         assert term.rearms == 0
 
+    def test_silent_command_on_a_terminal_read_from_the_screen(self, term):
+        """The rendered screen lacks the prompt from before the restart."""
+        term.start(survivor=True)
+        term.manager._fifo_screen_probe["term"] = lambda: "sleep 60"
+        term.output("sleep 60\r\n\x1b[?2004l\r", " sleep 60")
+        term.check(5)
+        assert term.rearms == 0
+
     def test_two_inputs_within_one_check(self, term):
         """The second input clears the first one's output before a check saw it."""
         term.start()
@@ -2105,6 +2113,20 @@ class TestNewOutputWasCarried:
         term.check(3)
         assert term.rearms == 1
         assert term.published[0].endswith(term.pane.replace("\n", "\r\n"))
+
+    @pytest.mark.parametrize("buffer", ["", "\x1b[?25h"], ids=["empty", "only-codes"])
+    def test_dead_pipe_is_found_when_the_status_buffer_shows_nothing(self, term, buffer):
+        """An input empties the StatusMonitor buffer. If the pipe is dead by then and
+        the screen repeats what was carried before, only a replay sets the status."""
+        term.start()
+        term.run("ONE")
+        term.check(3)
+        term.output("clear\r\n\x1b[H\x1b[J" + self.PROMPT + " ", "")
+        term.pane = self.PROMPT  # and the next input is `clear` again
+        term.carries, term.buffer, term.rearms = False, buffer, 0
+        term.check(3)
+        assert term.rearms == 1
+        assert self.PROMPT in term.buffer
 
     def test_only_a_watched_terminal_keeps_a_bounded_copy(self, term, monkeypatch):
         monkeypatch.setattr(fr, "_CARRIED_MAX_CHARS", 10)
