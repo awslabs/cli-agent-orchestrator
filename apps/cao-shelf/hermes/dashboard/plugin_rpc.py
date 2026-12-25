@@ -54,7 +54,7 @@ def _not_owner(api: ModuleType) -> Optional[str]:
     served: a warning once per process names what was missing.
 
     Remove this check once Hermes runs a secondary profile's plugin RPC in its plugin host:
-    HERMES_ISSUE_URL
+    https://github.com/NousResearch/hermes-agent/issues/176343
     """
     from cao_shelf.errors import RUNTIME_ELSEWHERE_MESSAGE, RUNTIME_UNKNOWN_MESSAGE
 

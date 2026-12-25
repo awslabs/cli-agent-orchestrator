@@ -17,7 +17,7 @@ A secondary Hermes profile with the default `plugins.isolation: in_process` is n
 other machines' pages: set `plugins.isolation: host` for it. Hermes runs that profile's REST
 routes in its plugin host but its plugin RPC in the gateway, and each profile's CAO Shelf data
 has one owner, so the RPC methods refuse there with `runtime_elsewhere` (Hermes issue:
-HERMES_ISSUE_URL).
+https://github.com/NousResearch/hermes-agent/issues/176343).
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in
