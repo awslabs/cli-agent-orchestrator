@@ -784,7 +784,7 @@ test('history ages move with the page clock while the page stays open', async ()
   }
 })
 
-test('the inbox rows say they are the newest rows, up to 3', async () => {
+test('the inbox rows say they are the newest 3 and each is cut at 2,000 characters', async () => {
   await mount({
     'GET /shelf': () => shelf(UP, [session('pay', { history_count: 1 })]),
     'GET /sessions/pay/history': () => ({
@@ -796,7 +796,7 @@ test('the inbox rows say they are the newest rows, up to 3', async () => {
   })
   await click(button('History (1)'))
   await click(button('inbox rows'))
-  assert.ok(document.querySelector('[data-testid=history-rows]').textContent.includes('The newest rows, up to 3:'))
+  assert.ok(document.querySelector('[data-testid=history-rows]').textContent.includes('The newest rows, up to 3, each cut at 2,000 characters:'))
 })
 
 test('settings: the fields are off while a save is pending, so a later edit is not overwritten', async () => {
@@ -840,4 +840,56 @@ test('live region: live, needs you, live, needs you again is said twice', async 
   data = tiered([session('a', { tier: 'needs_you' })])
   await poll()
   assert.equal(live.textContent, 'a needs you', 'said again on re-entry')
+})
+
+test('page clock: ages follow the backend time plus the time the page has been open', async () => {
+  const realNow = Date.now
+  const t0 = realNow()
+  // the backend's clock is 1 h behind this browser's; the helper closed 10 min before the backend read
+  const backend = t0 - 3600 * 1000
+  const closedAt = new Date(backend - 10 * 60 * 1000).toISOString()
+  try {
+    Date.now = () => t0
+    await mount({
+      'GET /shelf': () => ({ ...shelf(UP, [session('pay', { history_count: 1 })]), generated_at: new Date(backend).toISOString() }),
+      'GET /sessions/pay/history': () => ({
+        session: 'pay', source: 'inbox_rows', complete: true, window_rows: 100, rows_seen: 1,
+        closed: [{ terminal_id: '0a1b2c3d', label: null, rows: 1, first_at: closedAt, last_at: closedAt, last_status: 'delivered' }],
+        external_senders: []
+      })
+    })
+    await click(button('History (1)'))
+    assert.ok(text().includes('last message 10 min ago'), 'age against the backend clock, not the browser one')
+    Date.now = () => t0 + 20 * 60 * 1000
+    await tick(15000)
+    assert.ok(text().includes('last message 30 min ago'), 'plus the 20 min the page has been open')
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('a new CAO address reads the history again: All history and an open drawer', async () => {
+  let base = 'http://127.0.0.1:9889'
+  const hist = id => ({
+    session: 'pay', source: 'inbox_rows', complete: true, window_rows: 100, rows_seen: 1,
+    closed: [{ terminal_id: id, label: null, rows: 1, first_at: READ_AT, last_at: READ_AT, last_status: 'delivered' }],
+    external_senders: []
+  })
+  await mount({
+    'GET /shelf': () => shelf({ ...UP, base_url: base }, [session('pay', { history_count: 1 })]),
+    'GET /history': () => ({ closed: [{ session: 'pay', terminal_id: base.endsWith('9889') ? 'aaaa0000' : 'bbbb0000', rows: 1, last_at: READ_AT }], complete: true }),
+    'GET /sessions/pay/history': () => hist(base.endsWith('9889') ? 'aaaa0000' : 'bbbb0000')
+  })
+  await click(button('History (1)'))
+  await click(button('All history'))
+  const allRegion = () => document.querySelector('[role=region][aria-label="All history"]')
+  const drawer = () => document.querySelector('[role=region][aria-label="History of pay"]')
+  assert.ok(allRegion().textContent.includes('helper aaaa'))
+  assert.ok(drawer().textContent.includes('helper aaaa'))
+  base = 'http://127.0.0.1:9890'
+  for (const t of [...ticks].filter(t => t.ms !== 15000)) await act(async () => t.fn())
+  await flush()
+  assert.ok(allRegion().textContent.includes('helper bbbb'), 'All history shows the new CAO')
+  assert.ok(!allRegion().textContent.includes('helper aaaa'))
+  assert.equal(drawer(), null, 'the old drawer is closed with the old card')
 })

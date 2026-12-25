@@ -213,7 +213,8 @@ helpers from the conductor's inbox rows.
 
 1. Click **History** on a card. The number is the count of closed helpers. The drawer lists
    each closed helper, its row count, its last message time and its last status.
-2. Click **inbox rows** to read the 3 newest rows of one helper.
+2. Click **inbox rows** to read the 3 newest rows of one helper. Each row is cut at 2,000
+   characters.
 3. Click **All history** under the cards to see the closed helpers of every session, newest
    first.
 

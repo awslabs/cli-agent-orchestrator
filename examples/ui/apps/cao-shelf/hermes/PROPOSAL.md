@@ -44,7 +44,7 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 | # | Feature | Kiro Crew file:line | Hermes file:line | Gap |
 |---|---------|---------------------|------------------|-----|
 | 1 | Shelf page (tiers, cards, counts) | `ui/src/App.tsx:67-296` | `ui/src/App.tsx:43-204` | Parity since phase 2b, except the nav badge (row 10). |
-| 2 | Ask conductor | `ui/src/components/AskForm.tsx:1-82` | `ui/src/components/SessionCard.tsx:35-45` | Parity. Both call `Actions.ask` (`cao_shelf/actions.py:285-314`). |
+| 2 | Ask conductor | `ui/src/components/AskForm.tsx:1-82` | `ui/src/components/SessionCard.tsx:38-48` | Parity. Both call `Actions.ask` (`cao_shelf/actions.py:285-314`). |
 | 3 | Answer terminal | `ui/src/components/AnswerBox.tsx:1-200` | `ui/src/components/AnswerBox.tsx:1-170` | Parity. Both call `Actions.answer` (`actions.py:443-491`). |
 | 4 | Start session | `ui/src/components/StartDialog.tsx:1-172` | `ui/src/components/StartDialog.tsx:1-142` | Parity. No relay option on Hermes. |
 | 5 | Stop / cleanup | `ui/src/components/StopDialog.tsx:1-156` | `ui/src/components/StopDialog.tsx:1-90` | Parity. |
@@ -54,16 +54,16 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 | 9 | Tier toggles | `ui/src/components/TierToggles.tsx:1-52` | `ui/src/components/TierToggles.tsx:1-46`. | Parity (phase 2b). |
 | 10 | Nav badge | `App.tsx:245-248`, `useNavBadge()` | Registered at `ui/src/App.tsx:217-220`, no badge; the count is in the page header (`ui/src/App.tsx:121-124`). | `SidebarNavContribution` has no badge field (see §4.5). |
 | 11 | Stale dimming | `App.tsx:117-134` | `ui/src/components/SessionCard.tsx` (`opacity-60` on a stale card). | Parity (phase 2b). |
-| 12 | Remote control | `agents/cao-remote-control.json`, `Relays` class, `ChatGateway`/`GatewayClient`, `http.py` relay routes | Missing entirely. `plugin_api.py:48-53` imports neither `relays` nor `gateway`. | Largest gap. Dashboard WebSocket transport (§3.2 Option W), not api_server REST. |
+| 12 | Remote control | `agents/cao-remote-control.json`, `Relays` class, `ChatGateway`/`GatewayClient`, `http.py` relay routes | Missing entirely. `plugin_api.py:48-54` imports neither `relays` nor `gateway`. | Largest gap. Dashboard WebSocket transport (§3.2 Option W), not api_server REST. |
 | 13 | Remote-control agent | `agents/cao-remote-control.json:6-11` (5 tools, bash/fs deny) | No agent. | A locked-down profile replaces it (§3.3). |
 | 14 | Relay risk disclosure | `RISK`/`RISK_DETAIL` in `relays.py` | Missing. | Host-specific text: Kiro Crew keeps its `RISK`/`RISK_DETAIL`; Hermes gets its own `HERMES_RISK`/`HERMES_RISK_DETAIL` (§3.7). |
 | 15 | Relay state machine | `Relays` class in `relays.py` | Missing. | shelf-core owns the machine. See §2.4. |
 | 16 | Proxy signature auth | `auth.py:77-127`, `http.py:279-302` | Hermes `auth_middleware` (`plugin_api.py:1-17` docstring). | No gap: host-provided auth. |
-| 17 | Body checks | `http.py:283-319` | `plugin_api.py:156-198` | Parity. Same 64 KiB limit. |
+| 17 | Body checks | `http.py:283-319` | `plugin_api.py:157-199` | Parity. Same 64 KiB limit. |
 | 18 | Manifest | `app.json` (25 lines) | `plugin.yaml` (5 lines), `manifest.json` (10 lines) | Different host mechanisms; no gap. |
 | 19 | Installer | `install.sh` (531 lines) | Missing. Manual symlinks only. | See §5. |
 | 20 | Uninstall | `install.sh --uninstall` | Manual. | See §5. |
-| 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (2 files, 52 tests) | Missing relay, all-history, profile tests. |
+| 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (3 Python files; page tests in `hermes/tests/page/`) | Missing relay tests. |
 | 22 | E2E tests | `kiro-crew/e2e/` (14 Playwright journeys) | Missing. | See §6. |
 | 23 | Data files | `data/{config,ledger,relays}.json` | `plugin-data/cao-shelf/{config,ledger}.json` | `relays.json` follows relay work. |
 | 24 | Live region | `App.tsx:239-244` | `ui/src/App.tsx:149-152`. | Parity (phase 2b). |
@@ -125,7 +125,7 @@ sync (`http.py:314-319`).
 
 The two HTTP layers differ fundamentally: `http.py` is a synchronous `BaseHTTPRequestHandler`
 with its own signature verification; FastAPI is ASGI. The Hermes adapter (`plugin_api.py`,
-285 lines) already delegates every business call to shelf-core. The relay routes add about
+302 lines) already delegates every business call to shelf-core. The relay routes add about
 20 lines of route handlers.
 
 ---

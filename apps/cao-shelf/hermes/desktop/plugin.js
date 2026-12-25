@@ -428,6 +428,7 @@ function AnswerBox({ terminal, onNotice }) {
   ] });
 }
 const MAX_ROWS = 3;
+const ROW_TEXT_CAP = 2e3;
 const rowsWord = (n) => `${n} ${n === 1 ? "row" : "rows"}`;
 function Rows({ session, terminalId }) {
   const { api, now } = useShelfCtx();
@@ -450,7 +451,9 @@ function Rows({ session, terminalId }) {
     /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-tertiary)", children: [
       "The newest rows, up to ",
       MAX_ROWS,
-      ":"
+      ", each cut at ",
+      ROW_TEXT_CAP.toLocaleString("en-US"),
+      " characters:"
     ] }),
     rows.length === 0 ? /* @__PURE__ */ jsx("div", { children: "No rows." }) : null,
     rows.map((r) => /* @__PURE__ */ jsxs("div", { children: [
@@ -1108,7 +1111,11 @@ function ShelfPage() {
       if (!rows.length) return null;
       return /* @__PURE__ */ jsxs("section", { className: "flex flex-col gap-2", "aria-label": label, children: [
         /* @__PURE__ */ jsx("div", { className: "text-xs font-medium text-(--ui-text-tertiary)", children: id === "stale" ? `${label}, dimmed` : label }),
-        rows.map((session) => /* @__PURE__ */ jsx(SessionCard, { session, onNotice: setNotice }, session.name))
+        rows.map((session) => (
+          // keyed by the CAO address too: a session of the same name on another CAO is a new card,
+          // so an open history drawer does not keep the old server's rows
+          /* @__PURE__ */ jsx(SessionCard, { session, onNotice: setNotice }, `${cao.base_url}/${session.name}`)
+        ))
       ] }, id);
     }),
     shelf ? (
@@ -1118,7 +1125,7 @@ function ShelfPage() {
         /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", "aria-expanded": settingsOpen, onClick: () => setSettingsOpen((v) => !v), children: "Settings" })
       ] })
     ) : null,
-    historyOpen && shelf ? /* @__PURE__ */ jsx(AllHistory, {}) : null,
+    historyOpen && shelf ? /* @__PURE__ */ jsx(AllHistory, {}, cao.base_url) : null,
     startOpen ? /* @__PURE__ */ jsx(StartDialog, { onClose: () => setStartOpen(false), onNotice: setNotice }) : null
   ] }) });
 }

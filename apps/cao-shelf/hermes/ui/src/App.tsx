@@ -179,7 +179,9 @@ function ShelfPage() {
                   {id === 'stale' ? `${label}, dimmed` : label}
                 </div>
                 {rows.map(session => (
-                  <SessionCard key={session.name} session={session} onNotice={setNotice} />
+                  // keyed by the CAO address too: a session of the same name on another CAO is a new card,
+                  // so an open history drawer does not keep the old server's rows
+                  <SessionCard key={`${cao.base_url}/${session.name}`} session={session} onNotice={setNotice} />
                 ))}
               </section>
             )
@@ -196,7 +198,8 @@ function ShelfPage() {
             </Button>
           </div>
         ) : null}
-        {historyOpen && shelf ? <AllHistory /> : null}
+        {/* keyed by the CAO address: after Settings changes it, the panel reads the new CAO's history */}
+        {historyOpen && shelf ? <AllHistory key={cao.base_url} /> : null}
         {startOpen ? <StartDialog onClose={() => setStartOpen(false)} onNotice={setNotice} /> : null}
       </div>
     </ShelfContext.Provider>
