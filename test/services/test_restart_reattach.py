@@ -1442,6 +1442,9 @@ PROMPT_COMMAND="printf '\033]3008;end=c1;exit=success\033\134\033]3008;start=s1;
     ):
         if not shutil.which("tmux") or not shutil.which("bash"):
             pytest.skip("tmux or bash not installed")
+        has_ps0 = "((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))"
+        if marks and subprocess.run(["bash", "-c", has_ps0]).returncode:
+            pytest.skip("the marks need PS0, so bash 4.4 or newer (macOS has 3.2)")
 
         import libtmux
 
