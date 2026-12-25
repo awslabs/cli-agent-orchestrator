@@ -13,7 +13,10 @@ def register(ctx) -> None:
     them. A Hermes without plugin RPC (no ``ctx.register_rpc``) gets none. Its gateway then
     answers "method not found": the page reads this machine over the REST routes when
     ``pluginCtx.rest()`` reaches it (it is the focused agent's machine, or the window's own), and
-    else says that the plugin is not enabled on this machine.
+    else says that the plugin is not enabled on this machine. The methods refuse with
+    ``runtime_elsewhere`` in a process that does not run the profile's REST routes (a secondary
+    profile's plugin RPC in the gateway; ``plugin_rpc._not_owner``), and the page treats that the
+    same way, with the refusal's text on the other machines.
     """
     register_rpc = getattr(ctx, "register_rpc", None)
     if register_rpc is None:

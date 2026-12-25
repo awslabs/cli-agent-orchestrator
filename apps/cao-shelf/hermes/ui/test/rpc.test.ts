@@ -173,4 +173,48 @@ describe('withRestFallback', () => {
     expect(rpcCall).toHaveBeenCalledTimes(2)
     expect(restCall).not.toHaveBeenCalled()
   })
+
+  // the backend refuses in a process that does not own this profile's shelf (plugin_rpc.py)
+  const elsewhere = { status: 409, error: { code: 'runtime_elsewhere', message: 'runs in the plugin host', retryable: false } }
+  const answers = (result: unknown) => {
+    const rpcCall = vi.fn(async () => result)
+    const restCall = vi.fn(async () => ({ from: 'rest' }))
+    const rest = { shelf: restCall, ask: restCall } as unknown as ShelfApi
+    return { rpcCall, restCall, rpc: makeRpcApi(rpcCall), rest }
+  }
+
+  it('the gateway does not own the profile and REST reaches this machine: REST, one way, as on -32601', async () => {
+    const { rpcCall, restCall, rpc, rest } = answers(elsewhere)
+    const api = withRestFallback(rpc, rest, () => true)
+    expect(await api.shelf(null)).toEqual({ from: 'rest' })
+    expect(await api.ask('pay', { message: 'hi', conductor_id: 'abcd1234' })).toEqual({ from: 'rest' })
+    expect(rpcCall).toHaveBeenCalledTimes(1)
+    expect(restCall).toHaveBeenCalledTimes(2)
+  })
+
+  it('the gateway does not own the profile and REST goes elsewhere: the refusal and its text, never REST', async () => {
+    let focused = false
+    const { rpcCall, restCall, rpc, rest } = answers(elsewhere)
+    const api = withRestFallback(rpc, rest, () => focused)
+    for (let i = 0; i < 2; i++) {
+      const e = await api.shelf(null).then(() => null, (x: unknown) => x)
+      expect(toRpcShelfError(e)).toMatchObject({ code: 'runtime_elsewhere', message: 'runs in the plugin host' })
+    }
+    await expect(api.ask('pay', { message: 'hi', conductor_id: 'abcd1234' })).rejects.toBe(elsewhere)
+    expect(restCall).not.toHaveBeenCalled()
+    expect(rpcCall).toHaveBeenCalledTimes(1) // the RPC door is not asked again
+    focused = true
+    expect(await api.shelf(null)).toEqual({ from: 'rest' })
+    expect(rpcCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('another refusal in the envelope is passed through, and RPC stays the door', async () => {
+    const other = { status: 409, error: { code: 'not_waiting', message: 'no', retryable: false } }
+    const { rpcCall, restCall, rpc, rest } = answers(other)
+    const api = withRestFallback(rpc, rest, () => true)
+    await expect(api.shelf(null)).rejects.toBe(other)
+    await expect(api.shelf(null)).rejects.toBe(other)
+    expect(rpcCall).toHaveBeenCalledTimes(2)
+    expect(restCall).not.toHaveBeenCalled()
+  })
 })
