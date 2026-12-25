@@ -87,7 +87,7 @@ first four; the rest are available if a question needs them.
 
 ## If the key is missing or wrong
 
-CAO resolves `${VAR}` with `Template.safe_substitute`, so an unset
+CAO only replaces a `${VAR}` that has a value, so an unset
 `SERPLY_API_KEY` leaves the placeholder text in place rather than failing at
 load time. The server is still registered, and Serply answers its calls with
 `401`. If the agent reports authentication failures from every search tool,

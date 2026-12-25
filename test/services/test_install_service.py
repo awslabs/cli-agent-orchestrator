@@ -125,6 +125,24 @@ class TestInstallAgent:
         assert "${API_TOKEN}" in context_text
         assert "${BASE_URL}" in context_text
 
+    def test_unresolved_vars_leave_out_escapes_and_values(
+        self, install_paths: dict[str, Path]
+    ) -> None:
+        """``$${NAME}`` is literal text, and so is ``${NAME}`` in a value."""
+        profile = install_paths["provider_dir"] / "service-agent" / "agent.md"
+        profile.parent.mkdir(parents=True, exist_ok=True)
+        text = _profile_text(name="service-agent")
+        profile.write_text(f"{text}\n$${{LITERAL}} $${{BASE_URL}} ${{MISSING}}\n", encoding="utf-8")
+
+        result = install_agent(
+            "service-agent",
+            "claude_code",
+            env_vars={"BASE_URL": "http://h/${IN_VALUE}", "API_TOKEN": "x"},
+        )
+
+        assert result.success is True
+        assert result.unresolved_vars == ["MISSING"]
+
     def test_install_from_flat_profile_in_provider_dir(
         self, install_paths: dict[str, Path]
     ) -> None:
@@ -977,6 +995,24 @@ class TestInstallAgentEnvBehaviour:
 
         assert result.success is True
         assert result.unresolved_vars is None
+
+    def test_install_keeps_shell_variables_in_the_prompt(
+        self, install_paths: dict[str, Path]
+    ) -> None:
+        """A script in the prompt must not change because a managed variable has its name."""
+        install_paths["env_file"].write_text("REGION=eu-west-1\nTOKEN=secret\n", encoding="utf-8")
+        script = 'aws logs tail --region "$REGION" & echo $$ > pid\nNever print $TOKEN.'
+        (install_paths["local_store_dir"] / "ops.md").write_text(
+            f"---\nname: ops\ndescription: Runs in ${{REGION}}\n---\n{script}\n", encoding="utf-8"
+        )
+
+        result = install_agent("ops", "copilot_cli")
+
+        assert result.success is True
+        assert result.unresolved_vars is None
+        installed = (install_paths["copilot_dir"] / "ops.agent.md").read_text(encoding="utf-8")
+        assert "Runs in eu-west-1" in installed
+        assert script in installed
 
     def test_install_end_to_end_keeps_placeholders_in_context_file(
         self, install_paths: dict[str, Path]

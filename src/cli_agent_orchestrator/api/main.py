@@ -4492,8 +4492,8 @@ async def get_agent_profile_source_endpoint(
     *before* parsing, so substitution reaches the Markdown body as well as the
     frontmatter, and the substitution source is the managed CAO ``.env`` file.
     Using that response to pre-fill an editor and then PUT it back would persist
-    resolved secret values into a plaintext profile. ``safe_substitute`` leaves
-    unset variables intact, which would make the damage selective and silent.
+    resolved secret values into a plaintext profile. Unset variables stay
+    intact, which would make the damage selective and silent.
 
     Reads across all configured stores, not only the local one, so a built-in can
     be fetched as the starting point for a clone. Writing it back still requires
