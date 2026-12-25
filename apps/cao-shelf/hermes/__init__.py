@@ -6,5 +6,18 @@ the agent can call: steering CAO stays on the page, behind its confirmations.
 
 
 def register(ctx) -> None:
-    """Present so Hermes loads the plugin. No tools, hooks or commands."""
+    """Serve the page's calls as ``plugin.cao-shelf.<name>`` RPC methods (``dashboard/plugin_rpc.py``).
+
+    The page uses them to read and steer this machine's CAO when Hermes Desktop has several
+    machines connected. They are gateway methods for the page, not tools: the agent cannot call
+    them. A Hermes without plugin RPC (no ``ctx.register_rpc``) gets none, and the page then reads
+    only the focused agent's machine, over the REST routes.
+    """
+    register_rpc = getattr(ctx, "register_rpc", None)
+    if register_rpc is None:
+        return None
+    from .dashboard import plugin_api, plugin_rpc
+
+    for name, handler in plugin_rpc.methods(plugin_api).items():
+        register_rpc(name, handler)
     return None
