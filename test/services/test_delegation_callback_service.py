@@ -5,6 +5,7 @@ import logging
 import re
 import threading
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -208,7 +209,7 @@ class TestEvaluateCompletion:
 
     def test_pending_inbox_blocks(self, db, env):
         _armed("sup", "w1")
-        env["pending"].return_value = [object()]
+        env["pending"].return_value = [SimpleNamespace(id=1)]
         assert svc.evaluate_completion("w1") == 0
 
     def test_processing_blocks(self, db, env):

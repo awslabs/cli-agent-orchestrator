@@ -71,10 +71,15 @@ def _mark(terminal_id, *ids, registry=None):
     return InboxService().mark_read(terminal_id, list(ids), registry)
 
 
-def _type_next(live, terminal_id):  # noqa: F811
-    """The receiver becomes ready and CAO types its oldest pending message."""
+def _type_next(live, terminal_id, *, worked=True):  # noqa: F811
+    """The receiver becomes ready and CAO types its oldest pending message.
+
+    ``worked`` says if it has shown work on the message before that one.
+    """
     _status(live, TerminalStatus.IDLE)
+    live.monitor.started_on_last_input.return_value = worked
     _attempt(terminal_id)
+    live.monitor.started_on_last_input.return_value = True
 
 
 def _fail_next(live, terminal_id, error=None):  # noqa: F811
@@ -582,7 +587,7 @@ class TestRestartAfterTyping:
         def type_it(terminal_id):
             with monkeypatch.context() as restart:
                 restart.setattr(InboxService, "_arm_message_edges", lambda *_args: None)
-                _type_next(busy, terminal_id)
+                _type_next(busy, terminal_id, worked=False)
 
         return type_it
 
@@ -663,7 +668,7 @@ class TestOneNoticePerCaller:
         _type_next(busy, S)
         busy.paste.dispatch_input.side_effect = None
         while get_pending_messages(W, limit=1):
-            _type_next(busy, W)
+            _type_next(busy, W, worked=False)
         assert [e.reply_message_id for e in list_open_edges_out_of(S)] == [None, None]
         return busy
 
