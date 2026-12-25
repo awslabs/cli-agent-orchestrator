@@ -13,7 +13,7 @@ Drive step before you say the change works.
 ## Tests
 
 ```bash
-uv sync --all-extras --dev        # same install as CI; plain `uv sync` skips the agui extra
+uv sync --locked --all-extras --dev   # same install as CI; plain `uv sync` skips the agui extra
 uv run pytest -v                  # default suite; e2e is deselected
 uv run pytest -m "not e2e and not integration" -v   # fast inner loop
 ```

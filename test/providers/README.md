@@ -186,7 +186,7 @@ def test_new_integration(self, kiro_cli_available, test_session_name, cleanup_se
 ### Unit Tests Fail with Import Error
 ```bash
 # Sync dependencies (installs optional extras and dev dependencies, as CI does)
-uv sync --all-extras --dev
+uv sync --locked --all-extras --dev
 ```
 
 ### Integration Tests Skip

@@ -28,7 +28,7 @@ git remote add upstream https://github.com/awslabs/cli-agent-orchestrator.git
 The project uses `uv` for package management. Install all dependencies including development packages:
 
 ```bash
-uv sync --all-extras --dev
+uv sync --locked --all-extras --dev
 ```
 
 This command:
@@ -38,6 +38,8 @@ This command:
 
 CI installs with the same flags. Plain `uv sync` leaves out the optional extras, and the
 default test suite then fails to import tests that need them (for example, `ag_ui`).
+`--locked` makes the install fail if `uv.lock` is out of date with `pyproject.toml`,
+as it does in CI, instead of quietly re-resolving.
 
 ### 3. Verify Installation
 
@@ -539,11 +541,11 @@ If you encounter import errors when running tests:
 
 ```bash
 # Re-sync dependencies, including optional extras
-uv sync --all-extras --dev
+uv sync --locked --all-extras --dev
 
 # If that doesn't work, remove the virtual environment and start fresh
 rm -rf .venv
-uv sync --all-extras --dev
+uv sync --locked --all-extras --dev
 ```
 
 ### Test Failures
