@@ -71,7 +71,7 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 6 | [profiles-and-install](profiles-and-install.md) | `cao profile`, `cao install` | [Drive](profiles-and-install.md#how-to-drive-it) |
 | 7 | tool-restrictions-and-security | | to come |
 | 8 | workflows | `cao workflow` | to come |
-| 9 | flows-and-schedule | `cao schedule` | to come |
+| 9 | [flows-and-schedule](flows-and-schedule.md) | `cao schedule`, `/flows` | [Drive](flows-and-schedule.md#how-to-drive-it) |
 | 10 | memory-and-graph | `cao memory`, the vault, worker briefing | [memory-and-graph.md](memory-and-graph.md) |
 | 11 | [ephemeral-agents](ephemeral-agents.md) | `create_ephemeral_agent`, `POST /ephemeral-agents`, `ephemeral.*` | [Drive](ephemeral-agents.md#how-to-drive-it) |
 | 12 | agent-plugins-and-skills | `cao skills` | to come |
