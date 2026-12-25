@@ -338,7 +338,9 @@ _REVIEW_ANSWERS_CHOICES_BOTTOM_ROWS = 6
 # The rule a NAMED session draws as the last row under a dialog, e.g. "──────── my-session ─"
 # (claude_code_896_herdr_named_session_*.txt). A plain rule has no text in it.
 _SESSION_NAME_RULE_PATTERN = re.compile(r"^[ \t]*─{8,}[ \t]+\S(?:.*\S)?[ \t]+─+[ \t]*$")
-TRUST_PROMPT_PATTERN = r"Yes, I trust this folder"  # Workspace trust dialog
+# Workspace trust dialog. Claude Code 2.1.354 says "repository" instead of "folder" when it
+# starts in a git worktree.
+TRUST_PROMPT_PATTERN = r"Yes, I trust this (?:folder|repository)"
 BYPASS_PROMPT_PATTERN = r"Yes, I accept"  # Bypass permissions confirmation dialog
 # Claude Code's startup banner. A resumed session is ready on it; on a fresh launch it
 # only starts the startup handler's idle-gap clock (see _handle_startup_prompts).
@@ -1564,7 +1566,8 @@ class ClaudeCodeProvider(BaseProvider):
            ``--permission-mode bypassPermissions``) and the dialog is on the
            visible screen now (:meth:`_bypass_dialog_on_screen`); the phrase in
            scrollback, a file preview or a shell banner is not the dialog.
-        2. **Workspace trust dialog** – shows "Yes, I trust this folder".
+        2. **Workspace trust dialog** – shows "Yes, I trust this folder" (or "Yes, I trust this
+           repository" in a git worktree).
            Older releases preselect "Yes"; v2.1.250 preselects "No, exit".
            The handler moves to "Yes" only when needed, then presses ``Enter``.
         3. **Bedrock model-upgrade nudge** – offers to repoint a pinned
@@ -1749,8 +1752,9 @@ class ClaudeCodeProvider(BaseProvider):
                 # default to "No, exit". Inspect the latest matching option line
                 # so we remain compatible with both layouts. The prompt's prior
                 # rendering can remain in scrollback, hence rfind rather than
-                # examining the first occurrence.
-                trust_pos = clean_output.rfind("Yes, I trust this folder")
+                # examining the first occurrence. Both labels count: the folder row and the
+                # repository row (2.1.354 in a git worktree).
+                trust_pos = [m.start() for m in re.finditer(TRUST_PROMPT_PATTERN, clean_output)][-1]
                 line_start = clean_output.rfind("\n", 0, trust_pos) + 1
                 line_end = clean_output.find("\n", trust_pos)
                 if line_end == -1:
