@@ -116,6 +116,9 @@ IDLE_PROMPT_PATTERN_LOG = r"\x1b\[38;5;\d+m\[.+?\].*\x1b\[38;5;\d+m>\s*\x1b\[\d*
 # =============================================================================
 
 _PROGRAM_STATUS_PATTERN = re.compile(r"\x1b\]\s*7501\s*;([^\x07\x1b]*)(?:\x07|\x1b\\)")
+# The longest unterminated OSC sequence kept from one FIFO read for the next
+# (see KiroCliProvider.record_status_chunk).
+_OSC_CARRY_MAX = 4096
 
 
 def _program_status(payload: str) -> dict[str, str]:
@@ -611,6 +614,12 @@ class KiroCliProvider(BaseProvider):
         # The cached result of the exit check (see _exited_to_shell).
         self._exit_checked_at: Optional[float] = None
         self._exited = False
+        # Kiro's latest OSC 7501 report, read from each chunk before the status monitor crops its
+        # rolling buffer (see record_status_chunk), and the report count when CAO last sent input.
+        self._kiro_report: Optional[Tuple[int, Dict[str, str]]] = None
+        self._kiro_report_count = 0
+        self._kiro_reports_at_input = 0
+        self._osc_carry = ""
         self._agent_profile = agent_profile
         self._engine = resolve_kiro_engine(persisted=engine)
         self._model = model
@@ -687,6 +696,56 @@ class KiroCliProvider(BaseProvider):
         """Track that input was sent, enabling separator-free completion detection."""
         super().mark_input_received()
         self._input_received = True
+        # terminal_service calls this before it pastes, so every report counted after this
+        # belongs to the turn the message starts (or a later one).
+        self._kiro_reports_at_input = self._kiro_report_count
+
+    def record_status_chunk(self, chunk: str, epoch: int) -> None:
+        """Remember Kiro's latest OSC 7501 report before the status monitor crops its buffer.
+
+        The rolling buffer keeps the last ``state_buffer_max`` bytes, and a full-screen redraw
+        (tmux attach or resize) can push the last report out of it while Kiro sends no new one:
+        Kiro sends each report once and repeats it only on SIGCONT. get_status uses the report
+        remembered here when the buffer holds none (#1827). Runs under the monitor lock for
+        every chunk, so it only parses and stores. ``epoch`` is not used: a buffer reset does not
+        change what Kiro last reported.
+        """
+        data = self._osc_carry + chunk
+        for match in _PROGRAM_STATUS_PATTERN.finditer(data):
+            fields = _program_status(match.group(1))
+            if "state" not in fields or "id" in fields or fields.get("app") != "kiro-cli":
+                continue
+            self._kiro_report_count += 1
+            self._kiro_report = (
+                None if fields["state"] == "clear" else (self._kiro_report_count, fields)
+            )
+        # Keep a report split across FIFO reads for the next chunk.
+        start = data.rfind("\x1b]")
+        if start != -1 and not re.search(r"\x07|\x1b\\", data[start + 2 :]):
+            self._osc_carry = data[start:][-_OSC_CARRY_MAX:]
+        elif data.endswith("\x1b"):
+            self._osc_carry = "\x1b"
+        else:
+            self._osc_carry = ""
+
+    def _forget_kiro_report(self) -> None:
+        """Drop the remembered report: Kiro has exited, or a new launch starts."""
+        self._kiro_report = None
+        self._osc_carry = ""
+
+    def _remembered_turn_end(self) -> Optional[str]:
+        """Return the state of a remembered done, error or idle report sent after the last input.
+
+        A report from before the last input belongs to an earlier turn and is not returned.
+        """
+        remembered = self._kiro_report
+        if remembered is None:
+            return None
+        count, fields = remembered
+        if count <= self._kiro_reports_at_input:
+            return None
+        state = fields["state"]
+        return state if state in _KIRO_TURN_END_STATUS else None
 
     @property
     def extraction_tail_lines(self) -> int:
@@ -760,6 +819,8 @@ class KiroCliProvider(BaseProvider):
         from cli_agent_orchestrator.services.status_monitor import status_monitor
 
         v3 = self._engine == KiroEngine.V3
+        # A report from an earlier kiro-cli in this pane says nothing about the new launch.
+        self._forget_kiro_report()
 
         # Step 1: Wait for shell prompt to appear in the tmux window
         # This ensures the terminal is ready before we send commands
@@ -1553,7 +1614,9 @@ class KiroCliProvider(BaseProvider):
         6. Kiro's last OSC 7501 report is done, error or idle from kiro-cli (#1827), and a
            prompt or placeholder is drawn after it → COMPLETED, ERROR or IDLE; a done or error
            report with nothing drawn after it yet → PROCESSING. Reports with an ``id`` (Kiro's
-           children) are ignored everywhere.
+           children) are ignored everywhere. With no kiro-cli report left in the buffer, the
+           latest done, error or idle report read from the stream after the last input decides
+           (record_status_chunk).
         7. Green arrow + prompt visible → COMPLETED (response ready)
         8. Only prompt visible → IDLE (waiting for input)
 
@@ -1745,6 +1808,8 @@ class KiroCliProvider(BaseProvider):
         # lines, unless Kiro's last report says the prompt has ended.
         if not has_idle_prompt and not has_new_tui_idle:
             if self._initialized and self.shell_baseline and self._exited_to_shell():
+                # Kiro exited, also when it crashed and sent no clear report (#1827).
+                self._forget_kiro_report()
                 return TerminalStatus.IDLE
             if not kiro_reports_unblocked:
                 dialog_region = "\n".join(lines[-PERMISSION_DIALOG_BOTTOM_LINES:])
@@ -1813,6 +1878,21 @@ class KiroCliProvider(BaseProvider):
                 return _KIRO_TURN_END_STATUS[state]
             if state != "idle":
                 return TerminalStatus.PROCESSING
+
+        # Check 3c (#1827): the buffer holds no report from kiro-cli, but Kiro sent a done, error
+        # or idle report after the last input, and it has left the buffer: the rolling-buffer cap
+        # or a full-screen redraw (tmux attach, resize) pushed it out, and Kiro does not send it
+        # again. A prompt or placeholder is drawn (Check 3 returned otherwise), so the frame is
+        # complete. A remembered working or blocked report is not used here: the screen rules
+        # decide those, so a Kiro that stops reporting cannot hold a terminal busy. A pane back
+        # at the shell forgets the report.
+        if not any(fields.get("app") == "kiro-cli" for _, fields in reports):
+            remembered = self._remembered_turn_end()
+            if remembered is not None:
+                if self._initialized and self.shell_baseline and self._exited_to_shell():
+                    self._forget_kiro_report()
+                else:
+                    return _KIRO_TURN_END_STATUS[remembered]
 
         # Check 4: Look for completed response (green arrow indicates agent output)
         # Must verify that an idle prompt appears AFTER the response

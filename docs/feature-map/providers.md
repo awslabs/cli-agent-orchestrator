@@ -264,8 +264,9 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 - **Kiro's turn status comes from its OSC 7501 report, not the footer.** A `done`,
   `error` or cancelled (`idle`) report followed by the placeholder reads COMPLETED, ERROR or
-  IDLE (`providers/kiro_cli.py`, Check 3b). The footer and green-arrow rules run only when the
-  buffer has no report, and reply extraction still reads the footer. Replay a stream with
+  IDLE (`providers/kiro_cli.py`, Check 3b). A report that has left the rolling buffer still
+  counts if it came after the last input (`record_status_chunk`, Check 3c). The footer and
+  green-arrow rules run only when there is no report, and reply extraction still reads the footer. Replay a stream with
   `uv run pytest test/providers/test_kiro_cli_7501_replay.py`; after an intended status change,
   rewrite the pinned statuses with `uv run python -m test.providers.kiro_7501_replay` and read
   the diff.

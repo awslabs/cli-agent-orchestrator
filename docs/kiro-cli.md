@@ -539,6 +539,10 @@ state changes: `working`, `blocked:kind=permission` or `blocked:kind=question`, 
 - `done` → COMPLETED, `error` → ERROR, `idle` after a cancelled turn → IDLE, each once Kiro
   has drawn its prompt or placeholder after the report. Before that a `done` or `error` turn
   reads PROCESSING.
+- When the `done`, `error` or `idle` report has left the 32 KB rolling buffer (a long redraw on
+  tmux attach or resize), the provider uses the latest report it read from the stream, if Kiro
+  sent it after the last message CAO sent. It forgets it on a `clear` report, on a relaunch and
+  when the pane is back at the shell.
 - Reports with an `id` field are Kiro's reports for its children (crew members, sub-agents) and
   are ignored. Error texts in `ERROR_INDICATORS`, open dialogs and a pane back at the shell are
   checked first, as before.
