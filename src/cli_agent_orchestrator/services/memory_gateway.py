@@ -334,7 +334,11 @@ async def _write_receipt(
                 result_bytes=size,
                 **asked,
             )
-            service._blank_usage_receipts(*notes, attempts=1)
+            # The receipt names only the first NOTES_PER_EVENT notes; older receipts are
+            # blanked by the forget itself.
+            service._blank_usage_receipts(
+                *notes[: memory_usage_receipt.NOTES_PER_EVENT], attempts=1
+            )
 
         job = asyncio.ensure_future(asyncio.to_thread(write))
         done, _ = await asyncio.wait({job}, timeout=memory_usage_receipt.BUSY_TIMEOUT_MS / 1000)

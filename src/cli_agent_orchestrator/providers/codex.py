@@ -25,7 +25,11 @@ from cli_agent_orchestrator.constants import (
 )
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.providers.base import BaseProvider, ProviderExitedError
+from cli_agent_orchestrator.providers.base import (
+    BaseProvider,
+    ComposerPasteToken,
+    ProviderExitedError,
+)
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
@@ -592,6 +596,36 @@ def _include_background_notice(lines: list[str], start: int) -> int:
     if preceding >= 0 and _is_completion_footer(lines[preceding], BARE_CLOCK_FOOTER_VERSIONS[1]):
         return notice
     return start
+
+
+def _composer_between_rules(lines: list[str]) -> Optional[str]:
+    """Codex 0.177's box: the ``›`` row and its continuation between the last two rules.
+
+    Below the lower rule there is only the status row, and the shortcuts hint
+    while the box is empty: indented rows with a `` · ``. Between the rules,
+    every row after the ``›`` row is an indented continuation. Anything else,
+    such as an old turn between two rules with a prompt below them, is not this
+    layout: None. Read first: on a half-empty pane the box is not in the last
+    rows the footer scan looks at, and on a full one that scan would count the
+    lower rule as draft text.
+    """
+    rules = [index for index, line in enumerate(lines) if re.fullmatch(r"─{3,}", line.strip())]
+    below = [line for line in lines[rules[-1] + 1 :] if line.strip()] if rules else []
+    if len(rules) < 2 or not 1 <= len(below) <= 2:
+        return None
+    if not all(re.match(r"  \S.* · ", line) for line in below):
+        return None
+    rows = [line for line in lines[rules[-2] + 1 : rules[-1]] if line.strip()]
+    body = [line.strip() for line in rows]
+    if not body or not re.match(IDLE_PROMPT_PATTERN, body[0]):
+        return None
+    if not all(row[:1].isspace() for row in rows[1:]):
+        return None
+    if re.match(STARTUP_IDLE_PLACEHOLDER_PATTERN, body[0]):
+        return ""
+    text = "\n".join([re.sub(rf"^{IDLE_PROMPT_PATTERN}\s*", "", body[0])] + body[1:]).strip()
+    token = re.fullmatch(r"\[Pasted Content (\d+) chars\]", text)
+    return ComposerPasteToken(text, int(token.group(1)), "chars") if token else text
 
 
 def _find_bordered_idle_composer(lines: list[str], end: int) -> Optional[int]:
@@ -3303,6 +3337,9 @@ class CodexProvider(BaseProvider):
         copy; this text capture cannot prove the exact boundary otherwise.
         """
         lines = rendered_pane.splitlines()
+        boxed = _composer_between_rules(lines)
+        if boxed is not None:
+            return boxed
         footer_index = _tui_status_bar_start(lines)
         if footer_index is None:
             return None

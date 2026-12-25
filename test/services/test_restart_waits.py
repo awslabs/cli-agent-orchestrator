@@ -336,7 +336,7 @@ class TestAReply:
         for text in ("first", "second"):
             _send(S, W, text)
         for _ in range(2):
-            _type_next(busy, W)
+            _type_next(busy, W, worked=False)
         with _stops_after(after, nth):
             _send(W, S, "answer")
 
@@ -581,7 +581,7 @@ class TestClosing:
         for text in ("first", "second"):
             _send(S, W, text)
         for _ in range(2):
-            _type_next(busy, W)
+            _type_next(busy, W, worked=False)
         with _stops_after("close_delegation_edge_with_message", 2):
             if end == "idle":
                 _stop(busy, W)

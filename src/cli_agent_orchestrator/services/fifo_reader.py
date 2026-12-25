@@ -134,7 +134,54 @@ def _frame_rows(text: str) -> List[str]:
     return rows
 
 
-def _fifo_reached_frame(screen_text: Optional[str], pane_text: str, fifo_buffer: str = "") -> bool:
+def _strip_reattach_seed(seed_text: str, pane_text: str) -> str:
+    """Drop the pane rows already visible when a surviving pipe re-attached.
+
+    A re-attached pipe-pane never carried pre-restart lines, so comparing the
+    full pane tail against the new FIFO stream rejects a working pipe after
+    even one new line (issue #1997). Only exact leading context rows (plus the
+    matching prefix of the boundary row) are stripped; every post-reattach row
+    remains subject to ``_fifo_reached_frame``'s stall checks.
+    """
+    seed_rows = _frame_rows(seed_text)
+    pane_rows = _frame_rows(pane_text)
+    if not seed_rows or not pane_rows:
+        return pane_text
+    context = seed_rows[:-1]
+    boundary = seed_rows[-1]
+    for offset in range(len(context) + 1):
+        prefix = context[offset:]
+        # When pre-reattach context exists, require at least one exact context
+        # row after top scroll-off so a lone matching prompt cannot strip new
+        # output; for a one-row seed (offset == 0), callers check the full pane
+        # first before falling back to stripping.
+        if offset > 0 and not prefix:
+            continue
+        prefix_len = len(prefix)
+        if prefix_len >= len(pane_rows) or pane_rows[:prefix_len] != prefix:
+            continue
+        row = pane_rows[prefix_len]
+        tail = pane_rows[prefix_len + 1 :]
+        if row == boundary:
+            remaining = tail
+        elif row.startswith(boundary):
+            remainder = row[len(boundary) :].lstrip()
+            remaining = [remainder, *tail] if remainder else tail
+        else:
+            remaining = pane_rows[prefix_len:]
+        # Never collapse a pane that still equals the seed to empty, or
+        # _fifo_reached_frame would return True for any stale FIFO side.
+        return "\n".join(remaining) if remaining else pane_text
+    return pane_text
+
+
+def _fifo_reached_frame(
+    screen_text: Optional[str],
+    pane_text: str,
+    fifo_buffer: str = "",
+    *,
+    require_two_row_anchor: bool = False,
+) -> bool:
     """Has the FIFO side reached the live pane's current frame?
 
     Row-anchored on the pane's TRAILING rows only — the last
@@ -164,6 +211,10 @@ def _fifo_reached_frame(screen_text: Optional[str], pane_text: str, fifo_buffer:
     sits above it, and latching that frame would hide the exact stall this
     watchdog exists to catch.
 
+    When ``require_two_row_anchor`` is True (the reattach-seed-stripped fallback),
+    even a window covering the whole pane must anchor at least two non-blank
+    rows; a stripped single prompt row cannot claim the ``clear`` exemption.
+
     A False here never strikes a delivering pipe: the caller only uses it to
     decide whether a byte-arrived interval may re-baseline.
     """
@@ -188,8 +239,12 @@ def _fifo_reached_frame(screen_text: Optional[str], pane_text: str, fifo_buffer:
     k = min(len(pane_rows), len(side_rows))
     window = pane_rows[-k:]
     anchored = sum(1 for row in window if row)
-    if side_rows[-k:] == window and (k == len(pane_rows) or anchored >= 2):
+    if side_rows[-k:] == window and (
+        anchored >= 2 or (not require_two_row_anchor and k == len(pane_rows))
+    ):
         return True
+    if require_two_row_anchor and anchored < 2:
+        return False
     folded_window = _strip_ws("\n".join(window))
     if len(folded_window) < PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED:
         return False
@@ -314,6 +369,10 @@ class FifoManager:
         self._rearm: Dict[str, RearmPipe] = {}
         self._fifo_buffer_probe: Dict[str, FifoBufferProbe] = {}
         self._fifo_screen_probe: Dict[str, FifoScreenProbe] = {}
+        # Pre-reattach pane snapshot for survivors (cold_start_check=False) so
+        # lines printed before restart are excluded from _fifo_reached_frame
+        # comparisons (issue #1997).
+        self._reattach_seed: Dict[str, str] = {}
         # Per-terminal watchdog bookkeeping: (last_pane_content, last_check_monotonic,
         # consecutive_diverging_checks). The full tail string (not a hash) is
         # stored so an accidental hash collision can never mask a real stall.
@@ -355,8 +414,9 @@ class FifoManager:
         When ``cold_start_check=False`` (e.g., re-attaching a surviving pane
         after a server restart), ``_ever_delivered`` is seeded ``True`` so an
         idle pane with pre-existing content does not trigger cold-start tail
-        replays or get dropped from the watchdog; the divergence check still
-        protects against real stalls.
+        replays or get dropped from the watchdog, and the current pane snapshot
+        is recorded so pre-restart rows are excluded from frame-reach checks
+        (issue #1997); the divergence check still protects against real stalls.
 
         Returns ``True`` if a new reader was created, or ``False`` if a reader
         already existed for ``terminal_id``.
@@ -364,6 +424,25 @@ class FifoManager:
         fifo_path = FIFO_DIR / f"{terminal_id}.fifo"
 
         enroll = pane_probe is not None and rearm is not None
+
+        with self._lock:
+            if terminal_id in self._readers:
+                return False
+
+        # Capture the pre-reattach pane outside self._lock before starting the
+        # reader so a redundant attach never probes and slow tmux calls never
+        # block other terminals.
+        reattach_seed: Optional[str] = None
+        if not cold_start_check and pane_probe is not None:
+            try:
+                reattach_seed = pane_probe()
+            except Exception:
+                logger.debug(
+                    "reattach seed probe for %s failed; skipping seed capture",
+                    terminal_id,
+                    exc_info=True,
+                )
+                reattach_seed = None
 
         with self._lock:
             if terminal_id in self._readers:
@@ -393,6 +472,8 @@ class FifoManager:
                 self._fifo_buffer_probe[terminal_id] = fifo_buffer_probe
             if fifo_screen_probe is not None:
                 self._fifo_screen_probe[terminal_id] = fifo_screen_probe
+            if reattach_seed:
+                self._reattach_seed[terminal_id] = reattach_seed
             thread.start()
 
         if enroll:
@@ -429,6 +510,7 @@ class FifoManager:
             self._rearm.pop(terminal_id, None)
             self._fifo_buffer_probe.pop(terminal_id, None)
             self._fifo_screen_probe.pop(terminal_id, None)
+            self._reattach_seed.pop(terminal_id, None)
             self._liveness.pop(terminal_id, None)
             self._last_data_at.pop(terminal_id, None)
             self._rearm_failures.pop(terminal_id, None)
@@ -762,6 +844,7 @@ class FifoManager:
                     self._rearm.pop(terminal_id, None)
                     self._fifo_buffer_probe.pop(terminal_id, None)
                     self._fifo_screen_probe.pop(terminal_id, None)
+                    self._reattach_seed.pop(terminal_id, None)
                     self._liveness.pop(terminal_id, None)
                     self._rearm_failures.pop(terminal_id, None)
                     self._registered_at.pop(terminal_id, None)
@@ -812,6 +895,7 @@ class FifoManager:
             prev = self._liveness.get(terminal_id)
             ever_delivered = self._ever_delivered.get(terminal_id, True)
             registered_at = self._registered_at.get(terminal_id)
+            reattach_seed = self._reattach_seed.get(terminal_id)
             baseline_content: Optional[str] = None
             last_check_at = 0.0
             strikes = 0
@@ -860,6 +944,20 @@ class FifoManager:
                     fifo_buffer = None
                 if fifo_buffer is not None:
                     frame_reached = _fifo_reached_frame(None, content, fifo_buffer)
+            if frame_reached is False and reattach_seed:
+                # Check the unstripped pane first so a one-row seed never strips
+                # a prompt the FIFO already carries after `clear`. A stripped
+                # pane must anchor at least two non-blank rows so a repeated
+                # prompt cannot pass the #711 one-row guard.
+                frame_pane = _strip_reattach_seed(reattach_seed, content)
+                if frame_pane != content:
+                    frame_reached = (
+                        _fifo_reached_frame(screen_text, frame_pane, require_two_row_anchor=True)
+                        if screen_text is not None
+                        else _fifo_reached_frame(
+                            None, frame_pane, fifo_buffer or "", require_two_row_anchor=True
+                        )
+                    )
 
         do_rearm = False
         cold_start = False
@@ -907,6 +1005,7 @@ class FifoManager:
                     self._rearm.pop(terminal_id, None)
                     self._fifo_buffer_probe.pop(terminal_id, None)
                     self._fifo_screen_probe.pop(terminal_id, None)
+                    self._reattach_seed.pop(terminal_id, None)
                     self._liveness.pop(terminal_id, None)
                     self._rearm_failures.pop(terminal_id, None)
                     self._registered_at.pop(terminal_id, None)
@@ -1078,6 +1177,7 @@ class FifoManager:
                     self._rearm.pop(terminal_id, None)
                     self._fifo_buffer_probe.pop(terminal_id, None)
                     self._fifo_screen_probe.pop(terminal_id, None)
+                    self._reattach_seed.pop(terminal_id, None)
                     self._liveness.pop(terminal_id, None)
                     self._rearm_failures.pop(terminal_id, None)
                     self._registered_at.pop(terminal_id, None)

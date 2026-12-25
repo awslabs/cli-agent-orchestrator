@@ -1,10 +1,30 @@
 """Helpers for managing CAO environment variables."""
 
-from string import Template
+import re
+from collections.abc import Mapping
 
 from dotenv import dotenv_values, set_key, unset_key
 
 from cli_agent_orchestrator.constants import CAO_ENV_FILE
+
+# ``${VAR}``, or its escape ``$${VAR}`` (exactly two dollar signs).
+PLACEHOLDER_RE = re.compile(r"(?P<escape>(?<!\$)\$)?\$\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def substitute_placeholders(text: str, values: Mapping[str, str]) -> str:
+    """Replace each ``${VAR}`` in ``text`` whose name is in ``values``.
+
+    ``$VAR`` and ``$$`` stay as written: a profile body is a prompt, and there
+    they are shell code or a variable's name. ``string.Template`` replaces them
+    too. ``$${VAR}`` gives a literal ``${VAR}``.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        if match["escape"]:
+            return match[0][1:]
+        return values.get(match["name"], match[0])
+
+    return PLACEHOLDER_RE.sub(replace, text)
 
 
 def load_env_vars() -> dict[str, str]:
@@ -18,7 +38,7 @@ def load_env_vars() -> dict[str, str]:
 
 def resolve_env_vars(raw_text: str) -> str:
     """Resolve ``${VAR}`` placeholders from the managed CAO .env file."""
-    return Template(raw_text).safe_substitute(load_env_vars())
+    return substitute_placeholders(raw_text, load_env_vars())
 
 
 def set_env_var(key: str, value: str) -> None:

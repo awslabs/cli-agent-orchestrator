@@ -7,7 +7,7 @@ worker idle forever. These cover the confirm + re-submit logic that closes it.
 """
 
 import threading
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -144,7 +144,7 @@ class TestRedeliverDroppedMessageHelper:
             mgr.get_provider.side_effect = ValueError("Terminal t1 not found")
             started = ts.redeliver_dropped_message("t1", "Analyze the logs", 1)
         assert started is False
-        box.assert_called_once_with("t1", "Analyze the logs")
+        box.assert_called_once_with("t1", "Analyze the logs", ANY)
         key.assert_called_once_with("t1", "Enter")
         send.assert_not_called()
 

@@ -6018,6 +6018,37 @@ def count_open_edges_by_caller() -> Dict[str, int]:
         return {caller_id: int(count) for caller_id, count in rows}
 
 
+def was_asked_something_else(edge: DelegationEdge) -> bool:
+    """True if the worker's last answer may not be for ``edge``, whose wait has started.
+
+    Either another wait on the worker, or an older one of the worker itself, still
+    had no reply when this one started. Or this wait was opened late, after the
+    worker had its first task and then another message.
+    """
+    with SessionLocal() as db:
+        other, start = DelegationEdgeModel, edge.delivered_at
+        at_the_same_time = (
+            db.query(other.id)
+            .outerjoin(InboxModel, InboxModel.id == other.reply_message_id)
+            .filter(
+                or_(
+                    and_(other.worker_id == edge.worker_id, other.delivered_at.isnot(None)),
+                    and_(other.caller_id == edge.worker_id, other.created_at < start),
+                ),
+                other.id != edge.id,
+                or_(other.closed_at.is_(None), other.closed_at > start),
+                or_(InboxModel.id.is_(None), InboxModel.created_at > start),
+            )
+        )
+        since_the_task = db.query(InboxModel.id).filter(
+            InboxModel.receiver_id == edge.worker_id,
+            InboxModel.status == MessageStatus.DELIVERED.value,
+            InboxModel.created_at < edge.created_at,
+        )
+        late = edge.message_id is None and since_the_task.first()
+        return bool(late or at_the_same_time.first())
+
+
 def find_any_edge(caller_id: str, worker_id: str) -> Optional[DelegationEdge]:
     """The oldest edge caller -> worker in any state, open or closed."""
     with SessionLocal() as db:

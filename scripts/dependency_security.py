@@ -1197,13 +1197,15 @@ def _npm_runtime_closure(
 def shipped_hermes_page_set(root: Path) -> set[tuple[str, str]]:
     """The packages the Hermes plugin page loads at runtime, at this lockfile's versions.
 
-    ``plugin.js`` is shipped as written (no build), so what it ships is what it imports: every
-    static ``import``/``export ... from`` specifier. The versions are this lockfile's (the
-    page's tests run against them; Hermes supplies the real modules, so this is conservative),
-    and each imported package brings its locked runtime closure (``_npm_runtime_closure``).
-    An import the gate cannot read whole (``_hermes_page_specifiers``) or a relative import
-    cannot be attributed and is refused, and so is a bare import this lockfile does not install
-    unless the host supplies it.
+    ``plugin.js`` is built from ``apps/cao-shelf/hermes/ui`` by Vite and committed as
+    ``apps/cao-shelf/hermes/desktop/plugin.js``. This function reads the runtime imports of
+    that committed output (every static ``import``/``export ... from`` specifier) so the
+    dependency gate can verify that only allowed packages reach the page. The versions are
+    this lockfile's (the page's tests run against them; Hermes supplies the real modules, so
+    this is conservative), and each imported package brings its locked runtime closure
+    (``_npm_runtime_closure``). An import the gate cannot read whole
+    (``_hermes_page_specifiers``) or a relative import cannot be attributed and is refused,
+    and so is a bare import this lockfile does not install unless the host supplies it.
     """
     source = (root / HERMES_PAGE_FILE).read_text(encoding="utf-8")
     specifiers = _hermes_page_specifiers(source)
@@ -1252,6 +1254,10 @@ def _producers(root: Path, policy: dict | None = None) -> dict[str, tuple[str, o
         "apps/cao-shelf/kiro-crew/ui/package-lock.json": (
             "bundled-packages.json",
             bundled("apps/cao-shelf/kiro-crew/ui"),
+        ),
+        "apps/cao-shelf/hermes/ui/package-lock.json": (
+            "bundled-packages.json",
+            bundled("apps/cao-shelf/hermes/ui"),
         ),
         HERMES_PAGE_LOCKFILE: ("plugin.js runtime imports", lambda: shipped_hermes_page_set(root)),
         PR_REVIEW_TOOL_LOCKFILE: (
