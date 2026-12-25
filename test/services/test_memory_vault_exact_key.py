@@ -4,7 +4,12 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from cli_agent_orchestrator.clients.database import Base, MemoryRelationshipModel, VaultNoteModel
+from cli_agent_orchestrator.clients.database import (
+    Base,
+    MemoryRelationshipModel,
+    MemoryUsageNoteModel,
+    VaultNoteModel,
+)
 from cli_agent_orchestrator.services import (
     memory_relationship_service,
     memory_service,
@@ -238,3 +243,72 @@ async def test_forgetting_a_key_no_note_has_reports_it_absent(open_vault, exclud
 
     assert result.action == "absent"
     assert excluded_keys() == set()
+
+
+@pytest.mark.asyncio
+async def test_related_walks_from_the_note_stored_under_the_given_key(open_vault, tmp_path):
+    first, second = ("---\ncao: {key: %s}\n---\nPlain." % key for key in ("first", "second"))
+    service = open_vault(
+        {
+            "Double": f"{DOUBLE} [[First]]",
+            "Single": f"{SINGLE} [[Second]]",
+            "First": first,
+            "Second": second,
+        }
+    )
+
+    for scope in ("global", None):
+        for key, neighbour in (("my--key", "first"), ("my-key", "second")):
+            result = await service.related(
+                key, scope=scope, terminal_context={"cwd": str(tmp_path)}
+            )
+            assert (result["key"], [item["key"] for item in result["neighbours"]]) == (
+                key,
+                [neighbour],
+            )
+
+
+@pytest.mark.asyncio
+async def test_related_falls_back_to_the_sanitised_key(open_vault):
+    """Pins existing behavior."""
+    service = open_vault(
+        {"Single": f"{SINGLE} [[Other]]", "Other": "---\ncao: {key: other}\n---\nPlain."}
+    )
+
+    result = await service.related("My--Key", scope="global")
+
+    assert (result["key"], [item["key"] for item in result["neighbours"]]) == ("my-key", ["other"])
+
+
+@pytest.mark.asyncio
+async def test_forgetting_an_absent_key_blanks_the_receipts_of_both_its_forms(open_vault, engine):
+    service = open_vault({"Other": "---\ncao: {key: other}\n---\nPlain."})
+    with sessionmaker(bind=engine)() as db:
+        for position, key in enumerate(("my--key", "my-key", "other")):
+            db.add(
+                MemoryUsageNoteModel(
+                    event_id=1, position=position, key=key, scope="global", source_kind="vault"
+                )
+            )
+        db.commit()
+
+    result = await service.forget("my--key", scope="global")
+
+    assert result.action == "absent"
+    with sessionmaker(bind=engine)() as db:
+        notes = db.query(MemoryUsageNoteModel).order_by(MemoryUsageNoteModel.position)
+        assert [note.key for note in notes] == ["", "", "other"]
+
+
+@pytest.mark.parametrize("origins", [("vault",), ["vault"], ("vault", "human")])
+def test_a_vault_purge_matches_the_stored_key_whatever_origins_it_selects(
+    open_vault, vault_edges, engine, origins
+):
+    other = "---\ncao: {key: other}\n---\nPlain."
+    open_vault({"Double": f"{DOUBLE} [[Other]]", "Single": f"{SINGLE} [[Other]]", "Other": other})
+    service = memory_relationship_service.MemoryRelationshipService(sessionmaker(bind=engine))
+
+    removed = service.purge_for_key("global", None, "my--key", origins=origins, source_kind="vault")
+
+    assert removed == 1
+    assert vault_edges() == {("my-key", "other", "active")}

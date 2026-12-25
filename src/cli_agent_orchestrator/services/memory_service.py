@@ -4525,7 +4525,7 @@ class MemoryService:
         matches = []
         for candidate_scope in candidate_scopes:
             memory = await self.read_exact_key(
-                canonical,
+                key,
                 scope=candidate_scope,
                 terminal_context=terminal_context,
                 record_access=False,
@@ -4538,13 +4538,14 @@ class MemoryService:
                 "error_kind": "not_found",
                 "error": f"memory not found: {canonical}",
             }
+        matches = _prefer_given_key(matches, key)
         identities = {(memory.scope, self._effective_scope_id(memory)) for memory in matches}
         if scope is None and len(identities) > 1:
             scopes = list(dict.fromkeys(memory.scope for memory in matches))
             return {
                 "success": False,
                 "error_kind": "ambiguous_scope",
-                "error": f"memory key is present in multiple scopes: {canonical}",
+                "error": f"memory key is present in multiple scopes: {matches[0].key}",
                 "scopes": scopes,
             }
 
@@ -4557,11 +4558,12 @@ class MemoryService:
         walked = MemoryRelationshipService(self._db_session_factory).neighbours(
             source.scope,
             source_scope_id,
-            [canonical],
+            [source.key],
             direction=direction,
             types=types,
             depth=depth,
             limit=min(max(limit * 4, 64), 400),
+            source_kind=source.source_kind,
         )
         available_by_key = {}
         for neighbour_key in dict.fromkeys(edge.neighbour_key for edge in walked):
@@ -4574,7 +4576,7 @@ class MemoryService:
             )
             if memory is not None:
                 available_by_key[memory.key] = memory
-        reached = {canonical}
+        reached = {source.key}
         edges: list[dict[str, Any]] = []
         neighbours: list[dict[str, Any]] = []
         emitted_neighbours: set[str] = set()
@@ -6817,6 +6819,7 @@ class MemoryService:
                             scope_id,
                             key,
                             origins=("vault",),
+                            source_kind="vault",
                             db=db,
                             audit_sink=deferred_relationship_audits,
                         )

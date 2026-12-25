@@ -1007,11 +1007,12 @@ class MemoryRelationshipService:
         key: str,
         spare_origins: tuple[str, ...],
         origins: tuple[str, ...] | None,
+        source_kind: str = "native",
     ) -> list[Any]:
         """The rows ``purge_for_key`` removes: ``key`` at either end, origin selected."""
         from sqlalchemy import or_
 
-        k = self._endpoint_key(key, vault=origins == ("vault",))
+        k = self._endpoint_key(key, vault=source_kind == "vault")
         filters = [
             MemoryRelationshipModel.scope == scope,
             MemoryRelationshipModel.scope_id == self._to_sentinel(scope_id),
@@ -1047,6 +1048,7 @@ class MemoryRelationshipService:
         *,
         spare_origins: tuple[str, ...] = ("vault",),
         origins: tuple[str, ...] | None = None,
+        source_kind: str = "native",
         db: Any = None,
         audit_sink: Optional[List[Callable[[], None]]] = None,
     ) -> int:
@@ -1068,6 +1070,9 @@ class MemoryRelationshipService:
         It lets vault forget deindex vault edges without touching a native
         memory that shares the same key and scope.
 
+        ``source_kind`` says which note ``key`` names. Pass ``"vault"`` for a
+        vault note, whose key is matched as stored; any other key is sanitised.
+
         This is a HARD delete, not the ``soft_delete`` status transition: a
         soft-deleted row is a curation record ABOUT a live memory, whereas here
         the endpoint itself is gone and the row can never become meaningful
@@ -1079,12 +1084,12 @@ class MemoryRelationshipService:
         purge. Both directions are covered: an edge INTO the forgotten key is
         just as dangling as one out of it.
         """
-        k = self._endpoint_key(key, vault=origins == ("vault",))
+        k = self._endpoint_key(key, vault=source_kind == "vault")
         sentinel = self._to_sentinel(scope_id)
         owns_session = db is None
         session = self._session_factory() if owns_session else db
         try:
-            filters = self._key_filters(scope, scope_id, key, spare_origins, origins)
+            filters = self._key_filters(scope, scope_id, key, spare_origins, origins, source_kind)
             rows = session.query(MemoryRelationshipModel).filter(*filters).all()
             if not rows:
                 return 0
@@ -1348,8 +1353,12 @@ class MemoryRelationshipService:
         statuses: Sequence[str] = ("active",),
         depth: int = 1,
         limit: int = 20,
+        source_kind: str = "native",
     ) -> List[NeighbourEdgeDTO]:
-        """Walk relationship edges in either direction, capped at two hops."""
+        """Walk relationship edges in either direction, capped at two hops.
+
+        With ``source_kind="vault"``, ``keys`` are matched as the vault stored them.
+        """
         if direction not in {"in", "out", "both"}:
             raise ValueError("direction must be one of: in, out, both")
         selected_types = list(types) if types is not None else list(VALID_TYPES)
@@ -1362,7 +1371,7 @@ class MemoryRelationshipService:
 
         max_depth = min(max(int(depth), 1), 2)
         sentinel = self._to_sentinel(scope_id)
-        roots = {self._sanitize_key(key) for key in keys}
+        roots = {self._endpoint_key(key, vault=source_kind == "vault") for key in keys}
         visited = set(roots)
         frontier = set(roots)
         walked: List[NeighbourEdgeDTO] = []
