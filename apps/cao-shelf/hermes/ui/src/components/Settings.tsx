@@ -95,7 +95,8 @@ export function Settings({ onClose }: { onClose: () => void }) {
         <Button type="submit" size="sm" disabled={!cfg || busy}>
           Save
         </Button>
-        <Button variant="outline" size="sm" onClick={onClose}>
+        {/* type=button: a button in a form submits it by default, and Close must not save */}
+        <Button type="button" variant="outline" size="sm" onClick={onClose}>
           Close
         </Button>
       </div>

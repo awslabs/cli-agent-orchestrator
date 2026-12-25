@@ -156,7 +156,6 @@ function ShelfPage() {
             <HonestLine data={shelf} />
           </>
         ) : null}
-        {settingsOpen ? <Settings onClose={() => setSettingsOpen(false)} /> : null}
         {!shelf ? (
           <EmptyState title="Reading CAO…" />
         ) : noSnapshot ? (
@@ -200,6 +199,8 @@ function ShelfPage() {
         ) : null}
         {/* keyed by the CAO address: after Settings changes it, the panel reads the new CAO's history */}
         {historyOpen && shelf ? <AllHistory key={cao.base_url} /> : null}
+        {/* below its button, as All history is */}
+        {settingsOpen ? <Settings onClose={() => setSettingsOpen(false)} /> : null}
         {startOpen ? <StartDialog onClose={() => setStartOpen(false)} onNotice={setNotice} /> : null}
       </div>
     </ShelfContext.Provider>

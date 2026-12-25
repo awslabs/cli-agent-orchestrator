@@ -941,8 +941,10 @@ test('settings: a failed config read is shown and Save stays off', async () => {
 test('settings: Close and Escape both close the panel', async () => {
   await mount({ 'GET /shelf': () => shelf(UP, [session('pay')]), 'GET /config': () => CONFIG })
   await click(button('Settings'))
+  await type(document.querySelector('form[aria-label=Settings] input'), 'http://localhost:9999')
   await click(button('Close'))
   assert.equal(document.querySelector('form[aria-label=Settings]'), null)
+  assert.equal(sent('/config').length, 0, 'Close does not save the edit')
   await click(button('Settings'))
   const form = document.querySelector('form[aria-label=Settings]')
   await act(async () => form.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
@@ -954,4 +956,17 @@ test('every tier that holds sessions hidden: the empty state says the tiers are 
   await mount({ 'GET /shelf': () => tiered([session('a')]) })
   await click(tierButton('live'))
   assert.ok(text().includes('No sessions|Start one here, or launch one with cao. The tiers that hold sessions are hidden.'))
+})
+
+test('the status line says "1 terminal" for one, and Settings opens below its button', async () => {
+  const data = tiered([session('a')])
+  data.counts.terminals = 1
+  data.counts.by_status = { processing: 1, waiting_user_answer: 0, idle: 0, error: 0, completed: 0, unknown: 0 }
+  await mount({ 'GET /shelf': () => data, 'GET /config': () => CONFIG })
+  assert.ok(document.querySelector('[data-testid=honest-line]').textContent.startsWith('1 terminal: '))
+  await click(button('Settings'))
+  const form = document.querySelector('form[aria-label=Settings]')
+  const pos = button('Settings').compareDocumentPosition(form)
+  assert.ok(pos & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'the panel follows its button')
+  assert.ok(card('a').compareDocumentPosition(form) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'and the cards')
 })

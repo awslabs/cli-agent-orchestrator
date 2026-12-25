@@ -38,7 +38,7 @@ export function HonestLine({ data }: { data: ShelfResponse }) {
   ]
   return (
     <div className="text-(--ui-text-tertiary)" data-testid="honest-line">
-      {data.counts.terminals} terminals: {s.processing} processing, {s.waiting_user_answer} waiting for you,{' '}
+      {data.counts.terminals} {data.counts.terminals === 1 ? 'terminal' : 'terminals'}: {s.processing} processing, {s.waiting_user_answer} waiting for you,{' '}
       {extra.filter(([n]) => n > 0).map(([n, word]) => `${n} ${word}, `).join('')}
       {s.idle} idle. Idle is not running.
     </div>

@@ -816,7 +816,7 @@ function Settings({ onClose }) {
         saved ? /* @__PURE__ */ jsx("div", { role: "status", children: "Saved." }) : null,
         /* @__PURE__ */ jsxs("div", { className: "flex gap-2", children: [
           /* @__PURE__ */ jsx(Button, { type: "submit", size: "sm", disabled: !cfg || busy, children: "Save" }),
-          /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", onClick: onClose, children: "Close" })
+          /* @__PURE__ */ jsx(Button, { type: "button", variant: "outline", size: "sm", onClick: onClose, children: "Close" })
         ] })
       ]
     }
@@ -989,7 +989,9 @@ function HonestLine({ data }) {
   ];
   return /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-tertiary)", "data-testid": "honest-line", children: [
     data.counts.terminals,
-    " terminals: ",
+    " ",
+    data.counts.terminals === 1 ? "terminal" : "terminals",
+    ": ",
     s.processing,
     " processing, ",
     s.waiting_user_answer,
@@ -1103,7 +1105,6 @@ function ShelfPage() {
       /* @__PURE__ */ jsx(TierToggles, { data: shelf, visible: tiers, onToggle: toggle }),
       /* @__PURE__ */ jsx(HonestLine, { data: shelf })
     ] }) : null,
-    settingsOpen ? /* @__PURE__ */ jsx(Settings, { onClose: () => setSettingsOpen(false) }) : null,
     !shelf ? /* @__PURE__ */ jsx(EmptyState, { title: "Reading CAO…" }) : noSnapshot ? /* @__PURE__ */ jsx(
       EmptyState,
       {
@@ -1136,6 +1137,7 @@ function ShelfPage() {
       ] })
     ) : null,
     historyOpen && shelf ? /* @__PURE__ */ jsx(AllHistory, {}, cao.base_url) : null,
+    settingsOpen ? /* @__PURE__ */ jsx(Settings, { onClose: () => setSettingsOpen(false) }) : null,
     startOpen ? /* @__PURE__ */ jsx(StartDialog, { onClose: () => setStartOpen(false), onNotice: setNotice }) : null
   ] }) });
 }
