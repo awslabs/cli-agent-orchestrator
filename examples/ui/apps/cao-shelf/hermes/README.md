@@ -19,6 +19,9 @@ This document is the full reference: install, configure, use, troubleshoot and r
    shared backend package from the sibling folder `shelf-core/`.
 4. Use macOS or Linux. CAO needs tmux or herdr.
 
+To see the sessions of more than one machine on one page, each machine needs its own
+`cao-server` and the plugin. See [Several machines](#several-machines).
+
 ## Architecture
 
 The plugin has two halves: a Python backend (`dashboard/plugin_api.py`) and a page
@@ -61,6 +64,20 @@ for 30 seconds, the plugin stops its requests to CAO.
 
 This version does not have remote control (no chat forwarding to a conductor).
 
+**Several machines.** When Hermes Desktop has two or more machines connected, the page does
+not use `pluginCtx.rest`: that call always goes to the machine of the focused agent. It calls
+each machine's own Hermes gateway with `host.requestProfile(route, "plugin.cao-shelf.<name>",
+params)`. The Python half (`__init__.py`) registers these methods with `ctx.register_rpc`, and
+`dashboard/plugin_rpc.py` makes the same `cao_shelf` call as the REST route of the same name.
+
+```
+ Hermes Desktop ── plugin.js
+   │
+   ├── host.requestProfile(this computer) ──► gateway ──► plugin_rpc.py ──► cao-server (127.0.0.1)
+   │
+   └── host.requestProfile(Build VM) ──► gateway on the VM ──► plugin_rpc.py ──► cao-server on the VM (127.0.0.1)
+```
+
 ## Security model
 
 **Authentication.** The plugin routes do not check a password or signature themselves.
@@ -78,6 +95,12 @@ writes to CAO. Ask, Answer and Stop re-read CAO first. Start relies on its idemp
 **One runtime per data directory.** Hermes runs another profile's plugins in that profile's
 host. The runtime is keyed by the data directory, so each profile keeps its own
 configuration, history and CAO address.
+
+**Several machines.** Each machine's backend talks only to the CAO on its own loopback. The
+page never sends a CAO address to another machine. The RPC methods have the same checks as
+the REST routes (session name, terminal id, a JSON object body of at most 64 KiB). The Hermes
+gateway lets a client call them only when it has the `session:control` capability. The page
+never changes the focused agent.
 
 ## Install
 
@@ -262,6 +285,70 @@ A stop removes the session in CAO. You cannot undo it.
 The plugin reads the session again before the stop. If it changed, nothing is stopped. The
 page shows the result and the reason, for example `skipped, it changed since the list was made`.
 
+## Several machines
+
+Hermes Desktop can connect to more than one machine: this computer, an SSH host, a remote
+gateway. When two or more machines are connected, the page shows one section for each
+machine. A section has the machine's name, a status line and that machine's sessions.
+
+- Ask, Answer and Stop on a card go to the card's machine only. The notice starts with the
+  machine's name, for example `Build VM: Message delivered to the conductor of pay.`
+- A session of the same name on two machines shows in each machine's section.
+- The page reads the list of machines again every 30 seconds.
+- With one machine, the page is the same as before.
+
+The status line under each machine's name:
+
+| Status line | Meaning |
+|---|---|
+| `http://127.0.0.1:9889 · <version>` | CAO on that machine answers. |
+| CAO unreachable: … | `cao-server` on that machine does not answer. Start it there. |
+| The CAO Shelf plugin is not enabled on this machine. | Hermes on that machine does not serve the plugin's methods. Set up the machine (below). |
+| The CAO Shelf API on this machine is not answering: … | The machine is in the list, but its gateway did not answer. |
+| This machine is not reachable: … | Hermes cannot reach the machine. |
+| Not connected. … | An SSH machine that Hermes connects only when you open it. The page does not open the connection. Open the machine in Hermes (for example, start a chat on it), and the page reads it at its next check. |
+
+A machine that cannot be read does not stop the page or the other machines.
+
+### Start a session on a chosen machine
+
+With two or more machines, the **Start session** dialog has a **Machine** field.
+
+1. Click **Start session**. It is off when no machine's CAO answers.
+2. Choose the **Machine**. The default is the machine of the focused agent (the chat you have
+   open). With no chat open, it is the machine of the Hermes window. The list has only the
+   machines whose CAO answers.
+3. Select a profile. The list comes from the chosen machine's CAO. When you change the
+   machine, the page reads its profiles and clears the working directory.
+4. Type the working directory: a path on the chosen machine.
+5. Fill in the other fields and click **Start**, as in [Start a session](#start-a-session).
+   The session starts on the chosen machine's CAO.
+
+### Set up a second machine
+
+Do these steps on the second machine (for example, a VM that Hermes Desktop reaches over SSH):
+
+1. Install CAO and start `cao-server` on `http://127.0.0.1:9889` there.
+2. Clone this repository there.
+3. Link and enable the plugin in the Hermes home that the desktop connects to:
+
+   ```bash
+   ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
+   hermes plugins enable cao-shelf
+   ```
+
+4. Restart Hermes on that machine if the page still says **The CAO Shelf plugin is not
+   enabled on this machine.** The gateway registers the plugin's methods when it loads its
+   plugins.
+
+The second machine does not need the page file (`desktop-plugins/cao-shelf/plugin.js`): the
+page runs in Hermes Desktop on your computer. Each machine keeps its own settings and
+history in its own `plugin-data/cao-shelf`.
+
+The page calls one Hermes profile on each machine: the focused agent's profile when that
+agent is on the machine, else `default`, else the first profile by name. Enable the plugin
+in that profile.
+
 ## Where the plugin keeps its data
 
 The plugin writes to `plugin-data/cao-shelf` under the Hermes home. For the default
@@ -286,6 +373,8 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 | Session name refused | Names must match `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`. |
 | 401 on every request | Sign in to Hermes. The plugin routes require a session token. |
 | Page shows but cannot read CAO | Run `hermes plugins enable cao-shelf` (step 4 of install). |
+| A machine says "The CAO Shelf plugin is not enabled on this machine." | Set up that machine: [Set up a second machine](#set-up-a-second-machine). |
+| A machine says "Not connected." | Open that machine in Hermes. The page does not open an SSH connection itself. |
 
 ## Remove the plugin
 

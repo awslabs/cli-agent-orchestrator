@@ -8,6 +8,11 @@ controls to ask a conductor, answer a waiting terminal, start a session and stop
 This version does not have remote control (no chat). It does not read CAO output into a
 chat.
 
+When Hermes Desktop has two or more machines connected, the page shows a section for each
+machine, and the **Start session** dialog has a **Machine** field. Each machine needs its own
+`cao-server` and this plugin. Each machine's backend talks only to the CAO on its own
+loopback. See [Several machines](../../../examples/ui/apps/cao-shelf/hermes/README.md#several-machines).
+
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in
 the example folder.
@@ -22,10 +27,12 @@ the example folder.
 |------|----------|
 | `plugin.yaml` | Plugin manifest (name, version, description) |
 | `dashboard/manifest.json` | Dashboard plugin metadata (tab path, entry point, API file) |
+| `__init__.py` | Registers the RPC methods with `ctx.register_rpc` (when Hermes has plugin RPC). |
 | `dashboard/plugin_api.py` | FastAPI routes. Imports `cao_shelf` from `../shelf-core/`. |
+| `dashboard/plugin_rpc.py` | The `plugin.cao-shelf.<name>` RPC methods the page calls on each connected machine. Each makes the same `cao_shelf` call as its REST route. |
 | `desktop/plugin.js` | The page. **Build output** from `ui/src/`. Do not edit by hand. |
 | `ui/` | TSX sources, Vite build config, vitest unit tests, build scripts |
-| `tests/` | Route tests, plugin-loader isolation test and page tests (jsdom) |
+| `tests/` | Route tests, RPC method tests, plugin-loader isolation test and page tests (jsdom, with one machine and with several) |
 
 ## Build the page
 
