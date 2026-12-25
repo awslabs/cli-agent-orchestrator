@@ -528,7 +528,7 @@ wheels = [
 
 [[package]]
 name = "cli-agent-orchestrator"
-version = "2.6.0"
+version = "2.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },

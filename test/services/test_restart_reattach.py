@@ -818,7 +818,11 @@ class TestIdleSurvivorWatchdog:
 
         published: list[dict] = []
         monkeypatch.setattr(
-            fifo_reader.bus, "publish", lambda topic, payload: published.append(payload)
+            fifo_reader.bus,
+            "publish",
+            lambda topic, payload: (
+                published.append(payload) if topic.endswith(".output") else None
+            ),
         )
 
         try:
@@ -836,7 +840,7 @@ class TestIdleSurvivorWatchdog:
                 assert published == []
                 backend.stop_pipe_pane.assert_not_called()
                 backend.pipe_pane.assert_not_called()
-                assert caplog.records == []
+                assert [r for r in caplog.records if r.name == fifo_reader.__name__] == []
                 assert "term-idle" in fresh_fifo._pane_probe
 
                 # Now simulate a real stall: pane changes while FIFO delivers nothing.
@@ -852,6 +856,95 @@ class TestIdleSurvivorWatchdog:
                 assert "term-idle" in fresh_fifo._pane_probe
         finally:
             fresh_fifo.stop_reader("term-idle")
+
+    def test_reattached_survivor_printing_new_line_does_not_rearm_or_replay(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        """Issue #1997: pre-restart pane lines must not make a working survivor look stalled."""
+        fifo_dir = tmp_path / "fifos"
+        fifo_dir.mkdir()
+        monkeypatch.setattr(fifo_reader, "FIFO_DIR", fifo_dir)
+        monkeypatch.setattr(ts, "FIFO_DIR", fifo_dir)
+        monkeypatch.setattr(fifo_reader, "PIPE_LIVENESS_COLD_START_GRACE_S", 0.0)
+
+        fresh_fifo = FifoManager()
+        monkeypatch.setattr(ts, "fifo_manager", fresh_fifo)
+        monkeypatch.setattr(fresh_fifo, "_ensure_watchdog", lambda: None)
+
+        sm = StatusMonitor()
+        monkeypatch.setattr(ts, "status_monitor", sm)
+
+        pane_content = "sh-4.2$ echo SURVIVOR_PRE_RESTART\nSURVIVOR_PRE_RESTART\nsh-4.2$\n"
+        backend = _make_pipe_backend(live_ids={"term-surv"})
+        # The watchdog's tail probe also returns scrollback above the viewport.
+        scrollback = "old-1\nold-2\n"
+        backend.get_history.side_effect = lambda *a, **k: (
+            scrollback + pane_content if k.get("tail_lines") else pane_content
+        )
+        monkeypatch.setattr(ts, "get_backend", lambda: backend)
+
+        published: list[dict] = []
+        monkeypatch.setattr(
+            fifo_reader.bus,
+            "publish",
+            lambda topic, payload: (
+                published.append(payload) if topic.endswith(".output") else None
+            ),
+        )
+
+        try:
+            with caplog.at_level(logging.WARNING, logger=fifo_reader.__name__):
+                ts.attach_output_pipeline("term-surv", "cao-s", "win-surv", replace_existing=True)
+                sm.seed_from_viewport("term-surv", "cao-s", "win-surv")
+                assert ts._prime_status_from_pane("term-surv", "cao-s", "win-surv") is True
+                assert len(published) == 1 and published[0].get("replay") is True
+                with patch("cli_agent_orchestrator.services.status_monitor.provider_manager") as pm:
+                    pm.get_provider.return_value = None
+                    sm._process_chunk("term-surv", published.pop()["data"])
+                backend.stop_pipe_pane.reset_mock()
+                backend.pipe_pane.reset_mock()
+
+                # Initial baseline observation while still idle.
+                fresh_fifo._check_pipe_liveness("term-surv")
+
+                # New output arrives through the new pipe (without pre-restart lines
+                # and without the pre-restart prompt prefix).
+                pane_content = (
+                    "sh-4.2$ echo SURVIVOR_PRE_RESTART\n"
+                    "SURVIVOR_PRE_RESTART\n"
+                    "sh-4.2$ echo AFTER_RESTART_LINE\n"
+                    "AFTER_RESTART_LINE\n"
+                    "sh-4.2$\n"
+                )
+                with patch("cli_agent_orchestrator.services.status_monitor.provider_manager") as pm:
+                    pm.get_provider.return_value = None
+                    sm._process_chunk(
+                        "term-surv", "echo AFTER_RESTART_LINE\r\nAFTER_RESTART_LINE\r\nsh-4.2$ "
+                    )
+                with fresh_fifo._lock:
+                    fresh_fifo._last_data_at["term-surv"] = time.monotonic()
+
+                for _ in range(5):
+                    fresh_fifo._check_pipe_liveness("term-surv")
+
+                assert published == []
+                backend.stop_pipe_pane.assert_not_called()
+                backend.pipe_pane.assert_not_called()
+                assert [r for r in caplog.records if r.name == fifo_reader.__name__] == []
+
+                # A real stall after the survivor resumed still triggers re-arm.
+                pane_content += "STALLED_LINE\nsh-4.2$\n"
+                for _ in range(PIPE_LIVENESS_STALL_CHECKS):
+                    fresh_fifo._check_pipe_liveness("term-surv")
+
+                backend.stop_pipe_pane.assert_called_once_with("cao-s", "win-surv")
+                backend.pipe_pane.assert_called_once_with(
+                    "cao-s", "win-surv", str(fifo_dir / "term-surv.fifo")
+                )
+                assert len(published) == 1
+                assert "STALLED_LINE" in published[0]["data"]
+        finally:
+            fresh_fifo.stop_reader("term-surv")
 
 
 @pytest.mark.integration
@@ -912,9 +1005,13 @@ class TestRealTmuxReattach:
                 ],
                 check=True,
             )
+            # Wait for the echo's output line and the prompt after it. The typed command holds
+            # the same text, and a slow shell shows it before its first prompt is drawn.
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
-                if "SURVIVOR_PRE_RESTART" in backend.get_history(sess, win):
+                lines = backend.get_history(sess, win).splitlines()
+                done = [i for i, line in enumerate(lines) if line.strip() == "SURVIVOR_PRE_RESTART"]
+                if done and any(line.strip() for line in lines[done[-1] + 1 :]):
                     break
                 time.sleep(0.05)
             time.sleep(0.2)

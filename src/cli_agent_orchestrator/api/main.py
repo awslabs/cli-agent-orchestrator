@@ -4492,8 +4492,8 @@ async def get_agent_profile_source_endpoint(
     *before* parsing, so substitution reaches the Markdown body as well as the
     frontmatter, and the substitution source is the managed CAO ``.env`` file.
     Using that response to pre-fill an editor and then PUT it back would persist
-    resolved secret values into a plaintext profile. ``safe_substitute`` leaves
-    unset variables intact, which would make the damage selective and silent.
+    resolved secret values into a plaintext profile. Unset variables stay
+    intact, which would make the damage selective and silent.
 
     Reads across all configured stores, not only the local one, so a built-in can
     be fetched as the starting point for a clone. Writing it back still requires
@@ -12732,6 +12732,7 @@ async def internal_memory_recall(
 ) -> Dict[str, Any]:
     """Recall memory using context resolved by a remote worker node."""
     _require_memory_enabled()
+    from cli_agent_orchestrator.services.memory_gateway import record_served
     from cli_agent_orchestrator.services.settings_service import (
         is_memory_recall_v2_fields_enabled,
     )
@@ -12741,14 +12742,16 @@ async def internal_memory_recall(
         if body.include_v2_fields is None
         else body.include_v2_fields
     )
-    memories = await _get_memory_service().recall(
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
+    memories = await service.recall(
         query=body.query,
         scope=body.scope.value if body.scope else None,
         memory_type=body.memory_type.value if body.memory_type else None,
         limit=body.limit,
-        terminal_context=(
-            body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
-        ),
+        terminal_context=terminal_context,
         search_mode=body.search_mode,
         sort_by=body.sort_by,
         include_related=body.include_related,
@@ -12759,7 +12762,7 @@ async def internal_memory_recall(
 
     # One serializer for both recall surfaces (this route and the MCP
     # memory_recall tool); see models/memory.py.
-    return {
+    reply = {
         "memories": [
             recall_wire_dict(
                 memory,
@@ -12769,6 +12772,19 @@ async def internal_memory_recall(
             for memory in memories
         ]
     }
+    if body.record_access:
+        # The terminal id is the caller's claim, so the receipt is marked remote.
+        await record_served(
+            service,
+            memories,
+            reply,
+            terminal_context,
+            origin="remote",
+            query=body.query,
+            mode=body.search_mode,
+            detail=body.detail,
+        )
+    return reply
 
 
 @app.post("/internal/memory/get")

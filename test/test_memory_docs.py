@@ -1,5 +1,6 @@
 """Contract checks for memory injection documentation."""
 
+import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +77,14 @@ def test_context_injection_discloses_process_local_restart_limit():
     assert "cao-server restarts" in normalized
 
 
+def _changelog_entries() -> list[str]:
+    """Every changelog entry on one line, whether a release has collected its fragment or not."""
+    fragments = sorted((REPO_ROOT / "changelog.d").glob("*.md"))
+    paths = [CHANGELOG, *(path for path in fragments if path.name != "README.md")]
+    text = "\n".join(path.read_text(encoding="utf-8") for path in paths)
+    return [" ".join(entry.split()) for entry in re.split(r"(?m)^(?=- |#)", text)]
+
+
 def test_start_prompt_provider_and_kill_switch_docs_match_runtime():
     from cli_agent_orchestrator.services.terminal_service import (
         RUNTIME_SKILL_PROMPT_PROVIDERS,
@@ -95,18 +104,16 @@ def test_start_prompt_provider_and_kill_switch_docs_match_runtime():
     assert set(expected_provider_names) == RUNTIME_SKILL_PROMPT_PROVIDERS
 
     memory_text = MEMORY_DOC.read_text(encoding="utf-8")
-    changelog_text = (
-        CHANGELOG.read_text(encoding="utf-8")
-        .split("- **Provider memory file writes now default off**", maxsplit=1)[1]
-        .split("- **Memory injection no longer", maxsplit=1)[0]
-    )
+    start_prompt_entries = [
+        entry
+        for entry in _changelog_entries()
+        if "memory" in entry and "start prompt" in entry.replace("-", " ")
+    ]
     for display_name in expected_provider_names.values():
         assert display_name in memory_text
-        assert display_name in f"{changelog_text}\n" + "\n".join(
-            path.read_text(encoding="utf-8")
-            for path in sorted((REPO_ROOT / "changelog.d").glob("*.md"))
-            if path.name != "README.md"
-        )
+        assert any(
+            display_name in entry for entry in start_prompt_entries
+        ), f"no changelog entry says that {display_name} gets memory in its start prompt"
 
     configuration_text = CONFIGURATION_DOC.read_text(encoding="utf-8")
     assert "first-message or provider start-prompt route" in configuration_text

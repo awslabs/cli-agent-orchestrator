@@ -10,6 +10,14 @@ import os
 from contextlib import contextmanager
 from dataclasses import dataclass
 from test.conftest import mint_test_token
+from test.test_bearer_call_site_census import (
+    READER_ALIAS_SOURCES,
+    _hop_partial,
+    _is_to_thread_callee,
+    _requests_call_view,
+    _to_thread_aliases,
+    alias_source,
+)
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -401,17 +409,33 @@ def _contains_auth_derivation(node: ast.AST, derived_names: set[str]) -> bool:
 def _request_auth_failures(
     module: object, roots: set[str] | None = None
 ) -> tuple[list[str], list[str]]:
+    """``_request_auth_failures_in_source`` over a module's source."""
+    return _request_auth_failures_in_source(inspect.getsource(module), roots)
+
+
+def _request_auth_failures_in_source(
+    source: str, roots: set[str] | None = None
+) -> tuple[list[str], list[str]]:
     """Audit direct requests hops in reachable functions.
 
     This fails closed for direct ``requests`` calls in the scanned module,
     including imported aliases and module-level helpers passed by name. A hop
     handed to a worker thread counts too: ``asyncio.to_thread(requests.get, url,
-    headers=...)`` (``to_thread`` as an attribute, or imported from ``asyncio``) or the
+    headers=...)`` (``to_thread`` as an attribute of anything, by name, or under an alias imported
+    at module level from ``asyncio`` or ``asyncio.threads``, see ``_to_thread_aliases``) or the
     same through server.py's ``_long_to_thread`` is recorded, and its ``headers=`` keyword is
     checked like a direct call's.
-    Only a ``requests`` verb as the first positional argument is recognised;
-    a verb wrapped in ``functools.partial`` or bound to a name first is not. HTTP
-    helpers from other modules (for example ``mcp_utils.get_json``) remain
+    A request is also read through the bearer census's ``_requests_call_view``, so the shapes
+    the census, the scope guard, the launch guard (through ``_call_through_a_hop``, which the
+    view is built on) and the create-timeout scanner read are read here too: a
+    ``functools.partial(requests.<verb>, ...)`` (``partial`` bare or as ``functools.partial``),
+    standing alone or handed to ``to_thread``, ``_long_to_thread`` or ``loop.run_in_executor``,
+    and a bare ``run_in_executor(executor, requests.<verb>, ...)``. The keywords checked are the
+    request's own: those bound in the partial, with any the hop passes replacing them.
+    A verb bound to a name first, a partial of a partial, and a partial of an aliased or
+    imported verb (``import requests as X``, ``from requests import get``) are not recognised
+    through the view; the direct and threaded forms of aliases and imported verbs still are.
+    HTTP helpers from other modules (for example ``mcp_utils.get_json``) remain
     outside this AST scan and are pinned by the executed client tests instead.
     Parameters named ``auth_headers`` are trusted without inspecting their call
     sites, and module-level ``requests.Session`` instances and their method calls
@@ -419,7 +443,7 @@ def _request_auth_failures(
     conditional header values are not distinguished, and function-local
     ``import requests as X`` aliases are not resolved.
     """
-    tree = ast.parse(inspect.getsource(module))
+    tree = ast.parse(source)
     functions = {
         node.name: node
         for node in tree.body
@@ -438,14 +462,10 @@ def _request_auth_failures(
         if isinstance(node, ast.ImportFrom) and node.module == "requests"
         for alias in node.names
     }
-    # ``_long_to_thread`` is server.py's ``to_thread`` for the dedicated long-call pool.
-    to_thread_names = {"_long_to_thread"} | {
-        alias.asname or alias.name
-        for node in tree.body
-        if isinstance(node, ast.ImportFrom) and node.module == "asyncio"
-        for alias in node.names
-        if alias.name == "to_thread"
-    }
+    # What ``to_thread`` goes by (server.py's ``_long_to_thread``, for the dedicated long-call pool,
+    # and the import aliases ``_to_thread_aliases`` finds) comes from the census, as it does for
+    # every reader; ``_is_to_thread_callee`` is its one definition of a ``to_thread`` callee.
+    to_thread_names = _to_thread_aliases(tree)
     reachable = set(functions) if roots is None else set(roots)
     missing_roots = reachable - functions.keys()
     assert not missing_roots, (
@@ -479,7 +499,19 @@ def _request_auth_failures(
                     derived_names.update(
                         target.id for target in targets if isinstance(target, ast.Name)
                     )
-        for call in (child for child in ast.walk(node) if isinstance(child, ast.Call)):
+        calls = [child for child in ast.walk(node) if isinstance(child, ast.Call)]
+        # ``to_thread(partial(requests.get, ...))`` holds two calls that each view as the request:
+        # the hop, with the partial's keywords and the hop's together, and the partial inside it,
+        # with only its own. The hop is the request, and counts once.
+        taken = {
+            id(inner)
+            for inner in (_hop_partial(call, to_thread_names) for call in calls)
+            if inner is not None
+        }
+        for call in calls:
+            if id(call) in taken:
+                continue
+            view = _requests_call_view(call, to_thread_names)
             func = call.func
             is_module_call = (
                 isinstance(func, ast.Attribute)
@@ -487,9 +519,7 @@ def _request_auth_failures(
                 and func.value.id in request_modules
             )
             is_imported_call = isinstance(func, ast.Name) and func.id in request_functions
-            is_to_thread = (isinstance(func, ast.Attribute) and func.attr == "to_thread") or (
-                isinstance(func, ast.Name) and func.id in to_thread_names
-            )
+            is_to_thread = _is_to_thread_callee(func, to_thread_names)
             first_arg = call.args[0] if call.args else None
             is_threaded_call = (
                 is_to_thread
@@ -503,10 +533,11 @@ def _request_auth_failures(
                     or (isinstance(first_arg, ast.Name) and first_arg.id in request_functions)
                 )
             )
-            if not (is_module_call or is_imported_call or is_threaded_call):
+            if not (is_module_call or is_imported_call or is_threaded_call or view is not None):
                 continue
             inspected_calls.append(f"{name}:{call.lineno}")
-            headers = next((kw.value for kw in call.keywords if kw.arg == "headers"), None)
+            keywords = (view if view is not None else call).keywords
+            headers = next((kw.value for kw in keywords if kw.arg == "headers"), None)
             if headers is None or not _contains_auth_derivation(headers, derived_names):
                 failures.append(f"{name}:{call.lineno}")
     return failures, inspected_calls
@@ -835,3 +866,130 @@ def test_cli_missing_auth_precedes_every_transport_failure_handler():
             assert "api_http.AuthNotConfiguredError" in handlers
             assert handlers.index("api_http.AuthNotConfiguredError") < handlers.index(broad)
     assert checked >= 21
+
+
+# The request in the shapes a thread hop gives it. ``_request_auth_failures_in_source`` reads each
+# through the census's view (``functools.partial`` and ``run_in_executor`` included), so each is
+# checked here: a request that sends no bearer is a failure, and one that sends it is not.
+_AUTH_PRELUDE = "import asyncio\nimport functools\nfrom functools import partial\nimport requests\n"
+_AUTH_HOPS = {
+    "to_thread": "await asyncio.to_thread({p})",
+    "long_to_thread": "await _long_to_thread({p})",
+    "run_in_executor": "await loop.run_in_executor(None, {p})",
+    "standing_alone": "job = {p}",
+}
+_AUTH_SPELLINGS = ("functools.partial", "partial")
+
+
+def _auth_snippet(call: str) -> tuple[list[str], list[str]]:
+    """(failures, inspected) for one statement, which is on line 6 of a snippet module."""
+    source = f"{_AUTH_PRELUDE}async def tool(loop, url):\n    {call}\n"
+    return _request_auth_failures_in_source(source)
+
+
+@pytest.mark.parametrize("spelling", _AUTH_SPELLINGS)
+@pytest.mark.parametrize("shape", _AUTH_HOPS)
+def test_a_partial_request_with_no_bearer_is_inspected_once_and_fails(shape: str, spelling: str):
+    for arguments in ("url, timeout=5", "url, headers={'X-Other': '1'}"):
+        call = _AUTH_HOPS[shape].format(p=f"{spelling}(requests.get, {arguments})")
+        failures, inspected = _auth_snippet(call)
+        assert inspected == ["tool:6"], (call, inspected)
+        assert failures == ["tool:6"], (call, failures)
+
+
+@pytest.mark.parametrize("spelling", _AUTH_SPELLINGS)
+@pytest.mark.parametrize("shape", _AUTH_HOPS)
+def test_a_partial_request_with_the_bearer_passes(shape: str, spelling: str):
+    call = _AUTH_HOPS[shape].format(
+        p=f"{spelling}(requests.get, url, headers=_auth_headers(), timeout=5)"
+    )
+    assert _auth_snippet(call) == ([], ["tool:6"])
+
+
+def test_a_bare_run_in_executor_request_has_no_way_to_send_a_bearer():
+    """``run_in_executor`` takes no keywords, so a bare ``requests.get`` there has no headers."""
+    call = "await loop.run_in_executor(None, requests.get, url)"
+    assert _auth_snippet(call) == (["tool:6"], ["tool:6"])
+
+
+@pytest.mark.parametrize("hop", ["asyncio.to_thread", "_long_to_thread"])
+def test_the_keywords_a_hop_passes_replace_the_ones_a_partial_binds_for_auth(hop: str):
+    """The bearer counts only if it is in the headers that are sent."""
+
+    def call(partial_headers: str, hop_headers: str) -> str:
+        return (
+            f"await {hop}(partial(requests.get, url, headers={partial_headers}), "
+            f"headers={hop_headers})"
+        )
+
+    # A good header bound in the partial, replaced by none: nothing is sent.
+    assert _auth_snippet(call("_auth_headers()", "None"))[0] == ["tool:6"]
+    # And the reverse: a bad one bound in the partial, replaced by a good one.
+    assert _auth_snippet(call("{'X-Other': '1'}", "_auth_headers()"))[0] == []
+    # Headers the partial does not bind can come from the hop.
+    hop_only = f"await {hop}(partial(requests.get, url), headers=_auth_headers())"
+    assert _auth_snippet(hop_only) == ([], ["tool:6"])
+
+
+def test_a_partial_that_is_not_a_request_is_not_inspected():
+    call = "await asyncio.to_thread(partial(send, url, headers=None))"
+    assert _auth_snippet(call) == ([], [])
+    assert _auth_snippet("await asyncio.to_thread(partial(requests.Session))") == ([], [])
+
+
+_ALIASED_PRELUDE = (
+    "import requests\nfrom functools import partial\nfrom asyncio import to_thread as tt\n"
+)
+
+
+def _aliased_snippet(call: str) -> tuple[list[str], list[str]]:
+    """(failures, inspected) for one statement, which is on line 5 of a snippet module."""
+    source = f"{_ALIASED_PRELUDE}async def tool(url, auth_headers):\n    {call}\n"
+    return _request_auth_failures_in_source(source)
+
+
+def test_a_hop_through_an_aliased_to_thread_is_inspected_like_to_thread():
+    """``from asyncio import to_thread as tt``: bare, around a partial, with and without a bearer."""
+    for call in (
+        "await tt(requests.get, url)",
+        "await tt(partial(requests.get, url))",
+        "await tt(partial(requests.get, url, headers={'X-Other': '1'}))",
+    ):
+        assert _aliased_snippet(call) == (["tool:5"], ["tool:5"]), call
+    for call in (
+        "await tt(requests.get, url, headers=_auth_headers())",
+        "await tt(partial(requests.get, url, headers=_auth_headers()))",
+        "await tt(partial(requests.get, url), headers=_auth_headers())",
+    ):
+        assert _aliased_snippet(call) == ([], ["tool:5"]), call
+
+
+def test_the_keywords_an_aliased_hop_passes_replace_the_ones_a_partial_binds_for_auth():
+    """The bearer counts only if it is in the headers that are sent, under the alias too."""
+    replaced = "await tt(partial(requests.get, url, headers=_auth_headers()), headers=None)"
+    assert _aliased_snippet(replaced) == (["tool:5"], ["tool:5"])
+    # The reverse: a bad header bound in the partial, replaced by a good one.
+    restored = (
+        "await tt(partial(requests.get, url, headers={'X-Other': '1'}), headers=_auth_headers())"
+    )
+    assert _aliased_snippet(restored) == ([], ["tool:5"])
+
+
+@pytest.mark.parametrize("name", READER_ALIAS_SOURCES)
+def test_a_hop_alias_is_read_through_the_census(name: str):
+    """A request handed to the alias is inspected only if the alias is a hop
+    (``_to_thread_aliases``); otherwise the call is made through ``tt``, which is no request."""
+    # ``requests.get`` is read through the census's view; ``get`` imported from ``requests`` only by
+    # this guard's own match on a ``to_thread`` callee (``_is_to_thread_callee``).
+    for imports, call in (
+        ("import requests\n", "tt(requests.get, url)"),
+        ("from requests import get\n", "tt(get, url)"),
+    ):
+        source, is_hop = alias_source(name, call)
+        failures, inspected = _request_auth_failures_in_source(imports + source)
+        assert bool(inspected) is is_hop and failures == inspected, (
+            name,
+            call,
+            failures,
+            inspected,
+        )

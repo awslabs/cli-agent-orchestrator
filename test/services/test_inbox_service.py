@@ -2609,6 +2609,35 @@ def test_qwen_recovery_never_submits_without_a_matching_draft(fixture):
 
 
 class TestCodexNoStatusSubmitRecovery:
+    def test_refused_inbox_message_with_empty_composer_is_not_replayed(self):
+        from cli_agent_orchestrator.providers.codex import CodexProvider
+        from cli_agent_orchestrator.services import terminal_service as ts
+
+        provider = CodexProvider("term-1", "s", "w")
+        pane = MagicMock()
+        pane.get_history.return_value = (
+            "› Say hello\n\n"
+            "■ exceeded retry limit, last status: 429 Too Many Requests\n\n"
+            "› Ask Codex to do anything\n"
+            "  gpt-6 max · /tmp/project\n"
+        )
+        service = InboxService()
+        with (
+            patch.object(service, "_wait_for_pickup", return_value=False),
+            patch.object(ts, "get_backend", return_value=pane),
+            patch.object(
+                ts, "get_terminal_metadata", return_value={"tmux_session": "s", "tmux_window": "w"}
+            ),
+            patch.object(ts.provider_manager, "get_provider", return_value=provider),
+            patch.object(ts, "dispatch_input") as dispatch,
+            patch.object(ts, "send_special_key") as send_key,
+        ):
+            assert not service._confirm_submitted(
+                "term-1", "Say hello", 1, registry=None, sender_id="sender-1"
+            )
+        dispatch.assert_not_called()
+        send_key.assert_not_called()
+
     def test_contiguous_status_path_does_not_submit_unrelated_draft(self):
         from cli_agent_orchestrator.providers.codex import CodexProvider
         from cli_agent_orchestrator.services import terminal_service as ts

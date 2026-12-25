@@ -1056,7 +1056,7 @@ async def heal(
                 # Also after a rollback: that does not bring a deleted file back.
                 for key in db.info.get("removed_notes", ()):
                     await asyncio.to_thread(
-                        svc._blank_usage_receipts, key, scope, scope_id, "native"
+                        svc._blank_usage_receipts, (key, scope, scope_id, "native")
                     )
             # Commit succeeded — NOW flush the group's buffered audit events.
             # Emitting only post-commit guarantees the audit log never records a

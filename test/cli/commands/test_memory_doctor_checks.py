@@ -1197,11 +1197,14 @@ def _usage_event(store, kind: str, *notes: tuple, days: float = 0, **fields) -> 
     with closing_transaction(sqlite3.connect(store.db_path)) as connection:
         event_id = connection.execute(
             "insert into memory_usage_events "
-            "(kind, terminal_id, origin, result_count, outcome, created_at) values (?,?,?,?,?,?)",
+            "(kind, terminal_id, origin, query_mark, result_bytes, result_count, outcome, "
+            "created_at) values (?,?,?,?,?,?,?,?)",
             (
                 kind,
-                "abcdef12",
+                fields.get("terminal", "abcdef12"),
                 fields.get("origin", "local"),
+                fields.get("mark"),
+                fields.get("size"),
                 fields.get("count", 1),
                 "ok",
                 created,
@@ -1252,7 +1255,8 @@ def test_usage_reports_opened_notes_from_the_receipts(store):
     }
     assert (
         f"opened: 7 times, 5 notes, since {_stamp(3)} (1 from remote nodes, 1 of forgotten notes, "
-        "1 notes no longer exist, at least 5 receipts lost; not counted: cao memory show, "
+        "1 notes no longer exist, at least 5 receipts of any kind lost; not counted: "
+        "cao memory show, "
         "the web page, memory_related and memory_map)" in text
     )
 
@@ -1501,3 +1505,93 @@ def test_unparsable_index_dates_count_only_the_ones_expiry_would_reach(store):
     }
     assert report["unparsable_index_dates"] == 4
     assert report["unparsable_subject_to_expiry"] == 1
+
+
+def test_recall_reports_the_receipts_beside_the_audit_log(store):
+    _switch_usage_receipts(True)
+    store.audit(
+        "2026-01-02",
+        ["- 2026-01-02T00:00:00Z [memory_recalled] query=a result_bytes=9 session_id=s — `r`"],
+    )
+    recalls = [
+        # (terminal, origin, mark, size, count)
+        ("abcdef12", "local", "m1", 100, 2),
+        ("abcdef12", "local", "m1", 200, 1),  # asked again
+        ("abcdef12", "local", "m1", 300, 1),  # and again
+        ("abcdef12", "local", "m2", 400, 0),
+        ("12345678", "local", "m1", 500, 1),  # another terminal
+        ("abcdef12", "remote", "m1", 600, 0),  # only a claim to be that terminal
+        (None, "local", None, 700, 0),  # no mark, so never a repeat
+        (None, "local", None, 800, 1),
+    ]
+    for number, (terminal, origin, mark, size, count) in enumerate(recalls):
+        fields = {"terminal": terminal, "origin": origin, "mark": mark, "size": size}
+        _usage_event(store, "recall_served", days=number, count=count, **fields)
+    _usage_event(store, "opened", ("kept", "global", None, "native"), days=30, size=9000)
+    _usage_event(store, "gap", count=4)
+
+    report = _run("--check", "recall")["checks"]["recall"]
+    text = _text("--check", "recall")
+
+    assert report["recall_events"] == 1  # the log's own count, not added to the receipts
+    assert report["result_bytes"]["median"] == 9
+    assert report["receipts"] == {
+        "status": "measured",
+        "recalls": 8,
+        "empty": {"recalls": 3, "share": 3 / 8},
+        "result_bytes": {"events_with_size": 8, "median": 450, "p90": 800},
+        "repeats": {"with_mark": 6, "repeated": 2, "share": 2 / 6},
+        "remote": 1,
+        "lost": 4,
+        "since": _stamp(7),
+    }
+    assert (
+        f"recall receipts: 8 recalls since {_stamp(7)}; result bytes: median 450, p90 800; "
+        "empty: 38% (3 of 8); repeats within a terminal: at least 33% (2 of 6); "
+        "1 from remote nodes; at least 4 receipts of any kind lost" in text
+    )
+
+
+def test_a_large_median_size_prints_as_plain_digits(store):
+    """Both recall lines: the receipts and the audit log. ``:g`` printed 1.23457e+06."""
+    _switch_usage_receipts(True)
+    for size in (1_234_567, 1_234_568):
+        _usage_event(store, "recall_served", terminal="ab12cd34", origin="local", size=size)
+    store.audit(
+        "2026-01-02",
+        [
+            f"- 2026-01-02T00:00:0{i}Z [memory_recalled] query=q result_bytes={size} "
+            "session_id=s1 — `r`"
+            for i, size in enumerate((2_345_678, 2_345_679))
+        ],
+    )
+
+    text = _text("--check", "recall")
+
+    assert "result bytes: median 1234567.5, p90 1234568;" in text  # receipts
+    assert "median 2345678.5, p90 2345679" in text  # audit log
+    assert "e+0" not in text
+
+
+def test_recall_receipts_are_measured_only_when_there_can_be_some(store):
+    unmeasured = {"status": "not measurable yet", "recalls": None}
+    assert _run("--check", "recall")["checks"]["recall"]["receipts"] == unmeasured
+    assert "recall receipts: not measurable yet" in _text("--check", "recall")
+
+    _switch_usage_receipts(True)
+    receipts = _run("--check", "recall")["checks"]["recall"]["receipts"]
+    assert (receipts["status"], receipts["recalls"], receipts["since"]) == ("measured", 0, None)
+    assert (receipts["empty"], receipts["result_bytes"], receipts["repeats"]) == (None, None, None)
+    assert (
+        "recall receipts: 0 recalls; result bytes: n/a; empty: n/a; "
+        "repeats within a terminal: n/a; 0 from remote nodes" in _text("--check", "recall")
+    )
+
+    _usage_event(store, "recall_served", count=0)
+    _switch_usage_receipts(False)  # what was recorded still counts
+    receipts = _run("--check", "recall")["checks"]["recall"]["receipts"]
+    assert (receipts["recalls"], receipts["empty"]["share"]) == (1, 1.0)
+
+    store.sql("drop table memory_usage_events")
+    _switch_usage_receipts(True)
+    assert _run("--check", "recall")["checks"]["recall"]["receipts"] == unmeasured

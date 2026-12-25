@@ -12,7 +12,7 @@ is different:
 | Part | Kiro Crew | Hermes |
 |------|-----------|--------|
 | Routes | `backend/server.py` with signed proxy | `dashboard/plugin_api.py`, mounted at `/api/plugins/cao-shelf/` |
-| Page | `ui/` React bundle | `desktop/plugin.js` (plain JavaScript, no build step) |
+| Page | `ui/` React bundle | `ui/` React bundle, written to `desktop/plugin.js` |
 | Remote control | Yes (chat on `cao-remote-control` agent) | Not in this version |
 
 ## What you can try

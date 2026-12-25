@@ -28,7 +28,7 @@ The plugin has two halves: a Python backend (`dashboard/plugin_api.py`) and a pa
 ```
  Hermes desktop app
    │
-   └── plugin.js (page, plain JavaScript)
+   └── plugin.js (page, built from apps/cao-shelf/hermes/ui)
           │
           └── pluginCtx.rest(/api/plugins/cao-shelf/*) ──► Hermes server
                                                     │
@@ -54,7 +54,9 @@ The plugin has two halves: a Python backend (`dashboard/plugin_api.py`) and a pa
 6. If the prompt matches, it sends `POST /terminals/{id}/input` to `cao-server`.
 7. The response flows back through Hermes to the page.
 
-**Polling cadence.** The page requests the shelf every 5 seconds. If no request arrives
+**Polling cadence.** The page requests the shelf again after the `interval_seconds` of the
+last response (the `poll_seconds` setting, 5 by default). After an error, it waits two times
+longer each time, up to 60 seconds. If no request arrives
 for 30 seconds, the plugin stops its requests to CAO.
 
 This version does not have remote control (no chat forwarding to a conductor).
@@ -173,7 +175,7 @@ Use the `PUT /api/plugins/cao-shelf/config` route above.
 | Setting | Default | Range | Meaning |
 |---|---|---|---|
 | `cao_url` | `http://127.0.0.1:9889` | `http://` and loopback host | Where CAO is. |
-| `poll_seconds` | 5 | 3 to 60 | How often the backend reads CAO. The page requests the shelf on its own 5-second timer; changing `poll_seconds` does not change that timer. |
+| `poll_seconds` | 5 | 3 to 60 | How often the backend reads CAO. The backend sends `interval_seconds` in each shelf response. The page waits `interval_seconds` between reads and backs off after an error. |
 | `warm_hours` | 1 | 0.25 to 24 | Idle under this is "warm". |
 | `stale_hours` | 48 | 2 to 720 | Idle at or above this is Stale. |
 | `persist_history` | true | on or off | Keep the closed-helper ledger. |
@@ -188,7 +190,7 @@ Use the `PUT /api/plugins/cao-shelf/config` route above.
      say there are no sessions.
    - CAO down and an earlier read: the page shows that read and says so.
    - In both cases, **Start**, **Ask**, **Answer** and **Stop** are off until CAO answers again.
-2. Read the count line. It gives the number of sessions in each tier: Needs you, Live, Parked and Stale.
+2. Read the count line. It gives the number of sessions in each tier: Needs you, Live, Parked and Stale, over *N* h (where *N* is the `stale_hours` threshold).
 3. Read the cards. Each card is one session. The first row is the conductor. The chips are
    the helpers. A card shows five chips. If there are more, the last says **+N more**.
    Hold the pointer on it to see the other helpers and their status.
@@ -204,10 +206,10 @@ A card with the badge **no conductor** has no conductor. **Ask** is not on that 
 
 | CAO result | The page shows |
 |---|---|
-| `delivered` | delivered |
-| `pending` | queued until the conductor is idle |
-| `failed` | failed |
-| `unknown` | not confirmed |
+| `delivered` | Message delivered to the conductor of *name*. |
+| `pending` | Message queued: the conductor of *name* is busy and CAO will deliver it when it is idle. |
+| `failed` | CAO could not deliver the message to the conductor of *name*. |
+| `unknown` | CAO accepted the message for *name*; its delivery could not be confirmed. |
 
 If the conductor changed after the page was drawn, nothing is sent. The page tells you to reload.
 
@@ -238,7 +240,10 @@ page showed:
 3. Type the full path of the working directory.
 4. Type a session name (optional; CAO chooses if empty).
 5. Type a first message (optional).
-6. Click **Start**.
+6. Type a model identifier (optional). Leave it empty to use the profile's model, or the
+   provider's default. CAO can refuse to apply the model. When it does, the dialog stays
+   open and tells you. The session runs with a different model.
+7. Click **Start**.
 
 Nothing is sent before you click **Start**. When the start succeeds, the page shows the
 name of the new session. If the start fails, click **Start** again in the same dialog
