@@ -35,7 +35,7 @@ The diagram shows a gate that ends with `MASTERY_CERTIFIED`. In it, `supervisor`
 - tmux (`tmux -V`), and Claude Code installed and logged in. This example targets Claude Code only.
 - Keep `CAO_ENABLE_SENDER_ID_INJECTION` at its default (`true`), so `send_message` includes the `[Message from terminal <id>. ...]` line that `comprehension_gate_supervisor` checks on `GATE_STATUS` callbacks.
 - A git project with a small coding task.
-- The built-in `developer` and `reviewer` need no install, and they run on the provider of the supervisor. A profile of your own with the same name can replace them: Run it step 2 checks that.
+- The built-in `developer` and `reviewer` need no install, and they run on the provider of the supervisor. A profile of your own with the same name can replace them. Step 2 of [Run it](#run-it) checks for this.
 
 ## Run it
 
@@ -61,7 +61,7 @@ The diagram shows a gate that ends with `MASTERY_CERTIFIED`. In it, `supervisor`
 
    The skill list must show `cao-code-coach`. If it does not, `comprehension_gate_coach` stops at its first step.
 
-   In the profile list, `SOURCE` must be `built-in` for `developer` and for `reviewer`. If it is not, a profile of your own replaces the built-in one: stop, and resolve the conflict before you launch. For `kiro`, `uv run cao config set agents.disabled_dirs '["~/.kiro/agents"]'` turns off that folder in this CAO home only. Then list the profiles again.
+   In the profile list, `SOURCE` must be `built-in` for `developer` and for `reviewer`. If it is not, a profile of your own replaces the built-in one: stop, and resolve the conflict before you launch. If `SOURCE` is `kiro`, the profile comes from `~/.kiro/agents`: `uv run cao config set agents.disabled_dirs '["~/.kiro/agents"]'` turns off that folder in this CAO home only. Then list the profiles again.
 
 3. In the second terminal, launch the supervisor on your project. CAO attaches this terminal to the new tmux session.
 
@@ -89,7 +89,7 @@ The diagram shows a gate that ends with `MASTERY_CERTIFIED`. In it, `supervisor`
 
 ## Clean up
 
-1. Detach from tmux (`Ctrl+b`, then `d`). Then, in the second terminal, stop the session that your own launch in Run it step 3 created. If you picked another name there, use it in place of `cao-comprehension-gate`. Never stop a name whose launch failed because it was already in use. If no launch succeeded, skip this step.
+1. Detach from tmux (`Ctrl+b`, then `d`). Then, in the second terminal, stop the session that your own launch in step 3 of [Run it](#run-it) created. If you picked another name there, use it in place of `cao-comprehension-gate`. Never stop a name whose launch failed because it was already in use. If no launch succeeded, skip this step.
 
    ```bash
    uv run cao shutdown --session cao-comprehension-gate
