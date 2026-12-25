@@ -1416,6 +1416,119 @@ class TestOnDemandReattach:
         assert not any(e[0] == "attach" for e in self.events)
 
 
+@pytest.mark.integration
+class TestRealTmuxOldTextAgain:
+    """Real tmux and bash: a working pipe is never re-armed, so viewers do not get
+    old text again. A pipe that stopped is still found."""
+
+    @pytest.mark.parametrize("survivor", [False, True], ids=["new", "restarted"])
+    def test_inputs_do_not_replay_the_pane_and_a_dead_pipe_does(
+        self, monkeypatch, tmp_path, survivor
+    ):
+        if not shutil.which("tmux"):
+            pytest.skip("tmux not installed")
+
+        import libtmux
+
+        from cli_agent_orchestrator.backends.tmux_backend import TmuxBackend
+        from cli_agent_orchestrator.clients.tmux import TmuxClient
+        from cli_agent_orchestrator.services import status_monitor as sm
+
+        socket_name = f"cao-test-again-{uuid.uuid4().hex[:12]}"
+        fifo_dir = tmp_path / "fifos"
+        fifo_dir.mkdir()
+        monkeypatch.setattr(fifo_reader, "FIFO_DIR", fifo_dir)
+        monkeypatch.setattr(ts, "FIFO_DIR", fifo_dir)
+        client = TmuxClient()
+        client.server = libtmux.Server(socket_name=socket_name)
+        backend = TmuxBackend(client=client)
+        monkeypatch.setattr(ts, "get_backend", lambda: backend)
+        fifo = FifoManager()
+        monkeypatch.setattr(ts, "fifo_manager", fifo)
+        monkeypatch.setattr(fifo, "_ensure_watchdog", lambda: None)
+        monitor = StatusMonitor()
+        monkeypatch.setattr(ts, "status_monitor", monitor)
+        monkeypatch.setattr(sm.provider_manager, "get_provider", lambda _tid: None)
+
+        tid, sess = "term-again", "cao-again-test"
+        published: list[str] = []
+
+        def _publish(topic, payload):
+            if topic == f"terminal.{tid}.output":
+                monitor._process_chunk(tid, payload["data"])
+                published.append(payload["data"])
+
+        monkeypatch.setattr(bus, "publish", _publish)
+
+        def _until(condition, what: str) -> None:
+            deadline = time.monotonic() + 10.0
+            while not condition():
+                assert time.monotonic() < deadline, f"timed out waiting for {what}"
+                time.sleep(0.05)
+
+        def _keys(*keys: str) -> None:
+            subprocess.run(
+                ["tmux", "-L", socket_name, "send-keys", "-t", f"{sess}:{win}", *keys], check=True
+            )
+
+        def _pane_shows(text: str) -> bool:
+            rows = [row.strip() for row in backend.get_history(sess, win).splitlines()]
+            return text in rows and "again$" in rows[rows.index(text) + 1 :]
+
+        def _run(text: str, *, carried: bool = True) -> None:
+            """One input, as ``send_input`` does it: clear the buffer, then type."""
+            monitor.clear_rolling_buffer(tid)
+            seen = len(published)
+            _keys(f"echo {text}", "Enter")
+            _until(lambda: _pane_shows(text), f"{text} on the pane")
+            if carried:
+                _until(
+                    lambda: "".join(published[seen:]).rstrip().endswith("again$"),
+                    f"{text} in the pipe",
+                )
+
+        def _check(times: int) -> None:
+            for _ in range(times):
+                fifo._check_pipe_liveness(tid)
+
+        try:
+            win = client.create_session(sess, "win1", tid, str(tmp_path))
+            _keys("PS1='again$ '; bind 'set enable-bracketed-paste on'", "Enter")
+            _run("OLD_TEXT", carried=False)
+            ts.attach_output_pipeline(tid, sess, win, replace_existing=survivor)
+            if not survivor:
+                _keys("Enter")  # as terminal creation does
+                _until(lambda: published, "the first prompt in the pipe")
+            _check(1)
+
+            for text in ("FIRST", "SECOND", "THIRD"):
+                _run(text)
+                _check(PIPE_LIVENESS_STALL_CHECKS + 3)
+            monitor.clear_rolling_buffer(tid)
+            _keys("read -r", "Enter")  # shows nothing more
+            _until(lambda: "read -r" in "".join(published), "the silent command")
+            _check(PIPE_LIVENESS_STALL_CHECKS + 3)
+            _keys("Enter")
+            _run("FOURTH")
+            _check(PIPE_LIVENESS_STALL_CHECKS + 3)
+            stream = "".join(published)
+            assert "OLD_TEXT" not in stream
+            assert stream.count("\r\nSECOND\r\n") + stream.count("\rSECOND\r\n") == 1
+
+            backend.stop_pipe_pane(sess, win)
+            published.clear()
+            _run("LOST", carried=False)
+            assert published == []
+            _check(PIPE_LIVENESS_STALL_CHECKS)
+            assert len(published) == 1 and "\r\nLOST\r\n" in published[0]
+            published.clear()
+            _run("AFTER_REARM")
+            assert "AFTER_REARM\r\n" in "".join(published)
+        finally:
+            fifo.stop_reader(tid)
+            subprocess.run(["tmux", "-L", socket_name, "kill-server"], capture_output=True)
+
+
 class TestRealTmuxAdoptAndReattach:
     """Real tmux (private socket) + FIFO: adopt an operator-recreated window (#663)."""
 

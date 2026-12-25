@@ -1957,6 +1957,195 @@ class TestPipeLivenessWatchdog:
             manager.stop_reader("term-plain")
 
 
+class TestNewOutputWasCarried:
+    """A working pipe must not be re-armed because of rows that it could not carry
+    whole. A false re-arm publishes the pane again, so live viewers see old text twice.
+
+    The bytes are what bash sends through a real FIFO: the prompt is there before the
+    command, so the first carried row is only its rest, and bracketed paste ends with a
+    bare CR, which reads as a blank row.
+    """
+
+    PROMPT = "dev:/work$"
+
+    @pytest.fixture
+    def term(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 2)
+        manager = FifoManager()
+        monkeypatch.setattr(manager, "_ensure_watchdog", lambda: None)
+
+        class Term:
+            pane = self.PROMPT
+            buffer = ""  # StatusMonitor's: an input clears it
+            during_probe = staticmethod(lambda: None)
+            carries = True
+
+            def __init__(self):
+                self.published, self.rearms = [], 0
+                self.manager = manager
+
+            def start(self, survivor=False):
+                manager.create_reader(
+                    "term",
+                    pane_probe=self._probe,
+                    rearm=self._rearm,
+                    fifo_buffer_probe=lambda: self.buffer,
+                    cold_start_check=not survivor,
+                )
+                self.fd = _open_writer(tmp_path / "term.fifo")
+                if not survivor:  # terminal creation sends one Enter
+                    self.output("\r\n" + TestNewOutputWasCarried.PROMPT + " ", "\n" + self.pane)
+                self.check()
+
+            def _probe(self):
+                pane = self.pane
+                self.during_probe()
+                return pane
+
+            def _rearm(self):
+                self.rearms += 1
+
+            def publish(self, _topic, payload):
+                self.published.append(payload["data"])
+                self.buffer += payload["data"]
+
+            def output(self, data, drawn):
+                """The pane draws ``drawn``; a pipe that is alive carries ``data``."""
+                self.pane += drawn
+                if self.carries:
+                    before = "".join(self.published)
+                    os.write(self.fd, data.encode())
+                    deadline = time.monotonic() + 5
+                    while "".join(self.published) != before + data:
+                        assert time.monotonic() < deadline, "the reader did not publish"
+                        time.sleep(0.005)
+
+            def run(self, text, *, clears=True):
+                prompt = TestNewOutputWasCarried.PROMPT
+                if clears:
+                    self.buffer = ""
+                self.output(
+                    f"echo {text}\r\n\x1b[?2004l\r{text}\r\n\x1b[?2004h{prompt} ",
+                    f" echo {text}\n{text}\n{prompt}",
+                )
+
+            def check(self, times=1):
+                for _ in range(times):
+                    manager._check_pipe_liveness("term")
+
+        term = Term()
+        monkeypatch.setattr(fr.bus, "publish", term.publish)
+        yield term
+        os.close(term.fd)
+        manager.stop_reader("term")
+
+    @pytest.mark.parametrize("clears", [True, False], ids=["input-clears", "buffer-kept"])
+    @pytest.mark.parametrize("survivor", [False, True], ids=["new", "restarted"])
+    def test_no_input_replays_the_pane(self, term, survivor, clears):
+        term.pane = f"{self.PROMPT} echo OLD\nOLD\n{self.PROMPT}"
+        term.start(survivor)
+        for text in ("ONE", "TWO", "THREE"):
+            term.run(text, clears=clears)
+            term.check(5)
+        assert term.rearms == 0
+        assert "echo OLD" not in "".join(term.published)
+
+    @pytest.mark.parametrize("survivor", [False, True], ids=["new", "restarted"])
+    def test_command_that_stays_silent_is_not_a_stall(self, term, survivor):
+        term.start(survivor)
+        term.buffer = ""
+        term.output("sleep 60\r\n\x1b[?2004l\r", " sleep 60")
+        term.check(5)
+        assert term.rearms == 0
+
+    def test_two_inputs_within_one_check(self, term):
+        """The second input clears the first one's output before a check saw it."""
+        term.start()
+        term.run("ONE")
+        term.run("TWO")
+        term.check(5)
+        assert term.rearms == 0
+
+    def test_output_that_arrives_during_a_check_counts_later(self, term):
+        """The first check captures the pane without it, so its baseline lacks it too."""
+
+        def _burst():
+            term.during_probe = lambda: None
+            term.run("ONE")
+
+        term.during_probe = _burst
+        term.start()
+        assert "ONE" not in term.manager._liveness["term"][0]
+        term.check(5)
+        assert term.rearms == 0
+
+    @pytest.mark.parametrize("survivor", [False, True], ids=["new", "restarted"])
+    @pytest.mark.parametrize(
+        "carried, lost",
+        [
+            ([], ["LOST"]),
+            ([], ["ONE"]),  # what the last good check saw, again
+            (["TWO"], ["LOST"]),  # dies between two checks
+            (["TWO"], ["TWO"]),
+            (["TWO"], ["LOST", "TWO"]),  # and the pane then ends as the pipe did
+        ],
+    )
+    def test_dead_pipe_is_still_found(self, term, survivor, carried, lost):
+        term.start(survivor)
+        term.run("ONE")
+        term.check(3)
+        for text in carried:
+            term.run(text)
+        term.carries = False
+        for text in lost:
+            term.run(text)
+        term.published.clear()
+        term.rearms = 0
+        term.check(3)
+        assert term.rearms == 1
+        assert term.published[0].endswith(term.pane.replace("\n", "\r\n"))
+
+    def test_only_a_watched_terminal_keeps_a_bounded_copy(self, term, monkeypatch):
+        monkeypatch.setattr(fr, "_CARRIED_MAX_CHARS", 10)
+        term.start()
+        term.output("0123456789ABC", "0123456789ABC")
+        assert term.manager._carried["term"] == "3456789ABC"
+        term.manager._pane_probe.pop("term")
+        term.manager._carried.pop("term")
+        term.output("more", "more")
+        assert "term" not in term.manager._carried
+
+    def test_stop_forgets_the_copy(self, term):
+        term.start()
+        term.run("ONE")
+        assert term.manager._carried["term"]
+        term.manager.stop_reader("term")
+        assert "term" not in term.manager._carried
+
+    @pytest.mark.parametrize(
+        "pane, carried, expected",
+        [
+            ("$ old\n$ ls\na\n$", "ls\r\n\x1b[?2004l\ra\r\n$ ", True),
+            ("$ old\n$ ls", "ls\r\n", True),  # one row is enough
+            ("$ old\n$ ls\na\n$", "ls\r\n", False),
+            ("$ old\n$ ls\na\n$", "", False),
+            ("$ old\n$ ls\na\n$", "ls\r\na\r\n$ more", False),  # only its end counts
+            (
+                "$ old\n$ " + "y" * 60 + "\n" + "y" * 20 + "\n$",
+                "y" * 80 + "\r\n$ ",
+                True,
+            ),  # wrapped
+            ("old\n$ ls\na\n$", "ls\r\na\r\n$ ", False),  # no known row: all of it must be there
+            ("$ ls\na\n$", "clear\r\n\x1b[H\x1b[J$ ls\r\na\r\n$ ", True),  # after a clear
+            # The limit: the lost text only repeats the end of what was carried.
+            ("$ old\n$..", "x....", True),
+        ],
+    )
+    def test_rule(self, pane, carried, expected):
+        assert fr._new_output_was_carried("$ old\n$", pane, carried) is expected
+
+
 class TestColdStartStallDetection:
     """harness-control#93: the divergence check above can ONLY ever catch a
     pipe that WAS delivering and then stalled — it needs an established
