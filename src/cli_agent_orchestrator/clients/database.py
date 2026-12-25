@@ -6106,6 +6106,15 @@ def has_system_notice(
         return notices.filter(~start if other_than else start).first() is not None
 
 
+def has_written_to(worker_id: str, caller_id: str) -> bool:
+    """True if ``worker_id`` wrote to ``caller_id``, and that arrived or is still on its way."""
+    with SessionLocal() as db:
+        wrote = db.query(InboxModel.id).filter_by(
+            sender_id=worker_id, receiver_id=caller_id, is_system_notice=0
+        )
+        return wrote.filter(InboxModel.status != MessageStatus.FAILED.value).first() is not None
+
+
 def list_open_edges_into(
     worker_id: str, armed_only: bool = False, exclude_reply_in_flight: bool = False
 ) -> List[DelegationEdge]:
@@ -6191,18 +6200,18 @@ def was_asked_something_else(edge: DelegationEdge) -> bool:
         return bool(since_then.first() or at_the_same_time.first())
 
 
-def find_any_edge(caller_id: str, worker_id: str) -> Optional[DelegationEdge]:
-    """The oldest edge caller -> worker in any state, open or closed."""
+def find_any_edge(
+    caller_id: str, worker_id: str, source: Optional[EdgeSource] = None
+) -> Optional[DelegationEdge]:
+    """The oldest edge caller -> worker in any state, open or closed; only of ``source`` if given."""
     with SessionLocal() as db:
-        row = (
-            db.query(DelegationEdgeModel)
-            .filter(
-                DelegationEdgeModel.caller_id == caller_id,
-                DelegationEdgeModel.worker_id == worker_id,
-            )
-            .order_by(DelegationEdgeModel.id)
-            .first()
+        query = db.query(DelegationEdgeModel).filter(
+            DelegationEdgeModel.caller_id == caller_id,
+            DelegationEdgeModel.worker_id == worker_id,
         )
+        if source is not None:
+            query = query.filter(DelegationEdgeModel.source == source.value)
+        row = query.order_by(DelegationEdgeModel.id).first()
         return _edge_from_row(row) if row else None
 
 

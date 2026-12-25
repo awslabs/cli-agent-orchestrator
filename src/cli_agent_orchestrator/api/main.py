@@ -5995,6 +5995,11 @@ async def create_terminal_in_session(
             # delivered once already) and would stay OPEN for good.
             if expect_callback:
                 existing_edge = await asyncio.to_thread(find_any_edge, caller_id, result.id)
+                # The wait of a follow-up says nothing about the first task (#2015).
+                if existing_edge is not None and await asyncio.to_thread(
+                    delegation_callback_service.hides_a_cut_off_task, existing_edge
+                ):
+                    existing_edge = None
                 if existing_edge is None:
                     edge = await asyncio.to_thread(
                         delegation_callback_service.try_twice,
@@ -6013,9 +6018,10 @@ async def create_terminal_in_session(
                         ):
                             try:
                                 await asyncio.to_thread(
-                                    delegation_callback_service.handle_task_never_delivered,
-                                    result.id,
-                                    registry=get_plugin_registry(request),
+                                    delegation_callback_service.try_twice,
+                                    lambda: delegation_callback_service.handle_task_never_delivered(
+                                        result.id, registry=get_plugin_registry(request)
+                                    ),
                                 )
                                 settled = True
                             except Exception:
