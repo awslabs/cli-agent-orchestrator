@@ -20,15 +20,66 @@ other key is ignored, so a ``profile`` the desktop adds while routing does no ha
 The result is the route's JSON. A refusal is returned, not raised, as the error envelope plus the
 route's HTTP ``status``: a raised error becomes the gateway's own ``plugin_rpc_failed`` and the
 shelf error code is lost.
+
+One owner per profile directory: a call is served only in the process that runs the same
+profile's REST routes (``_not_owner``). Elsewhere it is refused with ``runtime_elsewhere`` before
+anything else, and no runtime is built.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from types import ModuleType
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 Handler = Callable[..., Dict[str, Any]]
+
+
+def _not_owner(api: ModuleType) -> Optional[str]:
+    """None when this process owns the CAO Shelf of the profile the call is for, else the text of
+    the ``runtime_elsewhere`` refusal.
+
+    Hermes runs a secondary profile's REST routes in that profile's plugin host whatever its
+    ``plugins.isolation`` (``hermes_cli/web_server_plugin_profiles.py``), but with the default
+    ``in_process`` it runs the profile's plugin RPC here, in the gateway. A runtime built here would
+    be a second owner of that profile's ``plugin-data/cao-shelf``: two config caches, two ledger
+    writers. So a call is served only inside a plugin host (``HOST_PROCESS_ENV`` is "1"; the host
+    serves one profile, and that profile's REST routes too), or when ``secondary_profile_home()``,
+    the rule the REST routes are dispatched by, says this process runs the profile's routes itself.
+    Asked at each call: the gateway enters the called profile's scope per call (sibling dispatch,
+    ``gateway/session_controls.py`` ``_dispatch_scope``), and ``runtime()`` keys by that scope too.
+
+    A Hermes without these names (renamed or moved), or one where they raise, is refused, never
+    served: a warning once per process names what was missing.
+
+    Remove this check once Hermes runs a secondary profile's plugin RPC in its plugin host:
+    HERMES_ISSUE_URL
+    """
+    from cao_shelf.errors import RUNTIME_ELSEWHERE_MESSAGE, RUNTIME_UNKNOWN_MESSAGE
+
+    try:
+        from hermes_cli.plugin_isolation import HOST_PROCESS_ENV
+
+        if os.environ.get(HOST_PROCESS_ENV) == "1":
+            return None
+        from hermes_cli.web_server_plugin_profiles import secondary_profile_home
+
+        return None if secondary_profile_home() is None else RUNTIME_ELSEWHERE_MESSAGE
+    except Exception as exc:  # unknown: fail closed
+        from cao_shelf.runtimes import RUNTIMES_LOCK, WARNED
+
+        with RUNTIMES_LOCK:
+            first = "owner_unknown" not in WARNED
+            WARNED.add("owner_unknown")
+        if first:
+            api.log.warning(
+                "CAO Shelf: refusing plugin.cao-shelf.* calls in this process: cannot tell whether it "
+                "owns the profile's shelf (%s: %s)",
+                type(exc).__name__,
+                exc,
+            )
+        return RUNTIME_UNKNOWN_MESSAGE
 
 
 def methods(api: ModuleType) -> Dict[str, Handler]:
@@ -104,6 +155,10 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
         def handler(params: Any, *, session_id: Any = None, **_kwargs: Any) -> Dict[str, Any]:
             # session_id is None for these calls: the page sends none, so no chat is needed
             try:
+                # first: in a process that is not the owner, nothing about the call matters
+                refusal = _not_owner(api)
+                if refusal is not None:
+                    raise ShelfError("runtime_elsewhere", refusal)
                 if not isinstance(params, dict):
                     raise ShelfError("invalid_request", "the params must be a JSON object")
                 return fn(params)

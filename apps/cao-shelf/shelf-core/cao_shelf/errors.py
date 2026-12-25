@@ -24,6 +24,8 @@ HTTP_STATUS: Dict[str, int] = {
     "forbidden_host": 400,
     "too_many": 400,
     "internal": 500,
+    # a host process that is not this profile's shelf owner (see RUNTIME_ELSEWHERE_MESSAGE)
+    "runtime_elsewhere": 409,
     # remote control
     "no_conductor": 409,
     "relay_exists": 409,
@@ -32,6 +34,23 @@ HTTP_STATUS: Dict[str, int] = {
     "gateway_unavailable": 503,
     "gateway_refused": 502,
 }
+
+# ``runtime_elsewhere``: the host ran the call in a process that does not own this profile's data
+# directory, so the call is refused before a runtime (a second config cache, ledger writer and
+# poller on that directory) is built. Hermes: a secondary profile with the default
+# ``plugins.isolation: in_process`` runs its plugin RPC in the gateway, but its REST routes, and so
+# its shelf, in the profile's plugin host.
+RUNTIME_ELSEWHERE_MESSAGE = (
+    "On this Hermes profile the CAO Shelf runs in the profile's plugin host, which this page "
+    "cannot call. Set plugins.isolation: host for this profile and restart the gateway, or focus "
+    "an agent of the profile the gateway runs as (usually default)."
+)
+# ``runtime_elsewhere`` when the host cannot tell which process owns the directory (a host version
+# that renamed what the plugin reads): refused, never served, so no second owner can start.
+RUNTIME_UNKNOWN_MESSAGE = (
+    "This Hermes version does not tell the CAO Shelf which process runs this profile's shelf, so "
+    "this page does not call it here. Update the CAO Shelf plugin to one made for this Hermes."
+)
 
 RETRYABLE = frozenset({"cao_unreachable", "cao_timeout", "gateway_unavailable"})
 

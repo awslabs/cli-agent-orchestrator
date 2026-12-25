@@ -6,14 +6,17 @@ under another. Each copy would keep its own table and start its own poller on th
 directory. The ``cao_shelf`` package is imported once, so a table kept here is the one table every
 copy reads: one poller and one ledger per data directory.
 
-The host builds the runtime and decides the key; this module only holds the table and its lock.
+The host builds the runtime and decides the key; this module only holds the table and its lock,
+and the keys of the warnings a host logs once per process (``WARNED``, under the same lock), for the
+same reason: every copy of the host's modules sees one set.
 """
 
 from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Set
 
 RUNTIMES_LOCK = threading.Lock()
 RUNTIMES: Dict[Path, Any] = {}
+WARNED: Set[str] = set()

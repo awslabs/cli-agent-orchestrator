@@ -12,6 +12,7 @@ import socket
 import sys
 import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,8 +50,46 @@ def closed_cao_url():
         holder.close()
 
 
+HOST_ENV = "HERMES_PLUGIN_HOST_PROCESS"
+
+
+class _Hermes:
+    """The Hermes signals the RPC door reads to tell whether this process owns the profile's shelf:
+    ``hermes_cli.plugin_isolation.HOST_PROCESS_ENV`` (set to "1" inside a plugin host) and
+    ``hermes_cli.web_server_plugin_profiles.secondary_profile_home()`` (the REST rule: None for the
+    profile whose REST routes this process runs). Default: the launch profile, in-process."""
+
+    def __init__(self, monkeypatch):
+        self.secondary = None
+        self.asked = 0
+        package = types.ModuleType("hermes_cli")
+        package.__path__ = []
+        self.isolation = types.ModuleType("hermes_cli.plugin_isolation")
+        self.isolation.HOST_PROCESS_ENV = HOST_ENV
+        self.profiles = types.ModuleType("hermes_cli.web_server_plugin_profiles")
+        self.profiles.secondary_profile_home = self._secondary_profile_home
+        for module in (package, self.isolation, self.profiles):
+            monkeypatch.setitem(sys.modules, module.__name__, module)
+        monkeypatch.delenv(HOST_ENV, raising=False)
+
+    def _secondary_profile_home(self):
+        self.asked += 1
+        if isinstance(self.secondary, BaseException):
+            raise self.secondary
+        return self.secondary
+
+
 @pytest.fixture
-def rpc(tmp_path, monkeypatch, closed_cao_url):
+def hermes(monkeypatch):
+    from cao_shelf import runtimes
+
+    runtimes.WARNED.clear()
+    yield _Hermes(monkeypatch)
+    runtimes.WARNED.clear()
+
+
+@pytest.fixture
+def rpc(tmp_path, monkeypatch, closed_cao_url, hermes):
     monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("CAO_SHELF_CAO_URL", closed_cao_url)
     monkeypatch.delenv("KIROCREW_SPAWNED", raising=False)
@@ -293,6 +332,187 @@ def test_an_unexpected_error_keeps_the_envelope_and_logs_the_method(rpc, monkeyp
     }
     assert "unhandled KeyError in plugin.cao-shelf.ask" in caplog.text
     assert "boom" not in caplog.text
+
+
+# --------------------------------------------------------------------- one owner per profile directory
+SECOND = Path("/home/u/.hermes/profiles/second")
+
+
+@pytest.fixture
+def watched(rpc, tmp_path, monkeypatch):
+    """Records each runtime() call and lets it build for real, so a refused call that reached it
+    would also create the data directory and start a poller."""
+    data = tmp_path / "data"
+    monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(data))
+    calls = []
+    real = plugin_api.runtime
+
+    def spy():
+        calls.append(1)
+        return real()
+
+    monkeypatch.setattr(plugin_api, "runtime", spy)
+    return SimpleNamespace(calls=calls, data=data)
+
+
+def _refused(result, unknown=False):
+    from cao_shelf.errors import RUNTIME_ELSEWHERE_MESSAGE, RUNTIME_UNKNOWN_MESSAGE
+
+    assert result == {
+        "status": 409,
+        "error": {
+            "code": "runtime_elsewhere",
+            "message": RUNTIME_UNKNOWN_MESSAGE if unknown else RUNTIME_ELSEWHERE_MESSAGE,
+            "retryable": False,
+        },
+    }
+
+
+def _nothing_built(watched):
+    assert watched.calls == []
+    assert not watched.data.exists()
+    assert plugin_api._built == {}
+
+
+def test_launch_profile_in_process_serves(rpc, hermes, watched):
+    body = rpc["shelf"]({}, session_id=None)
+    assert body["cao"]["reachable"] is False
+    assert watched.calls == [1]
+    assert hermes.asked == 1
+
+
+def test_launch_profile_in_its_plugin_host_serves(rpc, hermes, watched, monkeypatch):
+    monkeypatch.setenv(HOST_ENV, "1")
+    body = rpc["shelf"]({}, session_id=None)
+    assert body["cao"]["reachable"] is False
+    assert watched.calls == [1]
+
+
+def test_secondary_profile_in_the_gateway_is_refused_before_the_runtime(rpc, hermes, watched):
+    hermes.secondary = SECOND
+    _refused(rpc["shelf"]({}, session_id=None))
+    _nothing_built(watched)
+
+
+def test_secondary_profile_in_its_plugin_host_serves(rpc, hermes, watched, monkeypatch):
+    # inside a plugin host the host's profile is the one this process serves: the REST rule is
+    # not even asked
+    monkeypatch.setenv(HOST_ENV, "1")
+    hermes.secondary = AssertionError("asked inside the plugin host")
+    body = rpc["shelf"]({}, session_id=None)
+    assert body["cao"]["reachable"] is False
+    assert watched.calls == [1]
+    assert hermes.asked == 0
+
+
+@pytest.mark.parametrize("value", ["", "0", "true"])
+def test_only_the_plugin_hosts_own_value_counts_as_the_plugin_host(
+    rpc, hermes, watched, monkeypatch, value
+):
+    monkeypatch.setenv(HOST_ENV, value)
+    hermes.secondary = SECOND
+    _refused(rpc["shelf"]({}, session_id=None))
+    _nothing_built(watched)
+
+
+@pytest.mark.parametrize("method", sorted(METHODS))
+def test_every_method_is_refused_first_on_a_secondary_profile_in_the_gateway(
+    rpc, hermes, watched, method
+):
+    hermes.secondary = SECOND
+    # a bad name, terminal id and body: the refusal comes before any check of the call
+    _refused(rpc[method]({"name": "../x", "terminal_id": "x", "body": []}, session_id=None))
+    _nothing_built(watched)
+
+
+def test_the_owner_is_checked_at_each_call_not_once(rpc, hermes, watched):
+    """A gateway dispatches one profile's call in that profile's scope (session_controls.py
+    _dispatch_scope), so the same handler can see another profile on the next call."""
+    assert rpc["shelf"]({}, session_id=None)["cao"]["reachable"] is False
+    hermes.secondary = SECOND
+    _refused(rpc["profiles"]({}, session_id=None))
+    assert watched.calls == [1]
+
+
+def _drop_module(hermes, monkeypatch):
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server_plugin_profiles", None)
+
+
+def _drop_function(hermes, monkeypatch):
+    del hermes.profiles.secondary_profile_home
+
+
+def _drop_isolation(hermes, monkeypatch):
+    monkeypatch.setitem(sys.modules, "hermes_cli.plugin_isolation", None)
+
+
+def _drop_env_name(hermes, monkeypatch):
+    del hermes.isolation.HOST_PROCESS_ENV
+
+
+def _raises(hermes, monkeypatch):
+    hermes.secondary = RuntimeError("scope not bound")
+
+
+@pytest.mark.parametrize(
+    ("break_hermes", "named"),
+    [
+        (_drop_module, "hermes_cli.web_server_plugin_profiles"),
+        (_drop_function, "secondary_profile_home"),
+        (_drop_isolation, "hermes_cli.plugin_isolation"),
+        (_drop_env_name, "HOST_PROCESS_ENV"),
+        (_raises, "scope not bound"),
+    ],
+)
+def test_a_hermes_without_the_signals_is_refused_and_warned_once(
+    rpc, hermes, watched, monkeypatch, caplog, break_hermes, named
+):
+    break_hermes(hermes, monkeypatch)
+    with caplog.at_level("WARNING", logger=plugin_api.log.name):
+        _refused(rpc["shelf"]({}, session_id=None), unknown=True)
+        _refused(rpc["start"]({"body": {}}, session_id=None), unknown=True)
+    _nothing_built(watched)
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1, caplog.text
+    assert named in warnings[0].getMessage()
+    assert "plugin.cao-shelf" in warnings[0].getMessage()
+
+
+def test_the_warning_is_once_per_process_across_the_plugin_copies(
+    rpc, hermes, watched, monkeypatch, caplog
+):
+    """Hermes loads the plugin package once per profile manager, so one process can hold several
+    copies of plugin_rpc. The warning is logged once for the process, not once per copy."""
+    _drop_function(hermes, monkeypatch)
+    package = _load_plugin_package()
+    try:
+        ctx = _Ctx()
+        package.register(ctx)
+        copy = sys.modules["hermes_plugins_test.cao_shelf.dashboard.plugin_rpc"]
+        assert copy is not plugin_rpc
+        warned = lambda: len([r for r in caplog.records if r.levelname == "WARNING"])  # noqa: E731
+        with caplog.at_level("WARNING"):
+            _refused(rpc["shelf"]({}, session_id=None), unknown=True)
+            assert warned() == 1, caplog.text
+            _refused(ctx.methods["shelf"]({}, session_id=None), unknown=True)
+            assert warned() == 1, caplog.text
+    finally:
+        for key in [k for k in sys.modules if k.startswith("hermes_plugins_test")]:
+            del sys.modules[key]
+    _nothing_built(watched)
+
+
+def test_the_plugin_package_refuses_a_secondary_profile_in_the_gateway(rpc, hermes, watched):
+    hermes.secondary = SECOND
+    package = _load_plugin_package()
+    try:
+        ctx = _Ctx()
+        package.register(ctx)
+        _refused(ctx.methods["shelf"]({}, session_id=None))
+    finally:
+        for key in [k for k in sys.modules if k.startswith("hermes_plugins_test")]:
+            del sys.modules[key]
+    _nothing_built(watched)
 
 
 # ---------------------------------------------------------------------------------------- CAO down

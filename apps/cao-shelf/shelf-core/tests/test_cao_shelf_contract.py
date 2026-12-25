@@ -339,6 +339,21 @@ def test_errors_use_the_envelope_and_never_echo_bodies(stack: Stack) -> None:
         assert sup.SENTINEL not in r.raw.decode(), path
 
 
+@pytest.mark.parametrize("name", ["RUNTIME_ELSEWHERE_MESSAGE", "RUNTIME_UNKNOWN_MESSAGE"])
+def test_the_runtime_elsewhere_refusal_matches_the_schema_whole(name: str) -> None:
+    """A host refuses a call in a process that does not own the data directory with this code; the
+    page shows the message as the machine's status line, so it must not be cut at 300."""
+    from cao_shelf import errors
+
+    message = getattr(errors, name)
+    err = errors.ShelfError("runtime_elsewhere", message)
+    assert err.http_status == 409
+    assert err.envelope() == {
+        "error": {"code": "runtime_elsewhere", "message": message, "retryable": False}
+    }
+    validate("errors.schema.json", err.envelope())
+
+
 def test_malformed_and_oversized_bodies(stack: Stack) -> None:
     assert stack.call("POST", "/api/stop/plan", raw=b"{not json").status == 400
     assert stack.call("POST", "/api/stop/plan", raw=b"[1,2]").status == 400
