@@ -950,16 +950,24 @@ async def test_a_long_handoff_does_not_block_another_tool(
 
 
 @pytest.mark.asyncio
-async def test_handoff_body_runs_on_the_long_pool(calls: _Calls) -> None:
+@pytest.mark.parametrize("owner_name", ["server", "wd_server"])
+async def test_handoff_body_runs_on_the_long_pool(
+    request: pytest.FixtureRequest, calls: _Calls, owner_name: str
+) -> None:
     """The handoff body waits on ``cao-mcp-long``, not the default pool (PR #2019 review).
 
     The run-step POST reads up to ``timeout + 180`` s, past any client tool timeout; a
     cancelled handoff keeps its thread until the POST returns, so on the default pool
     enough of them would stall the allowlist gate and every other ``to_thread`` tool --
     the rule the pool comment in ``server.py`` already states for ``workflow_run``. The
-    short allowlist-gate GET stays on the default pool.
+    short allowlist-gate GET stays on the default pool. Both registrations are probed:
+    the working-directory variant is a separate function, so it gets its own run.
     """
-    result = await server.handoff(
+    owner = server if owner_name == "server" else request.getfixturevalue("wd_server")
+    kwargs: Dict[str, Any] = {}
+    if owner_name == "wd_server":
+        kwargs["working_directory"] = "/repo"
+    result = await owner.handoff(
         agent_profile="developer",
         message="m",
         memory=None,
@@ -969,6 +977,7 @@ async def test_handoff_body_runs_on_the_long_pool(calls: _Calls) -> None:
         use_worktree=False,
         target_host=None,
         description=None,
+        **kwargs,
     )
     assert result.success is True and result.output == "done", result
     by_call = {
