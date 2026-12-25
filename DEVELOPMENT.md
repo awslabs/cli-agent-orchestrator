@@ -7,7 +7,7 @@ This guide covers setting up your development environment and running tests for 
 - Python 3.11 or higher
 - [uv](https://docs.astral.sh/uv/) - Fast Python package installer and resolver
 - Git
-- tmux 3.2+ (for running the orchestrator and integration tests)
+- tmux 3.3 or later (for running the orchestrator and integration tests)
 
 ## Getting Started
 
@@ -28,13 +28,16 @@ git remote add upstream https://github.com/awslabs/cli-agent-orchestrator.git
 The project uses `uv` for package management. Install all dependencies including development packages:
 
 ```bash
-uv sync
+uv sync --all-extras --dev
 ```
 
 This command:
 - Creates a virtual environment (if one doesn't exist)
-- Installs all project dependencies
+- Installs all project dependencies, including optional extras such as `agui`
 - Installs development dependencies (pytest, coverage tools, linters, etc.)
+
+CI installs with the same flags. Plain `uv sync` leaves out the optional extras, and the
+default test suite then fails to import tests that need them (for example, `ag_ui`).
 
 ### 3. Verify Installation
 
@@ -535,12 +538,12 @@ uv tool install --reinstall .
 If you encounter import errors when running tests:
 
 ```bash
-# Re-sync dependencies
-uv sync
+# Re-sync dependencies, including optional extras
+uv sync --all-extras --dev
 
 # If that doesn't work, remove the virtual environment and start fresh
 rm -rf .venv
-uv sync
+uv sync --all-extras --dev
 ```
 
 ### Test Failures

@@ -76,7 +76,7 @@ tools, and this isolated check has no authenticated interactive provider. No
 live server or provider is started by the tests below. They use fake terminals,
 the production step recorders, and a mocked HTTP/MCP relay instead.
 
-From the repository root, install the test dependencies with `uv sync`, then run
+From the repository root, install the test dependencies with `uv sync --all-extras --dev`, then run
 the isolated check with the repository's normal pytest tooling:
 
 ```bash

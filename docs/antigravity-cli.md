@@ -8,7 +8,7 @@ The Antigravity CLI provider enables CAO to work with [Antigravity CLI](https://
 
 - **Antigravity CLI**: Install via `curl -fsSL https://antigravity.google/cli/install.sh | bash`
 - **Authentication**: Run `agy` once and complete the Google sign-in + one-time onboarding (color scheme + Terms/Data-Use). The provider expects a fully onboarded CLI so no setup screens appear inside CAO-spawned sessions.
-- **tmux 3.2+**
+- **tmux 3.3 or later**
 
 Verify installation:
 
