@@ -226,10 +226,21 @@ async def test_forgetting_a_double_hyphen_note_leaves_the_other_note_alone(
 
 
 @pytest.mark.asyncio
-async def test_forget_falls_back_to_the_sanitised_key(open_vault, excluded_keys):
+async def test_forget_does_not_move_on_to_a_note_with_a_similar_key(open_vault, excluded_keys):
     service = open_vault({"Single": SINGLE})
 
     result = await service.forget("my--key", scope="global")
+
+    assert result.action == "absent"
+    assert excluded_keys() == set()
+
+
+@pytest.mark.asyncio
+async def test_forget_sanitises_a_key_no_vault_note_can_have(open_vault, excluded_keys):
+    """Pins existing behavior."""
+    service = open_vault({"Single": SINGLE})
+
+    result = await service.forget("My-Key", scope="global")
 
     assert (result.action, result.path) == ("deindexed", "Notes/Single.md")
     assert excluded_keys() == {"my-key"}
@@ -281,7 +292,7 @@ async def test_related_falls_back_to_the_sanitised_key(open_vault):
 
 
 @pytest.mark.asyncio
-async def test_forgetting_an_absent_key_blanks_the_receipts_of_both_its_forms(open_vault, engine):
+async def test_forgetting_an_absent_key_blanks_only_its_own_receipts(open_vault, engine):
     service = open_vault({"Other": "---\ncao: {key: other}\n---\nPlain."})
     with sessionmaker(bind=engine)() as db:
         for position, key in enumerate(("my--key", "my-key", "other")):
@@ -297,7 +308,7 @@ async def test_forgetting_an_absent_key_blanks_the_receipts_of_both_its_forms(op
     assert result.action == "absent"
     with sessionmaker(bind=engine)() as db:
         notes = db.query(MemoryUsageNoteModel).order_by(MemoryUsageNoteModel.position)
-        assert [note.key for note in notes] == ["", "", "other"]
+        assert [note.key for note in notes] == ["", "my-key", "other"]
 
 
 @pytest.mark.parametrize("origins", [("vault",), ["vault"], ("vault", "human")])
@@ -311,4 +322,70 @@ def test_a_vault_purge_matches_the_stored_key_whatever_origins_it_selects(
     removed = service.purge_for_key("global", None, "my--key", origins=origins, source_kind="vault")
 
     assert removed == 1
+    assert vault_edges() == {("my-key", "other", "active")}
+
+
+@pytest.fixture
+def linked_notes(open_vault, engine, monkeypatch):
+    """Index two notes whose keys differ only in hyphens, each with its own link."""
+    monkeypatch.setattr(memory_relationship_service, "SessionLocal", sessionmaker(bind=engine))
+    open_vault(
+        {
+            "Double": f"{DOUBLE} [[First]]",
+            "Single": f"{SINGLE} [[Second]]",
+            "First": "---\ncao: {key: first}\n---\nPlain.",
+            "Second": "---\ncao: {key: second}\n---\nPlain.",
+        }
+    )
+    return memory_relationship_service.MemoryRelationshipService()
+
+
+def test_listing_links_reads_the_source_under_its_stored_key(linked_notes):
+    def targets(**kwargs) -> list[str]:
+        return [row.target_key for row in linked_notes.list_relationships("global", **kwargs)]
+
+    assert targets(source_key="my--key") == ["first"]
+    assert targets(source_key="my-key") == ["second"]
+    assert targets(source_key="My-Key") == ["second"]
+    assert targets(source_keys=["my--key"]) == ["first"]
+    assert sorted(targets(source_keys=["my--key", "my-key", "..."])) == ["first", "second"]
+
+
+def test_listing_links_falls_back_to_the_sanitised_source(open_vault, linked_notes):
+    """Pins existing behavior."""
+    open_vault({"Single": f"{SINGLE} [[Second]]", "Second": "---\ncao: {key: second}\n---\nPlain."})
+
+    (row,) = linked_notes.list_relationships("global", source_key="my--key")
+
+    assert (row.source_key, row.target_key) == ("my-key", "second")
+
+
+def test_batched_link_reads_use_the_stored_key(linked_notes, engine):
+    keys = ["my--key", "my-key"]
+    with sessionmaker(bind=engine)() as db:
+        types = {type_ for (type_,) in db.query(MemoryRelationshipModel.type)}
+        assert len(types) == 1
+        (type_,) = types
+    assert linked_notes.active_targets_for("global", None, keys, type_) == {
+        "my--key": ["first"],
+        "my-key": ["second"],
+    }
+    assert linked_notes.active_targets("global", None, "my--key", type_) == ["first"]
+
+    with sessionmaker(bind=engine)() as db:
+        row = db.query(MemoryRelationshipModel).filter_by(source_key="my--key").one()
+        row.type, row.source_key, row.target_key = "supersedes", "first", "my--key"
+        db.commit()
+    assert linked_notes.superseded_targets("global", None, keys) == {"my--key"}
+    assert linked_notes.is_superseded("global", None, "my--key")
+    assert not linked_notes.is_superseded("global", None, "my-key")
+
+
+def test_changing_a_notes_key_in_place_leaves_the_other_notes_links(open_vault, vault_edges):
+    others = {"Single": f"{SINGLE} [[Other]]", "Other": "---\ncao: {key: other}\n---\nPlain."}
+    open_vault({"Double": f"{DOUBLE} [[Other]]", **others})
+    assert vault_edges() == {("my--key", "other", "active"), ("my-key", "other", "active")}
+
+    open_vault({"Double": "---\ncao: {key: renamed}\n---\nNo link now.", **others})
+
     assert vault_edges() == {("my-key", "other", "active")}

@@ -298,6 +298,14 @@ class MemoryRelationshipService:
             return key
         return self._sanitize_key(key)
 
+    def _stored_key(self, key: str) -> str:
+        """The stored form of a ``key`` read from a note or a row.
+
+        A native key is already sanitised, so only a vault key such as
+        ``my--key`` differs from its sanitised form.
+        """
+        return self._endpoint_key(key, vault=True)
+
     def _sanitize_endpoints(self, source_key: str, target_key: str) -> tuple:
         """Sanitise both endpoint keys; reject a self-link. Returns (src, tgt)."""
         src = self._sanitize_key(source_key)
@@ -1164,25 +1172,35 @@ class MemoryRelationshipService:
                 MemoryRelationshipModel.scope_id == sentinel,
             )
             if source_key is not None:
-                q = q.filter(MemoryRelationshipModel.source_key == self._sanitize_key(source_key))
+                # A caller types this one, so without rows under the key as
+                # given it means the sanitised key.
+                as_given = q.filter(
+                    MemoryRelationshipModel.source_key == self._stored_key(source_key)
+                )
+                if as_given.first() is not None:
+                    q = as_given
+                else:
+                    q = q.filter(
+                        MemoryRelationshipModel.source_key == self._sanitize_key(source_key)
+                    )
             if source_keys is not None:
                 # An EMPTY set means "no nodes", which must yield no edges — not
                 # "unfiltered". in_([]) is the correct, empty-result filter.
                 #
                 # A key that cannot sanitize (e.g. a malformed index entry like
                 # "...") is DROPPED from the filter rather than allowed to raise.
-                # Every stored source_key was sanitized at write time, so an
-                # unsanitizable key can never match a row — but raising here
+                # Every stored source_key is a sanitized key or a valid vault key,
+                # so an unsanitizable key can never match a row — but raising here
                 # would abort the whole query, and the graph provider's except
                 # branch would then silently discard EVERY edge in the scope
                 # because of one bad index entry.
-                sanitized_sources = []
+                stored_sources = []
                 for k in source_keys:
                     try:
-                        sanitized_sources.append(self._sanitize_key(k))
+                        stored_sources.append(self._stored_key(k))
                     except ValueError:
                         continue
-                q = q.filter(MemoryRelationshipModel.source_key.in_(sanitized_sources))
+                q = q.filter(MemoryRelationshipModel.source_key.in_(stored_sources))
             if status is not None:
                 if isinstance(status, (list, tuple, set)):
                     q = q.filter(MemoryRelationshipModel.status.in_(list(status)))
@@ -1239,7 +1257,7 @@ class MemoryRelationshipService:
                 .filter(
                     MemoryRelationshipModel.scope == scope,
                     MemoryRelationshipModel.scope_id == sentinel,
-                    MemoryRelationshipModel.source_key == self._sanitize_key(source_key),
+                    MemoryRelationshipModel.source_key == self._stored_key(source_key),
                     MemoryRelationshipModel.type == type,
                     MemoryRelationshipModel.status == "active",
                 )
@@ -1272,9 +1290,9 @@ class MemoryRelationshipService:
         if not source_keys:
             return {}
         sentinel = self._to_sentinel(scope_id)
-        # Map sanitized -> caller's original, as superseded_targets does. A dict
+        # Map stored -> caller's original, as superseded_targets does. A dict
         # also collapses duplicate inputs, so the IN list carries no repeats.
-        sanitized = {self._sanitize_key(k): k for k in source_keys}
+        stored = {self._stored_key(k): k for k in source_keys}
         with self._session_factory() as db:
             rows = (
                 db.query(MemoryRelationshipModel)
@@ -1283,13 +1301,13 @@ class MemoryRelationshipService:
                     MemoryRelationshipModel.scope_id == sentinel,
                     MemoryRelationshipModel.type == type,
                     MemoryRelationshipModel.status == "active",
-                    MemoryRelationshipModel.source_key.in_(list(sanitized.keys())),
+                    MemoryRelationshipModel.source_key.in_(list(stored.keys())),
                 )
                 .all()
             )
         grouped: Dict[str, List[Any]] = {}
         for row in rows:
-            original = sanitized.get(cast(str, row.source_key))
+            original = stored.get(cast(str, row.source_key))
             if original is None:  # pragma: no cover - IN filter makes this unreachable
                 continue
             grouped.setdefault(original, []).append(row)
@@ -1310,7 +1328,7 @@ class MemoryRelationshipService:
                 .filter(
                     MemoryRelationshipModel.scope == scope,
                     MemoryRelationshipModel.scope_id == sentinel,
-                    MemoryRelationshipModel.target_key == self._sanitize_key(key),
+                    MemoryRelationshipModel.target_key == self._stored_key(key),
                     MemoryRelationshipModel.type == "supersedes",
                     MemoryRelationshipModel.status == "active",
                 )
@@ -1326,7 +1344,7 @@ class MemoryRelationshipService:
         if not keys:
             return set()
         sentinel = self._to_sentinel(scope_id)
-        sanitized = {self._sanitize_key(k): k for k in keys}
+        stored = {self._stored_key(k): k for k in keys}
         with self._session_factory() as db:
             rows = (
                 db.query(MemoryRelationshipModel.target_key)
@@ -1335,12 +1353,12 @@ class MemoryRelationshipService:
                     MemoryRelationshipModel.scope_id == sentinel,
                     MemoryRelationshipModel.type == "supersedes",
                     MemoryRelationshipModel.status == "active",
-                    MemoryRelationshipModel.target_key.in_(list(sanitized.keys())),
+                    MemoryRelationshipModel.target_key.in_(list(stored.keys())),
                 )
                 .all()
             )
-        # Map sanitized targets back to the caller's original key strings.
-        return {sanitized[r[0]] for r in rows if r[0] in sanitized}
+        # Map stored targets back to the caller's original key strings.
+        return {stored[r[0]] for r in rows if r[0] in stored}
 
     def neighbours(
         self,
@@ -1489,7 +1507,7 @@ class MemoryRelationshipService:
         from sqlalchemy import or_
 
         sentinel = self._to_sentinel(scope_id)
-        sk = self._sanitize_key(key)
+        sk = self._stored_key(key)
         with self._session_factory() as db:
             rows = (
                 db.query(MemoryRelationshipModel)

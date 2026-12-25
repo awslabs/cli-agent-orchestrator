@@ -6501,7 +6501,8 @@ class MemoryService:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
 
-        vault_keys = self._vault_keys(key)
+        # Never the sanitised form of a valid vault key: that names another note.
+        vault_key = self._vault_keys(key)[0]
         key = self._sanitize_key(key)
         if scope_id is None:
             scope_id = self.resolve_scope_id(scope, terminal_context)
@@ -6524,20 +6525,18 @@ class MemoryService:
                 # Cancellation after dispatch means outcome unknown. The
                 # thread-confined worker still commits or fails atomically and
                 # releases the lock before it exits.
-                for vault_key in vault_keys:
-                    result = await _offload_vault_projection(
-                        vault,
-                        self._deindex_vault_memory,
-                        vault_key,
-                        binding,
-                        vault,
-                    )
-                    if result.action != "absent":
-                        return result
-                await asyncio.to_thread(
-                    self._blank_usage_receipts,
-                    *((name, binding.scope, binding.scope_id, "vault") for name in vault_keys),
+                result = await _offload_vault_projection(
+                    vault,
+                    self._deindex_vault_memory,
+                    vault_key,
+                    binding,
+                    vault,
                 )
+                if result.action == "absent":
+                    await asyncio.to_thread(
+                        self._blank_usage_receipts,
+                        (vault_key, binding.scope, binding.scope_id, "vault"),
+                    )
                 return result
 
         self.get_wiki_path(scope, scope_id, key)  # refuses a bad identity before the thread
