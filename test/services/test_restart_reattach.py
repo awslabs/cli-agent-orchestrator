@@ -1421,12 +1421,27 @@ class TestRealTmuxOldTextAgain:
     """Real tmux and bash: a working pipe is never re-armed, so viewers do not get
     old text again. A pipe that stopped is still found."""
 
+    # The start-up file of the test's bash, so that the machine's own prompt set-up
+    # does not matter. MARKS is what a newer systemd adds to bash (Ubuntu 26.04):
+    # invisible OSC 3008 codes right before each command's output and each prompt.
+    BASHRC = """
+PS1='again$ '
+PS0=
+unset PROMPT_COMMAND
+bind 'set enable-bracketed-paste on'
+"""
+    MARKS = r"""
+PS0='\e]3008;start=c1;type=command;user=me;cwd=/work\e\\'
+PROMPT_COMMAND="printf '\033]3008;end=c1;exit=success\033\134\033]3008;start=s1;type=shell\033\134'"
+"""
+
+    @pytest.mark.parametrize("marks", [False, True], ids=["plain", "marks"])
     @pytest.mark.parametrize("survivor", [False, True], ids=["new", "restarted"])
     def test_inputs_do_not_replay_the_pane_and_a_dead_pipe_does(
-        self, monkeypatch, tmp_path, survivor
+        self, monkeypatch, tmp_path, survivor, marks
     ):
-        if not shutil.which("tmux"):
-            pytest.skip("tmux not installed")
+        if not shutil.which("tmux") or not shutil.which("bash"):
+            pytest.skip("tmux or bash not installed")
 
         import libtmux
 
@@ -1471,8 +1486,16 @@ class TestRealTmuxOldTextAgain:
                 ["tmux", "-L", socket_name, "send-keys", "-t", f"{sess}:{win}", *keys], check=True
             )
 
-        def _pane_shows(text: str) -> bool:
-            rows = [row.strip() for row in backend.get_history(sess, win).splitlines()]
+        def _pane() -> str:
+            return backend.get_history(sess, win)
+
+        def _piped(start: int = 0) -> str:
+            """What came through the pipe, without the invisible codes."""
+            return fifo_reader._normalize_stream_text("".join(published[start:]))
+
+        def _shows(text: str, screen: str) -> bool:
+            """The output and a prompt after it; the prompt before it is not enough."""
+            rows = [row.strip() for row in screen.splitlines()]
             return text in rows and "again$" in rows[rows.index(text) + 1 :]
 
         def _run(text: str, *, carried: bool = True) -> None:
@@ -1480,12 +1503,9 @@ class TestRealTmuxOldTextAgain:
             monitor.clear_rolling_buffer(tid)
             seen = len(published)
             _keys(f"echo {text}", "Enter")
-            _until(lambda: _pane_shows(text), f"{text} on the pane")
+            _until(lambda: _shows(text, _pane()), f"{text} on the pane")
             if carried:
-                _until(
-                    lambda: "".join(published[seen:]).rstrip().endswith("again$"),
-                    f"{text} in the pipe",
-                )
+                _until(lambda: _shows(text, _piped(seen)), f"{text} in the pipe")
 
         def _check(times: int) -> None:
             for _ in range(times):
@@ -1493,7 +1513,10 @@ class TestRealTmuxOldTextAgain:
 
         try:
             win = client.create_session(sess, "win1", tid, str(tmp_path))
-            _keys("PS1='again$ '; bind 'set enable-bracketed-paste on'", "Enter")
+            bashrc = tmp_path / "bashrc"
+            bashrc.write_text(self.BASHRC + (self.MARKS if marks else ""))
+            _keys(f"exec bash --noprofile --rcfile '{bashrc}'", "Enter")
+            _until(lambda: _pane().rstrip().endswith("\nagain$"), "the test's own prompt")
             _run("OLD_TEXT", carried=False)
             ts.attach_output_pipeline(tid, sess, win, replace_existing=survivor)
             if not survivor:
@@ -1513,17 +1536,19 @@ class TestRealTmuxOldTextAgain:
             _check(PIPE_LIVENESS_STALL_CHECKS + 3)
             stream = "".join(published)
             assert "OLD_TEXT" not in stream
-            assert stream.count("\r\nSECOND\r\n") + stream.count("\rSECOND\r\n") == 1
+            assert _piped().splitlines().count("SECOND") == 1
+            # The codes sit where a newer systemd puts them: right before the output.
+            assert ("\x1b\\SECOND\r\n" in stream) == marks
 
             backend.stop_pipe_pane(sess, win)
             published.clear()
             _run("LOST", carried=False)
             assert published == []
             _check(PIPE_LIVENESS_STALL_CHECKS)
-            assert len(published) == 1 and "\r\nLOST\r\n" in published[0]
+            assert len(published) == 1 and _piped().splitlines().count("LOST") == 1
             published.clear()
             _run("AFTER_REARM")
-            assert "AFTER_REARM\r\n" in "".join(published)
+            assert _piped().splitlines().count("AFTER_REARM") == 1
         finally:
             fifo.stop_reader(tid)
             subprocess.run(["tmux", "-L", socket_name, "kill-server"], capture_output=True)
