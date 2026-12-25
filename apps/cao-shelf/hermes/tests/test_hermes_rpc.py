@@ -327,3 +327,24 @@ def test_cao_down_is_a_retryable_envelope_not_a_raise(rpc, method, params):
     assert result["status"] in {502, 504}
     assert result["error"]["code"] in {"cao_unreachable", "cao_timeout"}
     assert result["error"]["retryable"] is True
+
+
+# ------------------------------------------------------------------------------- page deadlines
+def test_the_page_deadlines_use_the_backend_limits():
+    """ui/src/rpc.ts sets each write's deadline from these shelf-core limits (cao.py, actions.py).
+    A change here must change the page's deadlines too, or the page gives up before the backend."""
+    import re
+
+    from cao_shelf import actions, cao
+
+    source = (HERMES / "ui" / "src" / "rpc.ts").read_text(encoding="utf-8")
+
+    def page(name):
+        found = re.search(rf"^export const {name} = (\d+)$", source, re.M)
+        assert found, name
+        return int(found.group(1))
+
+    assert page("CAO_CONNECT_S") == cao.CONNECT_TIMEOUT
+    assert page("CAO_READ_S") == cao.READ_TIMEOUT
+    assert page("CAO_START_READ_S") == actions.START_READ_TIMEOUT
+    assert page("MAX_STOP_TARGETS") == actions.MAX_STOP_TARGETS

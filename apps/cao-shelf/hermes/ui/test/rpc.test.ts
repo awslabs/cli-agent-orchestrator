@@ -1,9 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
 import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
-import { METHOD_NOT_FOUND, RPC_PREFIX, isMissingMethod, makeRpcApi, toRpcShelfError } from '../src/rpc'
+import type { ShelfApi } from 'shelf-core-ui/api'
+import {
+  CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, RPC_PREFIX, RPC_TIMEOUT_MS,
+  isMissingMethod, makeRpcApi, toRpcShelfError, withRestFallback,
+} from '../src/rpc'
 
 function recorder(result: unknown = { ok: true }) {
-  const request = vi.fn(async (_method: string, _params: Record<string, unknown>, _fg: boolean) => result)
+  const request = vi.fn(async (_method: string, _params: Record<string, unknown>, _fg: boolean, _ms?: number) => result)
   return { request, api: makeRpcApi(request) }
 }
 
@@ -22,19 +26,20 @@ describe('makeRpcApi', () => {
     await api.start({ idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' })
     await api.stopPlan({ scope: 'named', sessions: ['pay'] })
     await api.stopExecute({ plan_id: 'p', sessions: [] } as never)
+    const T = RPC_TIMEOUT_MS
     expect(request.mock.calls).toEqual([
-      [`${RPC_PREFIX}shelf`, {}, false],
-      [`${RPC_PREFIX}shelf`, { since: 4 }, false],
-      [`${RPC_PREFIX}history`, { name: 'pay' }, true],
-      [`${RPC_PREFIX}history.rows`, { name: 'pay', terminal_id: 'abcd1234' }, true],
-      [`${RPC_PREFIX}history.all`, {}, true],
-      [`${RPC_PREFIX}prompt`, { terminal_id: 'abcd1234' }, true],
-      [`${RPC_PREFIX}ask`, { name: 'pay', body: { message: 'hi', conductor_id: 'abcd1234' } }, true],
-      [`${RPC_PREFIX}answer`, { terminal_id: 'abcd1234', body: { answer: 'y', expect_status: 'waiting_user_answer', prompt_token: 't' } }, true],
-      [`${RPC_PREFIX}profiles`, {}, true],
-      [`${RPC_PREFIX}start`, { body: { idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' } }, true],
-      [`${RPC_PREFIX}stop.plan`, { body: { scope: 'named', sessions: ['pay'] } }, true],
-      [`${RPC_PREFIX}stop.execute`, { body: { plan_id: 'p', sessions: [] } }, true],
+      [`${RPC_PREFIX}shelf`, {}, false, undefined],
+      [`${RPC_PREFIX}shelf`, { since: 4 }, false, undefined],
+      [`${RPC_PREFIX}history`, { name: 'pay' }, true, undefined],
+      [`${RPC_PREFIX}history.rows`, { name: 'pay', terminal_id: 'abcd1234' }, true, undefined],
+      [`${RPC_PREFIX}history.all`, {}, true, undefined],
+      [`${RPC_PREFIX}prompt`, { terminal_id: 'abcd1234' }, true, undefined],
+      [`${RPC_PREFIX}ask`, { name: 'pay', body: { message: 'hi', conductor_id: 'abcd1234' } }, true, T.ask],
+      [`${RPC_PREFIX}answer`, { terminal_id: 'abcd1234', body: { answer: 'y', expect_status: 'waiting_user_answer', prompt_token: 't' } }, true, T.answer],
+      [`${RPC_PREFIX}profiles`, {}, true, undefined],
+      [`${RPC_PREFIX}start`, { body: { idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' } }, true, T.start],
+      [`${RPC_PREFIX}stop.plan`, { body: { scope: 'named', sessions: ['pay'] } }, true, T['stop.plan']],
+      [`${RPC_PREFIX}stop.execute`, { body: { plan_id: 'p', sessions: [] } }, true, T['stop.execute']],
     ])
     for (const [, params] of request.mock.calls) {
       expect(params).not.toHaveProperty('profile')
@@ -102,5 +107,70 @@ describe('toRpcShelfError', () => {
     expect(toRpcShelfError(new Error('connect ECONNREFUSED'))).toMatchObject({
       code: 'backend_unreachable', message: 'connect ECONNREFUSED', retryable: true,
     })
+  })
+})
+
+describe('RPC_TIMEOUT_MS', () => {
+  // the backend's worst case, from shelf-core: each CAO call connects in at most 2 s and reads for at
+  // most 10 s (cao.py), the create call reads for 30 s (actions.py START_READ_TIMEOUT), and a stop
+  // has at most 25 sessions (MAX_STOP_TARGETS); test_hermes_rpc.py pins these numbers to shelf-core
+  const call = (CAO_CONNECT_S + CAO_READ_S) * 1000
+  it('is above the backend\'s own time for each write, and over Hermes\'s 30 s default', () => {
+    expect(RPC_TIMEOUT_MS.start).toBeGreaterThan((CAO_CONNECT_S + CAO_START_READ_S) * 1000)
+    expect(RPC_TIMEOUT_MS.answer).toBeGreaterThan(3 * call) // terminal, output, input
+    expect(RPC_TIMEOUT_MS.ask).toBeGreaterThan(4 * call) // session, a conductor read, inbox post, delivery
+    expect(RPC_TIMEOUT_MS['stop.plan']).toBeGreaterThan(MAX_STOP_TARGETS * call)
+    expect(RPC_TIMEOUT_MS['stop.execute']).toBeGreaterThan(MAX_STOP_TARGETS * 2 * call)
+    for (const ms of Object.values(RPC_TIMEOUT_MS)) expect(ms).toBeGreaterThan(30000)
+  })
+
+  it('sets no deadline for a read: Hermes keeps its own', () => {
+    for (const read of ['shelf', 'profiles', 'history', 'history.rows', 'history.all', 'prompt']) {
+      expect(RPC_TIMEOUT_MS[read]).toBeUndefined()
+    }
+  })
+})
+
+describe('withRestFallback', () => {
+  const missing = Object.assign(new Error('unknown method'), { code: -32601 })
+  function apis(rpcFails: unknown = missing) {
+    const rpcCall = vi.fn(async () => { throw rpcFails })
+    const restCall = vi.fn(async () => ({ from: 'rest' }))
+    const rpc = makeRpcApi(rpcCall)
+    const rest = { shelf: restCall, ask: restCall, getConfig: restCall } as unknown as ShelfApi
+    return { rpcCall, restCall, rpc, rest }
+  }
+
+  it('uses REST when the gateway has no plugin RPC and REST reaches this machine; then stays on REST', async () => {
+    const { rpcCall, restCall, rpc, rest } = apis()
+    const api = withRestFallback(rpc, rest, () => true)
+    expect(await api.shelf(null)).toEqual({ from: 'rest' })
+    expect(await api.ask('pay', { message: 'hi', conductor_id: 'abcd1234' })).toEqual({ from: 'rest' })
+    expect(rpcCall).toHaveBeenCalledTimes(1)
+    expect(restCall).toHaveBeenNthCalledWith(2, 'pay', { message: 'hi', conductor_id: 'abcd1234' })
+  })
+
+  it('says the plugin is missing when REST goes to another machine, and never calls REST', async () => {
+    let focused = false
+    const { rpcCall, restCall, rpc, rest } = apis()
+    const api = withRestFallback(rpc, rest, () => focused)
+    await expect(api.shelf(null)).rejects.toMatchObject({ code: METHOD_NOT_FOUND, message: MACHINE_TEXT.noBackend })
+    expect(restCall).not.toHaveBeenCalled()
+    // the focus comes to this machine: REST now reaches it; no RPC call is made again
+    focused = true
+    expect(await api.shelf(null)).toEqual({ from: 'rest' })
+    focused = false
+    await expect(api.shelf(null)).rejects.toMatchObject({ code: METHOD_NOT_FOUND })
+    expect(rpcCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes any other failure through, and keeps using RPC', async () => {
+    const down = new Error('connect ECONNREFUSED')
+    const { rpcCall, restCall, rpc, rest } = apis(down)
+    const api = withRestFallback(rpc, rest, () => true)
+    await expect(api.shelf(null)).rejects.toBe(down)
+    await expect(api.shelf(null)).rejects.toBe(down)
+    expect(rpcCall).toHaveBeenCalledTimes(2)
+    expect(restCall).not.toHaveBeenCalled()
   })
 })
