@@ -96,6 +96,11 @@
 /apps/cao-shelf/kiro-crew/install.sh @awslabs/multiq
 /apps/cao-shelf/kiro-crew/backend/server.py @awslabs/multiq
 /apps/cao-shelf/hermes/dashboard/plugin_api.py @awslabs/multiq
+# The Hermes RPC door: plugin_rpc.py checks the gateway's params before the same shelf-core calls,
+# __init__.py registers it, and runtimes.py holds the runtime table both doors share.
+/apps/cao-shelf/hermes/dashboard/plugin_rpc.py @awslabs/multiq
+/apps/cao-shelf/hermes/__init__.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/runtimes.py @awslabs/multiq
 # The App's permissions (app.json) and the relay agent's tool grants and denials.
 /apps/cao-shelf/kiro-crew/app.json @awslabs/multiq
 /apps/cao-shelf/kiro-crew/agents/ @awslabs/multiq
