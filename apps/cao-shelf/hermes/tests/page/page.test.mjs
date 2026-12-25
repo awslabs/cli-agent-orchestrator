@@ -10,9 +10,11 @@ import { createHash } from 'node:crypto'
 
 register('./hooks.mjs', import.meta.url)
 
-const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true })
+// an http origin, so the page's localStorage (the tier choice) works as in the desktop app
+const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true, url: 'http://localhost/' })
 globalThis.window = dom.window
 globalThis.document = dom.window.document
+Object.defineProperty(globalThis, 'localStorage', { value: dom.window.localStorage, configurable: true })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const { act } = await import('react')
@@ -108,6 +110,7 @@ function session(name, extra = {}) {
 
 beforeEach(() => {
   root = null
+  localStorage.clear()
 })
 
 afterEach(async () => {
@@ -578,4 +581,180 @@ test('a bad model marks the input aria-invalid and aria-describedby points at th
   const errorEl = document.getElementById(describedBy)
   assert.ok(errorEl, 'the described-by id points to an element')
   assert.ok(errorEl.textContent.length > 0, 'the error element has text')
+})
+
+// ------------------------------------------------------------- phase 2b: history, settings, tiers
+const tierButton = key => document.querySelector(`[role=group][aria-label="Tiers to show"] button[data-tier="${key}"]`)
+const card = name => document.querySelector(`[data-session="${name}"]`)
+
+function tiered(sessions) {
+  const data = shelf(UP, sessions)
+  const by = { needs_you: 0, live: 0, parked: 0, stale: 0 }
+  for (const s of sessions) by[s.tier]++
+  data.counts.by_tier = by
+  return data
+}
+
+test('history drawer: the card reads the session history, and "inbox rows" reads one helper', async () => {
+  const hist = {
+    session: 'pay', source: 'inbox_rows', complete: false, window_rows: 100, rows_seen: 100,
+    closed: [{ terminal_id: '0a1b2c3d', label: null, rows: 2, first_at: READ_AT, last_at: READ_AT, last_status: 'delivered' }],
+    external_senders: [{ sender_id: 'ffff0000', rows: 1 }]
+  }
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay', { history_count: 1 })]),
+    'GET /sessions/pay/history': () => hist,
+    'GET /sessions/pay/history/0a1b2c3d/rows': () => ({ rows: [{ id: 7, created_at: READ_AT, status: 'delivered', text: '<b>done</b>' }] })
+  })
+  const open = button('History (1)')
+  assert.equal(open.getAttribute('aria-expanded'), 'false')
+  await click(open)
+  assert.equal(button('History (1)').getAttribute('aria-expanded'), 'true')
+  assert.ok(text().includes('helper 0a1b'), 'helper named from its id')
+  assert.ok(text().includes('2 rows'))
+  assert.ok(text().includes('last status: delivered'))
+  assert.ok(text().includes('Other senders (still sending, not helpers): ffff0000 (1 row)'))
+  assert.ok(text().includes('Only the newest 100 inbox rows were read'), 'an incomplete window says so')
+  await click(button('inbox rows'))
+  const rows = document.querySelector('[data-testid=history-rows]')
+  assert.ok(rows.textContent.includes('[delivered] <b>done</b>'), 'row text is shown as text')
+  assert.equal(rows.querySelector('b'), null, 'row text is never parsed as HTML')
+})
+
+test('history drawer: a read error is shown in the drawer, the card stays', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay', { history_count: null })]),
+    'GET /sessions/pay/history': () => { throw { error: { code: 'cao_unreachable', message: 'CAO is down' } } }
+  })
+  await click(button('History'))
+  assert.ok(text().includes('CAO is down'))
+  assert.ok(card('pay'))
+})
+
+test('all history: newest first, eight shown, the rest counted, incomplete said', async () => {
+  const closed = Array.from({ length: 10 }, (_, i) => ({
+    session: `s${i}`, terminal_id: `${i}0000000`, rows: 1, last_at: `2026-12-14T00:0${i}:00Z`
+  }))
+  await mount({
+    'GET /shelf': () => ({ ...shelf(UP, [session('pay')]), history_total: 10 }),
+    'GET /history': () => ({ closed, complete: false })
+  })
+  await click(button('All history (10 closed helpers)'))
+  const region = document.querySelector('[role=region][aria-label="All history"]')
+  const items = [...region.querySelectorAll('li')].map(li => li.textContent)
+  assert.equal(items.length, 8)
+  assert.ok(items[0].includes('in s9'), 'newest first')
+  assert.ok(region.textContent.includes('and 2 older'))
+  assert.ok(region.textContent.includes('older closed helpers may be missing'))
+})
+
+test('settings: reads the config, saves the edit with PUT, says saved and refreshes the shelf', async () => {
+  let config = { cao_url: 'http://127.0.0.1:9889', poll_seconds: 5, warm_hours: 1, stale_hours: 24, persist_history: false }
+  let reads = 0
+  await mount({
+    'GET /shelf': () => { reads++; return shelf(UP, [session('pay')]) },
+    'GET /config': () => config,
+    'PUT /config': body => { config = body; return body }
+  })
+  await click(button('Settings'))
+  const form = document.querySelector('form[aria-label=Settings]')
+  const url = [...form.querySelectorAll('label')].find(l => l.textContent === 'CAO address')
+  assert.ok(url && document.getElementById(url.htmlFor), 'the address field has a label')
+  await type(document.getElementById(url.htmlFor), 'http://localhost:9890')
+  await click(form.querySelector('input[type=checkbox]'))
+  const before = reads
+  await act(async () => form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+  await flush()
+  const put = sent('/config')
+  assert.equal(put.length, 1)
+  assert.deepEqual(put[0].body, { cao_url: 'http://localhost:9890', poll_seconds: 5, warm_hours: 1, stale_hours: 24, persist_history: true })
+  assert.ok(form.textContent.includes('Saved.'))
+  assert.ok(document.querySelector('[data-testid=live-region]').textContent.includes('Settings saved.'))
+  assert.ok(reads > before, 'the shelf is read again')
+})
+
+test('settings: a refused address shows the backend message and nothing says saved', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay')]),
+    'GET /config': () => ({ cao_url: 'http://127.0.0.1:9889', poll_seconds: 5, warm_hours: 1, stale_hours: 24, persist_history: false }),
+    'PUT /config': () => { throw { error: { code: 'forbidden_host', message: 'only loopback CAO addresses are allowed' } } }
+  })
+  await click(button('Settings'))
+  const form = document.querySelector('form[aria-label=Settings]')
+  await act(async () => form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+  await flush()
+  assert.ok(form.querySelector('[role=alert]').textContent.includes('only loopback CAO addresses are allowed'))
+  assert.ok(!form.textContent.includes('Saved.'))
+})
+
+test('settings stay reachable while CAO is not reachable, to fix the address', async () => {
+  await mount({
+    'GET /shelf': () => shelf(DOWN, []),
+    'GET /config': () => ({ cao_url: 'http://127.0.0.1:9889', poll_seconds: 5, warm_hours: 1, stale_hours: 24, persist_history: false })
+  })
+  assert.ok(!button('Settings').disabled, 'Settings is on')
+  await click(button('Settings'))
+  assert.ok(document.querySelector('form[aria-label=Settings]'))
+})
+
+test('tier toggles: stale is hidden by default; a toggle shows or hides a tier and is remembered', async () => {
+  const data = tiered([session('a'), session('old', { tier: 'stale' })])
+  await mount({ 'GET /shelf': () => data })
+  assert.equal(tierButton('stale').getAttribute('aria-pressed'), 'false')
+  assert.ok(tierButton('stale').textContent.endsWith('(hidden)'))
+  assert.equal(card('old'), null)
+  await click(tierButton('stale'))
+  assert.ok(card('old'), 'stale shown')
+  await click(tierButton('live'))
+  assert.equal(card('a'), null, 'live hidden')
+  assert.deepEqual(JSON.parse(localStorage.getItem('cao-shelf:tiers')), { needs_you: true, live: false, parked: true, stale: true })
+  await act(async () => root.unmount())
+  root = null
+  await mount({ 'GET /shelf': () => data })
+  assert.ok(card('old'), 'the choice is read back on the next page view')
+  assert.equal(card('a'), null)
+})
+
+test('stale dimming: a stale card is dimmed and its section says so; a live card is not', async () => {
+  localStorage.setItem('cao-shelf:tiers', JSON.stringify({ stale: true }))
+  await mount({ 'GET /shelf': () => tiered([session('a'), session('old', { tier: 'stale' })]) })
+  assert.equal(card('old').dataset.stale, 'true')
+  assert.ok(card('old').className.includes('opacity-60'))
+  assert.equal(card('a').dataset.stale, undefined)
+  assert.ok(!card('a').className.includes('opacity-60'))
+  assert.ok(text().includes('Stale, over 24 h, dimmed'))
+})
+
+test('the header shows the NEEDS YOU count, and none when nothing needs you', async () => {
+  await mount({ 'GET /shelf': () => tiered([session('a', { tier: 'needs_you' }), session('b', { tier: 'needs_you' })]) })
+  assert.equal(document.querySelector('[data-testid=needs-you-count]').textContent, 'NEEDS YOU: 2')
+  await act(async () => root.unmount())
+  root = null
+  await mount({ 'GET /shelf': () => tiered([session('a')]) })
+  assert.equal(document.querySelector('[data-testid=needs-you-count]'), null)
+})
+
+test('live region: a session that comes to need you is announced once', async () => {
+  let data = tiered([session('a')])
+  await mount({ 'GET /shelf': () => data })
+  const live = document.querySelector('[data-testid=live-region]')
+  assert.equal(live.getAttribute('role'), 'status')
+  assert.equal(live.getAttribute('aria-live'), 'polite')
+  assert.equal(live.textContent, '', 'nothing said on the first read')
+  data = tiered([session('a', { tier: 'needs_you' })])
+  // each poll schedules the next one, so run only the timers set so far
+  for (const t of [...ticks]) await act(async () => t.fn())
+  await flush()
+  assert.equal(live.textContent, 'a needs you')
+})
+
+test('the status line counts terminals by status, so idle is not read as running', async () => {
+  const data = tiered([session('a')])
+  data.counts.terminals = 4
+  data.counts.by_status = { processing: 1, waiting_user_answer: 1, idle: 1, error: 1, completed: 0, unknown: 0 }
+  await mount({ 'GET /shelf': () => data })
+  assert.equal(
+    document.querySelector('[data-testid=honest-line]').textContent,
+    '4 terminals: 1 processing, 1 waiting for you, 1 in error, 1 idle. Idle is not running.'
+  )
 })

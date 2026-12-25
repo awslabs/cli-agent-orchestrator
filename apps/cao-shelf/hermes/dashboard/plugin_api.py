@@ -51,6 +51,7 @@ from cao_shelf.config import ConfigStore  # noqa: E402
 from cao_shelf.errors import ShelfError  # noqa: E402
 from cao_shelf.ledger import Ledger  # noqa: E402
 from cao_shelf.poller import Poller  # noqa: E402
+from cao_shelf.validation import check_name, check_terminal_id  # noqa: E402
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -248,10 +249,22 @@ def profiles() -> Dict[str, Any]:
     return runtime()[3].profiles()
 
 
+@router.get("/history")
+@_guard
+def history_all() -> Dict[str, Any]:
+    return runtime()[2].history_all()
+
+
 @router.get("/sessions/{name}/history")
 @_guard
 def history(name: str) -> Dict[str, Any]:
-    return runtime()[2].history(name)
+    return runtime()[2].history(check_name(name))
+
+
+@router.get("/sessions/{name}/history/{terminal_id}/rows")
+@_guard
+def history_rows(name: str, terminal_id: str) -> Dict[str, Any]:
+    return runtime()[2].history_rows(check_name(name), check_terminal_id(terminal_id))
 
 
 @router.get("/terminals/{terminal_id}/prompt")

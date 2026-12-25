@@ -7,6 +7,7 @@ import type { Session, Terminal } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
 import { AnswerBox } from './AnswerBox'
+import { HistoryDrawer } from './HistoryDrawer'
 import { StopDialog } from './StopDialog'
 
 // terminal status to the Hermes StatusDot tone (the host kit's own words)
@@ -27,7 +28,9 @@ export function SessionCard({ session, onNotice }: {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<Record<string, unknown> | null>(null)
+  const [hist, setHist] = useState(false)
   const conductor = session.conductor
+  const stale = session.tier === 'stale'
   const waiting = [conductor as Terminal | null, ...(session.helpers || [])].filter(
     (t): t is Terminal => t != null && t.status === 'waiting_user_answer'
   )
@@ -53,7 +56,11 @@ export function SessionCard({ session, onNotice }: {
   }
 
   return (
-    <div className="flex flex-col gap-2 rounded-[4px] p-3 shadow-[inset_0_0_0_1px_var(--ui-stroke-secondary)]">
+    <div
+      className={`flex flex-col gap-2 rounded-[4px] p-3 shadow-[inset_0_0_0_1px_var(--ui-stroke-secondary)]${stale ? ' opacity-60' : ''}`}
+      data-session={session.name}
+      data-stale={stale ? 'true' : undefined}
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <StatusDot tone={TONE[conductor?.status ?? ''] || 'muted'} />
@@ -65,15 +72,21 @@ export function SessionCard({ session, onNotice }: {
             </span>
           ) : null}
         </div>
-        <Button
-          variant="destructiveOutline"
-          size="xs"
-          disabled={busy || Boolean(disabledReason)}
-          title={disabledReason || undefined}
-          onClick={stop}
-        >
-          Stop…
-        </Button>
+        <div className="flex items-center gap-1">
+          {/* history is a read, so it stays on while CAO is down: the backend answers from its cache */}
+          <Button variant="ghost" size="xs" aria-expanded={hist} onClick={() => setHist(h => !h)}>
+            {`History${session.history_count == null ? '' : ` (${session.history_count})`}`}
+          </Button>
+          <Button
+            variant="destructiveOutline"
+            size="xs"
+            disabled={busy || Boolean(disabledReason)}
+            title={disabledReason || undefined}
+            onClick={stop}
+          >
+            Stop…
+          </Button>
+        </div>
       </div>
       {(session.helpers || []).length ? (
         <div className="flex flex-wrap gap-1">
@@ -113,6 +126,7 @@ export function SessionCard({ session, onNotice }: {
           </Button>
         </div>
       ) : null}
+      {hist ? <HistoryDrawer session={session.name} /> : null}
       {waiting.map(t => (
         <AnswerBox key={t.id} terminal={t} onNotice={onNotice} />
       ))}
