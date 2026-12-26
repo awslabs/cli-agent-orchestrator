@@ -364,7 +364,9 @@ class InboxService:
         """Deliver what waits for a ready terminal: one paste, of one or several messages.
 
         ``_next_batch`` says which messages share the paste (issue #1904).
-        Return the positive delivered count, or 0 if empty or permanently failed.
+        Return the positive delivered count, or 0 if empty or permanently failed,
+        or if the first message was no longer waiting when this call claimed it.
+        In that last case other messages can stay queued for the next delivery.
         Return DELIVERY_DEFERRED when the readiness gate blocks queued messages,
         or a refused send, or a failure before typing with attempts left
         (INBOX_MAX_DELIVERY_ATTEMPTS), re-queues a message to PENDING with none
@@ -439,6 +441,8 @@ class InboxService:
     ) -> int:
         """Return 0 if empty or failed, DELIVERY_DEFERRED if deferred, or the delivered count.
 
+        0 can also mean that messages stay queued: the first one was no longer
+        waiting when this call claimed it, so the next delivery starts over.
         DELIVERY_DEFERRED means messages are queued but the readiness gate is
         still closed, or a refused send, or a failure before typing with attempts
         left, re-queues a message to PENDING with none delivered. A final
