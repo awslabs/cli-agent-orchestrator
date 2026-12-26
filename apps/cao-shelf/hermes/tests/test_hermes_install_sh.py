@@ -134,6 +134,7 @@ def test_cao_url_is_checked_and_saved_in_the_plugin_settings(rig: Rig) -> None:
     config = json.loads((rig.data / "config.json").read_text(encoding="utf-8"))
     assert config["cao_url"] == "http://localhost:9890"
     assert stat.S_IMODE(rig.data.stat().st_mode) == 0o700
+    assert "restart it" in out.stdout, "a running Hermes keeps the old settings in memory"
 
 
 def test_cao_url_with_an_equals_sign_is_saved(rig: Rig) -> None:
@@ -194,6 +195,8 @@ def test_a_hermes_copy_of_this_package_is_replaced_by_the_folder_link(rig: Rig) 
         {"notes.txt": "mine"},
         {"plugin.js": "x", ".notes": "mine"},
         {".inputs-sha256": "abc", "plugin.js": "x"},
+        {"plugin.js": "@link", ".inputs-sha256/notes.txt": "mine"},
+        {"plugin.js": "@link", ".hermes-package.json/notes.txt": "mine"},
     ],
 )
 def test_a_desktop_folder_with_files_that_are_not_ours_is_left_alone(
@@ -201,7 +204,12 @@ def test_a_desktop_folder_with_files_that_are_not_ours_is_left_alone(
 ) -> None:
     rig.desktop.mkdir(parents=True)
     for name, text in files.items():
-        (rig.desktop / name).write_text(text, encoding="utf-8")
+        path = rig.desktop / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if text == "@link":  # an older per-file link, which alone would be replaceable
+            path.symlink_to(HERMES_DIR / "desktop" / "plugin.js")
+        else:
+            path.write_text(text, encoding="utf-8")
     before = rig.snapshot()
     out = rig.run()
     assert out.returncode == 2
@@ -261,7 +269,7 @@ def test_a_failed_hermes_version_is_a_usage_error(rig: Rig) -> None:
     assert not rig.hermes_home.exists()
 
 
-@pytest.mark.parametrize("missing", ["shelf-core", "page"])
+@pytest.mark.parametrize("missing", ["shelf-core", "page", "import"])
 def test_a_checkout_without_shelf_core_or_the_built_page_is_a_usage_error(
     rig: Rig, tmp_path: Path, missing: str
 ) -> None:
@@ -271,18 +279,27 @@ def test_a_checkout_without_shelf_core_or_the_built_page_is_a_usage_error(
     (shelf / "hermes" / "install.sh").write_bytes(INSTALL.read_bytes())
     if missing == "page":
         (shelf / "shelf-core").symlink_to(HERMES_DIR.parent / "shelf-core")
+    if missing == "import":  # a shelf-core that python3 cannot import
+        (shelf / "shelf-core" / "cao_shelf").mkdir(parents=True)
+        (shelf / "shelf-core" / "cao_shelf" / "__init__.py").write_text("", encoding="utf-8")
+        (shelf / "hermes" / "desktop").mkdir()
+        (shelf / "hermes" / "desktop" / "plugin.js").write_text("//\n", encoding="utf-8")
     out = subprocess.run(
-        ["bash", str(shelf / "hermes" / "install.sh")],
+        ["bash", str(shelf / "hermes" / "install.sh"), "--cao-url", "http://127.0.0.1:9890"],
         env=rig.env,
         capture_output=True,
         text=True,
         timeout=120,
     )
     assert out.returncode == 2
-    assert (
-        "shelf-core not found" if missing == "shelf-core" else "page is not built"
-    ) in out.stderr
-    assert rig.calls() == [] and not rig.hermes_home.exists()
+    message = {
+        "shelf-core": "shelf-core not found",
+        "page": "page is not built",
+        "import": "python3 cannot import shelf-core",
+    }[missing]
+    assert message in out.stderr
+    assert rig.calls() == ([] if missing != "import" else ["--version"])
+    assert not rig.hermes_home.exists()
 
 
 def test_a_failed_disable_is_exit_5_and_keeps_the_links(rig: Rig) -> None:
@@ -311,6 +328,34 @@ def test_a_profile_home_is_refused(rig: Rig) -> None:
     out = rig.run(HERMES_HOME=str(rig.hermes_home / "profiles" / "work"))
     assert out.returncode == 2
     assert "is a profile" in out.stderr
+
+
+@pytest.mark.parametrize(
+    "spelling", ["~/custom-hermes", "$HOME/custom-hermes", " ~/custom-hermes "]
+)
+def test_hermes_home_is_expanded_as_hermes_expands_it(rig: Rig, spelling: str) -> None:
+    out = rig.run(HERMES_HOME=spelling)
+    assert out.returncode == 0, out.stderr
+    assert (rig.home / "custom-hermes" / "plugins" / "cao-shelf").is_symlink()
+
+
+def test_a_hermes_home_inside_the_default_home_is_refused(rig: Rig) -> None:
+    out = rig.run(HERMES_HOME=str(rig.hermes_home / "sandbox"))
+    assert out.returncode == 2
+    assert "inside the default home" in out.stderr
+    assert rig.calls() == []
+    assert rig.run(HERMES_HOME=str(rig.hermes_home)).returncode == 0, "the default home itself"
+
+
+def test_a_failed_file_step_is_exit_1(rig: Rig) -> None:
+    (rig.hermes_home / "plugins").mkdir(parents=True)
+    (rig.hermes_home / "plugins").chmod(0o500)
+    try:
+        out = rig.run()
+    finally:
+        (rig.hermes_home / "plugins").chmod(0o700)
+    assert out.returncode == 1
+    assert not any("plugins enable" in c for c in rig.calls())
 
 
 def test_a_home_below_a_folder_named_profiles_is_not_a_profile(rig: Rig, tmp_path: Path) -> None:
