@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from . import history as history_mod
 from . import tiering
@@ -154,6 +154,11 @@ class Poller:
                 self._signature = ""
                 self._ledger.set_cao_url(wanted)
             return self._client
+
+    def cao_identity(self) -> "Tuple[Optional[str], Optional[str]]":
+        """The (version, backend) from the latest health read, or (None, None)."""
+        with self._lock:
+            return (self._st.version, self._st.backend)
 
     # ------------------------------------------------------------------ activity
     def active(self) -> bool:

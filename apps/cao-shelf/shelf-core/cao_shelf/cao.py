@@ -35,7 +35,7 @@ SESSION_PREFIX = "cao-"
 _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 _CAO_NAME_RE = re.compile(r"cao-[A-Za-z0-9][A-Za-z0-9_-]{0,58}")
 _TERMINAL_ID_RE = re.compile(r"[a-f0-9]{8}")
-_OUTPUT_MODES = ("full", "last")
+_OUTPUT_MODES = ("full", "last", "screen")
 
 
 def _is_loopback(address: str) -> bool:

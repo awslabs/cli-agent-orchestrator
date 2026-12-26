@@ -220,7 +220,9 @@ Do this only when a terminal status is `waiting_user_answer`.
 1. Read the question on the card (the last non-empty line). Click **Last N lines** to
    see the lines before it.
 2. Answer:
-   - Click a suggested answer (**Approve** or **Deny**). The page sends it at once. There is no second click.
+   - Click a suggested answer (**Approve** / **Deny** for `mock_cli`; numbered menu options
+     for `claude_code` when CAO supports `mode=screen` (older CAO servers show no suggestions
+     for Claude Code)). The page sends it at once. There is no second click.
    - Or type an answer, then click **Answer**.
 
 The page reads the question again every 10 seconds and each time the terminal changes. If

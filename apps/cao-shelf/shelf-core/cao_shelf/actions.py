@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Opti
 from . import prompts, tiering
 from .cao import CaoClient, cao_session_name, check_cao_name, check_terminal_id
 from .errors import TRANSPORT_CODES, ShelfError
-from .poller import Poller
+from .poller import HEALTH_INTERVAL, Poller
 from .validation import (
     NAME_PATTERN,
     TERMINAL_ID_PATTERN,
@@ -273,9 +273,9 @@ class Actions:
         self._lock = threading.Lock()
         self._stop_lock = threading.Lock()
         self._plans: Dict[str, _Plan] = {}
-        # terminal id -> (read at, generations it was read at, tail, output digest)
+        # terminal id -> (read at, generations, tail, output digest, is_screen)
         self._tails: Dict[
-            str, Tuple[float, Tuple[Optional[int], Optional[int]], List[str], str]
+            str, Tuple[float, Tuple[Optional[int], Optional[int]], List[str], str, bool]
         ] = {}
         # (terminal id, token) -> answered at: each answered prompt, kept ANSWERED_SECONDS
         self._answered: Dict[Tuple[str, str], float] = {}
@@ -283,6 +283,10 @@ class Actions:
         # An entry goes only when no caller uses it, so two callers always share one lock.
         self._answer_locks: Dict[str, Tuple[threading.Lock, int]] = {}
         self._profiles: Optional[Tuple[float, List[Dict[str, Any]]]] = None
+        # screen mode availability: None = unknown, False = CAO returned 422
+        self._screen_avail: Optional[bool] = None
+        self._screen_avail_at: float = 0.0
+        self._screen_avail_identity: Optional[Tuple[Optional[str], Optional[str]]] = None
 
     def _writer(self) -> CaoWriter:
         return self._factory(self._settings()["cao_url"], self._poller.observe)
@@ -380,6 +384,27 @@ class Actions:
                 return status if status in ("pending", "delivered", "failed") else "unknown"
         return "unknown"
 
+    # ------------------------------------------------------------------- screen mode
+    def _should_try_screen(self) -> bool:
+        """Whether to attempt ``mode=screen`` on the next output read."""
+        with self._lock:
+            if self._screen_avail is None:
+                return True
+            if self._screen_avail:
+                return True
+            now = self._clock()
+            if now - self._screen_avail_at > HEALTH_INTERVAL:
+                return True
+            if self._poller.cao_identity() != self._screen_avail_identity:
+                return True
+            return False
+
+    def _mark_screen(self, available: bool) -> None:
+        with self._lock:
+            self._screen_avail = available
+            self._screen_avail_at = self._clock()
+            self._screen_avail_identity = self._poller.cao_identity()
+
     # --------------------------------------------------------------------------------- prompt
     def prompt(self, terminal_id: str) -> Dict[str, Any]:
         tid = check_terminal_id(terminal_id)
@@ -391,11 +416,18 @@ class Actions:
         gens = _generations(term)
         tail: List[str] = []
         digest = ""
+        is_screen = False
         if status in ("waiting_user_answer", "error"):
-            tail, digest = self._tail(writer, tid, gens)
+            tail, digest, is_screen = self._tail(writer, tid, gens)
         waiting = status == "waiting_user_answer"
-        suggested = prompts.suggest(tail, provider) if waiting else []
-        # no token for a prompt with no readable text: the page cannot show what it would answer
+        if waiting:
+            suggested = (
+                prompts.suggest_from_screen(tail, provider)
+                if is_screen
+                else prompts.suggest(tail, provider)
+            )
+        else:
+            suggested = []
         answerable = waiting and _readable(tail)
         return {
             "terminal_id": tid,
@@ -408,29 +440,39 @@ class Actions:
 
     def _tail(
         self, writer: CaoWriter, tid: str, gens: Tuple[Optional[int], Optional[int]]
-    ) -> Tuple[List[str], str]:
+    ) -> Tuple[List[str], str, bool]:
         """The cleaned tail and the output digest, cached 10 s and never past a change of
         either generation (without generations, only the 10 s hold)."""
         now = self._clock()
         with self._lock:
             for key in [
-                k for k, (at, _, _, _) in self._tails.items() if now - at > PROMPT_CACHE_SECONDS
+                k for k, (at, _, _, _, _) in self._tails.items() if now - at > PROMPT_CACHE_SECONDS
             ]:
                 del self._tails[key]
             hit = self._tails.get(tid)
         if hit is not None and hit[1] == gens:
-            return list(hit[2]), hit[3]
-        tail, digest = self._fresh_tail(writer, tid)
+            return list(hit[2]), hit[3], hit[4]
+        tail, digest, is_screen = self._fresh_tail(writer, tid)
         with self._lock:
             if len(self._tails) >= 64:
                 self._tails.clear()
-            self._tails[tid] = (now, gens, tail, digest)
-        return list(tail), digest
+            self._tails[tid] = (now, gens, tail, digest, is_screen)
+        return list(tail), digest, is_screen
 
-    @staticmethod
-    def _fresh_tail(writer: CaoWriter, tid: str) -> Tuple[List[str], str]:
+    def _fresh_tail(self, writer: CaoWriter, tid: str) -> Tuple[List[str], str, bool]:
+        if self._should_try_screen():
+            try:
+                output = writer.get_output(tid, "screen")
+                self._mark_screen(True)
+                return prompts.clean_screen(output), _output_digest(output), True
+            except ShelfError as err:
+                detail = err.detail if isinstance(err.detail, dict) else {}
+                if err.code == "cao_error" and detail.get("cao_status") == 422:
+                    self._mark_screen(False)
+                else:
+                    raise
         output = writer.get_output(tid, "full")
-        return prompts.clean_tail(output), _output_digest(output)
+        return prompts.clean_tail(output), _output_digest(output), False
 
     @contextlib.contextmanager
     def _answer_lock(self, tid: str) -> Iterator[None]:
@@ -490,7 +532,7 @@ class Actions:
                 raise ShelfError(
                     "not_waiting", "that terminal is no longer waiting", detail={"status": status}
                 )
-            tail, digest = self._fresh_tail(writer, tid)
+            tail, digest, _is_screen = self._fresh_tail(writer, tid)
             token = _prompt_token(_generations(term)[0], digest)
             now = self._clock()
             if req["prompt_token"] != token or not _readable(tail):
