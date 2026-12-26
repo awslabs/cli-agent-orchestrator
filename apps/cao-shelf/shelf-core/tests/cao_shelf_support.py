@@ -118,6 +118,8 @@ class FakeCao:
             {"name": "developer", "description": "writes code", "source": "built-in"},
             {"name": "supervisor", "description": "coordinates"},
         ]
+        self.screen_outputs: Dict[str, str] = {}
+        self.screen_mode = True
         self.lock = threading.RLock()
         self.next_message_id = 1000
         for row in load(base / "sessions.json"):
@@ -222,8 +224,24 @@ class FakeCao:
             if len(seg) == 3 and seg[0] == "terminals" and seg[2] == "output":
                 if seg[1] not in self.terminals:
                     return 404, {"detail": "no such terminal"}
+                mode = query.get("mode", "full")
+                if mode == "screen":
+                    if not self.screen_mode:
+                        return 422, {
+                            "detail": [
+                                {
+                                    "loc": ["query", "mode"],
+                                    "msg": "value is not a valid enumeration member",
+                                }
+                            ]
+                        }
+                    text = self.screen_outputs.get(
+                        seg[1],
+                        self.outputs.get(seg[1], "line one\nAPPROVAL_REQUIRED: push to origin?\n"),
+                    )
+                    return 200, {"output": text, "mode": "screen"}
                 text = self.outputs.get(seg[1], "line one\nAPPROVAL_REQUIRED: push to origin?\n")
-                return 200, {"output": text, "mode": query.get("mode", "full")}
+                return 200, {"output": text, "mode": mode}
             if len(seg) == 4 and seg[0] == "terminals" and seg[2:] == ["inbox", "messages"]:
                 rows = list(self.inbox.get(seg[1], []))
                 if "sender_id" in query:

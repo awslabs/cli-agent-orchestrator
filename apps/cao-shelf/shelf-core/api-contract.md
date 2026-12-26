@@ -31,9 +31,9 @@ test suites in one change.
 | `GET /api/sessions/{name}/history` | Closed helpers of one session, rebuilt from inbox rows. | `history.schema.json` | `GET /terminals/{conductor}/inbox/messages?limit=100&order=desc`: re-read on a request when the cache is older than 15 s (so a drawer shows a helper closed a moment ago); in the background at most once per 5 min per session and only when the conductor's `last_active` changed |
 | `GET /api/sessions/{name}/history/{terminal_id}/rows` | Up to 3 newest rows from one closed helper (bodies, live, never stored). | `history.schema.json#/$defs/HistoryRows` (`text` cut at 2000 chars) | same inbox read with a `sender_id` filter |
 | `GET /api/history` | Aggregate for "All history": every closed helper, newest first, with session name. | `history.schema.json#/$defs/AllHistory` | inbox reads for sessions whose cache is older than 15 s, oldest cache first, never more than 4 per call and none after 8 s of CAO time; a read that fails is skipped (and a transport failure ends the reads); `complete=false` while some session is unread or was not refreshed |
-| `GET /api/terminals/{id}/prompt` | What a waiting terminal is asking: last lines of output plus suggested answers. This is the only place the question text exists; the shelf has no `question` field. | `actions.schema.json#/$defs/PromptResponse` | `GET /terminals/{id}` then `GET /terminals/{id}/output?mode=full` (tail kept in memory 10 s, never logged) |
+| `GET /api/terminals/{id}/prompt` | What a waiting terminal is asking: last lines of output plus suggested answers. This is the only place the question text exists; the shelf has no `question` field. For `claude_code` terminals, suggested answers include numbered menu options parsed from the rendered screen. | `actions.schema.json#/$defs/PromptResponse` | `GET /terminals/{id}` then `GET /terminals/{id}/output?mode=screen` (falls back to `mode=full` on HTTP 422 from older CAO servers; the fallback is cached until the CAO version/backend changes or `HEALTH_INTERVAL` elapses; tail kept in memory 10 s, never logged) |
 | `POST /api/sessions/{name}/ask` | Send a message to the conductor. `409 conflict_changed` when the conductor id changed, or when the session has no conductor (`conductor_missing`). The answer's `delivery` is what CAO did with it: `delivered`, `pending` (queued until the conductor is idle), `failed`, or `unknown` when the row could not be read back. | `AskResponse` | `GET /sessions/cao-<name>` (re-check conductor id; the first terminal's `caller_id` is read when not cached), `POST /terminals/{c}/inbox/messages?sender_id=cao-shelf&message=...`, then `GET /terminals/{c}/inbox/messages?limit=20&order=desc` to read the row's status |
-| `POST /api/terminals/{id}/answer` | Answer a waiting helper. | `AnswerResponse` | `GET /terminals/{id}` (must be `waiting_user_answer` now), `GET /terminals/{id}/output?mode=full` (uncached, to check `prompt_token`), `POST /terminals/{id}/input?message=...` |
+| `POST /api/terminals/{id}/answer` | Answer a waiting helper. | `AnswerResponse` | `GET /terminals/{id}` (must be `waiting_user_answer` now), `GET /terminals/{id}/output` (uncached, to check `prompt_token`; same screen/full mode rule as the prompt read), `POST /terminals/{id}/input?message=...` |
 | `GET /api/profiles` | Profiles for the Start dialog. | `actions.schema.json#/$defs/Profiles` (`provider` is null when CAO states none) | `GET /agents/profiles` (cached 60 s) |
 | `POST /api/sessions` | Start a session. The body must carry `idempotency_key` (16 to 64 of `[A-Za-z0-9_-]`), chosen by the page once per Start dialog and sent again on every retry. The backend passes it to CAO and answers a repeat of the same request (same key and fields) within 10 minutes with the first launch result without calling CAO again; a body without a key is `400`. An optional `model` (1 to 128 characters of `[A-Za-z0-9._:/-]`) selects the model for the session. The backend sends it as the `model` query parameter to CAO. Send `null` or leave the field out for no model override; an empty string is refused (`400 invalid_request`). CAO validates the value with the same character set. When the request includes a `model`, the response carries `model_honored` (`true`, `false`, or `null`): whether the provider applied the requested model. When no model was requested, the key is absent. The idempotency memo preserves the value. | `StartResponse` (HTTP 201) | `POST /sessions?agent_profile=..&provider=..&session_name=..&working_directory=..&model=..` with `initial_message` in the JSON body |
 | `POST /api/stop/plan` | Build the list a stop dialog shows. Writes nothing to CAO. | `StopPlan` | `GET /sessions/cao-<name>` per listed session |
@@ -138,14 +138,20 @@ test suites in one change.
 
 ### Answer and prompt semantics
 
-* `GET /api/terminals/{id}/prompt` returns `tail` (max 20 lines of 400 chars, control characters and
-  ANSI removed) and `suggested`. `suggested` is non-empty only when the tail matches one of the
-  recognised prompt shapes listed in `cao_shelf/prompts.py` **and** the terminal's
-  `provider` is one the shape was recorded on: today the `mock_cli` `APPROVAL_REQUIRED: ... ` line
-  (`y`/`n`) for provider `mock_cli` only. Any other provider, or any other text, gives `[]` and the
-  user types an answer; shapes of real providers are added only from recordings. `tail` lines have
-  bidi controls (U+202A to U+202E, U+2066 to U+2069), zero-width and other format characters (Unicode
-  category Cf) and C1 controls (U+0080 to U+009F) removed, like inbox row text.
+* `GET /api/terminals/{id}/prompt` returns `tail` (max 20 lines of 400 chars, control characters
+  removed) and `suggested`. The output is read with `mode=screen` first (rendered text, no ANSI
+  stripping needed); on HTTP 422 from an older CAO, falls back to `mode=full` (ANSI stripped). The
+  fallback is cached until the CAO version/backend changes or `HEALTH_INTERVAL` (300 s) elapses.
+  `suggested` is non-empty only when the tail matches one of the recognised prompt shapes listed in
+  `cao_shelf/prompts.py` **and** the terminal's `provider` is one the shape was recorded on: today
+  the `mock_cli` `APPROVAL_REQUIRED: ... ` line (`y`/`n`) for provider `mock_cli`, and Claude Code
+  numbered menus (the contiguous block of `N. label` options above the `↑/↓ to navigate · enter to
+  select · esc to cancel` footer, excluding trailing free-text options like "Type something else")
+  for provider `claude_code`, **only from screen text** (never from the `mode=full` fallback, where
+  letters can be missing). Any other provider, or any other text, gives `[]` and the user types an
+  answer; shapes of real providers are added only from recordings. `tail` lines have bidi controls
+  (U+202A to U+202E, U+2066 to U+2069), zero-width and other format characters (Unicode category Cf)
+  and C1 controls (U+0080 to U+009F) removed, like inbox row text.
 * `GET /api/terminals/{id}/prompt` also returns `prompt_token` while the terminal is waiting and
   its tail has a readable line (`null` otherwise): `<status_generation>:<hash>`.
   `status_generation` is CAO's (`-` when CAO reports none). `<hash>` is the first 32 hex characters

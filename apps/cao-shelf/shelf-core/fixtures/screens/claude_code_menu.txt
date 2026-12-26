@@ -1,0 +1,9 @@
+  Pick a colour
+
+  ❯ 1. Red
+       Choose red
+    2. Blue
+       Choose blue
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

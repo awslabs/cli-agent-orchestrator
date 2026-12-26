@@ -855,11 +855,12 @@ The full contract is in [api-contract.md](../../../../../apps/cao-shelf/shelf-co
 * **"Waiting since" is approximate**; the App shows `last_active` and says "about".
 * **Handoff and assign look the same** in the data; the card says "conductor working,
   helper `x` working", not "handoff in flight".
-* **Suggested quick answers** exist today only for the `mock_cli` prompt shape and only
-  when the terminal's provider is `mock_cli`. The same last line from any other provider
-  gets a text box. Real provider prompt shapes (for example Claude Code's approval dialog)
-  were not recorded, so for real providers you type the answer. What to type (`y`, `1`)
-  depends on the provider. [UNVERIFIED]
+* **Suggested quick answers** are offered for `mock_cli` (Approve / Deny on
+  `APPROVAL_REQUIRED`) and `claude_code` (numbered menu options parsed from the rendered
+  screen text; sending the option number selects it — verified live with CAO 2.7.0, Claude
+  Code 2.1.358). Other providers get a text box only; what to type (`y`, `1`) depends on
+  the provider. Claude Code suggestions require CAO to support `mode=screen` output; older
+  CAO servers fall back to `mode=full` and show no suggestions.
 * **The Answer path** was verified against `mock_cli` only. For providers that block orchestrated input while waiting, answers use
   `/terminals/{id}/input` precisely because the inbox route would leave them `pending`. That
   refusal was read in source but not exercised.

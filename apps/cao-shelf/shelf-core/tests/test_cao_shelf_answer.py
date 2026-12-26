@@ -954,3 +954,223 @@ def test_profiles_are_cached_for_a_minute(rig: ActionsRig) -> None:
     rig.now += 2
     assert rig.actions.profiles()["profiles"][0]["name"] == "developer"
     assert rig.cao.count("GET", "/agents/profiles") == 2
+
+
+# ------------------------------------------------------------------------------- screen mode
+MENU_FIXTURE = (sup.FIXTURES / "screens" / "claude_code_menu.txt").read_text()
+
+
+def _screen_rig(tmp_path: Path, *, screen_mode: bool = True) -> ActionsRig:
+    r = ActionsRig(tmp_path, "busy")
+    r.cao.screen_mode = screen_mode
+    r.cao.terminals[WAITING]["provider"] = "claude_code"
+    r.cao.screen_outputs[WAITING] = MENU_FIXTURE
+    return r.warm()
+
+
+def test_screen_mode_used_when_available(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    got = rig.actions.prompt(WAITING)
+    validate("actions.schema.json", got, "PromptResponse")
+    assert any("screen" in c[2].get("mode", "") for c in rig.cao.calls)
+    assert got["tail"][0].strip() == "Pick a colour"
+    assert got["provider"] == "claude_code"
+
+
+def test_screen_422_falls_back_to_full(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.cao.outputs[WAITING] = "line one\nAPPROVAL_REQUIRED: push to origin?\n"
+    got = rig.actions.prompt(WAITING)
+    assert got["tail"] == ["line one", "APPROVAL_REQUIRED: push to origin?"]
+    assert got["suggested"] == []  # claude_code provider, but fallback path: no Claude suggestions
+
+
+def test_screen_422_then_cached_skip(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.actions.prompt(WAITING)
+    before = len(rig.cao.calls)
+    rig.now += 1
+    rig.actions.prompt(WAITING)
+    screen_attempts = sum(1 for _, _, q in rig.cao.calls[before:] if q.get("mode") == "screen")
+    assert screen_attempts == 0
+
+
+def test_screen_reprobe_on_identity_change(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.actions.prompt(WAITING)
+    rig.poller._st.version = "3.0.0"
+    rig.now += 11
+    rig.cao.screen_mode = True
+    rig.actions.prompt(WAITING)
+    screen_attempts = sum(1 for _, _, q in rig.cao.calls if q.get("mode") == "screen")
+    assert screen_attempts == 2
+
+
+def test_screen_reprobe_after_health_interval(tmp_path: Path) -> None:
+    from cao_shelf.poller import HEALTH_INTERVAL
+
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.actions.prompt(WAITING)
+    rig.now += HEALTH_INTERVAL + 1
+    rig.cao.screen_mode = True
+    rig.actions.prompt(WAITING)
+    screen_attempts = sum(1 for _, _, q in rig.cao.calls if q.get("mode") == "screen")
+    assert screen_attempts == 2
+
+
+def test_screen_text_shown_without_damage(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    got = rig.actions.prompt(WAITING)
+    joined = "\n".join(got["tail"])
+    assert "❯" in joined
+    assert "↑/↓" in joined
+    assert "\x1b" not in joined
+
+
+def test_claude_suggestions_from_screen(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    got = rig.actions.prompt(WAITING)
+    assert len(got["suggested"]) == 2
+    assert got["suggested"][0] == {"label": "1. Red", "send": "1"}
+    assert got["suggested"][1] == {"label": "2. Blue", "send": "2"}
+
+
+def test_no_claude_suggestions_from_fallback(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.cao.outputs[WAITING] = MENU_FIXTURE
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == []
+
+
+def test_stray_numbered_lines_above_block_not_offered(tmp_path: Path) -> None:
+    screen = (
+        "  Step 1. install\n"
+        "  Step 2. configure\n"
+        "\n"
+        "  ❯ 1. Continue\n"
+        "    2. Cancel\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    rig = _screen_rig(tmp_path)
+    rig.cao.screen_outputs[WAITING] = screen
+    got = rig.actions.prompt(WAITING)
+    assert len(got["suggested"]) == 2
+    labels = [s["label"] for s in got["suggested"]]
+    assert "install" not in labels and "configure" not in labels
+    assert labels == ["1. Continue", "2. Cancel"]
+
+
+def test_non_menu_screen_offers_none(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    rig.cao.screen_outputs[WAITING] = "  Running tests...\n  All passed.\n"
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == []
+
+
+def test_prompt_changed_digest_with_screen(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    body_a = answer_body(rig, WAITING)
+    rig.cao.screen_outputs[WAITING] = MENU_FIXTURE.replace("Red", "Green")
+    rig.now += 11
+    changed(rig, body_a)
+
+
+def test_mock_cli_unchanged_with_screen_mode(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy").warm()
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == [{"label": "Approve", "send": "y"}, {"label": "Deny", "send": "n"}]
+
+
+def test_mock_cli_suggest_works_on_screen_text(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy").warm()
+    rig.cao.screen_outputs[WAITING] = "line one\nAPPROVAL_REQUIRED: push to origin?\n"
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == [{"label": "Approve", "send": "y"}, {"label": "Deny", "send": "n"}]
+
+
+# -------------------------------------------------------------------------- prompt shape unit tests
+def test_claude_code_menu_parsing() -> None:
+    tail = prompts.clean_screen(MENU_FIXTURE)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_claude_code_menu_with_capital_enter() -> None:
+    screen = "  1. Yes\n" "  2. No\n" "\n" "  ↑/↓ to navigate · Enter to select · Esc to cancel\n"
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Yes", "send": "1"}, {"label": "2. No", "send": "2"}]
+
+
+def test_claude_code_free_text_excluded() -> None:
+    screen = (
+        "  1. Red\n"
+        "  2. Blue\n"
+        "  3. Type something else\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert len(got) == 2
+    assert [s["send"] for s in got] == ["1", "2"]
+
+
+def test_claude_code_chat_about_excluded() -> None:
+    screen = (
+        "  1. Apply fix\n"
+        "  2. Chat about this\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Apply fix", "send": "1"}]
+
+
+def test_no_footer_no_suggestions() -> None:
+    tail = prompts.clean_screen("  1. Yes\n  2. No\n")
+    assert prompts.suggest_from_screen(tail, "claude_code") == []
+
+
+def test_question_no_blank_line_above_options() -> None:
+    screen = (
+        "  Step 1. install\n"
+        "  Pick a colour\n"
+        "    1. Red\n"
+        "    2. Blue\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_numbered_line_above_question_not_collected() -> None:
+    screen = (
+        "  3. Stray option\n"
+        "  Pick a colour\n"
+        "    1. Red\n"
+        "    2. Blue\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert len(got) == 2
+    assert got[0]["send"] == "1"
+
+
+def test_non_consecutive_numbers_give_empty() -> None:
+    screen = (
+        "    1. Red\n" "    3. Blue\n" "\n" "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    assert prompts.suggest_from_screen(tail, "claude_code") == []
+
+
+def test_other_provider_no_claude_menu() -> None:
+    tail = prompts.clean_screen(MENU_FIXTURE)
+    assert prompts.suggest_from_screen(tail, "copilot_cli") == []
