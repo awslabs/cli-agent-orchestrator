@@ -84,13 +84,20 @@ def validate_cao_url(url: Any) -> str:
     return f"http://{shown}:{port}" if port else f"http://{shown}"
 
 
+class _ConnectTimeout(TimeoutError):
+    """Connecting to CAO timed out: the request was not sent."""
+
+
 class _LoopbackConnection(http.client.HTTPConnection):
     """Connects with a short connect timeout, then reads with the request's timeout, and refuses a
     peer that is not on loopback even if a name resolved elsewhere."""
 
     def connect(self) -> None:
         read_timeout = self.timeout
-        sock = socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT)
+        try:
+            sock = socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT)
+        except socket.timeout:
+            raise _ConnectTimeout("connecting to CAO timed out") from None
         if not _is_loopback(str(sock.getpeername()[0])):
             sock.close()
             raise ConnectionRefusedError("peer is not on loopback")
@@ -204,7 +211,10 @@ class CaoClient:
     @staticmethod
     def _transport_error(reason: Any) -> ShelfError:
         if isinstance(reason, (TimeoutError, socket.timeout)):
-            return ShelfError("cao_timeout", "CAO did not answer in time")
+            late = ShelfError("cao_timeout", "CAO did not answer in time")
+            # a connect that timed out is before the request; a read that timed out is not proof
+            late.not_sent = isinstance(reason, _ConnectTimeout)
+            return late
         err = ShelfError("cao_unreachable", "CAO is not reachable")
         # A refused connection happens before the request is sent. A reset or a disconnect can
         # come after CAO read it, so only a refusal proves that nothing was sent.

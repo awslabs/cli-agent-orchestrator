@@ -549,6 +549,37 @@ def test_cao_down_is_a_retryable_envelope_not_a_raise(rpc, method, params):
     assert result["error"]["retryable"] is True
 
 
+# ----------------------------------------------------------------- a write CAO did not answer
+def test_both_doors_give_result_unknown_for_an_ask_cao_got_but_did_not_answer(rpc, monkeypatch):
+    """PR #2040 (Copilot 5058557026): the inbox post went out and CAO's answer did not come. Both
+    doors run the same shelf-core ask, so both answer result_unknown with its text, not cao_timeout.
+    """
+    from cao_shelf import actions
+    from cao_shelf.errors import ASK_UNKNOWN_MESSAGE, ShelfError
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    def no_answer(self, receiver_id, sender_id, message):
+        raise ShelfError("cao_timeout", "CAO did not answer in time")  # read timeout: sent
+
+    monkeypatch.setattr(
+        actions.CaoWriter, "get_session", lambda self, name: {"terminals": [{"id": TID}]}
+    )
+    monkeypatch.setattr(actions.Actions, "_conductor_of", lambda self, writer, rows: TID)
+    monkeypatch.setattr(actions.CaoWriter, "post_inbox_message", no_answer)
+    body = {"message": "hi", "conductor_id": TID}
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    with TestClient(app) as client:
+        rest = client.post("/sessions/payments-fix/ask", json=body)
+    sent = rpc["ask"]({"name": "payments-fix", "body": body}, session_id=None)
+    assert rest.status_code == 502
+    assert rest.json() == {
+        "error": {"code": "result_unknown", "message": ASK_UNKNOWN_MESSAGE, "retryable": False}
+    }
+    assert {"status": sent.pop("status"), **sent} == {"status": rest.status_code, **rest.json()}
+
+
 # ------------------------------------------------------------------------------- page deadlines
 def test_the_page_deadlines_use_the_backend_limits():
     """ui/src/rpc.ts sets each write's deadline from these shelf-core limits (cao.py, actions.py).
@@ -568,3 +599,4 @@ def test_the_page_deadlines_use_the_backend_limits():
     assert page("CAO_READ_S") == cao.READ_TIMEOUT
     assert page("CAO_START_READ_S") == actions.START_READ_TIMEOUT
     assert page("MAX_STOP_TARGETS") == actions.MAX_STOP_TARGETS
+    assert page("CAO_ASK_CHECK_S") == actions.ASK_CHECK_SECONDS

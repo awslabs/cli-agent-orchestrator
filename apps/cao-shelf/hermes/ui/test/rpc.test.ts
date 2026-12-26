@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import {
-  CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, RETRY_RPC_MS, RPC_PREFIX,
+  CAO_ASK_CHECK_S, CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, RETRY_RPC_MS, RPC_PREFIX,
   RPC_TIMEOUT_MS, isMissingMethod, resultUnknown, makeRpcApi, restOnly, toRpcShelfError, withRestFallback,
 } from '../src/rpc'
 
@@ -118,7 +118,8 @@ describe('RPC_TIMEOUT_MS', () => {
   it('is above the backend\'s own time for each write, and over Hermes\'s 30 s default', () => {
     expect(RPC_TIMEOUT_MS.start).toBeGreaterThan((CAO_CONNECT_S + CAO_START_READ_S) * 1000)
     expect(RPC_TIMEOUT_MS.answer).toBeGreaterThan(3 * call) // terminal, output, input
-    expect(RPC_TIMEOUT_MS.ask).toBeGreaterThan(4 * call) // session, a conductor read, inbox post, delivery
+    // the checks end within CAO_ASK_CHECK_S or nothing is sent; then the inbox post and the delivery read
+    expect(RPC_TIMEOUT_MS.ask).toBeGreaterThan(CAO_ASK_CHECK_S * 1000 + 2 * call)
     expect(RPC_TIMEOUT_MS['stop.plan']).toBeGreaterThan(MAX_STOP_TARGETS * call)
     expect(RPC_TIMEOUT_MS['stop.execute']).toBeGreaterThan(MAX_STOP_TARGETS * 2 * call)
     for (const ms of Object.values(RPC_TIMEOUT_MS)) expect(ms).toBeGreaterThan(30000)
@@ -350,5 +351,40 @@ describe('an ask whose answer did not come', () => {
     await expect(makeRpcApi(async () => { throw down }).shelf(null)).rejects.toBe(down)
     expect(resultUnknown(down)).toBe(false)
     expect(resultUnknown(null)).toBe(false)
+  })
+})
+
+describe('round 3: every write whose answer did not come is "result unknown" (5058557026)', () => {
+  const timedOut = () => makeRpcApi(async () => { throw new Error('Request timed out') })
+  const failure = (p: Promise<unknown>) => p.then(() => null, (x: unknown) => x)
+
+  it('answer, start and stop.execute too, each with its own text', async () => {
+    const api = timedOut()
+    const cases: Array<[Promise<unknown>, string]> = [
+      [api.answer('abcd1234', {} as never), MACHINE_TEXT.answerUnknown],
+      [api.start({} as never), MACHINE_TEXT.startUnknown],
+      [api.stopExecute({} as never), MACHINE_TEXT.stopUnknown],
+    ]
+    for (const [call, text] of cases) {
+      const e = await failure(call)
+      expect(resultUnknown(e)).toBe(true)
+      expect((e as Error).message).toBe(text)
+    }
+  })
+
+  it('a read and a stop plan keep their own failure: nothing was changed', async () => {
+    const api = timedOut()
+    for (const call of [api.prompt('abcd1234'), api.profiles(), api.stopPlan({} as never)]) {
+      expect(resultUnknown(await failure(call))).toBe(false)
+    }
+  })
+
+  it('the backend\'s own result_unknown (CAO got the write, its answer did not come) is "result unknown" too', async () => {
+    const env = { status: 502, error: { code: 'result_unknown', message: 'CAO did not answer', retryable: false } }
+    const e = await failure(makeRpcApi(async () => env).ask('pay', {} as never))
+    expect(e).toBe(env)
+    expect(resultUnknown(e)).toBe(true)
+    // the same envelope from the REST door
+    expect(resultUnknown(env)).toBe(true)
   })
 })

@@ -970,3 +970,17 @@ test('the status line says "1 terminal" for one, and Settings opens below its bu
   assert.ok(pos & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'the panel follows its button')
   assert.ok(card('a').compareDocumentPosition(form) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'and the cards')
 })
+
+// ------------------------------- PR #2040 round 3: the REST door gives the RPC door's answer
+test('an ask CAO got but did not answer (result_unknown over REST): said so, the text is cleared, no blind resend', async () => {
+  const said = 'CAO did not answer, so it is not known whether the message was sent. Check the conductor\'s chat before you ask again.'
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay')]),
+    'POST /sessions/pay/ask': () => ({ error: { code: 'result_unknown', message: said, retryable: false } })
+  })
+  await type(input('Ask the conductor'), 'status?')
+  await click(button('Ask'))
+  assert.ok(text().includes(said))
+  assert.equal(input('Ask the conductor').value, '')
+  assert.equal(button('Ask').disabled, true)
+})

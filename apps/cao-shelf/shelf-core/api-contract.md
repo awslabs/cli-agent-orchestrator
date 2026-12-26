@@ -32,7 +32,7 @@ test suites in one change.
 | `GET /api/sessions/{name}/history/{terminal_id}/rows` | Up to 3 newest rows from one closed helper (bodies, live, never stored). | `history.schema.json#/$defs/HistoryRows` (`text` cut at 2000 chars) | same inbox read with a `sender_id` filter |
 | `GET /api/history` | Aggregate for "All history": every closed helper, newest first, with session name. | `history.schema.json#/$defs/AllHistory` | inbox reads for sessions whose cache is older than 15 s, oldest cache first, never more than 4 per call and none after 8 s of CAO time; a read that fails is skipped (and a transport failure ends the reads); `complete=false` while some session is unread or was not refreshed |
 | `GET /api/terminals/{id}/prompt` | What a waiting terminal is asking: last lines of output plus suggested answers. This is the only place the question text exists; the shelf has no `question` field. | `actions.schema.json#/$defs/PromptResponse` | `GET /terminals/{id}` then `GET /terminals/{id}/output?mode=full` (tail kept in memory 10 s, never logged) |
-| `POST /api/sessions/{name}/ask` | Send a message to the conductor. `409 conflict_changed` when the conductor id changed, or when the session has no conductor (`conductor_missing`). The answer's `delivery` is what CAO did with it: `delivered`, `pending` (queued until the conductor is idle), `failed`, or `unknown` when the row could not be read back. | `AskResponse` | `GET /sessions/cao-<name>` (re-check conductor id; the first terminal's `caller_id` is read when not cached), `POST /terminals/{c}/inbox/messages?sender_id=cao-shelf&message=...`, then `GET /terminals/{c}/inbox/messages?limit=20&order=desc` to read the row's status |
+| `POST /api/sessions/{name}/ask` | Send a message to the conductor. `409 conflict_changed` when the conductor id changed, or when the session has no conductor (`conductor_missing`). The answer's `delivery` is what CAO did with it: `delivered`, `pending` (queued until the conductor is idle), `failed`, or `unknown` when the row could not be read back. The checks before the post end within 24 s or nothing is sent (`cao_timeout`), so a host's deadline bounds when the post starts. A post that CAO got but did not answer (a read timeout, or the connection lost after the send) is `502 result_unknown`: the message may be in the inbox, so the page does not send it again by itself. | `AskResponse` | `GET /sessions/cao-<name>` (re-check conductor id; the first terminal's `caller_id` is read when not cached), `POST /terminals/{c}/inbox/messages?sender_id=cao-shelf&message=...`, then `GET /terminals/{c}/inbox/messages?limit=20&order=desc` to read the row's status |
 | `POST /api/terminals/{id}/answer` | Answer a waiting helper. | `AnswerResponse` | `GET /terminals/{id}` (must be `waiting_user_answer` now), `GET /terminals/{id}/output?mode=full` (uncached, to check `prompt_token`), `POST /terminals/{id}/input?message=...` |
 | `GET /api/profiles` | Profiles for the Start dialog. | `actions.schema.json#/$defs/Profiles` (`provider` is null when CAO states none) | `GET /agents/profiles` (cached 60 s) |
 | `POST /api/sessions` | Start a session. The body must carry `idempotency_key` (16 to 64 of `[A-Za-z0-9_-]`), chosen by the page once per Start dialog and sent again on every retry. The backend passes it to CAO and answers a repeat of the same request (same key and fields) within 10 minutes with the first launch result without calling CAO again; a body without a key is `400`. An optional `model` (1 to 128 characters of `[A-Za-z0-9._:/-]`) selects the model for the session. The backend sends it as the `model` query parameter to CAO. Send `null` or leave the field out for no model override; an empty string is refused (`400 invalid_request`). CAO validates the value with the same character set. When the request includes a `model`, the response carries `model_honored` (`true`, `false`, or `null`): whether the provider applied the requested model. When no model was requested, the key is absent. The idempotency memo preserves the value. | `StartResponse` (HTTP 201) | `POST /sessions?agent_profile=..&provider=..&session_name=..&working_directory=..&model=..` with `initial_message` in the JSON body |
@@ -167,7 +167,9 @@ test suites in one change.
   readable line. It answers `409 already_answered` when that token was answered in the last 30 s.
   In all three cases nothing is sent. A send that fails in a way CAO may have typed (a timeout, a
   reset or a disconnect after the request went out, a 5xx, an unreadable reply) still counts as
-  answered; a refused connection or a 4xx from CAO does not. A provider whose screen changes while
+  answered; a refused connection or a 4xx from CAO does not. When CAO did not answer the send (a
+  read timeout, or the connection lost after the request went out) the answer is
+  `502 result_unknown`: the keys may have been typed. A provider whose screen changes while
   it waits (a running timer) gets `prompt_changed` on every answer. Only the time between the read and CAO's `/input` is not covered. It sends **only** to
   `/terminals/{id}/input` and never through the inbox route.
 
@@ -188,7 +190,9 @@ test suites in one change.
    to CAO for it.
 5. Plans expire after 5 minutes (`410`-style `plan_expired`, HTTP 409). A plan is single use per name.
 6. The backend stops on the first transport error to CAO and reports the rest as `failed`
-   (`cao_unreachable`) rather than retrying.
+   (`cao_unreachable`) rather than retrying. When the `DELETE` went out and CAO did not answer, that
+   session's outcome is `unknown` (it may have stopped; the next read shows it), not `failed`. The
+   plan is used, so a second press cannot send it again.
 7. Each request makes at most 25 `DELETE`s. The name sent to CAO is always `cao-<name>`.
 8. The audit line `stop session=<name> terminals=<n> outcome=<o>` goes to the backend log: names and
    counts, no text.
@@ -209,7 +213,8 @@ test suites in one change.
 | `cao_url` not loopback http | 400 | `forbidden_host` |
 | The host ran the call in a process that does not own this profile's data directory, or cannot tell (Hermes: plugin RPC of a secondary profile with `plugins.isolation: in_process`); refused before any runtime is built | 409 | `runtime_elsewhere` |
 | CAO refused the connection | 502 | `cao_unreachable` (retryable) |
-| CAO did not answer in time (connect 2 s, read 10 s; 30 s for session start) | 504 | `cao_timeout` (retryable) |
+| CAO did not answer in time (connect 2 s, read 10 s; 30 s for session start) | 504 | `cao_timeout` (retryable). A connect that timed out, like a refused connection, proves nothing was sent |
+| An ask, an answer or a Start went out to CAO and CAO did not answer (a read timeout, or the connection lost after the send) | 502 | `result_unknown` (not retryable: it may have happened; a Start retried with the same idempotency key is safe, since CAO starts at most one session per key) |
 | CAO answered 401 or 403 | 502 | `cao_auth_required` |
 | CAO answered a shape this app does not understand (missing `terminals`, non-list `/sessions`) | 502 | `cao_incompatible` |
 | Any other CAO 4xx/5xx | 502 | `cao_error`, with `detail.cao_status` set to CAO's HTTP status. CAO's own text is never copied. Starting a session adds a fixed message naming the usual causes (name in use, directory missing, profile not installed) |

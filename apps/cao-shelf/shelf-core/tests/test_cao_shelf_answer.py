@@ -481,8 +481,8 @@ def test_a_send_with_no_connection_can_be_retried(rig: ActionsRig) -> None:
 def test_a_connection_lost_after_the_send_counts_as_answered(
     rig: ActionsRig, after_send: Exception
 ) -> None:
-    """Copilot P1 and pr-review F2 on #1688: CaoClient maps these to cao_unreachable, but CAO
-    may have read the request first, so the prompt counts as answered."""
+    """Copilot P1 and pr-review F2 on #1688: CAO may have read the request first, so the prompt
+    counts as answered. Since PR #2040 the answer is result_unknown, not cao_unreachable."""
     body = answer_body(rig)
     real = rig.opener.open
 
@@ -493,7 +493,7 @@ def test_a_connection_lost_after_the_send_counts_as_answered(
         return real(req, timeout=timeout)
 
     rig.opener.open = open_  # type: ignore[method-assign]
-    assert err(rig.actions.answer, WAITING, body).code == "cao_unreachable"
+    assert err(rig.actions.answer, WAITING, body).code == "result_unknown"
     rig.cao.set_status(WAITING, "waiting_user_answer")
     rig.opener.open = real  # type: ignore[method-assign]
     already(rig, answer_body(rig))

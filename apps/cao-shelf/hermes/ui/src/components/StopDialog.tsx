@@ -5,6 +5,7 @@ import type { Session } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
 import { useHoldPage } from '../owner'
+import { resultUnknown } from '../rpc'
 
 interface PlanSession {
   name: string
@@ -45,7 +46,10 @@ export function StopDialog({ session, plan, onClose, onNotice, off = null }: {
         onNotice(`${session.name}: ${said}${one?.message ? ` (${one.message})` : ''}`)
         onClose()
       })
-      .catch(err => onNotice(messageOf(err)))
+      .catch(err => {
+        onNotice(messageOf(err))
+        if (resultUnknown(err)) onClose() // it may have stopped: no blind second press
+      })
       .finally(() => setBusy(false))
   }
   const terminals = (row && row.terminals) || []

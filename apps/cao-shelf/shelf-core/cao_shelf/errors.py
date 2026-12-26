@@ -26,6 +26,8 @@ HTTP_STATUS: Dict[str, int] = {
     "internal": 500,
     # a host process that is not this profile's shelf owner (see RUNTIME_ELSEWHERE_MESSAGE)
     "runtime_elsewhere": 409,
+    # a write went to CAO and CAO's answer did not come (see ASK_UNKNOWN_MESSAGE)
+    "result_unknown": 502,
     # remote control
     "no_conductor": 409,
     "relay_exists": 409,
@@ -50,6 +52,24 @@ RUNTIME_ELSEWHERE_MESSAGE = (
 RUNTIME_UNKNOWN_MESSAGE = (
     "This Hermes version does not tell the CAO Shelf which process runs this profile's shelf, so "
     "this page does not call it here. Update the CAO Shelf plugin to one made for this Hermes."
+)
+
+# ``result_unknown``: a write went out to CAO, and CAO's answer did not come (a read timeout, or
+# the connection was lost after the request was sent). CAO may have done it, so a host must not
+# offer the same write again as if nothing happened (not retryable). A failure that proves nothing
+# was sent keeps its own code: a refused connection (``cao_unreachable``), a connect that timed
+# out (``cao_timeout``), or an HTTP answer from CAO. A stop reports the outcome ``unknown``.
+ASK_UNKNOWN_MESSAGE = (
+    "CAO did not answer, so it is not known whether the message was sent. Check the conductor's "
+    "chat before you ask again."
+)
+ANSWER_UNKNOWN_MESSAGE = (
+    "CAO did not answer, so it is not known whether the answer was typed. Read the question again "
+    "before you answer."
+)
+START_UNKNOWN_MESSAGE = (
+    "CAO did not answer, so it is not known whether the session started. Press Start again without "
+    "changing the form: it sends the same request key, and CAO starts at most one session for it."
 )
 
 RETRYABLE = frozenset({"cao_unreachable", "cao_timeout", "gateway_unavailable"})

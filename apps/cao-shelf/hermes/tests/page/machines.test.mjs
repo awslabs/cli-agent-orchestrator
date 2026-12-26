@@ -1234,3 +1234,68 @@ test('F1: the focused agent\'s named profile on a secondary URL connection is re
   assert.deepEqual(rest.slice(before), [], 'no REST call once pluginCtx.rest() goes elsewhere')
   assert.deepEqual(callsTo('url-1').filter(c => c.profile === 'ops'), [])
 })
+
+// ---------------------------------------------------- 5058557026 / 5055321400: writes without an answer
+const ASK_UNKNOWN_BACKEND = 'CAO did not answer, so it is not known whether the message was sent. Check the conductor\'s chat before you ask again.'
+const unknownEnvelope = message => ({ status: 502, error: { code: 'result_unknown', message, retryable: false } })
+
+test('5058557026: an ask CAO got but did not answer (the backend\'s result_unknown): said so, text cleared, no blind resend', async () => {
+  const machines = twoMachines({}, { ask: () => unknownEnvelope(ASK_UNKNOWN_BACKEND) })
+  await mount({ machines })
+  await type(section('vm-1').querySelector('input[placeholder="Ask the conductor"]'), 'hi')
+  await click(buttonIn(section('vm-1'), 'Ask'))
+  assert.ok(text().includes(`Build VM: ${ASK_UNKNOWN_BACKEND}`), text())
+  assert.equal(section('vm-1').querySelector('input[placeholder="Ask the conductor"]').value, '')
+  assert.equal(buttonIn(section('vm-1'), 'Ask').disabled, true)
+  assert.equal(callsTo('vm-1', 0, 'ask').length, 1)
+})
+
+test('5058557026: an answer, a stop and a start whose answer did not come: not known, and no blind resend', async () => {
+  const waiting = () => shelf(up('2.b'), [session('ap', { helpers: [waiter] }), session('pay')])
+  let startKey = null
+  const machines = twoMachines({}, {
+    shelf: waiting,
+    prompt: promptOf(['Delete? [y/n]']),
+    answer: () => { throw new Error('Request timed out') },
+    'stop.plan': () => planOf('ap'), // the first card's Stop…
+    'stop.execute': () => { throw new Error('Request timed out') },
+    start: params => {
+      if (startKey === null) { startKey = params.body.idempotency_key; throw new Error('Request timed out') }
+      assert.equal(params.body.idempotency_key, startKey, 'the same key on the second press')
+      return { session: 'cao-otter', conductor_id: 'c9' }
+    }
+  })
+  await mount({ machines })
+  // answer: not known; the box is emptied and the question read again
+  const reads = callsTo('vm-1', 0, 'prompt').length
+  await click(buttonIn(section('vm-1'), 'Approve'))
+  assert.ok(text().includes('Build VM: No answer from this machine in time, so it is not known whether the answer was typed.'), text())
+  assert.ok(callsTo('vm-1', 0, 'prompt').length > reads, 'the question is read again')
+  // stop: not known; the dialog closes, so it is not pressed again blindly
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  await click(button('Stop session'))
+  assert.ok(text().includes('Build VM: No answer from this machine in time, so it is not known whether the session was stopped.'), text())
+  assert.equal(dialog() === null, true)
+  assert.equal(callsTo('vm-1', 0, 'stop.execute').length, 1)
+  // start: not known, said in the dialog; Start again is safe (the same key), and says so
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  await click(button('Start'))
+  assert.ok(dialog().textContent.includes('it is not known whether the session started'), dialog().textContent)
+  assert.ok(dialog().textContent.includes('same request key'))
+  await click(button('Start'))
+  assert.equal(callsTo('vm-1', 0, 'start').length, 2)
+  assert.ok(text().includes('Build VM: Started cao-otter'))
+})
+
+test('5058557026: a stop whose DELETE CAO did not answer reports "not known" for that session', async () => {
+  const machines = twoMachines({}, {
+    'stop.plan': () => planOf('pay'),
+    'stop.execute': () => ({ results: [{ name: 'pay', outcome: 'unknown', message: 'CAO did not answer the stop (cao_timeout); the next read shows if it ended' }] })
+  })
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  await click(button('Stop session'))
+  assert.ok(text().includes('Build VM: pay: not known whether it stopped (CAO did not answer the stop (cao_timeout); the next read shows if it ended)'), text())
+})

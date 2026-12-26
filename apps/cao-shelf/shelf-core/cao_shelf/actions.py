@@ -24,7 +24,13 @@ from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Opti
 
 from . import prompts, tiering
 from .cao import CaoClient, cao_session_name, check_cao_name, check_terminal_id
-from .errors import TRANSPORT_CODES, ShelfError
+from .errors import (
+    ANSWER_UNKNOWN_MESSAGE,
+    ASK_UNKNOWN_MESSAGE,
+    START_UNKNOWN_MESSAGE,
+    TRANSPORT_CODES,
+    ShelfError,
+)
 from .poller import Poller
 from .validation import (
     NAME_PATTERN,
@@ -99,11 +105,22 @@ def _certainly_not_sent(err: ShelfError) -> bool:
     return err.code == "cao_error" and isinstance(status, int) and 400 <= status < 500
 
 
+def _no_answer(err: ShelfError) -> bool:
+    """True when the write went out to CAO and CAO's answer did not come (a read timeout, or the
+    connection was lost after the send): CAO may have done it (``result_unknown``). A refused
+    connection or a connect that timed out proves nothing was sent; an HTTP answer is CAO's own."""
+    return err.code in ("cao_timeout", "cao_unreachable") and not err.not_sent
+
+
 PROFILE_CACHE_SECONDS = 60.0
 START_RESULT_SECONDS = 600.0  # a retry inside this time gets the first launch's answer
 MAX_START_RESULTS = 100
 ASK_DELIVERY_ROWS = 20
 START_READ_TIMEOUT = 30.0
+# The reads an ask makes before its inbox post (the session, and each helper the poller has not read
+# yet, up to 200) end within this time, or nothing is sent. So a host's deadline for an ask is an
+# upper bound for the post: the post starts within this time plus one CAO call.
+ASK_CHECK_SECONDS = 24.0
 MAX_ENCODED_QUERY = 12000
 WORKING_STATUSES = ("processing", "waiting_user_answer")
 
@@ -295,6 +312,7 @@ class Actions:
         check_name(name)
         req = validate_object(body, ASK)
         _text_ok(req["message"])
+        began = self._clock()
         writer = self._writer()
         data = writer.get_session(cao_session_name(name))
         rows = [r for r in data["terminals"] if _valid_id(r)]
@@ -313,7 +331,20 @@ class Actions:
                 "this session changed, reload",
                 detail={"conductor_id": conductor},
             )
-        message_id = writer.post_inbox_message(conductor, SENDER_ID, req["message"])
+        if self._clock() - began > ASK_CHECK_SECONDS:
+            late = ShelfError(
+                "cao_timeout",
+                "CAO was too slow to check the session, so nothing was sent. Try again.",
+            )
+            late.not_sent = True
+            raise late
+        try:
+            message_id = writer.post_inbox_message(conductor, SENDER_ID, req["message"])
+        except ShelfError as err:
+            if not _no_answer(err):
+                raise
+            self._poller.invalidate(name)
+            raise ShelfError("result_unknown", ASK_UNKNOWN_MESSAGE) from None
         self._poller.invalidate(name)
         return {
             "accepted": True,
@@ -509,6 +540,8 @@ class Actions:
             except ShelfError as err:
                 if not _certainly_not_sent(err):
                     self._record_answer(tid, token, now)
+                if _no_answer(err):
+                    raise ShelfError("result_unknown", ANSWER_UNKNOWN_MESSAGE) from None
                 raise
             except Exception:
                 self._record_answer(tid, token, now)
@@ -578,6 +611,9 @@ class Actions:
                 model=model,
             )
         except ShelfError as err:
+            if _no_answer(err):
+                # a retry with the same key is safe: CAO starts at most one session per key
+                raise ShelfError("result_unknown", START_UNKNOWN_MESSAGE) from None
             if err.code != "cao_error":
                 raise
             # CAO's own text is never copied into a message (it could echo the request); the code
@@ -758,6 +794,10 @@ class Actions:
         except ShelfError as err:
             if err.code == "not_found":
                 return "not_found", "the session is already gone", False
+            if _no_answer(err):
+                # the plan is used: a second press cannot send it again
+                said = f"CAO did not answer the stop ({err.code}); the next read shows if it ended"
+                return "unknown", said, True
             return "failed", f"CAO did not stop it ({err.code})", err.code in TRANSPORT_CODES
         return "stopped", None, False
 

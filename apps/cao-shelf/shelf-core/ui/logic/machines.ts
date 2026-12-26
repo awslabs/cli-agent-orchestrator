@@ -32,6 +32,16 @@ export const MACHINE_TEXT = {
   askUnknown:
     'No answer from this machine in time, so it is not known whether the message was sent. ' +
     "Check the conductor's chat before you ask again.",
+  answerUnknown:
+    'No answer from this machine in time, so it is not known whether the answer was typed. ' +
+    'Read the question again before you answer.',
+  startUnknown:
+    'No answer from this machine in time, so it is not known whether the session started. ' +
+    'Press Start again without changing the form: it sends the same request key, and CAO starts ' +
+    'at most one session for it.',
+  stopUnknown:
+    'No answer from this machine in time, so it is not known whether the session was stopped. ' +
+    'The next read shows it.',
   otherProfile:
     "The desktop app sends this page's calls on this connection to the profile its gateway runs as, " +
     'not to this profile, so the page does not call it here. Focus an agent of its default profile, ' +

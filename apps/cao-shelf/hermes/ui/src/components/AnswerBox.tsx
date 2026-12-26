@@ -5,6 +5,7 @@ import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
 import { ctxSetInterval } from '../ctx'
 import { SectionContext } from '../owner'
+import { resultUnknown } from '../rpc'
 
 const PROMPT_REFRESH_MS = 10000
 
@@ -87,6 +88,11 @@ export function AnswerBox({ terminal, onNotice }: {
           setChanged(true)
           setReads(n => n + 1)
           onNotice(`${terminal.label || terminal.id} asks something new. Nothing was sent.`)
+        } else if (resultUnknown(err)) {
+          // it may have been typed (the backend keeps it as answered): read the question again
+          setAnswer('')
+          setReads(n => n + 1)
+          onNotice(messageOf(err))
         } else if (code === 'already_answered') {
           setAnswer('')
           setReads(n => n + 1)

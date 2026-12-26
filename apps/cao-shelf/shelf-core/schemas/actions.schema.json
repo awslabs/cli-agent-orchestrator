@@ -441,7 +441,8 @@
                   "skipped_working",
                   "skipped_not_in_plan",
                   "not_found",
-                  "failed"
+                  "failed",
+                  "unknown"
                 ]
               },
               "message": {

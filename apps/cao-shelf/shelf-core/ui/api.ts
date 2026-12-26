@@ -37,6 +37,13 @@ export interface ShelfError {
   detail?: Record<string, unknown>
 }
 
+/** True when a write went to CAO and its answer did not come (`result_unknown`): CAO may have
+ *  done it, so the page must not offer the same write again as if nothing happened. A host's own
+ *  "no answer in time" for a write is turned into this code too. */
+export function resultUnknown(e: Pick<ShelfError, 'code'> | null | undefined): boolean {
+  return e?.code === 'result_unknown'
+}
+
 export interface ShelfApi {
   shelf: (since: number | null, signal?: AbortSignal) => Promise<ShelfResponse | Unchanged>
   history: (name: string) => Promise<HistoryResponse>
