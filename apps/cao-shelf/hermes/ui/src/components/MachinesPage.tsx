@@ -5,7 +5,7 @@ import type { PollTimer } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, defaultMachine } from 'shelf-core-ui/logic/machines'
 import { makeApi } from '../api'
 import { getCtx } from '../ctx'
-import { type HostMachine, getHost, preferredMachines, restReaches, routeKey, routeRequest } from '../machines'
+import { type HostMachine, getHost, preferredMachines, restTargets, routeKey, routeRequest } from '../machines'
 import { makeRpcApi, withRestFallback } from '../rpc'
 import { MachineSection } from './MachineSection'
 import { type StartMachine, StartDialog } from './StartDialog'
@@ -43,8 +43,8 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
     for (const m of machines) {
       if (!m.route || !host?.requestProfile) continue
       const key = routeKey(m)
-      const id = m.id
-      next.set(key, kept.get(key) ?? withRestFallback(makeRpcApi(routeRequest(host, m.route)), rest, () => restReaches(getHost(), id)))
+      const route = m.route
+      next.set(key, kept.get(key) ?? withRestFallback(makeRpcApi(routeRequest(host, route)), rest, () => restTargets(getHost(), route)))
     }
     kept.clear()
     next.forEach((api, key) => kept.set(key, api))

@@ -83,10 +83,14 @@ export function preferredMachines(host: HermesHost | undefined): string[] {
   return out
 }
 
-/** True when `pluginCtx.rest()` goes to this machine: Hermes sends it to the focused agent's
- *  connection, else to the window's own (`apps/desktop/src/api/plugins.ts`, `pluginRequestScope`). */
-export function restReaches(host: HermesHost | undefined, machineId: string): boolean {
-  return preferredMachines(host)[0] === machineId
+/** True when `pluginCtx.rest()` goes to exactly this route now (its connection and its profile).
+ *  Hermes sends it to the focused agent's connection and profile (`apps/desktop/src/api/plugins.ts`,
+ *  `pluginRequestScope`). Without a focused agent it goes to the window's ambient profile, which the
+ *  SDK does not tell, so that is false. Ask at each call: the focus can move at any time. */
+export function restTargets(host: HermesHost | undefined, route: HermesRoute | null): boolean {
+  const owner = focusedOwner(host)
+  return Boolean(route && owner?.connectionId && owner.profile
+    && owner.connectionId === route.connectionId && owner.profile === route.profile)
 }
 
 /** The route to call on one connection: the focused agent's profile when it is on that connection
