@@ -1595,7 +1595,7 @@ fn entry(id: CommandId) -> Command {
             parent: Some("profile"),
             leaf_name: "preview",
             summary: "Preview worker grants and workflow step arguments.",
-            // Resolves the local profile store. Keep CLI-only until the TUI can
+            // Searches the CLI's configured stores. Keep CLI-only until the TUI can
             // distinguish the server's installation and home from its own.
             policy: Policy::Hidden,
             params: &[
