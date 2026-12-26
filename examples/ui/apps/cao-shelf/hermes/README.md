@@ -100,9 +100,13 @@ not valid JSON (400), or larger than 64 KiB (413).
 **The steering module is the only writer.** `cao_shelf.actions` is the only module that
 writes to CAO. Ask, Answer and Stop re-read CAO first. Start relies on its idempotency key.
 
-**One runtime per data directory.** Hermes runs another profile's plugins in that profile's
-host. The runtime is keyed by the data directory, so each profile keeps its own
-configuration, history and CAO address.
+**One runtime per data directory.** Hermes runs another profile's plugin REST routes in that
+profile's host. The runtime is keyed by the data directory, so each profile keeps its own
+configuration, history and CAO address. The RPC methods for several machines are not always
+run there: with the default `plugins.isolation: in_process`, Hermes runs a secondary profile's
+plugin RPC in the gateway. So the RPC methods refuse with `runtime_elsewhere` in a process that
+does not own the profile's CAO Shelf, and build no runtime there. One case the plugin cannot
+detect remains: a standalone `hermes dashboard` or `hermes serve`. See [Limits](#limits).
 
 **Several machines.** Each machine's backend talks only to the CAO on its own loopback. The
 page never sends a CAO address to another machine. The RPC methods have the same checks as
@@ -371,6 +375,8 @@ The page calls one Hermes profile on each machine: the focused agent's profile w
 agent is on the machine, else `default`, else the first profile by name. Enable the plugin
 in that profile.
 
+### Limits
+
 **Limit: a named profile on a URL connection that is not the window's own.** On a URL or
 cloud connection other than the window's primary connection, Hermes Desktop sends the page's
 calls to the profile that machine's gateway runs as, not to the profile asked for
@@ -389,6 +395,16 @@ instead of starting a second copy. On the focused agent's machine the section re
 profile over REST, as the one-machine page does. To use the profile from every machine, set
 `plugins.isolation: host` for it and restart its gateway. The open page asks it again within
 about 30 seconds. Hermes issue: https://github.com/NousResearch/hermes-agent/issues/176343.
+
+**Limit: a standalone `hermes dashboard` or `hermes serve`.** When a machine is reached through
+a standalone `hermes dashboard` or `hermes serve` (both deprecated by Hermes for this use), or
+through a Desktop SSH connection to a remote Hermes too old for `hermes gateway tickets`, that
+process runs the plugin's REST routes, and it passes the page's RPC calls on to the machine's
+gateway, which runs them. The plugin cannot tell this from inside the gateway, so both can run a
+CAO Shelf on the same `plugin-data/cao-shelf`: settings changed on one are not seen by the other
+until it restarts, and one can overwrite the other's closed-helper history. Reach that machine
+through its gateway instead (Hermes Desktop's own connection, `hermes webapp`, or a current
+Hermes on the SSH remote).
 
 ## Where the plugin keeps its data
 
