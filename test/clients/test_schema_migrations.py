@@ -12,7 +12,12 @@ import sys
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import wraps
-from test.clients.test_schema_upgrade_from_releases import SCHEMAS, assert_seeded, seed_all_tables
+from test.clients.test_schema_upgrade_from_releases import (
+    SCHEMAS,
+    assert_seeded,
+    seed_all_tables,
+    with_emptied_workflow_index,
+)
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -432,7 +437,7 @@ def test_upgrade_locked_migrator_retries_without_restoring(schema_db, monkeypatc
     assert records(schema_db)[0][1] == "applied"
     assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
     with closing_transaction(sqlite3.connect(schema_db)) as connection:
-        assert_seeded(connection, snapshots)
+        assert_seeded(connection, with_emptied_workflow_index(snapshots))
 
 
 @pytest.mark.parametrize(
