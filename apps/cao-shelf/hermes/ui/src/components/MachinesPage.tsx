@@ -33,6 +33,25 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   const rest = useMemo(() => makeApi(getCtx().rest), [])
   // the adapters of the last render, by machine and route
   const [kept] = useState(() => new Map<string, ShelfApi>())
+  // the routes whose section has a dialog open, with the machine it opened on: such a section stays
+  // until its dialog closes, also when the machine leaves the roster (it is then not reachable, and
+  // Start does not offer it)
+  const [held, setHeld] = useState<Record<string, { machine: HostMachine; n: number }>>({})
+  const onHold = useCallback((key: string, machine: HostMachine, delta: 1 | -1) => {
+    setHeld(prev => {
+      const n = (prev[key]?.n ?? 0) + delta
+      const next = { ...prev }
+      if (n > 0) next[key] = { machine: prev[key]?.machine ?? machine, n }
+      else delete next[key]
+      return next
+    })
+  }, [])
+  const shown = useMemo(() => {
+    const keys = new Set(machines.map(routeKey))
+    const gone = Object.entries(held).filter(([key]) => !keys.has(key))
+      .map(([, h]) => ({ id: h.machine.id, label: h.machine.label, route: h.machine.route, reach: 'unreachable' as const }))
+    return gone.length ? [...machines, ...gone] : machines
+  }, [machines, held])
 
   // One adapter per machine and route, kept across reads of the machines: a change on one machine
   // (its label, its reach, its route) does not give another machine a new adapter, so that
@@ -40,7 +59,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   const apis = useMemo(() => {
     const host = getHost()
     const next = new Map<string, ShelfApi>()
-    for (const m of machines) {
+    for (const m of shown) {
       if (!m.route || !host?.requestProfile) continue
       const key = routeKey(m)
       const route = m.route
@@ -49,7 +68,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
     kept.clear()
     next.forEach((api, key) => kept.set(key, api))
     return next
-  }, [machines, kept, rest])
+  }, [shown, kept, rest])
 
   const onReason = useCallback((key: string, reason: string | null | undefined) => {
     setReasons(prev => {
@@ -95,7 +114,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
         </div>
       </div>
       {notice ? <div className="text-(--ui-text-secondary)">{notice}</div> : null}
-      {machines.map(m => {
+      {shown.map(m => {
         const key = routeKey(m)
         // keyed by the route: another profile on the same machine is a new section, so no card,
         // read or action state of the old route carries over
@@ -108,6 +127,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
             timer={timer}
             showStale={showStale}
             onReason={onReason}
+            onHold={onHold}
             onNotice={setNotice}
           />
         )

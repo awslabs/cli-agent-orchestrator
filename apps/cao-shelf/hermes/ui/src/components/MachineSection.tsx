@@ -7,6 +7,7 @@ import { groupByTier, tierItems } from 'shelf-core-ui/logic/shelf'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 import { ShelfContext } from '../context'
 import { type HostMachine, getHost, retainRoute } from '../machines'
+import { SectionHold } from '../useMachines'
 import { toRpcShelfError } from '../rpc'
 import { SessionCard } from './SessionCard'
 
@@ -15,7 +16,7 @@ const never = () => Promise.reject(new Error(MACHINE_TEXT.notConnected))
 /** One machine's part of the page: its name, its status line and its sessions. It has its own
  *  poll and its own `ShelfContext`, so Ask, Answer, Stop and the reads of its cards call this
  *  machine's backend only. The page mounts one per route (`routeKey`). */
-export function MachineSection({ routeKey, machine, api, timer, showStale, onReason, onNotice }: {
+export function MachineSection({ routeKey, machine, api, timer, showStale, onReason, onHold, onNotice }: {
   routeKey: string
   machine: HostMachine
   api: ShelfApi | null
@@ -24,6 +25,8 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
   /** Told why this route's actions are off (null: on; undefined: gone), so Start offers only
    *  routes that can start. */
   onReason: (key: string, reason: string | null | undefined) => void
+  /** Told when a dialog of this section opens (+1) or closes (-1), so the page keeps the section. */
+  onHold: (key: string, machine: HostMachine, delta: 1 | -1) => void
   onNotice: (msg: string) => void
 }) {
   const enabled = machine.reach === 'ready' && api !== null
@@ -57,7 +60,29 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
     now: new Date().toISOString(),
   } : null), [api, view.disabledReason, announce, refresh])
 
-  const sessions = (shelf && view.showSessions && shelf.sessions) || []
+  // While a dialog of this section is open, its cards stay (the last ones shown), so the dialog and
+  // an action in flight keep their answer; the context's reason keeps new actions off meanwhile.
+  const [holds, setHolds] = useState(0)
+  const hold = useCallback(() => {
+    setHolds(n => n + 1)
+    onHold(routeKey, machine, 1)
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      setHolds(n => n - 1)
+      onHold(routeKey, machine, -1)
+    }
+    // keyed by the route only: the machine is the one the dialog opened on (same id and route), and
+    // a new label must not release and take the hold again
+  }, [routeKey, onHold])
+  const sectionHold = useMemo(() => ({ hold, off: enabled ? null : view.disabledReason }), [hold, enabled, view.disabledReason])
+  const showing = shelf && view.showSessions ? shelf : null
+  const [lastShown, setLastShown] = useState<ShelfResponse | null>(null)
+  if (showing && showing !== lastShown) setLastShown(showing)
+  const cards = showing ?? (holds > 0 ? lastShown : null)
+
+  const sessions = (cards && cards.sessions) || []
   const visible = sessions.filter(s => showStale || s.tier !== 'stale')
   const groups = visible.length > 0 ? groupByTier(visible) : null
 
@@ -75,10 +100,11 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
       {shelf && shelf.stale_snapshot && shelf.last_good_at && view.showSessions ? (
         <div className="text-(--ui-text-secondary)">{MACHINE_TEXT.lastRead}</div>
       ) : null}
-      {ctx && shelf && view.showSessions ? (
+      {ctx && cards ? (
         groups ? (
+          <SectionHold.Provider value={sectionHold}>
           <ShelfContext.Provider value={ctx}>
-            {tierItems(shelf).filter(([tier]) => showStale || tier !== 'stale').map(([tier, tierLabel]) => {
+            {tierItems(cards).filter(([tier]) => showStale || tier !== 'stale').map(([tier, tierLabel]) => {
               const rows = groups[tier]
               if (!rows.length) return null
               return (
@@ -91,6 +117,7 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
               )
             })}
           </ShelfContext.Provider>
+          </SectionHold.Provider>
         ) : (
           <EmptyState title={MACHINE_TEXT.noSessions} />
         )

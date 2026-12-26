@@ -862,3 +862,40 @@ test('a machine that comes back: no old snapshot and no actions until a fresh re
   assert.equal(status('vm-1'), 'CAO unreachable: connection refused', 'the fresh read: its CAO is down')
   assert.equal(section('vm-1').querySelectorAll('button').length, 0)
 })
+
+test('a machine becomes unreachable while its Stop runs: the dialog stays, and its answer is shown', async () => {
+  const plan = { plan_id: 'p1', sessions: [{ name: 'pay', last_active: 't', working: false, terminals: [] }] }
+  const stopped = deferred()
+  const machines = twoMachines({}, { 'stop.plan': () => plan, 'stop.execute': () => stopped.promise })
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  await click(button('Stop session'))
+  machines['vm-1'].reachable = false
+  machines['vm-1'].error = 'gone'
+  await tick(30000)
+  assert.equal(status('vm-1'), 'This machine is not reachable: gone.')
+  assert.ok(dialog(), 'the Stop dialog is still open')
+  // two machines to one while it runs: still the machines page, the dialog holds it
+  delete machines['vm-1']
+  await tick(30000)
+  assert.ok(dialog(), 'still open after the machine left the roster')
+  await act(async () => stopped.resolve({ results: [{ name: 'pay', outcome: 'stopped' }] }))
+  await flush()
+  assert.equal(dialog() === null, true, 'the dialog closed with the answer')
+  assert.ok(text().includes('Build VM: pay: stopped'), 'the answer is shown')
+})
+
+test('a machine becomes unreachable while its Stop dialog is open: the dialog stays, and Stop is off', async () => {
+  const plan = { plan_id: 'p1', sessions: [{ name: 'pay', last_active: 't', working: false, terminals: [] }] }
+  const machines = twoMachines({}, { 'stop.plan': () => plan, 'stop.execute': () => assert.fail('stopped on an unreachable machine') })
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  machines['vm-1'].reachable = false
+  await tick(30000)
+  assert.ok(dialog(), 'the Stop dialog is still open')
+  assert.equal(button('Stop session').disabled, true)
+  assert.equal(section('vm-1').querySelectorAll('button').length > 0, true, 'the card stays under the dialog')
+  assert.equal(buttonIn(section('vm-1'), 'Stop…').disabled, true, 'no new action on the card')
+  await click(button('Cancel'))
+  assert.equal(section('vm-1').querySelectorAll('button').length, 0, 'once it closes, the old card goes')
+})
