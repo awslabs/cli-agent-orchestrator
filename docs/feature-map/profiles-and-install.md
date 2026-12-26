@@ -47,10 +47,13 @@ and ranks matches by score (`--limit`, `--json` supported;
 `cli/commands/profile.py:434`); it is how a supervisor finds a suitable
 profile when it does not know the name.
 `cao profile preview --provider mock_cli -- reviewer` reports the worker's
-default tool grants and delegation ceiling as JSON. This CLI-only command
-reads the local profile store. Run it with the server's CAO installation
-and home. See the [workflow walkthrough](workflows.md#how-to-drive-it)
-for the output and the checks before requesting approval.
+default tool grants and delegation ceiling as JSON. The CLI searches the
+enabled profile stores in order, starting with the local `agent-store/`,
+then provider directories, extra directories and finally the built-in store
+(`utils/agent_profiles.py:557-574,616-673`). Run it with the server's CAO
+installation, home and settings. A successful preview alone cannot confirm
+that the provider has the agent installed. See the
+[workflow walkthrough](workflows.md#how-to-drive-it) for the approval checks.
 
 `cao install` takes a built-in name, a local `.md` path, or an HTTPS URL.
 Provider precedence is the `--provider` flag, then the profile's frontmatter

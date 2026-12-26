@@ -71,23 +71,32 @@ shut down the scratch server. Even an attempt to run can execute an approved pla
 
 Paths refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://github.com/awslabs/cli-agent-orchestrator/tree/734fd94c34f16aa067be55e88da4328dc58d1943/src/cli_agent_orchestrator).
 
-- Old authoring instructions after an upgrade can mean `cao init` kept an existing
-  skill (`cli/commands/init.py:177-190`). Compare and back up local edits first.
-  To replace that copy, run `cao skills add --force skills/cao-workflow` from the
-  trusted checkout matching your CAO version (`cli/commands/skills.py:157-165`).
-- `find_profiles` can return `[]` on a search error
+- **Symptom:** the author still follows old instructions after an upgrade.
+  **Cause:** `cao init` keeps existing skills (`cli/commands/init.py:177-190`).
+  **Fix:** compare and back up local edits. To replace the copy, run
+  `cao skills add --force skills/cao-workflow` from a trusted checkout matching
+  your CAO version (`cli/commands/skills.py:157-165`).
+- **Symptom:** `find_profiles` returns `[]` for a known worker.
+  **Cause:** a search error also returns an empty list
   ([`mcp_server/server.py:1976-1980`](https://github.com/awslabs/cli-agent-orchestrator/blob/734fd94c34f16aa067be55e88da4328dc58d1943/src/cli_agent_orchestrator/mcp_server/server.py#L1976-L1980)).
-  Cross-check with the CLI and broaden the query before reporting a missing worker.
-- `valid` means the script passed static checks (`api/main.py:7973-7974`). A profile can
-  still be missing. Preview each lookup key in the server's environment. Launch
-  reads the installed profile again (`utils/agent_profiles.py:676-684`).
-- Omitting `allowedTools` can grant role defaults. An explicit `[]` grants no tools
-  (`utils/tool_mapping.py:264-316`). Check delegation separately, especially for
-  supervisors (`utils/delegation.py:184-207`). A step's explicit `allowed_tools`
-  replaces the profile allowlist and feeds the delegation check
-  (`services/terminal_service.py:3043-3050,3162-3169,3187-3191`). The preview
-  merges the worker's own grants into its delegation ceiling. For an existing
-  override, pass the actual list using `--step-tools-json` to recompute both. For
-  example, a reviewer with `allowedTools: [fs_read]` has the same default
-  preview whether it declares `delegateTools: [fs_read]` or omits it. Under
-  `allowed_tools=[]`, only the explicit declaration retains that grant.
+  **Fix:** cross-check with `cao profile find` and broaden the query.
+- **Symptom:** validation prints `valid`, but launch cannot find the worker.
+  **Cause:** validation checks the script statically (`api/main.py:7973-7974`).
+  Launch reads the profile again (`utils/agent_profiles.py:676-684`).
+  **Fix:** preview each lookup name in the server's environment before approval.
+- **Symptom:** a worker has tools the profile never listed.
+  **Cause:** omitting `allowedTools` can grant role defaults
+  (`utils/tool_mapping.py:264-316`).
+  **Fix:** set `allowedTools: []` for a profile that should grant no tools by
+  default. Preview the profile again.
+- **Symptom:** a step's grants differ from the default preview.
+  **Cause:** an explicit `allowed_tools` replaces the profile allowlist and
+  feeds the delegation check (`services/terminal_service.py:3043-3050,3162-3169,3187-3191`).
+  **Fix:** pass the step's actual list to `--step-tools-json` and check both
+  `allowedTools` and `delegateTools`.
+- **Symptom:** a worker with `allowed_tools=[]` can still delegate a tool.
+  **Cause:** the worker's grants are combined with its declared or role-based
+  delegation ceiling (`utils/delegation.py:184-207`). A reviewer with explicit
+  `delegateTools: [fs_read]` retains that ceiling even with no tools of its own.
+  **Fix:** check `delegateTools` separately, especially for supervisors.
+  To prevent delegation when the worker has no tools, also set `delegateTools: []`.
