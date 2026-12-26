@@ -31,7 +31,7 @@ class AccountQuotasPlugin(CaoPlugin):
             the user can still redeem, only for Codex.
 
             A value can be 5 minutes old. Percentages of two accounts are not comparable as
-            amounts, because plans differ in size. This tool changes nothing.
+            amounts, because plans differ in size. This tool changes nothing in the accounts.
             """
             async with lock:
                 oldest = datetime.now(timezone.utc) - MAX_AGE
