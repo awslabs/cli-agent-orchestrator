@@ -23,6 +23,11 @@ def normalize_mapping_relative_path(path: str) -> str:
     return unicodedata.normalize("NFC", path.replace("\\", "/"))
 
 
+def is_cao_key(key: str) -> bool:
+    """Return whether ``key`` can be stored as a vault note's key."""
+    return _KEY_RE.fullmatch(key) is not None
+
+
 def validate_cao_key(key: str) -> str:
     """Reject, rather than sanitize, an authored key outside MemoryKey's charset."""
     if not isinstance(key, str) or not _KEY_RE.fullmatch(key):

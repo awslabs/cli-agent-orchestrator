@@ -13,7 +13,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from itertools import islice
+from itertools import islice, product
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -53,6 +53,7 @@ from cli_agent_orchestrator.services.memory_format import (
 )
 from cli_agent_orchestrator.services.memory_injection import render_memory_block
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
+from cli_agent_orchestrator.services.vault.identity import is_cao_key
 from cli_agent_orchestrator.services.vault.reader import (
     MEMORY_MANAGER_PROFILE,
     NO_REQUESTER_IDENTITY,
@@ -365,6 +366,11 @@ class MemoryNotFoundError(LookupError):
     def __init__(self, key: str) -> None:
         self.key = key
         super().__init__(f"memory not found: {key!r}")
+
+
+def _prefer_given_key(memories: list[Memory], key: str) -> list[Memory]:
+    """Keep the notes stored under ``key`` itself, or all of them if there are none."""
+    return [memory for memory in memories if memory.key == key] or memories
 
 
 class MemoryAmbiguousScopeError(LookupError):
@@ -1060,6 +1066,16 @@ class MemoryService:
         Consistent with auto_generate_key() output format.
         """
         return normalize_memory_key(key)[:60]
+
+    @classmethod
+    def _vault_keys(cls, key: str) -> list[str]:
+        """The keys a vault note may be stored under for a caller's ``key``, in lookup order.
+
+        A vault key such as ``my--key`` is valid but does not survive the
+        sanitiser, so it is tried as given first. ``is_cao_key`` admits no path.
+        """
+        sanitised = cls._sanitize_key(key)
+        return [key, sanitised] if key != sanitised and is_cao_key(key) else [sanitised]
 
     @staticmethod
     def _key_was_truncated(key: str) -> bool:
@@ -3711,7 +3727,9 @@ class MemoryService:
         if not _is_memory_enabled():
             return None
 
+        given_key = key
         key = self._sanitize_key(key)
+        vault_keys = self._vault_keys(given_key)
         terminal_id = (terminal_context or {}).get("terminal_id")
         policy = _resolve_injection_policy(
             injection_only,
@@ -3808,14 +3826,14 @@ class MemoryService:
                 if memory is not None:
                     results.append(memory)
 
-        for binding in vault_bindings:
+        for binding, vault_key in product(vault_bindings, vault_keys):
             if scope is not None and binding.scope != scope:
                 continue
             if selected_scope_id is not None and binding.scope_id != selected_scope_id:
                 continue
             if injection_only:
                 memory = self._load_related_vault_memory(
-                    key,
+                    vault_key,
                     scope=binding.scope,
                     scope_id=binding.scope_id,
                     require_injectable=True,
@@ -3825,7 +3843,7 @@ class MemoryService:
                 )
             else:
                 memory = self._load_related_vault_memory(
-                    key,
+                    vault_key,
                     scope=binding.scope,
                     scope_id=binding.scope_id,
                     require_injectable=False,
@@ -3843,6 +3861,7 @@ class MemoryService:
             ):
                 results.append(memory)
 
+        results = _prefer_given_key(results, given_key)
         results.sort(key=lambda memory: memory.updated_at, reverse=True)
         if not scope:
             precedence = {
@@ -4226,7 +4245,7 @@ class MemoryService:
         record_access: bool = True,
         opened: Optional[list[Memory]] = None,
     ) -> dict[str, Any]:
-        """Read one visible note by exact sanitised key.
+        """Read one visible note by its key as given, else by the sanitised key.
 
         Candidate discovery uses the exact-key recall primitive so unrelated
         topic files are not parsed. The census itself does not count as access;
@@ -4270,7 +4289,7 @@ class MemoryService:
         matches = []
         for candidate_scope in scopes:
             memory = await self.read_exact_key(
-                sanitised,
+                key,
                 scope=candidate_scope,
                 terminal_context=terminal_context,
                 record_access=False,
@@ -4283,9 +4302,10 @@ class MemoryService:
                 matches.append(memory)
         if not matches:
             raise MemoryNotFoundError(sanitised)
+        matches = _prefer_given_key(matches, key)
         matched_scopes = list(dict.fromkeys(memory.scope for memory in matches))
         if scope is None and len(matched_scopes) > 1:
-            raise MemoryAmbiguousScopeError(sanitised, matched_scopes)
+            raise MemoryAmbiguousScopeError(matches[0].key, matched_scopes)
         memory = matches[0]
         if opened is not None:
             opened.append(memory)
@@ -4505,7 +4525,7 @@ class MemoryService:
         matches = []
         for candidate_scope in candidate_scopes:
             memory = await self.read_exact_key(
-                canonical,
+                key,
                 scope=candidate_scope,
                 terminal_context=terminal_context,
                 record_access=False,
@@ -4518,13 +4538,14 @@ class MemoryService:
                 "error_kind": "not_found",
                 "error": f"memory not found: {canonical}",
             }
+        matches = _prefer_given_key(matches, key)
         identities = {(memory.scope, self._effective_scope_id(memory)) for memory in matches}
         if scope is None and len(identities) > 1:
             scopes = list(dict.fromkeys(memory.scope for memory in matches))
             return {
                 "success": False,
                 "error_kind": "ambiguous_scope",
-                "error": f"memory key is present in multiple scopes: {canonical}",
+                "error": f"memory key is present in multiple scopes: {matches[0].key}",
                 "scopes": scopes,
             }
 
@@ -4537,11 +4558,12 @@ class MemoryService:
         walked = MemoryRelationshipService(self._db_session_factory).neighbours(
             source.scope,
             source_scope_id,
-            [canonical],
+            [source.key],
             direction=direction,
             types=types,
             depth=depth,
             limit=min(max(limit * 4, 64), 400),
+            source_kind=source.source_kind,
         )
         available_by_key = {}
         for neighbour_key in dict.fromkeys(edge.neighbour_key for edge in walked):
@@ -4554,7 +4576,7 @@ class MemoryService:
             )
             if memory is not None:
                 available_by_key[memory.key] = memory
-        reached = {canonical}
+        reached = {source.key}
         edges: list[dict[str, Any]] = []
         neighbours: list[dict[str, Any]] = []
         emitted_neighbours: set[str] = set()
@@ -6479,6 +6501,8 @@ class MemoryService:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
 
+        # Never the sanitised form of a valid vault key: that names another note.
+        vault_key = self._vault_keys(key)[0]
         key = self._sanitize_key(key)
         if scope_id is None:
             scope_id = self.resolve_scope_id(scope, terminal_context)
@@ -6504,13 +6528,14 @@ class MemoryService:
                 result = await _offload_vault_projection(
                     vault,
                     self._deindex_vault_memory,
-                    key,
+                    vault_key,
                     binding,
                     vault,
                 )
                 if result.action == "absent":
                     await asyncio.to_thread(
-                        self._blank_usage_receipts, (key, binding.scope, binding.scope_id, "vault")
+                        self._blank_usage_receipts,
+                        (vault_key, binding.scope, binding.scope_id, "vault"),
                     )
                 return result
 
@@ -6793,6 +6818,7 @@ class MemoryService:
                             scope_id,
                             key,
                             origins=("vault",),
+                            source_kind="vault",
                             db=db,
                             audit_sink=deferred_relationship_audits,
                         )
@@ -6803,11 +6829,15 @@ class MemoryService:
             if operation_error is None:
                 # Vault notes may be user-authored, so deindexing never unlinks them.
                 # Native peers are CAO-owned and must be removed to avoid leaving an
-                # invisible same-key copy after a vault-bound forget.
+                # invisible same-key copy after a vault-bound forget. A key the
+                # sanitiser changes has no native peer; its sanitised form is another note.
                 try:
-                    native = self._forget_native_memory(
-                        key, binding.scope, scope_id, _lock_held=True
-                    )
+                    if key == self._sanitize_key(key):
+                        native = self._forget_native_memory(
+                            key, binding.scope, scope_id, _lock_held=True
+                        )
+                    else:
+                        native = ForgetResult("absent", "native", None)
                 except Exception as exc:
                     operation_error = exc
                     operation_traceback = exc.__traceback__
