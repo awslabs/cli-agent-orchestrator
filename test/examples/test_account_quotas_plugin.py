@@ -278,11 +278,11 @@ async def test_cancelled_call(server, stubborn):
 
 
 @pytest.mark.asyncio
-async def test_program_gets_no_cao_variable(server, fake, monkeypatch):
-    monkeypatch.setenv("CAO_TERMINAL_ID", "a1b2c3d4")
-    monkeypatch.setenv("OTHER", "kept")
+async def test_program_gets_no_session_variable(server, fake, monkeypatch):
+    for name in ("CAO_TERMINAL_ID", "CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.setenv(name, "x")
     program = fake("claude", '/usr/bin/env > "$0.env"', "exit")
     await call(server)
     names = [line.split("=")[0] for line in Path(f"{program}.env").read_text().splitlines()]
-    assert "OTHER" in names
-    assert not [name for name in names if name.startswith("CAO_")]
+    assert {"CLAUDE_CONFIG_DIR", "CODEX_HOME"} <= set(names)
+    assert not [name for name in names if name == "CLAUDECODE" or name.startswith("CAO_")]

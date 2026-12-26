@@ -57,8 +57,13 @@ async def _program(*command: str) -> AsyncIterator[Process]:
             stdout=PIPE,
             stderr=DEVNULL,
             # A program can start the user's MCP servers. With our CAO_* variables, a cao-mcp-server
-            # among them would act as this terminal.
-            env={name: value for name, value in os.environ.items() if not name.startswith("CAO_")},
+            # among them would act as this terminal. With CLAUDECODE, some versions of Claude Code
+            # refuse to start. Names like CLAUDE_CONFIG_DIR must stay: they choose the account.
+            env={
+                name: value
+                for name, value in os.environ.items()
+                if name != "CLAUDECODE" and not name.startswith("CAO_")
+            },
             limit=2**22,  # the default is 64 KiB for a line, and Claude Code sends long ones
             start_new_session=True,
         )
