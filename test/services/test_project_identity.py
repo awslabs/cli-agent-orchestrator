@@ -545,3 +545,105 @@ def test_bm25_and_hybrid_project_recall_include_legacy_cwd_hash_alias(
         )
     )
     assert [m.key for m in bm25_scan_all] == ["legacy-deploy"]
+
+
+def test_bm25_project_recall_falls_back_to_canonical_when_alias_lookup_fails(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None
+) -> None:
+    base = tmp_path / "mem"
+    base.mkdir()
+    repo = tmp_path / "repo"
+    _init_repo(repo, "https://example.com/acme/alias-fallback.git")
+
+    svc = _make_svc(base, isolated_db)
+    canonical = svc.resolve_scope_id("project", {"cwd": str(repo)})
+    assert canonical is not None
+
+    legacy_hash = hashlib.sha256(os.path.realpath(repo).encode()).hexdigest()[:12]
+    assert legacy_hash != canonical
+
+    canonical_dir = base / canonical / "wiki" / "project"
+    canonical_dir.mkdir(parents=True)
+    (canonical_dir / "canonical-deploy.md").write_text(
+        "<!-- id: 00000000-0000-0000-0000-000000000011 | tags: deploy | scope: project | type: project -->\n"
+        "# canonical-deploy\n\n"
+        "## 2026-04-17T10:00:00Z\n\n"
+        "Run canary rollback playbook for canonical repo.\n",
+        encoding="utf-8",
+    )
+
+    legacy_dir = base / legacy_hash / "wiki" / "project"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "legacy-deploy.md").write_text(
+        "<!-- id: 00000000-0000-0000-0000-000000000012 | tags: deploy | scope: project | type: project -->\n"
+        "# legacy-deploy\n\n"
+        "## 2026-04-17T10:00:00Z\n\n"
+        "Run canary rollback playbook for legacy repo.\n",
+        encoding="utf-8",
+    )
+
+    with patch(
+        "cli_agent_orchestrator.clients.database.list_aliases_for_project",
+        side_effect=RuntimeError("db unavailable"),
+    ):
+        hits = _run(
+            svc.recall(
+                query="canary rollback",
+                scope="project",
+                search_mode="bm25",
+                terminal_context={"cwd": str(repo)},
+                scan_all=True,
+            )
+        )
+    assert [m.key for m in hits] == ["canonical-deploy"]
+
+
+def test_bm25_project_recall_ignores_non_cwd_hash_aliases(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None
+) -> None:
+    base = tmp_path / "mem"
+    base.mkdir()
+    repo = tmp_path / "repo"
+    _init_repo(repo, "https://example.com/acme/alias-kind.git")
+
+    svc = _make_svc(base, isolated_db)
+    canonical = svc.resolve_scope_id("project", {"cwd": str(repo)})
+    assert canonical is not None
+
+    canonical_dir = base / canonical / "wiki" / "project"
+    canonical_dir.mkdir(parents=True)
+    (canonical_dir / "canonical-deploy.md").write_text(
+        "<!-- id: 00000000-0000-0000-0000-000000000021 | tags: deploy | scope: project | type: project -->\n"
+        "# canonical-deploy\n\n"
+        "## 2026-04-17T10:00:00Z\n\n"
+        "Run canary rollback playbook for canonical repo.\n",
+        encoding="utf-8",
+    )
+
+    other_alias_dir = base / "other-kind-alias" / "wiki" / "project"
+    other_alias_dir.mkdir(parents=True)
+    (other_alias_dir / "other-kind-deploy.md").write_text(
+        "<!-- id: 00000000-0000-0000-0000-000000000022 | tags: deploy | scope: project | type: project -->\n"
+        "# other-kind-deploy\n\n"
+        "## 2026-04-17T10:00:00Z\n\n"
+        "Run canary rollback playbook for non-cwd-hash alias.\n",
+        encoding="utf-8",
+    )
+
+    with patch(
+        "cli_agent_orchestrator.clients.database.list_aliases_for_project",
+        return_value=[
+            {"alias": "other-kind-alias", "kind": "git_remote"},
+            {"alias": 123, "kind": "cwd_hash"},
+        ],
+    ):
+        hits = _run(
+            svc.recall(
+                query="canary rollback",
+                scope="project",
+                search_mode="bm25",
+                terminal_context={"cwd": str(repo)},
+                scan_all=True,
+            )
+        )
+    assert [m.key for m in hits] == ["canonical-deploy"]
