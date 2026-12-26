@@ -98,7 +98,8 @@ In GitHub: **Settings → Environments**.
     `release-key-proof.yml`. That job must stay outside it, because it tests whether the
     key is also visible there. It learns only yes or no, never the value.
 
-  A new job that needs the key has to be added to that test on purpose.
+  A new job that needs the key has to be added on purpose to that test and to `READERS` in
+  `test/scripts/test_release_key_proof.py`.
 - **Deployment branches and tags:** must be set to selected branches and tags, with the
   branch `main` and nothing else. A job that declares the environment on any other ref is
   then refused, and so never gets the key. Do **not** add a `v*` tag rule. A run from a tag
@@ -178,9 +179,11 @@ A green strict run means that the environment holds a key that can read and writ
 repository. A red one says which job failed:
 
 - **The first job:** a repository or organization secret named `RELEASE_DEPLOY_KEY`
-  exists. Delete it, and run the proof again.
-- **The proof job:** the environment secret is missing or does not work. Put in a new key
-  ("Rotating the key", section 2).
+  exists. Delete it, and run the proof again. If it held a deploy key that still works,
+  treat that key as leaked and rotate it ("Rotating the key", section 2).
+- **The proof job:** check first that the environment admits `main` ("Deployment branches
+  and tags", section 2); otherwise the environment secret is missing or does not work, so
+  put in a new key ("Rotating the key", section 2).
 
 The first job is there because a job in an environment gets the repository or
 organization secret of the same name when the environment has none, and cannot tell which
