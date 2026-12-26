@@ -229,6 +229,9 @@ including when the terminal omits the column (for example, `ESC [ H`).
   (`providers/codex.py:1718-1771`; [codex-cli.md](../codex-cli.md#launch-flags)).
 - **The launch command shows the reasoning effort CAO requested.** CAO sends
   `model_reasoning_effort` as a `-c` override (`providers/codex.py:1988-1992`).
+- **A `❯` on a Cursor terminal may be your own shell prompt.** CAO counts it as Cursor's only
+  when a separator line is on screen too. Before a reply starts, Cursor 2026.12 shows
+  `⠞ Working` above the input box and no `ctrl+c to stop`.
 - **A Codex release with a new folder-trust dialog stalls startup.** CAO knows three
   versions of the dialog, the newest from Codex 0.156 (`providers/codex.py:251-263`).
   If a new release shows different text, the start waits out `provider_init_timeout`.
