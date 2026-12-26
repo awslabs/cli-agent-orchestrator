@@ -1,5 +1,6 @@
 """Tests for the skills CLI command group."""
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -178,6 +179,162 @@ class TestSkillsAddCommand:
         assert not (existing_dir / "old-file.txt").exists()
         assert (existing_dir / "new-file.txt").read_text() == "new"
         assert "Updated description" in (existing_dir / "SKILL.md").read_text()
+
+    def test_add_force_from_the_store_keeps_the_skill(self, runner, tmp_path, monkeypatch):
+        """--force on the installed folder itself should keep it, edits included."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Edited in the store")
+        (installed_dir / "references").mkdir()
+        (installed_dir / "references" / "notes.md").write_text("notes")
+
+        result = runner.invoke(skills, ["add", str(installed_dir), "--force"])
+
+        assert result.exit_code == 0, result.output
+        assert "Edited in the store" in (installed_dir / "SKILL.md").read_text()
+        assert (installed_dir / "references" / "notes.md").read_text() == "notes"
+        assert [entry.name for entry in skill_store.iterdir()] == ["python-testing"]
+        assert list(tmp_path.rglob("SKILL.md")) == [installed_dir / "SKILL.md"]
+
+    def test_add_force_keeps_the_installed_skill_when_the_copy_fails(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """A source that cannot be copied should leave the installed skill as it was."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        (source_dir / "notes.md").symlink_to(tmp_path / "gone.md")
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+        (installed_dir / "examples.txt").write_text("example data")
+
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code != 0
+        assert "Installed description" in (installed_dir / "SKILL.md").read_text()
+        assert (installed_dir / "examples.txt").read_text() == "example data"
+        assert [entry.name for entry in skill_store.iterdir()] == ["python-testing"]
+
+    def test_add_force_accepts_a_read_only_source(self, runner, tmp_path, monkeypatch):
+        """A read-only source folder should still replace the installed skill."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        source_dir.chmod(0o555)
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code == 0, result.output
+        assert "New description" in (installed_dir / "SKILL.md").read_text()
+
+    def test_add_force_restores_the_installed_skill_when_the_swap_fails(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """An error while the new copy moves into place should put the old skill back."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+
+        real_rename = Path.rename
+
+        def refuse_the_new_copy(self, target):
+            if "New description" in (self / "SKILL.md").read_text():
+                raise PermissionError(13, "Permission denied")
+            return real_rename(self, target)
+
+        monkeypatch.setattr(Path, "rename", refuse_the_new_copy)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code != 0
+        assert "Permission denied" in result.output
+        assert "Installed description" in (installed_dir / "SKILL.md").read_text()
+        assert [entry.name for entry in skill_store.iterdir()] == ["python-testing"]
+
+    def test_add_force_names_the_old_skill_when_the_restore_fails(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """If the old skill cannot be put back, the error should name the folder that holds it."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+
+        real_rename = Path.rename
+
+        def refuse_the_store(self, target):
+            if target == installed_dir:
+                raise PermissionError(13, "Permission denied")
+            return real_rename(self, target)
+
+        monkeypatch.setattr(Path, "rename", refuse_the_store)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code != 0
+        [replaced] = tmp_path.glob(".python-testing.*.replaced")
+        assert str(replaced) in result.output
+        assert "Installed description" in (replaced / "SKILL.md").read_text()
+
+    def test_add_force_restores_the_installed_skill_on_ctrl_c(self, runner, tmp_path, monkeypatch):
+        """Ctrl+C between the two renames should put the old skill back."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+
+        real_rename = Path.rename
+
+        def interrupt_after_the_first(self, target):
+            monkeypatch.setattr(Path, "rename", real_rename)
+            real_rename(self, target)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(Path, "rename", interrupt_after_the_first)
+        result = runner.invoke(skills, ["add", str(installed_dir), "--force"])
+
+        assert result.exit_code != 0
+        assert "Installed description" in (installed_dir / "SKILL.md").read_text()
+        assert list(tmp_path.rglob("SKILL.md")) == [installed_dir / "SKILL.md"]
+
+    def test_add_force_stages_outside_the_skill_store(self, runner, tmp_path, monkeypatch):
+        """An agent's `**/SKILL.md` glob on the store should never match a partial copy."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+
+        real_copytree = shutil.copytree
+        during_the_copy = []
+
+        def copy_and_look(*args, **kwargs):
+            copied = real_copytree(*args, **kwargs)
+            during_the_copy.append([entry.name for entry in skill_store.iterdir()])
+            return copied
+
+        monkeypatch.setattr(shutil, "copytree", copy_and_look)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code == 0, result.output
+        assert during_the_copy == [["python-testing"]]
+        assert "New description" in (installed_dir / "SKILL.md").read_text()
 
     def test_add_rejects_invalid_skill_folder(self, runner, tmp_path, monkeypatch):
         """Invalid skill folders should fail validation before install."""
