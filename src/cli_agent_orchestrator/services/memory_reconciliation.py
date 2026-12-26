@@ -1105,6 +1105,7 @@ class MemoryReconciliationService:
         self,
         topics: list[_Topic],
         expected_fingerprints: Optional[dict[MemoryIdentity, tuple[int, int, int, int]]] = None,
+        rows_by_identity: Optional[dict[MemoryIdentity, list[_Row]]] = None,
     ) -> dict[MemoryIdentity, RepairRecord]:
         """Replace all targeted entries in one shared-index read/write cycle.
 
@@ -1137,7 +1138,12 @@ class MemoryReconciliationService:
                             index_path=topic.index_path,
                             relative_path=topic.relative_path,
                         )
-                        parsed = self._parse_candidate(candidate, ())
+                        identity_rows = (
+                            rows_by_identity.get(topic.identity, ())
+                            if rows_by_identity is not None
+                            else ()
+                        )
+                        parsed = self._parse_candidate(candidate, identity_rows)
                         if isinstance(parsed, RepairRecord):
                             skipped[topic.identity] = parsed
                         else:
@@ -1632,7 +1638,9 @@ class MemoryReconciliationService:
 
             if rebuild_topics:
                 try:
-                    skipped_topics = self._repair_index_batch(rebuild_topics, rebuild_fingerprints)
+                    skipped_topics = self._repair_index_batch(
+                        rebuild_topics, rebuild_fingerprints, rows_by_identity
+                    )
                 except Exception as exc:
                     for result_index in rebuild_result_indexes:
                         results[result_index] = self._failed_record(results[result_index], exc)
@@ -1809,7 +1817,16 @@ class MemoryReconciliationService:
                             continue
                         try:
                             with self._topic_lock(topic.file_path):
-                                text = topic.file_path.read_text(encoding="utf-8")
+                                try:
+                                    text = topic.file_path.read_text(encoding="utf-8")
+                                except FileNotFoundError:
+                                    forget_topic(
+                                        entity_engine,
+                                        identity.scope,
+                                        identity.scope_id,
+                                        identity.key,
+                                    )
+                                    continue
                                 sync_topic(
                                     entity_engine,
                                     identity.scope,
