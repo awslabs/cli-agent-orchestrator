@@ -6088,6 +6088,7 @@ def redeliver_dropped_message_with_boundary(
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
     boundary_samples: "DispatchBoundarySamples | None" = None,
+    typed_text: Optional[str] = None,
     enter_on_paste_token: bool = False,
     watch: Optional[_PasteWatch] = None,
 ) -> tuple[bool, Optional[int]]:
@@ -6171,14 +6172,18 @@ def redeliver_dropped_message_with_boundary(
     sample, so it only sets ``bare_enter_sent`` there. It is left untouched when
     nothing is sent.
 
+    ``typed_text`` is what the first dispatch typed when that was not ``message``
+    (see ``dispatch_input``); the composer and a paste token are compared with it.
+
     A full re-send never lands on a box read as holding anything (a collapsed
     paste, ``ComposerPasteToken``, content unknown; other text; an ambiguous
     tail), nor on one a delivery's ``watch`` saw holding something before. A box
     that cannot be read keeps the paths above. ``enter_on_paste_token`` (new
     worker only) allows one bare Enter, on attempt 1, for a box holding just one
-    paste token at least as large as *message*: CAO's own paste into a box it
-    started empty.
+    paste token at least as large as the typed text: CAO's own paste into a box
+    it started empty.
     """
+    in_box_text = message if typed_text is None else typed_text
     if provider is None:
         try:
             provider = provider_manager.get_provider(terminal_id)
@@ -6199,15 +6204,15 @@ def redeliver_dropped_message_with_boundary(
         full_resend_requires_composer_evidence
         and getattr(provider, "requires_whole_draft_for_inbox", False) is True
     ):
-        in_composer = _message_in_composer(terminal_id, message, seen, require_whole_draft=True)
+        in_composer = _message_in_composer(terminal_id, in_box_text, seen, require_whole_draft=True)
     else:
-        in_composer = _message_in_composer(terminal_id, message, seen)
+        in_composer = _message_in_composer(terminal_id, in_box_text, seen)
     composer = seen[0] if seen and isinstance(seen[0], str) else None
     token = composer if isinstance(composer, ComposerPasteToken) else None
     if watch is not None and (composer or "").strip():
         watch.seen = True
     submit_token = (
-        token is not None and enter_on_paste_token and attempt == 1 and token.covers(message)
+        token is not None and enter_on_paste_token and attempt == 1 and token.covers(in_box_text)
     )
     if in_composer is True or submit_token:
         # The bare Enter is machine-originated input too, and it is the ONE
@@ -6319,6 +6324,7 @@ def redeliver_dropped_message_with_boundary(
         orchestration_type=orchestration_type,
         redelivery=True,
         boundary_samples=boundary_samples,
+        typed_text=typed_text,
     )
     return False, boundary
 
@@ -7677,6 +7683,7 @@ def dispatch_input(
     frozen_memory: str | None = None,
     boundary_samples: DispatchBoundarySamples | None = None,
     refuse_if_waiting: bool = False,
+    typed_text: str | None = None,
 ) -> int:
     """Send input to terminal via tmux paste buffer and return its dispatch boundary.
 
@@ -7715,6 +7722,10 @@ def dispatch_input(
     not logged. It is last and defaulted so existing positional callers (notably
     ``agent_step.run_agent_step``, which passes exactly two arguments) are
     unaffected.
+
+    ``typed_text``, when given, is typed instead of ``message``, below any memory
+    block. ``message`` stays what the memory lookup and the plugins see. The
+    inbox uses it for a late message, which it types with a note in front.
 
     Raises:
         TerminalRowMissingError: The terminal has no metadata row. It is both
@@ -7834,6 +7845,9 @@ def dispatch_input(
         # internal <cao-memory> block that we paste into the TUI.
         original_message = message
         message = inject_memory_context(message, terminal_id, frozen_memory)
+        if typed_text is not None:
+            # The injection only prepends, so what it added is all but the message.
+            message = message[: len(message) - len(original_message)] + typed_text
 
         # THE LAST CHECK BEFORE TYPING (#1018). The status read above is now
         # one memory-service call old, and it was only ever the monitor's
