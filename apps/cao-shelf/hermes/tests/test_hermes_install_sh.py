@@ -25,7 +25,9 @@ if [ "${1:-}" = --profile ]; then
   shift 2
 fi
 case "${1:-}" in
-  --version) echo "Hermes Agent v1.0.3 (stub)" ;;
+  --version)
+    if [ "${STUB_FAIL:-}" = version ]; then echo "stub: broken" >&2; exit 1; fi
+    echo "Hermes Agent v1.0.3 (stub)" ;;
   plugins)
     if [ "${STUB_FAIL:-}" = "$2" ]; then echo "stub: $2 failed" >&2; exit 1; fi
     case "$2" in
@@ -134,6 +136,13 @@ def test_cao_url_is_checked_and_saved_in_the_plugin_settings(rig: Rig) -> None:
     assert stat.S_IMODE(rig.data.stat().st_mode) == 0o700
 
 
+def test_cao_url_with_an_equals_sign_is_saved(rig: Rig) -> None:
+    out = rig.run("--cao-url=http://127.0.0.1:9892")
+    assert out.returncode == 0, out.stderr
+    config = json.loads((rig.data / "config.json").read_text(encoding="utf-8"))
+    assert config["cao_url"] == "http://127.0.0.1:9892"
+
+
 def test_cao_url_from_the_environment_is_used(rig: Rig) -> None:
     out = rig.run(CAO_SHELF_CAO_URL="http://127.0.0.1:9891")
     assert out.returncode == 0, out.stderr
@@ -218,6 +227,16 @@ def test_an_empty_desktop_folder_is_replaced_by_the_folder_link(rig: Rig) -> Non
     assert rig.desktop.is_symlink()
 
 
+def test_a_regular_file_at_the_desktop_path_is_left_alone(rig: Rig) -> None:
+    rig.desktop.parent.mkdir(parents=True)
+    rig.desktop.write_text("mine", encoding="utf-8")
+    out = rig.run()
+    assert out.returncode == 2
+    assert "is not a folder or a link" in out.stderr
+    assert rig.desktop.read_text(encoding="utf-8") == "mine"
+    assert not rig.plugin_link.exists()
+
+
 def test_a_plugin_path_that_is_not_a_link_is_left_alone(rig: Rig) -> None:
     rig.plugin_link.mkdir(parents=True)
     (rig.plugin_link / "mine.txt").write_text("mine", encoding="utf-8")
@@ -235,10 +254,50 @@ def test_hermes_missing_is_a_usage_error(rig: Rig) -> None:
     assert not rig.hermes_home.exists()
 
 
+def test_a_failed_hermes_version_is_a_usage_error(rig: Rig) -> None:
+    out = rig.run(STUB_FAIL="version")
+    assert out.returncode == 2
+    assert "hermes --version failed" in out.stderr
+    assert not rig.hermes_home.exists()
+
+
+@pytest.mark.parametrize("missing", ["shelf-core", "page"])
+def test_a_checkout_without_shelf_core_or_the_built_page_is_a_usage_error(
+    rig: Rig, tmp_path: Path, missing: str
+) -> None:
+    # a copy of the installer in a checkout that lacks one part
+    shelf = tmp_path / "checkout" / "apps" / "cao-shelf"
+    (shelf / "hermes").mkdir(parents=True)
+    (shelf / "hermes" / "install.sh").write_bytes(INSTALL.read_bytes())
+    if missing == "page":
+        (shelf / "shelf-core").symlink_to(HERMES_DIR.parent / "shelf-core")
+    out = subprocess.run(
+        ["bash", str(shelf / "hermes" / "install.sh")],
+        env=rig.env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert out.returncode == 2
+    assert (
+        "shelf-core not found" if missing == "shelf-core" else "page is not built"
+    ) in out.stderr
+    assert rig.calls() == [] and not rig.hermes_home.exists()
+
+
+def test_a_failed_disable_is_exit_5_and_keeps_the_links(rig: Rig) -> None:
+    assert rig.run().returncode == 0
+    out = rig.run("--uninstall", STUB_FAIL="disable")
+    assert out.returncode == 5
+    assert "hermes plugins disable cao-shelf failed" in out.stderr
+    assert rig.plugin_link.is_symlink() and rig.desktop.is_symlink()
+
+
 def test_a_failed_enable_is_exit_5(rig: Rig) -> None:
     out = rig.run(STUB_FAIL="enable")
     assert out.returncode == 5
     assert "hermes plugins enable cao-shelf failed" in out.stderr
+    assert "The links are in place" in out.stderr
 
 
 def test_accept_relay_risk_is_refused_in_this_version(rig: Rig) -> None:
@@ -252,6 +311,14 @@ def test_a_profile_home_is_refused(rig: Rig) -> None:
     out = rig.run(HERMES_HOME=str(rig.hermes_home / "profiles" / "work"))
     assert out.returncode == 2
     assert "is a profile" in out.stderr
+
+
+def test_a_home_below_a_folder_named_profiles_is_not_a_profile(rig: Rig, tmp_path: Path) -> None:
+    home = tmp_path / "srv" / "profiles" / "alice"
+    home.mkdir(parents=True)
+    out = rig.run(HOME=str(home))
+    assert out.returncode == 0, out.stderr
+    assert (home / ".hermes" / "plugins" / "cao-shelf").is_symlink()
 
 
 @pytest.mark.parametrize("args", [["--purge-data"], ["--bogus"], ["--cao-url"]])

@@ -64,9 +64,10 @@ done
 
 HOME_DIR="${HERMES_HOME:-$HOME/.hermes}"
 HOME_DIR="${HOME_DIR%/}"
-case "$HOME_DIR" in
-  */profiles/*) die 2 "HERMES_HOME is a profile ($HOME_DIR). Run with the root home (unset HERMES_HOME, or set it to the folder that holds profiles/)." ;;
-esac
+# A profile is <root>/profiles/<name>: only the folder above the home is checked, not every path part.
+if [ -n "${HERMES_HOME:-}" ] && [ "$(basename "$(dirname "$HOME_DIR")")" = profiles ]; then
+  die 2 "HERMES_HOME is a profile ($HOME_DIR). Run with the root home (unset HERMES_HOME, or set it to the folder that holds profiles/)."
+fi
 PLUGIN_LINK="$HOME_DIR/plugins/$NAME"
 DESKTOP_DIR="$HOME_DIR/desktop-plugins/$NAME"
 DATA_DIR="$HOME_DIR/plugin-data/$NAME"
@@ -100,6 +101,7 @@ resolves_to() { # resolves_to PATH TARGET
 # .hermes-package.json names cao-shelf), with no other files.
 desktop_is_replaceable() {
   local f entries
+  [ -d "$DESKTOP_DIR" ] || return 1
   shopt -s dotglob nullglob
   entries=("$DESKTOP_DIR"/*)
   shopt -u dotglob nullglob
@@ -179,6 +181,9 @@ PY
   if [ -e "$PLUGIN_LINK" ] && [ ! -L "$PLUGIN_LINK" ]; then
     die 2 "$PLUGIN_LINK exists and is not a link. Move it away, then run this again."
   fi
+  if [ -e "$DESKTOP_DIR" ] && [ ! -L "$DESKTOP_DIR" ] && [ ! -d "$DESKTOP_DIR" ]; then
+    die 2 "$DESKTOP_DIR exists and is not a folder or a link. Move it away, then run this again."
+  fi
   if [ -e "$DESKTOP_DIR" ] && [ ! -L "$DESKTOP_DIR" ] && ! desktop_is_replaceable; then
     die 2 "$DESKTOP_DIR holds other files. Move it away, then run this again."
   fi
@@ -202,7 +207,9 @@ ConfigStore(data / "config.json").update({"cao_url": sys.argv[3]})
 PY
   fi
 
-  hermes_cmd plugins enable "$NAME"
+  if ! run hermes --profile default plugins enable "$NAME" </dev/null; then
+    die 5 "hermes plugins enable $NAME failed. The links are in place: run this script again, or run hermes --profile default plugins enable $NAME."
+  fi
 
   cat <<EOF
 
