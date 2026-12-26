@@ -208,10 +208,11 @@ wrong-typed value, or a missing required input is a clear error (400) and nothin
 blocked-dir rejection). The resolved map is **capped at 32 KiB** and is **journaled and
 replayed verbatim on resume**, so a resumed run sees byte-identical inputs (deterministic).
 
-The CLI coerces `--input` values ergonomically — `true`/`false` → bool, a bare integer →
-int, everything else stays a string — but the engine still validates the coerced value
-against the declared type, so a mismatch surfaces as an error rather than running with
-the wrong value.
+The CLI sends every `--input` value as a raw string. The server converts a string for
+`int` inputs (a base-10 integer) and `bool` inputs (`true`/`false`), from any client,
+and keeps it unchanged for `string` inputs, so `02139` keeps its leading zero. The
+engine then validates the value against the declared type, so a mismatch surfaces as
+an error rather than running with the wrong value.
 
 ## YAML step fields: `call` and `params`
 
