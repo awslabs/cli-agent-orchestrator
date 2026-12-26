@@ -48,6 +48,17 @@ first.
   fails, the 403 is returned as before. The table is not an approval and not a run. Nothing is
   deleted. An `unconfirmed_messages` is a terminal whose inbox messages
   [may not have arrived](../inbox-delivery.md#messages-typed-together).
+- **The needs-you record** (issue #1768): the `needs_you_record` table keeps when each refused
+  plan was raised and when it was approved, with no prompt or answer text. A refusal opens a row;
+  the next refusal or server start closes rows whose plan is approved. With events enabled, the
+  same transaction appends `needs_you.opened` or `needs_you.closed` to `cao_events`
+  ([event-store.md](../event-store.md#needs-you-events)); with events disabled, the table is
+  written exactly as before and `cao_events` is not touched. The table is the state; the events
+  are a copy that retention can prune. Drive: refuse a script plan, then
+  `curl -s 'localhost:9889/journal?kind=needs_you.*'` and
+  `sqlite3 <home>/db/cli-agent-orchestrator.db "select id, subject_id, raised_at, closed_at, outcome
+  from needs_you_record order by id"`. Tests: `test/services/test_needs_you_record.py`,
+  `test/services/test_needs_you_journal.py`.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 - Opt-in task records add `/tasks`, task-local history, and gated MCP tools;
@@ -257,5 +268,14 @@ port 9889 at the socket boundary;
 - **The plan items vanished but the requests are still there.** Plan items are listed only while
   workflow approval is required. With `workflow.require_approval` off, no plan item is listed;
   the stored requests show again when it is turned back on (`services/needs_you.py`).
+- **`needs_you.closed` appears long after the approval.** Approving a plan writes no record row,
+  so the row is closed, and its event written, at the next refusal of any plan or the next server
+  start. Read the payload's `closed_at` for the approval time, not the event's `ts`. Likewise a
+  `needs_you.opened` with `source` `backfill` carries the first refusal in `raised_at`
+  (`services/needs_you_record.py`, `services/plan_requests.py`,
+  [event-store.md](../event-store.md#needs-you-events)).
+- **No `needs_you.*` event for an item doesn't mean nothing waited.** Rows written while events were
+  disabled get no `needs_you.opened`, and pruned events are gone; read `needs_you_record`
+  (`services/event_store.py` `sweep`, [event-store.md](../event-store.md#needs-you-events)).
 - **A refused script start shows up in `/needs-you` but not in `GET /workflows/runs`.** A refused start still writes no run row. The item is a plan-level record,
   not a run (`services/plan_requests.py`).
