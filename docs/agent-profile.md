@@ -305,9 +305,10 @@ cao profile preview --provider claude_code -- reviewer
 This local, read-only command returns one JSON object. Copy only the decoded
 `step_args` into the Python `step()` call. It quotes the chosen provider and the
 lookup name as Python literals. Check any `profile_provider` override against that
-choice. Review `allowedTools`, `delegateTools` and `permissionMode` before caller
-limits apply. A null mode uses CAO's launch defaults for that
-provider, which can bypass confirmation prompts.
+choice. Review `allowedTools`, `delegateTools` and `permissionMode`. The preview
+omits the caller's delegation ceiling, which can further restrict tool grants at
+launch. A null mode uses CAO's launch defaults for that provider, which can
+bypass confirmation prompts.
 Check [provider enforcement](tool-restrictions.md#provider-enforcement) separately.
 
 For an existing step with an explicit `allowed_tools` override, pass that list
