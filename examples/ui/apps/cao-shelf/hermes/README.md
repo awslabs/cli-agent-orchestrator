@@ -115,10 +115,13 @@ it replaces that link with the folder link. Run it again also after you move thi
 | 2 | Usage: `hermes` missing, shelf-core missing, a bad CAO address, or a path that is not the installer's. Nothing is changed. |
 | 5 | A `hermes` command failed. |
 
-To install by hand, do the same steps. If `~/.hermes/desktop-plugins/cao-shelf` is a folder
-from an older install, remove it first.
+To install by hand, do the same steps. The `rm` line removes the folder of an older
+install. First check that the folder holds only `plugin.js` (and `.hermes-package.json`).
+If you skip it, `ln` makes a link inside the old folder, and the page does not load.
 
 ```bash
+mkdir -p ~/.hermes/plugins ~/.hermes/desktop-plugins
+[ -L ~/.hermes/desktop-plugins/cao-shelf ] || rm -rf ~/.hermes/desktop-plugins/cao-shelf
 ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
 ln -sfn "$PWD/apps/cao-shelf/hermes/desktop" ~/.hermes/desktop-plugins/cao-shelf
 hermes --profile default plugins enable cao-shelf
