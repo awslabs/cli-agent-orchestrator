@@ -1,6 +1,7 @@
 """Tests for the skills CLI command group."""
 
 import shutil
+import stat
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from test.agent_plugins.conftest import build_plugin
@@ -332,6 +333,7 @@ class TestSkillsAddCommand:
         assert "Permission denied" in result.output
         assert "Installed description" in (installed_dir / "SKILL.md").read_text()
         assert [entry.name for entry in skill_store.iterdir()] == ["python-testing"]
+        assert not list(tmp_path.glob(".skill.*"))
 
     def test_add_force_names_the_old_skill_when_the_restore_fails(
         self, runner, tmp_path, monkeypatch
@@ -356,7 +358,7 @@ class TestSkillsAddCommand:
         result = runner.invoke(skills, ["add", str(source_dir), "--force"])
 
         assert result.exit_code != 0
-        [replaced] = tmp_path.glob(".skill.*.replaced")
+        [replaced] = tmp_path.glob(".skill.*.replaced/python-testing")
         assert str(replaced) in result.output
         assert "Installed description" in (replaced / "SKILL.md").read_text()
 
@@ -451,6 +453,39 @@ class TestSkillsAddCommand:
         assert "New description" in (installed_dir / "SKILL.md").read_text()
         assert skill_store.is_symlink()
 
+    def test_add_force_keeps_the_old_skill_private_during_the_swap(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """The folder around the store can be open to other users, so the old skill needs its own."""
+        shared = tmp_path / "shared"
+        installed_dir = shared / "skills" / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+        shared.chmod(0o755)
+        installed_dir.parent.chmod(0o700)
+        skill_store = tmp_path / "skills"
+        skill_store.symlink_to(installed_dir.parent)
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+
+        real_rename = Path.rename
+        modes = []
+
+        def rename_and_look(self, target):
+            moved = real_rename(self, target)
+            if not modes:
+                assert "Installed description" in (target / "SKILL.md").read_text()
+                modes.append(stat.S_IMODE(target.parent.stat().st_mode))
+            return moved
+
+        monkeypatch.setattr(Path, "rename", rename_and_look)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code == 0, result.output
+        assert modes == [0o700]
+        assert not list(shared.glob(".skill.*"))
+
     @pytest.mark.parametrize("step", ["move the old skill", "delete the staging folder"])
     def test_add_force_refreshes_the_agents_when_the_cleanup_fails(
         self, runner, tmp_path, monkeypatch, step
@@ -487,6 +522,9 @@ class TestSkillsAddCommand:
 
         assert result.exit_code == 0, result.output
         assert "Warning: could not remove" in result.output
+        if step == "move the old skill":
+            [left] = tmp_path.glob(".skill.*.replaced/python-testing")
+            assert str(left) in result.output
         assert refreshed == [True]
         assert "New description" in (installed_dir / "SKILL.md").read_text()
 

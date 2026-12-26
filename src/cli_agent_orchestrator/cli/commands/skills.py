@@ -5,7 +5,7 @@ import os
 import shutil
 import stat
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 
 import click
 
@@ -94,6 +94,25 @@ def _staging_folder(parent: Path):
             click.echo(f"Warning: could not remove {staging.name}: {exc}", err=True)
 
 
+@contextlib.contextmanager
+def _replaced_skill_path(parent: Path, skill_name: str):
+    """Yield the path where the old skill waits, in a new folder that only the owner can open.
+
+    ``parent`` can be readable by more users than the skill store is, so the old skill must
+    not lie in it directly. The folder is removed again, unless the old skill is still in it.
+    """
+    folder = Path(mkdtemp(prefix=".skill.", suffix=".replaced", dir=parent))
+    replaced = folder / skill_name
+    try:
+        yield replaced
+    finally:
+        if not os.path.lexists(replaced):
+            try:
+                folder.rmdir()
+            except OSError as exc:
+                click.echo(f"Warning: could not remove {folder}: {exc}", err=True)
+
+
 def _restore_projection_claim(plugin_name: str, skill_name: str) -> None:
     """Give a released name back to its plugin. Call it with the lifecycle lock held."""
     try:
@@ -149,6 +168,9 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
             _copy_skill_folder(source_dir, staged_dir)
             # The copy has the mode of its source, and a read-only folder cannot be moved.
             staged_dir.chmod(staged_dir.stat().st_mode | stat.S_IWUSR)
+            # The old skill waits beside the staging root, not in it: the next projection
+            # rebuild empties the staging root of a store that is not a link.
+            replaced = stack.enter_context(_replaced_skill_path(staging_root.parent, skill_name))
 
             # A user install that replaces a plugin's projected skill takes
             # ownership of the name. Without this the install record kept claiming
@@ -173,10 +195,7 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
                     f"— and retry."
                 ) from exc
 
-            # A rename moves a symlink-mode projection as the link it is, like a real
-            # folder. Until the new copy is in place, the replaced one stays out of the
-            # staging root, which the next projection rebuild empties.
-            replaced = staging_root.parent / f".{staging_dir.name}.replaced"
+            # A rename moves a symlink-mode projection as the link it is, like a real folder.
             try:
                 destination_dir.rename(replaced)
                 staged_dir.rename(destination_dir)
