@@ -13,16 +13,22 @@ machine, and the **Start session** dialog has a **Machine** field. Each machine 
 `cao-server` and this plugin. Each machine's backend talks only to the CAO on its own
 loopback. See [Several machines](../../../examples/ui/apps/cao-shelf/hermes/README.md#several-machines).
 
-A secondary Hermes profile with the default `plugins.isolation: in_process` is not offered on
-other machines' pages: set `plugins.isolation: host` for it. Hermes runs that profile's REST
-routes in its plugin host but its plugin RPC in the gateway, and each profile's CAO Shelf data
-has one owner, so the RPC methods refuse there with `runtime_elsewhere` (Hermes issue:
-https://github.com/NousResearch/hermes-agent/issues/176343). On a URL connection that is not the
-window's own, the page calls only the `default` profile, because Hermes Desktop sends such a call
-to the gateway's own profile (https://github.com/NousResearch/hermes-agent/issues/170968). A
-machine reached through a standalone `hermes dashboard` or `hermes serve` can still get two CAO
-Shelf runtimes on one data directory. See
-[Limits](../../../examples/ui/apps/cao-shelf/hermes/README.md#limits).
+There is one page, with a section for each machine. Its limits (details in
+[Limits](../../../examples/ui/apps/cao-shelf/hermes/README.md#limits)):
+
+- A secondary Hermes profile with the default `plugins.isolation: in_process` is read only when
+  the focused agent is in that profile, over REST, as the one-machine page reads it. Its section
+  for any other focus has no actions, and **Start session** does not offer it. Hermes runs that
+  profile's REST routes in its plugin host but its plugin RPC in the gateway, and each profile's
+  CAO Shelf data has one owner, so the RPC methods refuse there with `runtime_elsewhere`. Set
+  `plugins.isolation: host` for the profile to use it from every section (Hermes issue:
+  https://github.com/NousResearch/hermes-agent/issues/176343).
+- On a URL connection that is not the window's own, Hermes Desktop sends a gateway call to the
+  gateway's own profile (https://github.com/NousResearch/hermes-agent/issues/170968). So the page
+  calls the `default` profile there through the gateway, and the focused agent's own named
+  profile over REST only. Any other named profile there has no actions.
+- A machine reached through a standalone `hermes dashboard` or `hermes serve` can still get two
+  CAO Shelf runtimes on one data directory.
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in

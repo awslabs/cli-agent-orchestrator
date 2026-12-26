@@ -78,6 +78,16 @@ own route: the focused agent's machine and profile. After the focus moves, that 
 call until the page reads the machines again. The page asks a gateway that refused again about
 every 30 seconds, and it never uses both ways for one route at the same time.
 
+On a URL connection that is not the window's own, the focused agent's named profile is read
+over REST only (`restOnly` in `ui/src/rpc.ts`): a gateway call there would run as the gateway's
+own profile. Each call goes out only while `pluginCtx.rest` still goes to that route.
+
+One page owner (`ui/src/owner.tsx`) sits above the one-machine page and the machines page and
+never unmounts. It holds the notice, each machine's view, the dialog holds and the open **Stop**
+dialog, so an operation in flight is not dropped when a section goes away or the page switches
+between one machine and several. The page decides which of the two it shows from the current
+list of machines each time it draws, except while a dialog holds it.
+
 ```
  Hermes Desktop ── plugin.js
    │
@@ -275,6 +285,24 @@ If only part of the inbox was read, the page says that older helpers may be miss
 
 If the conductor changed after the page was drawn, nothing is sent. The page tells you to reload.
 
+### When CAO does not answer
+
+When CAO got an Ask, an Answer, a Start or a Stop but its answer did not come in time (or the
+connection broke after the request went out), it may have done it. The page says so and does
+not send it again by itself:
+
+| Action | The page shows | What to do |
+|---|---|---|
+| Ask | CAO did not answer, so it is not known whether the message was sent. … | Check the conductor's chat before you ask again. |
+| Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. |
+| Start | … not known whether the session started. … | Click **Start** again without changing the form. It sends the same request key, and CAO starts at most one session for it. |
+| Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
+
+With several machines, the text starts "No answer from this machine in time" when the machine
+itself did not answer. A refused connection to CAO, or a connection that timed out before it was
+made, proves nothing was sent: the page shows the usual error (CAO is not reachable, or did not
+answer in time), and you can try again.
+
 ### Answer a waiting terminal
 
 Do this only when a terminal status is `waiting_user_answer`.
@@ -339,19 +367,31 @@ machine. A section has the machine's name, a status line and that machine's sess
   section starts again for the new profile. It shows nothing of the old profile.
 - While a **Start session** or **Stop** dialog is open, the page does not switch between one
   machine and several. It switches at the next check after you close the dialog.
+- A **Stop** dialog stays open when its machine stops answering, its session leaves the list or
+  the machine leaves the page. **Stop session** is then off and the dialog says why. A stop already
+  sent still shows its result. The page sends nothing to a machine that left or cannot be read.
+- A machine whose view has actions off (its CAO or its API does not answer, or it is not
+  connected) is not called for questions either: the Answer box reads the question again when
+  the machine answers.
+- When a machine does not answer an Ask, an Answer, a Start or a Stop in time, the page says that
+  it is not known whether it happened, and does not send it again by itself. See
+  [When CAO does not answer](#when-cao-does-not-answer).
 - With one machine, the page is the same as before.
 
 The status line under each machine's name:
 
 | Status line | Meaning |
 |---|---|
+| Reading CAO… | The first read of that machine has not answered yet. No actions until it does. |
 | `http://127.0.0.1:9889 · <version>` | CAO on that machine answers. |
 | CAO unreachable: … | `cao-server` on that machine does not answer. Start it there. |
 | The CAO Shelf plugin is not enabled on this machine. | Hermes on that machine does not serve the plugin's methods. Set up the machine (below). |
 | The CAO Shelf API on this machine is not answering: … | The machine is in the list, but its gateway did not answer. |
 | This machine is not reachable: … | Hermes cannot reach the machine. |
 | Not connected. … | An SSH machine that Hermes connects only when you open it. The page does not open the connection. Open the machine in Hermes (for example, start a chat on it), and the page reads it at its next check. |
-| On this Hermes profile the CAO Shelf runs in the profile's plugin host, … | A secondary Hermes profile with `plugins.isolation: in_process` (see the limit below). No actions on that machine. |
+| On this Hermes profile the CAO Shelf runs in the profile's plugin host, … | A secondary Hermes profile with `plugins.isolation: in_process` (see [the limit](#limits)). No actions on that machine. |
+| This Hermes version does not tell the CAO Shelf which process runs this profile's shelf, … | The Hermes on that machine does not have the calls the plugin uses to tell which process owns the profile's data (a Hermes this plugin was not made for), so its RPC methods refuse rather than risk a second copy. The machine's gateway log has the reason once. Update the CAO Shelf plugin there. No actions on that machine. |
+| The desktop app sends this page's calls on this connection to the profile its gateway runs as, … | A named profile on a URL connection that is not the window's own, and not the focused agent's profile (see [the limit](#limits)). No actions on that machine. |
 
 A machine that cannot be read does not stop the page or the other machines.
 
@@ -403,10 +443,13 @@ in that profile.
 **Limit: a named profile on a URL connection that is not the window's own.** On a URL or
 cloud connection other than the window's primary connection, Hermes Desktop sends the page's
 calls to the profile that machine's gateway runs as, not to the profile asked for
-(https://github.com/NousResearch/hermes-agent/issues/170968). So on such a connection the page
-calls only its `default` profile. When the focused agent there is another profile, that
-machine's section says so and has no actions, and **Start session** does not offer it. Focus
-an agent of its default profile, or make that connection the window's own.
+(https://github.com/NousResearch/hermes-agent/issues/170968). REST calls (`pluginCtx.rest`) do
+reach the profile asked for, but they go only to the focused agent's profile. So on such a
+connection the page calls the `default` profile through the gateway, and the focused agent's own
+named profile over REST only: that section reads and acts while the focus stays on it, and
+**Start session** offers it. After the focus moves, it makes no call until the page reads the
+machines again. Any other named profile there has no actions, and **Start session** does not
+offer it. Focus an agent of that profile, or make that connection the window's own.
 
 **Limit: a secondary profile with `plugins.isolation: in_process`.** A Hermes profile other
 than the one its gateway runs as, with the default `plugins.isolation: in_process`, is not
