@@ -144,9 +144,10 @@ export function toMachines(
 export const ROUTES_WAIT_MS = 3000
 
 /** Each machine's last routes, kept across reads of the machines: a machine whose routes are slow
- *  to read keeps them meanwhile. `reads` numbers each read of the machines, and `readBy` the read
- *  whose answer a machine's routes are: an older read's answer that comes after a newer one's is
- *  dropped, so it cannot bring an old route back. */
+ *  to read keeps them meanwhile. `reads` numbers each read of the machines, and `readBy` the newest
+ *  read that answered for a machine (with its routes, or with a failure that kept the last good
+ *  ones): an older read's answer that comes after it is dropped, so it cannot bring an old route
+ *  back. */
 export interface RouteCache {
   reads: number
   routes: Map<string, HermesRoute[]>
@@ -170,7 +171,11 @@ function readRoutes(host: HermesHost, source: HermesRosterSource, cache: RouteCa
         cache.readBy.set(id, read)
         cache.routes.set(id, (Array.isArray(answer) ? answer : []).filter(r => r.connectionId === id))
       },
-      () => { /* this machine keeps the routes it had; the next read tries again */ },
+      () => {
+        // this machine keeps the routes it had (the last good ones), but this read is newer than
+        // any still pending: an older read that answers later must not bring its routes back
+        if ((cache.readBy.get(id) ?? 0) < read) cache.readBy.set(id, read)
+      },
     )
 }
 

@@ -310,6 +310,33 @@ describe('readMachines, round 2 of the review', () => {
     expect(third?.find(m => m.id === 'vm-1')?.route).toEqual(r('vm-1', 'ops'))
   })
 
+  it('5058557001: a newer read that fails moves the machine on too: read 1 answering after it does not overwrite', async () => {
+    vi.useFakeTimers()
+    const cache = newRouteCache()
+    const answers: Array<(routes: HermesRoute[]) => void> = []
+    let n = 0
+    const profileRoutes = vi.fn((id?: string) => {
+      if (id !== 'vm-1') return Promise.resolve([r('local')])
+      n += 1
+      if (n === 1) return Promise.resolve([r('vm-1', 'ops')]) // read 0: the last good routes
+      if (n === 2) return new Promise<HermesRoute[]>(resolve => answers.push(resolve)) // read 1: pending
+      return Promise.reject(new Error('x')) // read 2 fails
+    })
+    const host = fakeHost({ profileRoutes })
+    await readMachines(host, cache)
+    const one = readMachines(host, cache)
+    const two = readMachines(host, cache)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answers).toHaveLength(1)
+    // read 2 failed: the machine keeps its last good routes
+    expect(cache.routes.get('vm-1')).toEqual([r('vm-1', 'ops')])
+    answers[0]([r('vm-1', 'default')]) // read 1 answers last, with an old route
+    await vi.advanceTimersByTimeAsync(ROUTES_WAIT_MS)
+    await Promise.all([one, two])
+    expect(cache.routes.get('vm-1')).toEqual([r('vm-1', 'ops')])
+    expect(cache.readBy.get('vm-1')).toBe(3)
+  })
+
   it('each slow machine is shown when it answers: one that hangs does not hold up another', async () => {
     vi.useFakeTimers()
     let answerB: (routes: HermesRoute[]) => void = () => {}
