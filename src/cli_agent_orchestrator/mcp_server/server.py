@@ -77,7 +77,7 @@ from cli_agent_orchestrator.utils.orchestration import (
     _current_terminal_id,
     _delete_terminal_impl,
     _extract_error_detail,
-    _handoff_impl,
+    _handoff_impl_sync,
     _mcp_timeout,
     _resolve_target_base_url,
     _send_message_impl,
@@ -103,8 +103,10 @@ def _path_segment(value: str) -> str:
 
 
 # The long pool is for calls that can outlive any client timeout: the workflow_run and
-# workflow_resume POSTs (WORKFLOW_RUN_REQUEST_TIMEOUT, 8820 s). A cancelled ``asyncio.to_thread``
-# keeps its thread until the call returns, and the default pool (``min(32, cpu + 4)``) also runs
+# workflow_resume POSTs (WORKFLOW_RUN_REQUEST_TIMEOUT, 8820 s), and the handoff body, whose
+# run-step POST reads up to ``timeout + 180`` s (780 s by default, 3780 s at the tool's
+# timeout cap) in one hop with the claim and context resolution before it (issue #1898).
+# A cancelled ``asyncio.to_thread`` keeps its thread until the call returns, and the default pool (``min(32, cpu + 4)``) also runs
 # the allowlist gate and every other tool, so enough cancelled runs there would stall them all.
 #
 # Every other threaded call in this file stays on the default pool. They are shorter, not short:
@@ -117,8 +119,11 @@ def _path_segment(value: str) -> str:
 #     (WORKFLOW_EVENTS_MCP_MAX_SECONDS), then one more read of up to 60 s, since the window is
 #     checked only when a line arrives: about 175 s at worst, 115 s when the response is prompt;
 #   - ``assign_elastic``: the broker POST reads up to 360 s; the assignment waits for the worker,
-#     120 s by default (CAO_ELASTIC_WORKER_READY_WAIT).
-# ``handoff`` and ``assign`` still run on the event loop; that is out of scope here.
+#     120 s by default (CAO_ELASTIC_WORKER_READY_WAIT);
+#   - ``assign``: creating the worker uses deferred init, so the create POST returns
+#     quickly (under 2 s by design) and is bounded by ``mcp_request_timeout``, 30 s by
+#     default; only the handoff create path waits out provider readiness server-side,
+#     bounded by the synchronous-create timeout.
 #
 # 8 threads: one MCP process per terminal serves one agent, which rarely holds more than a few
 # runs at once. When the pool is full a further call queues, with no bound beyond a worker freeing
@@ -510,10 +515,11 @@ if ENABLE_WORKING_DIRECTORY:
         Returns:
             HandoffResult with success status, message, and agent output
         """
-        denied = _tool_denied_reason("handoff")
+        denied = await asyncio.to_thread(_tool_denied_reason, "handoff")
         if denied:
             return HandoffResult(success=False, message=denied, output=None, terminal_id=None)
-        return await _handoff_impl(
+        return await _long_to_thread(
+            _handoff_impl_sync,
             agent_profile,
             message,
             timeout,
@@ -524,6 +530,7 @@ if ENABLE_WORKING_DIRECTORY:
             target_host=target_host,
             description=description,
             memory=_memory_pack_arg(memory),
+            _tool="handoff",
         )
 
 else:
@@ -625,10 +632,11 @@ else:
         Returns:
             HandoffResult with success status, message, and agent output
         """
-        denied = _tool_denied_reason("handoff")
+        denied = await asyncio.to_thread(_tool_denied_reason, "handoff")
         if denied:
             return HandoffResult(success=False, message=denied, output=None, terminal_id=None)
-        return await _handoff_impl(
+        return await _long_to_thread(
+            _handoff_impl_sync,
             agent_profile,
             message,
             timeout,
@@ -639,6 +647,7 @@ else:
             target_host=target_host,
             description=description,
             memory=_memory_pack_arg(memory),
+            _tool="handoff",
         )
 
 
@@ -789,10 +798,11 @@ if not TASKS_ENABLED and ENABLE_WORKING_DIRECTORY:
             description=_expect_callback_field_desc,
         ),
     ) -> Dict[str, Any]:
-        denied = _tool_denied_reason("assign")
+        denied = await asyncio.to_thread(_tool_denied_reason, "assign")
         if denied:
             return {"success": False, "error": denied}
-        return _assign_impl(
+        return await asyncio.to_thread(
+            _assign_impl,
             agent_profile,
             message,
             working_directory,
@@ -832,10 +842,11 @@ elif not TASKS_ENABLED:
             description=_expect_callback_field_desc,
         ),
     ) -> Dict[str, Any]:
-        denied = _tool_denied_reason("assign")
+        denied = await asyncio.to_thread(_tool_denied_reason, "assign")
         if denied:
             return {"success": False, "error": denied}
-        return _assign_impl(
+        return await asyncio.to_thread(
+            _assign_impl,
             agent_profile,
             message,
             None,
@@ -1006,10 +1017,11 @@ if TASKS_ENABLED:
             ] = None,
             expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:
-            denied = _tool_denied_reason("assign")
+            denied = await asyncio.to_thread(_tool_denied_reason, "assign")
             if denied:
                 return {"success": False, "error": denied}
-            return _assign_impl(
+            return await asyncio.to_thread(
+                _assign_impl,
                 agent_profile,
                 message,
                 working_directory,
@@ -1049,10 +1061,11 @@ if TASKS_ENABLED:
             ] = None,
             expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:
-            denied = _tool_denied_reason("assign")
+            denied = await asyncio.to_thread(_tool_denied_reason, "assign")
             if denied:
                 return {"success": False, "error": denied}
-            return _assign_impl(
+            return await asyncio.to_thread(
+                _assign_impl,
                 agent_profile,
                 message,
                 None,

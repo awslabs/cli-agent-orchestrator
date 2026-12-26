@@ -502,7 +502,7 @@ def test_direct_tool_calls_omit_unset_memory_field():
         patch.object(server, "_assign_impl", return_value={"success": True}) as assign_impl,
         patch.object(
             server,
-            "_handoff_impl",
+            "_handoff_impl_sync",
             return_value=HandoffResult(success=True, message="ok"),
         ) as handoff_impl,
     ):

@@ -2028,7 +2028,7 @@ def _request_fingerprint(
     # `engine` is: the enum member's repr is not stable across versions.
     #
     # Note this does NOT change the handoff CLI path, where the message is sent
-    # AFTER creation by `_send_direct_input_handoff`/`_run_step_and_build_result`
+    # AFTER creation by `_send_direct_input_handoff`/`_run_step_and_build_result_sync`
     # rather than passed here -- `initial_message` is None on both attempts, so
     # a handoff retry still reuses its worker. That asymmetry is the honest one:
     # these endpoints own delivery and can therefore distinguish on it; the handoff
