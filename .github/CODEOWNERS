@@ -95,6 +95,8 @@
 /apps/cao-shelf/shelf-core/cao_shelf/relays.py @awslabs/multiq
 /apps/cao-shelf/kiro-crew/install.sh @awslabs/multiq
 /apps/cao-shelf/kiro-crew/backend/server.py @awslabs/multiq
+# manifest.json's "api" names the module the Hermes dashboard imports as the REST door.
+/apps/cao-shelf/hermes/dashboard/manifest.json @awslabs/multiq
 /apps/cao-shelf/hermes/dashboard/plugin_api.py @awslabs/multiq
 # The Hermes RPC door: plugin_rpc.py checks the gateway's params before the same shelf-core calls,
 # __init__.py registers it, and runtimes.py holds the runtime table both doors share.

@@ -87,6 +87,7 @@ EXPECTED_PATHS = {
     "/apps/cao-shelf/shelf-core/cao_shelf/relays.py",
     "/apps/cao-shelf/kiro-crew/install.sh",
     "/apps/cao-shelf/kiro-crew/backend/server.py",
+    "/apps/cao-shelf/hermes/dashboard/manifest.json",
     "/apps/cao-shelf/hermes/dashboard/plugin_api.py",
     "/apps/cao-shelf/hermes/dashboard/plugin_rpc.py",
     "/apps/cao-shelf/hermes/__init__.py",
