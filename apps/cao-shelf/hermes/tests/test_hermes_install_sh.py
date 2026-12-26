@@ -1,0 +1,295 @@
+"""install.sh against a stub ``hermes`` on PATH and a temporary HERMES_HOME. No real Hermes is touched.
+
+The real-Hermes run of the same script is ``test_hermes_install_rig.py`` (marked e2e).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+HERMES_DIR = Path(__file__).resolve().parents[1]
+INSTALL = HERMES_DIR / "install.sh"
+
+STUB = r"""#!/usr/bin/env bash
+# stub hermes: each call is logged; `plugins enable|disable` fail when STUB_FAIL names them
+set -u
+echo "$*" >>"$STUB_STATE/calls.log"
+case "${1:-}" in
+  --version) echo "Hermes Agent v1.0.3 (stub)" ;;
+  plugins)
+    if [ "${STUB_FAIL:-}" = "$2" ]; then echo "stub: $2 failed" >&2; exit 1; fi
+    case "$2" in
+      enable) touch "$STUB_STATE/enabled" ;;
+      disable) rm -f "$STUB_STATE/enabled" ;;
+      *) echo "stub: unexpected $*" >&2; exit 9 ;;
+    esac ;;
+  *) echo "stub: unexpected $*" >&2; exit 9 ;;
+esac
+"""
+
+
+class Rig:
+    def __init__(self, tmp: Path) -> None:
+        self.home = tmp / "home"
+        self.hermes_home = self.home / ".hermes"
+        self.bin = tmp / "bin"
+        self.state = tmp / "state"
+        for d in (self.home, self.bin, self.state):
+            d.mkdir(parents=True)
+        stub = self.bin / "hermes"
+        stub.write_text(STUB, encoding="utf-8")
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "STUB_STATE": str(self.state),
+            "LANG": "C.UTF-8",
+        }
+
+    @property
+    def plugin_link(self) -> Path:
+        return self.hermes_home / "plugins" / "cao-shelf"
+
+    @property
+    def desktop(self) -> Path:
+        return self.hermes_home / "desktop-plugins" / "cao-shelf"
+
+    @property
+    def data(self) -> Path:
+        return self.hermes_home / "plugin-data" / "cao-shelf"
+
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(INSTALL), *args],
+            env={**self.env, **env},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def calls(self) -> list[str]:
+        log = self.state / "calls.log"
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    def snapshot(self) -> list[str]:
+        if not self.home.exists():
+            return []
+        return sorted(
+            f"{p.relative_to(self.home)}{'@' + os.readlink(p) if p.is_symlink() else ''}"
+            for p in self.home.rglob("*")
+        )
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    return Rig(tmp_path)
+
+
+def test_install_links_the_plugin_and_the_desktop_folder_and_enables_it(rig: Rig) -> None:
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    assert rig.plugin_link.is_symlink()
+    assert rig.plugin_link.resolve() == HERMES_DIR
+    # the folder is linked, not plugin.js: Hermes refuses a linked entry file
+    assert rig.desktop.is_symlink()
+    assert rig.desktop.resolve() == HERMES_DIR / "desktop"
+    assert (rig.state / "enabled").exists()
+    assert "plugins enable cao-shelf" in rig.calls()
+    assert "Reload desktop plugins" in out.stdout
+    assert not rig.data.exists(), "no --cao-url: no settings are written"
+
+
+def test_install_twice_is_the_same_install(rig: Rig) -> None:
+    assert rig.run().returncode == 0
+    first = rig.snapshot()
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    assert rig.snapshot() == first
+
+
+def test_dry_run_prints_the_commands_and_changes_nothing(rig: Rig) -> None:
+    out = rig.run("--dry-run", "--cao-url", "http://127.0.0.1:9890")
+    assert out.returncode == 0, out.stderr
+    assert not rig.hermes_home.exists()
+    assert "+ ln -sfn" in out.stdout
+    assert "+ hermes plugins enable cao-shelf" in out.stdout
+    assert rig.calls() == ["--version"], "only the version check runs"
+
+
+def test_cao_url_is_checked_and_saved_in_the_plugin_settings(rig: Rig) -> None:
+    out = rig.run("--cao-url", "http://localhost:9890/")
+    assert out.returncode == 0, out.stderr
+    config = json.loads((rig.data / "config.json").read_text(encoding="utf-8"))
+    assert config["cao_url"] == "http://localhost:9890"
+    assert stat.S_IMODE(rig.data.stat().st_mode) == 0o700
+
+
+def test_cao_url_from_the_environment_is_used(rig: Rig) -> None:
+    out = rig.run(CAO_SHELF_CAO_URL="http://127.0.0.1:9891")
+    assert out.returncode == 0, out.stderr
+    config = json.loads((rig.data / "config.json").read_text(encoding="utf-8"))
+    assert config["cao_url"] == "http://127.0.0.1:9891"
+
+
+@pytest.mark.parametrize(
+    "url", ["http://example.com:9889", "https://127.0.0.1:9889", "http://127.0.0.1:9889/api"]
+)
+def test_a_cao_url_that_is_not_loopback_http_is_refused_before_any_change(
+    rig: Rig, url: str
+) -> None:
+    out = rig.run("--cao-url", url)
+    assert out.returncode == 2
+    assert "CAO address is refused" in out.stderr
+    assert not rig.hermes_home.exists()
+    assert "plugins enable cao-shelf" not in rig.calls()
+
+
+def test_an_older_per_file_install_is_replaced_by_the_folder_link(rig: Rig) -> None:
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to(HERMES_DIR / "desktop" / "plugin.js")
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    assert rig.desktop.is_symlink()
+    assert rig.desktop.resolve() == HERMES_DIR / "desktop"
+
+
+def test_a_hermes_copy_of_this_package_is_replaced_by_the_folder_link(rig: Rig) -> None:
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").write_text("// old copy\n", encoding="utf-8")
+    (rig.desktop / ".hermes-package.json").write_text(
+        json.dumps({"package": "cao-shelf", "source": "/x"}), encoding="utf-8"
+    )
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    assert rig.desktop.is_symlink()
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"plugin.js": "// a user's own page\n"},
+        {"plugin.js": "x", ".hermes-package.json": json.dumps({"package": "other"})},
+        {"plugin.js": "x", ".hermes-package.json": "not json"},
+        {"notes.txt": "mine"},
+    ],
+)
+def test_a_desktop_folder_with_files_that_are_not_ours_is_left_alone(
+    rig: Rig, files: dict[str, str]
+) -> None:
+    rig.desktop.mkdir(parents=True)
+    for name, text in files.items():
+        (rig.desktop / name).write_text(text, encoding="utf-8")
+    before = rig.snapshot()
+    out = rig.run()
+    assert out.returncode == 2
+    assert "holds other files" in out.stderr
+    assert rig.snapshot() == before
+    assert "plugins enable cao-shelf" not in rig.calls()
+
+
+def test_a_plugin_path_that_is_not_a_link_is_left_alone(rig: Rig) -> None:
+    rig.plugin_link.mkdir(parents=True)
+    (rig.plugin_link / "mine.txt").write_text("mine", encoding="utf-8")
+    out = rig.run()
+    assert out.returncode == 2
+    assert "is not a link" in out.stderr
+    assert (rig.plugin_link / "mine.txt").exists()
+
+
+def test_hermes_missing_is_a_usage_error(rig: Rig) -> None:
+    (rig.bin / "hermes").unlink()
+    out = rig.run()
+    assert out.returncode == 2
+    assert "hermes is not on PATH" in out.stderr
+    assert not rig.hermes_home.exists()
+
+
+def test_a_failed_enable_is_exit_5(rig: Rig) -> None:
+    out = rig.run(STUB_FAIL="enable")
+    assert out.returncode == 5
+    assert "hermes plugins enable cao-shelf failed" in out.stderr
+
+
+def test_accept_relay_risk_is_refused_in_this_version(rig: Rig) -> None:
+    out = rig.run("--accept-relay-risk")
+    assert out.returncode == 2
+    assert "remote control is not in this version" in out.stderr
+    assert rig.calls() == []
+
+
+def test_a_profile_home_is_refused(rig: Rig) -> None:
+    out = rig.run(HERMES_HOME=str(rig.hermes_home / "profiles" / "work"))
+    assert out.returncode == 2
+    assert "is a profile" in out.stderr
+
+
+@pytest.mark.parametrize("args", [["--purge-data"], ["--bogus"], ["--cao-url"]])
+def test_bad_options_are_usage_errors(rig: Rig, args: list[str]) -> None:
+    out = rig.run(*args)
+    assert out.returncode == 2
+    assert rig.calls() == []
+
+
+def test_help_prints_the_usage(rig: Rig) -> None:
+    out = rig.run("--help")
+    assert out.returncode == 0
+    assert "./install.sh --uninstall [--purge-data] [--dry-run]" in out.stdout
+
+
+def test_hermes_home_is_honoured(rig: Rig, tmp_path: Path) -> None:
+    other = tmp_path / "other-hermes"
+    out = rig.run(HERMES_HOME=str(other))
+    assert out.returncode == 0, out.stderr
+    assert (other / "plugins" / "cao-shelf").is_symlink()
+    assert not rig.hermes_home.exists()
+
+
+def test_uninstall_disables_and_removes_the_links_and_keeps_the_settings(rig: Rig) -> None:
+    assert rig.run("--cao-url", "http://127.0.0.1:9890").returncode == 0
+    out = rig.run("--uninstall")
+    assert out.returncode == 0, out.stderr
+    assert "plugins disable cao-shelf" in rig.calls()
+    assert not (rig.state / "enabled").exists()
+    assert not rig.plugin_link.exists() and not rig.plugin_link.is_symlink()
+    assert not rig.desktop.exists() and not rig.desktop.is_symlink()
+    assert (rig.data / "config.json").exists()
+    assert "--purge-data" in out.stdout
+
+
+def test_uninstall_with_purge_data_removes_the_settings(rig: Rig) -> None:
+    assert rig.run("--cao-url", "http://127.0.0.1:9890").returncode == 0
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 0, out.stderr
+    assert not rig.data.exists()
+
+
+def test_uninstall_leaves_a_link_to_another_checkout(rig: Rig, tmp_path: Path) -> None:
+    other = tmp_path / "other-checkout"
+    other.mkdir()
+    rig.plugin_link.parent.mkdir(parents=True)
+    rig.plugin_link.symlink_to(other)
+    out = rig.run("--uninstall")
+    assert out.returncode == 0, out.stderr
+    assert rig.plugin_link.is_symlink()
+    assert "not a link to" in out.stderr
+
+
+def test_uninstall_dry_run_changes_nothing(rig: Rig) -> None:
+    assert rig.run().returncode == 0
+    before = rig.snapshot()
+    out = rig.run("--uninstall", "--purge-data", "--dry-run")
+    assert out.returncode == 0, out.stderr
+    assert rig.snapshot() == before
+    assert "+ rm " in out.stdout
+
+
+def test_uninstall_when_nothing_is_installed_runs_no_hermes_command(rig: Rig) -> None:
+    out = rig.run("--uninstall")
+    assert out.returncode == 0, out.stderr
+    assert rig.calls() == ["--version"]

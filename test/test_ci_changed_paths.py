@@ -139,6 +139,7 @@ def test_filter_matches_nested_docs_and_does_not_match_unrelated():
         "apps/cao-shelf/kiro-crew/ui/src/components/AnswerBox.tsx",
         "apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
         "apps/cao-shelf/kiro-crew/install.sh",
+        "apps/cao-shelf/hermes/install.sh",
         "apps/cao-shelf/hermes/dashboard/plugin_api.py",
         "apps/cao-shelf/hermes/desktop/plugin.js",
         # the example the job runs the rig of

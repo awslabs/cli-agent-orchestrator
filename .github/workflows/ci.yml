@@ -523,6 +523,7 @@ jobs:
       - name: Installer and rig scripts (shellcheck)
         run: |
           shellcheck --norc -x -P SCRIPTDIR "$SHELF/kiro-crew/install.sh"
+          shellcheck --norc -x -P SCRIPTDIR "$SHELF/hermes/install.sh"
           shellcheck --norc -x -P SCRIPTDIR "$EXAMPLE"/e2e/rig/*.sh
 
       - name: Page types match the schemas
