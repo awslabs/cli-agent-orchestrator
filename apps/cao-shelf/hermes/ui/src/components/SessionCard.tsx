@@ -6,6 +6,7 @@ import { MAX_CHIPS } from 'shelf-core-ui/logic/shelf'
 import type { Session, Terminal } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
+import { resultUnknown } from '../rpc'
 import { AnswerBox } from './AnswerBox'
 import { StopDialog } from './StopDialog'
 
@@ -40,7 +41,10 @@ export function SessionCard({ session, onNotice }: {
         onNotice(deliveryText(res.delivery ?? '', session.name))
         setText('')
       })
-      .catch(err => onNotice(messageOf(err)))
+      .catch(err => {
+        onNotice(messageOf(err))
+        if (resultUnknown(err)) setText('') // it may have been sent: no blind resend
+      })
       .finally(() => setBusy(false))
   }
 

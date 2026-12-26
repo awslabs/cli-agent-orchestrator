@@ -918,3 +918,15 @@ test('the chosen machine leaves the roster (two to one) while Start is open: the
   await choose(machineSelect(), 'local')
   assert.equal(machineSelect().value, 'local')
 })
+
+test('an ask on a machine whose answer does not come: the page says it may have been sent, and offers no blind resend', async () => {
+  const machines = twoMachines({}, { ask: () => { throw new Error('Request timed out') } })
+  await mount({ machines })
+  const input = section('vm-1').querySelector('input[placeholder="Ask the conductor"]')
+  await type(input, 'hi')
+  await click(buttonIn(section('vm-1'), 'Ask'))
+  assert.ok(text().includes('Build VM: No answer from this machine in time'), text())
+  assert.equal(section('vm-1').querySelector('input[placeholder="Ask the conductor"]').value, '', 'the text is cleared')
+  assert.equal(buttonIn(section('vm-1'), 'Ask').disabled, true, 'Ask is off until a new message is typed')
+  assert.equal(actionsOn('vm-1').filter(c => c.method === `${RPC}ask`).length, 1)
+})

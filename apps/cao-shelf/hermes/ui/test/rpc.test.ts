@@ -3,7 +3,7 @@ import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import {
   CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, RETRY_RPC_MS, RPC_PREFIX,
-  RPC_TIMEOUT_MS, isMissingMethod, makeRpcApi, toRpcShelfError, withRestFallback,
+  RPC_TIMEOUT_MS, isMissingMethod, resultUnknown, makeRpcApi, toRpcShelfError, withRestFallback,
 } from '../src/rpc'
 
 function recorder(result: unknown = { ok: true }) {
@@ -312,5 +312,29 @@ describe('withRestFallback', () => {
       await Promise.all([c, d])
       expect(overlap).toBe(false)
     })
+  })
+})
+
+describe('an ask whose answer did not come', () => {
+  it('is "result unknown", with the page\'s text: the message may have been sent', async () => {
+    const api = makeRpcApi(async () => { throw new Error('Request timed out') })
+    const e = await api.ask('pay', { message: 'hi', conductor_id: 'abcd1234' }).then(() => null, (x: unknown) => x)
+    expect(resultUnknown(e)).toBe(true)
+    expect((e as Error).message).toBe(MACHINE_TEXT.askUnknown)
+  })
+
+  it('a refusal the backend sent, or no plugin on the gateway, is known: not "unknown"', async () => {
+    const env = { status: 409, error: { code: 'conflict_changed', message: 'changed', retryable: false } }
+    await expect(makeRpcApi(async () => env).ask('pay', {} as never)).rejects.toBe(env)
+    const missing = makeRpcApi(async () => { throw Object.assign(new Error('unknown method'), { code: -32601 }) })
+    const e = await missing.ask('pay', {} as never).then(() => null, (x: unknown) => x)
+    expect(resultUnknown(e)).toBe(false)
+  })
+
+  it('another call keeps its own failure', async () => {
+    const down = new Error('Request timed out')
+    await expect(makeRpcApi(async () => { throw down }).shelf(null)).rejects.toBe(down)
+    expect(resultUnknown(down)).toBe(false)
+    expect(resultUnknown(null)).toBe(false)
   })
 })
