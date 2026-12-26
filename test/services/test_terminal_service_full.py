@@ -4589,20 +4589,30 @@ class TestDeferredInitFailureNotification:
         )
         session.add(
             TerminalModel(
-                id=worker, tmux_session="s-w", tmux_window="w-w", provider="claude_code",
+                id=worker,
+                tmux_session="s-w",
+                tmux_window="w-w",
+                provider="claude_code",
                 caller_id=caller,
             )
         )
         session.add(
             DelegationEdgeModel(
-                caller_id=caller, worker_id=worker, source=EdgeSource.ASSIGN.value,
-                state=EdgeState.OPEN.value, reason=EdgeReason.NO_CALLBACK.value,
+                caller_id=caller,
+                worker_id=worker,
+                source=EdgeSource.ASSIGN.value,
+                state=EdgeState.OPEN.value,
+                reason=EdgeReason.NO_CALLBACK.value,
             )
         )
         session.add(
             DelegationEdgeModel(
-                caller_id=caller, worker_id=worker, source=EdgeSource.SEND_MESSAGE.value,
-                state=EdgeState.OPEN.value, reason=EdgeReason.NO_CALLBACK.value, message_id=5,
+                caller_id=caller,
+                worker_id=worker,
+                source=EdgeSource.SEND_MESSAGE.value,
+                state=EdgeState.OPEN.value,
+                reason=EdgeReason.NO_CALLBACK.value,
+                message_id=5,
             )
         )
         session.commit()
@@ -4612,13 +4622,23 @@ class TestDeferredInitFailureNotification:
         # have been committed. With the pre-#2004 code (notice and close in
         # separate commits) the waits stay open; with the fix they are closed
         # atomically together with the notice.
-        with patch.object(terminal_service, "get_terminal_metadata",
-                          return_value={"caller_id": caller, "tmux_session": "s"}), \
-             patch.object(terminal_service, "close_open_edges_for_terminal",
-                          side_effect=RuntimeError("server stopped between writes")), \
-             patch.object(terminal_service, "delete_terminal"):
+        with (
+            patch.object(
+                terminal_service,
+                "get_terminal_metadata",
+                return_value={"caller_id": caller, "tmux_session": "s"},
+            ),
+            patch.object(
+                terminal_service,
+                "close_open_edges_for_terminal",
+                side_effect=RuntimeError("server stopped between writes"),
+            ),
+            patch.object(terminal_service, "delete_terminal"),
+        ):
             terminal_service._notify_caller_of_deferred_failure(
-                worker, "Worker ... never started processing the assigned task", None,
+                worker,
+                "Worker ... never started processing the assigned task",
+                None,
                 delete_worker=False,
             )
 

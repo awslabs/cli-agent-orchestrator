@@ -905,7 +905,10 @@ class TestTheFirstTask:
     )
     def test_failed_and_reported_just_before_the_stop(self, busy, task, text):  # noqa: F811
         task("failed")
-        with _stops_after("create_inbox_message"):
+        # The notice and the close of the caller's waits are one commit, so the
+        # stop lands right after that commit: the caller has been told, and no
+        # wait is left for the restart to notice a second time.
+        with _stops_after("close_delegation_edge_with_message"):
             terminal_service._notify_caller_of_deferred_failure(W, text, None, False)
         _restart(busy)
         assert _notices(S) == [text]
