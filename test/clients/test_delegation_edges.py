@@ -255,6 +255,34 @@ class TestCloseWithMessage:
 
         assert [e.id for e in list_open_edges_into("w1")] == [covered.id]
 
+    def test_all_of_one_callers_waits_close_with_one_notice(self, db):
+        """A caller's several open waits on a worker close in the same commit as
+        the notice, so a restart cannot leave one wait behind that resurfaces as
+        a second notice (#2004)."""
+        create_terminal("sup", "cao-s", "sup", "claude_code")
+        first = create_delegation_edge("sup", "w1", EdgeSource.ASSIGN)
+        follow_up = create_delegation_edge("sup", "w1", EdgeSource.SEND_MESSAGE, message_id=5)
+
+        assert close_delegation_edge_with_message(
+            first.id,
+            EdgeState.WORKER_ENDED,
+            "w1",
+            "sup",
+            "Worker ... never started processing the assigned task",
+            is_system_notice=True,
+            also_close=[follow_up.id],
+        )
+
+        # Both waits are gone: no second notice can surface at restart.
+        assert [e.id for e in list_open_edges_into("w1")] == []
+        # Exactly one notice was queued for the caller, covering both waits.
+        messages = get_inbox_messages("sup")
+        assert len(messages) == 1
+        assert messages[0].is_system_notice is True
+        assert messages[0].sender_id == "w1"
+        assert messages[0].receiver_id == "sup"
+        assert "never started processing" in messages[0].message
+
 
 def test_bulk_row_deletion_closes_edges_in_both_directions(db):
     create_terminal("w1", "cao-s", "w1", "claude_code")
