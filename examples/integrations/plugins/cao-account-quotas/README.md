@@ -27,6 +27,7 @@ At least one of these programs, on the `PATH` of the MCP server and logged in to
 | --- | --- | --- |
 | `claude_code` | `claude` | 2.1.358 |
 | `codex` | `codex` | 0.180.0 |
+| `antigravity_cli` | `agy` | 1.6.4 |
 
 ## Install
 

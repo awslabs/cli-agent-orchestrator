@@ -15,9 +15,10 @@ from fastmcp import Client, FastMCP
 from cli_agent_orchestrator.plugins.registry import register_mcp_server_surfaces
 
 PLUGIN = Path(__file__).parents[2] / "examples/integrations/plugins/cao-account-quotas"
-PROVIDERS = {"claude": "claude_code", "codex": "codex"}
+PROVIDERS = {"claude": "claude_code", "codex": "codex", "agy": "antigravity_cli"}
 LIMIT = "unknown form of the answer: ClaudeUsage.rate_limits.limits.0"
 USED = "unknown form of the answer: CodexLimit.primary.usedPercent"
+BUCKET = "unknown form of the answer: AntigravityUsage.command.data.groups.0.buckets.0"
 SESSION = {"group": "session", "percent": 40}
 WINDOW = {"usedPercent": 30, "windowDurationMins": 300, "resetsAt": 1893474000}
 
@@ -94,6 +95,12 @@ def codex(limits=None, **usage):
     return [reply(message) for message in messages]
 
 
+def agy(*buckets, status="SUCCESS"):
+    """Make the answer of Antigravity. Only the first group has buckets."""
+    groups = [{"name": "Group A", "buckets": buckets}, {"name": "Group B"}, None]
+    return [reply({"status": status, "command": {"data": {"groups": groups}}})]
+
+
 @pytest.mark.asyncio
 async def test_claude_code(server, fake):
     answers = claude(
@@ -151,15 +158,38 @@ async def test_codex(server, fake):
 
 
 @pytest.mark.asyncio
+async def test_antigravity_cli(server, fake):
+    answer = agy(
+        {"window": "5h", "remaining_fraction": 0.29, "reset_time": "2030-01-01T05:00:00Z"},
+        {"window": "weekly", "remaining_fraction": 1, "reset_time": None},
+        {"window": "daily", "remaining_fraction": 0},
+        {"window": "monthly", "remaining_fraction": -0.01},
+        {"window": "weekly", "remaining_fraction": None},
+        None,
+    )
+    fake("agy", *answer)
+    account = (await call(server))["antigravity_cli"]
+    assert account["quotas"] == [
+        quota("5h", "Group A", 29, "2030-01-01T05:00:00Z"),
+        quota("week", "Group A", 100),
+        quota("daily", "Group A", 0),
+        quota("monthly", "Group A", 0),
+    ]
+    assert account["error"] is None
+
+
+@pytest.mark.asyncio
 async def test_broken_account_does_not_stop_the_others(server, fake):
     # The programs run at the same time: each one waits until all of them have started.
-    meet = ': > "$0.on"; until set -- "${0%/*}"/*.on; [ $# = 2 ]; do /bin/sleep 0.01; done'
+    meet = ': > "$0.on"; until set -- "${0%/*}"/*.on; [ $# = 3 ]; do /bin/sleep 0.01; done'
     fake("claude", meet, "echo me")
     fake("codex", meet, *codex(rateLimits={"primary": WINDOW}))
+    fake("agy", meet, *agy({"window": "5h", "remaining_fraction": 1}))
     accounts = await call(server)
-    assert list(accounts) == ["claude_code", "codex"]
+    assert list(accounts) == ["claude_code", "codex", "antigravity_cli"]
     assert accounts["claude_code"]["error"] == "unexpected JSONDecodeError"
     assert accounts["codex"]["quotas"] == [quota("5h", "all", 70, "2030-01-01T05:00:00Z")]
+    assert accounts["antigravity_cli"]["quotas"] == [quota("5h", "Group A", 100)]
 
 
 @pytest.mark.parametrize(
@@ -185,6 +215,11 @@ async def test_broken_account_does_not_stop_the_others(server, fake):
             [*codex()[:2], reply({"id": 1, "error": {"message": "me"}})],
             "Codex refused the request, for example because it has no ChatGPT login",
         ),
+        ("agy", agy({"window": "me", "remaining_fraction": "1"}), f"{BUCKET}.remaining_fraction"),
+        ("agy", agy({"window": "me", "remaining_fraction": 1.5}), f"{BUCKET}.remaining_fraction"),
+        ("agy", ["echo me"], "unknown form of the answer: AntigravityUsage"),
+        ("agy", ["exit 1"], "agy ended with an error, for example because it is not logged in"),
+        ("agy", agy(status="ERROR"), "agy refused the request"),
     ],
 )
 @pytest.mark.asyncio

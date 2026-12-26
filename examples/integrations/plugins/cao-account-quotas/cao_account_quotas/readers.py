@@ -89,7 +89,7 @@ async def _ask(program: Process, message: dict[str, Any], key: str, value: Any) 
 
 def _quota(window: str, models: str, percent_left: float, resets_at: datetime | None) -> Quota:
     """Make a quota. An unknown window keeps its name, and use above 100 % leaves 0."""
-    percent_left = max(0, percent_left)
+    percent_left = round(max(0, percent_left), 1)  # 100 * 0.29 is 28.999999999999996
     window = WINDOWS.get(window, window)
     return Quota(window=window, models=models, percent_left=percent_left, resets_at=resets_at)
 
@@ -186,7 +186,49 @@ async def _codex() -> Account:
     return Account(provider="codex", quotas=quotas, held_resets=usage.held_resets)
 
 
-READERS = {"claude_code": _claude_code, "codex": _codex}
+class AntigravityBucket(BaseModel):
+    """The used part of a bucket in the answer of Antigravity."""
+
+    window: str
+    remaining_fraction: float | None = Field(None, le=1, strict=True)
+    reset_time: AwareDatetime | None = None
+
+
+class AntigravityGroup(BaseModel):
+    """The used part of a model group in the answer of Antigravity."""
+
+    name: str
+    buckets: list[AntigravityBucket | None] | None = None
+
+
+class AntigravityUsage(BaseModel):
+    """The used part of the answer of Antigravity."""
+
+    status: str
+    groups: list[AntigravityGroup | None] | None = Field(
+        None, validation_alias=AliasPath("command", "data", "groups")
+    )
+
+
+async def _antigravity_cli() -> Account:
+    """Read the account of Antigravity with its usage command."""
+    async with _program("agy", "usage", "--json") as agy:
+        answer, _ = await agy.communicate(b"")  # Python 3.11 closes stdin only after an input.
+    if agy.returncode != 0:
+        raise ReadError("agy ended with an error, for example because it is not logged in")
+    usage = AntigravityUsage.model_validate_json(answer)
+    if usage.status != "SUCCESS":
+        raise ReadError("agy refused the request")
+    quotas = [
+        _quota(bucket.window, group.name, 100 * bucket.remaining_fraction, bucket.reset_time)
+        for group in filter(None, usage.groups or [])
+        for bucket in filter(None, group.buckets or [])
+        if bucket.remaining_fraction is not None
+    ]
+    return Account(provider="antigravity_cli", quotas=quotas)
+
+
+READERS = {"claude_code": _claude_code, "codex": _codex, "antigravity_cli": _antigravity_cli}
 
 
 async def _read(provider: str) -> Account:
