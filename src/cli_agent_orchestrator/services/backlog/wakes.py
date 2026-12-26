@@ -967,19 +967,27 @@ def _waits_elsewhere(
     )
 
 
-def _outstanding(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
-    """Every message wake with no outcome, each with its inbox row, found by the text's token.
+# Whether an inbox row holds the message of the wake ``w``.
+_ITS_MESSAGE = """{inbox}.receiver_id=w.conductor_terminal_id
+    AND {inbox}.sender_id=w.conductor_terminal_id AND {inbox}.is_system_notice=1
+    AND instr({inbox}.message, '[backlog ' || w.workplace || ' wake '
+                               || substr(w.wake_id, 1, 12) || ',') > 0"""
 
-    The token is looked for even when the id is known: SQLite may give a deleted row's id again.
+
+def _outstanding(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
+    """Every message wake with no outcome, each with its inbox row.
+
+    The row is read by its id. Only a wake that isn't linked yet needs a search through the inbox
+    for the text's token. The token is checked even when the id is known: SQLite may give a deleted
+    row's id again.
     """
     found: list[sqlite3.Row] = connection.execute(
-        """SELECT w.*, m.id AS message_id, m.status AS message_status, m.last_error AS note,
+        f"""SELECT w.*, m.id AS message_id, m.status AS message_status, m.last_error AS note,
                   EXISTS (SELECT 1 FROM terminals t WHERE t.id=w.conductor_terminal_id) AS receiver
            FROM backlog_wakes w LEFT JOIN inbox m
-             ON m.receiver_id=w.conductor_terminal_id AND m.sender_id=w.conductor_terminal_id
-            AND m.is_system_notice=1 AND m.id=COALESCE(w.inbox_id, m.id)
-            AND instr(m.message, '[backlog ' || w.workplace || ' wake '
-                                 || substr(w.wake_id, 1, 12) || ',') > 0
+             ON m.id=COALESCE(w.inbox_id, (SELECT MIN(s.id) FROM inbox s
+                                           WHERE {_ITS_MESSAGE.format(inbox="s")}))
+            AND {_ITS_MESSAGE.format(inbox="m")}
            WHERE w.workplace=? AND w.path='message' AND w.status IN ('enqueuing','queued')
            ORDER BY w.rowid""",
         (slug,),
@@ -1173,7 +1181,8 @@ def _finish(
 
 
 def _count_stale(connection: sqlite3.Connection, slug: str, now: int, mirror: bool) -> None:
-    """Messages in a row that nobody was shown, up to `stalled`: then the next one stays."""
+    """Messages taken back unseen since one was typed or this launch was bound, up to `stalled`:
+    then the next one stays."""
     row = _workplace_row(connection, slug)
     count, path = row["stale_withdrawals"] + 1, row["message_path"]
     if path == "ok" and count >= MAX_STALE_WITHDRAWALS:

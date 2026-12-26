@@ -1065,10 +1065,12 @@ after `spacing_seconds`.
 
 **When messages don't arrive,** `cao backlog needs-you` says so:
 
-- `wake_stalled`: three messages in a row were taken back because they waited for
-  `spacing_seconds`. The next message then stays in the inbox while one of its items
-  can be started. The state clears only when one is typed, so the row stays although
-  the hook hands over work. A single turn of three times `spacing_seconds` sets it too.
+- `wake_stalled`: three messages were taken back because they waited for
+  `spacing_seconds`, and none was typed in between. Work that the hook hands over, or a
+  message that failed, doesn't restart the count. The next message then stays in the
+  inbox while one of its items can be started. The state clears when one is typed or
+  when a new launch is bound. It stays although the hook hands over work. A single turn
+  of three times `spacing_seconds` sets it too.
 - `wake_failing`: the inbox gave up on three messages in a row. CAO then sends at most
   one message an hour for this workplace, to find out whether the conductor can be
   reached again. That message stays in the inbox while one of its items can be
@@ -1192,7 +1194,7 @@ writes nothing. Rows come in this order, then oldest first, then by key:
 |---|---|---|
 | `conductor_unbound` | A wake pass found no live conductor, there is still none, and an item is ready | Bind one with `cao conductor backlog set` |
 | `wake_failing` | The inbox gave up on three [messages](#waking-an-idle-conductor) to the conductor in a row | `cao backlog wakes`, then look at the conductor's inbox and terminal. If it can't be reached, start it again and bind the new launch |
-| `wake_stalled` | Three messages to the conductor in a row were never typed | The same |
+| `wake_stalled` | Three messages to the conductor waited too long, and none was typed in between | The same |
 | `approval_required` | Items wait for approval: one row per group, named after its oldest waiting item, or one per item with no group | `cao backlog approve` |
 | `person_accept` | An item is delivered, or is ready with a check only a person can pass, and your acceptance can change the outcome | `cao backlog accept` |
 | `delivered_check_failing` | An item is delivered, its check fails, and the check has no person leaf | `cao backlog close-attempt` |

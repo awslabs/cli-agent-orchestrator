@@ -1258,6 +1258,44 @@ def test_another_notice_with_the_same_row_id_is_not_the_message(world, tmp_path,
         assert statuses(database) == ["pending"]
 
 
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_wakes_message_is_found_and_a_linked_one_without_reading_the_inbox(
+    world, tmp_path, clock, monkeypatch, linked
+):
+    """Every pass and hook call looks for it, and the inbox is never emptied."""
+    database, _, _ = world
+
+    def look():
+        steps = []
+        with connect(database, "read") as connection:
+            connection.set_progress_handler(lambda: steps.append(1), 1)
+            (row,) = wake_rules._outstanding(connection, "demo")
+        found = [row[name] for name in ("status", "message_id", "message_status", "receiver")]
+        return found, len(steps)
+
+    with client() as api, monkeypatch.context() as patch:
+        if not linked:
+            crash(patch, "after_store")
+        small(api, tmp_path, clock, "a-1")
+        stored = newest(database)
+        expected = ["queued" if linked else "enqueuing", stored, "pending", 1]
+        assert sent(database) == [(expected[0], stored if linked else None)]
+        found, before = look()
+        assert found == expected
+        execute(
+            database,
+            """INSERT INTO inbox (sender_id, receiver_id, message, status, is_system_notice)
+               WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500)
+               SELECT ?, ?, 'NOTIFY ' || i, 'delivered', 1 FROM n""",
+            CONDUCTOR,
+            CONDUCTOR,
+        )
+        found, after = look()
+        assert found == expected
+        if linked:
+            assert after == before
+
+
 def test_an_old_launchs_message_does_not_start_the_new_ones_interval(world, tmp_path, clock):
     database, _, _ = world
     with client() as api:
