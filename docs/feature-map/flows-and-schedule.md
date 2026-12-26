@@ -1,6 +1,6 @@
 # flows-and-schedule
 
-Code citations in this entry were checked against commit `73809cf6f05565ca9d0b7d0f14cc12e96874fd23`.
+Code citations in this entry were checked against commit `87f9ae2d8b165ee52a46647b49300a84147ae19f`.
 
 A flow is a saved prompt that CAO gives to a new agent on a cron schedule. The CLI and the
 server can both run one, and they don't behave the same, which is where most of the
@@ -16,7 +16,7 @@ surprises come from.
   (`clients/database.py:1646-1659`).
 - **The flow daemon**: a task inside `cao-server`. Every 60 s it runs each enabled flow whose
   `next_run` has passed, one after another (`api/main.py:284-302`,
-  `clients/database.py:6269-6275`).
+  `clients/database.py:6420-6426`).
 - **The gate script**: optional. It prints `{"execute": true|false, "output": {…}}`. `false`
   skips the run, and `output` fills the `[[name]]` placeholders in the prompt
   (`services/flow_service.py:585-630`).
@@ -33,7 +33,7 @@ surprises come from.
   (`cli/commands/schedule.py`).
 - `/flows` routes: list, read, validate, create, edit, delete, `enable`, `disable` and `run`
   ([api.md](../api.md#flows)). A flow created with `POST /flows` gets its file in `flows/`
-  in the CAO home (`api/main.py:12430-12431`).
+  in the CAO home (`api/main.py:12442-12443`).
 - The Flows tab of the web UI.
 
 ## How to drive it
@@ -198,7 +198,7 @@ Every symptom was seen in a run on 2026-12-25 on CAO 2.7.0 with tmux, except whe
   `GET /agents/providers`.
 - **`404` from the `run` route doesn't mean the flow is missing.** Every `ValueError` becomes
   a `404`, including a gate script that exits non-zero and an unknown provider
-  (`api/main.py:12557-12558`). Read `detail`.
+  (`api/main.py:12569-12570`). Read `detail`.
 - **`Enabled: Yes` doesn't mean the flow will run.** `add` and `list` work with the server
   down, and only a running server fires flows. The sign is an enabled flow whose `Next Run` is
   minutes in the past. When the server starts, it runs an overdue flow once, however many
