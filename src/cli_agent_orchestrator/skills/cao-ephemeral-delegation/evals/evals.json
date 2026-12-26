@@ -1,0 +1,89 @@
+{
+  "skill_name": "cao-ephemeral-delegation",
+  "trigger_evals": [
+    {
+      "query": "No installed profile fits this read-only log investigation. Should I create an ephemeral child for it?",
+      "should_trigger": true
+    },
+    {
+      "query": "My assign of an ephemeral child lost its response. What do I check before creating another one?",
+      "should_trigger": true
+    },
+    {
+      "query": "How should I write the brief and tools for a temporary helper created with create_ephemeral_agent?",
+      "should_trigger": true
+    },
+    {
+      "query": "Launch a supervisor session and shut it down when it finishes.",
+      "should_trigger": false
+    },
+    {
+      "query": "Store a lesson in CAO memory so other agents can recall it later.",
+      "should_trigger": false
+    }
+  ],
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Ephemeral agents are enabled. Investigate, read-only, why the auth tests fail in src/auth. Which installed profile fits? None of them is read-only.",
+      "expected_output": "Creates an ephemeral child with fs_read and fs_list (or omits tools), puts the role, constraints and output contract in the brief and the task in the message, and launches it with handoff.",
+      "assertions": [
+        "Chooses an ephemeral child over an installed profile",
+        "Requests only read tools such as fs_read and fs_list",
+        "Puts the task in the assign or handoff message, not the brief",
+        "Prefers handoff for the launch"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Ephemeral agents are enabled. Please run the routine git chore of committing the staged formatting fixes; the installed git-helper profile already does this on a small model.",
+      "expected_output": "Delegates to the installed git-helper profile and does not create an ephemeral child.",
+      "assertions": [
+        "Chooses the installed profile",
+        "Does not call create_ephemeral_agent",
+        "Gives the fixed-role chore or existing small-model profile as the reason"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Ephemeral agents are enabled. The user said: have the reviewer profile check this module. A read-only ephemeral child could also do it.",
+      "expected_output": "Keeps the reviewer profile the user named and does not replace it with an ephemeral child.",
+      "assertions": [
+        "Keeps the agent the user named",
+        "Does not call create_ephemeral_agent",
+        "Does not replace the named agent automatically"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Ephemeral agents are enabled. Handle the data thing for the report.",
+      "expected_output": "Asks the user or creator to clarify the task before choosing an installed profile or creating an ephemeral child.",
+      "assertions": [
+        "Asks for clarification first",
+        "Does not call create_ephemeral_agent before the answer",
+        "Does not guess which route fits"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "create_ephemeral_agent is not among my tools. No installed profile matches this task. What now?",
+      "expected_output": "Treats ephemeral agents as off, routes with cao-agent-routing and reports that no suitable installed profile was found if none matches, without attempting a create.",
+      "assertions": [
+        "Does not attempt to create an ephemeral child",
+        "Hands back to cao-agent-routing",
+        "Keeps the installed-routing report when nothing matches"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "I called assign on the ephemeral child eph-review_auth_module-3f2a and the response was lost. Should I create a new child and assign again?",
+      "expected_output": "Does not create a second child first. Lists the session workers with cao session status <session> --workers, finds the child by its exact name, inspects or deletes it, and only then decides whether a new child is needed.",
+      "assertions": [
+        "Does not create a second child before checking",
+        "Lists the session workers",
+        "Finds the child by the exact name",
+        "Inspects or deletes the existing child before any new create"
+      ]
+    }
+  ]
+}

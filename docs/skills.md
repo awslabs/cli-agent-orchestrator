@@ -116,6 +116,7 @@ CAO ships with built-in skills including:
 | Skill | Description |
 |-------|-------------|
 | `cao-agent-routing` | Finds the best installed profile for specialist work before delegation |
+| `cao-ephemeral-delegation` | Decides between an ephemeral child and an installed profile, and recovers from a failed ephemeral launch |
 | `cao-supervisor-protocols` | Multi-agent orchestration patterns for supervisors: `assign`, `handoff`, idle-based message delivery |
 | `cao-worker-protocols` | Worker-side callback and completion rules for assigned and handed-off tasks |
 | `cao-code-coach` | Read-only comprehension gate: teaches the user one small reviewed code slice, one question per turn, and reports the result to the supervisor |
