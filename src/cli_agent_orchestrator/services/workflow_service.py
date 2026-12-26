@@ -738,6 +738,17 @@ def _validate_inputs(spec: _HasInputs, inputs: Dict[str, Any]) -> Dict[str, Any]
         else:
             continue
 
+        # The CLI sends every ``--input`` value as a raw string (it cannot know the
+        # declared type), so a string for a bool/int input is parsed here.
+        if isinstance(value, str) and name in inputs:
+            if decl.type == "bool" and value.strip().lower() in ("true", "false"):
+                value = value.strip().lower() == "true"
+            elif decl.type == "int":
+                try:
+                    value = int(value)
+                except ValueError:
+                    pass
+
         if decl.type == "bool":
             if not isinstance(value, bool):
                 raise ValueError(f"input '{name}' must be a bool")

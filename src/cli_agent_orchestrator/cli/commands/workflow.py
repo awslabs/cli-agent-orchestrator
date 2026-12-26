@@ -938,13 +938,10 @@ def _unified_diff(before, after, name):
 
 
 def _parse_inputs(pairs):
-    """Parse ``--input k=v`` pairs into an inputs dict with light type coercion.
+    """Parse ``--input k=v`` pairs into an inputs dict of raw strings.
 
-    Each value is coerced from its string form: ``true``/``false`` -> bool,
-    a bare integer -> int, everything else stays a string. This keeps the CLI
-    ergonomic while the engine still validates every value against the spec's
-    declared ``InputDecl`` types (a coercion that disagrees with the declared
-    type surfaces as a 400 from the engine).
+    Values are not coerced here: the engine converts them for ``int`` / ``bool``
+    inputs and validates every value against the declared ``InputDecl`` type.
     """
     inputs = {}
     for pair in pairs:
@@ -1000,14 +997,12 @@ def _parse_decisions(pairs):
 
 
 def _coerce(raw):
-    """Coerce a raw ``--input`` value string to bool / int / str."""
-    low = raw.strip().lower()
-    if low in ("true", "false"):
-        return low == "true"
-    try:
-        return int(raw)
-    except ValueError:
-        return raw
+    """Return a raw ``--input`` value unchanged.
+
+    The CLI does not know the declared input type, so the server converts the
+    string for ``int`` / ``bool`` inputs and keeps it as-is for ``string``.
+    """
+    return raw
 
 
 def _render_snapshot(snapshot):
