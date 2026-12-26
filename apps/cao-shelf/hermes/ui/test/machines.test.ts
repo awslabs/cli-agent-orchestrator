@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   CONNECT_ON_DEMAND, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, focusedOwner, getHost, pickRoute,
-  preferredMachines, readMachines, restTargets, retainRoute, runsAsOtherProfile, routeKey, routeRequest, toMachines,
+  newRouteCache, preferredMachines, readMachines, restTargets, retainRoute, runsAsOtherProfile, routeKey, routeRequest, toMachines,
 } from '../src/machines'
 
 const r = (connectionId: string, profile = 'default', targetProfile = profile): HermesRoute =>
@@ -146,7 +146,8 @@ describe('readMachines', () => {
   })
 
   it('a machine whose routes fail is the only one not reachable; it keeps the routes it had', async () => {
-    const known = new Map([['vm-1', [r('vm-1', 'ops')]]])
+    const known = newRouteCache()
+    known.routes.set('vm-1', [r('vm-1', 'ops')])
     const profileRoutes = vi.fn(async (id?: string) => {
       if (id === 'vm-1') throw new Error('x')
       return [r('local'), r('vm-1', 'other')] // a route of another machine in the answer is not taken
@@ -167,7 +168,7 @@ describe('readMachines with a slow machine', () => {
     const profileRoutes = vi.fn((id?: string) =>
       id === 'vm-1' ? new Promise<HermesRoute[]>(resolve => { answer = resolve }) : Promise.resolve([r('local')]))
     const onLate = vi.fn()
-    const read = readMachines(fakeHost({ profileRoutes }), new Map(), onLate)
+    const read = readMachines(fakeHost({ profileRoutes }), newRouteCache(), onLate)
     let done = false
     void read.then(() => { done = true })
     await vi.advanceTimersByTimeAsync(ROUTES_WAIT_MS - 1)
@@ -186,7 +187,7 @@ describe('readMachines with a slow machine', () => {
   it('answers at once when every machine answers in time, and then never calls onLate', async () => {
     vi.useFakeTimers()
     const onLate = vi.fn()
-    const machines = await readMachines(fakeHost(), new Map(), onLate)
+    const machines = await readMachines(fakeHost(), newRouteCache(), onLate)
     expect(machines?.map(m => m.reach)).toEqual(['ready', 'ready'])
     await vi.advanceTimersByTimeAsync(ROUTES_WAIT_MS * 2)
     expect(onLate).not.toHaveBeenCalled()
@@ -267,5 +268,53 @@ describe('routeRequest', () => {
     expect(host.requestProfile).toHaveBeenNthCalledWith(
       3, r('vm-1'), 'plugin.cao-shelf.ask', { name: 'pay' }, 60000, { spawnPriority: 'foreground' })
     expect(host.requestProfile).toHaveBeenNthCalledWith(4, r('vm-1'), 'plugin.cao-shelf.x', {}, 5000)
+  })
+})
+
+describe('readMachines, round 2 of the review', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  it('an older read\'s routes that answer after a newer read\'s do not replace them, also after a failed read', async () => {
+    vi.useFakeTimers()
+    const cache = newRouteCache()
+    const answers: Array<(routes: HermesRoute[]) => void> = []
+    let fail = false
+    const profileRoutes = vi.fn((id?: string) => {
+      if (id !== 'vm-1') return Promise.resolve([r('local')])
+      if (fail) return Promise.reject(new Error('x'))
+      return new Promise<HermesRoute[]>(resolve => answers.push(resolve))
+    })
+    const host = fakeHost({ profileRoutes })
+    const first = readMachines(host, cache) // asks vm-1 (answers last, with the old route)
+    const second = readMachines(host, cache) // asks vm-1 again (answers first, with the new one)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answers).toHaveLength(2)
+    answers[1]([r('vm-1', 'ops')])
+    answers[0]([r('vm-1', 'default')])
+    await vi.advanceTimersByTimeAsync(ROUTES_WAIT_MS)
+    await Promise.all([first, second])
+    fail = true
+    const third = await readMachines(host, cache)
+    expect(third?.find(m => m.id === 'vm-1')?.route).toEqual(r('vm-1', 'ops'))
+  })
+
+  it('each slow machine is shown when it answers: one that hangs does not hold up another', async () => {
+    vi.useFakeTimers()
+    let answerB: (routes: HermesRoute[]) => void = () => {}
+    const profileRoutes = vi.fn((id?: string) => {
+      if (id === 'vm-b') return new Promise<HermesRoute[]>(resolve => { answerB = resolve })
+      if (id === 'vm-c') return new Promise<HermesRoute[]>(() => {}) // hangs
+      return Promise.resolve([r('local')])
+    })
+    const host = fakeHost({ agents: vi.fn(async () => ({ sources: [src('local'), src('vm-b'), src('vm-c')] })), profileRoutes })
+    const onLate = vi.fn()
+    const read = readMachines(host, newRouteCache(), onLate)
+    await vi.advanceTimersByTimeAsync(ROUTES_WAIT_MS)
+    await read
+    answerB([r('vm-b')])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onLate).toHaveBeenCalledTimes(1)
+    expect(onLate.mock.calls[0][0].map((m: { id: string; route: HermesRoute | null }) => [m.id, m.route?.connectionId ?? null]))
+      .toEqual([['local', 'local'], ['vm-b', 'vm-b'], ['vm-c', null]])
   })
 })
