@@ -264,6 +264,17 @@ def test_preview_validates_typed_placeholders_after_expansion(catalog, monkeypat
     assert "private-value" not in bad.stderr and "field values" in bad.stderr
 
 
+def test_preview_refuses_an_unverifiable_permission_mode(catalog, monkeypatch):
+    catalog("worker", "inventory", "role: reviewer\npermissionMode: ${MODE}")
+    monkeypatch.setattr(
+        agent_profiles, "resolve_env_vars", lambda text: text.replace("${MODE}", "acceptEdits")
+    )
+    result = preview("worker")
+    assert result.exit_code == 1 and not result.stdout
+    assert "Cannot verify the unexpanded policy" in result.stderr
+    assert "acceptEdits" not in result.stderr
+
+
 @pytest.mark.parametrize(
     "declaration, expected", [("", []), ("delegateTools: [fs_read]", ["fs_read"])]
 )

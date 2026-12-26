@@ -520,7 +520,7 @@ fn route(id: CommandId) -> Option<Route> {
         ),
         // **`profile find` is the one IN-APP command with no route** — 23 routes for 24
         // commands. `search_profiles` is reachable only from the CLI (`profile.py:453`) and the
-        // **stdio-only** MCP server (`mcp_server/server.py:2120`, `mcp.run()`), so it is not
+        // **stdio-only** MCP server (`find_profiles` in `mcp_server/server.py`), so it is not
         // HTTP-reachable at all. Served client-side by `find_profiles` over `GET
         // /agents/profiles`; `None` here is correct, not an omission. (OQ-6 Q2)
         CommandId::ProfileFind => None,
@@ -1383,8 +1383,8 @@ impl ServerClient {
     ///
     /// Why it is client-side at all: **no search route exists.** `search_profiles` is called
     /// only from the CLI (`profile.py:453`) and from the stdio-only MCP server
-    /// (`mcp_server/server.py:2120`), so it is not HTTP-reachable — but `GET /agents/profiles`
-    /// returns exactly the fields the tokenizer reads.
+    /// (`find_profiles` in `mcp_server/server.py`), so it is not HTTP-reachable — but
+    /// `GET /agents/profiles` returns exactly the fields the tokenizer reads.
     ///
     /// One deliberate divergence beyond ranking, and it is the FR-1.5 rule again: the Python
     /// scorer **drops unloadable profiles** (`profile_search.py:116`,

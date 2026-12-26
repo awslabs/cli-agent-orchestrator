@@ -31,7 +31,7 @@ cao --version           # Show version
 | `cao session` | Manage CAO sessions (list, status, send) |
 | `cao setup` | Browse packaged setup guides (list, show) |
 | `cao shutdown` | Shutdown sessions |
-| `cao profile` | Manage agent profiles (list, show, find, validate, remove, templates, create) |
+| `cao profile` | Manage agent profiles (list, show, find, preview, validate, remove, templates, create) |
 | `cao schedule` | Manage scheduled flows (add, list, remove, disable, enable, run) |
 | `cao config` | Configuration management |
 | `cao init` | Initialize CAO |
@@ -236,6 +236,25 @@ Display the full contents of a profile.
 ```bash
 cao profile show NAME_OR_PATH
 ```
+
+### cao profile preview
+
+Inspect an installed worker's tool grants, delegation limits and workflow step
+arguments as JSON. Run this local check with the server's CAO installation and
+home. Use the lookup name after `--`. The command does not launch a provider or
+approve a workflow.
+
+```bash
+cao profile preview --provider mock_cli -- reviewer
+cao profile preview --provider mock_cli --step-tools-json '[]' -- reviewer
+```
+
+| Option | Description |
+|--------|-------------|
+| `--provider PROVIDER` | Required. Sets the provider in `step_args` without changing the profile's policy. |
+| `--step-tools-json JSON` | Supply an existing step's `allowed_tools` override as a JSON array of tool names. An empty array requests no tools. |
+
+The caller can further restrict the grants at launch. See [Preview a workflow worker](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/agent-profile.md#preview-a-workflow-worker) for the policy checks.
 
 ### cao profile validate
 
