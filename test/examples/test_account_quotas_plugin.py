@@ -15,9 +15,11 @@ from fastmcp import Client, FastMCP
 from cli_agent_orchestrator.plugins.registry import register_mcp_server_surfaces
 
 PLUGIN = Path(__file__).parents[2] / "examples/integrations/plugins/cao-account-quotas"
-PROVIDERS = {"claude": "claude_code"}
+PROVIDERS = {"claude": "claude_code", "codex": "codex"}
 LIMIT = "unknown form of the answer: ClaudeUsage.rate_limits.limits.0"
+USED = "unknown form of the answer: CodexLimit.primary.usedPercent"
 SESSION = {"group": "session", "percent": 40}
+WINDOW = {"usedPercent": 30, "windowDurationMins": 300, "resetsAt": 1893474000}
 
 
 @pytest.fixture
@@ -85,6 +87,13 @@ def claude(*limits, subtype="success", **usage):
     return [reply({"type": "control_response", "response": answer}) for answer in answers]
 
 
+def codex(limits=None, **usage):
+    """Make the answers of Codex. The second one is a notification."""
+    usage = {"rateLimitsByLimitId": limits} | usage
+    messages = {"id": 0, "result": {}}, {"method": "news"}, {"id": 1, "result": usage}
+    return [reply(message) for message in messages]
+
+
 @pytest.mark.asyncio
 async def test_claude_code(server, fake):
     answers = claude(
@@ -108,6 +117,7 @@ async def test_claude_code(server, fake):
             quota("week", "opus", 75),
             quota("monthly", "all", 100),
         ],
+        "held_resets": None,
         "error": None,
     }
     log = Path(f"{program}.log").read_text()
@@ -115,6 +125,41 @@ async def test_claude_code(server, fake):
     assert '"skip_behaviors": true' in log
     # SIGTERM came first, so the program could end by itself.
     assert log.endswith("stopped\n")
+
+
+@pytest.mark.asyncio
+async def test_codex(server, fake):
+    week = {"usedPercent": 101, "windowDurationMins": 10080}
+    limits = {
+        "codex": {"primary": WINDOW, "secondary": week},
+        "model-a": {"primary": WINDOW | {"windowDurationMins": 60}, "secondary": None},
+        "model-b": {"secondary": {"usedPercent": 0, "windowDurationMins": None}},
+        "model-c": None,
+    }
+    program = fake("codex", *codex(limits, rateLimitResetCredits={"availableCount": 2}))
+    account = (await call(server))["codex"]
+    assert account["quotas"] == [
+        quota("5h", "all", 70, "2030-01-01T05:00:00Z"),
+        quota("week", "all", 0),
+        quota("60 min", "model-a", 70, "2030-01-01T05:00:00Z"),
+        quota("? min", "model-b", 100),
+    ]
+    assert (account["held_resets"], account["error"]) == (2, None)
+    # One more message could redeem a held reset of the user.
+    sent = [json.loads(line)["method"] for line in Path(f"{program}.log").read_text().splitlines()]
+    assert sent == ["initialize", "initialized", "account/rateLimits/read"]
+
+
+@pytest.mark.asyncio
+async def test_broken_account_does_not_stop_the_others(server, fake):
+    # The programs run at the same time: each one waits until all of them have started.
+    meet = ': > "$0.on"; until set -- "${0%/*}"/*.on; [ $# = 2 ]; do /bin/sleep 0.01; done'
+    fake("claude", meet, "echo me")
+    fake("codex", meet, *codex(rateLimits={"primary": WINDOW}))
+    accounts = await call(server)
+    assert list(accounts) == ["claude_code", "codex"]
+    assert accounts["claude_code"]["error"] == "unexpected JSONDecodeError"
+    assert accounts["codex"]["quotas"] == [quota("5h", "all", 70, "2030-01-01T05:00:00Z")]
 
 
 @pytest.mark.parametrize(
@@ -133,6 +178,13 @@ async def test_claude_code(server, fake):
         ("claude", claude(subtype="error"), "Claude Code refused the request get_usage"),
         ("claude", ["echo me"], "unexpected JSONDecodeError"),
         ("claude", ["exit"], "the program ended without an answer"),
+        ("codex", codex({"me": {"primary": {"usedPercent": "30"}}}), USED),
+        ("codex", codex({"me": {"primary": {"usedPercent": -1}}}), USED),
+        (
+            "codex",
+            [*codex()[:2], reply({"id": 1, "error": {"message": "me"}})],
+            "Codex refused the request, for example because it has no ChatGPT login",
+        ),
     ],
 )
 @pytest.mark.asyncio

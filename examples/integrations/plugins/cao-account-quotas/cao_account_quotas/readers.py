@@ -20,7 +20,7 @@ from pydantic import AliasPath, AwareDatetime, BaseModel, Field, ValidationError
 TIMEOUT = 30  # seconds for one program: some MCP clients give up after 60
 STOP_TIME = 2  # seconds that a program has to end after SIGTERM
 # What the programs call the two usual windows.
-WINDOWS = {"session": "5h", "weekly": "week"}
+WINDOWS = {"session": "5h", "300 min": "5h", "weekly": "week", "10080 min": "week"}
 
 
 class Quota(BaseModel):
@@ -38,6 +38,7 @@ class Account(BaseModel):
     provider: str
     read_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     quotas: list[Quota] = []
+    held_resets: int | None = None
     error: str | None = None
 
 
@@ -138,7 +139,54 @@ async def _claude_code() -> Account:
     return Account(provider="claude_code", quotas=quotas)
 
 
-READERS = {"claude_code": _claude_code}
+class CodexWindow(BaseModel):
+    """The used part of a time window in the answer of Codex."""
+
+    used_percent: float = Field(ge=0, strict=True, alias="usedPercent")
+    minutes: int | None = Field(None, strict=True, alias="windowDurationMins")
+    resets_at: AwareDatetime | None = Field(None, alias="resetsAt")
+
+
+class CodexLimit(BaseModel):
+    """The used part of a limit in the answer of Codex."""
+
+    primary: CodexWindow | None = None
+    secondary: CodexWindow | None = None
+
+
+class CodexUsage(BaseModel):
+    """The used part of the answer of Codex."""
+
+    limit: Any = Field(None, alias="rateLimits")
+    limits: dict[str, Any] | None = Field(None, alias="rateLimitsByLimitId")
+    held_resets: int | None = Field(
+        None, strict=True, validation_alias=AliasPath("rateLimitResetCredits", "availableCount")
+    )
+
+
+async def _codex() -> Account:
+    """Read the account of Codex with three messages to its app server. None is a prompt."""
+    hello = {"clientInfo": {"name": "cao-account-quotas", "title": None, "version": "0.1.0"}}
+    async with _program("codex", "app-server") as codex:
+        # Send nothing else here: account/rateLimitResetCredit/consume would redeem a held reset.
+        await _ask(codex, {"id": 0, "method": "initialize", "params": hello}, "id", 0)
+        codex.stdin.write(b'{"method": "initialized"}\n')
+        answer = await _ask(codex, {"id": 1, "method": "account/rateLimits/read"}, "id", 1)
+    if "error" in answer:
+        raise ReadError("Codex refused the request, for example because it has no ChatGPT login")
+    usage = CodexUsage.model_validate(answer["result"])
+    quotas = []
+    for name, part in (usage.limits or {"codex": usage.limit}).items():
+        # Each limit is checked alone, because the place of an error must not show its name.
+        limit = CodexLimit.model_validate(part or {})
+        models = "all" if name == "codex" else name
+        for window in filter(None, (limit.primary, limit.secondary)):
+            length = f"{window.minutes or '?'} min"
+            quotas.append(_quota(length, models, 100 - window.used_percent, window.resets_at))
+    return Account(provider="codex", quotas=quotas, held_resets=usage.held_resets)
+
+
+READERS = {"claude_code": _claude_code, "codex": _codex}
 
 
 async def _read(provider: str) -> Account:

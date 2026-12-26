@@ -12,11 +12,12 @@ The tool asks the installed CLIs for these numbers. It sends no prompt, opens no
     {"window": "5h", "models": "all", "percent_left": 60.0, "resets_at": "2030-01-01T05:00:00Z"},
     {"window": "week", "models": "all", "percent_left": 35.0, "resets_at": "2030-01-04T00:00:00Z"}
   ],
+  "held_resets": null,
   "error": null
 }
 ```
 
-`models` is `all` or the models that the quota covers. If an account cannot be read, `error` says why and `quotas` is empty.
+`models` is `all` or the models that the quota covers. `held_resets` is the number of resets that you can still redeem, only for Codex. If an account cannot be read, `error` says why and `quotas` is empty.
 
 ## Requirements
 
@@ -25,6 +26,7 @@ At least one of these programs, on the `PATH` of the MCP server and logged in to
 | `provider` | Program | Tested version |
 | --- | --- | --- |
 | `claude_code` | `claude` | 2.1.358 |
+| `codex` | `codex` | 0.180.0 |
 
 ## Install
 

@@ -27,7 +27,8 @@ class AccountQuotasPlugin(CaoPlugin):
             Call this before you assign or hand off a task, to see which provider has room for it.
             `provider` is the provider key of an agent profile. Each quota has its time window, the
             models that it covers, the percentage that is left and the time of the next reset. An
-            account with an `error` could not be read.
+            account with an `error` could not be read. `held_resets` is the number of resets that
+            the user can still redeem, only for Codex.
 
             A value can be 5 minutes old. Percentages of two accounts are not comparable as
             amounts, because plans differ in size. This tool changes nothing.
