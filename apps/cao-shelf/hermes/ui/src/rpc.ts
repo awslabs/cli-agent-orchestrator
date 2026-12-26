@@ -127,28 +127,49 @@ export function makeRpcApi(request: RpcRequest): ShelfApi {
   }
 }
 
-/** `rpc`, but on the route `pluginCtx.rest()` goes to (`reaches()`, asked at each call) a
- *  gateway without the plugin's RPC methods (an older Hermes, or one that has not loaded its
- *  plugins since the install) is read over `rest`, as the one-machine page reads it. So is a
- *  gateway that refuses with `runtime_elsewhere`: it does not own this profile's shelf, and the
- *  REST routes are its only owner. Once the gateway has answered either way, this adapter does not
- *  call it again: no RPC runtime exists there, and REST stays this route's only door. On another
- *  machine the error stays (the refusal keeps its text). */
-export function withRestFallback(rpc: ShelfApi, rest: ShelfApi, reaches: () => boolean): ShelfApi {
+/** How long a gateway's refusal (-32601 or `runtime_elsewhere`) holds before that gateway is asked
+ *  again (ms): about one read of the machines. A gateway that is restarted, or whose profile is set
+ *  to `plugins.isolation: host`, is then used without reopening the page. */
+export const RETRY_RPC_MS = 30000
+
+/** `rpc`, but on the route `pluginCtx.rest()` goes to (`reaches()`, asked at each call) a gateway
+ *  without the plugin's RPC methods (an older Hermes, or one that has not loaded its plugins since the
+ *  install) is read over `rest`, as the one-machine page reads it. So is a gateway that refuses with
+ *  `runtime_elsewhere`: it does not own this profile's shelf, and the REST routes are its only owner.
+ *  On another route the refusal is the answer, with no call (it keeps its text).
+ *
+ *  A refusal holds for `RETRY_RPC_MS` (`now` is the clock); the next call then asks the gateway
+ *  again. One door at a time: the gateway is asked again only when no REST call runs, and REST is
+ *  used only when no RPC call runs (else the call gets the refusal, and the poll reads again). */
+export function withRestFallback(rpc: ShelfApi, rest: ShelfApi, reaches: () => boolean, now: () => number = () => Date.now()): ShelfApi {
   let refused: unknown = null
+  let refusedAt = 0
+  let onRpc = 0
+  let onRest = 0
   const out = {} as Record<string, (...args: unknown[]) => Promise<unknown>>
   for (const key of Object.keys(rpc) as Array<keyof ShelfApi>) {
     const viaRpc = rpc[key] as (...args: unknown[]) => Promise<unknown>
     const viaRest = rest[key] as (...args: unknown[]) => Promise<unknown>
-    const fallback = (args: unknown[]) => (reaches() ? viaRest(...args) : Promise.reject(refused))
     out[key] = async (...args: unknown[]) => {
-      if (refused !== null) return fallback(args)
+      if (refused === null || (onRest === 0 && now() - refusedAt >= RETRY_RPC_MS)) {
+        refused = null
+        onRpc += 1
+        try {
+          return await viaRpc(...args)
+        } catch (e) {
+          if (!(e instanceof BackendMissing) && !ownedElsewhere(toRpcShelfError(e))) throw e
+          refused = e
+          refusedAt = now()
+        } finally {
+          onRpc -= 1
+        }
+      }
+      if (onRpc > 0 || !reaches()) throw refused
+      onRest += 1
       try {
-        return await viaRpc(...args)
-      } catch (e) {
-        if (!(e instanceof BackendMissing) && !ownedElsewhere(toRpcShelfError(e))) throw e
-        refused = e
-        return fallback(args)
+        return await viaRest(...args)
+      } finally {
+        onRest -= 1
       }
     }
   }
