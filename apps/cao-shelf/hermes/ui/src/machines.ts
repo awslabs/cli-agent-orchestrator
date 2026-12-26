@@ -143,49 +143,69 @@ export function toMachines(
  *  later is shown when it answers (`onLate`); the others are not held up by it. */
 export const ROUTES_WAIT_MS = 3000
 
-/** One machine's routes, read on its own connection. Hermes's `profileRoutes()` without a
- *  connection first refreshes the profiles of the window's own backend
+/** Each machine's last routes, kept across reads of the machines: a machine whose routes are slow
+ *  to read keeps them meanwhile. `reads` numbers each read of the machines, and `readBy` the read
+ *  whose answer a machine's routes are: an older read's answer that comes after a newer one's is
+ *  dropped, so it cannot bring an old route back. */
+export interface RouteCache {
+  reads: number
+  routes: Map<string, HermesRoute[]>
+  readBy: Map<string, number>
+}
+
+export function newRouteCache(): RouteCache {
+  return { reads: 0, routes: new Map(), readBy: new Map() }
+}
+
+/** One machine's routes, read on its own connection, for read number `read`. Hermes's
+ *  `profileRoutes()` without a connection first refreshes the profiles of the window's own backend
  *  (`apps/desktop/src/sdk/profile-request.ts`), so a slow machine would hold up all the others. */
-function readRoutes(host: HermesHost, source: HermesRosterSource, known: Map<string, HermesRoute[]>): Promise<void> {
+function readRoutes(host: HermesHost, source: HermesRosterSource, cache: RouteCache, read: number): Promise<void> {
   const id = source.connectionId
   return Promise.resolve()
     .then(() => host.profileRoutes!(id))
     .then(
-      read => { known.set(id, (Array.isArray(read) ? read : []).filter(r => r.connectionId === id)) },
+      answer => {
+        if ((cache.readBy.get(id) ?? 0) > read) return // a newer read already answered
+        cache.readBy.set(id, read)
+        cache.routes.set(id, (Array.isArray(answer) ? answer : []).filter(r => r.connectionId === id))
+      },
       () => { /* this machine keeps the routes it had; the next read tries again */ },
     )
 }
 
 /** The machines when Hermes has two or more connections and can route a call to each; null when
- *  it has one (or cannot route), so the page stays the one-machine page. `known` holds each
+ *  it has one (or cannot route), so the page stays the one-machine page. `cache` holds each
  *  machine's last routes, read again here. A machine whose routes take longer than
  *  `ROUTES_WAIT_MS` keeps its last ones (none on the first read), and `onLate` gets the machines
- *  again once every machine has answered. */
+ *  again each time one of those answers: a machine that hangs does not hold up another. */
 export async function readMachines(
   host: HermesHost | undefined,
-  known: Map<string, HermesRoute[]> = new Map(),
+  cache: RouteCache = newRouteCache(),
   onLate?: (machines: HostMachine[]) => void,
 ): Promise<HostMachine[] | null> {
   if (!host?.agents || !host.profileRoutes || !host.requestProfile) return null
+  const read = ++cache.reads
   const roster = await host.agents()
   const sources = Array.isArray(roster?.sources) ? roster.sources : []
   if (sources.length < 2) return null
   // a machine that is not connected is not asked: it has no backend to call yet
   const reads = sources.filter(s => s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn)
-    .map(s => ({ id: s.connectionId, done: readRoutes(host, s, known) }))
-  const pending = new Set(reads.map(read => read.id))
-  for (const read of reads) void read.done.then(() => pending.delete(read.id))
-  const machines = () => toMachines(sources, sources.flatMap(s => known.get(s.connectionId) ?? []), focusedOwner(host))
+    .map(s => ({ id: s.connectionId, done: readRoutes(host, s, cache, read) }))
+  const pending = new Set(reads.map(r => r.id))
+  for (const r of reads) void r.done.then(() => pending.delete(r.id))
+  const machines = () => toMachines(sources, sources.flatMap(s => cache.routes.get(s.connectionId) ?? []), focusedOwner(host))
     // still being read, with no route yet: the section says it is reading (no call is made)
     .map(m => (m.reach === 'unreachable' && !m.error && pending.has(m.id) ? { ...m, reach: 'ready' as const } : m))
-  const all = Promise.all(reads.map(read => read.done))
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = await Promise.race([
-    all.then(() => false),
+    Promise.all(reads.map(r => r.done)).then(() => false),
     new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), ROUTES_WAIT_MS) }),
   ])
   clearTimeout(timer)
-  if (late && onLate) void all.then(() => onLate(machines()))
+  if (late && onLate) {
+    for (const r of reads) if (pending.has(r.id)) void r.done.then(() => onLate(machines()))
+  }
   return machines()
 }
 

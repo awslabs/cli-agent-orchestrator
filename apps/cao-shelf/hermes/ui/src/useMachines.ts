@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ctxSetInterval } from './ctx'
-import { type HermesHost, type HermesRoute, type HostMachine, getHost, readMachines } from './machines'
+import { type HermesHost, type HostMachine, getHost, newRouteCache, readMachines } from './machines'
 
 /** The machines are read again this often (ms), on the host's interval timer. */
 export const MACHINES_MS = 30000
@@ -41,7 +41,7 @@ export function useMachines(host: HermesHost | undefined = getHost()): Machines 
     let issued = 0
     let shown = 0
     // each machine's last routes: a machine whose routes are slow to read keeps them meanwhile
-    const known = new Map<string, HermesRoute[]>()
+    const known = newRouteCache()
     const apply = (read: number, next: HostMachine[] | null) => {
       if (dead || read < shown) return
       shown = read
