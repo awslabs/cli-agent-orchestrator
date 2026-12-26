@@ -1,5 +1,5 @@
 import { EmptyState } from '@hermes/plugin-sdk'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { type PollTimer, useShelfCore } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, machineNotice, machineView } from 'shelf-core-ui/logic/machines'
@@ -7,7 +7,7 @@ import { groupByTier, tierItems } from 'shelf-core-ui/logic/shelf'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 import { ShelfContext } from '../context'
 import { type HostMachine, getHost, retainRoute } from '../machines'
-import { SectionHold } from '../useMachines'
+import { SectionHoldContext } from '../useMachines'
 import { toRpcShelfError } from '../rpc'
 import { SessionCard } from './SessionCard'
 
@@ -63,18 +63,21 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
   // While a dialog of this section is open, its cards stay (the last ones shown), so the dialog and
   // an action in flight keep their answer; the context's reason keeps new actions off meanwhile.
   const [holds, setHolds] = useState(0)
+  // the machine a hold opens on, read when the dialog opens: the hold must keep one identity while
+  // the section shows (a new hold per new machine object would release and take it again)
+  const machineNow = useRef(machine)
+  useEffect(() => { machineNow.current = machine })
   const hold = useCallback(() => {
+    const on = machineNow.current
     setHolds(n => n + 1)
-    onHold(routeKey, machine, 1)
+    onHold(routeKey, on, 1)
     let done = false
     return () => {
       if (done) return
       done = true
       setHolds(n => n - 1)
-      onHold(routeKey, machine, -1)
+      onHold(routeKey, on, -1)
     }
-    // keyed by the route only: the machine is the one the dialog opened on (same id and route), and
-    // a new label must not release and take the hold again
   }, [routeKey, onHold])
   const sectionHold = useMemo(() => ({ hold, off: enabled ? null : view.disabledReason }), [hold, enabled, view.disabledReason])
   const showing = shelf && view.showSessions ? shelf : null
@@ -102,7 +105,7 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
       ) : null}
       {ctx && cards ? (
         groups ? (
-          <SectionHold.Provider value={sectionHold}>
+          <SectionHoldContext.Provider value={sectionHold}>
           <ShelfContext.Provider value={ctx}>
             {tierItems(cards).filter(([tier]) => showStale || tier !== 'stale').map(([tier, tierLabel]) => {
               const rows = groups[tier]
@@ -117,7 +120,7 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
               )
             })}
           </ShelfContext.Provider>
-          </SectionHold.Provider>
+          </SectionHoldContext.Provider>
         ) : (
           <EmptyState title={MACHINE_TEXT.noSessions} />
         )
