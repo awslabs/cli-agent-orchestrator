@@ -80,6 +80,35 @@ def _copy_skill_folder(source_dir: Path, target_dir: Path) -> None:
     shutil.copytree(source_dir, target_dir, ignore=shutil.ignore_patterns(MARKER_FILENAME))
 
 
+@contextlib.contextmanager
+def _staging_folder(parent: Path):
+    """Yield a new folder in ``parent``; a failure to remove it later is only a warning."""
+    # The name of the skill is not in the prefix: a valid name can fill a whole path component.
+    staging = TemporaryDirectory(prefix="skill.", dir=parent)
+    try:
+        yield Path(staging.name)
+    finally:
+        try:
+            staging.cleanup()
+        except OSError as exc:
+            click.echo(f"Warning: could not remove {staging.name}: {exc}", err=True)
+
+
+def _restore_projection_claim(plugin_name: str, skill_name: str) -> None:
+    """Give a released name back to its plugin. Call it with the lifecycle lock held."""
+    try:
+        store = InstalledPluginStore()
+        record = store.get(plugin_name)
+        if record is not None:
+            names = {*record.projected_skill_names, skill_name}
+            store.update_projected_names(plugin_name, sorted(names))
+    except OSError as exc:
+        click.echo(
+            f"Warning: agent plugin '{plugin_name}' no longer owns skill '{skill_name}': {exc}",
+            err=True,
+        )
+
+
 def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
     """Validate and copy a skill folder into the local skill store."""
     metadata = validate_skill_folder(source_dir)
@@ -112,11 +141,10 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
             # installed folder itself, and a copy that fails must leave the installed
             # skill as it was. Staged beside the skill store, not in it, for the reason
             # `_staging_root` gives: an agent's glob would match a half-copied skill.
-            staging_root = _staging_root(SKILLS_DIR)
+            # Resolved, because a store that is a link can be on another file system.
+            staging_root = _staging_root(SKILLS_DIR.resolve())
             staging_root.mkdir(mode=0o700, exist_ok=True)
-            staging_dir = Path(
-                stack.enter_context(TemporaryDirectory(prefix=f"{skill_name}.", dir=staging_root))
-            )
+            staging_dir = stack.enter_context(_staging_folder(staging_root))
             staged_dir = staging_dir / "new"
             _copy_skill_folder(source_dir, staged_dir)
             # The copy has the mode of its source, and a read-only folder cannot be moved.
@@ -144,33 +172,41 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
                     f"problem — most often an unwritable or full agent-plugin state directory "
                     f"— and retry."
                 ) from exc
+
+            # A rename moves a symlink-mode projection as the link it is, like a real
+            # folder. Until the new copy is in place, the replaced one stays out of the
+            # staging root, which the next projection rebuild empties.
+            replaced = staging_root.parent / f".{staging_dir.name}.replaced"
+            try:
+                destination_dir.rename(replaced)
+                staged_dir.rename(destination_dir)
+            except BaseException:  # Ctrl+C too: `replaced` is the only installed copy
+                if staged_dir.exists():
+                    if os.path.lexists(replaced):
+                        try:
+                            replaced.rename(destination_dir)
+                        except OSError as restore_exc:
+                            raise RuntimeError(
+                                f"Skill '{skill_name}' could not be replaced, and the installed "
+                                f"version could not be restored ({restore_exc}). Its files are "
+                                f"intact at {replaced}; move that folder back to "
+                                f"{destination_dir} to recover."
+                            ) from restore_exc
+                    if released:
+                        _restore_projection_claim(released, skill_name)
+                raise
+            # Deleted together with the staging directory. The new skill is in place, so
+            # an error from here on must not stop the refresh of the installed agents.
+            try:
+                replaced.rename(staging_dir / "old")
+            except OSError as exc:
+                click.echo(f"Warning: could not remove {replaced}: {exc}", err=True)
+            # Said only now, because the swap above can still fail.
             if released:
                 click.echo(
                     f"Skill '{skill_name}' was provided by agent plugin '{released}'; "
                     f"it is now user-owned and will win future collisions."
                 )
-
-            # A rename moves a symlink-mode projection as the link it is, like a real
-            # folder. Until the new copy is in place, the replaced one stays out of the
-            # staging root, which the next projection rebuild empties.
-            replaced = SKILLS_DIR.parent / f".{staging_dir.name}.replaced"
-            try:
-                destination_dir.rename(replaced)
-                staged_dir.rename(destination_dir)
-            except BaseException:  # Ctrl+C too: `replaced` is the only installed copy
-                if os.path.lexists(replaced) and staged_dir.exists():
-                    try:
-                        replaced.rename(destination_dir)
-                    except OSError as restore_exc:
-                        raise RuntimeError(
-                            f"Skill '{skill_name}' could not be replaced, and the installed "
-                            f"version could not be restored ({restore_exc}). Its files are "
-                            f"intact at {replaced}; move that folder back to "
-                            f"{destination_dir} to recover."
-                        ) from restore_exc
-                raise
-            # Deleted together with the staging directory.
-            replaced.rename(staging_dir / "old")
         else:
             _copy_skill_folder(source_dir, destination_dir)
     return destination_dir
