@@ -130,6 +130,12 @@ describe('readMachines', () => {
     expect(await readMachines(undefined)).toBeNull()
   })
 
+  it('with one, a single machine is listed too (a page that keeps its kind while a dialog is open)', async () => {
+    const one = fakeHost({ agents: vi.fn(async () => ({ sources: [src('local')] })) })
+    expect((await readMachines(one, newRouteCache(), undefined, true))?.map(m => [m.id, m.reach])).toEqual([['local', 'ready']])
+    expect(await readMachines(fakeHost({ agents: vi.fn(async () => ({ sources: [] })) }), newRouteCache(), undefined, true)).toBeNull()
+  })
+
   it('shows every machine as not reachable when the routes cannot be read', async () => {
     for (const profileRoutes of [vi.fn(async () => { throw new Error('x') }), vi.fn(async () => null as never)]) {
       const machines = await readMachines(fakeHost({ profileRoutes }))
