@@ -64,9 +64,11 @@ from cli_agent_orchestrator.clients.database import (
     LAUNCH_TARGET_KINDS,
     SPAWN_PRIMITIVES,
     SpawnEdgeInput,
+    close_delegation_edge_with_message,
     close_open_edges_for_terminal,
     count_runtime_allocated_terminals,
     create_inbox_message,
+    list_open_edges_into,
 )
 from cli_agent_orchestrator.clients.database import create_launch_record as db_create_launch_record
 from cli_agent_orchestrator.clients.database import create_terminal as db_create_terminal
@@ -4398,18 +4400,44 @@ def _notify_caller_of_deferred_failure(
 
     if caller_id:
         try:
-            # A notice CAO wrote: marked, so its own failure is not reported
-            # back to the worker, which did not write it.
-            create_inbox_message(
-                sender_id=terminal_id,
-                receiver_id=caller_id,
-                message=message,
-                is_system_notice=True,
-            )
+            # Close all of the caller's open waits on this worker together with
+            # the notice in one commit, so a restart between the two writes
+            # cannot leave a wait behind that would surface as a second notice.
+            caller_edges = [
+                e for e in list_open_edges_into(terminal_id) if e.caller_id == caller_id
+            ]
+            if caller_edges:
+                primary, *rest = caller_edges
+                closed = close_delegation_edge_with_message(
+                    primary.id,
+                    EdgeState.WORKER_ENDED,
+                    terminal_id,
+                    caller_id,
+                    message,
+                    is_system_notice=True,
+                    also_close=[e.id for e in rest],
+                )
+                if closed:
+                    _refresh_waiting_labels_of(caller_edges)
+                else:
+                    # Already closed in between: store the notice as today.
+                    create_inbox_message(
+                        sender_id=terminal_id,
+                        receiver_id=caller_id,
+                        message=message,
+                        is_system_notice=True,
+                    )
+            else:
+                # No open wait for this caller: store the notice as today.
+                create_inbox_message(
+                    sender_id=terminal_id,
+                    receiver_id=caller_id,
+                    message=message,
+                    is_system_notice=True,
+                )
         except Exception as exc:  # noqa: BLE001 — best-effort
             logger.warning(
-                "Deferred-init failure notify: could not enqueue inbox message to "
-                "caller %s for worker %s: %s",
+                "Deferred-init failure notify: could not notify caller %s for worker %s: %s",
                 caller_id,
                 terminal_id,
                 exc,
@@ -4422,8 +4450,8 @@ def _notify_caller_of_deferred_failure(
             terminal_id,
         )
 
-    # The caller has just been told the worker failed. Close its edges here so
-    # neither a forward nor a second worker-ended notice follows.
+    # Close any remaining open edges of this worker (other callers / outbound)
+    # silently; the caller's waits were already closed atomically above.
     try:
         closed = close_open_edges_for_terminal(terminal_id, EdgeState.WORKER_ENDED)
         _refresh_waiting_labels_of(closed)

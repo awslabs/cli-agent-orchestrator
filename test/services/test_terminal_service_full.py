@@ -4563,6 +4563,80 @@ class TestDeferredInitFailureNotification:
         mock_create_inbox.assert_not_called()
         mock_delete.assert_called_once()
 
+    def test_notify_closes_all_of_callers_waits_with_one_notice(self, monkeypatch):
+        """#2004: the failure notice and every one of the caller's open waits on the
+        worker close in ONE commit, so a restart cannot leave a wait behind that
+        resurfaces as a second notice."""
+        from cli_agent_orchestrator.clients.database import (
+            DelegationEdgeModel,
+            EdgeState,
+            EdgeSource,
+            InboxModel,
+            SessionLocal,
+            TerminalModel,
+            list_open_edges_into,
+        )
+        from cli_agent_orchestrator.models.delegation import EdgeReason
+
+        caller, worker = "super123", "worker99"
+        session = SessionLocal()
+        session.add(
+            TerminalModel(id=caller, tmux_session="s-c", tmux_window="w-c", provider="claude_code")
+        )
+        session.add(
+            TerminalModel(
+                id=worker, tmux_session="s-w", tmux_window="w-w", provider="claude_code",
+                caller_id=caller,
+            )
+        )
+        session.add(
+            DelegationEdgeModel(
+                caller_id=caller, worker_id=worker, source=EdgeSource.ASSIGN.value,
+                state=EdgeState.OPEN.value, reason=EdgeReason.NO_CALLBACK.value,
+            )
+        )
+        session.add(
+            DelegationEdgeModel(
+                caller_id=caller, worker_id=worker, source=EdgeSource.SEND_MESSAGE.value,
+                state=EdgeState.OPEN.value, reason=EdgeReason.NO_CALLBACK.value, message_id=5,
+            )
+        )
+        session.commit()
+        session.close()
+
+        # Simulate the restart gap: the close step crashes after the notice would
+        # have been committed. With the pre-#2004 code (notice and close in
+        # separate commits) the waits stay open; with the fix they are closed
+        # atomically together with the notice.
+        with patch.object(terminal_service, "get_terminal_metadata",
+                          return_value={"caller_id": caller, "tmux_session": "s"}), \
+             patch.object(terminal_service, "close_open_edges_for_terminal",
+                          side_effect=RuntimeError("server stopped between writes")), \
+             patch.object(terminal_service, "delete_terminal"):
+            terminal_service._notify_caller_of_deferred_failure(
+                worker, "Worker ... never started processing the assigned task", None,
+                delete_worker=False,
+            )
+
+        session = SessionLocal()
+        try:
+            edges = (
+                session.query(DelegationEdgeModel)
+                .filter_by(worker_id=worker, caller_id=caller)
+                .all()
+            )
+            msgs = session.query(InboxModel).filter_by(sender_id=worker, receiver_id=caller).all()
+        finally:
+            session.close()
+
+        assert len(edges) == 2
+        assert all(
+            e.state == EdgeState.WORKER_ENDED.value and e.closed_at is not None for e in edges
+        )
+        assert len(msgs) == 1 and msgs[0].is_system_notice == 1
+        assert "never started processing" in msgs[0].message
+        assert list_open_edges_into(worker) == []
+
     def test_broker_notification_failure_does_not_block_local_teardown(self, monkeypatch):
         from cli_agent_orchestrator.services import terminal_service
 
