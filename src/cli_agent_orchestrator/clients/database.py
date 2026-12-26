@@ -5306,6 +5306,32 @@ def update_message_status(
         return False
 
 
+def move_messages(message_ids: List[int], old: MessageStatus, new: MessageStatus) -> List[int]:
+    """Move the messages that still have status ``old`` to ``new`` in one commit; return them.
+
+    A claim (``new`` is DELIVERED) takes nothing without the first message. It ends
+    before one that an open wait is about, or after the first if that is one (#1904).
+    """
+    waits = DelegationEdgeModel
+    moved: List[int] = []
+    with SessionLocal() as db:
+        for message_id in message_ids:
+            row = db.query(InboxModel).filter_by(id=message_id, status=old.value)
+            # From the first UPDATE on, SQLite's write lock keeps new waits out.
+            about = db.query(waits).filter(waits.message_id.in_([message_id, *moved[:1]]))
+            behind = new == MessageStatus.DELIVERED and message_id != message_ids[0]
+            if behind and (not moved or about.filter_by(closed_at=None).first()):
+                break
+            if row.update({InboxModel.status: new.value}, False):
+                moved.append(message_id)
+        if new == MessageStatus.PENDING:  # back in the queue: their waits have not started
+            db.query(waits).filter(waits.message_id.in_(moved)).filter_by(closed_at=None).update(
+                {waits.delivered_at: None}, False
+            )
+        db.commit()
+    return moved
+
+
 # Delegation edge functions (assign-callback-guarantee)
 
 

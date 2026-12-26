@@ -25,8 +25,10 @@ Code citations in this entry were checked against commit
   marks up to 100 IDs as `delivered` via
   `POST /terminals/{terminal_id}/inbox/messages/read` (`api/main.py:11674`) so they
   are not typed into the pane.
-- **`InboxService`** (`services/inbox_service.py`): delivers one pending message per
-  ready terminal under a per-terminal lock from four triggers — immediate POST, status
+- **`InboxService`** (`services/inbox_service.py`): delivers what waits for a
+  ready terminal under a per-terminal lock, one message per turn or, for Claude Code and Kiro CLI
+  (v2) on tmux before 3.7, [several together](../inbox-delivery.md#messages-typed-together).
+  Four triggers: immediate POST, status
   events (`IDLE`/`COMPLETED` on tmux, `idle`/`done` on herdr), the OpenCode 5 s poller,
   and the 30 s reconciliation sweep. See [inbox-delivery.md](../inbox-delivery.md).
 

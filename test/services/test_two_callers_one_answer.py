@@ -375,15 +375,30 @@ def test_a_question_typed_before_the_last_one_showed_work_is_not_told_apart(pane
         assert MAYBE in text and text.endswith("---\none answer to both")
 
 
-def test_two_questions_typed_together_are_not_told_apart(pane):
+@pytest.fixture
+def together(pane, monkeypatch):
+    """S's CLI and backend can take several messages in one turn (#1904)."""
+    monkeypatch.setattr(inbox_module, "INBOX_SUBMIT_CONFIRMATION", True)
+    monkeypatch.setattr(inbox_module, "INBOX_BATCH_MIN_AGE_SECONDS", 0)
+    monkeypatch.setattr(InboxService, "_confirm_submitted", lambda *_a, **_k: True)
+    monkeypatch.setattr(inbox_module, "provider_manager", MagicMock())
+    inbox_module.provider_manager.get_provider.return_value.batches_inbox_messages = True
+    inbox_module.get_backend().batches_inbox_messages.return_value = True
+    inbox_module.terminal_service.input_box_is_empty.return_value = True
+
+
+@ORDERS
+def test_two_questions_are_not_typed_together(pane, idle, together):
     _ask(C, "question from C")
     _ask(X, "question from X")
-    pane.box.deliver_pending(S, num_messages=0)
-    pane.answers("one answer to both")
-    svc.evaluate_completion(S)
+    for caller in (C, X):
+        idle(pane)
+        pane.answers(f"answer for {caller}")
+    idle(pane)
+    assert [text for _, text in pane.typed] == ["question from C", "question from X"]
     for caller in (C, X):
         (text,) = _received(caller)
-        assert MAYBE in text
+        assert text.endswith(f"---\nanswer for {caller}") and MAYBE not in text
 
 
 def test_a_queued_notice_is_not_a_question(pane):
@@ -517,3 +532,61 @@ def test_a_question_that_can_never_be_typed_does_not_change_the_answer_before_it
     pane.box.deliver_pending(S)
     (text,) = _received(C)
     assert text.endswith("---\nanswer for C") and MAYBE not in text
+
+
+@ORDERS
+def test_replies_typed_together_still_leave_each_caller_its_own_answer(pane, idle, together):
+    """S asked W for C. W's reply, a note and then X's question wait for S (#1904).
+
+    X's question gets a turn of its own, so C and X each get their own answer.
+    """
+    _ask(C, "question from C")
+    idle(pane)
+    _ask(S, "please check", receiver=W)
+    pane.answers("I am waiting for W.")
+    _ask(W, "the result from W", expect_reply=False)
+    _ask(Y, "just so you know", expect_reply=False)
+    _ask(X, "question from X")
+    idle(pane)
+    assert len(pane.typed) == 2  # W's reply and the note came in one turn
+    pane.answers("answer for C")
+    idle(pane)
+    assert pane.typed[-1] == (S, "question from X")
+    pane.answers("answer for X")
+    idle(pane)
+    assert (_answers_to(C), _answers_to(X)) == (["answer for C"], ["answer for X"])
+    assert not any(MAYBE in text for text in _received(C) + _received(X))
+
+
+@pytest.mark.parametrize("moment", ["before the choice", "before the claim"])
+def test_a_note_read_at_the_last_moment_lets_no_question_past_the_answer_check(
+    pane, together, moment
+):
+    """The check for C's answer was made for the note, not for the question behind it (#1904)."""
+    _ask(C, "question from C")
+    pane.box.deliver_pending(S)
+    pane.answers("answer for C")
+    note = _ask(Y, "just so you know", expect_reply=False)
+    _ask(X, "question from X")
+    _ask(Y, "one more thing", expect_reply=False)
+    provider = inbox_module.provider_manager.get_provider.return_value
+
+    def the_agent_marks_the_note(_terminal_id):
+        db.mark_messages_read(S, [note])
+        return provider if moment == "before the choice" else True
+
+    if moment == "before the choice":
+        inbox_module.provider_manager.get_provider.side_effect = the_agent_marks_the_note
+    else:
+        inbox_module.terminal_service.input_box_is_empty.side_effect = the_agent_marks_the_note
+    assert pane.box.deliver_pending(S) == 0
+    assert len(pane.typed) == 1
+    pane.box.deliver_pending(S)
+    assert pane.typed[-1] == (S, "question from X")
+    pane.answers("answer for X")
+    pane.box.deliver_pending(S)
+    pane.answers("noted")
+    svc.evaluate_completion(S)
+    assert _answers_to(C) == ["answer for C"]
+    assert "answer for C" not in _answers_to(X) and len(_answers_to(X)) == 1
+    assert not any(MAYBE in text for text in _received(C))

@@ -252,12 +252,12 @@ class TestDelivery:
     def test_the_note_does_not_look_like_a_notice(self):
         assert not LATE_NOTE.startswith("[CAO")
 
-    def test_in_a_batch_each_late_message_has_its_own_note(self, rig):
+    def test_one_after_another_each_late_message_has_its_own_note(self, rig):
         rig.queue("first")
         rig.queue("second", sent=SENT + timedelta(hours=3, minutes=10))
         rig.queue("third", sent=SENT + timedelta(minutes=2), sender="sender-2")
         rig.now = SENT + LATE
-        assert rig.deliver(num_messages=0) == 3
+        assert [rig.deliver() for _ in range(3)] == [1, 1, 1]
         third = "[Late message: sent 2026-03-04 05:08 UTC, 3 h 10 min ago] third"
         assert sorted(rig.pane.pastes) == sorted([f"{LATE_NOTE} first", third, "second"])
         assert sorted(event.message for event in rig.events) == ["first", "second", "third"]
