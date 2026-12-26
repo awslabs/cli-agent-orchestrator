@@ -217,6 +217,48 @@ def test_migration_reports_each_named_lossy_field(tmp_path, svc) -> None:
     }
 
 
+@pytest.mark.parametrize("apply", [False, True])
+def test_migration_refuses_all_writes_when_any_note_is_state(
+    tmp_path, svc, apply, monkeypatch
+) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "ordinary")
+    asyncio.run(svc.store("PRIVATE_STATE_CONTENT", scope="global", key="state-note", kind="state"))
+    asyncio.run(svc.store("OTHER_PRIVATE_STATE", scope="global", key="second-state", kind="state"))
+    monkeypatch.setattr(
+        migrate,
+        "write_managed_note",
+        lambda **_kwargs: pytest.fail(
+            "a state note must refuse the whole migration before writing"
+        ),
+    )
+
+    with pytest.raises(ValueError) as refused:
+        _migrate(svc, fixture, apply=apply)
+
+    assert "state-note" in str(refused.value)
+    assert "second-state" in str(refused.value)
+    assert "PRIVATE_STATE_CONTENT" not in str(refused.value)
+    assert "OTHER_PRIVATE_STATE" not in str(refused.value)
+    assert "remove" in str(refused.value).lower() or "exclude" in str(refused.value).lower()
+    assert not (fixture.root / "CAO" / "ordinary.md").exists()
+    assert not (fixture.root / "CAO" / "state-note.md").exists()
+    with svc._get_db_session() as db:
+        assert db.query(VaultNoteModel).count() == 0
+
+
+def test_migration_reports_non_state_kind_loss(tmp_path, svc) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    asyncio.run(svc.store("durable fact", scope="global", key="fact-note", kind="fact"))
+
+    dry_run = _migrate(svc, fixture)
+    applied = _migrate(svc, fixture, apply=True)
+
+    assert dry_run.lossy_fields["fact-note"]["kind"] == 1
+    assert applied.lossy_fields["fact-note"]["kind"] == 1
+    assert applied.migrated == 1
+
+
 def test_typed_relationships_are_written_to_cao_links_and_round_trip(tmp_path, svc) -> None:
     fixture = build_vault_fixture(tmp_path)
     _store(svc, "linked", tags="one,two")

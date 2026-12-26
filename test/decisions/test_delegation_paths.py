@@ -311,7 +311,9 @@ def test_no_mcp_tool_param_or_output_model_has_a_decision_field():
     tools += asyncio.run(scratch._list_tools())
     for tool in tools:
         params = set(tool.parameters.get("properties", {}))
-        leaked = params & decision_fields
+        leaked = params & (
+            decision_fields - {"kind"} if tool.name == "memory_store" else decision_fields
+        )
         assert not leaked, f"{tool.name} takes decision field(s) {sorted(leaked)}"
         output_props = set((tool.output_schema or {}).get("properties", {}))
         leaked = output_props & decision_fields
@@ -328,7 +330,9 @@ def test_no_mcp_tool_param_or_output_model_has_a_decision_field():
             for d in node.decorator_list
         ):
             names = {a.arg for a in node.args.args + node.args.kwonlyargs}
-            leaked = names & decision_fields
+            leaked = names & (
+                decision_fields - {"kind"} if node.name == "memory_store" else decision_fields
+            )
             assert not leaked, f"{node.name} (any branch) takes decision field(s) {sorted(leaked)}"
 
 

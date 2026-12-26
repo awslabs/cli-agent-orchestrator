@@ -467,6 +467,7 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::MemoryDoctor => None,
         CommandId::MemoryDream => None,
         CommandId::MemoryHeal => None,
+        CommandId::MemoryStore => None,
         // HANDOFF, all five — OQ-6. No route exists, and ADR-02 forbids the subprocess that
         // would be the only alternative, so they cannot run captured in-pane at all. The
         // in-process call site is named on each catalog row.

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from cli_agent_orchestrator.clients.database import MemoryMetadataModel
 from cli_agent_orchestrator.services.memory_eligibility import EligibilityRequest, MemoryIdentity
+from cli_agent_orchestrator.services.memory_kind import read_kind
 
 if TYPE_CHECKING:
     from cli_agent_orchestrator.models.memory import Memory
@@ -24,6 +25,33 @@ def has_provider_import_tag(tags: str) -> bool:
 
 def is_provider_import(tags: str, content: str) -> bool:
     return has_provider_import_tag(tags) and PROVIDER_IMPORT_MARKER in content.split("\n## ", 1)[0]
+
+
+class CuratorStateSource:
+    name = "kind.state"
+
+    def __init__(self, service: MemoryService):
+        self._service = service
+
+    def is_enabled(self) -> bool:
+        return True
+
+    def excluded(
+        self, request: EligibilityRequest, candidates: Sequence[MemoryIdentity]
+    ) -> Mapping[MemoryIdentity, str]:
+        excluded = {}
+        for identity in candidates:
+            if identity.source_kind != "native":
+                continue
+            try:
+                path = self._service.get_wiki_path(identity.scope, identity.scope_id, identity.key)
+                kind = read_kind(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                excluded[identity] = "state-unreadable"
+                continue
+            if kind == "state":
+                excluded[identity] = "state-note"
+        return excluded
 
 
 class CuratorImportSource:
