@@ -511,11 +511,14 @@ def test_uninstall_removes_the_older_per_file_link_and_keeps_other_files(rig: Ri
 
 def test_uninstall_dry_run_changes_nothing(rig: Rig) -> None:
     assert rig.run().returncode == 0
-    before = rig.snapshot()
+    before, calls = rig.snapshot(), rig.calls()
     out = rig.run("--uninstall", "--purge-data", "--dry-run")
     assert out.returncode == 0, out.stderr
     assert rig.snapshot() == before
+    assert rig.calls() == calls, "a dry run runs no hermes command"
+    assert (rig.state / "enabled").exists()
     assert "+ rm " in out.stdout
+    assert "+ hermes --profile default plugins disable cao-shelf" in out.stdout
 
 
 def test_uninstall_when_nothing_is_installed_runs_no_hermes_command(rig: Rig) -> None:

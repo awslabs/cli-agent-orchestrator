@@ -18,6 +18,7 @@ This document is the full reference: install, configure, use, troubleshoot and r
 3. Keep this repository checkout. Do not copy only the plugin folder. The plugin loads the
    shared backend package from the sibling folder `shelf-core/`.
 4. Use macOS or Linux. CAO needs tmux or herdr.
+5. Have `python3` on PATH. The installer uses it, also for `--uninstall`.
 
 ## Architecture
 
@@ -120,7 +121,9 @@ it replaces that link with the folder link. Run it again also after you move thi
 | 5 | A `hermes` command failed. |
 
 To install by hand, do the same steps. The `rm` line removes the folder of an older
-install. First check that the folder holds only `plugin.js` (and `.hermes-package.json`).
+install. First check that the folder holds only `plugin.js`, and maybe `.hermes-package.json`
+and `.inputs-sha256`. The `plugin.js` must be a link to a CAO Shelf `desktop/plugin.js`, or a
+copy whose `.hermes-package.json` names `cao-shelf`. The installer makes the same check.
 If you skip it, `ln` makes a link inside the old folder, and the page does not load.
 
 ```bash
