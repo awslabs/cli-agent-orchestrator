@@ -177,7 +177,8 @@ Do these steps from the root of this repository.
    - It checks that `hermes` is on PATH.
    - It links `apps/cao-shelf/hermes` to `~/.hermes/plugins/cao-shelf` (the Python routes).
    - It links `apps/cao-shelf/hermes/desktop` to `~/.hermes/desktop-plugins/cao-shelf` (the page).
-   - It runs `hermes plugins enable cao-shelf`.
+   - It runs `hermes --profile default plugins enable cao-shelf`. The links are in the root
+     home, so it enables the plugin there, also when `hermes profile use` chose another profile.
 
    Add `--cao-url http://127.0.0.1:PORT` when CAO is not on the default address. Add
    `--dry-run` to see the commands and run none. It uses `$HERMES_HOME` when you set it.
@@ -197,12 +198,13 @@ it replaces that link with the folder link. Run it again also after you move thi
 | 2 | Usage: `hermes` missing, shelf-core missing, a bad CAO address, or a path that is not the installer's. Nothing is changed. |
 | 5 | A `hermes` command failed. |
 
-To install by hand, do the same steps:
+To install by hand, do the same steps. If `~/.hermes/desktop-plugins/cao-shelf` is a folder
+from an older install, remove it first.
 
 ```bash
 ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
 ln -sfn "$PWD/apps/cao-shelf/hermes/desktop" ~/.hermes/desktop-plugins/cao-shelf
-hermes plugins enable cao-shelf
+hermes --profile default plugins enable cao-shelf
 ```
 
 Hermes loads the Python routes (`dashboard/plugin_api.py`) at the first request. The page with
@@ -821,7 +823,7 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 | "This session changed, reload" | The conductor or terminals changed. Reload. |
 | Session name refused | Names must match `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`. |
 | 401 on every request | Sign in to Hermes. The plugin routes require a session token. |
-| Page shows but cannot read CAO | Run `hermes plugins enable cao-shelf`, or run the installer again. |
+| Page shows but cannot read CAO | Run `hermes --profile default plugins enable cao-shelf`, or run the installer again. |
 | No CAO Shelf in the sidebar after Reload desktop plugins | `~/.hermes/desktop-plugins/cao-shelf` must be a link to the `desktop` folder, not a folder with a linked `plugin.js`. Run the installer again. |
 | A machine says "The CAO Shelf plugin is not enabled on this machine." | If the plugin is not installed there, set up that machine: [Set up a second machine](#set-up-a-second-machine). If it is installed and enabled (also after you update it), that machine's gateway has not loaded the plugin's methods yet: run `hermes gateway restart` there. The page asks again within about a minute; you do not need to reopen it. Check that the plugin is enabled in the Hermes profile the page calls (see the end of that section). |
 | A machine, or the page, says "Another process on this machine runs this CAO Shelf (pid …)" | A standalone `hermes dashboard` or `hermes serve` and the gateway serve the same Hermes home, and the other one runs its CAO Shelf. Use that machine through its gateway, or stop the other process. The page asks again by itself; see [Limits](#limits). |
@@ -836,8 +838,9 @@ Run the installer with `--uninstall`. It does not remove the files in this repos
 apps/cao-shelf/hermes/install.sh --uninstall
 ```
 
-It runs `hermes plugins disable cao-shelf` and removes the two links. It leaves a link that
-points to another checkout. Settings and history stay in `~/.hermes/plugin-data/cao-shelf`.
+It runs `hermes --profile default plugins disable cao-shelf` and removes the two links, or the
+`plugin.js` link of an older install. It leaves a link that points to another checkout, and does
+not disable that install. Settings and history stay in `~/.hermes/plugin-data/cao-shelf`.
 To remove them too, add `--purge-data`. First make every Hermes process that loaded the plugin
 on this machine exit: `hermes gateway stop` (or restart it), and stop any standalone
 `hermes dashboard` or `hermes serve`. Disabling the plugin does not unload it from a process that
