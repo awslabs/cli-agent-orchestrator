@@ -1,26 +1,36 @@
-"""``cao act``: check what an outward action would make public. Nothing is sent."""
+"""``cao act``: check what an outward action would make public, by your rules. Nothing is sent."""
 
 import json
 import os
 import re
+import sys
+import termios
 from pathlib import Path
 from typing import Any
 
 import click
 
 from cli_agent_orchestrator.services.actions import git_facts, github_facts
+from cli_agent_orchestrator.services.actions import rules as action_rules
+from cli_agent_orchestrator.services.actions.decision import (
+    Context,
+    Decision,
+    changed_lines,
+    decide,
+)
 from cli_agent_orchestrator.services.actions.measure import measure_action
 from cli_agent_orchestrator.services.actions.models import (
+    BROAD_PATTERNS,
     GITHUB_HOST,
     MEASURED_KINDS,
     RESERVED_KINDS,
     ActionIntent,
     Measurement,
 )
+from cli_agent_orchestrator.services.actions.rules import Rules
 from cli_agent_orchestrator.services.actions.text import printable
 from cli_agent_orchestrator.services.config_service import ConfigService
 
-_WORKPLACE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _REPOSITORY = re.compile(r"(?:([A-Za-z0-9.-]+)/)?([A-Za-z0-9-]+/[A-Za-z0-9._-]+)")
 _MAX_TEXT_BYTES = 1024 * 1024
 _SHOWN_FINDINGS = 20
@@ -30,6 +40,14 @@ _TARGET = ("workplace", "host", "base_repo", "base_ref", "push_repo", "destinati
 @click.group()
 def act() -> None:
     """Check what an outward action would make public."""
+
+
+def _start(workplace: str) -> None:
+    """What every command here needs first."""
+    if ConfigService.get("act.enabled") is not True:
+        raise click.UsageError("cao act is off. Switch it on: cao config set act.enabled true")
+    if not action_rules.is_workplace(workplace):
+        raise click.UsageError("--workplace takes lower-case letters, digits, - and _")
 
 
 def _repository(value: str) -> tuple[str, str]:
@@ -55,7 +73,9 @@ def _text(path: Path | None, option: str) -> str | None:
         raise click.UsageError(f"{option} is not UTF-8 text") from None
 
 
-def _document(intent: ActionIntent, result: Measurement) -> dict[str, Any]:
+def _document(
+    intent: ActionIntent, result: Measurement, decision: Decision, rules: Rules
+) -> dict[str, Any]:
     """The versioned JSON answer. A null fact is unknown, and a reason says why."""
     diff, history = result.diff, result.history
     measurement: dict[str, Any] = {
@@ -92,19 +112,41 @@ def _document(intent: ActionIntent, result: Measurement) -> dict[str, Any]:
         "kind": intent.kind,
         "target": {name: printable(getattr(intent, name)) for name in _TARGET},
         "measurement": measurement,
-        "decision": None,
+        "decision": {
+            "answer": decision.answer,
+            "reasons": decision.reasons,
+            "rule": decision.rule
+            and {**vars(decision.rule), "repo": printable(decision.rule.repo)},
+            "rules": rules.status,
+            "trust": "advisory",
+        },
         "reasons": [vars(reason) for reason in result.reasons],
     }
 
 
-def _lines(intent: ActionIntent, answer: dict[str, Any]) -> list[str]:
+def _decision_line(result: Measurement, decision: Decision, rules: Rules) -> str:
+    """The answer and what stands in the way, for a person."""
+    missing = {reason.code for reason in result.reasons if reason.effect == "incomplete"}
+    others = [code for code in decision.reasons if code not in missing]
+    unknown = [code for code in decision.reasons if code in missing]
+    why = [", ".join(others)] if others else []
+    why += [f"not measured: {', '.join(unknown)}"] if unknown else []
+    if decision.rule and decision.rule.max_lines:
+        why.append(f"changed lines: {changed_lines(result)}, limit {decision.rule.max_lines}")
+    if f"rules_{rules.status}" in others:
+        why.append(rules.detail)
+    return " · ".join([f"Decision: {decision.answer}", *why])
+
+
+def _lines(intent: ActionIntent, decision: str, answer: dict[str, Any]) -> list[str]:
     """The same answer for a person."""
     target, facts = answer["target"], answer["measurement"]
     reasons = [f"{r['effect']}: {r['code']} · {r['detail']}" for r in answer["reasons"]]
     blockers = [line for line in reasons if line.startswith("blocker")]
+    look = [line for line in reasons if line.startswith("notice: possible_secret")]
     branches = f"{target['destination_ref']} → {target['base_ref']}"
     # A complete check is not a clear one, so what blocks comes first.
-    lines = [f"Preview · {target['base_repo']} · {branches}", *blockers]
+    lines = [f"Preview · {target['base_repo']} · {branches}", decision, *blockers, *look]
     if intent.title is not None:
         lines.append(f"Title: {printable(intent.title)}")
     if facts["files"] is None:
@@ -127,15 +169,18 @@ def _lines(intent: ActionIntent, answer: dict[str, Any]) -> list[str]:
     if intent.kind == "push_branch":
         answers = {True: "yes", False: "no", None: "unknown"}
         lines.append(f"Fast-forward: {answers[facts['fast_forward']]}")
-    for finding in facts["findings"][:_SHOWN_FINDINGS]:
+    # Keys come first, so a long list can't hide one. A person who is asked has to see every place.
+    findings = sorted(facts["findings"], key=lambda finding: finding["pattern"] in BROAD_PATTERNS)
+    shown = len(findings) if answer["decision"]["answer"] == "ask" else _SHOWN_FINDINGS
+    for finding in findings[:shown]:
         where = finding["source"].replace("_", " ")
         where += f" {finding['path']}" if finding["path"] else ""
         where += f", line {finding['line']}" if finding["line"] else ""
         where += f", commit {finding['commit'][:12]}" if finding["commit"] else ""
         lines.append(f"Secret pattern {finding['pattern']} in {where}")
-    if (more := len(facts["findings"]) - _SHOWN_FINDINGS) > 0:
+    if (more := len(findings) - shown) > 0:
         lines.append(f"{more} more matches; --json lists all")
-    lines += [line for line in reasons if line not in blockers]
+    lines += [line for line in reasons if line not in blockers + look]
     ending = f" · blockers: {len(blockers)}" if blockers else ""
     ending += "" if facts["status"] == "complete" else " · exit 3"
     return [*lines, f"Measurement {facts['status']} · nothing was sent{ending}"]
@@ -168,15 +213,12 @@ def check(
 ) -> None:
     """Measure an action and send nothing. KIND is open_pr or push_branch.
 
-    Exit code 0: everything was measured, and a blocker may still be named. 3: something is
-    unknown. 2: wrong use, or switched off.
+    The decision says what your rules answer: allow, ask or refuse. Exit code 0: everything was
+    measured, whatever the decision is. 3: something is unknown. 2: wrong use, or switched off.
     """
-    if ConfigService.get("act.enabled") is not True:
-        raise click.UsageError("cao act is off. Switch it on: cao config set act.enabled true")
+    _start(workplace)
     if kind not in MEASURED_KINDS + RESERVED_KINDS:
         raise click.UsageError(f"not supported yet; KIND can be {' or '.join(MEASURED_KINDS)}")
-    if not _WORKPLACE.fullmatch(workplace):
-        raise click.UsageError("--workplace takes lower-case letters, digits, - and _")
     host, repo = _repository(repo)
     if kind in MEASURED_KINDS:
         for option, name in (("--base", base), ("--branch", branch)):
@@ -191,7 +233,67 @@ def check(
     with git_facts.LocalRepository(os.getcwd()) as repository:
         remote_reader = github_facts.read_target if online else None
         result = measure_action(intent, repository, remote_reader, local_base=local_base)
-    answer = _document(intent, result)
-    click.echo(json.dumps(answer) if as_json else "\n".join(_lines(intent, answer)))
+    rules = action_rules.load_rules(workplace)
+    decision = decide(intent, result, rules, Context())
+    answer = _document(intent, result, decision, rules)
+    text = _decision_line(result, decision, rules)
+    click.echo(json.dumps(answer) if as_json else "\n".join(_lines(intent, text, answer)))
     if not result.complete:
         raise click.exceptions.Exit(3)
+
+
+def _is_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _forget_typed_input() -> None:
+    """Drop what was typed before the rules were on the screen."""
+    termios.tcflush(sys.stdin, termios.TCIFLUSH)
+
+
+def _ask(shown: Rules) -> bool:
+    click.echo(f"Workplace   {shown.workplace}")
+    for line in action_rules.render_rules(shown):
+        click.echo(line)
+    click.echo("A secret, a missing fact or a change in .github is never allowed by a rule.")
+    click.echo("This is advisory: a program that runs as your user could go around it.")
+    _forget_typed_input()
+    answer: str = click.prompt("Type yes to confirm these rules", default="no", show_default=False)
+    return answer.strip().lower() == "yes"
+
+
+@act.command()
+@click.argument("action", required=False, type=click.Choice(["confirm"]))
+@click.option("--workplace", required=True, help="Short name of your workplace.")
+def rules(action: str | None, workplace: str) -> None:
+    """Show your rules for a workplace, or confirm them.
+
+    Rules are a file that you write. They allow nothing until you run `cao act rules confirm` in a
+    terminal, and nothing again after the file changed.
+    """
+    _start(workplace)
+    if action is None:
+        found = action_rules.load_rules(workplace)
+        click.echo(f"Rules file  {printable(str(found.path))}")
+        active = (
+            ""
+            if found.status == "confirmed"
+            else " No rule is active, so nothing is allowed without a question."
+        )
+        click.echo(f"Status      {found.status}: {found.detail}.{active}")
+        if found.status == "missing":
+            click.echo(
+                f"To allow something, make its folder and write it, like this:\n{action_rules.EXAMPLE}"
+            )
+        elif found.status in ("confirmed", "unconfirmed", "changed"):
+            click.echo("\n".join(action_rules.render_rules(found)))
+        return
+    if not _is_terminal():
+        raise click.UsageError("confirm needs a terminal, so that a person reads the rules")
+    try:
+        confirmed = action_rules.confirm_rules(workplace, _ask)
+    except action_rules.RulesError as error:
+        raise click.ClickException(str(error)) from None
+    if not confirmed:
+        raise click.ClickException("not confirmed; nothing changed")
+    click.echo("Confirmed · advisory")

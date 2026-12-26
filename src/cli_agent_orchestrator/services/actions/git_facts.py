@@ -37,6 +37,13 @@ MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 RENAME_LIMIT = 1_000
 _BATCH_BYTES = 8 * 1024 * 1024
 
+# What a text scan doesn't cover. A person can look at a file, but not easily at commit data.
+_OPAQUE = {
+    "content_opaque": "some outgoing files are not plain UTF-8 text and were not fully scanned",
+    "lfs_pointer": "a Git LFS pointer goes out; the file behind it was not looked at",
+    "commit_opaque": "the data of an outgoing commit is not plain UTF-8 text",
+}
+
 _OID = re.compile(r"[0-9a-f]{40}")
 _LFS_POINTER = b"version https://git-lfs.github.com/spec/"
 _OPTIONS = (
@@ -98,13 +105,14 @@ def _fields(output: bytes) -> list[bytes]:
     return output.split(b"\0")[:-1]
 
 
-def _text(content: bytes) -> tuple[str, bool]:
-    """The content as text, and whether a text scan covers all of it."""
-    plain = b"\0" not in content and not content.startswith(_LFS_POINTER)
+def _text(content: bytes) -> tuple[str, str]:
+    """The content as text, and the code of what a text scan leaves open, or an empty string."""
+    if content.startswith(_LFS_POINTER):
+        return content.decode("utf-8", "replace"), "lfs_pointer"
     try:
-        return content.decode("utf-8"), plain
+        return content.decode("utf-8"), "content_opaque" if b"\0" in content else ""
     except UnicodeDecodeError:
-        return content.decode("utf-8", "replace"), False
+        return content.decode("utf-8", "replace"), "content_opaque"
 
 
 def _matches(text: str) -> list[tuple[str, int, bytes]]:
@@ -277,9 +285,10 @@ class LocalRepository:
         findings: list[Finding] = []
         found: dict[str, list[tuple[str, int, bytes]]] = {}
         for oid, kind, content in self._contents([*commits, *files], incomplete):
-            text, plain = _text(content)
-            if not plain:
-                incomplete("content_opaque", "some outgoing content is not plain UTF-8 text")
+            text, gap = _text(content)
+            if gap:
+                gap = "commit_opaque" if kind == "commit" else gap
+                incomplete(gap, _OPAQUE[gap])
             if kind == "commit":
                 names = sorted({name for name, _ in find_patterns(text)})
                 findings += [Finding(name, "commit", oid) for name in names]

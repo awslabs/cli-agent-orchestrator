@@ -3,13 +3,17 @@
 ## What exists
 
 `cao act check` measures a push or a pull request before it is sent: files and lines, outgoing
-commits, secret patterns, `.github` changes and the state of the target. It sends nothing. The
-code is in `src/cli_agent_orchestrator/services/actions/`. See [outward actions](../act.md).
+commits, secret patterns, `.github` changes and the state of the target. It ends in a decision by
+your own rules: allow, ask or refuse. `cao act rules` shows and confirms these rules. Nothing is
+sent. The code is in `src/cli_agent_orchestrator/services/actions/`. See [outward actions](../act.md).
 
 ## How a user reaches it
 
 `cao act check open_pr` or `cao act check push_branch`, in a clone. It is off until
 `cao config set act.enabled true`. It needs no `cao-server`. `--online` makes one read with `gh`.
+
+`cao act rules --workplace NAME` shows where the rules file is and what it says. Write the file by
+hand, then run `cao act rules confirm --workplace NAME` in a terminal and type `yes`.
 
 ## How to drive it
 
@@ -28,6 +32,7 @@ Output, with exit code 3:
 
 ```text
 Preview · acme/shop · fix/login → main
+Decision: refuse · branch_owner_unknown · not measured: offline, base_assumed
 1 file, about +1 −0 against local main
 Outgoing commits: 1
 Secret scan: nothing found so far, but not everything was scanned
@@ -41,7 +46,18 @@ Measurement incomplete · nothing was sent · exit 3
 ## What usually lies
 
 - Symptom: exit code 0, but the push must not go out. Cause: 0 says that everything was measured,
-  and a complete check can hold a blocker (`cli/commands/act.py`, `check`). Fix: read the reasons.
+  and a complete check can hold a blocker (`cli/commands/act.py`, `check`). Fix: read the decision.
+- Symptom: a rule covers the action, but the decision is not `allow`. Cause: a refusal and a change in
+  `.github` come before every rule, and a file that changed after the confirmation has no active
+  rules (`services/actions/decision.py`, `decide`). Fix: read the codes after the decision.
+- Symptom: a change with an image asks although a rule covers it. Cause: CAO can't read the file, so
+  a person has to look (`services/actions/decision.py`, `FILE_GAPS`). With a blocker or another
+  missing fact it refuses. Fix: none; look at the file.
+- Symptom: ordinary code such as `token = read()` asks as `possible_secret`, although a rule covers
+  it. Cause: `bearer_token` and `secret_assignment` are broad (`services/actions/models.py`,
+  `BROAD_PATTERNS`). Fix: none; look at each place. A pattern that is not in this list refuses.
+- Symptom: a push is always refused. Cause: CAO doesn't record yet who opened a branch
+  (`branch_owner_unknown`). Fix: none yet.
 - Symptom: a secret is reported in a line you didn't touch. Cause: the file is new at that path, for
   example renamed, or a line of the same match changed (`services/actions/git_facts.py`,
   `scan_outgoing_history`). Fix: look at the line.

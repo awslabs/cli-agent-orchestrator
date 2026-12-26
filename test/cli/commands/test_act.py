@@ -6,16 +6,27 @@ Nothing here uses the network. Fake credentials are put together at run time.
 import hashlib
 import json
 import os
+import pty
+import select
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
+from cli_agent_orchestrator.cli.commands import act as act_command
 from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.services.actions import git_facts
+from cli_agent_orchestrator.services.actions import rules as action_rules
 from cli_agent_orchestrator.services.actions.measure import measure_action
-from cli_agent_orchestrator.services.actions.models import ActionIntent, Unmeasured
+from cli_agent_orchestrator.services.actions.models import (
+    ActionIntent,
+    RemoteFacts,
+    RemoteRef,
+    Unmeasured,
+)
 from cli_agent_orchestrator.services.config_service import ConfigService
 
 SECRET = "AKIA" + "ABCDEFGHIJKLMNOP"
@@ -68,6 +79,7 @@ def repo(tmp_path, monkeypatch) -> Repo:
     for name in [name for name in os.environ if name.startswith("GH_")]:
         monkeypatch.delenv(name)
     ConfigService.set("act.enabled", True)
+    monkeypatch.setattr(action_rules, "CAO_HOME_DIR", tmp_path / "cao")
     clone = Repo(tmp_path / "clone", home)
     clone.path.mkdir()
     clone.git("init", "-q", "-b", "main")
@@ -218,6 +230,43 @@ def test_a_caller_that_names_a_fork_gets_not_supported_and_nothing_is_read():
     assert not result.complete and result.scan == "incomplete"
 
 
+@pytest.mark.parametrize("kind", ["open_pr", "push_branch"])
+@pytest.mark.parametrize(
+    "part, state",
+    [(part, state) for part in ("base", "destination") for state in ("unknown", "absent")]
+    + [("base", "present"), ("destination", "present"), ("pull_request", "unknown")],
+)
+def test_a_branch_counts_only_if_github_says_that_it_is_there(repo, kind, part, state):
+    # ``read_target`` never answers like this. Another reader must not get a complete result.
+    main = repo.oid("main")
+    intent = ActionIntent(
+        *("shop", kind, "github.com", "acme/shop", "main", "acme/shop", "fix/login", "HEAD")
+    )
+    there = RemoteRef("present", main)
+    good = {
+        "base": there,
+        "destination": there if kind == "push_branch" else RemoteRef("absent"),
+        "pull_request": "none",
+    }
+
+    def measure(facts):
+        with git_facts.LocalRepository(str(repo.path)) as reader:
+            return measure_action(intent, reader, lambda intent: RemoteFacts(**facts))
+
+    result = measure(good)
+    assert result.complete and result.base_oid == main
+    # An id without "present", or "present" without an id.
+    bad = (
+        state if part == "pull_request" else RemoteRef(state, None if state == "present" else main)
+    )
+    result = measure(good | {part: bad})
+    assert not result.complete
+    assert "github_reply_invalid" in [reason.code for reason in result.reasons]
+    assert (result.base_oid is None) == (part == "base")
+    if part == "destination":
+        assert result.fast_forward is None
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -255,7 +304,13 @@ def test_offline_counts_against_the_local_base_and_calls_nothing(repo, gh, tmp_p
     assert (facts["commits"], facts["scan"]) == (1, "incomplete")
     assert (facts["scan_coverage"], facts["findings"]) == ("incomplete", [])
     assert codes(answer) == {"offline", "base_assumed"}
-    assert answer["decision"] is None
+    assert answer["decision"] == {
+        "answer": "refuse",
+        "reasons": ["offline", "base_assumed"],
+        "rule": None,
+        "rules": "missing",
+        "trust": "advisory",
+    }
 
 
 def test_offline_without_a_base_knows_no_size(repo, tmp_path):
@@ -272,6 +327,7 @@ def test_the_text_output(repo, tmp_path):
     args = (*TARGET, "--local-base", "origin/main", "--title-file", str(tmp_path / "t"))
     assert run("open_pr", *args, exit_code=3).output.splitlines() == [
         "Preview · acme/shop · fix/login → main",
+        "Decision: refuse · not measured: offline, base_assumed",
         "Title: Fix the login\\n",
         "1 file, about +2 −1 against local origin/main",
         "Outgoing commits: 1",
@@ -288,14 +344,15 @@ def test_what_blocks_is_shown_first_and_counted_last(repo, gh, tmp_path):
     repo.commit("add", {"conf.txt": f"{SECRET}\n"})
     gh.says(repo.oid("main"))
     lines = run("push_branch", *TARGET, "--online", exit_code=0).output.splitlines()
-    assert [line.split(" · ")[0] for line in lines[1:3]] == [
+    assert lines[1] == ("Decision: refuse · secret_found, destination_absent, branch_owner_unknown")
+    assert [line.split(" · ")[0] for line in lines[2:4]] == [
         "blocker: secret_found",
         "blocker: destination_absent",
     ]
     assert "2 files, about +3 −1 against GitHub's main" in lines
     assert "Secret scan: 1 added" in lines and "Fast-forward: unknown" in lines
     assert lines[-1] == "Measurement complete · nothing was sent · blockers: 2"
-    assert sum("secret_found" in line for line in lines) == 1
+    assert sum(line.startswith("blocker: secret_found") for line in lines) == 1
 
 
 def test_a_local_revision_named_github_is_not_a_read_of_github(repo, gh, tmp_path):
@@ -494,7 +551,8 @@ def test_a_failed_read_is_unknown_even_with_a_full_reply(repo, gh, tmp_path):
     gh.says(repo.oid("main"))
     gh.exit_file.write_text("1")
     _, answer = check("open_pr", tmp_path, "--online")
-    assert "github_read_failed" in codes(answer)
+    # One cause has one code.
+    assert [code for code in codes(answer) if "github" in code] == ["github_read_failed"]
     assert answer["measurement"]["destination"] == "unknown"
 
 
@@ -689,15 +747,29 @@ def test_a_binary_file_has_no_line_count_and_is_not_zero(repo, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "content",
-    ["version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n", b"caf\xe9\n"],
-    ids=["lfs-pointer", "latin-1"],
+    "content, code",
+    [
+        ("version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n", "lfs_pointer"),
+        (b"caf\xe9\n", "content_opaque"),
+        (b"text\0more\n", "content_opaque"),
+    ],
+    ids=["lfs-pointer", "latin-1", "nul"],
 )
-def test_content_that_a_text_scan_does_not_cover_is_incomplete(repo, tmp_path, content):
+def test_content_that_a_text_scan_does_not_cover_is_incomplete(repo, tmp_path, content, code):
     repo.commit("data", {"data": content})
     _, answer = check("open_pr", tmp_path, *base_args())
-    assert "content_opaque" in codes(answer)
+    assert codes(answer) & {"lfs_pointer", "content_opaque", "commit_opaque"} == {code}
     assert answer["measurement"]["scan"] == "incomplete"
+
+
+def test_a_commit_message_that_is_no_text_has_its_own_reason(repo, tmp_path):
+    message = tmp_path / "message"
+    message.write_bytes(b"caf\xe9\n")
+    repo.git(
+        "-c", "i18n.commitEncoding=latin1", "commit", "-q", "--allow-empty", "-F", str(message)
+    )
+    _, answer = check("open_pr", tmp_path, *base_args())
+    assert codes(answer) & {"content_opaque", "commit_opaque"} == {"commit_opaque"}
 
 
 # --- Secrets ---------------------------------------------------------------------------------
@@ -1241,3 +1313,336 @@ def test_every_git_call_is_a_known_read_with_the_safe_settings(repo, tmp_path, m
         assert env["GIT_ALLOW_PROTOCOL"] == "" and env["GIT_NO_LAZY_FETCH"] == "1"
         if args[0] == "diff-tree":
             assert "--no-ext-diff" in args
+
+
+# --- The rules and the decision ----------------------------------------------------------------
+
+
+RULE = {"allow": "open_pr", "repo": "acme/shop", "max_lines": 3}
+
+
+def write_rules(tmp_path: Path, *rules: dict, confirm: bool = True) -> Path:
+    path = tmp_path / "cao" / "act" / "shop" / "rules.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "rules": list(rules)}))
+    if confirm:
+        assert action_rules.confirm_rules("shop", lambda shown: True)
+    return path
+
+
+def decision(tmp_path: Path, *extra: str, kind: str = "open_pr", code: int = 0) -> dict:
+    exit_code, answer = check(kind, tmp_path, *extra)
+    assert exit_code == code
+    return answer["decision"]
+
+
+def text_line(tmp_path: Path, *extra: str) -> str:
+    args = ("open_pr", *TARGET, "--title-file", str(tmp_path / "title.txt"), *extra)
+    return run(*args).output.splitlines()[1]
+
+
+def test_a_confirmed_rule_allows_up_to_its_limit(repo, gh, tmp_path):
+    gh.says(repo.oid("main"))
+    write_rules(tmp_path, RULE)
+    assert decision(tmp_path, "--online") == {
+        "answer": "allow",
+        "reasons": ["rule_matched"],
+        "rule": {"kind": "open_pr", "repo": "acme/shop", "max_lines": 3},
+        "rules": "confirmed",
+        "trust": "advisory",
+    }
+    line = "changed lines: 3, limit 3"
+    assert text_line(tmp_path, "--online") == f"Decision: allow · rule_matched · {line}"
+    write_rules(tmp_path, {**RULE, "max_lines": 2})
+    assert decision(tmp_path, "--online")["reasons"] == ["over_limit"]
+    line = "changed lines: 3, limit 2"
+    assert text_line(tmp_path, "--online") == f"Decision: ask · over_limit · {line}"
+
+
+def test_without_rules_or_after_a_change_everything_asks(repo, gh, tmp_path):
+    gh.says(repo.oid("main"))
+    assert decision(tmp_path, "--online")["reasons"] == ["rules_missing"]
+    path = write_rules(tmp_path, RULE, confirm=False)
+    assert decision(tmp_path, "--online")["reasons"] == ["rules_unconfirmed"]
+    write_rules(tmp_path, RULE)
+    path.write_text(path.read_text() + " ")
+    answer = decision(tmp_path, "--online")
+    assert (answer["answer"], answer["reasons"]) == ("ask", ["rules_changed"])
+    assert text_line(tmp_path, "--online") == (
+        "Decision: ask · rules_changed · the rules changed after you confirmed them"
+    )
+    write_rules(tmp_path, {**RULE, "repo": "acme/other"})
+    assert decision(tmp_path, "--online")["reasons"] == ["no_rule"]
+
+
+def test_a_rule_does_not_help_when_a_fact_is_missing(repo, gh, tmp_path):
+    write_rules(tmp_path, RULE)
+    answer = decision(tmp_path, "--local-base", "origin/main", code=3)
+    assert (answer["answer"], answer["reasons"]) == ("refuse", ["offline", "base_assumed"])
+    assert text_line(tmp_path) == "Decision: refuse · not measured: offline, base_unknown"
+
+
+def test_an_image_asks_and_says_what_was_not_read(repo, gh, tmp_path):
+    gh.says(repo.oid("main"))
+    write_rules(tmp_path, {**RULE, "max_lines": 9000})
+    repo.commit("image", {"image.bin": b"\0\1\2"})
+    answer = decision(tmp_path, "--online", code=3)
+    assert (answer["answer"], answer["rule"]) == ("ask", None)
+    assert answer["reasons"] == ["lines_unknown", "content_opaque"]
+    assert text_line(tmp_path, "--online") == (
+        "Decision: ask · not measured: lines_unknown, content_opaque"
+    )
+    # Anything else that is missing or wrong still refuses, and the file is named with it.
+    assert decision(tmp_path, *base_args(), code=3)["answer"] == "refuse"
+    repo.commit("key", {"conf.txt": f"{SECRET}\n"})
+    answer = decision(tmp_path, "--online", code=3)
+    assert answer["answer"] == "refuse" and "secret_found" in answer["reasons"]
+
+
+def test_an_lfs_pointer_asks_and_says_that_the_file_was_not_looked_at(repo, gh, tmp_path):
+    gh.says(repo.oid("main"))
+    pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n"
+    repo.commit("data", {"data": pointer})
+    write_rules(tmp_path, {**RULE, "max_lines": 9000})
+    answer = decision(tmp_path, "--online", code=3)
+    assert (answer["answer"], answer["reasons"]) == ("ask", ["lfs_pointer"])
+    args = ("open_pr", *TARGET, "--title-file", str(tmp_path / "title.txt"), "--online")
+    assert "the file behind it was not looked at" in run(*args, exit_code=3).output
+
+
+def test_a_file_that_is_too_large_to_scan_refuses(repo, gh, tmp_path, monkeypatch):
+    gh.says(repo.oid("main"))
+    monkeypatch.setattr(git_facts, "MAX_OBJECT_BYTES", 1000)
+    repo.commit("image", {"image.bin": b"\0" * 2000})
+    answer = decision(tmp_path, "--online", code=3)
+    assert answer["answer"] == "refuse" and "scan_limit" in answer["reasons"]
+
+
+def test_a_rule_never_covers_a_secret_or_a_change_in_github(repo, gh, tmp_path):
+    gh.says(repo.oid("main"))
+    write_rules(tmp_path, {**RULE, "max_lines": 9000})
+    repo.commit("ci", {".github/ci.yml": "on: pull_request\n"})
+    answer = decision(tmp_path, "--online")
+    assert (answer["answer"], answer["reasons"]) == ("ask", ["protected_path"])
+    repo.commit("key", {"conf.txt": f"{SECRET}\n"})
+    answer = decision(tmp_path, "--online")
+    assert (answer["answer"], answer["reasons"]) == ("refuse", ["secret_found"])
+
+
+LOOKALIKE = "tok" + "en = read_the_file(path)"
+
+
+def ask_text(tmp_path, code: int = 0) -> str:
+    args = ("open_pr", *TARGET, "--title-file", str(tmp_path / "title.txt"), "--online")
+    return run(*args, exit_code=code).output
+
+
+def test_a_lookalike_asks_in_plain_words_and_lists_every_place(repo, gh, tmp_path):
+    gh.says(repo.oid("main"))
+    write_rules(tmp_path, {**RULE, "max_lines": 9000})
+    commit = repo.commit("code", {"a.py": f"{LOOKALIKE}\n" * 23})
+    answer = decision(tmp_path, "--online")
+    assert (answer["answer"], answer["reasons"]) == ("ask", ["possible_secret"])
+    assert answer["rule"] is None
+    lines = ask_text(tmp_path).splitlines()
+    assert lines[1:3] == [
+        "Decision: ask · possible_secret",
+        "notice: possible_secret · this looks like a secret, but can be ordinary code; "
+        "look at each place listed",
+    ]
+    places = [line for line in lines if line.startswith("Secret pattern")]
+    where = f"commit {commit[:12]}"
+    assert places == [
+        f"Secret pattern bearer_token in file a.py, line {n}, {where}" for n in range(1, 24)
+    ]
+    assert "more matches" not in "\n".join(lines) and "read_the_file" not in "\n".join(lines)
+    assert sum("possible_secret ·" in line for line in lines) == 1
+
+
+def test_a_key_among_many_lookalikes_refuses_and_is_listed_first(repo, gh, tmp_path):
+    gh.says(repo.oid("main"))
+    write_rules(tmp_path, {**RULE, "max_lines": 9000})
+    repo.commit("code", {"a.py": f"{LOOKALIKE}\n" * 23, "b.py": f"{SECRET}\n"})
+    answer = decision(tmp_path, "--online")
+    assert (answer["answer"], answer["reasons"]) == ("refuse", ["secret_found"])
+    lines = ask_text(tmp_path).splitlines()
+    assert [line.split(" · ")[0] for line in lines[2:4]] == [
+        "blocker: secret_found",
+        "notice: possible_secret",
+    ]
+    places = [line for line in lines if line.startswith("Secret pattern")]
+    assert "aws_access_key in file b.py" in places[0] and len(places) == 20
+    assert "4 more matches; --json lists all" in lines
+
+
+def test_a_key_inside_a_lookalike_refuses(repo, gh, tmp_path):
+    gh.says(repo.oid("main"))
+    line = "tok" + f"en = {OTHER_SECRET}\n"
+    repo.commit("key", {"a.py": line})
+    assert decision(tmp_path, "--online")["reasons"] == ["secret_found"]
+    repo.git("reset", "-q", "--hard", "HEAD~1")
+    for part in ("title", "body"):
+        _, answer = check("open_pr", tmp_path, "--online", **{part: line})
+        assert answer["decision"]["reasons"] == ["secret_found"]
+        _, answer = check("open_pr", tmp_path, "--online", **{part: LOOKALIKE})
+        assert answer["decision"]["reasons"] == ["possible_secret"]
+
+
+def test_a_lookalike_in_a_commit_message_asks_and_in_a_name_refuses(repo, gh, tmp_path):
+    gh.says(repo.oid("main"))
+    repo.commit(LOOKALIKE, {})
+    assert decision(tmp_path, "--online")["reasons"] == ["possible_secret"]
+    name = (
+        "x/tok" + "en=read_the_file_now"
+    )  # A name goes to GitHub with the read, so it is not sent.
+    answer = decision(tmp_path, "--online", "--branch", name, code=3)
+    assert answer["answer"] == "refuse" and "target_not_checked" in answer["reasons"]
+
+
+def test_a_match_that_was_there_before_is_shown_and_does_not_refuse(scan, tmp_path):
+    write_rules(tmp_path, RULE)
+    facts = scan({"a.txt": f"{SECRET}\n"}, {"a.txt": f"{SECRET}\nmore\n"})
+    assert facts["matches_before"] == 1
+    assert decision(tmp_path, "--online")["answer"] == "allow"
+    (tmp_path / "title.txt").write_text("t")
+    args = ("open_pr", *TARGET, "--title-file", str(tmp_path / "title.txt"), "--online")
+    assert "matches that were there before: 1" in run(*args, exit_code=0).output
+
+
+def test_a_push_is_refused_because_the_branch_owner_is_not_known(repo, gh, tmp_path):
+    gh.says(repo.oid("main"), destination=repo.oid("main"))
+    write_rules(tmp_path, {"allow": "push_branch", "repo": "acme/shop"})
+    answer = decision(tmp_path, "--online", kind="push_branch")
+    assert (answer["answer"], answer["reasons"]) == ("refuse", ["branch_owner_unknown"])
+
+
+def test_an_action_that_is_not_supported_yet_is_refused(repo, gh, tmp_path):
+    args = ("comment", "--workplace", "shop", "--repo", "acme/shop", "--json")
+    answer = json.loads(run(*args, exit_code=3).stdout)["decision"]
+    assert (answer["answer"], answer["reasons"]) == ("refuse", ["kind_not_supported"])
+
+
+def rules_command(*args: str, exit_code: int = 0, **options) -> str:
+    result = CliRunner().invoke(cli, ["act", "rules", *args], **options)
+    assert result.exit_code == exit_code, result.output
+    return result.output
+
+
+def test_the_rules_command_shows_the_file_and_its_state(repo, tmp_path):
+    output = rules_command("--workplace", "shop")
+    path = tmp_path / "cao" / "act" / "shop" / "rules.json"
+    assert f"Rules file  {path}\nStatus      missing: there is no rules file." in output
+    assert "nothing is allowed without a question" in output
+    assert action_rules.EXAMPLE in output
+    assert not (tmp_path / "cao").exists()  # Showing writes nothing.
+    write_rules(tmp_path, RULE, confirm=False)
+    sentence = "Allow opening a pull request in acme/shop, up to 3 added plus deleted lines"
+    output = rules_command("--workplace", "shop")
+    assert "unconfirmed" in output and "No rule is active" in output and sentence in output
+    write_rules(tmp_path, RULE)
+    output = rules_command("--workplace", "shop")
+    assert "confirmed" in output and "No rule is active" not in output and sentence in output
+    path.write_text("{")
+    output = rules_command("--workplace", "shop")
+    assert "Status      invalid: the rules file is not valid: it is not JSON" in output
+    assert "Allow" not in output
+
+
+def test_the_rules_command_is_off_with_the_setting(repo, tmp_path):
+    ConfigService.set("act.enabled", False)
+    write_rules(tmp_path, RULE)
+    for args in ((), ("confirm",)):
+        assert "act.enabled" in rules_command(*args, "--workplace", "shop", exit_code=2)
+    ConfigService.set("act.enabled", True)
+    rules_command("--workplace", "../shop", exit_code=2)
+    rules_command("delete", "--workplace", "shop", exit_code=2)
+
+
+def test_confirming_without_a_terminal_is_refused(repo, tmp_path):
+    path = write_rules(tmp_path, RULE, confirm=False)
+    output = rules_command("confirm", "--workplace", "shop", input="yes\n", exit_code=2)
+    assert "needs a terminal" in output
+    assert not path.with_name("confirmed.json").exists()
+
+
+@pytest.fixture
+def terminal(monkeypatch) -> None:
+    """Let the test runner's input pass for a terminal."""
+    monkeypatch.setattr(act_command, "_is_terminal", lambda: True)
+    monkeypatch.setattr(act_command, "_forget_typed_input", lambda: None)
+
+
+@pytest.mark.parametrize("typed", ["", "y", "no", "yes please", "\x04"])
+def test_only_a_typed_yes_confirms(repo, tmp_path, terminal, typed):
+    path = write_rules(tmp_path, RULE, confirm=False)
+    rules_command("confirm", "--workplace", "shop", input=f"{typed}\n", exit_code=1)
+    assert not path.with_name("confirmed.json").exists()
+
+
+def test_confirming_shows_every_rule_and_says_that_it_is_advisory(repo, tmp_path, terminal):
+    assert "there is no rules file" in rules_command("confirm", "--workplace", "shop", exit_code=1)
+    write_rules(tmp_path, RULE, {"allow": "push_branch", "repo": "acme/blog"}, confirm=False)
+    output = rules_command("confirm", "--workplace", "shop", input="yes\n")
+    before, after = output.split("Type yes to confirm these rules")
+    assert "Workplace   shop" in before
+    assert "Allow opening a pull request in acme/shop, up to 3 added plus deleted lines" in before
+    assert "Allow a push to a branch in acme/blog, of any size" in before
+    assert "This is advisory" in before and "Confirmed · advisory" in after
+    assert action_rules.load_rules("shop").status == "confirmed"
+
+
+def test_confirming_in_a_real_terminal(tmp_path):
+    home = tmp_path / "home"
+    path = home / "cao" / "act" / "shop" / "rules.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"version": 1, "rules": [RULE]}))
+    (home / "cao" / "settings.json").write_text('{"act": {"enabled": true}}')
+    environment = {**os.environ, "HOME": str(home), "CAO_HOME_DIR": str(home / "cao")}
+    main = "from cli_agent_orchestrator.cli.main import cli; cli()"
+    command = [sys.executable, "-c", main, "act", "rules", "confirm", "--workplace", "shop"]
+
+    controller, terminal = pty.openpty()
+    try:
+        # A person has to see the rules and to type: one of the two is not enough.
+        unseen = subprocess.run(
+            command, stdin=terminal, capture_output=True, env=environment, timeout=20
+        )
+        piped = subprocess.run(
+            command,
+            input=b"yes\n",
+            stdout=terminal,
+            stderr=subprocess.PIPE,
+            env=environment,
+            timeout=20,
+        )
+        for refused in (unseen, piped):
+            assert refused.returncode == 2 and b"needs a terminal" in refused.stderr
+        assert not path.with_name("confirmed.json").exists()
+
+        def answer(early: bytes, late: bytes) -> tuple[int, bytes]:
+            """Type ``early`` before the rules are shown and ``late`` after the question."""
+            os.write(controller, early)
+            process = subprocess.Popen(
+                command, stdin=terminal, stdout=terminal, stderr=terminal, env=environment
+            )
+            seen, asked, deadline = b"", False, time.monotonic() + 60
+            while process.poll() is None and time.monotonic() < deadline:
+                if select.select([controller], [], [], 0.1)[0]:
+                    seen += os.read(controller, 4096)
+                if b"Type yes" in seen and not asked:
+                    asked = True
+                    os.write(controller, late)
+            while select.select([controller], [], [], 0.1)[0]:
+                seen += os.read(controller, 4096)
+            return process.wait(10), seen
+
+        code, seen = answer(b"yes\n", b"no\n")
+        assert code == 1 and b"not confirmed" in seen
+        assert not path.with_name("confirmed.json").exists()
+        code, seen = answer(b"", b"yes\n")
+        assert code == 0 and b"Confirmed" in seen
+    finally:
+        os.close(controller)
+        os.close(terminal)
+    receipt = json.loads(path.with_name("confirmed.json").read_text())
+    assert receipt["workplace"] == "shop" and b"up to 3 added plus deleted lines" in seen

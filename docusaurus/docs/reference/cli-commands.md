@@ -46,7 +46,7 @@ cao --version           # Show version
 | `cao workplace` | Set CAO up to work through a list (init). See [the backlog](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/backlog.md#set-it-up-with-three-commands) |
 | `cao update` | Update CAO to the latest version |
 | `cao decisions` | Manage launch decisions (status, set, tier, off, enable, list, match, …) |
-| `cao act` | Check what a push or a pull request would make public (check) |
+| `cao act` | Check what a push or a pull request would make public, by your rules (check, rules) |
 | `cao fleet` | Inspect and tear down a *remote* fleet's workers (status, shutdown) |
 | `cao worker` | Talk to one worker in a remote fleet (list, status, send, sessions, attach, logs, release) |
 | `cao flow` | **[Deprecated]** Alias for `schedule` |
@@ -551,8 +551,10 @@ output, the exit codes and the limits.
 | Subcommand | What it does |
 |------------|--------------|
 | `check KIND --workplace NAME --repo OWNER/NAME [OPTIONS]` | Measure `open_pr` or `push_branch` and send nothing |
+| `rules [confirm] --workplace NAME` | Show your rules for a workplace, or confirm them in a terminal |
 
 ```bash
+cao act rules --workplace shop
 cao act check open_pr --workplace shop --repo acme/shop --base main --local-base origin/main \
   --branch fix/login --title-file title.txt --body-file body.txt
 cao act check push_branch --workplace shop --repo acme/shop --base main --branch fix/login --online
