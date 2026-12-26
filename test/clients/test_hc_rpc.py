@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from cli_agent_orchestrator.backends.base import TerminalBackendError
+from cli_agent_orchestrator.backends.base import TerminalBackendError, TerminalReplyTimeoutError
 from cli_agent_orchestrator.clients import hc_rpc
 from cli_agent_orchestrator.clients.hc_rpc import (
     HcProtocolError,
@@ -248,6 +248,7 @@ def test_request_lost_after_write_is_not_not_sent(fake_hc, monkeypatch):
     with pytest.raises(TerminalBackendError, match="lost terminal.send") as raised:
         client.call("terminal.send", {})
     assert not isinstance(raised.value, HcNotSentError)
+    assert not isinstance(raised.value, TerminalReplyTimeoutError)
     client.close()
 
 
@@ -256,7 +257,7 @@ def test_request_unanswered_before_the_timeout_is_not_not_sent(fake_hc):
     from cli_agent_orchestrator.clients.hc_rpc import HcNotSentError
 
     client = HcRpcClient("cao")
-    with pytest.raises(TerminalBackendError, match="lost hold") as raised:
+    with pytest.raises(TerminalReplyTimeoutError, match="lost hold") as raised:
         client.call("hold", {}, timeout=0.5)
     assert not isinstance(raised.value, HcNotSentError)
     client.close()

@@ -138,10 +138,13 @@ If only the page is on, Hermes does not import the Python, and the page cannot r
 
 ## Configuration
 
-The Hermes plugin has no Settings panel in the page. Settings are stored in
-`plugin-data/cao-shelf/config.json` under the Hermes home (default
-`~/.hermes/plugin-data/cao-shelf/config.json`) and are read and written through the
-plugin's HTTP routes:
+Change the settings in the page: click **Settings** under the cards, edit the fields and
+click **Save**. **Settings** stays on when CAO is not reachable, so you can fix a wrong
+address. A value out of range is refused, and the page shows why.
+
+Settings are stored in `plugin-data/cao-shelf/config.json` under the Hermes home (default
+`~/.hermes/plugin-data/cao-shelf/config.json`). The page reads and writes them through the
+plugin's HTTP routes, which you can also call yourself:
 
 | Route | What it does |
 |---|---|
@@ -190,13 +193,33 @@ Use the `PUT /api/plugins/cao-shelf/config` route above.
      say there are no sessions.
    - CAO down and an earlier read: the page shows that read and says so.
    - In both cases, **Start**, **Ask**, **Answer** and **Stop** are off until CAO answers again.
-2. Read the count line. It gives the number of sessions in each tier: Needs you, Live, Parked and Stale, over *N* h (where *N* is the `stale_hours` threshold).
-3. Read the cards. Each card is one session. The first row is the conductor. The chips are
-   the helpers. A card shows five chips. If there are more, the last says **+N more**.
-   Hold the pointer on it to see the other helpers and their status.
-4. Click **Show stale** to see Stale sessions. They stay hidden until you click.
 
-A card with the badge **no conductor** has no conductor. **Ask** is not on that card.
+   When a session needs you, the title shows **NEEDS YOU: *N***. The Hermes sidebar has no
+   count for a plugin item, so the count is in the page header.
+2. Read the tier buttons. Each gives the number of sessions in one tier: Needs you, Live,
+   Parked and Stale, over *N* h (where *N* is the `stale_hours` threshold). Click a button
+   to show or hide that tier. Stale is hidden at first. The page keeps your choice.
+3. Read the line under the buttons. It counts the terminals by status. Idle is not running.
+4. Read the cards. Each card is one session. The first row is the conductor. The chips are
+   the helpers. A card shows five chips. If there are more, the last says **+N more**.
+   Hold the pointer on it to see the other helpers and their status. A Stale card is dimmed.
+   A card with the badge **no conductor** has no conductor. **Ask** is not on that card.
+
+When a session comes to need you, the page says so once (screen readers read it too).
+
+### Read the history
+
+CAO deletes a helper's terminal when the helper ends. The backend rebuilds the closed
+helpers from the conductor's inbox rows.
+
+1. Click **History** on a card. The number is the count of closed helpers. The drawer lists
+   each closed helper, its row count, its last message time and its last status.
+2. Click **inbox rows** to read the 3 newest rows of one helper. Each row is cut at 2,000
+   characters.
+3. Click **All history** under the cards to see the closed helpers of every session, newest
+   first.
+
+If only part of the inbox was read, the page says that older helpers may be missing.
 
 ### Ask the conductor
 
@@ -275,10 +298,10 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 
 | You see | Cause and fix |
 |---|---|
-| "CAO is not reachable" and no sessions | Start `cao-server` or fix `cao_url` with `PUT /api/plugins/cao-shelf/config`. |
+| "CAO is not reachable" and no sessions | Start `cao-server`, or fix the CAO address in **Settings** (or with `PUT /api/plugins/cao-shelf/config`). |
 | CAO down with an earlier read | The page shows the old read and says so. It recovers when CAO returns. |
 | Start, Ask, Answer, Stop are off | CAO is not answering. Start it or wait for it to return. |
-| "forbidden_host" after changing the address | `cao_url` must be `http://` and loopback only. Use `PUT /api/plugins/cao-shelf/config` to fix it. |
+| "forbidden_host" after changing the address | `cao_url` must be `http://` and loopback only. Fix it in **Settings** (or with `PUT /api/plugins/cao-shelf/config`). |
 | "<name> is no longer waiting" | The terminal left `waiting_user_answer`. Nothing sent. |
 | "<name> asks something new" | The prompt changed. Read the new question and answer again. |
 | "answered moments ago" | Same prompt answered in last 30 s. Wait and try again. |

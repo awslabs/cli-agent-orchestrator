@@ -39,6 +39,10 @@ SPAWN_MODES = frozenset({"window", "pane"})
 class TmuxBackend(TerminalBackend):
     """TerminalBackend implementation backed by tmux via TmuxClient."""
 
+    def batches_inbox_messages(self) -> bool:
+        """Only below tmux 3.7: later versions paste in another way, not captured yet."""
+        return not TmuxClient._tmux_sanitizes_paste_buffers()
+
     def __init__(
         self,
         client: Optional[TmuxClient] = None,

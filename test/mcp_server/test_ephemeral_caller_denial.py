@@ -231,7 +231,7 @@ async def test_delegation_tools_enforce_ephemeral_gate(registry, monkeypatch, to
     seed(registry, "gc")
     impl = Mock(side_effect=AssertionError("must not dispatch"))
     monkeypatch.setattr(server, "_assign_impl", impl)
-    monkeypatch.setattr(server, "_handoff_impl", impl)
+    monkeypatch.setattr(server, "_handoff_impl_sync", impl)
     if tool == "assign_elastic":
         result = await server.assign_elastic(agent_profile="developer", message="task")
     else:

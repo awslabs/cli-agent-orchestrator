@@ -34,6 +34,7 @@ from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.memory_injection_v2 import PROVIDER_BUDGETS
 from cli_agent_orchestrator.services.vault.config import VaultConfig
+from cli_agent_orchestrator.utils import workplace_plan
 from cli_agent_orchestrator.utils.atomic_file import locked_atomic_rewrite, locked_atomic_write
 
 logger = logging.getLogger(__name__)
@@ -518,6 +519,25 @@ def _mutate_raw(update: Callable[[Dict[str, Any]], None]) -> None:
         # the path being a directory, ...) surface from there, ahead of our
         # strict read.
         raise settings_service.SettingsUnreadableError(settings_file, e) from e
+
+
+def apply_plan(before: Dict[str, Optional[str]], changes: Dict[str, Any]) -> None:
+    """Write a confirmed setup plan (#1648) in one publish, or refuse and leave the file alone.
+
+    Under the lock, the plan's keys must still read as the person saw them. Others are kept.
+    """
+    settings_file = _settings_file()
+
+    def compute(_existing: str) -> str:
+        settings = workplace_plan.read_settings(settings_file)
+        if workplace_plan.values(settings) != before:
+            raise workplace_plan.SettingsRefused("the settings changed after the plan was shown")
+        return json.dumps(workplace_plan.with_changes(settings, changes), indent=2)
+
+    if changes:
+        locked_atomic_rewrite(settings_file, compute, mode=0o600)
+    else:
+        compute("")
 
 
 def _get_from_file(path: str) -> Any:

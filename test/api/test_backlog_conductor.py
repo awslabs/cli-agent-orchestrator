@@ -1731,7 +1731,7 @@ def test_click_leaf_count_with_the_conductor_group(cao):
     from test.test_command_catalog_matches_click import _click_leaves
 
     leaves = _click_leaves()
-    assert len(leaves) == 155
+    assert len(leaves) == 156
     assert {"conductor backlog set", "conductor backlog clear"} <= leaves
     assert not {leaf for leaf in leaves if leaf.startswith("backlog conductor")}
     from test.test_command_catalog_matches_click import _catalog_rows

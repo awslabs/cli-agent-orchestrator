@@ -646,6 +646,10 @@ class KiroCliProvider(BaseProvider):
         return 2
 
     @property
+    def batches_inbox_messages(self) -> bool:  # type: ignore[override]
+        return self._engine == KiroEngine.V2  # v3 has no captures
+
+    @property
     def paste_submit_delay(self) -> float:
         """Kiro 2.11's TUI needs a longer delay after bracketed paste before
         the Enter key registers as submit rather than being swallowed."""

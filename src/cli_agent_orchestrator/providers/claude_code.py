@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
 
 from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as _with_plugin_mcp
+from cli_agent_orchestrator.backends.base import TerminalReplyTimeoutError
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.models.terminal import TerminalStatus
@@ -31,6 +32,7 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.stop_hook import stop_hook_settings
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import plain_screen_text, strip_terminal_escapes
 
@@ -915,6 +917,7 @@ class ClaudeCodeProvider(BaseProvider):
         resume_session_id: Optional[str] = None,
         session_id: Optional[str] = None,
         ephemeral: bool = False,
+        stop_hook_workplace: Optional[str] = None,
     ):
         """Initialize provider state."""
         super().__init__(terminal_id, session_name, window_name, allowed_tools, skill_prompt)
@@ -926,6 +929,8 @@ class ClaudeCodeProvider(BaseProvider):
         # launch's ephemeral binding, never from the profile: the launch also
         # cuts tool_mapping.EPHEMERAL_ALWAYS_DISALLOWED.
         self._ephemeral = ephemeral is True
+        # `cao launch --workplace` (#1648): the workplace whose Stop hook this launch gets.
+        self._stop_hook_workplace = stop_hook_workplace
         # When set, the launched claude process resumes this Claude Code
         # session id (--resume <sid>) instead of starting a fresh
         # conversation. Used to re-open a supervisor conversation inside a
@@ -1082,6 +1087,10 @@ class ClaudeCodeProvider(BaseProvider):
             # exclusive with --resume, same as the two ids are mutually
             # exclusive on self.
             command_parts.extend(["--session-id", self._session_id])
+
+        # For every profile branch, and for this process only: no settings file is written.
+        if self._stop_hook_workplace:
+            command_parts.extend(["--settings", stop_hook_settings(self._stop_hook_workplace)])
 
         # Route based on profile state
         native = getattr(profile, "native_agent", None) if profile else None
@@ -1633,6 +1642,20 @@ class ClaudeCodeProvider(BaseProvider):
         if outer_timeout is None:
             outer_timeout = get_server_settings()["provider_init_timeout"]
         outer_deadline = time.monotonic() + outer_timeout
+        read_retry_available = True
+
+        async def read_history(**options: Any) -> str:
+            nonlocal read_retry_available
+            read = get_backend().get_history
+            try:
+                return await asyncio.to_thread(read, self.session_name, self.window_name, **options)
+            except TerminalReplyTimeoutError:
+                # herdr-app waits up to 10 seconds each for the terminal lookup and screen read.
+                if not read_retry_available or outer_deadline - time.monotonic() < 20:
+                    raise
+                read_retry_available = False
+                return await asyncio.to_thread(read, self.session_name, self.window_name, **options)
+
         last_prompt_time = time.monotonic()
         any_prompt_handled = False
         # Fresh launch only: the banner was seen, so the idle-gap clock runs even
@@ -1664,9 +1687,7 @@ class ClaudeCodeProvider(BaseProvider):
                     )
                 return  # no new prompt within the idle gap — startup settled
 
-            output = await asyncio.to_thread(
-                get_backend().get_history, self.session_name, self.window_name
-            )
+            output = await read_history()
             if not output:
                 await asyncio.sleep(1.0)
                 continue
@@ -1686,12 +1707,7 @@ class ClaudeCodeProvider(BaseProvider):
                 and asked_for_bypass
                 and re.search(BYPASS_PROMPT_PATTERN, clean_output)
             ):
-                viewport = await asyncio.to_thread(
-                    get_backend().get_history,
-                    self.session_name,
-                    self.window_name,
-                    visible_only=True,
-                )
+                viewport = await read_history(visible_only=True)
                 bypass_cursor_on = self._bypass_dialog_cursor_option(viewport)
                 if bypass_cursor_on is None:
                     mismatch = self._bypass_dialog_mismatch(viewport)
@@ -2957,6 +2973,8 @@ class ClaudeCodeProvider(BaseProvider):
     # (after optional ANSI codes).  Mid-line ">" in Java generics, git diffs, HTML
     # etc. must NOT trigger the stop condition.
     _SOL_IDLE_RE = re.compile(r"^\s*(?:\x1b\[[0-9;]*m)*[>❯](?:\x1b\[[0-9;]*m)*[\s\xa0]")
+
+    batches_inbox_messages = True
 
     # The boxed input prompt's rail (the "────" lines above and below ❯).
     _COMPOSER_RAIL_RE = re.compile(r"─{8,}")

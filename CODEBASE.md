@@ -105,6 +105,13 @@ messages, and related state. Paths and defaults are centralized in
 `services/keep_service.py` manages `kept_terminals` marks and the once-a-minute
 reaper for finished children.
 
+[`test/data_stores.md`](test/data_stores.md) says for each table whose data its rows
+are. If you add a table, add its line in the same pull request. "Not decided" is a
+good answer if you say what is open. `test/test_data_store_list.py` finds the tables
+of a plain start, and optional ones that are written in the usual ways: as a model or
+as one SQL string. It is a reminder, not a proof that the list is complete. Of the
+files and folders in CAO's home it checks only path constants, so add others by hand.
+
 Terminal output and status changes flow through services such as
 `fifo_reader.py`, `status_monitor.py`, `event_bus.py`, `sse_bus.py`, and
 `inbox_service.py`. Inbox delivery combines immediate delivery with

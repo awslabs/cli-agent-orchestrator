@@ -42,6 +42,7 @@ from cli_agent_orchestrator.clients.database import (
     count_open_edges_by_caller,
     create_delegation_edge,
     create_inbox_message,
+    find_any_edge,
     find_open_edge,
     get_inbox_message,
     get_inbox_messages,
@@ -49,6 +50,7 @@ from cli_agent_orchestrator.clients.database import (
     get_terminal_metadata,
     give_waits_back,
     has_system_notice,
+    has_written_to,
     list_armed_worker_ids,
     list_failed_wait_messages,
     list_open_edges,
@@ -978,6 +980,24 @@ def handle_task_never_delivered(worker_id: str, *, registry: PluginRegistry | No
         for edge in told:
             _deliver(edge.caller_id, worker_id, registry)
     return len(told)
+
+
+def hides_a_cut_off_task(edge: DelegationEdge) -> bool:
+    """True if ``edge`` is a follow-up's wait, and its caller must still hear about the first task.
+
+    The server stopped before it opened the wait for that task, so the restart had nobody to
+    tell (#2015). An answer from the worker ends every wait on it, so it ends this one too:
+    the task may have reached the worker before the stop.
+    """
+    if edge.source != EdgeSource.SEND_MESSAGE:
+        return False
+    worker = get_terminal_metadata(edge.worker_id) or {}
+    delivery = worker.get("initial_delivery") or {}
+    if (delivery.get("state"), delivery.get("kind")) != ("failed", "interrupted"):
+        return False
+    if find_any_edge(edge.caller_id, edge.worker_id, EdgeSource.ASSIGN):
+        return False  # told already, or the next start tells it
+    return not has_written_to(edge.worker_id, edge.caller_id)
 
 
 def recover_waits_after_restart(registry: PluginRegistry | None = None) -> None:
