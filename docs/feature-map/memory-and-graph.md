@@ -14,6 +14,12 @@ The bundled workflow that applies these changes automatically with undo is not
 yet available.
 
 `src/cli_agent_orchestrator/services/memory_service.py:1128` stores scoped wiki notes.
+At startup, `cleanup_expired_memories` skips busy notes and checks each
+expired note's index entry again under its write lock. This preserves saves
+that completed after the initial scan. A missing session directory can be
+recreated with just a lock file to serialize metadata cleanup with writers.
+The sweep and the expiry report use the same project and session IDs
+(`src/cli_agent_orchestrator/services/cleanup_service.py`).
 The native OKF archive backend exports and imports bundles
 (`src/cli_agent_orchestrator/services/memory_archive/okf.py:193`);
 `src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py:109`
@@ -77,6 +83,12 @@ To see content-free write receipts, set `memory.receipt.enabled` to `true`
 before delegating; it defaults to `false` and does not grant memory write tools.
 
 ## How to drive it
+
+Run `uv run pytest test/services/test_memory_service.py -k TestCleanupConcurrency`.
+Check that cleanup preserves a concurrent save, skips a locked note and removes
+an unchanged expired note after the writer releases the lock.
+Run `uv run pytest test/cli/commands/test_memory_doctor_checks.py -k expiry`
+to check that the report identifies the same notes as the sweep.
 
 In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
 store a synthetic new global note naming the current repository with `memory_store`.

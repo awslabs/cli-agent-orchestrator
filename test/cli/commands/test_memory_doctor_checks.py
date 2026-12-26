@@ -940,6 +940,19 @@ def test_expiry_reads_retention_from_the_code(store, monkeypatch):
     assert report["expiry_last_run"] == "unknown"
 
 
+@pytest.mark.parametrize("project", ["global", "federated"])
+def test_expiry_keeps_project_identity_in_shared_containers(store, project, monkeypatch):
+    monkeypatch.setitem(cleanup_service.SCOPE_RETENTION_DAYS, "project", 90)
+    store.note("old", scope="project", scope_id=project, dates=(_stamp(365),))
+    store.note("bad", scope="project", scope_id=project, index_updated="2026-13-45")
+
+    report = _run("--check", "expiry")["checks"]["expiry"]
+
+    assert report["overdue_notes"][0]["scope_id"] == project
+    assert report["unparsable_notes"][0]["scope_id"] == project
+    assert report["not_in_index_notes"] == []
+
+
 def test_expiry_finds_overdue_session_notes(store):
     store.note("chat-scratch", scope="session", scope_id="s-1", dates=(_stamp(20),))
     store.note("chat-fresh", scope="session", scope_id="s-1", dates=(_stamp(2),))
