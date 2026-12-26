@@ -1113,10 +1113,12 @@ def _follow_launch(connection: sqlite3.Connection, slug: str, launch: int | None
     )
     counted = f"""(SELECT COUNT(*) FROM backlog_wake_items i JOIN backlog_wakes v
                     ON v.workplace=i.workplace AND v.wake_id=i.wake_id
-                  WHERE i.workplace=e.workplace AND i.item_id=e.item_id
-                    AND i.episode_id=e.episode_id AND {_COUNTED.format(launch="?")})"""
+                  WHERE i.workplace=backlog_wake_episodes.workplace
+                    AND i.item_id=backlog_wake_episodes.item_id
+                    AND i.episode_id=backlog_wake_episodes.episode_id
+                    AND {_COUNTED.format(launch="?")})"""
     given_back = connection.execute(
-        f"""UPDATE backlog_wake_episodes AS e SET wake_count={counted}, version=version+1
+        f"""UPDATE backlog_wake_episodes SET wake_count={counted}, version=version+1
             WHERE workplace=? AND closed_at IS NULL AND (item_id, episode_id) IN
               (SELECT o.item_id, o.episode_id FROM backlog_wakes w JOIN backlog_wake_items o
                  ON o.workplace=w.workplace AND o.wake_id=w.wake_id
@@ -1155,7 +1157,8 @@ def _finish(
             _count_stale(connection, slug, now, mirror)
         return
     if outcome == "orphaned" or (outcome == "lost" and row["inbox_id"] is None):
-        # Nobody was shown it, and it says nothing about the inbox.
+        # Nobody was shown it, and it says nothing about the inbox. A lost one keeps its count: with
+        # no inbox row nothing proves that, and the limit is what ends a store that always fails.
         return
     # The limits count from when it was typed. A failed one may have been typed as well.
     pasted = outcome == "pasted"

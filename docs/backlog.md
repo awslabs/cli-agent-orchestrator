@@ -1099,11 +1099,19 @@ To take a waiting message back yourself, run this in a terminal outside CAO:
 cao backlog wakes --workplace SLUG --withdraw
 ```
 
-It says whether a message was waiting. The option and its route exist only while
-messages are on. The next refresh may send a new message, so to switch messages off,
-change the setting, take the message back and restart the server right away. A
-message that is still waiting when messages are switched off is delivered by the
-inbox as usual.
+It says whether a message was waiting. The option exists only while the setting is
+on, and its route until the server restarts. The next refresh may send a new message.
+
+To switch messages off, follow these steps in this order:
+
+1. Take the waiting message back:
+   `cao backlog wakes --workplace SLUG --withdraw`. Do this for each workplace.
+2. Set `backlog.wake.message` to `false`. From now on `--withdraw` is gone.
+3. Restart the server right away.
+
+A refresh before the restart can still send a new message. The inbox then delivers
+that one as usual, and CAO no longer takes it back when it is out of date. After the
+restart no more are sent.
 
 ### Preview, ledger and status
 
@@ -1136,7 +1144,7 @@ its status follows what became of it:
 | `withdrawn` | Taken back before it was typed; its wake count is given back |
 | `failed` | The inbox gave up on it. It may have been typed, so it still counts as a wake for that conductor launch |
 | `orphaned` | The conductor's terminal was gone. It doesn't count for the next launch |
-| `lost` | There is no message in the inbox: the server stopped before it was stored, storing it failed, or the inbox no longer has it |
+| `lost` | There is no message in the inbox: the server stopped before it was stored, storing it failed, or the inbox no longer has it. It still counts as a wake for that conductor launch, so an item whose message can't be stored ends at `max_per_episode` and shows as [`late`](#late-items) |
 
 Statuses are updated by a refresh, a hook call or `--withdraw`. In a dry run, each pass
 that picks items writes one with path and status

@@ -10,6 +10,7 @@ import json
 import logging
 import random
 import re
+import shlex
 import sqlite3
 import threading
 from pathlib import Path
@@ -83,6 +84,7 @@ from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 ON = {"mode": "on"}
 SENDING = {"mode": "on", "message": True}
+DOCS = Path(__file__).resolve().parents[2] / "docs" / "backlog.md"
 OFF_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "backlog_message_off.json"
 WITHDRAW = f"{WORKPLACE}/wakes/withdraw"
 WITHDRAW_ROUTE = "/backlog/workplaces/{workplace}/wakes/withdraw"
@@ -825,7 +827,7 @@ def test_no_lock_is_held_while_the_inbox_is_called(world, tmp_path, clock, monke
     with client() as api:
         small(api, tmp_path, clock, "a-1")
         tick(api, clock, SPACING)
-        assert claimed(api)["items"] == [] or True
+        assert keys(claimed(api)) == ["a-1"]
     stores = [held for name, held in calls if name == "create_inbox_message"]
     assert stores == [False, False]
     assert "withdraw_pending_message" in dict(calls)
@@ -1090,9 +1092,19 @@ def test_withdraw_is_for_the_local_operator(world, tmp_path, clock, monkeypatch)
     assert statuses(database) == ["pending"]
 
 
-def test_the_leaf_takes_the_message_back(world, tmp_path, clock, monkeypatch):
+def leaf_calls(monkeypatch, api):
+    """Let `cao backlog` talk to the server under test."""
     from cli_agent_orchestrator.cli.commands import backlog as leaf
 
+    for method in ("get", "post"):
+
+        def call(url, *, method=method, timeout=None, allow_redirects=None, **kwargs):
+            return getattr(api, method)("/backlog" + url.split("/backlog", 1)[1], **kwargs)
+
+        monkeypatch.setattr(leaf.api_http, method, call)
+
+
+def test_the_leaf_takes_the_message_back(world, tmp_path, clock, monkeypatch):
     database, _, _ = world
 
     def run(*arguments):
@@ -1100,12 +1112,7 @@ def test_the_leaf_takes_the_message_back(world, tmp_path, clock, monkeypatch):
 
     with client() as api:
         small(api, tmp_path, clock, "a-1")
-        for method in ("get", "post"):
-
-            def call(url, *, method=method, timeout=None, allow_redirects=None, **kwargs):
-                return getattr(api, method)("/backlog" + url.split("/backlog", 1)[1], **kwargs)
-
-            monkeypatch.setattr(leaf.api_http, method, call)
+        leaf_calls(monkeypatch, api)
         for other in (["--preview"], ["--after", "1"]):
             refused = run("--withdraw", *other)
             assert refused.exit_code == 1 and "can't be used with --withdraw" in refused.output
@@ -1127,6 +1134,41 @@ def test_the_leaf_has_no_withdraw_without_messages(cao, wake):
     assert "withdraw" not in CliRunner().invoke(cli, [*arguments, "--help"]).output
     refused = CliRunner().invoke(cli, [*arguments, "--withdraw"])
     assert refused.exit_code == 2 and "No such option" in refused.output
+
+
+@pytest.mark.parametrize("refreshed", [False, True])
+def test_the_documented_steps_switch_messages_off(
+    world, tmp_path, clock, monkeypatch, cao, refreshed
+):
+    """The steps are read from the docs and done in their order.
+
+    ``refreshed``: a refresh between the first two sends a new message, as the docs say.
+    """
+    database, _, _ = world
+    guide = DOCS.read_text().split("To switch messages off, ", 1)[1].split("\n\n", 2)[1]
+    steps = re.findall(r"^\d\. (.+(?:\n   .+)*)", guide, re.MULTILINE)
+    with client() as api:
+        small(api, tmp_path, clock, "a-1")
+        leaf_calls(monkeypatch, api)
+        for step in steps[:-1]:
+            command = re.search(r"`cao (.+?)`", step)
+            if command is None:
+                assert "`backlog.wake.message` to `false`" in step
+                configure(cao[1], SENDING | {"message": False}, mcp=True)
+                continue
+            done = CliRunner().invoke(cli, shlex.split(command[1].replace("SLUG", "demo")))
+            assert (done.exit_code, done.output) == (0, "The waiting message was taken back.\n")
+            if refreshed:
+                refresh(api)
+        assert "Restart" in steps[-1]
+    left = ["failed", "pending"] if refreshed else ["failed"]
+    assert statuses(database) == left
+    with client() as api:
+        ready(api, "b-1")
+        tick(api, clock, SPACING)
+        tick(api, clock, SPACING)
+        # Nothing new is sent. One that was sent before the restart still waits for the inbox.
+        assert statuses(database) == left
 
 
 # ------------------------------------------------------------------ events and logs
@@ -1936,6 +1978,24 @@ def test_the_next_conductor_keeps_the_wakes_that_were_seen(world, tmp_path, cloc
         assert counts(database, "a-1")[0] == 1
         tick(api, clock, SPACING)
         assert counts(database, "a-1")[0] == 2
+
+
+def test_the_next_conductor_counts_only_the_items_open_episode(world, tmp_path, clock):
+    database, _, _ = world
+    with client() as api:
+        small(api, tmp_path, clock, "a-1")
+        typed(database)
+        settle(api, clock)
+        submit(api, "park", key="a-1", reason="Later")
+        tick(api, clock, 5)
+        submit(api, "unpark", key="a-1")
+        tick(api, clock, SPACING)
+        mark(database, MessageStatus.FAILED)
+        tick(api, clock, 5)
+        assert (outcomes(database), counts(database, "a-1")[0]) == (["pasted", "failed"], 1)
+        rebind(api, tmp_path)
+        tick(api, clock, 5)
+        assert counts(database, "a-1")[0] == 0
 
 
 def test_an_old_message_that_fails_after_the_rebind_is_given_back_too(world, tmp_path, clock):
