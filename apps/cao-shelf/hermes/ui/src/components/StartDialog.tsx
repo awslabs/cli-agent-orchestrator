@@ -35,7 +35,9 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   // never another machine in its place: a chosen machine that can no longer start turns Start off
   const chosen = machines ? (machines.find(m => m.id === machineId) ?? null) : null
   const machine = chosen?.ready ? chosen : null
-  const api = machines ? chosen?.api : ctx?.api
+  // only a ready choice is called: a route that cannot start now (not read yet, refused, another
+  // profile than its own, or gone) gets no profile request either
+  const api = machines ? machine?.api : ctx?.api
   // the route the form was filled for: the profiles, the profile and the path belong to it
   const routeKey = chosen?.key ?? ''
   const [formFor, setFormFor] = useState(routeKey)
@@ -85,9 +87,8 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
 
   const modelBad = modelProblem(model)
 
-  const startApi = machines ? machine?.api : api
   const start = () => {
-    if (!startApi) return
+    if (!api) return
     setBusy(true)
     setError('')
     const chosenModel = startModel(model)
@@ -100,7 +101,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
       ...(message.trim() ? { message: message.trim() } : {}),
       ...(chosenModel !== undefined ? { model: chosenModel } : {}),
     }
-    startApi.start(body)
+    api.start(body)
       .then(res => {
         if (chosenModel && res.model_honored === false) {
           const text = modelNotApplied(res.session || 'session', chosenModel)
@@ -202,7 +203,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button
-            disabled={busy || !startApi || !profile || !directory.trim() || Boolean(modelBad)}
+            disabled={busy || !api || !profile || !directory.trim() || Boolean(modelBad)}
             onClick={start}
           >
             Start

@@ -1158,3 +1158,35 @@ test('the class as a sequence: Stop runs, the poll drops the session, the roster
   assert.ok(text().includes('Build VM: pay: stopped'), 'the answer is shown')
   assert.equal(callsTo('vm-1', 0, 'stop.execute').length, 1)
 })
+
+test('5058556991: Start reads profiles only from a ready choice: a route that turns other_profile or refusing gets no profile request', async () => {
+  const machines = {
+    local: twoMachines().local,
+    'url-1': {
+      label: 'Cloud box', kind: 'remote', routes: [route('url-1'), opsRoute('url-1')],
+      backend: twoMachines()['vm-1'].backend,
+      byProfile: { ops: { shelf: () => assert.fail('the other-profile route was polled'), profiles: () => assert.fail('profiles read from the other-profile route') } }
+    },
+    'vm-2': { label: 'SSH VM', kind: 'ssh', routes: [route('vm-2'), opsRoute('vm-2')], backend: twoMachines()['vm-1'].backend, byProfile: { ops: refusing('SSH VM').backend } }
+  }
+  await mount({ machines })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'url-1')
+  assert.deepEqual(profileOptions(), ['dev-b', 'ops-b'])
+  // the default profile is gone from that URL connection: its route is now a named profile there
+  machines['url-1'].routes = [opsRoute('url-1')]
+  await tick(30000)
+  assert.ok(status('url-1').startsWith(OTHER_PROFILE), status('url-1'))
+  assert.ok(dialog(), 'the Start dialog stays')
+  assert.deepEqual(callsTo('url-1').filter(c => c.profile === 'ops'), [], 'no call to the other-profile route')
+  // another machine's route turns to a profile whose gateway refuses: no profile request either
+  await choose(machineSelect(), 'vm-2')
+  const mark = calls.length
+  setFocus({ connectionId: 'vm-2', profile: 'ops' })
+  await tick(30000)
+  // (its gateway refuses, and REST to the focused route has no CAO Shelf here: it cannot start)
+  assert.ok(!startOptions().includes('vm-2'), 'not offered')
+  assert.deepEqual(callsTo('vm-2', mark, 'profiles'), [], 'no profile request to a refusing route')
+  assert.deepEqual(rest.filter(c => c.path === '/profiles'), [], 'nor over REST')
+  assert.equal(button('Start').disabled, true)
+})
