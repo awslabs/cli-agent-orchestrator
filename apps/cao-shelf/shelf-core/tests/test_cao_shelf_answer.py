@@ -1205,6 +1205,90 @@ def test_start_error_unknown_provider_uses_generic_message(rig: ActionsRig) -> N
     assert "agent CLI" in e.message
 
 
+def test_start_error_kiro_missing_cli(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro engine 'v2' cannot start because 'kiro-cli' was not found. "
+        "Install Kiro CLI or select another provider.",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_failed"
+    assert "v2" not in e.message
+    assert "kiro-cli" not in e.message
+
+
+def test_start_error_kiro_missing_cli_with_provider(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro engine 'v2' cannot start because 'kiro-cli' was not found. "
+        "Install Kiro CLI or select another provider.",
+    )
+    e = err(rig.actions.start, _start_body_with_provider("kiro_cli"))
+    assert e.detail["reason"] == "provider_failed"
+    assert "kiro_cli" in e.message
+
+
+def test_start_error_kiro_probe_timeout(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v2' timed out after 5.0s.",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_failed"
+    assert "v2" not in e.message
+    assert "5.0" not in e.message
+
+
+def test_start_error_kiro_probe_timeout_with_provider(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v2' timed out after 5.0s.",
+    )
+    e = err(rig.actions.start, _start_body_with_provider("kiro_cli"))
+    assert e.detail["reason"] == "provider_failed"
+    assert "kiro_cli" in e.message
+
+
+def test_start_error_kiro_probe_unusable(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v2' returned unusable help output.",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_failed"
+    assert "v2" not in e.message
+    assert "unusable" not in e.message
+
+
+def test_start_error_kiro_probe_unusable_with_provider(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v2' returned unusable help output.",
+    )
+    e = err(rig.actions.start, _start_body_with_provider("kiro_cli"))
+    assert e.detail["reason"] == "provider_failed"
+    assert "kiro_cli" in e.message
+
+
+def test_start_error_kiro_probe_v3_engine(rig: ActionsRig) -> None:
+    """The pattern matches any engine value, not just 'v2'."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v3' timed out after 10.0s.",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_failed"
+    assert "v3" not in e.message
+    assert "10.0" not in e.message
+
+
 def test_known_providers_match_cao_provider_type() -> None:
     """_KNOWN_PROVIDERS must stay in step with CAO's ProviderType enum values."""
     from cao_shelf.actions import _KNOWN_PROVIDERS

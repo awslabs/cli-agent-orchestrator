@@ -154,6 +154,18 @@ _RE_KIRO_PROFILE = re.compile(r"^Kiro agent '[^']+' (?:was not found|is refused)
 _RE_KIRO_IDENTITY = re.compile(r"^Kiro agent identity not confirmed for '")
 # providers/kiro_identity.py:402
 _RE_KIRO_WRONG = re.compile(r"^Kiro started agent '[^']+' instead of '")
+# providers/kiro_capabilities.py:188
+_RE_KIRO_MISSING_CLI = re.compile(
+    r"^Kiro engine '[A-Za-z0-9_-]+' cannot start because 'kiro-cli' was not found\."
+)
+# providers/kiro_capabilities.py:196
+_RE_KIRO_PROBE_TIMEOUT = re.compile(
+    r"^Kiro capability probe for engine '[A-Za-z0-9_-]+' timed out after [0-9.]+s\.$"
+)
+# providers/kiro_capabilities.py:204
+_RE_KIRO_PROBE_UNUSABLE = re.compile(
+    r"^Kiro capability probe for engine '[A-Za-z0-9_-]+' returned unusable help output\.$"
+)
 
 
 def _classify_start_error(cao_body: bytes, request_provider: Optional[str]) -> Tuple[str, str]:
@@ -177,7 +189,13 @@ def _classify_start_error(cao_body: bytes, request_provider: Optional[str]) -> T
     if _RE_KIRO_PROFILE.search(cao_detail):
         return "profile_missing", "The agent profile is not installed for the provider."
 
-    if _RE_KIRO_IDENTITY.search(cao_detail) or _RE_KIRO_WRONG.search(cao_detail):
+    if (
+        _RE_KIRO_IDENTITY.search(cao_detail)
+        or _RE_KIRO_WRONG.search(cao_detail)
+        or _RE_KIRO_MISSING_CLI.search(cao_detail)
+        or _RE_KIRO_PROBE_TIMEOUT.search(cao_detail)
+        or _RE_KIRO_PROBE_UNUSABLE.search(cao_detail)
+    ):
         provider = request_provider if request_provider in _KNOWN_PROVIDERS else None
         if provider:
             return (
