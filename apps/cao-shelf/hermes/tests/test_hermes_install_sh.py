@@ -197,6 +197,8 @@ def test_a_hermes_copy_of_this_package_is_replaced_by_the_folder_link(rig: Rig) 
         {".inputs-sha256": "abc", "plugin.js": "x"},
         {"plugin.js": "@link", ".inputs-sha256/notes.txt": "mine"},
         {"plugin.js": "@link", ".hermes-package.json/notes.txt": "mine"},
+        {"plugin.js": "@other"},
+        {"plugin.js": "@link", ".hermes-package.json": json.dumps({"package": "other"})},
     ],
 )
 def test_a_desktop_folder_with_files_that_are_not_ours_is_left_alone(
@@ -208,6 +210,8 @@ def test_a_desktop_folder_with_files_that_are_not_ours_is_left_alone(
         path.parent.mkdir(parents=True, exist_ok=True)
         if text == "@link":  # an older per-file link, which alone would be replaceable
             path.symlink_to(HERMES_DIR / "desktop" / "plugin.js")
+        elif text == "@other":  # a link to another plugin's page
+            path.symlink_to("/opt/other-plugin/desktop/plugin.js")
         else:
             path.write_text(text, encoding="utf-8")
     before = rig.snapshot()
@@ -226,6 +230,14 @@ def test_a_double_dot_file_beside_an_old_link_keeps_the_folder(rig: Rig) -> None
     assert out.returncode == 2
     assert "holds other files" in out.stderr
     assert (rig.desktop / "..notes").exists()
+
+
+def test_an_older_link_into_a_moved_checkout_is_replaced(rig: Rig) -> None:
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to("/old/checkout/apps/cao-shelf/hermes/desktop/plugin.js")
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    assert rig.desktop.is_symlink()
 
 
 def test_an_empty_desktop_folder_is_replaced_by_the_folder_link(rig: Rig) -> None:
@@ -324,10 +336,13 @@ def test_accept_relay_risk_is_refused_in_this_version(rig: Rig) -> None:
     assert rig.calls() == []
 
 
-def test_a_profile_home_is_refused(rig: Rig) -> None:
-    out = rig.run(HERMES_HOME=str(rig.hermes_home / "profiles" / "work"))
-    assert out.returncode == 2
-    assert "is a profile" in out.stderr
+@pytest.mark.parametrize("suffix", ["", "/.", "/", "/sub/.."])
+def test_a_profile_home_is_refused(rig: Rig, tmp_path: Path, suffix: str) -> None:
+    for root in (rig.hermes_home, tmp_path / "custom"):
+        out = rig.run(HERMES_HOME=f"{root / 'profiles' / 'work'}{suffix}")
+        assert out.returncode == 2
+        assert "is a profile" in out.stderr
+    assert rig.calls() == []
 
 
 @pytest.mark.parametrize(
