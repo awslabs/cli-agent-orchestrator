@@ -1,0 +1,177 @@
+"""Ask the agent CLIs on this machine how much of their quotas is left.
+
+The answers hold account data, so an error text has only words of this module, class names and field
+names.
+"""
+
+import asyncio
+import json
+import os
+import signal
+from asyncio.subprocess import DEVNULL, PIPE, Process
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timezone
+from typing import Any
+
+import anyio
+from pydantic import AliasPath, AwareDatetime, BaseModel, Field, ValidationError
+
+TIMEOUT = 30  # seconds for one program: some MCP clients give up after 60
+STOP_TIME = 2  # seconds that a program has to end after SIGTERM
+# What the programs call the two usual windows.
+WINDOWS = {"session": "5h", "weekly": "week"}
+
+
+class Quota(BaseModel):
+    """What is left of one limit."""
+
+    window: str
+    models: str
+    percent_left: float
+    resets_at: AwareDatetime | None
+
+
+class Account(BaseModel):
+    """The quotas of one provider, or the reason why there is no reading."""
+
+    provider: str
+    read_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    quotas: list[Quota] = []
+    error: str | None = None
+
+
+class ReadError(Exception):
+    """Why an account has no reading, in words of this module."""
+
+
+@asynccontextmanager
+async def _program(*command: str) -> AsyncIterator[Process]:
+    """Run a program in its own process group and stop the whole group at the end."""
+    # A cancel during the start would stop the program, but not its children.
+    with anyio.CancelScope(shield=True):
+        program = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=PIPE,
+            stdout=PIPE,
+            stderr=DEVNULL,
+            # A program can start the user's MCP servers. With our CAO_* variables, a cao-mcp-server
+            # among them would act as this terminal.
+            env={name: value for name, value in os.environ.items() if not name.startswith("CAO_")},
+            limit=2**22,  # the default is 64 KiB for a line, and Claude Code sends long ones
+            start_new_session=True,
+        )
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            yield program
+    finally:
+        # Without the shield, a cancelled call would be cancelled again at each await below.
+        # Both errors mean that the group is gone. macOS gives the second one for zombies.
+        with anyio.CancelScope(shield=True), suppress(ProcessLookupError, PermissionError):
+            # SIGTERM comes first, so that the program can delete its session files.
+            for stop in (signal.SIGTERM, signal.SIGKILL):
+                os.killpg(program.pid, stop)
+                for _ in range(40):
+                    await asyncio.sleep(STOP_TIME / 40)
+                    os.killpg(program.pid, 0)
+
+
+async def _ask(program: Process, message: dict[str, Any], key: str, value: Any) -> dict[str, Any]:
+    """Send a line of JSON and return the first answer with this value. Skip notifications."""
+    program.stdin.write(json.dumps(message).encode() + b"\n")
+    async for line in program.stdout:
+        answer = json.loads(line)
+        if answer.get(key) == value:
+            return answer
+    raise ReadError("the program ended without an answer")
+
+
+def _quota(window: str, models: str, percent_left: float, resets_at: datetime | None) -> Quota:
+    """Make a quota. An unknown window keeps its name, and use above 100 % leaves 0."""
+    percent_left = max(0, percent_left)
+    window = WINDOWS.get(window, window)
+    return Quota(window=window, models=models, percent_left=percent_left, resets_at=resets_at)
+
+
+class ClaudeLimit(BaseModel):
+    """The used part of a limit in the answer of Claude Code."""
+
+    group: str
+    percent: float = Field(ge=0, strict=True)
+    resets_at: AwareDatetime | None = None
+    scope_key: str | None = None
+
+
+class ClaudeUsage(BaseModel):
+    """The used part of the answer of Claude Code."""
+
+    rate_limits_available: bool
+    limits: list[ClaudeLimit | None] | None = Field(
+        None, validation_alias=AliasPath("rate_limits", "limits")
+    )
+
+
+async def _claude_code() -> Account:
+    """Read the account of Claude Code with two control requests. Neither is a prompt."""
+    command = "claude -p --input-format stream-json --output-format stream-json --verbose"
+    # No session file, no MCP servers and no settings, so that no hook of the user runs.
+    command += " --no-session-persistence --strict-mcp-config --setting-sources"
+    # Without this option, Claude Code first reads every session file of the last seven days.
+    get_usage = {"subtype": "get_usage", "skip_behaviors": True}
+    async with _program(*command.split(), "") as claude:
+        for request in ({"subtype": "initialize"}, get_usage):
+            name = request["subtype"]
+            message = {"type": "control_request", "request_id": name, "request": request}
+            answer = (await _ask(claude, message, "type", "control_response"))["response"]
+            if answer["subtype"] != "success":
+                raise ReadError(f"Claude Code refused the request {name}")
+    usage = ClaudeUsage.model_validate(answer["response"])
+    if not usage.rate_limits_available:
+        raise ReadError(
+            "Claude Code has no plan limits: it is not logged in, or it uses an API key or a cloud"
+            " provider"
+        )
+    quotas = [
+        _quota(limit.group, limit.scope_key or "all", 100 - limit.percent, limit.resets_at)
+        for limit in filter(None, usage.limits or [])
+    ]
+    return Account(provider="claude_code", quotas=quotas)
+
+
+READERS = {"claude_code": _claude_code}
+
+
+async def _read(provider: str) -> Account:
+    """Read one account. A problem becomes its error text, so that it never stops the others."""
+    try:
+        account = await READERS[provider]()
+        if account.quotas:
+            return account
+        error = "the answer has no quota"
+    except ReadError as problem:
+        error = str(problem)
+    except FileNotFoundError as problem:
+        error = f"{problem.filename} is not installed, or not on the PATH of the MCP server"
+    except TimeoutError:
+        error = f"no answer in {TIMEOUT} seconds"
+    except ValidationError as problem:
+        # Only the place: the rest of a Pydantic error repeats the answer.
+        place = ".".join(map(str, (problem.title, *problem.errors()[0]["loc"])))
+        error = f"unknown form of the answer: {place}"
+    except Exception as problem:
+        error = f"unexpected {type(problem).__name__}"
+    return Account(provider=provider, error=error)
+
+
+async def read_accounts(providers: Iterable[str]) -> dict[str, Account]:
+    """Read these accounts at the same time."""
+    accounts = {}
+
+    async def read(provider: str) -> None:
+        accounts[provider] = await _read(provider)
+
+    # The shields in _program do not stop the cancel that asyncio.gather sends to its tasks.
+    async with anyio.create_task_group() as group:
+        for provider in providers:
+            group.start_soon(read, provider)
+    return accounts

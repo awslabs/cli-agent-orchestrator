@@ -52,7 +52,7 @@ start with **basics**, end with **showcases**.
 - [`magic-hour-media/`](integrations/magic-hour-media/README.md): images, short clips and voiceovers from a brief
 - [`flatkey-media/`](integrations/flatkey-media/README.md): images and short clips with a key that has its own spending limit
 - [`obsidian-vault-demo/`](integrations/obsidian-vault-demo/README.md): an Obsidian vault as memory
-- [`plugins/`](integrations/plugins/README.md): server event plugins (Discord)
+- [`plugins/`](integrations/plugins/README.md): CAO plugins (Discord, account quotas)
 - [`agent-plugins/`](integrations/agent-plugins/README.md): agent plugin install, bench and dog-food
 
 ### [UI](ui/README.md)
