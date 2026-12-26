@@ -45,6 +45,31 @@ test suites in one change.
 | `POST /api/relays/{id}/end` | End a relay: post the relay-ended message, or with `delete_chat: true` delete the chat. `chat: unreachable` means Kiro Crew did not answer: the relay is ended here and the message stays owed until it is posted. | `relays.schema.json#/$defs/RelayEndResponse` | none. Kiro Crew: `POST /api/chat?ws=1` or `DELETE /api/chat/slots/{slot}` |
 | `POST /api/relays/{id}/takeover` | `{label?, acknowledge_risk: true}`: attach a new chat to the session of an active relay; the old relay ends (`taken_over`) only once the new one is attached, and `replaced_chat` says whether its chat was told. | `relays.schema.json#/$defs/RelaySummary` (HTTP 201) | as attach, then the relay-ended message in the old chat |
 
+### Hermes plugin RPC methods
+
+The Hermes plugin also serves the page's reads and writes as plugin RPC methods,
+`plugin.cao-shelf.<name>` (`hermes/dashboard/plugin_rpc.py`), so the page can call the backend of
+each connected machine. Each method makes the same shelf-core call as its route, with the same
+checks before the runtime, and answers the route's JSON. A refusal is the same error envelope with
+the route's HTTP status in `status`. Tests: `hermes/tests/test_hermes_rpc.py`.
+
+| RPC method | Route | Params |
+|---|---|---|
+| `shelf` | `GET /api/shelf` | `since` |
+| `profiles` | `GET /api/profiles` | none |
+| `history` | `GET /api/sessions/{name}/history` | `name` |
+| `history.rows` | `GET /api/sessions/{name}/history/{terminal_id}/rows` | `name`, `terminal_id` |
+| `history.all` | `GET /api/history` | none |
+| `prompt` | `GET /api/terminals/{id}/prompt` | `terminal_id` |
+| `ask` | `POST /api/sessions/{name}/ask` | `name`, `body` |
+| `answer` | `POST /api/terminals/{id}/answer` | `terminal_id`, `body` |
+| `start` | `POST /api/sessions` | `body` |
+| `stop.plan` | `POST /api/stop/plan` | `body` |
+| `stop.execute` | `POST /api/stop/execute` | `body` |
+
+Config, status and relays have no RPC method: they are read and changed over REST only, so the
+Hermes page shows Settings only when one machine is connected.
+
 ### Shelf semantics (A implements, B relies on)
 
 * **Terminal role.** The terminal at index 0 of CAO's list is the conductor. Index 0 is "oldest

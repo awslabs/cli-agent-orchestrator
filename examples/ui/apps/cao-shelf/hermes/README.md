@@ -69,8 +69,9 @@ not use `pluginCtx.rest` for every machine: that call always goes to the machine
 agent. It calls each machine's own Hermes gateway with `host.requestProfile(route,
 "plugin.cao-shelf.<name>", params)`. The Python half (`__init__.py`) registers these methods
 with `ctx.register_rpc`. `dashboard/plugin_rpc.py` makes the same `cao_shelf` calls as the REST
-routes. `history.rows` and `history.all` call `Poller.history_rows` and `Poller.history_all`;
-their REST routes come with phase 2b (#2036). If the gateway of the machine that
+routes, with the same checks and the same errors (the table is in
+[api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md#hermes-plugin-rpc-methods)).
+Config has no RPC method. If the gateway of the machine that
 `pluginCtx.rest` goes to has none of these methods (an older Hermes, or a gateway that has not
 loaded its plugins since the install), that machine's section reads over `pluginCtx.rest`, as
 the page does with one machine. This holds only while `pluginCtx.rest` goes to that section's

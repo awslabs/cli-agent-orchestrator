@@ -580,6 +580,66 @@ def test_both_doors_give_result_unknown_for_an_ask_cao_got_but_did_not_answer(rp
     assert {"status": sent.pop("status"), **sent} == {"status": rest.status_code, **rest.json()}
 
 
+# ------------------------------------------------- the history calls: the routes of #2036 and these
+@pytest.mark.parametrize(
+    ("path", "method", "params"),
+    [
+        ("/history", "history.all", {}),
+        ("/sessions/payments-fix/history", "history", {"name": "payments-fix"}),
+        (
+            f"/sessions/payments-fix/history/{TID}/rows",
+            "history.rows",
+            {"name": "payments-fix", "terminal_id": TID},
+        ),
+    ],
+)
+def test_both_doors_make_the_same_history_call(rpc, recorded, path, method, params):
+    """The history routes came with phase 2b (#2036). Each RPC method asks the same part of the
+    runtime with the same arguments as its route, and answers the same JSON."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    with TestClient(app) as client:
+        rest = client.get(path)
+    via_rest = list(recorded)
+    recorded.clear()
+    sent = rpc[method](params, session_id=None)
+    assert rest.status_code == 200
+    assert via_rest == recorded and len(recorded) == 1
+    assert sent == rest.json()
+
+
+@pytest.mark.parametrize(
+    ("path", "method", "params"),
+    [
+        ("/sessions/a%20b/history", "history", {"name": "a b"}),
+        (
+            f"/sessions/a%20b/history/{TID}/rows",
+            "history.rows",
+            {"name": "a b", "terminal_id": TID},
+        ),
+        (
+            "/sessions/payments-fix/history/ABCD1234/rows",
+            "history.rows",
+            {"name": "payments-fix", "terminal_id": "ABCD1234"},
+        ),
+    ],
+)
+def test_both_doors_refuse_a_bad_history_call_the_same_way(rpc, no_runtime, path, method, params):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    with TestClient(app) as client:
+        rest = client.get(path)
+    sent = rpc[method](params, session_id=None)
+    assert rest.status_code == 400
+    assert {"status": sent.pop("status"), **sent} == {"status": rest.status_code, **rest.json()}
+
+
 # ------------------------------------------------------------------------------- page deadlines
 def test_the_page_deadlines_use_the_backend_limits():
     """ui/src/rpc.ts sets each write's deadline from these shelf-core limits (cao.py, actions.py).
