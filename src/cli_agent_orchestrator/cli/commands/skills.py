@@ -1,8 +1,11 @@
 """Skill management commands for CLI Agent Orchestrator."""
 
 import contextlib
+import os
 import shutil
+import stat
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import click
 
@@ -10,6 +13,7 @@ from cli_agent_orchestrator.agent_plugins import installer
 from cli_agent_orchestrator.agent_plugins.projection import (
     MARKER_FILENAME,
     ProjectionClaimError,
+    _staging_root,
     projection_owner,
     release_projection_claim,
 )
@@ -65,6 +69,17 @@ def _lifecycle_guard():
         ) from exc
 
 
+def _copy_skill_folder(source_dir: Path, target_dir: Path) -> None:
+    """Copy a skill folder without a plugin projection's marker file.
+
+    A user may well point `cao skills add` at a copied plugin projection. Its
+    `.cao-projection.json` would still verify against the copied bytes, so carrying it
+    over would make the user's own skill look like a CAO projection and therefore
+    sweepable. Excluded so what they add is unambiguously theirs.
+    """
+    shutil.copytree(source_dir, target_dir, ignore=shutil.ignore_patterns(MARKER_FILENAME))
+
+
 def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
     """Validate and copy a skill folder into the local skill store."""
     metadata = validate_skill_folder(source_dir)
@@ -73,7 +88,7 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
     SKILLS_DIR.mkdir(parents=True, exist_ok=True)
     destination_dir = SKILLS_DIR / skill_name
 
-    # One `copytree` call, entered under the guard exactly when there is something
+    # The copy is made under the guard exactly when there is something
     # to replace. Previously the copy sat outside the `with` block, so the bytes
     # landed with no lock held (the round-5 residual, R6.3) -- a concurrent
     # `cao plugin remove` of the claiming plugin could sweep the name mid-copy.
@@ -89,9 +104,23 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
             # replaces the projection on disk -- the same read-then-write shape
             # whose staleness the reviewer's interleaving exploits. A concurrent
             # `cao plugin remove` of the claiming plugin between the release and
-            # the copytree would otherwise sweep the name while the user's own
+            # the swap would otherwise sweep the name while the user's own
             # bytes were landing on it.
             stack.enter_context(_lifecycle_guard())
+
+            # Copied before anything is released or removed: `source_dir` can be the
+            # installed folder itself, and a copy that fails must leave the installed
+            # skill as it was. Staged beside the skill store, not in it, for the reason
+            # `_staging_root` gives: an agent's glob would match a half-copied skill.
+            staging_root = _staging_root(SKILLS_DIR)
+            staging_root.mkdir(mode=0o700, exist_ok=True)
+            staging_dir = Path(
+                stack.enter_context(TemporaryDirectory(prefix=f"{skill_name}.", dir=staging_root))
+            )
+            staged_dir = staging_dir / "new"
+            _copy_skill_folder(source_dir, staged_dir)
+            # The copy has the mode of its source, and a read-only folder cannot be moved.
+            staged_dir.chmod(staged_dir.stat().st_mode | stat.S_IWUSR)
 
             # A user install that replaces a plugin's projected skill takes
             # ownership of the name. Without this the install record kept claiming
@@ -121,19 +150,29 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
                     f"it is now user-owned and will win future collisions."
                 )
 
-            # `shutil.rmtree` refuses a symbolic link, which is exactly what a
-            # symlink-mode projection is — so the two cases are removed differently.
-            if destination_dir.is_symlink():
-                destination_dir.unlink()
-            else:
-                shutil.rmtree(destination_dir)
-
-        # A user may well point `cao skills add` at a copied plugin projection. Its
-        # `.cao-projection.json` would still verify against the copied bytes, so
-        # carrying it over would make the user's own skill look like a CAO
-        # projection and therefore sweepable. Excluded so what they add is
-        # unambiguously theirs.
-        shutil.copytree(source_dir, destination_dir, ignore=shutil.ignore_patterns(MARKER_FILENAME))
+            # A rename moves a symlink-mode projection as the link it is, like a real
+            # folder. Until the new copy is in place, the replaced one stays out of the
+            # staging root, which the next projection rebuild empties.
+            replaced = SKILLS_DIR.parent / f".{staging_dir.name}.replaced"
+            try:
+                destination_dir.rename(replaced)
+                staged_dir.rename(destination_dir)
+            except BaseException:  # Ctrl+C too: `replaced` is the only installed copy
+                if os.path.lexists(replaced) and staged_dir.exists():
+                    try:
+                        replaced.rename(destination_dir)
+                    except OSError as restore_exc:
+                        raise RuntimeError(
+                            f"Skill '{skill_name}' could not be replaced, and the installed "
+                            f"version could not be restored ({restore_exc}). Its files are "
+                            f"intact at {replaced}; move that folder back to "
+                            f"{destination_dir} to recover."
+                        ) from restore_exc
+                raise
+            # Deleted together with the staging directory.
+            replaced.rename(staging_dir / "old")
+        else:
+            _copy_skill_folder(source_dir, destination_dir)
     return destination_dir
 
 
