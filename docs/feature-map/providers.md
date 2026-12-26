@@ -262,6 +262,13 @@ including when the terminal omits the column (for example, `ESC [ H`).
   `uv run pytest -m "not e2e" test/providers/test_kiro_launch_home.py
   test/providers/test_grok_cli_unit.py test/mcp_server/test_terminal_cleanup.py`.
 
+- **Kiro's turn status comes from its OSC 7501 report, not the footer.** A `done`,
+  `error` or cancelled (`idle`) report followed by the placeholder reads COMPLETED, ERROR or
+  IDLE (`providers/kiro_cli.py`, Check 3b). The footer and green-arrow rules run only when the
+  buffer has no report, and reply extraction still reads the footer. Replay a stream with
+  `uv run pytest test/providers/test_kiro_cli_7501_replay.py`; after an intended status change,
+  rewrite the pinned statuses with `uv run python -m test.providers.kiro_7501_replay` and read
+  the diff.
 - **A Kiro terminal can show a status but refuse input.** CAO types into a `kiro_cli`
   terminal only after its identity check passes (`identity_verified: true`). Until then,
   input is refused whatever `status` says: transiently while it's still starting, and

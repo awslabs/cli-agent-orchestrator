@@ -530,7 +530,21 @@ own files. CAO records at release whether its files or your `~/.kiro` markers ch
 
 ### Status Detection
 
-The Kiro CLI provider detects terminal states by analyzing ANSI-stripped output:
+kiro-cli writes an OSC 7501 report (`ESC ] 7501 ; state=…:app=kiro-cli BEL`) each time its
+state changes: `working`, `blocked:kind=permission` or `blocked:kind=question`, `done`, `error`,
+`idle` and `clear`. When the buffer holds one, Kiro's last report decides:
+
+- `working` → PROCESSING, until Kiro draws its prompt or placeholder after it.
+- `blocked:kind=permission` or `blocked:kind=question` → WAITING_USER_ANSWER.
+- `done` → COMPLETED, `error` → ERROR, `idle` after a cancelled turn → IDLE, each once Kiro
+  has drawn its prompt or placeholder after the report. Before that a `done` or `error` turn
+  reads PROCESSING.
+- Reports with an `id` field are Kiro's reports for its children (crew members, sub-agents) and
+  are ignored. Error texts in `ERROR_INDICATORS`, open dialogs and a pane back at the shell are
+  checked first, as before.
+
+Without a report (legacy UI, older kiro-cli, herdr) the screen-text rules below decide. They
+analyse ANSI-stripped output:
 
 - **IDLE**: Agent prompt visible (legacy `[profile_name] >` or new TUI `ask a question, or describe a task`), no response content
 - **PROCESSING**: No idle prompt found in output (agent is generating response)
