@@ -126,8 +126,8 @@ resolves_to() { # resolves_to PATH TARGET
 }
 
 # The desktop folder is safe to replace when it holds nothing of the user's: an empty folder, an
-# older per-file install (plugin.js is a link) or a copy Hermes made of this package (its
-# .hermes-package.json names cao-shelf), with no other files.
+# older per-file install (plugin.js links to a CAO Shelf checkout's page) or a copy Hermes made of
+# this package (its .hermes-package.json names cao-shelf), with no other files.
 desktop_is_replaceable() {
   local f entries
   [ -d "$DESKTOP_DIR" ] || return 1
@@ -146,7 +146,14 @@ desktop_is_replaceable() {
     esac
   done
   if [ -L "$DESKTOP_DIR/plugin.js" ]; then
-    return 0
+    # the older per-file install linked a checkout's apps/cao-shelf/hermes/desktop/plugin.js (this
+    # checkout or a moved one); a link to any other page is not ours
+    case "$(readlink "$DESKTOP_DIR/plugin.js")" in
+      */cao-shelf/hermes/desktop/plugin.js) ;;
+      *) return 1 ;;
+    esac
+    # a marker beside it must name this package too
+    [ -e "$DESKTOP_DIR/.hermes-package.json" ] || [ -L "$DESKTOP_DIR/.hermes-package.json" ] || return 0
   fi
   [ -f "$DESKTOP_DIR/.hermes-package.json" ] &&
     python3 - "$DESKTOP_DIR/.hermes-package.json" <<'PY'
