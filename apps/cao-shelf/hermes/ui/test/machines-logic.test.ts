@@ -23,6 +23,15 @@ describe('machineView', () => {
     expect(v.disabledReason).toBe(v.line)
   })
 
+  it('a route the host would run as another profile: its text, no read, actions off, even with an earlier read', () => {
+    const earlier = shelf({ reachable: true, base_url: 'http://127.0.0.1:9889', version: '2.b' })
+    for (const last of [null, earlier]) {
+      expect(machineView({ ...ready, reach: 'other_profile' }, last, null)).toEqual({
+        line: MACHINE_TEXT.otherProfile, disabledReason: MACHINE_TEXT.otherProfile, showSessions: false,
+      })
+    }
+  })
+
   it('no plugin on the machine', () => {
     expect(machineView(ready, null, err('backend_missing'))).toEqual({
       line: MACHINE_TEXT.noBackend, disabledReason: MACHINE_TEXT.noBackend, showSessions: false,

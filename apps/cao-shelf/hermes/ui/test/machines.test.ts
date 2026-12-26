@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   CONNECT_ON_DEMAND, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, focusedOwner, getHost, pickRoute,
-  preferredMachines, readMachines, restTargets, retainRoute, routeKey, routeRequest, toMachines,
+  preferredMachines, readMachines, restTargets, retainRoute, runsAsOtherProfile, routeKey, routeRequest, toMachines,
 } from '../src/machines'
 
 const r = (connectionId: string, profile = 'default', targetProfile = profile): HermesRoute =>
@@ -79,6 +79,36 @@ describe('toMachines', () => {
     expect(machines[0].route).toEqual(r('local'))
     expect(machines[5].label).toBe('x')
     expect('error' in machines[3]).toBe(false)
+  })
+})
+
+describe('runsAsOtherProfile', () => {
+  const primary = (route: HermesRoute): HermesRoute => ({ ...route, primary: true })
+
+  it('is true for a named profile on a URL or cloud connection that is not the primary', () => {
+    for (const kind of ['remote', 'cloud']) {
+      expect(runsAsOtherProfile(src('url-1', { kind }), r('url-1', 'ops'))).toBe(true)
+      expect(runsAsOtherProfile(src('url-1', { kind }), r('url-1', 'ops', 'default'))).toBe(false) // lands on default
+      expect(runsAsOtherProfile(src('url-1', { kind }), r('url-1'))).toBe(false)
+      expect(runsAsOtherProfile(src('url-1', { kind }), primary(r('url-1', 'ops')))).toBe(false)
+    }
+  })
+
+  it('is false on a local or SSH connection, a source without a kind, or without a route', () => {
+    for (const kind of ['local', 'ssh', undefined]) {
+      expect(runsAsOtherProfile(src('m', kind ? { kind } : {}), r('m', 'ops'))).toBe(false)
+    }
+    expect(runsAsOtherProfile(src('url-1', { kind: 'remote' }), null)).toBe(false)
+  })
+
+  it('toMachines: such a route is shown as other_profile (no call); the default route is ready', () => {
+    const sources = [src('url-1', { kind: 'remote' })]
+    const routes = [r('url-1'), r('url-1', 'ops')]
+    const focusedOps = { connectionId: 'url-1', profile: 'ops' }
+    expect(toMachines(sources, routes, focusedOps).map(m => [m.reach, m.route?.profile])).toEqual([['other_profile', 'ops']])
+    expect(toMachines(sources, routes, null).map(m => [m.reach, m.route?.profile])).toEqual([['ready', 'default']])
+    // a connection that is not reachable says so first
+    expect(toMachines([src('url-1', { kind: 'remote', reachable: false })], routes, focusedOps)[0].reach).toBe('unreachable')
   })
 })
 
