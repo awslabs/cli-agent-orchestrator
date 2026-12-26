@@ -1,7 +1,7 @@
 """Tests for the Bolt-3 workflow run CLI verbs (issue #312, N5).
 
 Covers ``cao workflow run`` / ``status`` / ``cancel`` as thin HTTP clients:
-happy path, error-detail surfacing, ``--input k=v`` parsing + type coercion, and
+happy path, error-detail surfacing, ``--input k=v`` parsing (raw strings), and
 the non-zero exit on a non-COMPLETED run. ``requests`` is mocked — no server.
 """
 
@@ -15,7 +15,7 @@ import pytest
 import requests
 from click.testing import CliRunner
 
-from cli_agent_orchestrator.cli.commands.workflow import _coerce, _parse_inputs, workflow
+from cli_agent_orchestrator.cli.commands.workflow import _parse_inputs, workflow
 from cli_agent_orchestrator.constants import (
     MCP_REQUEST_TIMEOUT,
     WORKFLOW_POLL_INTERVAL_SECONDS,
@@ -40,11 +40,13 @@ def _resp(status_code=200, json_body=None):
 # ---------------------------------------------------------------------------
 # --input parsing / coercion
 # ---------------------------------------------------------------------------
-def test_coerce_types():
-    assert _coerce("true") == "true"
-    assert _coerce("42") == "42"
-    assert _coerce("02139") == "02139"
-    assert _coerce("hello") == "hello"
+def test_parse_inputs_keeps_raw_strings():
+    assert _parse_inputs(["a=true", "b=42", "c=02139", "d=hello"]) == {
+        "a": "true",
+        "b": "42",
+        "c": "02139",
+        "d": "hello",
+    }
 
 
 def test_parse_inputs_ok():

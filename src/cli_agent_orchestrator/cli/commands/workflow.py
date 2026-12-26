@@ -951,7 +951,7 @@ def _parse_inputs(pairs):
         key = key.strip()
         if not key:
             raise click.ClickException(f"--input key is empty (got '{pair}')")
-        inputs[key] = _coerce(raw)
+        inputs[key] = raw
     return inputs
 
 
@@ -994,15 +994,6 @@ def _parse_decisions(pairs):
             raise click.ClickException(f"--decide names step '{step_id}' more than once")
         decisions[step_id] = value
     return decisions
-
-
-def _coerce(raw):
-    """Return a raw ``--input`` value unchanged.
-
-    The CLI does not know the declared input type, so the server converts the
-    string for ``int`` / ``bool`` inputs and keeps it as-is for ``string``.
-    """
-    return raw
 
 
 def _render_snapshot(snapshot):
